@@ -192,15 +192,14 @@ class DesktopSyncState:
                     binding_id TEXT,
                     enabled INTEGER NOT NULL DEFAULT 0,
                     generation INTEGER NOT NULL DEFAULT 1,
-                    activated_once INTEGER
+                    activation_state TEXT
                 );
             """)
             conn.execute("BEGIN IMMEDIATE")
-            if "activated_once" not in {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}:
-                conn.execute("ALTER TABLE sync_bindings ADD COLUMN activated_once INTEGER")
-                # A cleared historical binding and a failed preparation can share the same generation.
-                conn.execute("UPDATE sync_bindings SET activated_once = (binding_id IS NOT NULL) "
-                             "WHERE binding_id IS NOT NULL OR generation = 1")
+            if "activation_state" not in {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}:
+                # Old preparations have no record of whether the binding POST was dispatched.
+                conn.execute("ALTER TABLE sync_bindings ADD COLUMN activation_state TEXT")
+                conn.execute("UPDATE sync_bindings SET activation_state='confirmed' WHERE binding_id IS NOT NULL")
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
             conn.commit()
 
@@ -331,11 +330,29 @@ class DesktopSyncState:
                 raise ValueError("chat_sync_account_mismatch")
             if not prior:
                 conn.execute(
-                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id, activated_once) VALUES (?, ?, ?, 0)",
+                    "INSERT INTO sync_bindings(character_uid, owner_id, request_id, activation_state) VALUES (?, ?, ?, 'unbound')",
                     (domain.character_uid, domain.owner_id, uuid4().hex),
                 )
             conn.commit()
         return self.binding(domain.character_uid)
+
+    def begin_binding_post(self, prepared, attempt):
+        """A definitive rejection can release only the first outstanding attempt."""
+        with closing(self._connect()) as conn, conn:
+            changed = conn.execute(
+                "UPDATE sync_bindings SET activation_state=CASE activation_state WHEN 'unbound' THEN ? "
+                "WHEN 'confirmed' THEN 'confirmed' END "
+                "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
+                (attempt, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("chat_sync_binding_changed")
+
+    def reject_binding_post(self, prepared, attempt):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE sync_bindings SET activation_state='unbound' WHERE character_uid=? AND owner_id=? "
+                         "AND request_id=? AND activation_state=?",
+                         (prepared["character_uid"], prepared["owner_id"], prepared["request_id"], attempt))
 
     def activate(self, prepared: dict, binding_id: str) -> dict:
         """Publish consent only if no pause or replacement won during binding."""
@@ -344,7 +361,7 @@ class DesktopSyncState:
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             result = conn.execute(
-                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1, activated_once=1 "
+                "UPDATE sync_bindings SET binding_id=?, enabled=1, generation=generation+1, activation_state='confirmed' "
                 "WHERE character_uid=? AND owner_id=? AND request_id=? AND generation=?",
                 (binding_id, prepared["character_uid"], prepared["owner_id"], prepared["request_id"], prepared["generation"]),
             )
@@ -1535,9 +1552,22 @@ class DesktopChatSyncRuntime:
                 raise ValueError("invalid_chat_sync_registration")
             await self._same_session(fingerprint)
             settings = await asyncio.to_thread(self._service_settings)
-            receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
-                "deviceId": settings["device_id"], "requestId": prepared["request_id"],
-            }), before_send=before_send)
+            attempt = uuid4().hex
+
+            async def before_binding_post():
+                if before_send is not None:
+                    await before_send()
+                await asyncio.to_thread(self.state.begin_binding_post, prepared, attempt)
+
+            try:
+                receipt = await self._request("POST", base + "/bindings", token, body=_canonical({
+                    "deviceId": settings["device_id"], "requestId": prepared["request_id"],
+                }), before_send=before_binding_post)
+            except ChatSyncServiceError as exc:
+                # Timeouts, gateway failures and idempotency conflicts cannot disprove an earlier commit.
+                if exc.status_code in (400, 401, 403, 404, 405, 410, 413, 422, 429):
+                    await asyncio.to_thread(self.state.reject_binding_post, prepared, attempt)
+                raise
             await self._same_session(fingerprint)
             expected = {"ownerId": owner, "characterSyncId": character_uid, "deviceId": settings["device_id"], "bindingId": receipt.get("bindingId")}
             if receipt != expected:

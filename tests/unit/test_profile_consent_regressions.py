@@ -7,12 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from memory.user_profile import USER_PROFILE_RHYTHM_MIN_SAMPLES
 from services.chat_sync.profile_sharing import sync_profile_sharing
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
-from tests.unit.test_chat_sync_runtime import OWNER, UID, setup_runtime
+from tests.unit.test_chat_sync_runtime import OWNER, UID, SyntheticService, setup_runtime
 from tests.unit.test_shared_user_profile import _make_store, _write_char_json
 
 
@@ -43,49 +44,94 @@ async def receipt(roles, runtime, enabled):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('recover', [False, True], ids=['pause', 'writer-recovery'])
-async def test_failed_first_binding_preserves_local_sharing_choice(tmp_path, recover):
+@pytest.mark.parametrize('failure', ['registration', 'not-sent', 'rejected', 'lost-response', 'server-error'])
+async def test_binding_result_controls_sharing_after_pause_or_recovery(tmp_path, recover, failure):
     from services.chat_sync.recovery import stage_authority
     roles, store = old_profile(tmp_path)
     render = lambda: store.render_for_dialog('en', character_name='Peer', characters_data=roles)
-    runtime, service, _ = setup_runtime(tmp_path)
-    async def fail_binding(request):
-        if request.url.path.endswith('/bindings'):
-            raise ConnectionError('synthetic disconnect')
+    service = SyntheticService()
+    send = service.request
+    mode = failure
+    posts = []
+    registrations = []
+
+    async def before_send():
+        if mode == 'not-sent' and registrations:
+            raise ValueError('cancelled before binding POST')
+
+    async def request(req):
+        if req.method == 'PUT':
+            registrations.append(req.url.path)
+        if req.method == 'PUT' and mode == 'registration':
+            return httpx.Response(503)
+        if req.url.path.endswith('/bindings'):
+            posts.append(json.loads(req.content)['requestId'])
+            assert not render()
+            if mode == 'rejected':
+                return httpx.Response(403)
+            response = await send(req)
+            if mode == 'lost-response':
+                raise httpx.ReadError('synthetic response loss', request=req)
+            if mode == 'server-error':
+                return httpx.Response(502)
+            return response
+        return await send(req)
+
+    service.request = request
+    runtime, _, _ = setup_runtime(tmp_path, service)
     try:
         await runtime.configure('https://sync.test')
-        service.on_request = fail_binding
-        with pytest.raises(ConnectionError):
-            await runtime.enable(UID, 'Neko')
+        with pytest.raises(ValueError):
+            await runtime.enable(UID, 'Neko', before_send=before_send)
+        assert bool(posts) == (failure not in ('registration', 'not-sent'))
         assert runtime.state.binding(UID)['binding_id'] is None
+        unbound = failure in ('registration', 'not-sent', 'rejected')
+        assert ('paper lighthouses' in render()) == unbound
         if recover:
             stage_authority(runtime)
         else:
             await runtime.pause(UID)
-        assert runtime.state.binding(UID)['generation'] > 1
-        assert 'paper lighthouses' in render()
+        assert ('paper lighthouses' in render()) == unbound
         roles['猫娘']['Neko']['_reserved']['share_user_profile'] = False
         assert not render()
+        roles['猫娘']['Neko']['_reserved']['share_user_profile'] = True
+        # A later denial cannot disprove an earlier delivery with a lost response.
+        mode = 'rejected'
+        with pytest.raises(ValueError):
+            await runtime.enable(UID, 'Neko')
+        assert ('paper lighthouses' in render()) == unbound
+        mode = 'success'
+        await runtime.enable(UID, 'Neko')
+        assert not render()
+        await receipt(roles, runtime, True)
+        assert 'paper lighthouses' in render()
+        if not recover:
+            assert len(set(posts)) == 1
     finally:
         await runtime.close()
 
 
-@pytest.mark.parametrize(('generation', 'binding_id', 'shared'), [(1, None, True), (2, None, False), (2, 'existing', False)])
-def test_legacy_binding_history_protects_uncertain_rows_before_and_after_upgrade(tmp_path, generation, binding_id, shared):
+@pytest.mark.parametrize(('generation', 'binding_id', 'old_marker'), [(1, None, None), (1, None, 0), (2, None, None), (2, 'existing', None)])
+def test_legacy_binding_history_protects_uncertain_rows_before_and_after_upgrade(tmp_path, generation, binding_id, old_marker):
     from services.chat_sync.runtime import DesktopSyncState
     roles, store = old_profile(tmp_path)
     path = tmp_path / 'chat_sync' / 'state.sqlite3'
     DesktopSyncState(path)  # Keep the installation witness valid while recreating the old table shape.
     with sqlite3.connect(path) as db:
-        if 'activated_once' in {row[1] for row in db.execute('PRAGMA table_info(sync_bindings)')}:
-            db.execute('ALTER TABLE sync_bindings DROP COLUMN activated_once')
-        db.execute('INSERT INTO sync_bindings VALUES (?,?,?, ?,0,?)', (UID, OWNER, 'request', binding_id, generation))
+        for column in ('activation_state', 'activated_once'):
+            if column in {row[1] for row in db.execute('PRAGMA table_info(sync_bindings)')}:
+                db.execute(f'ALTER TABLE sync_bindings DROP COLUMN {column}')
+        db.execute('INSERT INTO sync_bindings VALUES (?,?,?,?,0,?)', (UID, OWNER, 'request', binding_id, generation))
+        if old_marker is not None:
+            db.execute('ALTER TABLE sync_bindings ADD COLUMN activated_once INTEGER')
+            db.execute('UPDATE sync_bindings SET activated_once=?', (old_marker,))
     render = lambda: store.render_for_dialog('en', character_name='Peer', characters_data=roles)
-    assert ('paper lighthouses' in render()) == shared
+    assert not render()
     state = DesktopSyncState(path)
     state.pause(UID)
     with sqlite3.connect(path) as db:
         db.execute('UPDATE sync_bindings SET binding_id=NULL')
-    assert ('paper lighthouses' in render()) == shared
+    assert not render()
 
 
 @pytest.mark.asyncio

@@ -913,9 +913,8 @@ class UserProfileStore:
             with closing(sqlite3.connect(db.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_bindings)")}
                 # Read-only callers may run before the sync worker upgrades the old database.
-                history = "COALESCE(activated_once, generation > 1)" if "activated_once" in columns else "generation > 1"
-                owners = dict(conn.execute("SELECT character_uid, owner_id FROM sync_bindings "
-                                           f"WHERE binding_id IS NOT NULL OR {history}"))
+                predicate = " WHERE binding_id IS NOT NULL OR activation_state IS NOT 'unbound'" if "activation_state" in columns else ""
+                owners = dict(conn.execute("SELECT character_uid, owner_id FROM sync_bindings" + predicate))
         except FileNotFoundError:
             return chars
         except (OSError, sqlite3.Error):
