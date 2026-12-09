@@ -553,7 +553,7 @@ def test_voice_swap_empty_input_returns_empty_string():
 @pytest.mark.parametrize("origin", ["task_result", "event"])
 @pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
 def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
-    from config.prompts.prompts_sys import PLUGIN_CALLBACK_GUIDANCE
+    from config.prompts.prompts_sys import PLUGIN_CALLBACK_GUIDANCE, SYSTEM_NOTIFICATION_EVENT_PASSIVE
     from main_logic.core.callback_render import (
         _build_callback_instruction,
         _plugin_callback_guidance_token_budget,
@@ -567,6 +567,9 @@ def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
     )
     settings = {"lang": lang, "lanlan_name": "Yui", "master_name": "Alex"}
     guidance = PLUGIN_CALLBACK_GUIDANCE[lang]
+    marker = SYSTEM_NOTIFICATION_EVENT_PASSIVE[lang].split("] ", 1)[0] + "] "
+    assert guidance.startswith(marker)
+    assert guidance.endswith("======")
     assert count_tokens(guidance + "\n\n") <= _plugin_callback_guidance_token_budget()
 
     prompts = [
@@ -576,7 +579,7 @@ def test_plugin_guidance_precedes_facts_in_every_callback_prompt(origin, lang):
         _render_pending_extra_replies_by_origin([cb], **settings),
     ]
     for prompt in prompts:
-        assert prompt.startswith(guidance)
+        assert prompt.startswith(guidance + "\n\n")
         assert "Build 42 completed." in prompt
 
     host_cb = {**cb, "source_kind": "system"}

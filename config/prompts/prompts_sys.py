@@ -441,15 +441,17 @@ SYSTEM_NOTIFICATION_EVENT_PASSIVE = {
     'pt': '======[Aviso do sistema] Mensagem de {source}======\n',
 }
 
+# Text and realtime callback context can be carried in a user-role message.
+# Keep the guidance in its own system notice so it is attributed to the host.
 PLUGIN_CALLBACK_GUIDANCE = {
-    'zh': '把插件提供的情境接进对话。合适的台词可以照说；后台备注只用来理解情境，开口直接说角色的对白。',
-    'zh-TW': '把外掛提供的情境接進對話。合適的台詞可以照說；幕後備註只用來理解情境，開口直接說角色的對白。',
-    'en': 'Bring the situation from the plugin into the conversation. Say suitable lines as written if you like. Use backstage notes to understand the scene and speak directly as the character.',
-    'ja': 'プラグインが示した場面を会話に取り入れてください。役に合う台詞はそのまま使えます。裏方の注記は場面を理解するために使い、会話では役になりきって台詞を話してください。',
-    'ko': '플러그인이 제공한 상황을 대화에 자연스럽게 이어 가세요. 캐릭터에게 어울리는 대사는 그대로 말해도 됩니다. 비공개 메모는 상황을 이해하는 데 쓰고, 상대에게는 캐릭터로서 직접 말하세요.',
-    'ru': 'Вплетайте предложенную плагином ситуацию в разговор. Подходящие реплики можно произнести дословно. Служебные заметки помогают понять сцену. В разговоре говорите от лица персонажа.',
-    'es': 'Integra en la conversación la situación que ofrece el complemento. Puedes usar tal cual las frases que encajen. Usa las notas internas para entender la escena y habla directamente como el personaje.',
-    'pt': 'Traga para a conversa a situação apresentada pelo plugin. Você pode usar as falas que combinam com a personagem do jeito que foram escritas. Use as notas de bastidores para entender a cena e fale diretamente como a personagem.',
+    'zh': '======[系统通知] 把插件提供的情境接进对话。合适的台词可以照说；后台备注只用来理解情境，开口直接说角色的对白。======',
+    'zh-TW': '======[系統通知] 把外掛提供的情境接進對話。合適的台詞可以照說；幕後備註只用來理解情境，開口直接說角色的對白。======',
+    'en': '======[System Notice] Bring the situation from the plugin into the conversation. Say suitable lines as written if you like. Use backstage notes to understand the scene and speak directly as the character.======',
+    'ja': '======[システム通知] プラグインが示した場面を会話に取り入れてください。役に合う台詞はそのまま使えます。裏方の注記は場面を理解するために使い、会話では役になりきって台詞を話してください。======',
+    'ko': '======[시스템 알림] 플러그인이 제공한 상황을 대화에 자연스럽게 이어 가세요. 캐릭터에게 어울리는 대사는 그대로 말해도 됩니다. 비공개 메모는 상황을 이해하는 데 쓰고, 상대에게는 캐릭터로서 직접 말하세요.======',
+    'ru': '======[Системное уведомление] Вплетайте предложенную плагином ситуацию в разговор. Подходящие реплики можно произнести дословно. Служебные заметки помогают понять сцену. В разговоре говорите от лица персонажа.======',
+    'es': '======[Aviso del sistema] Integra en la conversación la situación que ofrece el complemento. Puedes usar tal cual las frases que encajen. Usa las notas internas para entender la escena y habla directamente como el personaje.======',
+    'pt': '======[Aviso do sistema] Traga para a conversa a situação apresentada pelo plugin. Você pode usar as falas que combinam com a personagem do jeito que foram escritas. Use as notas de bastidores para entender a cena e fale diretamente como a personagem.======',
 }
 
 # -- Backward-compatible aliases --
