@@ -1832,7 +1832,7 @@ TURN_CHECK_NO_DISPATCH_PATTERNS = (
 )
 # Connectives separate clauses but never authorize work on their own.
 TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
-    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|並且|并且|但是|不過|不过|再(?=幫我|帮我)|[並并](?=請|请|幫我|帮我)|能的話|能的话|如果.{0,12}(?:就|則|则)",
+    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|並且|并且|但是|不過|不过|[並并](?=請|请)|能的話|能的话|如果.{0,12}(?:就|則|则)",
     r"\b(?:also|and then|but|and(?=\s+please)|if (?:so|you can)|separately)\b",
     r"それから|別件|できるなら|できたら|ついでに|ただし|だけど",
     r"그리고|별도로|가능하면|이어서|하지만|그런데",
@@ -1840,6 +1840,13 @@ TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
     r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)|\bpero\b",
     r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)|\b(?:mas|por[eé]m)\b",
 )
+# An explicit modal question can coordinate the things the user is asking
+# about. Explicit clause breaks are handled before checking this prefix.
+TURN_CHECK_CAPABILITY_SCOPE_PATTERNS = (
+    r"^(?:我)?只[問问]能不能",
+    r"^(?:i(?: am|'m) )?only asking (?:if|whether) (?:you|it|we|they|the (?:task system|plugin|app)) (?:can|could)\b",
+)
+
 # A bare coordinator can join an independent request to an open-ended
 # read-only qualifier. Use these only to decide whether to skip the judge.
 TURN_CHECK_LOOKUP_COORDINATORS = (

@@ -484,6 +484,7 @@ class _Cues:
                 "turn_check_no_dispatch": _patterns(texts.TURN_CHECK_NO_DISPATCH_PATTERNS),
                 "turn_check_clause_break": _patterns(texts.TURN_CHECK_CLAUSE_BREAK_PATTERNS),
                 "turn_check_lookup_coordinator": _patterns(texts.TURN_CHECK_LOOKUP_COORDINATORS),
+                "turn_check_capability_scope": _patterns(texts.TURN_CHECK_CAPABILITY_SCOPE_PATTERNS),
                 "turn_check_read_only_clause": _patterns(texts.TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS),
                 "turn_check_stop_request": _patterns(texts.TURN_CHECK_STOP_REQUEST_PATTERNS),
             }
@@ -545,11 +546,16 @@ def is_turn_check_lookup_only(text: str) -> bool:
         *_Cues.get("turn_check_read_only_clause"),
         *_Cues.get("turn_check_no_dispatch"),
     )
-    # An open-ended qualifier can otherwise absorb a coordinated request.
-    # The ordinary judge can handle any part we cannot identify as read-only.
-    for coordinator in _Cues.get("turn_check_lookup_coordinator"):
-        text = coordinator.sub("\n", text)
-    return all(any(cue.fullmatch(clause) for cue in read_only_cues) for clause in _turn_check_clauses(text))
+    for clause in _turn_check_clauses(text):
+        if not has_cue("turn_check_capability_scope", clause):
+            # Outside an explicit modal question, a coordinated phrase can
+            # be an independent request. Let the judge handle uncertain parts.
+            for coordinator in _Cues.get("turn_check_lookup_coordinator"):
+                clause = coordinator.sub("\n", clause)
+        parts = (fragment.strip() for fragment in clause.splitlines())
+        if not all(any(cue.fullmatch(part) for cue in read_only_cues) for part in parts if part):
+            return False
+    return True
 
 
 def forbids_turn_check_dispatch(text: str) -> bool:

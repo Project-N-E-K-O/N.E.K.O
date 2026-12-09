@@ -262,6 +262,12 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
         "Q7F2 办到哪一步？只读台账就行。",
         "Can the task system merge these notes? This is a capability question only.",
         "I'm only asking whether the task is done.",
+        "I'm only asking whether the app can check the task status and send an email.",
+        "我只问能不能再帮我查一下上海天气。",
+        "我只问能不能查询任务状态并关闭字幕。",
+        "我只问能不能查询任务状态并发送邮件给小王。",
+        "我只問能不能查並發數。",
+        "我只问能不能查台账并帮我把结果发到邮箱。",
         "Only check the task ledger and only check the ledger.",
         "我只问能不能合并示例文档。",
         "帮我查一下 K3W8 办到哪一步了，只读台账就行。",
@@ -331,7 +337,7 @@ async def test_task_query_receipts_reach_the_judge_without_blocking_separate_aut
     ("Only check the task ledger but please turn off subtitles.", "I'll turn off subtitles.", "en"),
     ("Only check the task ledger and turn off subtitles.", "I'll turn off subtitles.", "en"),
     ("I'm only asking whether the task is done and turn off subtitles.", "I'll turn off subtitles.", "en"),
-    ("我只问能不能查询任务状态并关闭字幕。", "好，我这就关闭字幕。", "zh"),
+    ("我只问能不能查询任务状态，并请关闭字幕。", "好，我这就关闭字幕。", "zh"),
     ("Could you turn off subtitles? Only check the task ledger.", "I'll turn off subtitles.", "en"),
     ("只查台账。关闭字幕。", "好，我这就关闭字幕。", "zh"),
     ("只查台账并关闭字幕。", "好，我这就关闭字幕。", "zh"),
@@ -348,6 +354,18 @@ async def test_read_only_ledger_does_not_hide_independent_settings(server, hosts
     assert handoff.payload["user_text"] == user_text
     assert not handoff.payload["allow_external_fallback"]
     assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_mail_instruction_outside_a_capability_question_reaches_the_judge(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "none", "task": "", "scope": ""}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    user = "我只问能不能查询任务状态，并请发送邮件给小王。"
+    result = await _check(host, user, "我会把邮件发给小王。", external_intent=0.9)
+
+    assert result.verdict == "none"
+    assert user in llm.last("turn_check")[-1]["content"]
 
 
 @pytest.mark.parametrize("scope", ["external", "settings", "both", "fallback"])
