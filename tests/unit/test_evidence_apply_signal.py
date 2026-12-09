@@ -1096,6 +1096,8 @@ async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_sc
 @pytest.mark.parametrize('prior_score,prior_count,local_actions,peer_actions,expected', [
     (3, 2, ('support', 'ignore'), ('support',), 2.8),
     (8, 2, ('support', 'ignore'), ('support',), 2.8),
+    (8, 2, ('ignore', 'support'), ('legacy_support',), 9),
+    (8, 2, ('support', 'ignore'), ('legacy_support',), 8.8),
     (2.5, 2, ('support',), ('ignore',), 2.8),
     (3, 2, ('ignore', 'support'), ('support',), 3),
     (2.5, 2, ('ignore', 'support'), ('ignore',), 2.8),
@@ -1131,8 +1133,15 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
                 delta, source = {'reinforcement': 0.5, 'source_fact_id': device + action,
                                  'source_fact_subject': 'master'}, 'user_fact'
             assert await engine.aapply_signal(device, 'r', delta, source=source)
+            if action == 'legacy_support':
+                # An uncapped writer stores its third vote at full price on the original scale.
+                [row] = await engine.aload_reflections(device)
+                row['reinforcement'] = prior_score + 1
+                row['_local_fact_votes']['master:' + device + action]['amount'] = 1
+                await engine.asave_reflections(device, [row])
 
-    expected_count = prior_count + local_actions.count('support') + peer_actions.count('support') + int('overlap' in local_actions)
+    expected_count = prior_count + sum(action in ('support', 'legacy_support') for action in (*local_actions, *peer_actions))
+    expected_count += int('overlap' in local_actions)
     for mine, theirs in [('Local', 'Peer'), ('Peer', 'Local')]:
         remote = export_document(read_views(tmp_path / theirs), 101)
         native = read_views(tmp_path / mine)

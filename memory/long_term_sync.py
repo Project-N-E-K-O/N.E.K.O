@@ -862,8 +862,10 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     prior_points = sum(v['amount'] for _, _, v in surviving)
                     previous, current_score = old.get(field, 0), meta.get(field, 0)
                     other_delta = reinforcement_change(previous, current_score) - prior_points - sum(v['amount'] for v in removed)
+                    # Price capped local votes on their own scale even when the peer still writes uncapped scores.
+                    peer_score = min(EVIDENCE_REINFORCEMENT_CAP, peer_meta.get(field, 0))
                     room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
-                            else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_meta.get(field, 0) - other_delta))
+                            else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_score - other_delta))
                     count = peer_meta.get('userFactReinforceCount', 0)
                     has_debit = other_delta < 0 or reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
                     total = 0
