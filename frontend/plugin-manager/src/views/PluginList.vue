@@ -219,7 +219,7 @@
                       data-yui-guide-id="plugin-list-import"
                     >
                       <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__icon"><Upload /></el-icon>
+                        <el-icon class="header-more-menu__icon"><FolderAdd /></el-icon>
                         <span>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
                       </span>
                     </el-dropdown-item>
@@ -229,7 +229,7 @@
                       data-yui-guide-id="plugin-list-package-panel-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.package.visible }">
-                        <el-icon class="header-more-menu__icon"><Box /></el-icon>
+                        <el-icon class="header-more-menu__icon"><TakeawayBox /></el-icon>
                         <span>{{ $t('plugins.openPackageManager') }}</span>
                         <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.package.visible }"><Check /></el-icon>
                       </span>
@@ -240,7 +240,7 @@
                       data-yui-guide-id="plugin-list-mirror-source-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.mirror.visible }">
-                        <el-icon class="header-more-menu__icon"><Connection /></el-icon>
+                        <el-icon class="header-more-menu__icon"><Guide /></el-icon>
                         <span>{{ $t('plugins.openMirrorSource') }}</span>
                         <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.mirror.visible }"><Check /></el-icon>
                       </span>
@@ -251,9 +251,10 @@
                       :aria-label="showMetrics ? $t('plugins.hideMetrics') : $t('plugins.showMetrics')"
                       data-yui-guide-id="plugin-list-metrics-toggle"
                     >
-                      <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': showMetrics }">
+                        <el-icon class="header-more-menu__icon"><DataLine /></el-icon>
                         <span>{{ $t('plugins.showMetrics') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
                       </span>
                     </el-dropdown-item>
                     <el-dropdown-item
@@ -261,9 +262,10 @@
                       :aria-label="showSourceDetail ? $t('plugins.hideSourceDetail') : $t('plugins.showSourceDetail')"
                       data-yui-guide-id="plugin-list-source-toggle"
                     >
-                      <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': showSourceDetail }">
+                        <el-icon class="header-more-menu__icon"><PriceTag /></el-icon>
                         <span>{{ $t('plugins.showSourceDetail') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
                       </span>
                     </el-dropdown-item>
                     <el-dropdown-item
@@ -284,7 +286,21 @@
                       :aria-label="$t('plugins.reloadAll')"
                     >
                       <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__icon"><RefreshRight /></el-icon>
+                        <el-icon class="header-more-menu__icon">
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.35"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+                            <path d="M13.5 2.75v2.6h-2.6" />
+                            <path d="M8.55 5.2L6.65 8.15h2.25L7.45 10.8" />
+                          </svg>
+                        </el-icon>
                         <span>{{ $t('plugins.reloadAll') }}</span>
                       </span>
                     </el-dropdown-item>
@@ -548,7 +564,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { AxiosError } from 'axios'
-import { Refresh, RefreshRight, Box, Connection, Finished, Sort, CircleClose, Close, VideoPlay, VideoPause, Delete, Upload, Download, ShoppingCart, ArrowRight, ArrowLeft, User, Top, MoreFilled, Check } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight, Box, Connection, Finished, Sort, CircleClose, Close, VideoPlay, VideoPause, Delete, Download, ShoppingCart, ArrowRight, ArrowLeft, User, Top, MoreFilled, Check, FolderAdd, TakeawayBox, Guide, DataLine, PriceTag } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { useMetricsStore } from '@/stores/metrics'
