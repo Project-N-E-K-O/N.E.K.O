@@ -141,6 +141,14 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("zh-TW", "我想讓她主動看螢幕", "允許貓娘主動看螢幕"),
     ("zh-CN", "我不是想让她主动看屏幕", None),
     ("en", "Hey, I want her to see my screen", "Allowing automatic screen viewing"),
+    ("ja", "自発的会話をオンにしたくない。", None),
+    ("ja", "自発的な会話をオンにしたくありません。", None),
+    ("ja", "自発的会話を有効にしたくはない。", None),
+    ("ja", "自発的な会話をオフにしたくありません。", None),
+    ("ja", "自発的会話を無効にしたくない。", None),
+    ("ja", "自発的会話をオンにしたい。", "自分から話しかけてもらう設定"),
+    ("ja", "自発的な会話をオフにしたい。", "自発的な声かけを休止する"),
+    ("ja", "自発的会話をオンにしたくない。自発的会話をオフにしたい。", "自発的な声かけを休止する"),
     ("ja", "自発的な会話をオンにしないでほしいとは思っていない", None),
     ("ja", "自発的な会話をオンにしないでほしいとは言っていない", None),
     ("en", "I don't want to enable proactive chat.", "Pausing unsolicited conversation"),
@@ -308,8 +316,24 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
         await service.stop()
 
 
+def test_retired_guide_aliases_preserve_editions_without_disabling_unrelated_titles():
+    def card(title, topic, language, *aliases):
+        return knowledge_service.KnowledgeEntry(title, "", title, {"alias": aliases},
+                                               (f"translation:{topic}:{language}",))
+
+    en = card("Loan", "loan", "en", "Borrow", "Shared", "Hours")
+    fr = card("Prêt", "loan", "fr", "Emprunt", "Shared")
+    hours = card("Hours", "hours", "en")
+    new = (en, fr, hours, card("貸出", "loan", "ja"))
+    old = (en, fr)
+    # Only a unique alias can identify a retired card. A collision with a
+    # different new title or another edition must leave both available.
+    assert knowledge_service._guide_opt_outs({"borrow", "shared", "hours"}, old, new) == ({"loan"}, True)
+    assert knowledge_service._guide_opt_outs({"borrow", "emprunt"}, old, new) == ({"loan", "prêt", "貸出"}, True)
+
+
 @pytest.mark.parametrize("damage", [
-    "intact", "stale_title", "missing", "truncated", "verified_history", "unusable_index", "unmapped_title",
+    "intact", "stale_title", "retired_alias", "missing", "truncated", "verified_history", "unusable_index", "unmapped_title",
     "damaged_only", "writeback_denied",
 ])
 async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp_path, monkeypatch, damage):
@@ -320,7 +344,9 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
         old["entries"].extend(json.loads(edition.read_text(encoding="utf-8"))["entries"])
     renamed = next(entry for entry in old["entries"] if "translation:guide-079:en" in entry["tags"])
     new_title = title_key(renamed["title"])
-    renamed["title"] = "Disabling one knowledge card"
+    retired_title = "Disabling one knowledge card"
+    if damage != "retired_alias":
+        renamed["title"] = retired_title
     old["material_type"] = "corpus"
     root = tmp_path / "library"
     service = await _started(root)
@@ -335,7 +361,7 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
     registry = load_registry(root)
     previous = registry.packs[PACK_ID]
     assert previous.entries == 540 and len(previous.disabled_titles) == 5
-    disabled = (*previous.disabled_titles, "开启主动搭话", title_key(renamed["title"]))
+    disabled = (*previous.disabled_titles, "开启主动搭话", title_key(retired_title))
     if damage in ("stale_title", "unmapped_title"):
         disabled += ("retired and unrecognized title",)
     prior = replace(previous, origin="builtin", disabled_titles=tuple(sorted(disabled)))
@@ -384,7 +410,7 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
         assert previous.declared_material_type == "corpus" and current.declared_material_type == "knowledge"
         assert current.installed_at == previous.installed_at and not current.auto_context
         assert current.enabled == (damage != "unmapped_title")
-        assert new_title in current.disabled_titles and title_key(renamed["title"]) not in current.disabled_titles
+        assert new_title in current.disabled_titles and title_key(retired_title) not in current.disabled_titles
         if no_catalogue:
             # The original languages are unknowable. Protect all translations
             # of the three recognized topics; unrelated cards stay searchable.

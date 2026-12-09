@@ -665,7 +665,15 @@
         "match:choice:proactive-chat:有効に",
         "match:choice:proactive-chat:設定はどこ",
         "match:unless-followed-by:にしないで",
-        "match:unless-followed-by:しないで"
+        "match:unless-followed-by:しないで",
+        "match:unless-followed-by:にしたくない",
+        "match:unless-followed-by:にしたくありません",
+        "match:unless-followed-by:にしたくはない",
+        "match:unless-followed-by:にしたくはありません",
+        "match:unless-followed-by:したくない",
+        "match:unless-followed-by:したくありません",
+        "match:unless-followed-by:したくはない",
+        "match:unless-followed-by:したくはありません"
       ],
       "summary": "通常の声かけには「自発的会話」と一つ以上の話題をオンにします。「プライバシーモード」はオンのままで使えます。",
       "content": "キャラクター横の「設定」を開き、まず「自発的会話」のスイッチをオンにします。次にその行にマウスを重ね、開いたサイドバーで「音楽提案」や「ニュースサイト」などを一つ以上オンにします。条件が整うと話しかけてきます。音楽やニュースなどの声かけは「プライバシーモード」をオンにしたまま、画面を共有せずに使えます。"
@@ -811,7 +819,15 @@
         "match:unless-followed-by:わけではありません",
         "match:unless-followed-by:わけじゃありません",
         "match:unless-followed-by:とは思っていない",
-        "match:unless-followed-by:とは言っていない"
+        "match:unless-followed-by:とは言っていない",
+        "match:unless-followed-by:にしたくない",
+        "match:unless-followed-by:にしたくありません",
+        "match:unless-followed-by:にしたくはない",
+        "match:unless-followed-by:にしたくはありません",
+        "match:unless-followed-by:したくない",
+        "match:unless-followed-by:したくありません",
+        "match:unless-followed-by:したくはない",
+        "match:unless-followed-by:したくはありません"
       ],
       "summary": "こちらが話したときだけ返事をしてほしいなら、キャラクター横の「設定」で「自発的会話」をオフにすると、通常の定期的な声かけが止まります。",
       "content": "自分からは引き続き話せます。一部の話題だけなら該当する情報源だけをオフにします。手動で始めた画面共有は共有側の停止操作で終了します。"

@@ -168,13 +168,16 @@ def _guide_opt_outs(
         if entry.key in editions:
             for alias in entry.terms.get("alias", ()):
                 aliases.setdefault(title_key(alias), set()).add(editions[entry.key])
-    by_name = {key: next(iter(found)) for key, found in aliases.items() if len(found) == 1}
-    by_name.update(editions)
+    unique_aliases = {key: next(iter(found)) for key, found in aliases.items()
+                      if len(found) == 1 and (key not in editions or editions[key] in found)}
+    by_name = unique_aliases | editions
     old = {entry.key: edition for entry in old_entries
            if (edition := card_translation(entry.tags) or by_name.get(entry.key))}
-    disabled_editions = {edition for key, edition in old.items() if key in keys}
-    active_topics = {topic for key, (topic, _) in old.items() if key not in keys}
-    disabled_topics = {topic for topic, _ in disabled_editions} - active_topics
+    # An older installer could leave a retired title in the registry after a
+    # rename. Only an explicit, unambiguous alias links it to a current edition.
+    disabled_editions = {edition for key in keys if (edition := old.get(key) or unique_aliases.get(key))}
+    active_topics = {edition[0] for edition in old.values() if edition not in disabled_editions}
+    disabled_topics = {topic for topic, _ in old.values()} - active_topics
 
     # Without the old catalogue we cannot tell which editions a topic had.
     # Keep recognized topics off and report any choice that cannot be mapped.
