@@ -86,6 +86,7 @@ uv run pytest tests/frontend/test_standalone_pages_stellar.py
 - 📘 [晴窗与星辉完整设计语言](../../../docs/design/ui-overhaul/00-design-language.md) — 哲学、全套变量、动效与自查清单
 - 🧰 [检查与截图工具说明](../../../docs/design/ui-overhaul/tools/README.md) — `design-lint`、`palette-check`、`align-check`、`probe` 等用法
 - 📐 [反平铺排版实战手册](references/anti-flat-layout.md) — 反模式对照、零 JS 渐进披露写法与四页改造复盘
+- ✂️ [双色剪纸（瓷感纸雕）纹样生成方案与提示词](references/duotone-papercut-motifs.md) — 双主题零硬编码色槽、140×120 `<mask>` 纸雕工艺、CRC-32 无破坏扩容与可复用 AI 生成提示词模板
 - 🧯 [界面 PR 里踩过的坑](references/pr-pitfalls.md) — #4619、#4629 实际出过的问题：现象、对应总纲哪一节、正确做法
 - 🔍 [界面 PR 怎么评审](references/reviewing-ui-prs.md) — 跑起来看、前后对比图、撤掉修复看测试、查 CI 是否真跑、守卫管不到的地方
 - 🗄️ [历史 V1.0 规范（已过时，仅作老代码考古）](references/design-system.md)
