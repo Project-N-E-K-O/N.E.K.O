@@ -1,4 +1,4 @@
 {
-  "plugin.name": "GitHub PR",
+  "plugin.name": "Status de PR do GitHub",
   "plugin.description": "Consulta o estado de PRs, CI e revisões no GitHub."
 }

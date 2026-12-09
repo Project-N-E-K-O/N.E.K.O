@@ -1,4 +1,4 @@
 {
-  "plugin.name": "GitHub PR",
+  "plugin.name": "GitHub PR 状态",
   "plugin.description": "读取 GitHub 的 PR、CI 和评审状态。"
 }

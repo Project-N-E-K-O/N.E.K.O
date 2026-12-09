@@ -31,6 +31,7 @@ _PUSH = "plugin_sdk.main_agent.messages:push"
 
 # Reviewed classification: permission -> (level, background).
 _EXPECTED = {
+    "github_pr": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
     "lifekit": {_NET: ("require", False), _ENV: ("require", False), _FS_READ: ("require", False), _PUSH: ("ask", False)},
     "mcp_adapter": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
     "memo_reminder": {_PUSH: ("require", False)},
@@ -46,8 +47,8 @@ _EXPECTED = {
 _ALLOWED_POSSIBLE: dict[str, dict[str, list[tuple[str, str, str]]]] = {}
 
 # Declared uses the scan cannot see yet, as {plugin id: {permission, ...}}.
-# None at present.
-_ALLOWED_UNUSED: dict[str, set[str]] = {}
+# The GitHub CLI performs network calls in a child process, outside Python analysis.
+_ALLOWED_UNUSED: dict[str, set[str]] = {"github_pr": {_NET}}
 
 pytestmark = pytest.mark.plugin_unit
 

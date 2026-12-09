@@ -1,4 +1,4 @@
 {
-  "plugin.name": "GitHub PR",
+  "plugin.name": "GitHub PR ステータス",
   "plugin.description": "GitHub の PR、CI、レビューの状態を取得します。"
 }

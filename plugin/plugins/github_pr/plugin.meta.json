@@ -1,0 +1,156 @@
+{
+  "build_env": {
+    "arch": "AMD64",
+    "os": "win32",
+    "python": "3.11"
+  },
+  "entries": [
+    {
+      "auto_start": false,
+      "description": "",
+      "event_key": "github_pr.pr_read",
+      "event_type": "plugin_entry",
+      "id": "pr_read",
+      "input_schema": {
+        "properties": {
+          "head": {
+            "default": "",
+            "type": "string"
+          },
+          "trusted_only": {
+            "default": false,
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_schema": {},
+      "metadata": {
+        "agent_hidden": true,
+        "host_only": true
+      },
+      "model_validate": true,
+      "name": "pr_read",
+      "return_message": "",
+      "timeout": 25.0
+    }
+  ],
+  "entries_config_sha256": "",
+  "entry_methods": {
+    "pr_read": "pr_read"
+  },
+  "handlers": {
+    "github_pr.pr_read": {
+      "auto_start": false,
+      "description": "",
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "pr_read",
+      "input_schema": {
+        "properties": {
+          "head": {
+            "default": "",
+            "type": "string"
+          },
+          "trusted_only": {
+            "default": false,
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {
+        "agent_hidden": true,
+        "host_only": true
+      },
+      "model_validate": true,
+      "name": "pr_read",
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": 25.0
+    },
+    "github_pr:plugin_entry:pr_read": {
+      "auto_start": false,
+      "description": "",
+      "dynamic": false,
+      "enabled": true,
+      "event_type": "plugin_entry",
+      "extra": {},
+      "id": "pr_read",
+      "input_schema": {
+        "properties": {
+          "head": {
+            "default": "",
+            "type": "string"
+          },
+          "trusted_only": {
+            "default": false,
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "kind": "action",
+      "llm_result_fields": null,
+      "llm_result_schema": null,
+      "metadata": {
+        "agent_hidden": true,
+        "host_only": true
+      },
+      "model_validate": true,
+      "name": "pr_read",
+      "persist": null,
+      "quick_action": false,
+      "quick_action_config": {
+        "icon": null,
+        "priority": 0
+      },
+      "timeout": 25.0
+    }
+  },
+  "schema_version": 5,
+  "sdk_version": "0.1.0",
+  "source_bytes": 8952,
+  "source_files": [
+    "__init__.py",
+    "config.schema.json",
+    "i18n/en.json",
+    "i18n/es.json",
+    "i18n/ja.json",
+    "i18n/ko.json",
+    "i18n/pt.json",
+    "i18n/ru.json",
+    "i18n/zh-CN.json",
+    "i18n/zh-TW.json",
+    "plugin.toml"
+  ],
+  "source_sha256": "4e6c99c005119f593ac0c37100cce1054c70f47c3c36b543c29fb5073e1e97e2"
+}
