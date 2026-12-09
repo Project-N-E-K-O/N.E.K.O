@@ -1114,9 +1114,30 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     result['sync']['dormantEntries'] = [deepcopy(row) for row in previous_state.get('dormantEntries', [])
                                       if (row['kind'], row['subject'], row['id']) in pending]
 
+    def carry_target_votes(native, previous, meta, subject):
+        withdrawn = withdrawn_signal_votes(previous.get('_sync_metadata') or {}, meta)
+        if native is previous:
+            if not withdrawn:
+                return
+            # The projection can already match the merge while the retained native row still has a scoped proof.
+            saved = native['_sync_metadata']
+            saved['signalVotes'] = [v for v in saved['signalVotes'] if (v['subject'], v['factId']) not in withdrawn]
+        if previous.get('_local_fact_votes'):
+            remaining = {key: deepcopy(v) for key, v in previous['_local_fact_votes'].items()
+                         if (v.get('subject') or subject, v['id']) not in withdrawn}
+            if remaining:
+                native['_local_fact_votes'] = remaining
+            else:
+                native.pop('_local_fact_votes', None)
+
     def retained(kind, subject, value):
         native = value if isinstance(value, dict) else {'text': str(value)}
-        return (kind, subject, _entry_id(subject, native)) in pending
+        key = kind, subject, _entry_id(subject, native)
+        if key not in pending:
+            return False
+        if kind != 'fact' and private(native) and native.get('source') != 'character_card':
+            carry_target_votes(native, native, current[key]['metadata'], subject)
+        return True
 
     # Preserve native-only legacy flags; portable retirements follow their original wording.
     locally_retired = (
@@ -1377,11 +1398,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             _carried_fact_accounting(native, meta, incoming_fact_sources, withdrawn_facts, previous, shared_ids)
             result['reflections'].append(native)
         if merged and kind != 'fact' and previous.get('_local_fact_votes'):
-            withdrawn = withdrawn_signal_votes(previous.get('_sync_metadata') or {}, meta)
-            pending_votes = {key: deepcopy(v) for key, v in previous['_local_fact_votes'].items()
-                             if (v.get('subject') or subject, v['id']) not in withdrawn}
-            if pending_votes:
-                native['_local_fact_votes'] = pending_votes
+            carry_target_votes(native, previous, meta, subject)
     # A row left untouched may still rest on facts this document changed: one upgraded
     # to the user's own words, or withdrawn. Its counts follow the facts as they now stand.
     kept = [*result['reflections'], *(row for subject in SUBJECTS for row in result['persona'].get(subject, {}).get('facts', []))]

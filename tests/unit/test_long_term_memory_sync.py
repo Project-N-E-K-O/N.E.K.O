@@ -3610,6 +3610,8 @@ async def test_capture_withholds_scoped_vote_sources_and_pending_judgments(owner
 @pytest.mark.parametrize('same_id_independent', [False, True])
 @pytest.mark.parametrize('scoped_locally', [False, True])
 def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_id_independent, scoped_locally):
+    from memory.long_term_sync import acknowledge_fact_votes
+
     def vote(subject):
         return {'subject': subject, 'factId': 'f', 'sourceMessageIds': ['chat-' + subject]}
 
@@ -3629,8 +3631,8 @@ def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_i
         native['facts'][0]['scope'] = 'group:one'
         local = export_document(native, 2000)
         assert meta(local)['signalVotes'] == []
-        meta(remote)['reinforcement'] = 2
         if same_id_independent:
+            meta(remote)['reinforcement'] = 2
             meta(remote)['signalVotes'].append(vote('neko'))
         else:
             del meta(remote)['signalVotes']  # Old peer retains the bare ID.
@@ -3643,6 +3645,7 @@ def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_i
         assert meta(merged)['signalVotes'] == expected and meta(merged)['signalFactIds'] == ['f']
         native = import_document(merged, native, merged=True, published=remote, base_document=base)
         assert native['persona']['master']['facts'][0]['_sync_metadata']['signalVotes'] == expected
+        acknowledge_fact_votes(native, remote, base_document=base)
         base, local, remote = merged, export_document(native, 4000), deepcopy(merged)
         assert meta(local)['signalVotes'] == expected
 
