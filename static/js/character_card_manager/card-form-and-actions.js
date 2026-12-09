@@ -944,7 +944,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         if (form.inert || form.dataset.submitting === 'true') return;
         restoreYui.disabled = true;
         form.inert = true;
-        let restored = false;
+        let needsFreshForm = false;
         try {
             // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -958,22 +958,25 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (!recovery) { form._builtinRecoveryAvailable = false; refreshPersonalityDisplay(); return; }
             if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true, scrollMessage: true})) return;
             if (!form.isConnected) return;
-            const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
-                headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
-            if (!response.ok) throw new Error('character_profile_changed');
-            // Keep the old inputs fenced even when the refresh fails.
-            restored = true;
-            const refreshed = form.isConnected && await rebuildSavedCatgirlPanel(form, name);
-            if (!refreshed && form.isConnected) {
-                // Recovery succeeded. Close the stale editor so a later open can retry the read.
-                await closeCatgirlPanel();
+            // A dropped response or server failure can arrive after the card was written.
+            needsFreshForm = true;
+            try {
+                const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
+                    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
+                if (!response.ok) {
+                    // These two responses reject the request before the route changes the card.
+                    needsFreshForm = response.status !== 400 && response.status !== 409;
+                    throw new Error('character_profile_changed');
+                }
+            } finally {
+                if (needsFreshForm) await refreshCommittedCatgirlPanel(form, name);
             }
             if (typeof loadCharacterCards === 'function') await loadCharacterCards();
             if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
         } catch (_) {
             showMessage(window.t('character.personaPromptVersionSaveFailed'), 'error');
         } finally {
-            if (!restored) { form._profileWritesPaused = false; form.inert = false; }
+            if (!needsFreshForm) { form._profileWritesPaused = false; form.inert = false; }
             restoreYui.disabled = false;
         }
     });
@@ -2427,6 +2430,14 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
     }
 }
 
+// A form that may already have committed cannot be reused with its old fields or create action.
+async function refreshCommittedCatgirlPanel(form, catgirlName) {
+    if (!form.isConnected) return;
+    form.inert = true;
+    const rebuilt = await rebuildSavedCatgirlPanel(form, catgirlName);
+    if (!rebuilt && form.isConnected) await closeCatgirlPanel();
+}
+
 async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
     if (!container || !catgirlName) return false;
@@ -2737,7 +2748,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                 );
                 if (!makerWindow) {
                     await showAlertDialog(window.t ? window.t('character.cardMakerPopupBlocked') : '卡面制作页面未能自动打开，请允许浏览器弹窗后重试，或点击卡面区域手动打开。', { type: 'warning' });
-                    await rebuildSavedCatgirlPanel(form, catgirlName);
+                    await refreshCommittedCatgirlPanel(form, catgirlName);
                 } else {
                     closeCatgirlPanel();
                 }

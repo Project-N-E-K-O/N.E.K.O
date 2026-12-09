@@ -8,6 +8,10 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
+function committedPanelRefreshSource(src) {
+    return src.slice(src.indexOf('async function refreshCommittedCatgirlPanel'), src.indexOf('async function rebuildSavedCatgirlPanel'));
+}
+
 function createFakeElement(tag) {
     const el = {
         tagName: String(tag || 'div').toUpperCase(),
@@ -266,7 +270,7 @@ test('recovering a long card rebuilds the current form before another save', asy
         rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); return true; },
         loadCharacterCards: async () => calls.push('refresh'),
     };
-    const btn = vm.runInNewContext(action + '\nrestoreYui', context);
+    const btn = vm.runInNewContext(committedPanelRefreshSource(src) + action + '\nrestoreYui', context);
     await btn.listeners.click[0]();
     assert.deepEqual(calls, ['Postcard', 'refresh']);
     calls.length = 0;
@@ -313,4 +317,44 @@ test('recovery waits for an in-flight field save before fetching proof and unloc
     assert.deepEqual(calls, ['write']); assert.equal(form.inert, true);
     release({ok:false}); await saving; await recovering;
     assert.deepEqual(calls, ['write', 'preview']); assert.equal(form.inert, false); assert.equal(form._profileWritesPaused, false);
+});
+
+test('a lost recovery response reloads or closes the old editor, while an explicit rejection unlocks it', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
+    for (const [status, canRead] of [[0, true], [0, false], [503, false], [409, true]]) {
+        const form = {isConnected:true, dataset:{}}, calls = [];
+        const context = {form, setTimeout, name:'Postcard', document:{createElement:createFakeElement},
+            window:{t:key=>key}, showConfirmDialog:async()=>true, showMessage:()=>calls.push('error'),
+            fetch:async (_url, options) => {
+                if (options.method !== 'POST') return {json:async()=>({builtin_recovery:{text:'Old postcard', proof:'p'}})};
+                if (!status) throw new TypeError('Response lost');
+                return {ok:false, status};
+            },
+            rebuildSavedCatgirlPanel:async()=>{ assert.ok(form.inert); calls.push('read'); return canRead; },
+            closeCatgirlPanel:async()=>{ assert.ok(form.inert); calls.push('close'); },
+        };
+        const btn = vm.runInNewContext(committedPanelRefreshSource(src) + action + '\nrestoreYui', context);
+        await btn.listeners.click[0]();
+        const expected = status === 409 ? [] : canRead ? ['read'] : ['read', 'close'];
+        assert.deepEqual(calls.filter(call => call !== 'error'), expected);
+        assert.ok(calls.includes('error'));
+        assert.equal(form.inert, status !== 409);
+    }
+});
+
+test('a blocked card maker never leaves the successfully created postcard editable as a new character', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const start = src.indexOf('        if (isNew) {\n            const catgirlName = savedCatgirlName;');
+    const branch = src.slice(start, src.indexOf('        } else {\n            const container = form.parentNode;', start)) + '\n}';
+    for (const canRead of [false, true]) {
+        const form = {isConnected:true, dataset:{}}, calls = [];
+        const context = {isNew:true, form, savedCatgirlName:'Postcard', window:{}, URLSearchParams,
+            CHARACTER_MANAGER_CARD_MAKER_WINDOW_NAME:'maker', openManagedPopup:()=>null, showAlertDialog:async()=>{},
+            rebuildSavedCatgirlPanel:async (_form, name)=>{ assert.equal(name, 'Postcard'); calls.push('read'); return canRead; },
+            closeCatgirlPanel:async()=>{ assert.ok(form.inert); calls.push('close'); },
+        };
+        await vm.runInNewContext(committedPanelRefreshSource(src) + '(async () => {' + branch + '})()', context);
+        assert.deepEqual(calls, canRead ? ['read'] : ['read', 'close']);
+    }
 });
