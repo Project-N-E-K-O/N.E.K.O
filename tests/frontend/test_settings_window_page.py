@@ -499,6 +499,7 @@ def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_no
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_viewport_size({"width": 900, "height": 680})
+    page.clock.install()
     _serve(page)
     page.add_init_script("""
         window.__fakeHidden = true;
@@ -512,26 +513,39 @@ def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_no
     page.goto(PAGE_URL)
     page.wait_for_function("() => window.__shell && window.__shell.readyCalls === 1")
 
-    # 窗口尚未 show 时：处于 arming 暂缓态，外壳金边尚未提前播完，且内容保持可读不黑屏
+    # 窗口尚未 show 时：所有入场动画暂停在起始帧（不先全亮再骤暗），且面板保持 opacity: 1
     armed = page.evaluate("""() => {
         const frame = document.querySelector('.nk-set__frame');
         const panel = document.querySelector('.nk-set');
+        const section = document.querySelector('.nk-set__section:not([hidden])');
         return {
             arming: document.body.classList.contains('nk-settings-window--arming'),
             entered: document.body.classList.contains('nk-settings-window--entered'),
             afterAnim: getComputedStyle(frame, '::after').animationName,
+            afterPlayState: getComputedStyle(frame, '::after').animationPlayState,
+            panelPlayState: getComputedStyle(panel).animationPlayState,
+            panelFilter: getComputedStyle(panel).filter,
             panelOpacity: getComputedStyle(panel).opacity,
+            sectionPlayState: section ? getComputedStyle(section).animationPlayState : null,
         };
     }""")
-    assert armed == {"arming": True, "entered": False, "afterAnim": "none", "panelOpacity": "1"}
+    assert armed["arming"] is True
+    assert armed["entered"] is False
+    assert armed["afterAnim"] == "nk-edge-ignite-inset"
+    assert armed["afterPlayState"] == "paused"
+    assert armed["panelPlayState"] == "paused"
+    assert armed["panelFilter"] == "brightness(0.3)"
+    assert armed["panelOpacity"] == "1"
+    assert armed["sectionPlayState"] == "paused"
 
-    # 壳调用 win.show() 让窗口变为可见：立刻解除 arming 并从 0% 起播内发光金边
+    # 壳调用 win.show() 让窗口变为可见：立刻解除 arming 并恢复播放内发光金边
     page.evaluate("""() => {
         window.__fakeHidden = false;
         document.dispatchEvent(new Event('visibilitychange'));
     }""")
     released = page.evaluate("""async () => {
         const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
         const anim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
         if (anim) {
             await anim.ready;
@@ -540,18 +554,19 @@ def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_no
         return {
             arming: document.body.classList.contains('nk-settings-window--arming'),
             entered: document.body.classList.contains('nk-settings-window--entered'),
-            afterAnim: getComputedStyle(frame, '::after').animationName,
+            afterPlayState: getComputedStyle(frame, '::after').animationPlayState,
+            panelPlayState: getComputedStyle(panel).animationPlayState,
             startTime: anim ? anim.startTime : null,
         };
     }""")
     assert released["arming"] is False
     assert released["entered"] is True
-    assert released["afterAnim"] == "nk-edge-ignite-inset"
+    assert released["afterPlayState"] == "running"
+    assert released["panelPlayState"] == "running"
     assert released["startTime"] is not None
 
     # 同主题后台快照推送不得重新挂回 arming 或重启外壳金边动画
     page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=True, appearanceMode="dark"))
-    page.wait_for_timeout(50)
     after_push = page.evaluate("""() => {
         const frame = document.querySelector('.nk-set__frame');
         const anim = frame.getAnimations({ subtree: true }).find((a) => a.animationName === 'nk-edge-ignite-inset');
@@ -564,6 +579,22 @@ def test_hidden_window_arms_enter_motion_until_visible_and_snapshot_push_does_no
     assert after_push["arming"] is False
     assert after_push["sameInstance"] is True
     assert after_push["startTime"] == released["startTime"]
+
+    # 首次入场落定（--settled）后在窗口内切换主题：不再重播整窗暗处显影或外壳闪烁
+    page.clock.fast_forward(1500)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is True
+    page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=False, appearanceMode="light"))
+    page.evaluate("(next) => window.__shell.push(next)", _snapshot(darkMode=True, appearanceMode="dark"))
+    settled_after_switch = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        return {
+            afterAnim: getComputedStyle(frame, '::after').animationName,
+            panelAnim: getComputedStyle(panel).animationName,
+            panelFilter: getComputedStyle(panel).filter,
+        };
+    }""")
+    assert settled_after_switch == {"afterAnim": "none", "panelAnim": "none", "panelFilter": "none"}
     assert errors == []
 
 
@@ -572,6 +603,7 @@ def test_hidden_window_enter_fallback_timer_releases_if_visibility_event_is_miss
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_viewport_size({"width": 900, "height": 680})
+    page.clock.install()
     _serve(page)
     page.add_init_script("""
         Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
@@ -583,6 +615,65 @@ def test_hidden_window_enter_fallback_timer_releases_if_visibility_event_is_miss
     assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
 
     # 即使始终没收到 visibilitychange / focus，兜底定时器也必须释放暂缓态
-    page.wait_for_function("() => document.body.classList.contains('nk-settings-window--entered')", timeout=2000)
+    page.clock.fast_forward(500)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
     assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is False
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_unfocused_initially_painted_window_waits_for_focus_and_replays_shell_only_after_late_focus(page: Page) -> None:
+    # 模拟 Electron 默认 paintWhenInitiallyHidden:true 下的窗口：document.hidden === false 但尚未获焦
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_viewport_size({"width": 900, "height": 680})
+    page.clock.install()
+    _serve(page)
+    page.add_init_script("""
+        window.__fakeFocused = false;
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.hasFocus = () => window.__fakeFocused;
+    """)
+    page.add_init_script(f"({FAKE_BRIDGE})({json.dumps(_snapshot(darkMode=True, appearanceMode='dark'))})")
+    page.goto(PAGE_URL)
+    page.wait_for_function("() => window.__shell && window.__shell.readyCalls === 1")
+
+    # 200ms 时仍低于 300ms 未获焦兜底：保持暂停态等待真实 focus
+    page.clock.fast_forward(200)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is True
+
+    # 超过 300ms 仍未获焦：走兜底先解除暂停；但短窗口期内首次真正获焦应只补播外壳金边与标题流光，不把面板再压暗
+    page.clock.fast_forward(150)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--arming')") is False
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--entered')") is True
+
+    page.evaluate("""() => {
+        window.__fakeFocused = true;
+        window.dispatchEvent(new Event('focus'));
+    }""")
+    replayed = page.evaluate("""() => {
+        const frame = document.querySelector('.nk-set__frame');
+        const panel = document.querySelector('.nk-set');
+        const titlebar = document.querySelector('.nk-set .nk-titlebar');
+        return {
+            reigniting: document.body.classList.contains('nk-settings-window--reigniting'),
+            afterAnim: getComputedStyle(frame, '::after').animationName,
+            titleAnim: getComputedStyle(titlebar, '::after').animationName,
+            panelAnim: getComputedStyle(panel).animationName,
+            panelFilter: getComputedStyle(panel).filter,
+        };
+    }""")
+    assert replayed == {
+        "reigniting": True,
+        "afterAnim": "nk-edge-ignite-inset",
+        "titleAnim": "nk-streak",
+        "panelAnim": "none",
+        "panelFilter": "none",
+    }
+
+    # 补播播完落定后清理 --reigniting 并挂上 --settled
+    page.clock.fast_forward(1500)
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--reigniting')") is False
+    assert page.evaluate("document.body.classList.contains('nk-settings-window--settled')") is True
     assert errors == []

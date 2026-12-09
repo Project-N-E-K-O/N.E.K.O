@@ -22,10 +22,15 @@
     const PREFIX = 'settings';
     const I18N_WAIT_MS = 2500;
     const ENTER_HIDDEN_FALLBACK_MS = 450;
-    const ENTER_UNFOCUSED_FALLBACK_MS = 120;
+    const ENTER_UNFOCUSED_FALLBACK_MS = 300;
     const ENTER_VISIBLE_FALLBACK_MS = 60;
+    const ENTER_SETTLE_MS = 1400;
+    const ENTER_REPLAY_WINDOW_MS = 2500;
     const ARMING_CLASS = 'nk-settings-window--arming';
     const ENTERED_CLASS = 'nk-settings-window--entered';
+    const SETTLED_CLASS = 'nk-settings-window--settled';
+    const REIGNITING_CLASS = 'nk-settings-window--reigniting';
+    const REIGNITING_RESET_CLASS = 'nk-settings-window--reigniting-reset';
 
     const bridge = window.nekoDesktopSettings;
     const state = { provider: null, sectionRequest: null, section: null, closing: false, started: false, enterDisarm: null };
@@ -77,14 +82,16 @@
     }
 
     // 壳在 show:false 隐藏态下建好页面，收到 ready() 才显示窗口。
-    // 先暂缓外壳金边/斜光、暗处显影与标题流光，等窗口真正可见或获焦时再统一从 0% 起播一次；
-    // 每条等待路径都配超时兜底（防止后台窗口或特殊平台漏事件），且只在首次上屏触发，后续推快照不重播。
+    // 先将外壳金边/斜光、暗处显影、标题流光与首屏分区卡片暂停在起始帧（不跳回全亮、不黑屏），
+    // 等窗口真正可见或获焦时恢复播放；若因慢机或延迟获焦先触发超时兜底，仍在短窗口内保留一次首次上屏补播
+    // （仅补播外壳光效与标题流光，不重新压暗已亮起的面板）。播完落定后挂 --settled，后续切主题或推快照不再重播。
     function armInitialEnter() {
         const body = document.body;
         if (!body) return;
-        body.classList.remove(ENTERED_CLASS);
+        body.classList.remove(ENTERED_CLASS, SETTLED_CLASS, REIGNITING_CLASS, REIGNITING_RESET_CLASS);
         if (prefersReducedMotion()) {
             body.classList.remove(ARMING_CLASS);
+            body.classList.add(ENTERED_CLASS, SETTLED_CLASS);
             return;
         }
         body.classList.add(ARMING_CLASS);
@@ -98,14 +105,18 @@
             state.enterDisarm = null;
         }
         if (prefersReducedMotion()) {
-            body.classList.remove(ARMING_CLASS);
-            body.classList.add(ENTERED_CLASS);
+            body.classList.remove(ARMING_CLASS, REIGNITING_CLASS, REIGNITING_RESET_CLASS);
+            body.classList.add(ENTERED_CLASS, SETTLED_CLASS);
             return;
         }
         let released = false;
+        let replayed = false;
         let timerId = null;
+        let settleTimerId = null;
+        let replayExpireTimerId = null;
         let rafId = null;
-        const cleanup = () => {
+
+        const clearInitialWait = () => {
             if (timerId !== null) {
                 clearTimeout(timerId);
                 timerId = null;
@@ -114,40 +125,98 @@
                 window.cancelAnimationFrame(rafId);
                 rafId = null;
             }
-            document.removeEventListener('visibilitychange', onVisibilityChange);
-            window.removeEventListener('focus', release);
+            document.removeEventListener('visibilitychange', onInitialVisibilityChange);
+            window.removeEventListener('focus', onInitialFocus);
         };
-        const release = () => {
+
+        const clearReplayWait = () => {
+            if (replayExpireTimerId !== null) {
+                clearTimeout(replayExpireTimerId);
+                replayExpireTimerId = null;
+            }
+            document.removeEventListener('visibilitychange', onLatePresentVisibility);
+            window.removeEventListener('focus', onLatePresent);
+        };
+
+        const cleanupAll = () => {
+            clearInitialWait();
+            clearReplayWait();
+            if (settleTimerId !== null) {
+                clearTimeout(settleTimerId);
+                settleTimerId = null;
+            }
+        };
+
+        const scheduleSettle = () => {
+            if (settleTimerId !== null) clearTimeout(settleTimerId);
+            settleTimerId = setTimeout(() => {
+                settleTimerId = null;
+                body.classList.remove(REIGNITING_CLASS, REIGNITING_RESET_CLASS);
+                body.classList.add(SETTLED_CLASS);
+            }, ENTER_SETTLE_MS);
+        };
+
+        const onLatePresent = () => {
+            if (replayed || document.hidden) return;
+            replayed = true;
+            clearReplayWait();
+            if (prefersReducedMotion()) {
+                body.classList.add(SETTLED_CLASS);
+                return;
+            }
+            // 仅重置并补播外壳光效与标题流光，保持 .nk-set 常亮不闪烁
+            body.classList.remove(SETTLED_CLASS);
+            body.classList.add(REIGNITING_CLASS, REIGNITING_RESET_CLASS);
+            void body.offsetWidth;
+            body.classList.remove(REIGNITING_RESET_CLASS);
+            scheduleSettle();
+        };
+
+        const onLatePresentVisibility = () => {
+            if (!document.hidden) onLatePresent();
+        };
+
+        const release = (viaFallback) => {
             if (released) return;
             released = true;
-            cleanup();
-            state.enterDisarm = null;
-            // 强制提交暂缓态样式，确保移除 arming 类后三段入场动画在同一帧从 0% 起跑
-            void body.offsetWidth;
+            clearInitialWait();
             body.classList.remove(ARMING_CLASS);
             body.classList.add(ENTERED_CLASS);
+            scheduleSettle();
+
+            const hasFocusNow = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+            if (viaFallback && (document.hidden || !hasFocusNow)) {
+                document.addEventListener('visibilitychange', onLatePresentVisibility);
+                window.addEventListener('focus', onLatePresent);
+                replayExpireTimerId = setTimeout(clearReplayWait, ENTER_REPLAY_WINDOW_MS);
+            }
         };
-        const onVisibilityChange = () => {
-            if (!document.hidden) release();
+
+        const onInitialVisibilityChange = () => {
+            if (!document.hidden) release(false);
         };
-        state.enterDisarm = cleanup;
+        const onInitialFocus = () => {
+            release(false);
+        };
+
+        state.enterDisarm = cleanupAll;
 
         if (document.hidden) {
-            document.addEventListener('visibilitychange', onVisibilityChange);
-            window.addEventListener('focus', release);
-            timerId = setTimeout(release, ENTER_HIDDEN_FALLBACK_MS);
+            document.addEventListener('visibilitychange', onInitialVisibilityChange);
+            window.addEventListener('focus', onInitialFocus);
+            timerId = setTimeout(() => release(true), ENTER_HIDDEN_FALLBACK_MS);
             return;
         }
         const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
         if (!focused) {
-            window.addEventListener('focus', release);
-            timerId = setTimeout(release, ENTER_UNFOCUSED_FALLBACK_MS);
+            window.addEventListener('focus', onInitialFocus);
+            timerId = setTimeout(() => release(true), ENTER_UNFOCUSED_FALLBACK_MS);
             return;
         }
         if (typeof window.requestAnimationFrame === 'function') {
-            rafId = window.requestAnimationFrame(release);
+            rafId = window.requestAnimationFrame(() => release(false));
         }
-        timerId = setTimeout(release, ENTER_VISIBLE_FALLBACK_MS);
+        timerId = setTimeout(() => release(false), ENTER_VISIBLE_FALLBACK_MS);
     }
 
     function open(section) {

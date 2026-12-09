@@ -53,13 +53,34 @@ body.nk-settings-window .nk-set {
   animation-timing-function: ease-out;
   animation-delay: var(--nk-rise-delay, 0ms);
   animation-fill-mode: backwards;
+  animation-play-state: running;
 }
 
-/* 窗口在隐藏态（show:false）建 DOM 时先暂缓外壳/暗处显影/标题流光，等真正上屏再起播，
-   避免金边点燃峰值（22%）在窗口尚未显示时就提前播完；等待期间不隐藏内容，防止事件丢失导致黑屏 */
+/* 窗口在隐藏态（show:false）建 DOM 时把各段入场动画暂停在起始帧，等真正上屏再恢复播放：
+   - 夜间 .nk-set 停在 nk-ignite 起始暗态，避免先全亮绘制一帧再骤暗到 30% 亮度的闪烁；
+   - 外壳金边/斜光、标题流光与首屏分区卡片同步停在 0%，上屏同一帧齐步起播。 */
 body.nk-settings-window.nk-settings-window--arming .nk-set__frame::after,
 body.nk-settings-window.nk-settings-window--arming .nk-set,
-body.nk-settings-window.nk-settings-window--arming .nk-set .nk-titlebar::after {
+body.nk-settings-window.nk-settings-window--arming .nk-set .nk-titlebar::after,
+body.nk-settings-window.nk-settings-window--arming .nk-set__section,
+body.nk-settings-window.nk-settings-window--arming .nk-set__cards > * {
+  animation-play-state: paused;
+}
+
+/* 首次入场播完落定后关闭窗口级入场动画，避免用户在已打开的独立窗口内切换日夜主题时整窗再次变暗或重闪 */
+body.nk-settings-window.nk-settings-window--settled .nk-set__frame::after,
+body.nk-settings-window.nk-settings-window--settled .nk-set,
+body.nk-settings-window.nk-settings-window--settled .nk-set .nk-titlebar::after {
+  animation: none;
+}
+
+/* 若走超时兜底提前播完后窗口才首次真正上屏获焦，仅补播一次外壳金边/斜光与标题流光，不再把已亮起的面板重新压暗 */
+body.nk-settings-window.nk-settings-window--reigniting .nk-set {
+  animation: none;
+}
+
+body.nk-settings-window.nk-settings-window--reigniting-reset .nk-set__frame::after,
+body.nk-settings-window.nk-settings-window--reigniting-reset .nk-set .nk-titlebar::after {
   animation: none;
 }
 
