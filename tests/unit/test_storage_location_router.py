@@ -18,7 +18,7 @@ from main_routers.shared_state import init_shared_state
 from utils.cloudsave_runtime import CLOUDSAVE_DISABLED_ENV, ROOT_MODE_MAINTENANCE_READONLY
 from utils import native_directory
 from utils import storage_location_bootstrap as storage_location_bootstrap_module
-from utils.config_manager import ConfigManager
+from utils.config_manager import ConfigManager, reset_config_manager_cache
 from utils.config_manager import storage_roots as storage_roots_module
 from utils.storage_layout import resolve_storage_layout
 from utils.storage_migration import (
@@ -29,10 +29,10 @@ from utils.storage_migration import (
     save_storage_migration,
 )
 from utils.storage_policy import (
-    compute_anchor_root,
     get_storage_policy_path,
     load_storage_policy,
     normalize_runtime_root,
+    resolve_anchor_root,
     save_storage_policy,
 )
 from utils import file_utils as file_utils_module
@@ -698,6 +698,170 @@ def _build_client(config_manager, *, request_app_shutdown=None, release_storage_
     app = FastAPI()
     app.include_router(storage_location_router_module.router)
     return TestClient(app)
+
+
+@pytest.fixture
+def storage_launch_environment(monkeypatch):
+    reset_config_manager_cache()
+    # Track the launcher's env writes even for values absent at test entry.
+    for name in ("NEKO_RUNTIME_STATE_DIR", "NEKO_STORAGE_SELECTED_ROOT",
+                 "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_RUNTIME_LAYOUT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
+        monkeypatch.setenv(name, "")
+    try:
+        yield
+    finally:
+        reset_config_manager_cache()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "standard_parts",
+    [("AppData", "Local"), ("Library", "Application Support")],
+    ids=["windows-path", "macos-path"],
+)
+@pytest.mark.parametrize("isolated", [False, True], ids=["ordinary", "isolated"])
+def test_storage_routes_use_the_same_anchor_as_startup(
+    tmp_path, monkeypatch, storage_launch_environment, standard_parts, isolated,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard_parent = tmp_path.joinpath(*standard_parts)
+    system_anchor = standard_parent / "N.E.K.O"
+    source_root = tmp_path / "profile" / "N.E.K.O" if isolated else system_anchor
+    target_root = tmp_path / "target" / "N.E.K.O"
+    marker = source_root / "config" / "characters.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime") if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(source_root) if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(source_root) if isolated else "")
+    monkeypatch.setenv("NEKO_STORAGE_CLOUDSAVE_ROOT", "")
+
+    launcher._resolve_storage_layout_for_launch()
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    shutdown_calls = []
+
+    with _build_client(manager, request_app_shutdown=lambda: shutdown_calls.append(True)) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["selection_required"]
+        assert bootstrap["anchor_root"] == str(source_root)
+        confirm = client.post("/api/storage/location/select", json={
+            "selected_root": str(source_root),
+            "selection_source": "current",
+        })
+        assert confirm.json()["ok"], confirm.json()
+        assert (source_root / "state" / "storage_policy.json").is_file()
+        assert client.get("/api/storage/location/status").json()["ready"]
+
+        selection = {"selected_root": str(target_root), "selection_source": "recommended"}
+        assert client.post("/api/storage/location/preflight", json=selection).json()["permission_ok"]
+        assert client.post("/api/storage/location/select", json=selection).json()["result"] == "restart_required"
+        response = client.post("/api/storage/location/restart", json=selection)
+        assert response.json()["result"] == "restart_initiated", response.json()
+        assert client.get("/api/storage/location/status").json()["blocking_reason"] == "migration_pending"
+
+    assert shutdown_calls == [True]
+    assert (source_root / "state" / "storage_migration.json").is_file()
+    result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["completed"] is True, result
+    assert result["layout"]["selected_root"] == str(target_root)
+    assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
+
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["anchor_root"] == str(source_root)
+        assert bootstrap["selection_required"] is False
+    if isolated:
+        assert not (system_anchor / "state").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("use_runtime_lock", [False, True], ids=["ordinary", "runtime-lock-only"])
+def test_migration_keeps_policy_and_instance_anchors_distinct(
+    tmp_path, monkeypatch, storage_launch_environment, use_runtime_lock,
+):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard_parent = tmp_path / "standard"
+    source_root = standard_parent / "N.E.K.O"
+    state_anchor = tmp_path / "other-anchor"
+    target_root = tmp_path / "target" / "N.E.K.O"
+    policy_path = source_root / "state" / "storage_policy.json"
+    cloudsave_root = state_anchor / "cloudsave"
+    cloudsave_manifest = cloudsave_root / "manifest.json"
+    marker = source_root / "config" / "characters.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+    atomic_write_json(policy_path, {
+        "anchor_root": str(state_anchor),
+        "selected_root": str(source_root),
+        "first_run_completed": True,
+    })
+    atomic_write_json(cloudsave_manifest, {"test_instance": "original"})
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    if use_runtime_lock:
+        monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime-lock"))
+
+    first_layout = launcher._resolve_storage_layout_for_launch()["layout"]
+    assert first_layout["anchor_root"] == str(state_anchor)
+    assert first_layout["policy_anchor_root"] == str(source_root)
+    assert first_layout["cloudsave_root"] == str(cloudsave_root)
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        reserved = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(policy_path.parent / "reserved"),
+            "selection_source": "recommended",
+        })
+        assert reserved.json()["error_code"] == "selected_root_inside_state"
+        assert client.post("/api/storage/location/select", json={
+            "selected_root": str(source_root),
+            "selection_source": "current",
+        }).json()["ok"]
+        selection = {"selected_root": str(target_root), "selection_source": "recommended"}
+        assert client.post("/api/storage/location/select", json=selection).json()["result"] == "restart_required"
+        assert client.post("/api/storage/location/restart", json=selection).json()["result"] == "restart_initiated"
+
+    assert (state_anchor / "state" / "storage_migration.json").is_file()
+    assert (state_anchor / "state" / "root_state.json").is_file()
+    result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["attempted"] is True, result
+    assert result["migration_result"]["completed"] is True, result
+    assert result["layout"]["selected_root"] == str(target_root)
+    assert result["layout"]["anchor_root"] == str(state_anchor)
+    assert result["layout"]["policy_anchor_root"] == str(source_root)
+    assert result["layout"]["cloudsave_root"] == str(cloudsave_root)
+    assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["anchor_root"] == str(state_anchor)
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["selected_root"] == str(target_root)
+    assert not (state_anchor / "state" / "storage_policy.json").exists()
+    assert not (source_root / "state" / "storage_migration.json").exists()
+
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert restarted["migration_result"]["attempted"] is False
+    assert restarted["layout"]["selected_root"] == str(target_root)
+    assert restarted["layout"]["policy_anchor_root"] == str(source_root)
+    reloaded_manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert reloaded_manager.cloudsave_manifest_path == cloudsave_manifest
+    assert json.loads(reloaded_manager.cloudsave_manifest_path.read_text(encoding="utf-8")) == {
+        "test_instance": "original",
+    }
+    assert not (source_root / "cloudsave").exists()
+    assert not (target_root / "cloudsave").exists()
+    with _build_client(reloaded_manager) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["anchor_root"] == str(state_anchor)
+        assert bootstrap["cloudsave_root"] == str(cloudsave_root)
+        assert bootstrap["selection_required"] is False
+        assert client.get("/api/storage/location/status").json()["ready"]
 
 
 @pytest.mark.unit
@@ -2285,7 +2449,7 @@ def test_storage_location_select_current_root_rolls_back_when_persist_write_fail
 def _route_anchor_root(config_manager):
     """Compute anchor_root the way the route does, so assertions target the path the endpoint really uses."""
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
-    return compute_anchor_root(config_manager, current_root=current_root)
+    return resolve_anchor_root(config_manager, current_root=current_root)
 
 
 @pytest.mark.unit

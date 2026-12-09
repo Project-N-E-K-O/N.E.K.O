@@ -91,6 +91,7 @@ from plugin.logging_layout import sanitize_log_identifier as _sanitize_plugin_id
 def _resolve_current_storage_layout() -> dict[str, Any]:
     from utils.config_manager import get_config_manager
     from utils.storage_layout import build_storage_layout
+    from utils.storage_policy import resolve_policy_anchor_root
 
     # The launcher has already selected the runtime layout. Reading the default
     # policy again can redirect an isolated or recovering instance's plugins.
@@ -99,6 +100,7 @@ def _resolve_current_storage_layout() -> dict[str, Any]:
         selected_root=manager.app_docs_dir,
         anchor_root=manager.anchor_root,
         source="active_runtime",
+        policy_anchor_root=resolve_policy_anchor_root(manager),
     )
 
 
