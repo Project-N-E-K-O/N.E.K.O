@@ -35,7 +35,8 @@ const isServerLog = computed(() => pluginId.value === '_server')
 
 <style scoped>
 .logs-page {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
   /* 面板用 height:100% 填满容器：这里提供确定高度（理由见 utils/constants.ts） */
   height: 100%;
   display: flex;
@@ -76,6 +77,12 @@ const isServerLog = computed(() => pluginId.value === '_server')
   letter-spacing: var(--nk-type-page-title-track);
   color: var(--nk-ink);
   min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .logs-page {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>
 

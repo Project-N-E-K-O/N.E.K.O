@@ -190,12 +190,16 @@ watch(locale, () => {
 .adapter-ui--focused :deep(.el-card__header) { display: none; }
 .adapter-ui--focused :deep(.el-card__body) { padding: 0; }
 .adapter-ui {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
   /* 插件 UI frame 用 height:100% 填满容器：这里提供确定高度（理由见 utils/constants.ts） */
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: v-bind('PANEL_HOST_MIN_HEIGHT');
+}
+.adapter-ui.adapter-ui--focused {
+  padding: 0;
 }
 
 .adapter-ui :deep(.el-card) {
@@ -253,5 +257,11 @@ watch(locale, () => {
   gap: var(--nk-s-3);
   color: var(--nk-ink-2);
   font-size: var(--nk-fs-sm);
+}
+
+@media (max-width: 640px) {
+  .adapter-ui:not(.adapter-ui--focused) {
+    padding: var(--content-padding-compact);
+  }
 }
 </style>

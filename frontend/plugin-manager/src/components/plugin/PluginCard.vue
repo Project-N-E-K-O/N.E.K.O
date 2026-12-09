@@ -25,15 +25,12 @@
         </div>
         <div class="plugin-statuses">
           <StatusIndicator :status="plugin.status || 'stopped'" />
-          <PluginAutoStartBadge v-if="plugin.autoStart === true" />
-          <el-tag
+          <span
             v-if="isPartlyUnconfirmed(plugin.consent)"
-            size="small"
-            type="info"
-            effect="plain"
+            class="plugin-partial-note"
             :title="t('pluginConsent.findings.partialTagHint')"
             data-testid="plugin-blind-spots"
-          >{{ t('pluginConsent.findings.partialTag') }}</el-tag>
+          >{{ t('pluginConsent.findings.partialTag') }}</span>
         </div>
       </header>
 
@@ -53,15 +50,18 @@
 
       <footer class="plugin-card-footer" data-reflow="bottom">
         <div class="plugin-card-footer__main">
-          <el-tag size="small" type="info" class="plugin-version-tag" :title="`v${plugin.version}`">
+          <span class="plugin-version-tag" :title="`v${plugin.version}`">
             <span class="plugin-version-tag__label">v{{ plugin.version }}</span>
-          </el-tag>
+          </span>
+          <span v-if="hasVisibleSource" class="plugin-meta-sep" aria-hidden="true">·</span>
           <SourceTag
             :source="plugin.install_source?.source"
             :registry-source="plugin.source"
             :has-update="hasUpdate"
             compact
           />
+          <span v-if="plugin.autoStart === true" class="plugin-meta-sep" aria-hidden="true">·</span>
+          <PluginAutoStartBadge v-if="plugin.autoStart === true" />
         </div>
         <el-button
           v-if="availableUiAction"
@@ -72,7 +72,10 @@
           type="primary"
           plain
           @click.stop="$emit('open-ui', availableUiAction)"
-        >{{ t('plugins.ui.open') }}</el-button>
+        >
+          <span>{{ t('plugins.ui.open') }}</span>
+          <ArrowRight class="plugin-ui-action__arrow" aria-hidden="true" />
+        </el-button>
       </footer>
     </div>
   </article>
@@ -81,6 +84,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ArrowRight } from '@element-plus/icons-vue'
 import StatusIndicator from '@/components/common/StatusIndicator.vue'
 import PluginAutoStartBadge from './PluginAutoStartBadge.vue'
 import PluginMetricsInline from '@/components/plugin/PluginMetricsInline.vue'
@@ -142,6 +146,11 @@ const latestVersion = computed<string | null>(() => {
   const detail = src.source_detail as PluginInstallSourceDetailMarket | null
   if (!detail?.plugin_market_id) return null
   return marketVersions.latest(detail.plugin_market_id, detail.channel)
+})
+
+const hasVisibleSource = computed<boolean>(() => {
+  const source = props.plugin.source === 'project' ? 'project' : props.plugin.install_source?.source
+  return Boolean(source && source !== 'unknown')
 })
 
 const hasUpdate = computed<boolean>(() => {
@@ -286,6 +295,18 @@ const hasUpdate = computed<boolean>(() => {
   overflow-wrap: anywhere;
 }
 
+.plugin-partial-note {
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.plugin-partial-note::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
+}
+
 .plugin-identity {
   max-width: 100%;
   color: var(--nk-ink-2);
@@ -351,10 +372,18 @@ const hasUpdate = computed<boolean>(() => {
 .plugin-card-footer__main {
   display: flex;
   align-items: center;
-  gap: 4px 8px;
+  gap: 2px 6px;
   flex-wrap: wrap;
   min-width: 0;
   max-width: 100%;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.plugin-meta-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
 }
 
 .plugin-ui-action {
@@ -376,30 +405,102 @@ const hasUpdate = computed<boolean>(() => {
 
 .plugin-ui-action :deep(> span) {
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
-.plugin-version-tag,
-.plugin-card-footer :deep(.source-tag),
-.plugin-statuses :deep(.status-tag) {
+.plugin-ui-action__arrow {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+/* 去胶囊化纯排版元信息条：版本号、来源、自动启动与有新版本共用 22px 行高，零边框零药丸底色。 */
+.plugin-version-tag {
+  display: inline-flex;
+  align-items: center;
   max-width: 100%;
-  height: auto;
   min-height: var(--plugin-card-control-height);
-  padding-block: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  letter-spacing: 0;
   line-height: 1.4;
   white-space: normal;
 }
 
-.plugin-version-tag {
-  font-family: var(--nk-font-mono);
-  letter-spacing: 0;
-}
-
-.plugin-version-tag,
-.plugin-version-tag :deep(.el-tag__content),
 .plugin-version-tag__label {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.plugin-card-footer :deep(.source-tag-group) {
+  gap: 2px 6px;
+}
+
+.plugin-card-footer :deep(.source-tag) {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: auto;
+  min-height: var(--plugin-card-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.4;
+  white-space: normal;
+  overflow: visible;
+}
+
+.plugin-card-footer :deep(.source-tag--channel .source-tag__icon) {
+  display: none;
+}
+
+.plugin-card-footer :deep(.source-tag--update) {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+}
+
+.plugin-card-footer :deep(.source-tag--update::before) {
+  content: "·";
+  margin-right: 6px;
+  color: var(--nk-ink-3);
+  font-weight: 400;
+}
+
+.plugin-card-footer :deep(.source-tag--update .source-tag__icon) {
+  margin-right: 2px;
+  font-size: 12px;
+}
+
+.plugin-card-footer :deep(.plugin-start-mode) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  min-height: var(--plugin-card-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.4;
+}
+
+.plugin-card-footer :deep(.plugin-start-mode__icon) {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

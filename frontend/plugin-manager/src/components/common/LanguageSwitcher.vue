@@ -78,12 +78,8 @@ function handleCommand(command: LocaleSetting) {
 </script>
 
 <style scoped>
-.language-trigger {
-  color: var(--nk-ink-2);
-}
-
 .language-icon {
-  font: 500 var(--nk-fs-xs) / 1 var(--nk-font);
+  font: 500 var(--nk-fs-sm) / 1 var(--nk-font);
   letter-spacing: 0;
   color: inherit;
   text-box: trim-both cap alphabetic;

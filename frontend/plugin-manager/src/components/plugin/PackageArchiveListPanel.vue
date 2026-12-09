@@ -1,31 +1,46 @@
 <template>
-  <el-card class="result-card">
-    <template #header>
-      <div class="card-header">
-        <span>本地包</span>
-        <div class="package-header-actions">
-          <el-radio-group
-            :model-value="packageFilterType"
-            size="small"
-            class="wb-segmented"
-            @update:model-value="$emit('update:packageFilterType', $event)"
-          >
-            <el-radio-button label="all">全部</el-radio-button>
-            <el-radio-button label="plugin">插件包</el-radio-button>
-            <el-radio-button label="bundle">整合包</el-radio-button>
-          </el-radio-group>
-          <el-tag size="small" type="info">{{ totalCount }}</el-tag>
-          <el-button size="small" :loading="loading" @click="$emit('refresh')">刷新</el-button>
-        </div>
+  <section class="archive-section">
+    <header class="archive-header">
+      <div class="archive-header__title-group">
+        <h3 class="archive-header__title nk-capbox">
+          {{ t('packageManager.localPackages') }}
+        </h3>
+        <span class="archive-header__count nk-capbox--small">{{ totalCount }}</span>
       </div>
-    </template>
+
+      <div class="archive-header__actions">
+        <div
+          class="archive-filter-tabs"
+          role="group"
+          :aria-label="t('packageManager.filterPackages')"
+        >
+          <button
+            v-for="tab in filterTabs"
+            :key="tab.value"
+            type="button"
+            class="archive-filter-tab"
+            :class="{ 'is-active': packageFilterType === tab.value }"
+            :aria-pressed="packageFilterType === tab.value"
+            @click="$emit('update:packageFilterType', tab.value)"
+          >
+            {{ tab.label }}
+          </button>
+        </div>
+
+        <el-button size="small" text :loading="loading" @click="$emit('refresh')">
+          {{ t('common.refresh') }}
+        </el-button>
+      </div>
+    </header>
 
     <div v-if="targetDir" class="package-list-meta">
-      <span class="package-list-meta__label">目录</span>
+      <span class="package-list-meta__label">{{ t('packageManager.dirLabel') }}</span>
       <span class="package-list-meta__value">{{ targetDir }}</span>
     </div>
 
-    <el-empty v-if="!loading && packages.length === 0" description="没有匹配的本地包" />
+    <p v-if="!loading && packages.length === 0" class="archive-empty">
+      {{ t('packageManager.emptyArchives') }}
+    </p>
 
     <div v-else class="package-list">
       <TransitionGroup name="pkg-item" tag="div" class="package-list__inner">
@@ -41,35 +56,43 @@
           @keydown.enter.prevent="$emit('select', pkg)"
           @keydown.space.prevent="$emit('select', pkg)"
         >
-        <div class="package-list-item__main">
-          <div class="package-list-item__title">
+          <div class="package-list-item__main">
             <div class="package-list-item__name">{{ pkg.name }}</div>
-            <el-tag size="small" effect="plain" :type="packageTagType(pkg)">
-              {{ packageLabel(pkg) }}
-            </el-tag>
+            <div class="package-list-item__meta">
+              <span class="package-list-item__kind">{{ packageLabel(pkg) }}</span>
+              <span>{{ formatSize(pkg.size_bytes) }}</span>
+              <span>{{ formatTime(pkg.modified_at) }}</span>
+            </div>
           </div>
-          <div class="package-list-item__meta">
-            <span>{{ formatSize(pkg.size_bytes) }}</span>
-            <span>{{ formatTime(pkg.modified_at) }}</span>
-          </div>
-        </div>
 
-        <div class="package-list-item__actions">
-          <el-button size="small" @click.stop="$emit('inspect', pkg)">检查</el-button>
-          <el-button size="small" @click.stop="$emit('verify', pkg)">校验</el-button>
-          <el-button size="small" type="primary" plain @click.stop="$emit('prepareInstall', pkg)">安装</el-button>
+          <div class="package-list-item__actions">
+            <el-button size="small" text @click.stop="$emit('inspect', pkg)">
+              {{ t('packageManager.actionInspect') }}
+            </el-button>
+            <el-button size="small" text @click.stop="$emit('verify', pkg)">
+              {{ t('packageManager.actionVerify') }}
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              @click.stop="$emit('prepareInstall', pkg)"
+            >
+              {{ t('packageManager.actionInstall') }}
+            </el-button>
+          </div>
         </div>
-      </div>
       </TransitionGroup>
     </div>
-  </el-card>
+  </section>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PluginCliLocalPackageItem } from '@/api/pluginCli'
 
-const { locale } = useI18n()
+const { t, locale } = useI18n()
 
 defineProps<{
   loading: boolean
@@ -89,16 +112,20 @@ defineEmits<{
   'update:packageFilterType': [value: 'all' | 'plugin' | 'bundle']
 }>()
 
+const filterTabs = computed<Array<{ value: 'all' | 'plugin' | 'bundle'; label: string }>>(() => [
+  { value: 'all', label: t('packageManager.filterAll') },
+  { value: 'plugin', label: t('packageManager.filterPlugin') },
+  { value: 'bundle', label: t('packageManager.filterBundle') },
+])
+
 function inferPackageType(pkg: PluginCliLocalPackageItem): 'plugin' | 'bundle' {
   return pkg.name.toLowerCase().endsWith('.neko-bundle') ? 'bundle' : 'plugin'
 }
 
 function packageLabel(pkg: PluginCliLocalPackageItem): string {
-  return inferPackageType(pkg) === 'bundle' ? '整合包' : '插件包'
-}
-
-function packageTagType(pkg: PluginCliLocalPackageItem): 'primary' | 'success' {
-  return inferPackageType(pkg) === 'bundle' ? 'success' : 'primary'
+  return inferPackageType(pkg) === 'bundle'
+    ? t('packageManager.filterBundle')
+    : t('packageManager.filterPlugin')
 }
 
 function formatSize(sizeBytes: number): string {
@@ -120,28 +147,42 @@ function formatTime(raw: string): string {
 </script>
 
 <style scoped>
-.result-card {
-  border-radius: var(--nk-r-card);
-  background: var(--nk-card);
-  border-color: var(--nk-card-edge);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+.archive-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
 }
 
-.card-header {
+.archive-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--nk-s-3);
+  gap: var(--nk-s-2) var(--nk-s-3);
 }
 
-.card-header > span:not(.el-tag) {
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
+.archive-header__title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.archive-header__title {
+  margin: 0;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
   color: var(--nk-ink);
 }
 
-.package-header-actions {
+.archive-header__count {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+
+.archive-header__actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -149,10 +190,69 @@ function formatTime(raw: string): string {
   max-width: 100%;
 }
 
+/* ── Lightweight underline tabs (replaces heavy capsule segmented group) ── */
+.archive-filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.archive-filter-tab {
+  position: relative;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 4px 2px 6px;
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-xs);
+  font-weight: 400;
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.archive-filter-tab::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--nk-primary);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
+}
+
+.archive-filter-tab:hover {
+  color: var(--nk-ink);
+}
+
+.archive-filter-tab.is-active {
+  color: var(--nk-primary-ink);
+  font-weight: 500;
+}
+
+.archive-filter-tab.is-active::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.archive-filter-tab:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 .package-list-meta {
   display: flex;
   gap: var(--nk-s-2);
-  margin-bottom: var(--nk-s-3);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-2);
@@ -168,25 +268,31 @@ function formatTime(raw: string): string {
   letter-spacing: 0;
 }
 
+.archive-empty {
+  margin: var(--nk-s-3) 0 var(--nk-s-2);
+  text-align: center;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-3);
+}
+
 .package-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
 .package-list__inner {
   display: flex;
   flex-direction: column;
-  gap: 10px;
   position: relative;
 }
 
+/* ── Flat hairline rows (no card-inside-card boxes) ── */
 .package-list-item {
   width: 100%;
-  border: 1px solid var(--nk-card-edge);
-  background: var(--nk-card);
-  border-radius: var(--nk-r-ctl);
-  padding: var(--nk-s-3) 14px;
+  border-top: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  padding: 10px var(--nk-s-2);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -194,22 +300,26 @@ function formatTime(raw: string): string {
   text-align: left;
   cursor: pointer;
   transition:
-    box-shadow var(--nk-t-base) var(--nk-ease),
-    border-color var(--nk-t-base) var(--nk-ease),
     background-color var(--nk-t-base) var(--nk-ease),
-    filter var(--nk-t-base) var(--nk-ease),
     opacity var(--nk-t-base) var(--nk-ease);
 }
 
+.package-list-item:first-child {
+  border-top-color: transparent;
+}
+
 .package-list-item:hover {
-  border-color: var(--nk-primary);
-  filter: var(--nk-hover);
-  box-shadow: var(--nk-hover-ring), var(--nk-card-shadow);
+  background: var(--nk-primary-soft);
+}
+
+.package-list-item:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
 }
 
 .package-list-item--active {
-  border-color: var(--nk-primary);
   background: var(--nk-primary-soft);
+  box-shadow: inset 2px 0 0 var(--nk-primary);
 }
 
 /* ── Package list item transitions ── */
@@ -254,14 +364,7 @@ function formatTime(raw: string): string {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.package-list-item__title {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .package-list-item__name {
@@ -275,19 +378,26 @@ function formatTime(raw: string): string {
 
 .package-list-item__meta {
   display: flex;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   font-family: var(--nk-font-num);
   font-variant-numeric: tabular-nums;
   font-size: var(--nk-fs-xs);
   color: var(--nk-ink-2);
 }
 
+.package-list-item__kind {
+  font-family: var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-primary-ink);
+}
+
 .package-list-item__actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -300,11 +410,12 @@ function formatTime(raw: string): string {
   .package-list-item__actions {
     width: 100%;
     justify-content: flex-start;
-    flex-wrap: wrap;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .archive-filter-tab,
+  .archive-filter-tab::after,
   .package-list-item,
   .pkg-item-enter-active,
   .pkg-item-leave-active,
