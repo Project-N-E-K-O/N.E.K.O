@@ -9380,13 +9380,18 @@ describe('compact composer behaviors kept from the design review', () => {
     const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
 
-    // 内容框变窄、字折成两行；clientWidth 没变
-    rows = 2;
     const observer = observers.find(entry => entry.targets.includes(input));
     expect(observer).toBeTruthy();
-    act(() => {
-      observer!.callback([{ target: input, contentRect: { width: 300 } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
     });
+    // 先来一次初始宽度的通知，记下内容框宽度
+    notify(400);
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
+
+    // 内容框变窄、字折成两行；clientWidth 没变
+    rows = 2;
+    notify(300);
     expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
   });
 
