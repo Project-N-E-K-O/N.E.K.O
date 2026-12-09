@@ -3942,12 +3942,12 @@ class TreeWork:
         finally:
             self._trees_in_hand.discard(name)
 
-    async def watch_pr_worktrees(self, *, still_wanted: Callable[[], bool]) -> None:
+    async def watch_pr_worktrees(self, *, repair_guard: Callable[[], Callable[[], bool]]) -> None:
         """Check open PRs and resume opted-in repairs while the host is running."""
         while not self._closed:
             await asyncio.sleep(_PR_STATUS_POLL_SECONDS)
             try:
-                await self.refresh_pr_worktrees(still_wanted=still_wanted)
+                await self.refresh_pr_worktrees(still_wanted=repair_guard())
             except Exception:  # noqa: BLE001 - retry a failed read on the next pass
                 logger.warning("checking worktree pull requests failed", exc_info=True)
 

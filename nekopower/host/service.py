@@ -593,7 +593,7 @@ class NekoPowerHost:
             self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
         if self._pr_worktree_watch is None:
             self._pr_worktree_watch = asyncio.create_task(
-                self.task_agents.watch_pr_worktrees(still_wanted=self._pr_repair_wanted)
+                self.task_agents.watch_pr_worktrees(repair_guard=self._pr_repair_guard)
             )
         if self._orphan_dirs_looked_at is None:
             # Sweep stale side-ask temp dirs and unrecorded fork directories left by an
@@ -2940,6 +2940,10 @@ class NekoPowerHost:
             and (self._task_agents_enabled is None or self._task_agents_enabled())
         )
 
+    def _pr_repair_guard(self) -> Callable[[], bool]:
+        not_stopped = self.wakes.stop_guard()
+        return lambda: not_stopped() and self._pr_repair_wanted()
+
     async def set_worktree_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
         """Set whether GitHub can wake the familiar for this pull request."""
         self._first_use()
@@ -2948,9 +2952,10 @@ class NekoPowerHost:
     async def repair_worktree_pr(self, tree_id: str) -> None:
         """Resume the familiar whose delivered PR has failing checks or review feedback."""
         self._first_use()
-        if not self._pr_repair_wanted():
+        still_wanted = self._pr_repair_guard()
+        if not still_wanted():
             raise ValueError("pr_repair_unavailable")
-        await self.task_agents.repair_pr(tree_id, still_wanted=self._pr_repair_wanted)
+        await self.task_agents.repair_pr(tree_id, still_wanted=still_wanted)
 
     async def latest_worktree_pull_request(self, session_id: str) -> dict[str, Any] | None:
         """Read the latest PR delivered by a familiar, using its persisted landing event."""

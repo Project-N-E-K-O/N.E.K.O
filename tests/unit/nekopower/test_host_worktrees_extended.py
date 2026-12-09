@@ -1204,7 +1204,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert listed_tree["pr_auto_repair"] is False
 
                 async def poll() -> None:
-                    await host.task_agents.refresh_pr_worktrees(still_wanted=host._pr_repair_wanted)
+                    await host.task_agents.refresh_pr_worktrees(still_wanted=host._pr_repair_guard())
 
                 await poll()
                 assert (await host.ledger.get_tree(tree.id)).state == "pr_open"
@@ -1228,6 +1228,46 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert not await host.ledger.has_event(tree.commission_id, "told")
                 if repair == "auto_ci":
                     repairable_ci = True
+
+                    async def stop_pending_repair(ready: asyncio.Event, release: asyncio.Event) -> None:
+                        pending = asyncio.create_task(poll())
+                        try:
+                            await asyncio.wait_for(ready.wait(), timeout=10)
+                            async with host.stopping_everything():
+                                pass
+                        finally:
+                            release.set()
+                            await asyncio.wait_for(pending, timeout=10)
+                        stopped = await host.ledger.get_tree(tree.id)
+                        assert stopped.state == "pr_open" and not stopped.pr_last_auto_repair_head
+                        assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+                        assert not await host.ledger.has_event(tree.commission_id, "told")
+
+                    reading, release_read = asyncio.Event(), asyncio.Event()
+
+                    async def held_feedback(url: str, head: str) -> tuple[str, ...] | None:
+                        reading.set()
+                        await release_read.wait()
+                        return await read_feedback(url, head)
+
+                    with monkeypatch.context() as before_activation:
+                        before_activation.setattr(manager, "pull_request_review_feedback", held_feedback)
+                        await stop_pending_repair(reading, release_read)
+
+                    activated, release_activation = asyncio.Event(), asyncio.Event()
+                    real_update_tree = host.ledger.update_tree
+
+                    async def held_activation(*args: Any, **kwargs: Any) -> Any:
+                        result = await real_update_tree(*args, **kwargs)
+                        if kwargs.get("state") == "active":
+                            activated.set()
+                            await release_activation.wait()
+                        return result
+
+                    with monkeypatch.context() as after_activation:
+                        after_activation.setattr(host.ledger, "update_tree", held_activation)
+                        await stop_pending_repair(activated, release_activation)
+
                     worker.turns.append([
                         call("write", {"file_path": "feature.txt", "content": "fixed CI\n"}),
                         finish("tool_calls"),
