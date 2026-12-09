@@ -28,7 +28,7 @@
 - **对照图**：[晴窗美术稿上，每一块是哪一样](concepts/qingchuang-2026-12-07/zonggang-annotated.png)。
 - **检查和截图工具**：`docs/design/ui-overhaul/tools/`，用法见目录里的 `README.md` 和规范第五节。
 - **界面 PR 踩过的坑、怎么评审**：`.agent/skills/ui-system-refactor/references/` 下的 `pr-pitfalls.md`、`reviewing-ui-prs.md`。
-- **双色剪纸（瓷感纸雕）卡片纹样规范与可复用提示词**：`.agent/skills/ui-system-refactor/references/duotone-papercut-motifs.md`（参考实现 `frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`）。
+- **卡片背景纹样规范与可复用提示词**：`.agent/skills/ui-system-refactor/references/` 下的 `fine-line-motifs.md`（极简手绘细线稿，插件管理页当前默认）与 `duotone-papercut-motifs.md`（双色剪纸纸雕备选方案），参考实现 `frontend/plugin-manager/src/components/plugin/pluginCardMotifs.ts`。
 
 ## 代码在哪
 

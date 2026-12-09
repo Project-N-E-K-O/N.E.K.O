@@ -2,7 +2,8 @@
 
 本文沉淀了 N.E.K.O. 插件管理页卡片背景 **双色剪纸 / 瓷感纸雕（Duotone Porcelain Paper-Cut）** 的完整视觉规范、工程实现范式、扩容策略与**开箱即用的 AI 生成提示词模板**，可直接复用到知识库卡片、角色卡、小剧场剧本卡、成就徽章、空状态插画等任意「晴窗与星辉」界面中。
 
-> 规范定位：本指南是总纲 [`docs/design/ui-overhaul/00-design-language.md`](../../../../docs/design/ui-overhaul/00-design-language.md) 的装饰纹样实践手册，严格遵守总纲「零硬编码色值」「零按主题选择器分叉」「禁用 hover 位移」「低噪不抢主信息」铁律。
+> 规范定位：本指南是总纲 [`docs/design/ui-overhaul/00-design-language.md`](../../../../docs/design/ui-overhaul/00-design-language.md) 的色块剪纸装饰纹样实践手册，严格遵守总纲「零硬编码色值」「零按主题选择器分叉」「禁用 hover 位移」「低噪不抢主信息」铁律。  
+> 风格对照：当前插件管理页卡片默认已切换为更轻盈透气的 [极简手绘细线稿（星图线描）纹样方案](fine-line-motifs.md)；若后续其他页面（如徽章、贴纸感空状态、大面积宽卡）需要更饱满的色块纸雕风，可直接按本文方案与提示词生成。
 
 ---
 

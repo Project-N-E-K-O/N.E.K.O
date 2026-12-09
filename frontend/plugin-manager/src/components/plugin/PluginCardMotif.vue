@@ -7,58 +7,22 @@
   >
     <svg
       class="plugin-card-motif__svg"
-      viewBox="0 0 140 120"
+      viewBox="0 0 122 104"
       fill="none"
       focusable="false"
       aria-hidden="true"
     >
-      <defs v-if="hasMask">
-        <mask :id="maskId" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="120">
-          <rect width="140" height="120" fill="white" />
-          <path v-if="spec.maskFill" :d="spec.maskFill" fill="black" />
-          <path
-            v-for="(s, idx) in spec.maskStrokes"
-            :key="idx"
-            :d="s[0]"
-            fill="none"
-            stroke="black"
-            :stroke-width="s[1]"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <circle
-            v-for="(c, idx) in spec.maskCircles"
-            :key="`mc${idx}`"
-            :cx="c[0]"
-            :cy="c[1]"
-            :r="c[2]"
-            :fill="c[3]"
-          />
-        </mask>
-      </defs>
       <g :transform="spec.tx">
-        <circle
-          v-for="(c, idx) in spec.rings"
-          :key="`r${idx}`"
-          :class="c[3]"
-          :cx="c[0]"
-          :cy="c[1]"
-          :r="c[2]"
-          :stroke-width="c[4]"
-        />
         <path
           v-for="(p, idx) in spec.paths"
           :key="`p${idx}`"
           :class="p[1]"
           :d="p[0]"
-          :mask="p[2] ? `url(#${maskId})` : undefined"
-          :stroke-width="p[3]"
-          :stroke-linecap="p[3] ? 'round' : undefined"
-          :stroke-linejoin="p[3] ? 'round' : undefined"
+          :transform="p[2]"
         />
         <rect
           v-for="(r, idx) in spec.rects"
-          :key="`q${idx}`"
+          :key="`r${idx}`"
           :class="r[5]"
           :x="r[0]"
           :y="r[1]"
@@ -70,20 +34,20 @@
         <ellipse
           v-for="(e, idx) in spec.ellipses"
           :key="`e${idx}`"
-          :class="e[5]"
+          :class="e[4]"
           :cx="e[0]"
           :cy="e[1]"
           :rx="e[2]"
           :ry="e[3]"
-          :transform="e[4]"
+          :transform="e[5]"
         />
         <circle
-          v-for="(d, idx) in spec.dots"
-          :key="`d${idx}`"
-          :class="d[3]"
-          :cx="d[0]"
-          :cy="d[1]"
-          :r="d[2]"
+          v-for="(c, idx) in spec.circles"
+          :key="`c${idx}`"
+          :class="c[3]"
+          :cx="c[0]"
+          :cy="c[1]"
+          :r="c[2]"
         />
       </g>
       <path
@@ -91,22 +55,19 @@
         :key="`op${idx}`"
         :class="p[1]"
         :d="p[0]"
+        :transform="p[2]"
       />
       <circle
-        v-for="(d, idx) in spec.outerDots"
-        :key="`od${idx}`"
-        :class="d[3]"
-        :cx="d[0]"
-        :cy="d[1]"
-        :r="d[2]"
+        v-for="(c, idx) in spec.outerCircles"
+        :key="`oc${idx}`"
+        :class="c[3]"
+        :cx="c[0]"
+        :cy="c[1]"
+        :r="c[2]"
       />
     </svg>
   </span>
 </template>
-
-<script lang="ts">
-let motifUidCounter = 0
-</script>
 
 <script setup lang="ts">
 import { computed } from 'vue'
@@ -117,34 +78,24 @@ const props = defineProps<{
   motifId?: MotifId | string
 }>()
 
-const maskId = `nk-cm-${++motifUidCounter}`
-
 const spec = computed<MotifSpec>(() => resolvePluginCardMotif(props.pluginId, props.motifId))
-
-const hasMask = computed(
-  () =>
-    Boolean(spec.value.maskFill) ||
-    Boolean(spec.value.maskStrokes?.length) ||
-    Boolean(spec.value.maskCircles?.length),
-)
 </script>
 
 <style scoped>
-/* 柔和双色纸雕背景符号（零硬编码色值、零按主题选择器分叉）
- * 晴窗：--nk-lit-a 晴空蓝 + 樱花粉（--nk-pink / --nk-lit-b）的通透浅纸雕色块
- * 星辉：--nk-lit-a 纯蜜金 + 星辉粉金的沉静微光剪影（不掺冷紫冲灰） */
+/* 极简星图手绘细线稿背景符号（零硬编码色值、零按主题选择器分叉）
+ * --nk-refract-opacity 在晴窗日间为 .78、星辉/黑金夜间为 0：
+ * 晴窗静置约 0.40（瓷白底上清透浅青粉手绘笔触），星辉静置 0.31（深靛底上沉静星图金丝）。 */
 .plugin-card-motif {
-  --motif-primary: var(--nk-lit-a);
-  --motif-secondary: color-mix(in srgb, var(--nk-pink) 65%, var(--nk-lit-b));
-  --motif-blush: var(--nk-pink);
-  --motif-rest-opacity: calc(0.20 + var(--nk-refract-opacity, 0) * 0.025);
-  --motif-hover-opacity: calc(0.30 + var(--nk-refract-opacity, 0) * 0.04);
+  --motif-line: color-mix(in srgb, var(--nk-line-strong) 66%, var(--nk-primary) 34%);
+  --motif-accent: color-mix(in srgb, var(--nk-primary) 82%, var(--nk-line-strong) 18%);
+  --motif-rest-opacity: calc(0.31 + var(--nk-refract-opacity, 0) * 0.115);
+  --motif-hover-opacity: calc(0.45 + var(--nk-refract-opacity, 0) * 0.14);
 
   position: absolute;
-  top: -3px;
-  right: -4px;
-  width: clamp(74px, 34%, 94px);
-  aspect-ratio: 140 / 120;
+  top: 2px;
+  right: 2px;
+  width: clamp(74px, 34%, 92px);
+  aspect-ratio: 122 / 104;
   pointer-events: none;
   user-select: none;
   opacity: var(--motif-rest-opacity);
@@ -154,6 +105,19 @@ const hasMask = computed(
     transform var(--nk-t-base) var(--nk-ease);
 }
 
+.plugin-card-motif--daimao {
+  top: -2px;
+  right: 2px;
+  width: clamp(78px, 35%, 92px);
+  -webkit-mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%);
+  mask-image: linear-gradient(180deg, black 0%, black 79%, transparent 99%);
+}
+
+.plugin-card-motif--tail-star {
+  top: 0;
+  right: -2px;
+}
+
 .plugin-card-motif__svg {
   display: block;
   width: 100%;
@@ -161,30 +125,60 @@ const hasMask = computed(
   overflow: visible;
 }
 
-.m-p {
-  fill: var(--motif-primary);
-}
-
-.m-pt {
+.m-l,
+.m-a,
+.m-f,
+.m-bs {
   fill: none;
-  stroke: var(--motif-primary);
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.m-s {
-  fill: var(--motif-secondary);
+.m-l {
+  stroke: var(--motif-line);
+  stroke-width: 1.7;
 }
 
-.m-st {
-  fill: none;
-  stroke: var(--motif-secondary);
+.m-a {
+  stroke: var(--motif-accent);
+  stroke-width: 1.65;
+}
+
+.m-f {
+  stroke: var(--motif-line);
+  stroke-width: 1.35;
+  opacity: 0.86;
+}
+
+.m-bs {
+  stroke: var(--nk-pink);
+  stroke-width: 1.55;
+  opacity: 0.9;
+}
+
+.m-e {
+  fill: var(--motif-line);
+  opacity: 0.92;
 }
 
 .m-b {
-  fill: var(--motif-blush);
+  fill: var(--nk-pink);
+  opacity: 0.92;
 }
 
-.m-soft {
-  opacity: 0.78;
+.m-s {
+  fill: var(--motif-accent);
+  opacity: 0.88;
+}
+
+.m-sb {
+  fill: var(--nk-primary);
+  opacity: 0.96;
+}
+
+.m-d {
+  fill: var(--motif-accent);
+  opacity: 0.82;
 }
 
 @media (prefers-reduced-motion: reduce) {
