@@ -9449,7 +9449,8 @@ describe('compact composer behaviors kept from the design review', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const toggle = screen.getByRole('button', { name: '更多工具' });
       toggle.focus();
-      // Enter / 空格触发的 click 不带点击次数
+      // Enter / 空格按在开关上，接着来的 click 不带点击次数
+      fireEvent.keyDown(toggle, { key: 'Enter' });
       fireEvent.click(toggle, { detail: 0 });
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
       expect(firstEnabledTool()).not.toBeNull();
@@ -9458,6 +9459,18 @@ describe('compact composer behaviors kept from the design review', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
       expect(document.activeElement).toBe(toggle);
+    });
+
+    it('keeps focus in the input when a script clicks the toggle (the tutorials open the drawer this way)', () => {
+      render(<App chatSurfaceMode="compact" compactChatState="input" />);
+      const input = screen.getByPlaceholderText('Type a message...');
+      input.focus();
+      // 脚本 .click() 的 detail 也是 0，但前面没有按键
+      act(() => {
+        (screen.getByRole('button', { name: '更多工具' }) as HTMLButtonElement).click();
+      });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(document.activeElement).toBe(input);
     });
 
     it('keeps focus in the input when the drawer is opened with the mouse', () => {
@@ -9476,6 +9489,7 @@ describe('compact composer behaviors kept from the design review', () => {
       render(<App chatSurfaceMode="compact" compactChatState="input" />);
       const toggle = screen.getByRole('button', { name: '更多工具' });
       toggle.focus();
+      fireEvent.keyDown(toggle, { key: 'Enter' });
       fireEvent.click(toggle, { detail: 0 });
       const avatar = getDrawer().querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
       expect(avatar).not.toBeNull();
@@ -9507,6 +9521,7 @@ describe('compact composer behaviors kept from the design review', () => {
       const plus = container.querySelector('.compact-input-tool-plus[data-out="true"]') as HTMLButtonElement;
       expect(plus).not.toBeNull();
       plus.focus();
+      fireEvent.keyDown(plus, { key: 'Enter' });
       fireEvent.click(plus, { detail: 0 });
       expect(document.activeElement).toBe(firstEnabledTool());
       fireEvent.keyDown(document, { key: 'Escape' });
@@ -9805,6 +9820,91 @@ describe('compact composer behaviors kept from the design review', () => {
     expect(speech).not.toHaveAttribute('data-speech-tone', 'empty');
     // 等的那一轮已经了结：她这句算「正在说」（逐字露出时看句尾）
     expect(speech).toHaveAttribute('data-speech-view', 'tail');
+  });
+
+  describe('sending while her previous turn is still on the bar', () => {
+    const fire = (name: string, detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    const startSpeaking = (turnId: string) => {
+      fire('neko-assistant-turn-start', { turnId, source: 'test' });
+      fire('neko-compact-caption-update', { turnId, segmentId: `${turnId}:segment:1`, text: '我还在说上一轮的话呢。' });
+    };
+    const sendHi = async () => {
+      const input = screen.getByPlaceholderText('Type a message...');
+      fireEvent.change(input, { target: { value: 'hi' } });
+      await advance(0);
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+      await advance(1200);
+    };
+
+    it('keeps waiting when the turn that ends is the one from before the send', async () => {
+      vi.useFakeTimers();
+      const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={vi.fn()} />);
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      startSpeaking('turn-before-send');
+      await advance(200);
+      // 她还没说完你就发了：等的是下一轮
+      await sendHi();
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      fire('neko-assistant-turn-ending', { turnId: 'turn-before-send', source: 'turn_end_flush' });
+      fire('neko-assistant-turn-end', { turnId: 'turn-before-send', source: 'turn_end' });
+      await advance(200);
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+
+    it('treats her caption and her rich message of the same turn as one turn', async () => {
+      vi.useFakeTimers();
+      // 同一轮：字幕预览先上条，这一轮收尾以后带图的消息接手（预览的 turnStartId 前缀会变）
+      const richSameTurn = parseChatMessage({
+        id: 'assistant-rich-same-turn',
+        role: 'assistant',
+        author: 'Neko',
+        time: '10:00',
+        createdAt: 1,
+        turnId: 'turn-before-send',
+        blocks: [{ type: 'image', url: 'https://example.com/neko.png', alt: 'Neko' }],
+        status: 'sent',
+      });
+      const { container } = render(
+        <App chatSurfaceMode="compact" compactChatState="input" messages={[richSameTurn]} onComposerSubmit={vi.fn()} />,
+      );
+      const speech = container.querySelector('.compact-chat-speech') as HTMLElement;
+      startSpeaking('turn-before-send');
+      fire('neko-assistant-turn-ending', { turnId: 'turn-before-send', source: 'turn_end_flush' });
+      await advance(200);
+      await sendHi();
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+      fire('neko-assistant-turn-end', { turnId: 'turn-before-send', source: 'turn_end' });
+      await advance(200);
+      // 换成同一轮的富消息预览，不算「她开口了」
+      expect(speech).toHaveAttribute('data-speech-content', 'dots');
+    });
+  });
+
+  it('does not let the hint that replaced her old line claim her old caption for the reply tail', async () => {
+    vi.useFakeTimers();
+    const fire = (name: string, detail: Record<string, unknown>) => act(() => {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    });
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onComposerSubmit={vi.fn()} />);
+    // 她这一句字幕说完了（整轮还没收尾）：条上留着这句，带着这一轮的编号
+    fire('neko-assistant-turn-start', { turnId: 'turn-caption-old', source: 'test' });
+    fire('neko-compact-caption-update', { turnId: 'turn-caption-old', segmentId: 'turn-caption-old:segment:1', text: '这是她上一句旧话。' });
+    fire('neko-assistant-turn-ending', { turnId: 'turn-caption-old', source: 'turn_end_flush' });
+    await advance(2000);
+    const captionNode = () => container.querySelector('.compact-chat-capsule-text');
+    expect(captionNode()).toHaveAttribute('data-reply-tail-caption-turn-id', 'turn-caption-old');
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'hi' } });
+    await advance(0);
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyUp(input, { key: 'Enter', code: 'Enter' });
+    await advance(61200);
+    // 等不到、条上换成了提示：回复尾巴不该再把这一行当成旧一轮的字幕
+    expect(container.querySelector('.compact-chat-speech-wrap')?.textContent ?? '').not.toContain('这是她上一句旧话。');
+    expect(captionNode()).not.toHaveAttribute('data-reply-tail-caption-turn-id');
   });
 
   describe('a send whose result the host reports late', () => {

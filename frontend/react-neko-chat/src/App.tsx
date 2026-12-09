@@ -192,6 +192,11 @@ const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
 const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 // 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
 const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
+// 「是不是同一轮」：同一轮在字幕预览和消息预览里 turnStartId 前缀不同（compact-caption: / assistant-turn:），
+// 优先比原始的 turnId，没有才退回 turnStartId
+function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: string } | null | undefined): string {
+  return preview?.turnId || preview?.turnStartId || '';
+}
 
 // 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
 function readCompactMotionMs(name: string, fallback: number): number {
@@ -779,6 +784,7 @@ function CompactChatApp({
   const compactInputToolToggleRef = useRef<HTMLButtonElement | null>(null);
   // 键盘打开抽屉：等格子能点了把焦点放到第一个工具上
   const compactDrawerFocusFirstToolRef = useRef(false);
+  const compactToggleKeyActivationRef = useRef(false);
   // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
   const compactToolOriginDragRef = useRef<{
     pointerId: number;
@@ -4154,7 +4160,7 @@ function CompactChatApp({
     const hostResult = options?.hostResult;
     if (hostResult === false) return;
     compactAwaitingReplySeqRef.current += 1;
-    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: compactMessagePreview?.turnStartId || '', since: Date.now() };
+    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: getCompactPreviewTurnKey(compactMessagePreview), since: Date.now() };
     setCompactAwaitingReply(awaiting);
     if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
       // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动
@@ -4184,7 +4190,7 @@ function CompactChatApp({
   // 她开口了（新的一轮有字了）就不再是三个点；已经停了的等待，换了新的一轮就不用再藏旧话
   useEffect(() => {
     if (!compactAwaitingReply || !compactMessagePreview) return;
-    if ((compactMessagePreview.turnStartId || '') === compactAwaitingReply.baselineTurn) return;
+    if (getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn) return;
     if (!compactAwaitingReply.settled) {
       if (!compactPreviewDisplayText) return;
       if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
@@ -4200,7 +4206,12 @@ function CompactChatApp({
     current && !current.settled ? { ...current, settled: true } : current
   );
   useEffect(() => {
-    if (compactAssistantStreamingGap?.turnEnded) setCompactAwaitingReply(settleCompactAwaitingReply);
+    if (!compactAssistantStreamingGap?.turnEnded) return;
+    const endedTurn = compactAssistantStreamingGap.turnId;
+    // 结束的是发送前那一轮（她还没说完你就发了）：还在等新的一轮，三个点不收
+    setCompactAwaitingReply(current => (
+      current && current.baselineTurn && current.baselineTurn === endedTurn ? current : settleCompactAwaitingReply(current)
+    ));
   }, [compactAssistantStreamingGap]);
   useEffect(() => {
     if (!compactAwaitingReply || compactAwaitingReply.settled) return undefined;
@@ -4215,7 +4226,7 @@ function CompactChatApp({
   const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
   // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
   const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
-    && (compactMessagePreview?.turnStartId || '') === compactAwaitingReply.baselineTurn;
+    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
   // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
   // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
   // 你打字时上沿那行小字永远不淡出。
@@ -4794,6 +4805,20 @@ function CompactChatApp({
       ? compactToolDrawerCloseLabel
       : overflowMenuAriaLabel;
   const compactToolToggleSubmits = compactToolToggleFace === 'send' && !compactSendStamping;
+  // 键盘打开抽屉：Enter / 空格按在开关上，接着来的那一下 click 才算。不能只看 click 的 detail 为 0——
+  // 新手引导用脚本 .click() 开抽屉，那一下的 detail 也是 0，焦点不该被挪进抽屉
+  const noteCompactToggleKey = (event: { key: string }) => {
+    compactToggleKeyActivationRef.current = event.key === 'Enter' || event.key === ' ';
+  };
+  const releaseCompactToggleKey = () => {
+    // 空格是抬起时才 click：等这一下 click 过去再清
+    window.setTimeout(() => { compactToggleKeyActivationRef.current = false; }, 0);
+  };
+  const takeCompactToggleKeyActivation = (event: { detail: number }) => {
+    const keyboard = compactToggleKeyActivationRef.current && event.detail === 0;
+    compactToggleKeyActivationRef.current = false;
+    return keyboard;
+  };
   const compactInputToolToggleButton = compactToolToggleVisible ? (
     <button
       key="compact-input-tool-toggle"
@@ -4824,6 +4849,8 @@ function CompactChatApp({
         event.preventDefault();
       }}
       onBlur={scheduleCompactInputCollapse}
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
       onClick={compactToolToggleSubmits ? (event) => {
         // A real pointer click is explicit user intent to send, even if an IME
         // composition is still active. Implicit keyboard submits have detail=0.
@@ -4841,8 +4868,7 @@ function CompactChatApp({
           event.preventDefault();
           return;
         }
-        // 鼠标点的 click 带点击次数；Enter / 空格触发的是 0
-        toggleCompactToolDrawer({ keyboard: event.detail === 0 });
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
       }}
     >
       <span className="compact-orb-disc" aria-hidden="true">
@@ -4877,9 +4903,11 @@ function CompactChatApp({
       tabIndex={compactPlusOut ? 0 : -1}
       disabled={composerDisabled}
       onMouseDown={(event) => event.preventDefault()}
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
       onClick={(event) => {
         if (!compactPlusOut) return;
-        toggleCompactToolDrawer({ keyboard: event.detail === 0 });
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
       }}
     >
       <NekoIcon name="plus" className="compact-input-tool-plus-icon" />
@@ -5029,7 +5057,7 @@ function CompactChatApp({
           <span
             ref={compactPreviewTextRef}
             className="compact-chat-capsule-text"
-            data-reply-tail-caption-turn-id={compactMessagePreview?.turnId}
+            data-reply-tail-caption-turn-id={compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId}
             data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
             data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
           >
