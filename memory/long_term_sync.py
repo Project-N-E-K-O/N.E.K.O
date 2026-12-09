@@ -853,8 +853,11 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                 changed = any(peer_meta.get(name, 0) != shared.get(key, {}).get(name, 0)
                               for name in (field, 'userFactReinforceCount'))
                 if removed or (key in peer and changed):
-                    surviving = [(v['at'], fid, v) for fid, v in ordered if v['field'] == field
-                                 and fid not in discarded and (v.get('subject') or key[1], v['id']) not in published]
+                    pending = [(fid, v) for fid, v in ordered if v['field'] == field
+                               and (v.get('subject') or key[1], v['id']) not in published]
+                    # The original ordinal includes discarded votes that the writer counted before this merge.
+                    prior_count = max(0, meta.get('userFactReinforceCount', 0) - len(pending))
+                    surviving = [(prior_count + offset, fid, v) for offset, (fid, v) in enumerate(pending) if fid not in discarded]
                     # Reserve the local change from manual confirmations and other non-fact signals.
                     prior_points = sum(v['amount'] for _, _, v in surviving)
                     previous, current_score = old.get(field, 0), meta.get(field, 0)
@@ -862,12 +865,14 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
                             else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_meta.get(field, 0) - other_delta))
                     count = peer_meta.get('userFactReinforceCount', 0)
-                    peer_debit = reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
+                    has_debit = other_delta < 0 or reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
                     total = 0
-                    for offset, (_, fid, vote) in enumerate(surviving):
-                        # A fact that earned zero at the cap cannot consume a peer's later debit.
-                        amount = (0 if peer_debit and vote['amount'] == 0 else
-                                  min(room - total, USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count + offset, 1)))
+                    for offset, (original_count, fid, vote) in enumerate(surviving):
+                        price = USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count + offset, 1)
+                        # A vote clipped at the cap keeps its earned margin when either writer took a debit.
+                        if has_debit and vote['amount'] < USER_FACT_REINFORCE_DELTA + fact_combo_bonus(original_count, 1):
+                            price = min(price, vote['amount'])
+                        amount = min(room - total, price)
                         total += amount
                         if repriced is not None:
                             repriced[key, fid] = amount

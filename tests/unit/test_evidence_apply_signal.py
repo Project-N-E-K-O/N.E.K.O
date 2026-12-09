@@ -1090,3 +1090,60 @@ async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_sc
             assert score(replay)['reinforcement'] == expected
             assert score(replay)['userFactReinforceCount'] == meta['userFactReinforceCount']
     assert read_views(tmp_path / 'Local')['reflections'][0]['_local_fact_votes']['master:Local']['amount'] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_score,prior_count,local_actions,peer_actions,expected', [
+    (3, 2, ('support', 'ignore'), ('support',), 2.8),
+    (8, 2, ('support', 'ignore'), ('support',), 2.8),
+    (2.5, 2, ('support',), ('ignore',), 2.8),
+    (3, 2, ('ignore', 'support'), ('support',), 3),
+    (2.5, 2, ('ignore', 'support'), ('ignore',), 2.8),
+    (1, 1, ('support',), ('support',), 2.5),
+    (2, 1, ('overlap', 'support', 'ignore'), ('overlap',), 2.8),
+])
+async def test_capped_vote_keeps_earned_points_without_using_later_debits(
+    tmp_path, prior_score, prior_count, local_actions, peer_actions, expected,
+):
+    from config import IGNORED_REINFORCEMENT_DELTA
+    from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Tea', 'source_fact_ids': [],
+              'reinforcement': prior_score, 'user_fact_reinforce_count': prior_count, 'created_at': '2026-04-22T10:00:00'}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device, actions in [('Local', local_actions), ('Peer', peer_actions)]:
+        facts = [{'id': device + action, 'entity': 'master', 'text': action, 'source': 'user_observation',
+                  'source_message_ids': ['shared-turn' if action == 'overlap' else device + '-turn'], 'signal_processed': True}
+                 for action in actions if action != 'ignore']
+        (tmp_path / device / 'facts.json').write_text(json.dumps(facts))
+        for action in actions:
+            if action == 'ignore':
+                delta, source = {'reinforcement': IGNORED_REINFORCEMENT_DELTA}, EVIDENCE_SOURCE_USER_IGNORE
+            else:
+                delta, source = {'reinforcement': 0.5, 'source_fact_id': device + action,
+                                 'source_fact_subject': 'master'}, 'user_fact'
+            assert await engine.aapply_signal(device, 'r', delta, source=source)
+
+    expected_count = prior_count + local_actions.count('support') + peer_actions.count('support') + int('overlap' in local_actions)
+    for mine, theirs in [('Local', 'Peer'), ('Peer', 'Local')]:
+        remote = export_document(read_views(tmp_path / theirs), 101)
+        native = read_views(tmp_path / mine)
+        local = export_document(native, 101)
+        repriced = {}
+        merged = merge_documents(base, reconcile_fact_votes(local, native, base, remote, repriced=repriced), remote, 102)
+        saved = import_document(merged, native, merged=True, published=remote, base_document=start)
+        acknowledge_fact_votes(saved, remote, repriced, base_document=start)
+        sent = export_document(saved, 103)
+        baseline_rows = export_document(import_document(remote, native, merged=True, base_document=start), 101)['entries']
+        resume = {'document': remote, 'nativeEntries': baseline_rows}
+        replay = merge_documents(resume, reconcile_fact_votes(sent, saved, resume, remote), remote, 104)
+        for packet in (merged, sent, replay):
+            meta = _find_by_id(packet['entries'], 'r')['metadata']
+            assert meta['reinforcement'] == pytest.approx(expected), (mine, theirs, repriced)
+            assert meta['userFactReinforceCount'] == expected_count
