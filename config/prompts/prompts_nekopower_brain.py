@@ -1812,8 +1812,8 @@ TURN_CHECK_LOOKUP_ONLY_PATTERNS = (
     r"(?:我)?(?:只是[問问]功能|只[問问]能力|只[確确][認认]能力)(?:而已)?",
     r"(?:先|本輪|本轮|任務|任务)?只(?:讀|读|查)台[帳账](?:就行|就好|即可)?",
     r"(?:我)?(?:只[問问]能不能.+|只想打[聽听](?:一下)?(?:[：:].+)?|只想[確确][認认]任[務务]台[帳账](?:[裡里]有[沒没]有.+)?)",
-    r"(?:this is (?:a )?)?capability question only|(?:i(?: am|'m) )?only asking (?:what|whether|if) .+",
-    r"(?:please )?only check (?:the )?(?:task )?ledger|read the ledger only|(?:i(?: am|'m) )?just checking capability",
+    r"(?:this is (?:a )?)?capability question only|(?:i(?: am|['’]m) )?only asking (?:what|whether|if) .+",
+    r"(?:please )?only check (?:the )?(?:task )?ledger|read the ledger only|(?:i(?: am|['’]m) )?just checking capability",
     r"(?:.+の)?(?:可否だけ|できるかだけ|台帳を確認するだけ|進捗だけ)(?:でいい|で結構です)?",
     r"(?:가능한지만|가능 여부만|진행 상황만|원장만)(?: (?:확인해|알려) ?주세요)?",
     r"только (?:вопрос о возможности|уточняю возможность(?: .+)?|проверь журнал|проверить статус)",
@@ -1821,16 +1821,18 @@ TURN_CHECK_LOOKUP_ONLY_PATTERNS = (
     r"s[oó] (?:quero saber se .+|pergunto se .+|consulte o registro|verifique o andamento)",
 )
 TURN_CHECK_NO_DISPATCH_PATTERNS = (
-    r"(?:(?:[這这]次|本[輪轮])\s*)?(?:也\s*)?(?:[請请]\s*)?(?:先\s*)?(?:不要|別|别)(?:再)?"
+    r"^(?:(?:[這这]次|本[輪轮])\s*)?(?:也\s*)?(?:[請请]\s*)?(?:先\s*)?(?:不要|別|别)(?:再)?"
     r"(?:(?:派[發发]|交[辦办]|派[單单])(?:\s*(?:任何|其他|[額额]外)?(?:新(?:的)?)?任[務务])?"
     r"|派\s*(?:任何|其他|[額额]外)?(?:新(?:的)?)?任[務务]|[開开]工)(?:了|吧)?",
     r"^(?:(?:[這这]次|本[輪轮])\s*)?(?:也\s*)?(?:[請请]\s*)?(?:先\s*)?(?:不要|別|别)(?:再)?派(?:了|吧)?$",
-    r"\b(?:do not|don['’]t) (?:assign|dispatch|delegate|start)\b",
-    r"委任しないで|派遣しないで|着手しないで",
-    r"위임하지 마|할당하지 마|착수하지 마",
-    r"не (?:поручай|делегируй|запускай)",
-    r"\bno (?:delegues|asignes|encargues|empieces)\b",
-    r"\bn[aã]o (?:delegue|atribua|encaminhe|comece)\b",
+    r"^(?:(?:please|also|for now)\s+)*(?:do not|don['’]t)\s+"
+    r"(?:(?:assign|dispatch|delegate)\b|start(?:\s+(?:anything new|something new|another (?:task|job)|"
+    r"(?:any\s+)?(?:new|more)\s+(?:tasks?|jobs?|work)))?(?:\s+please)?$)",
+    r"^(?:新しい(?:タスク|作業)を)?(?:委任しないで|派遣しないで|着手しないで)",
+    r"^(?:새 작업을?\s*)?(?:위임하지 마|할당하지 마|착수하지 마)",
+    r"^(?:пожалуйста\s+)?не (?:поручай|делегируй|запускай)",
+    r"^(?:por favor\s+)?no (?:delegues|asignes|encargues|empieces)\b",
+    r"^(?:por favor\s+)?n[aã]o (?:delegue|atribua|encaminhe|comece)\b",
 )
 # Connectives separate clauses but never authorize work on their own.
 TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
@@ -1846,7 +1848,7 @@ TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
 # about. Explicit clause breaks are handled before checking this prefix.
 TURN_CHECK_CAPABILITY_SCOPE_PATTERNS = (
     r"^(?:我)?只[問问]能不能",
-    r"^(?:i(?: am|'m) )?only asking (?:if|whether) (?:you|it|we|they|the (?:task system|plugin|app)) (?:can|could)\b",
+    r"^(?:i(?: am|['’]m) )?only asking (?:if|whether) (?:you|it|we|they|the (?:task system|plugin|app)) (?:can|could)\b",
 )
 
 # A bare coordinator can join an independent request to an open-ended
@@ -1876,14 +1878,15 @@ TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS = (
     r"(?:puede (?:el sistema de tareas|el complemento) .+|cu[aá]l es el estado(?: de .+)?|si no hay registro av[ií]same)",
     r"(?:o (?:sistema de tarefas|plugin) consegue .+|qual [eé] o andamento(?: de .+)?|se n[ãa]o houver registro me avise)",
 )
-TURN_CHECK_STOP_REQUEST_PATTERNS = (
-    r"^(?:(?:請|请|幫我|帮我|先|再|也)\s*)*(?:停止|停下|停掉|叫停|暫停|暂停|取消)",
-    r"^(?:(?:請|请|幫我|帮我|先|再|也)\s*)*把\s*\S.*?(?:停止|停下|停掉|叫停|暫停|暂停|取消)(?:吧|一下)?$",
-    r"^(?:please\s+)?(?:stop|cancel|pause|halt|abort)\b",
-    r"(?:止めて|中止して|キャンセルして)(?:ください|ほしい)?$",
-    r"(?:멈춰|중지해|취소해)\s*(?:줘|주세요)?$",
-    r"^(?:пожалуйста\s+)?(?:останови|отмени|прекрати)\w*\b",
-    r"^(?:por favor\s+)?(?:det[eé]n|cancela|suspende|pare|cancele|suspenda)\b",
+# These are signals for stop-only triage. They do not select a task or
+# authorize a stop by themselves.
+TURN_CHECK_STOP_CUE_PATTERNS = (
+    r"停(?:止|下|掉|一下|了吧)|叫停|[暫暂]停|取消|[別别]做了",
+    r"\b(?:stop|cancel|pause|halt|abort)\b",
+    r"止めて|中止して|キャンセルして",
+    r"멈춰|중지해|취소해",
+    r"\b(?:останови|отмени|прекрати)\w*\b",
+    r"\b(?:det[eé]n|cancela|suspende|pare|cancele|suspenda)\b",
 )
 
 # What she is told after a turn check. ``can_do`` / ``no_record`` /

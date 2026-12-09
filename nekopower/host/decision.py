@@ -486,7 +486,7 @@ class _Cues:
                 "turn_check_lookup_coordinator": _patterns(texts.TURN_CHECK_LOOKUP_COORDINATORS),
                 "turn_check_capability_scope": _patterns(texts.TURN_CHECK_CAPABILITY_SCOPE_PATTERNS),
                 "turn_check_read_only_clause": _patterns(texts.TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS),
-                "turn_check_stop_request": _patterns(texts.TURN_CHECK_STOP_REQUEST_PATTERNS),
+                "turn_check_stop": _patterns(texts.TURN_CHECK_STOP_CUE_PATTERNS),
             }
         return cls._loaded[name]
 
@@ -574,12 +574,9 @@ def forbids_turn_check_dispatch(text: str) -> bool:
     return any(has_cue("turn_check_no_dispatch", clause) for clause in _turn_check_dispatch_clauses(text))
 
 
-def turn_check_stop_request(text: str) -> str:
-    """Recover an explicit stop from the user's words for stop-only dispatch."""
-    return next(
-        (clause for clause in _turn_check_dispatch_clauses(text) if has_cue("turn_check_stop_request", clause)),
-        "",
-    )
+def has_turn_check_stop_cue(text: str) -> bool:
+    """Allow the existing-task reader to consider a possible stop."""
+    return has_cue("turn_check_stop", text)
 
 
 def commission_text(commission: Commission) -> str:

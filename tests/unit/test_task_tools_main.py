@@ -488,6 +488,10 @@ async def test_a_verified_query_result_is_attached_to_its_own_turn_only(agent_pr
     )
     assert published[0][-1]["task_queries"] == expected
 
+    unknown = {}
+    manager._note_turn_toolkit_state(unknown, speech_id="unregistered")
+    assert "task_queries" not in unknown
+
     manager.current_speech_id = "speech-2"
     manager._user_turn_serial = 2
     manager._user_turn_serial_by_speech_id["speech-2"] = 2

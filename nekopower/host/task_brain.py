@@ -74,7 +74,7 @@ from nekopower.host.decision import (
     is_capability_question,
     is_turn_check_lookup_only,
     looks_like_a_task,
-    turn_check_stop_request,
+    has_turn_check_stop_cue,
 
     quote_data,
 )
@@ -2534,7 +2534,7 @@ class TaskBrain:
         task: str,
         user_text: str,
         dispatch_forbidden: bool,
-        stop_request: str,
+        full_user_text: str,
         lanlan_name: str,
         lang: str,
         request: DecisionRequest,
@@ -2551,7 +2551,10 @@ class TaskBrain:
 
         if dispatch_forbidden and (
             verdict_kind == "unable"
-            or (verdict_kind == "promised" and not (stop_request and turn_check_stop_request(task)))
+            or (
+                verdict_kind == "promised"
+                and not (has_turn_check_stop_cue(full_user_text) and has_turn_check_stop_cue(task))
+            )
         ):
             result.skipped = "no_dispatch_requested"
             return result
@@ -2605,24 +2608,25 @@ class TaskBrain:
                 # promise from before the stop is not made into work after it.
                 result.skipped = "stopped"
                 return result
-            # Her word is what gives the order; it is filed in her name.
+            # Her promise triggers the check. Under a ban, only the original
+            # user instruction may tell the existing-task reader what to stop.
             receipt = await self.dispatch(
-                stop_request or task,
+                full_user_text if dispatch_forbidden else task,
                 lanlan_name=lanlan_name,
-                user_text=stop_request or user_text,
+                user_text=full_user_text if dispatch_forbidden else user_text,
                 conversation_id=conversation_id,
                 lang=lang,
                 source="promised",
                 source_message_ref=source_message_ref,
                 generation=generation,
-                **({"stop_only": True} if stop_request else {}),
+                **({"stop_only": True} if dispatch_forbidden else {}),
             )
             result.model_calls += receipt.model_calls
             if receipt.reason == "no_dispatch_requested":
                 result.skipped = receipt.reason
                 return result
             result.receipt = receipt
-            if stop_request and receipt.kind == "received":
+            if dispatch_forbidden and receipt.kind == "received":
                 # dispatch() reports the eventual stop outcome. A pending
                 # stop-only triage may still reject the requested action.
                 return result
@@ -2688,12 +2692,13 @@ class TaskBrain:
         full_user_text = str(user_text or "")
         lookup_only = is_turn_check_lookup_only(full_user_text)
         dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
-        stop_request = turn_check_stop_request(full_user_text) if dispatch_forbidden else ""
         user_text = truncate_to_tokens(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
         reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
         if lookup_only:
+            # A read-only turn bypasses judging, including completion checks:
+            # correct progress reports can otherwise be mistaken for claims of completion.
             return TurnCheck("skipped", skipped="lookup_only")
         request = await self._request(user_text, "", lanlan_name, lang)
         has_external_cap = bool(request.plugins or request.task_agent_available)
@@ -2795,7 +2800,7 @@ class TaskBrain:
                     task=task,
                     user_text=user_text,
                     dispatch_forbidden=dispatch_forbidden,
-                    stop_request=stop_request,
+                    full_user_text=full_user_text,
                     lanlan_name=lanlan_name,
                     lang=lang,
                     request=request,
@@ -2848,7 +2853,7 @@ class TaskBrain:
                             task=task,
                             user_text=user_text,
                             dispatch_forbidden=dispatch_forbidden,
-                            stop_request=stop_request,
+                            full_user_text=full_user_text,
                             lanlan_name=lanlan_name,
                             lang=lang,
                             request=request,
@@ -2981,7 +2986,6 @@ class TaskBrain:
         if is_turn_check_lookup_only(full_user_text):
             return TurnCheck(verdict, skipped="lookup_only", task=bounded_task, scope="external")
         dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
-        stop_request = turn_check_stop_request(full_user_text) if dispatch_forbidden else ""
         effective_gen = int(dispatch_generation) if dispatch_generation is not None else self._dispatch_generation
         result = TurnCheck(verdict, task=bounded_task, model_calls=0, scope="external")
         await self._run_external_turn_check_action(
@@ -2989,7 +2993,7 @@ class TaskBrain:
             task=bounded_task,
             user_text=bounded_user,
             dispatch_forbidden=dispatch_forbidden,
-            stop_request=stop_request,
+            full_user_text=full_user_text,
             lanlan_name=lanlan_name,
             lang=lang,
             request=request,

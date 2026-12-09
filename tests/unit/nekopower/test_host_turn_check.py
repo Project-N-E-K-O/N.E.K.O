@@ -27,10 +27,12 @@ import asyncio
 import json
 import re
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from config.prompts.prompts_nekopower_brain import TASK_AGENT_FAILED_NOTICE, TASK_AGENT_FAILED_WHY
+from nekopower.host.task_brain import Receipt
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish as stop, usage
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -262,6 +264,7 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
         "Q7F2 办到哪一步？只读台账就行。",
         "Can the task system merge these notes? This is a capability question only.",
         "I'm only asking whether the task is done.",
+        "I’m only asking whether the task is done.",
         "I'm only asking whether the app can check the task status and send an email.",
         "我只问能不能再帮我查一下上海天气。",
         "我只问能不能再帮我停掉这项任务，别派新的任务。",
@@ -287,6 +290,44 @@ async def test_explicit_task_lookups_cannot_dispatch_or_self_correct(server, hos
     assert llm.tiers() == []
     assert await host.ledger.select(lanlan_name="Lan") == []
     assert await outbox(host) == []
+
+
+async def test_read_only_status_skips_completion_correction(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "claimed_done", "task": "查上海天气", "scope": "external"}])
+    host = _host(hosts, tmp_path, server, llm)
+    item, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海天气", dispatch_text="查上海天气", source="dispatch",
+    )
+    await host.ledger.transition(item.id, "working")
+    result = await _check(
+        host, f"{item.id[:6]} 办到哪一步？只读台账就行。", f"{item.id[:6]} 已经做完啦。", external_intent=0.9,
+    )
+    assert result.skipped == "lookup_only"
+    assert llm.tiers() == []
+    assert await outbox(host) == []
+
+
+@pytest.mark.parametrize("user_text", [
+    "帮我给团队发通知：本周不要派发传单",
+    "帮我写封邮件告诉他们别开工",
+    "Set a reminder: don't start the oven before 6",
+])
+async def test_negation_in_task_content_does_not_ban_dispatch(server, hosts, tmp_path, user_text):
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "task": user_text, "scope": "external"}],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+    dispatch = AsyncMock(return_value=Receipt(kind="nothing_active"))
+    host.brain.dispatch = dispatch
+
+    result = await _check(host, user_text, "I'll take care of it.", external_intent=0.9)
+
+    assert result.action == "dispatched"
+    dispatch.assert_awaited_once()
+    assert dispatch.await_args.kwargs["user_text"] == user_text
+    assert not dispatch.await_args.kwargs.get("stop_only")
 
 
 @pytest.mark.parametrize("user_text", [
@@ -406,6 +447,9 @@ async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, 
     ("别派新的任务再帮我停掉 {id}。", "停掉天气任务"),
     ("別派再幫我停掉 {id}。", "停掉天氣任務"),
     ("Stop {id}; do not dispatch any new tasks.", "Stop the weather task"),
+    ("{id} 先停一下，别派新任务。", "停掉天气任务"),
+    ("别派新任务，{id} 也停了吧。", "天气任务也停了吧"),
+    ("Can you stop {id}? Don't start anything new.", "Stop the weather task"),
 ])
 @pytest.mark.parametrize("action", ["stop", "new", "unrelated_promise"])
 async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_path, user_text, promised_stop, action):
@@ -423,6 +467,7 @@ async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_p
 
     if action == "stop":
         assert result.receipt.kind == "stopped"
+        assert user_text.format(id=item.id[:6]) in llm.under_way_calls[-1][-1]["content"]
         assert (await host.ledger.get(item.id)).status == "cancelled"
     else:
         assert result.skipped == "no_dispatch_requested"

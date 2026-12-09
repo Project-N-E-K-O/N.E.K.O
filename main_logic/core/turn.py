@@ -1477,7 +1477,8 @@ class TurnMixin:
         own = counted_calls(getattr(self, "_turn_toolkit_outcomes", None), serial if noted else None)
         if own or counted_calls(earlier):
             message['toolkit_called'] = True
-        task_queries = (getattr(self, "_task_query_receipts", None) or {}).get(str(serial))
+        # A fallback serial does not establish ownership of a query receipt.
+        task_queries = (getattr(self, "_task_query_receipts", None) or {}).get(str(serial)) if noted else None
         if task_queries:
             message["task_queries"] = task_queries
 
