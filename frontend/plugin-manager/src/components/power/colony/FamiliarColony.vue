@@ -45,7 +45,7 @@
           :failed="failed"
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
-          :opened-team="shownTeam?.team ?? null"
+          :opened-team="shownTeamId"
           @open-ask="openedAsk = $event"
           @team="toggleTeam"
           @ask-space="reserveAskSpace"
@@ -64,7 +64,7 @@
         <TeamTaskPanel
           v-if="teamLeader"
           :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
-          @close="shownTeam = null"
+          @close="shownLeader = null"
         />
       </Transition>
     </template>
@@ -309,13 +309,16 @@ const momentLabel = computed(() => {
   return entry ? t('power.colony.at', { time: clockTime(entry.at, true) }) : ''
 })
 
-// The team whose list is shown below the colony: by its leader, whose list it is. Gone with the leader.
-const shownTeam = ref<{ team: string; leader: string } | null>(null)
-const teamLeader = computed(() => (shownTeam.value ? byId.value.get(shownTeam.value.leader) : undefined))
-const teamMembers = computed(() => cards.value.filter(card => card.parent === shownTeam.value?.leader))
+// The team whose list is shown below the colony, by its leader: the list is the leader's, and the team is told by the
+// commission the leader is at, which changes. Gone with the leader, and not back with it.
+const shownLeader = ref<string | null>(null)
+const teamLeader = computed(() => (shownLeader.value ? byId.value.get(shownLeader.value) : undefined))
+const shownTeamId = computed(() => teamLeader.value?.team ?? null)
+watch(teamLeader, leader => { if (!leader) shownLeader.value = null })
+const teamMembers = computed(() => cards.value.filter(card => card.parent === shownLeader.value))
 // The commissions of the team's members: those every team formed for its commission named, and those of the ones on the board.
 const teamMemberCommissions = computed(() => {
-  const team = shownTeam.value?.team
+  const team = shownTeamId.value
   if (!team) return []
   const found = teamCommissions(entries.value, team)
   found.delete(team)
@@ -327,8 +330,8 @@ const replayAt = computed(() => {
   const entry = position.value === null ? undefined : entries.value[position.value]
   return entry ? clockTime(entry.at, true) : null
 })
-function toggleTeam(team: string, leader: string) {
-  shownTeam.value = shownTeam.value?.team === team ? null : { team, leader }
+function toggleTeam(_team: string, leader: string) {
+  shownLeader.value = shownLeader.value === leader ? null : leader
 }
 /** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
 const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null

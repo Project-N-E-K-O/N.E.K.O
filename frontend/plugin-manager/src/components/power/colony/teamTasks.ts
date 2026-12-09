@@ -39,7 +39,7 @@ export function tasksOf(answer: unknown): TeamTaskList {
     })
   const more = typeof raw.more === 'number' && Number.isFinite(raw.more) && raw.more > 0 ? raw.more : 0
   const updated = typeof raw.updated_at === 'number' && Number.isFinite(raw.updated_at) ? raw.updated_at : null
-  return { tasks, more, updated_at: updated }
+  return { tasks, more, updated_at: updated, revision: text(raw.revision) || null }
 }
 
 /** How a task stands, as the page shows and counts it. */

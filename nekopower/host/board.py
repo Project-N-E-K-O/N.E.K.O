@@ -564,7 +564,7 @@ TEAM_TASK_METADATA_KEYS: tuple[str, ...] = ("team_member", "team_state", "team_r
 _TEAM_TASK_METADATA_MAX_CHARS = 128
 
 
-def read_team_tasks(path: Path) -> dict[str, Any]:
+def read_team_tasks(path: Path, known_revision: str | None = None) -> dict[str, Any]:
     """Return the task list a leader shares with its team, as the file ``path`` has it now. Blocking.
 
     ``path`` is the ``tasks.json`` in the leader's session directory, which
@@ -574,7 +574,7 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     replaced whole), no model and no runtime is asked, and nothing is
     written.
 
-    ``{"tasks": [...], "more": int, "updated_at": float | None}``, each
+    ``{"tasks": [...], "more": int, "updated_at": float | None, "revision": str | None}``, each
     task ``{"id", "subject", "status", "owner", "blocked_by", "blocks",
     "description", "description_cut", "metadata"}`` in the order of their
     ids. Of the metadata only what the host keeps of a team's member there
@@ -585,6 +585,12 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     and ``TEAM_TASKS_DESCRIPTION_MAX_TOKENS``; ``description_cut`` says the
     description was. ``updated_at`` is when the file was last written.
 
+    ``revision`` stands for the file as it was read (when it was last
+    written, and how large it is). A page that shows the list asks again
+    every few seconds with the revision it has (``known_revision``) and is
+    told ``{"revision", "unchanged": True}`` while the file is the same:
+    nothing of it is read or put together again then.
+
     A list that is not there, cannot be read, is not one (not JSON, not
     the shape the task tools write, a dependency cycle), is a symbolic link
     or is larger than ``TEAM_TASKS_FILE_MAX_BYTES`` comes back with no
@@ -594,7 +600,7 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
     from nekopower.runtime.tools.tasks import TaskDagState
     from utils.tokenize import truncate_to_tokens
 
-    nothing: dict[str, Any] = {"tasks": [], "more": 0, "updated_at": None}
+    nothing: dict[str, Any] = {"tasks": [], "more": 0, "updated_at": None, "revision": None}
     most_bytes = int(settings.TEAM_TASKS_FILE_MAX_BYTES)
     try:
         # What is checked is what is read: the file is opened once, and it is the same regular
@@ -608,24 +614,32 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         descriptor = os.open(path, flags)
         try:
-            file = os.fdopen(descriptor, "rb")
-        except BaseException:
-            os.close(descriptor)
-            raise
-        with file:
-            stat = os.fstat(file.fileno())
+            stat = os.fstat(descriptor)
             if (stat.st_dev, stat.st_ino) != (seen.st_dev, seen.st_ino) or not stat_module.S_ISREG(stat.st_mode):
                 return nothing
             if stat.st_size > most_bytes:
                 return nothing
-            data = file.read(most_bytes + 1)
+            revision = f"{stat.st_mtime_ns}.{stat.st_size}"
+            if known_revision is not None and known_revision == revision:
+                return {"revision": revision, "unchanged": True}
+            chunks: list[bytes] = []
+            left = most_bytes + 1
+            while left > 0:
+                chunk = os.read(descriptor, min(left, 1 << 20))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                left -= len(chunk)
+        finally:
+            os.close(descriptor)
+        data = b"".join(chunks)
         if len(data) > most_bytes:
             return nothing
         raw = data.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return nothing
     if not raw.strip():
-        return {**nothing, "updated_at": stat.st_mtime}
+        return {**nothing, "updated_at": stat.st_mtime, "revision": revision}
     try:
         state = TaskDagState.from_json(json.loads(raw))
     except (ValueError, TypeError, RecursionError):
@@ -655,7 +669,7 @@ def read_team_tasks(path: Path) -> dict[str, Any]:
                 "metadata": metadata,
             }
         )
-    return {"tasks": tasks, "more": max(0, len(listed) - most), "updated_at": stat.st_mtime}
+    return {"tasks": tasks, "more": max(0, len(listed) - most), "updated_at": stat.st_mtime, "revision": revision}
 
 
 def _day_start(now: float) -> float:

@@ -842,10 +842,15 @@ export interface TeamTaskList {
   more: number
   /** When the list was last written; null when there is none. */
   updated_at: number | null
+  /** Stands for the file as it was read: passed back as `known_revision`, an unchanged list is not sent again. */
+  revision?: string | null
 }
 
-export const getTeamTasks = (leaderSessionId: string) =>
-  get<TeamTaskList>(`/console/familiars/${encodeURIComponent(leaderSessionId)}/team-tasks`)
+/** The list a leader shares now; `{ revision, unchanged: true }` while it is as `knownRevision` had it. */
+export const getTeamTasks = (leaderSessionId: string, knownRevision?: string | null) =>
+  get<TeamTaskList & { unchanged?: boolean }>(
+    `/console/familiars/${encodeURIComponent(leaderSessionId)}/team-tasks`, knownRevision ? { known_revision: knownRevision } : undefined,
+  )
 
 // -- one familiar: what was said in it, what it used ---------------------------------
 

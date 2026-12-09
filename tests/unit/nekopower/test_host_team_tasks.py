@@ -33,7 +33,7 @@ from tests.unit.nekopower.host_fakes import make_host
 TOKEN = "token-of-this-launch"
 HEADERS = {TOKEN_HEADER: TOKEN}
 TASK_KEYS = {"id", "subject", "status", "owner", "blocked_by", "blocks", "description", "description_cut", "metadata"}
-NOTHING = {"tasks": [], "more": 0, "updated_at": None}
+NOTHING = {"tasks": [], "more": 0, "updated_at": None, "revision": None}
 
 
 def _board(path: Path) -> TaskDagStore:
@@ -60,7 +60,7 @@ def test_the_tasks_come_in_the_order_of_their_ids_with_what_a_page_shows_of_each
 
     found = read_team_tasks(path)
 
-    assert set(found) == {"tasks", "more", "updated_at"}
+    assert set(found) == {"tasks", "more", "updated_at", "revision"}
     assert found["more"] == 0
     assert found["updated_at"] == pytest.approx(path.stat().st_mtime)
     assert [set(task) for task in found["tasks"]] == [TASK_KEYS] * 3
@@ -96,6 +96,27 @@ def test_of_the_metadata_only_what_the_host_keeps_of_a_member_is_given(tmp_path)
     # Not a string, empty, or longer than an id or a name is: left out.
     assert odd["metadata"] == {}
     assert own["metadata"] == {}
+
+
+def test_a_list_that_did_not_change_since_the_revision_asked_with_is_not_read_again(tmp_path, monkeypatch):
+    from nekopower.host import board
+
+    path = tmp_path / TASKS_FILENAME
+    _three(path)
+    first = read_team_tasks(path)
+    assert first["revision"]
+
+    # Nothing of it is read or put together again: not a byte, not a token counted.
+    monkeypatch.setattr(board.os, "read", lambda *_args, **_kwargs: pytest.fail("the list was read"))
+    assert read_team_tasks(path, first["revision"]) == {"revision": first["revision"], "unchanged": True}
+    monkeypatch.undo()
+
+    _board(path).update(task_id="2", status="in_progress")
+    again = read_team_tasks(path, first["revision"])
+    assert again["revision"] != first["revision"] and "unchanged" not in again
+    assert again["tasks"][1]["status"] == "in_progress"
+    # A revision that is not one is read all the same.
+    assert len(read_team_tasks(path, "made-up")["tasks"]) == 3
 
 
 def test_a_list_that_is_not_there_or_is_empty_has_no_tasks(tmp_path):
@@ -237,7 +258,10 @@ def test_no_more_than_the_cap_is_read_though_the_file_grew_after_it_was_looked_a
 
     def small(fd: int) -> Any:
         found = told(fd)
-        return SimpleNamespace(st_mode=found.st_mode, st_dev=found.st_dev, st_ino=found.st_ino, st_size=10, st_mtime=found.st_mtime)
+        return SimpleNamespace(
+            st_mode=found.st_mode, st_dev=found.st_dev, st_ino=found.st_ino, st_size=10,
+            st_mtime=found.st_mtime, st_mtime_ns=found.st_mtime_ns,
+        )
 
     # Small when it was looked at; larger than the cap by the time it is read.
     monkeypatch.setattr(board.os, "fstat", small)
@@ -352,6 +376,10 @@ async def test_the_list_of_a_leader_is_read_from_its_session_directory(console):
     assert body["success"] is True
     assert [(task["id"], task["owner"]) for task in body["tasks"]] == [("1", "scout"), ("2", ""), ("3", "inspector")]
     assert body["more"] == 0 and isinstance(body["updated_at"], float)
+    unchanged = await client.get(
+        f"/console/familiars/{lead.id}/team-tasks", params={"known_revision": body["revision"]}, headers=HEADERS
+    )
+    assert unchanged.json() == {"success": True, "revision": body["revision"], "unchanged": True}
     # Reading it started nothing.
     assert not host.task_agents.runtime_started and not host.gateway.started
 

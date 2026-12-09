@@ -78,6 +78,11 @@ const ROOMY = { maxHeight: '520px' }
 // The one team whose lines alone are listed, told by the commission it was formed for; null: everyone's.
 const onlyTeam = ref<{ commission: string; name: string } | null>(null)
 const onlyOf = computed(() => (onlyTeam.value ? teamScope(props.entries, onlyTeam.value.commission) : null))
+// The team listed alone is gone from what is held (another project's lines are shown now, or its own were let go): everyone's again.
+watch(() => props.entries, entries => {
+  const team = onlyTeam.value
+  if (team && !entries.some(entry => entry.kind === 'team_formed' && entry.commission_id === team.commission)) onlyTeam.value = null
+})
 
 // Where the entries the list has a line for are (`toldInFeed`; of the one team, while only it is listed). The others
 // are still there to replay, but are neither drawn nor counted: the lines drawn are the latest so many of those,

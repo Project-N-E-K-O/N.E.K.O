@@ -134,9 +134,10 @@ describe('what the pages work out of a team and its list', () => {
     const read = tasksOf({ tasks: [three[0], { id: 2 }, null, { id: '9', subject: 'Odd', blocked_by: ['1', 4, ''], status: 7 }], more: 3, updated_at: 5 })
     expect(read.tasks.map(item => item.id)).toEqual(['1', '9'])
     expect(read.tasks[1]).toMatchObject({ status: 'pending', owner: '', blocked_by: ['1'], blocks: [], description: '', description_cut: false })
-    expect([read.more, read.updated_at]).toEqual([3, 5])
-    expect(tasksOf(undefined)).toEqual({ tasks: [], more: 0, updated_at: null })
-    expect(tasksOf({ tasks: 'x', more: -1, updated_at: 'now' })).toEqual({ tasks: [], more: 0, updated_at: null })
+    expect([read.more, read.updated_at, read.revision]).toEqual([3, 5, null])
+    expect(tasksOf({ tasks: [], revision: 'r9' }).revision).toBe('r9')
+    expect(tasksOf(undefined)).toEqual({ tasks: [], more: 0, updated_at: null, revision: null })
+    expect(tasksOf({ tasks: 'x', more: -1, updated_at: 'now' })).toEqual({ tasks: [], more: 0, updated_at: null, revision: null })
   })
 
   it('says what a task still waits for, how many there are, and who took what', () => {
@@ -267,7 +268,7 @@ describe('the list a team shares, under the colony', () => {
 
   it('shows each task with how it stands, who took it, what it waits for and its brief', async () => {
     await opened()
-    expect(api.getTeamTasks).toHaveBeenCalledWith('lead')
+    expect(api.getTeamTasks).toHaveBeenCalledWith('lead', undefined)
     const panel = byTest('team-tasks')!
     expect(panel.textContent).toContain(teamWords.title)
     expect(byTest('team-tasks-now')?.textContent).toContain(teamWords.now)
@@ -361,6 +362,44 @@ describe('the list a team shares, under the colony', () => {
     expect(byTest('team-tasks-empty')).toBeNull()
     expect(byTest('team-tasks-summary')).toBeNull()
     expect(byTest('team-tasks-more')?.textContent).toBe('5 more not shown')
+  })
+
+  it('keeps what it shows while the list is unchanged, and asks with the revision it has', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    api.getTeamTasks.mockResolvedValue({ tasks: three, more: 0, updated_at: 1, revision: 'r1' })
+    await opened()
+    api.getTeamTasks.mockResolvedValue({ revision: 'r1', unchanged: true })
+    await vi.advanceTimersByTimeAsync(3100)
+    await flush()
+    expect(api.getTeamTasks).toHaveBeenLastCalledWith('lead', 'r1')
+    expect(tasksShown()).toEqual(['1', '2', '3'])
+  })
+
+  it('stays with its leader as the commission the team is told by changes, and goes when the leader does', async () => {
+    const reload = async (made: Board) => {
+      api.getBoard.mockResolvedValue(made)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+    }
+    await opened()
+    // The leader went on to another commission with its team: the team is told by that one now.
+    const moved = board()
+    for (const each of moved.projects![0].members) each.team = 'c2'
+    moved.projects![0].members[0]!.commission = { id: 'c2', title: 'Next', status: 'working', started_at: 1 }
+    await reload(moved)
+    const button = document.querySelector('[data-team-list="c2"]') as HTMLButtonElement
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(byTest('team-tasks')).toBeTruthy()
+    button.click()
+    await vi.waitFor(() => expect(byTest('team-tasks')).toBeNull(), { timeout: 2000 })
+    ;(document.querySelector('[data-team-list="c2"]') as HTMLButtonElement).click()
+    await flush()
+    expect(byTest('team-tasks')).toBeTruthy()
+    // The leader leaves the board: the list goes with it, and is not back when the leader is.
+    await reload(board({ projects: [{ ...board().projects![0], members: board().projects![0].members.slice(1) }] }))
+    await vi.waitFor(() => expect(byTest('team-tasks')).toBeNull(), { timeout: 2000 })
+    await reload(board())
+    expect(byTest('team-tasks')).toBeNull()
   })
 
   it('says how many tasks were left out', async () => {
@@ -527,6 +566,29 @@ describe('a team that was formed, in the list of what happened', () => {
     await flush()
     expect(byTest('activity-only-team')).toBeNull()
     expect(lines()).toHaveLength(story.length)
+  })
+
+  it('lists everyone again once the team listed alone is not among what is held', async () => {
+    const { state } = await mount(ActivityFeed, { entries: story, current: null, nameOf, teamNow: () => 'c1' })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    ;(byTest('team-only') as HTMLButtonElement).click()
+    await flush()
+    expect(byTest('activity-only-team')).toBeTruthy()
+    // Another project's lines, as the familiar space shows when another project is picked.
+    const elsewhere = [entry('filed', { at: 400, project: 'Other', session_id: 'x', commission_id: 'x1', text: 'Something else' })]
+    state.props = { ...state.props, entries: elsewhere }
+    await flush()
+    expect(byTest('activity-only-team')).toBeNull()
+    expect(lines()).toHaveLength(1)
+  })
+
+  it('says the list cannot be read for a team formed by nobody the entry names', async () => {
+    await mount(ActivityFeed, { entries: [{ ...formed(), session_id: null }], current: null, nameOf, teamNow: () => 'c1' })
+    ;(byTest('team-split-toggle') as HTMLButtonElement).click()
+    await flush()
+    expect(api.getTeamTasks).not.toHaveBeenCalled()
+    expect(byTest('team-split-source')?.textContent?.trim()).toBe(teamWords.unreadable)
   })
 
   it('marks the moment replayed on the line of the team, whichever lines are listed', async () => {

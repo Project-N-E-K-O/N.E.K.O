@@ -62,7 +62,11 @@ const anyOwned = computed(() => members.value.some(member => owned(member).lengt
 let turn = 0
 async function read() {
   const leader = props.entry.session_id
-  if (!leader) return
+  // An entry that names no leader: there is no list to read.
+  if (!leader) {
+    failed.value = true
+    return
+  }
   const mine = ++turn
   const current = props.current
   try {

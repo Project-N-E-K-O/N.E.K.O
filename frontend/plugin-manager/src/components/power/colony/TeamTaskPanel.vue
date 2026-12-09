@@ -79,9 +79,10 @@ async function load() {
   timer = null
   let wait = POLL_MS
   try {
-    const answer = tasksOf(await getTeamTasks(props.leader.id))
+    const answer = await getTeamTasks(props.leader.id, list.value?.revision)
     if (mine !== turn) return
-    list.value = answer
+    // Unchanged since it was read: what is shown stays, and nothing was sent again.
+    if (!(answer?.unchanged === true && list.value)) list.value = tasksOf(answer)
     failed.value = false
   } catch {
     if (mine !== turn) return

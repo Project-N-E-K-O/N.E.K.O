@@ -991,7 +991,7 @@ class NekoPowerHost:
         """
         return await self._board.view(project, lanlan_name, known_revision)
 
-    async def team_tasks(self, session_id: str) -> dict[str, Any] | None:
+    async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
         """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
 
         The ``tasks.json`` in the leader's session directory, where
@@ -1001,7 +1001,9 @@ class NekoPowerHost:
         list is the one of the leader's latest commission: a new one starts
         it anew. A session that is no project's leader has no team, and
         comes back with no tasks, as does a leader whose directory cannot
-        be found. None when there is no such session. Reads only: no model
+        be found. With ``known_revision``, the revision of the list the caller
+        still holds, ``{"revision", "unchanged": True}`` comes back while the
+        file is the same. None when there is no such session. Reads only: no model
         and no runtime is asked, and nothing is written.
         """
         from nekopower.host.board import read_team_tasks
@@ -1011,14 +1013,14 @@ class NekoPowerHost:
         if kept is None:
             return None
         if kept.kind != "project":
-            return {"tasks": [], "more": 0, "updated_at": None}
+            return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
 
         def read() -> dict[str, Any]:
             try:
                 where = self.task_agents.session_dir_of(kept)
             except (OSError, ValueError):
-                return {"tasks": [], "more": 0, "updated_at": None}
-            return read_team_tasks(Path(where) / TASKS_FILENAME)
+                return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
+            return read_team_tasks(Path(where) / TASKS_FILENAME, known_revision)
 
         return await asyncio.to_thread(read)
 
