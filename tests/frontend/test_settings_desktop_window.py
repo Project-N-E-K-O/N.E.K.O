@@ -13,6 +13,7 @@ group loads the same scripts without the shell: nothing desktop-only may appear 
 """
 
 import base64
+import json
 import re
 from pathlib import Path
 
@@ -47,7 +48,7 @@ HER_SECTIONS = ["chat", "voice", "avatar", "privacy", "character", "appearance",
 DESKTOP_ONLY = {
     "chat": ["回车发送后自动收起", "聊天窗口形态"],
     "voice": ["语音时自动共享屏幕"],
-    "avatar": ["启动后默认形态", "离开后形态", "猫形象", "锁定并悬停虚化", "恢复默认模型"],
+    "avatar": ["启动后默认形态", "离开后形态", "锁定并悬停虚化", "恢复默认模型"],
     "appearance": ["聊天框字体", "界面语言"],
     "social": ["喵宇宙账号"],
 }
@@ -325,19 +326,20 @@ def test_voice_shares_the_screen_on_call_and_lists_the_devices_her_page_reported
 def test_avatar_forms_follow_the_shell_even_when_a_click_was_answered_but_ignored(page: Page) -> None:
     errors = _install(page)
     _open(page, "avatar")
-    assert set(DESKTOP_ONLY["avatar"]) <= set(_titles(page))
+    titles = set(_titles(page))
+    assert set(DESKTOP_ONLY["avatar"]) <= titles
+    # Placeholder catResourceGroup ("猫形象") is hidden from settings UI while keeping its store contract.
+    assert "猫形象" not in titles
 
     startup = _row(page, "启动后默认形态")
     goodbye = _row(page, "离开后形态")
-    look = _row(page, "猫形象")
-    assert (_picked(startup), _picked(goodbye), _picked(look)) == ("模型", "猫咪", "开发猫")
+    assert (_picked(startup), _picked(goodbye)) == ("模型", "猫咪")
 
     _forget(page)
     _pick(goodbye, "呼吸球")
-    _pick(look, "YUI")
     _settle(page)
-    assert _patches(page) == [["goodbyeIdleAppearance", "ball"], ["catResourceGroup", "yui_neko"]]
-    assert (_picked(goodbye), _picked(look)) == ("呼吸球", "YUI")
+    assert _patches(page) == [["goodbyeIdleAppearance", "ball"]]
+    assert _picked(goodbye) == "呼吸球"
 
     # Starting as a cat: the shell turns "after leaving" into the cat as well, and the row says why.
     _forget(page)
@@ -560,7 +562,7 @@ def test_while_she_is_away_her_sections_say_so_and_keep_only_what_the_shell_hold
         "chat": ["回车发送后自动收起", "聊天窗口形态"],
         "voice": ["语音时自动共享屏幕"],
         # Edge peek is the shell's own state as well, so its card stays.
-        "avatar": ["启动后默认形态", "离开后形态", "猫形象", "贴边探身", "隐身模式", "锁定并悬停虚化"],
+        "avatar": ["启动后默认形态", "离开后形态", "贴边探身", "隐身模式", "锁定并悬停虚化"],
         "privacy": [],
         "character": [],
         "appearance": ["主题", "聊天框字体", "界面语言"],
@@ -1425,4 +1427,121 @@ def test_the_desktop_rows_are_exactly_what_the_shell_adds(page: Page) -> None:
         _go(page, section)
         titles = _titles(page, visible_only=False)
         assert set(wanted) <= set(titles), (section, sorted(set(wanted) - set(titles)))
+    assert errors == []
+
+
+ALL_LOCALES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+TRACK_CARD_AUDIT = """() => {
+    const cards = Array.from(document.querySelectorAll('.nk-set__section:not([hidden]) .nk-groupcard'));
+    const report = [];
+    for (const card of cards) {
+        const tracks = Array.from(card.querySelectorAll('.nk-setrow--track .nk-track'))
+            .filter((el) => el.getClientRects().length > 0);
+        if (tracks.length < 2) continue;
+        const rows = tracks.map((track) => {
+            const row = track.closest('.nk-setrow--track');
+            const title = (row.querySelector('.nk-setrow__title')?.textContent || '').trim();
+            const stops = Array.from(track.querySelectorAll(':scope > button'));
+            const edgeRight = (track.closest('.nk-setrow__ctl') || track).getBoundingClientRect().right;
+            const leftEdge = stops[0].getBoundingClientRect().left;
+            const dotXs = stops.map((btn) => {
+                const r = btn.getBoundingClientRect();
+                return r.left + r.width / 2;
+            });
+            const labels = stops.map((btn, index) => {
+                const span = btn.querySelector('span') || btn;
+                const range = document.createRange();
+                range.selectNodeContents(span);
+                const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+                const lines = new Set(rects.map((r) => Math.round(r.top))).size;
+                const inkLeft = rects.length ? Math.min(...rects.map((r) => r.left)) : 0;
+                const inkRight = rects.length ? Math.max(...rects.map((r) => r.right)) : 0;
+                const dot = dotXs[index];
+                const room = index === 0 ? 2 * (dot - leftEdge) : index === stops.length - 1 ? 2 * (edgeRight - dot) : Infinity;
+                const width = inkRight - inkLeft;
+                return {
+                    text: (span.textContent || '').trim(),
+                    lines,
+                    centerOff: Math.round((((inkLeft + inkRight) / 2) - dot) * 100) / 100,
+                    fitsRoom: width <= room + 1,
+                };
+            });
+            return { title, xsFromRight: dotXs.slice().reverse(), labels };
+        });
+        const maxCols = Math.max(...rows.map((r) => r.xsFromRight.length));
+        const spreads = [];
+        for (let col = 0; col < maxCols; col += 1) {
+            const present = rows.filter((r) => r.xsFromRight.length > col);
+            if (present.length < 2) continue;
+            const xs = present.map((r) => r.xsFromRight[col]);
+            spreads.push({
+                colFromRight: col,
+                spread: Math.round((Math.max(...xs) - Math.min(...xs)) * 100) / 100,
+                rows: present.map((r) => r.title),
+            });
+        }
+        report.push({ rows, spreads });
+    }
+    return report;
+}"""
+
+
+@pytest.mark.frontend
+def test_stacked_track_rows_align_every_column_and_keep_form_labels_single_line_across_all_locales(page: Page) -> None:
+    locales = {
+        lang: json.loads((ROOT / "static" / "locales" / f"{lang}.json").read_text(encoding="utf-8"))
+        for lang in ALL_LOCALES
+    }
+    errors = _install(page)
+    page.evaluate(
+        """(bundles) => {
+            window.__testLocaleBundles = bundles;
+            window.__testLocale = 'zh-CN';
+            const lookup = (obj, key) => key.split('.').reduce(
+                (acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined),
+                obj,
+            );
+            window.t = (key, fallback) => {
+                const hit = lookup(window.__testLocaleBundles[window.__testLocale], key);
+                if (typeof hit === 'string') return hit;
+                if (typeof fallback === 'string') return fallback;
+                if (fallback && typeof fallback.defaultValue === 'string') return fallback.defaultValue;
+                return key;
+            };
+            window.__setTestLocale = (lang) => {
+                window.__testLocale = lang;
+                document.documentElement.lang = lang;
+                document.querySelectorAll('[data-i18n]').forEach((node) => {
+                    const key = node.getAttribute('data-i18n');
+                    if (key) node.textContent = window.t(key, node.textContent);
+                });
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: lang } }));
+            };
+        }""",
+        locales,
+    )
+    _open(page, "avatar")
+
+    for lang in ALL_LOCALES:
+        page.evaluate("(lang) => window.__setTestLocale(lang)", lang)
+        page.wait_for_timeout(40)
+        for section in ("avatar", "appearance"):
+            _go(page, section)
+            report = page.evaluate(TRACK_CARD_AUDIT)
+            assert report, (lang, section)
+            for card in report:
+                for col in card["spreads"]:
+                    assert col["spread"] <= 1.0, (lang, section, col)
+                for row in card["rows"]:
+                    for label in row["labels"]:
+                        if label["fitsRoom"]:
+                            assert abs(label["centerOff"]) <= 1.0, (lang, section, row["title"], label)
+            if section == "avatar":
+                # First multi-track card is the cat form card (startupForm + goodbyeForm): all labels stay 1 line.
+                form_card = report[0]
+                assert len(form_card["rows"]) == 2, (lang, form_card)
+                for row in form_card["rows"]:
+                    for label in row["labels"]:
+                        assert label["lines"] == 1, (lang, row["title"], label)
     assert errors == []

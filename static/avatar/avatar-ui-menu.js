@@ -228,8 +228,11 @@
         node._nkRevealToken = token;
         node.classList.toggle('is-revealing', animate);
         node.hidden = !show;
-        // 说明的长短要排出来才量得准：露出来的时候重新判断哪几格要自己占一行
-        if (show && window.NekoUI && typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(node);
+        // 说明的长短和档位线的步距要排出来才量得准：露出来的时候重新对齐
+        if (show && window.NekoUI) {
+            if (typeof window.NekoUI.fitChecks === 'function') window.NekoUI.fitChecks(node);
+            if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(node);
+        }
         if (!animate) return;
         const done = () => { if (node._nkRevealToken === token) node.classList.remove('is-revealing'); };
         if (window.NekoUI && typeof window.NekoUI.waitTransition === 'function') {
@@ -1491,8 +1494,9 @@
         buildResetModelCard(pane);
     }
 
-    // 她以什么样子出现（桌面端，存在壳里）：启动后默认形态、离开后形态、猫形象。和「自动变猫」是一回事，放在「变猫」那张卡里
-    const hasFormRows = () => savailable('startupDefaultForm') || savailable('goodbyeIdleAppearance') || savailable('catResourceGroup');
+    // 她以什么样子出现（桌面端，存在壳里）：启动后默认形态、离开后形态。和「自动变猫」是一回事，放在「变猫」那张卡里。
+    // catResourceGroup（猫形象）当前背后仍为占位资源，按产品决策不在设置页露出（与桌面壳旧设置页可见性保持一致，保留读写层与运行态契约）
+    const hasFormRows = () => savailable('startupDefaultForm') || savailable('goodbyeIdleAppearance');
 
     function appendFormRows(card) {
         if (savailable('startupDefaultForm')) {
@@ -1530,17 +1534,6 @@
             };
             row._nkSync();
             card.appendChild(row);
-        }
-        if (savailable('catResourceGroup')) {
-            card.appendChild(trackRow({
-                key: 'catResourceGroup', ordered: false,
-                titleKey: 'avatarMenu.settings.avatar.catLook', title: '猫形象',
-                hintKey: 'avatarMenu.settings.avatar.catLookHint', hint: '她变成猫的时候是哪一只',
-                options: [
-                    { value: 'dev_neko', labelKey: 'avatarMenu.settings.avatar.catLookDev', label: '开发猫' },
-                    { value: 'yui_neko', labelKey: 'avatarMenu.settings.avatar.catLookYui', label: 'YUI' }
-                ]
-            }));
         }
     }
 
@@ -1776,8 +1769,13 @@
             const redraw = row._nkSync;
             row._nkSync = () => {
                 // 名单变了（放出了一套、壳来了又走了）：这一行重建，档位线和下拉之间也可能要换
-                if (signature(themeChoices()) !== built) row.replaceWith(build());
-                else redraw();
+                if (signature(themeChoices()) !== built) {
+                    const card = row.closest('.nk-groupcard');
+                    row.replaceWith(build());
+                    if (card && window.NekoUI && typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(card);
+                } else {
+                    redraw();
+                }
             };
             return follow(row, ['palette', 'paletteOptions', 'theme', 'appearanceMode']);
         };
@@ -2251,6 +2249,7 @@
         const current = activeWindow;
         activeWindow = null;
         document.removeEventListener('keydown', current.onKeydown, true);
+        if (typeof current.cleanup === 'function') current.cleanup();
         dropLeavingRoot();
         const root = current.root;
         if (immediate === true) {
@@ -2364,8 +2363,9 @@
             navButtons[section.id].setAttribute('aria-current', 'page');
             // 当前所在的那一项带星角（样式库的通用件）
             navButtons[section.id].classList.add('nk-starcorner');
-            // 勾选格的说明跟着语言变长变短：每次显示前重新判断哪几格要自己占一行
+            // 勾选格的说明和档位线的步距跟着语言变长变短：每次显示前重新对齐
             window.NekoUI.fitChecks(built[section.id]);
+            if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(built[section.id]);
             pane.scrollTop = 0;
             // 换了分区，内容高度变了：重新判断下面还有没有
             if (typeof pane._nekoScrollHintUpdate === 'function') pane._nekoScrollHintUpdate();
@@ -2416,7 +2416,29 @@
         };
         document.addEventListener('keydown', onKeydown, true);
 
-        activeWindow = { root, onKeydown, returnFocus: document.activeElement };
+        const refitCurrent = () => {
+            if (!activeWindow || activeWindow.root !== root) return;
+            const currentSection = shown && built[shown];
+            if (!currentSection) return;
+            window.NekoUI.fitChecks(currentSection);
+            if (typeof window.NekoUI.fitTracks === 'function') window.NekoUI.fitTracks(currentSection);
+        };
+        const onLocaleChange = () => {
+            refitCurrent();
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(refitCurrent);
+        };
+        window.addEventListener('localechange', onLocaleChange);
+        const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(refitCurrent) : null;
+        if (resizeObserver) resizeObserver.observe(pane);
+        if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+            document.fonts.ready.then(refitCurrent, () => {});
+        }
+        const cleanup = () => {
+            window.removeEventListener('localechange', onLocaleChange);
+            if (resizeObserver) resizeObserver.disconnect();
+        };
+
+        activeWindow = { root, onKeydown, cleanup, returnFocus: document.activeElement };
         document.body.appendChild(root);
         window.NekoUI.attachScrollHint(pane);
         show(sectionId || 'chat');
