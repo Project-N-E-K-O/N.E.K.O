@@ -6,51 +6,57 @@
     :aria-label="t('runs.title')"
   >
     <div class="run-list__columns" aria-hidden="true">
-      <span>{{ t('runs.status') }}</span
-      ><span>{{ t('runs.entryId') }}</span
-      ><span>{{ t('runs.updatedAt') }}</span>
+      <span>{{ t('runs.status') }}</span>
+      <span>{{ t('runs.entryId') }}</span>
+      <span>{{ t('runs.updatedAt') }}</span>
     </div>
-    <button
-      v-for="(run, index) in runs"
-      :key="run.run_id"
-      type="button"
-      class="run-row"
-      :data-run-id="run.run_id"
-      :aria-pressed="run.run_id === selectedId"
-      :tabindex="hasSelectionInList ? (run.run_id === selectedId ? 0 : -1) : index === 0 ? 0 : -1"
-      aria-controls="run-detail-panel"
-      @click="$emit('select', run.run_id)"
-      @keydown="navigate($event, run.run_id)"
-    >
-      <RunStatusBadge :status="run.status" />
-      <span class="run-row__main">
-        <span class="run-row__name" :title="run.entry_id">{{ run.entry_id }}</span>
-        <span class="run-row__identity" :title="`${run.plugin_id} · ${run.run_id}`"
-          >{{ run.plugin_id }} · #{{ run.run_id.slice(-6) }}</span
-        >
-      </span>
-      <time class="run-row__time" :title="formatRunTimestamp(run.updated_at)">{{
-        formatRunTimestamp(run.updated_at, true)
-      }}</time>
-    </button>
+    <div class="run-list__rows">
+      <button
+        v-for="(run, index) in runs"
+        :key="run.run_id"
+        type="button"
+        class="run-row"
+        :data-run-id="run.run_id"
+        :aria-pressed="run.run_id === selectedId"
+        :tabindex="hasSelectionInList ? (run.run_id === selectedId ? 0 : -1) : index === 0 ? 0 : -1"
+        aria-controls="run-detail-panel"
+        @click="$emit('select', run.run_id)"
+        @keydown="navigate($event, run.run_id)"
+      >
+        <RunStatusBadge :status="run.status" />
+        <span class="run-row__main">
+          <span class="run-row__name" :title="run.entry_id">{{ run.entry_id }}</span>
+          <span class="run-row__identity" :title="`${run.plugin_id} · ${run.run_id}`">
+            {{ run.plugin_id }} · #{{ run.run_id.slice(-6) }}
+          </span>
+        </span>
+        <time class="run-row__time" :title="formatRunTimestamp(run.updated_at)">{{
+          formatRunTimestamp(run.updated_at, true)
+        }}</time>
+      </button>
+    </div>
   </div>
 </template>
+
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RunRecord } from '@/api/runs'
 import { formatRunTimestamp } from '@/utils/runDisplay'
 import RunStatusBadge from './RunStatusBadge.vue'
+
 const props = defineProps<{ runs: RunRecord[]; selectedId: string | null }>()
 defineEmits<{ select: [id: string] }>()
 const { t } = useI18n()
 const listElement = ref<HTMLElement>()
 const hasSelectionInList = computed(() => props.runs.some((run) => run.run_id === props.selectedId))
+
 function buttons() {
   return Array.from(
     listElement.value?.querySelectorAll<HTMLButtonElement>('button[data-run-id]') ?? []
   )
 }
+
 function navigate(event: KeyboardEvent, id: string) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
@@ -64,6 +70,7 @@ function navigate(event: KeyboardEvent, id: string) {
         : Math.max(0, Math.min(entries.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))
   entries[next]?.focus()
 }
+
 defineExpose({
   focusSelected() {
     const button =
@@ -73,37 +80,51 @@ defineExpose({
   },
 })
 </script>
+
 <style scoped>
 .run-list {
-  display: grid;
-  gap: 2px;
-  padding: 0 var(--nk-s-2) var(--nk-s-2);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
+
 .run-list__columns,
 .run-row {
   display: grid;
-  grid-template-columns: minmax(52px, 0.7fr) minmax(0, 2fr) 90px;
+  grid-template-columns: minmax(64px, 0.78fr) minmax(0, 2fr) auto;
   align-items: center;
   gap: var(--nk-s-2);
-  padding-inline: var(--nk-s-3);
 }
+
 .run-list__columns {
   position: sticky;
   top: 0;
   z-index: 1;
-  min-height: 36px;
-  background: var(--nk-surface-solid);
-  color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
+  min-height: 34px;
+  padding-inline: var(--nk-s-5);
+  background: color-mix(in srgb, var(--nk-surface-solid) 90%, var(--nk-surface-sunken));
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
   border-bottom: 1px solid var(--nk-line);
 }
+
 .run-list__columns span:last-child {
   text-align: end;
 }
+
+.run-list__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--nk-s-2);
+}
+
 .run-row {
+  position: relative;
   width: 100%;
-  min-height: 58px;
-  padding-block: 9px;
+  min-height: 54px;
+  padding: var(--nk-s-2) var(--nk-s-3);
   border: 0;
   border-radius: var(--run-radius);
   background: transparent;
@@ -111,56 +132,103 @@ defineExpose({
   font: inherit;
   text-align: start;
   cursor: pointer;
-  transition: background-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease);
 }
+
+.run-row + .run-row::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  inset-inline: var(--nk-s-3);
+  height: 1px;
+  background: color-mix(in srgb, var(--nk-line) 50%, transparent);
+  pointer-events: none;
+}
+
+.run-row:hover,
+.run-row[aria-pressed='true'] {
+  z-index: 1;
+}
+
+.run-row:hover::before,
+.run-row[aria-pressed='true']::before,
+.run-row:hover + .run-row::before,
+.run-row[aria-pressed='true'] + .run-row::before {
+  opacity: 0;
+}
+
 .run-row:hover {
-  background: var(--nk-surface-2);
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, transparent);
 }
+
 .run-row[aria-pressed='true'] {
   background: var(--nk-primary-soft);
   box-shadow: inset 3px 0 0 var(--nk-primary);
 }
+
 .run-row:focus-visible {
   outline: 2px solid var(--nk-primary-ink);
   outline-offset: -2px;
 }
+
 .run-row__main {
   min-width: 0;
   display: grid;
-  gap: 3px;
+  gap: 2px;
 }
+
 .run-row__name {
   font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+  line-height: 1.4;
 }
+
 .run-row__identity {
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
   letter-spacing: 0;
-  color: var(--nk-ink-2);
+  color: var(--nk-ink-3);
+  line-height: 1.4;
 }
+
 .run-row__name,
 .run-row__identity {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .run-row__time {
   font-family: var(--nk-font-num);
   font-size: var(--nk-fs-xs);
-  line-height: 1.5;
+  line-height: 1.4;
+  letter-spacing: 0;
   color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
   text-align: end;
+  white-space: nowrap;
 }
+
 @container run-workbench (max-width: 380px) {
   .run-list__columns,
   .run-row {
-    grid-template-columns: minmax(44px, 0.6fr) minmax(0, 2fr) 66px;
+    grid-template-columns: minmax(52px, 0.65fr) minmax(0, 2fr) auto;
     gap: 6px;
+  }
+
+  .run-list__columns {
+    padding-inline: var(--nk-s-3);
+  }
+
+  .run-row {
     padding-inline: var(--nk-s-2);
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .run-row {
     transition: none;

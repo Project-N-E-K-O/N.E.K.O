@@ -20,6 +20,7 @@
         {{ t('authoring.publishRefresh') }}
       </el-button>
     </div>
+
     <el-alert v-if="requestError" :title="requestError" type="error" :closable="false" show-icon />
     <el-alert
       v-if="flow?.remoteWarning"
@@ -29,22 +30,23 @@
       show-icon
     />
     <el-alert v-if="taskError" :title="taskError" type="error" :closable="false" show-icon />
-    <el-skeleton v-if="!status && loading" class="authoring-publish-steps" :rows="5" animated />
+
+    <div v-if="!status && loading" class="authoring-publish-skeleton nk-card">
+      <el-skeleton :rows="5" animated />
+    </div>
+
     <!-- One step per page. Every page stays mounted (v-show): the submission
          page feeds the flow, and a check report survives paging away. -->
     <div v-if="status && flow" class="authoring-publish-steps">
       <section
         v-show="activeStep === 'toolchain'"
         :id="sectionId('toolchain')"
-        class="authoring-publish-step"
+        class="authoring-publish-step nk-card"
         :class="{ 'authoring-publish-step--current': flow.currentStepId === 'toolchain' }"
         data-step="toolchain"
         :aria-labelledby="`${sectionId('toolchain')}-title`"
       >
         <header class="authoring-publish-step__header">
-          <el-tag size="small" :type="TAG_TYPES[flow.toolchain.state]">
-            {{ t(STATE_LABELS[flow.toolchain.state]) }}
-          </el-tag>
           <h3
             :id="`${sectionId('toolchain')}-title`"
             :ref="(el) => setHeading('toolchain', el)"
@@ -52,32 +54,46 @@
           >
             0. {{ t(STEP_TITLES.toolchain) }}
           </h3>
+          <el-tag
+            size="small"
+            :type="TAG_TYPES[flow.toolchain.state]"
+            class="authoring-step-status"
+            :class="`authoring-step-status--${flow.toolchain.state}`"
+          >
+            <span class="authoring-step-status__dot" aria-hidden="true" />
+            <span>{{ t(STATE_LABELS[flow.toolchain.state]) }}</span>
+          </el-tag>
         </header>
-        <AuthoringPublishGuide page-id="toolchain" :params="guideParams" :open="guideOpen('toolchain')" />
+        <AuthoringPublishGuide page-id="toolchain" :params="guideParams" :open="false" />
         <AuthoringPublishToolchain :page="flow.toolchain" :error="toolchainError" />
-        <p v-if="toolchain" class="authoring-muted">
+        <p v-if="toolchain" class="authoring-muted authoring-small authoring-publish-env-note">
           {{ toolEnvironmentText(toolchain, t) }}
         </p>
-        <el-button
+        <div
           v-if="toolchain && ['missing', 'failed'].includes(toolchain.tool_environment)"
-          :loading="preparingEnvironment"
-          @click="prepareEnvironment"
+          class="authoring-precheck-actions"
         >
-          {{ t('authoring.toolEnvironmentPrepare') }}
-        </el-button>
+          <el-button
+            type="primary"
+            :loading="preparingEnvironment"
+            @click="prepareEnvironment"
+          >
+            {{ t('authoring.toolEnvironmentPrepare') }}
+          </el-button>
+        </div>
       </section>
+
       <section
         v-for="(step, index) in flow.steps"
         v-show="step.id === activeStep"
         :id="sectionId(step.id)"
         :key="step.id"
-        class="authoring-publish-step"
+        class="authoring-publish-step nk-card"
         :class="{ 'authoring-publish-step--current': step.id === flow.currentStepId }"
         :data-step="step.id"
         :aria-labelledby="`${sectionId(step.id)}-title`"
       >
         <header class="authoring-publish-step__header">
-          <el-tag size="small" :type="TAG_TYPES[step.state]">{{ t(STATE_LABELS[step.state]) }}</el-tag>
           <h3
             :id="`${sectionId(step.id)}-title`"
             :ref="(el) => setHeading(step.id, el)"
@@ -85,18 +101,27 @@
           >
             {{ index + 1 }}. {{ t(STEP_TITLES[step.id]) }}
           </h3>
+          <el-tag
+            size="small"
+            :type="TAG_TYPES[step.state]"
+            class="authoring-step-status"
+            :class="`authoring-step-status--${step.state}`"
+          >
+            <span class="authoring-step-status__dot" aria-hidden="true" />
+            <span>{{ t(STATE_LABELS[step.state]) }}</span>
+          </el-tag>
         </header>
-        <AuthoringPublishGuide :page-id="step.id" :params="guideParams" :open="guideOpen(step.id)" />
-        <p
+        <AuthoringPublishGuide :page-id="step.id" :params="guideParams" :open="false" />
+        <div
           v-if="flow.prerequisites[step.id]"
           class="authoring-publish-step__prerequisite authoring-small"
         >
-          {{ t('authoring.publishPrerequisite', stepRef(flow.prerequisites[step.id]!)) }}
+          <span>{{ t('authoring.publishPrerequisite', stepRef(flow.prerequisites[step.id]!)) }}</span>
           <el-button size="small" @click="goToStep(flow.prerequisites[step.id]!)">
             {{ t('authoring.publishGoToStep', stepRef(flow.prerequisites[step.id]!)) }}
           </el-button>
-        </p>
-        <p v-if="step.detail" class="authoring-muted authoring-small">{{ text(step.detail) }}</p>
+        </div>
+        <p v-if="step.detail" class="authoring-publish-step__detail">{{ text(step.detail) }}</p>
         <el-alert
           v-if="step.warning"
           :title="text(step.warning)"
@@ -158,6 +183,7 @@
           @cancel="confirmCancel"
         />
       </section>
+
       <footer class="authoring-publish-pager">
         <el-button v-if="previousStep" :icon="ArrowLeft" @click="goToStep(previousStep)">
           {{ t('authoring.publishPreviousStep', stepRef(previousStep)) }}
@@ -345,13 +371,6 @@ const guideParams = computed<GuideParams>(() => ({
     dirArg: !!status.value && !status.value.plugin_dir_argument,
   },
 }))
-/** The guide starts open on a page with something to do, folded on a finished one. */
-function guideOpen(id: PublishPageId) {
-  const current = flow.value
-  if (!current) return true
-  const state = id === 'toolchain' ? current.toolchain.state : current.steps.find((s) => s.id === id)?.state
-  return state !== 'done'
-}
 
 // Step 0: the publishing tools of this machine, read once per panel and on Refresh.
 const toolchain = ref<Toolchain | null>(null)
@@ -766,64 +785,168 @@ async function confirmCancel() {
 .authoring-publish {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-2);
-  max-width: 960px;
+  gap: var(--nk-s-4);
+  max-width: 1080px;
+  min-width: 0;
 }
+
+.authoring-publish-skeleton {
+  padding: var(--nk-s-5);
+}
+
 .authoring-publish-steps {
-  margin: var(--nk-s-2) 0 0;
-}
-.authoring-publish-step {
   display: flex;
   flex-direction: column;
-  gap: var(--nk-s-2);
-  padding: var(--nk-s-4);
-  border-radius: var(--nk-r-card);
-  background: var(--nk-card);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  gap: var(--nk-s-4);
+  min-width: 0;
 }
-.authoring-publish-pager {
+
+/* ── Single-layer step card (no nested cards inside) ── */
+.authoring-publish-step {
+  position: relative;
+  overflow: hidden;
   display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  margin-top: var(--nk-s-4);
+  flex-direction: column;
+  gap: var(--nk-s-4);
+  padding: var(--nk-s-5);
+  min-width: 0;
 }
-.authoring-publish-pager__count {
-  flex: 1;
-  text-align: center;
+
+.authoring-publish-step--current::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-primary);
+  pointer-events: none;
 }
-.authoring-publish-pager .el-button + .el-button {
-  margin-left: 0;
-}
+
 .authoring-publish-step p {
   margin: 0;
 }
-.authoring-publish-step--current {
-  border-left: 3px solid var(--nk-primary);
-}
+
 .authoring-publish-step__header {
   display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2) var(--nk-s-3);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
 }
+
 .authoring-publish-step__header h3 {
   margin: 0;
-  font: var(--nk-type-row);
-  letter-spacing: var(--nk-type-row-track);
+  font: var(--nk-type-card);
+  letter-spacing: 0.01em;
   color: var(--nk-ink);
 }
+
 .authoring-publish-step__header h3:focus-visible {
   outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
-  border-radius: 2px;
+  border-radius: var(--nk-r-mark);
 }
+
+/* De-pilled step status indicator (preserves `header .el-tag` selector contract) */
+.authoring-step-status.el-tag {
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: 500 var(--nk-fs-sm) / 1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  --step-dot: var(--nk-dot-off);
+  --step-halo: transparent;
+}
+
+.authoring-step-status.el-tag :deep(.el-tag__content) {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.authoring-step-status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--step-dot);
+  box-shadow: 0 0 0 3px var(--step-halo);
+}
+
+.authoring-step-status--done.el-tag {
+  color: var(--nk-ok);
+  --step-dot: var(--nk-dot-ok);
+  --step-halo: var(--nk-ok-soft);
+}
+
+.authoring-step-status--failed.el-tag {
+  color: var(--nk-danger);
+  --step-dot: var(--nk-danger);
+  --step-halo: var(--nk-danger-soft);
+}
+
+.authoring-step-status--todo.el-tag {
+  color: var(--nk-warn);
+  --step-dot: var(--nk-dot-warn);
+  --step-halo: var(--nk-warn-soft);
+}
+
+.authoring-step-status--waiting.el-tag,
+.authoring-step-status--unknown.el-tag {
+  color: var(--nk-ink-2);
+  --step-dot: var(--nk-dot-off);
+}
+
 .authoring-publish-step__prerequisite {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--nk-s-2);
+  gap: var(--nk-s-2) var(--nk-s-3);
   padding: var(--nk-s-2) var(--nk-s-3);
   border-radius: var(--nk-r-ctl);
   background: var(--nk-surface-sunken);
   color: var(--nk-ink-2);
+}
+
+.authoring-publish-step__detail {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.authoring-publish-env-note {
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.authoring-publish-pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+}
+
+.authoring-publish-pager__count {
+  flex: 1;
+  text-align: center;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.authoring-publish-pager :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+@media (max-width: 640px) {
+  .authoring-publish-step {
+    padding: var(--nk-s-4);
+  }
 }
 </style>

@@ -56,7 +56,7 @@ _SIZE_BUDGET_SECONDS = 1.5
 # MCP servers is not among them: it is shown with the servers (``/mcp``).
 _SHOWN_CATEGORIES: tuple[str, ...] = (
     "workdir_files", "outside_read", "outside_write", "run_command",
-    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session",
+    "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session",
     # Another member for work that waits for a busy one: set here as well, or what was
     # allowed for good from its question could not be taken back.
     "open_beside",

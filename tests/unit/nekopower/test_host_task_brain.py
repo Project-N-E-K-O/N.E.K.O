@@ -7938,188 +7938,107 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
     assert parts[-1] == ("and", "f179.txt")
 
 
-@pytest.mark.parametrize(("text", "expected"), [
-    ("修 Demo 的登录，开个 PR", True),
-    ("修一下 Demo 的登录然后开个 PR", True),
-    ("修 Demo 登录并开个 PR", True),
-    ("修 Demo 登入並且開個 PR", True),
-    ("修 Demo 登录，开个 PR 吧", True),
-    ("修 Demo 登录，开个PR谢谢", True),
-    ("帮我修 Demo 登录，记得开个 PR", True),
-    ("修 Demo 登录，然后不要开个 PR", False),
-    ("修 Demo 登录，别再开个 PR", False),
-    ("不要修 Demo 并开个 PR", False),
-    ("修 Demo 的登录。完成后请以 PR 交付。", True),
-    ("修好 Demo 的登入，最後開個 PR！", True),
-    ("Fix Demo, then open a draft pull request.", True),
-    ("Fix Demo. Open a PR.", True),
-    ("Fix Demo.NET. Open a PR.", True),
-    ("Fix Demo. Do not open a PR.", False),
-    ("Fix Demo and open a PR", True),
-    ("Fix Demo, and open a PR.", True),
-    ("Fix Demo and do not open a PR", False),
-    ("Don't fix Demo and open a PR", False),
-    ("Demo を直す。\nPR を作成してください", True),
-    ("Demo の機能を直して、PR を作成してください", True),
-    ("Demo 수정, PR을 열어 주세요", True),
-    ("Исправь Demo, открой пул-реквест", True),
-    ("Arregla Demo, abre un PR", True),
-    ("Corrija Demo, abra um PR", True),
-    ("修 Demo，不要开个 PR", False),
-    ("Fix Demo, don't open a PR.", False),
-    ("Translate “open a PR”.", False),
-    ("Read this example:\n```\nopen a PR\n```", False),
-    ("Describe how to open a PR.", False),
+
+@pytest.mark.parametrize(("original", "allowed"), [
+    ("用 PR 交付 Demo 的登录修复", True),
+    ("Use GitHub to deliver the login fix", True),
+    ("Deliver the login fixes as PRs", True),
+    ("Demo のログインを直してＰＲで納品して", True),
+    ("Исправь вход и сделай пулл-реквест", True),
+    ("Исправь вход и открой пулреквест", True),
+    ("Fix reports under prs_test", False),
+    ("Fix the login", False),
+    ("", False),
 ])
-def test_pr_delivery_needs_an_explicit_user_clause(text, expected):
-    from nekopower.host.task_brain import _pr_delivery_tasks
-
-    assert bool(_pr_delivery_tasks(text)) is expected
-
-
-@pytest.mark.parametrize("user_text", [
-    "查上海天气；修 Demo 登录，开个 PR",
-    "修 Demo 登录，开个 PR；查上海天气",
-])
-async def test_pr_delivery_only_applies_to_the_dispatch_with_the_clause(server, hosts, tmp_path, monkeypatch, user_text):
-    _weather(server)
-    host = _host(
-        hosts, tmp_path, server, FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})]),
-        task_agent_model=fake_model,
-    )
-    weather = await host.dispatch("查上海天气", user_text=user_text, lanlan_name="Lan", lang="zh")
-    done = await wait_status(host, weather.commission_id, "done")
-    assert (done.route, done.pr_delivery_requested) == ("plugin", 0)
-
-    submitted = []
-
-    async def submit(commission, **_kwargs):
-        submitted.append(commission)
-        return True
-
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    delivery = await host.dispatch("修 Demo 登录，开个 PR", user_text=user_text, lanlan_name="Lan", lang="zh")
-    await wait_until(lambda: submitted, what="the selected PR task")
-    assert (submitted[0].id, submitted[0].pr_delivery_requested) == (delivery.commission_id, 1)
-
-
-@pytest.mark.parametrize(("user_text", "dispatch_text"), [
-    ("Fix Demo", "Fix Demo and open a PR"),
-    ("Fix Demo and do not open a PR", "Fix Demo and open a PR"),
-    ("修 Demo 登录，开个 PR 吧", "调整 Demo 的登录逻辑"),
-    ("查上海天气；修 Demo 登录，开个 PR", "修 Demo 登录"),
-])
-async def test_pr_delivery_needs_matching_user_and_dispatch_clauses(
-    server, hosts, tmp_path, user_text, dispatch_text,
-):
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
-    receipt = await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan", lang="zh")
-
-    assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_unconfirmed")
-    assert "单独重述任务" in receipt.text("zh")
-    assert not await host.ledger.select()
-
-
-async def test_pr_delivery_preserves_selected_preference_and_candidates(server, hosts, tmp_path, monkeypatch):
-    from nekopower.host.decision import Selection
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    submitted = []
-
-    async def select(_request, _triage):
-        return Selection(
-            route="plugin", plugin_id="github", entry_id="deliver",
-            preference="Always test before delivery", shown_plugin_ids=["github", "issues"], model_calls=1,
-        )
-
-    async def submit(commission, *, candidate_plugin_ids, still_wanted):
-        assert still_wanted()
-        submitted.append((commission, candidate_plugin_ids))
-        return True
-
-    monkeypatch.setattr(host.brain._decision, "select", select)
-    monkeypatch.setattr(host.task_agents, "submit", submit)
+async def test_pr_auto_permission_uses_only_the_users_own_words(server, hosts, tmp_path, original, allowed):
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
     receipt = await host.dispatch(
-        "Fix Demo and open a PR",
-        user_text="Always test before delivery. Fix Demo and open a PR.",
-        lanlan_name="Lan",
+        "Fix the login and open a PR", user_text=original, lanlan_name="Lan", lang="en",
     )
 
-    await wait_until(lambda: submitted, what="the PR task handed to a familiar")
-    [(task, candidates)] = submitted
-    assert task.id == receipt.commission_id and task.pr_delivery_requested == 1
-    assert candidates == ["github", "issues"]
-    [preference] = await host.preferences.list()
-    assert preference.text == "Always test before delivery"
-    [decision] = [event for event in await host.ledger.events(task.id) if event.type == "decision"]
-    assert decision.payload["route"] == "task_agent"
-    assert decision.payload["plugin_id"] is None
+    assert receipt.kind == "accepted"
+    commission = await host.ledger.get(receipt.commission_id)
+    assert bool(commission.pr_auto_allowed) is allowed
+    assert commission.pr_delivery_requested == 0
 
 
-@pytest.mark.parametrize(("prior_status", "triage_kind", "awaiting_pr"), [
-    ("failed", "continue", False),
-    ("blocked", "tell", False),
-    ("blocked", "duplicate", False),
-    ("blocked", "continue", True),
+@pytest.mark.parametrize(("routing", "original", "new_task"), [
+    ("continue", "Fix login and open a PR", True),
+    ("tell", "Fix login on GitHub", True),
+    ("continue", "Try the login fix again", False),
 ])
-async def test_explicit_pr_delivery_can_follow_ended_work(
-    server, hosts, tmp_path, monkeypatch, prior_status, triage_kind, awaiting_pr,
+async def test_failed_task_followup_can_get_new_pr_permission(
+    server, hosts, tmp_path, monkeypatch, routing, original, new_task,
 ):
     from nekopower.host.decision import Triage
 
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
-    session = await host.ledger.create_session(kind="line", name="Demo", project="Demo", lanlan_name="Lan")
-    prior, _ = await host.ledger.create(
-        lanlan_name="Lan", title="Fix Demo and open a PR", dispatch_text="Fix Demo and open a PR",
-        source="dispatch", route="task_agent", project="Demo", session_id=session.id,
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    session = await host.ledger.create_session(lanlan_name="Lan", name="Login", kind="single", workdir=str(tmp_path))
+    earlier, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Login fix", dispatch_text="Fix the login", source="dispatch",
+        route="task_agent", session_id=session.id,
     )
-    await host.ledger.transition(prior.id, "working")
-    await host.ledger.transition(prior.id, prior_status)
+    assert (await host.ledger.transition(earlier.id, "failed")).applied
 
-    async def triage(_request):
-        return Triage(kind=triage_kind, targets=[prior.id])
+    async def triage(request: Any) -> Triage:
+        return Triage(kind=routing, targets=[earlier.id])
 
-    async def awaits_project_pr(commission_id):
-        return awaiting_pr and commission_id == prior.id
+    told: list[str] = []
+    followed: list[dict[str, Any]] = []
 
-    submitted = []
-
-    async def submit(commission, **_kwargs):
-        submitted.append(commission)
+    async def tell(commission_id: str, text: str, **kwargs: Any) -> bool:
+        told.append(commission_id)
         return True
 
-    monkeypatch.setattr(host.brain._decision, "triage", triage)
-    monkeypatch.setattr(host.ledger, "awaits_project_pr", awaits_project_pr)
-    monkeypatch.setattr(host.task_agents, "submit", submit)
-    receipt = await host.dispatch("Fix Demo and open a PR", user_text="Fix Demo and open a PR", lanlan_name="Lan")
+    async def second_round(commission: Any, request: Any, decision: Any, *, follows: dict[str, Any]) -> None:
+        followed.append(follows)
 
-    if awaiting_pr:
-        assert (receipt.kind, receipt.reason) == ("no_capability", "pr_under_review")
-        assert not submitted
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", tell)
+    monkeypatch.setattr(host.brain, "_second_round", second_round)
+    receipt = await _dispatch(host, "Fix the login and open a PR", user_text=original)
+    await host.brain.settle()
+
+    if new_task:
+        assert receipt.kind == "accepted" and receipt.commission_id != earlier.id
+        assert (await host.ledger.get(receipt.commission_id)).pr_auto_allowed == 1
+        assert followed == [{"continues": earlier.id, "project": earlier.project}]
+        assert not told
     else:
-        await wait_until(lambda: submitted, what="the new PR follow-up")
-        [followup] = submitted
-        assert (followup.id, followup.continues, followup.project) == (receipt.commission_id, prior.id, "Demo")
-        assert followup.id != prior.id and followup.pr_delivery_requested == 1
-    assert (await host.ledger.get(prior.id)).status == prior_status
+        assert (receipt.kind, receipt.commission_id) == ("told", earlier.id)
+        assert told == [earlier.id]
+        assert not followed
+    assert (await host.ledger.get(earlier.id)).pr_auto_allowed == 0
 
 
-async def test_explicit_pr_delivery_does_not_retarget_an_active_task(server, hosts, tmp_path, monkeypatch):
-    from nekopower.host.decision import Triage
-
-    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
-    commission, _ = await host.ledger.create(
-        lanlan_name="Lan", title="修复导出", dispatch_text="修复导出", source="dispatch", route="task_agent",
+async def test_pr_auto_permission_does_not_override_plugin_routing(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    receipt = await host.dispatch(
+        "查上海天气", user_text="用 GitHub 交付 Demo 登录修复；另外查上海天气", lanlan_name="Lan",
     )
-    assert (await host.ledger.transition(commission.id, "working")).applied
 
-    async def triage(_request: Any) -> Triage:
-        return Triage(kind="tell", targets=[commission.id])
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert done.route == "plugin"
+    assert done.pr_delivery_requested == 0
+    assert llm.count("fine") == 1
 
-    monkeypatch.setattr(host.brain._decision, "triage", triage)
-    receipt = await host.dispatch("继续修导出，开个 PR", user_text="继续修导出，开个 PR", lanlan_name="Lan", lang="zh")
 
-    assert (receipt.kind, receipt.reason) == ("no_capability", "pr_delivery_new_task_only")
-    active, = await host.ledger.select()
-    assert (active.id, active.status, active.pr_delivery_requested) == (commission.id, "working", 0)
-    assert not await host.ledger.has_event(commission.id, "told")
+async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server, hosts, tmp_path):
+    llm = FakeDecisionLLM(fine=[{"delivery": "uncertain"}])
+    llm.under_way = [{"does": "stop", "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Review PR 27", dispatch_text="Review PR 27", source="dispatch", route="task_agent",
+    )
+    await host.ledger.transition(commission.id, "working")
+
+    receipt = await host.dispatch(
+        "Stop reviewing PR 27", user_text="Stop reviewing PR 27", lanlan_name="Lan", lang="en",
+    )
+
+    assert receipt.kind == "stopped"
+    assert (await host.ledger.get(commission.id)).status == "cancelled"
+    assert llm.count("fine") == 0

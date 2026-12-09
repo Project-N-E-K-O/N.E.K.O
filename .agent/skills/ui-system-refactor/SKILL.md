@@ -11,7 +11,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 
 **总纲不能顺手改。** 要改 `00-design-language.md`，在 PR 描述里写明改了哪几节、为什么改，等项目负责人看过后由他给 PR 打 `design-language-approved` 标签；在那之前 CI 的「Design spec change needs owner approval label」一直是红的（这个检查只对目标分支是 `main` 的 PR 运行）。检查只看 PR 上现在有没有这个标签：标签打上以后再改总纲，它不会重新变红，要在 PR 里说明又改了什么，请项目负责人再看。代理不许自己建或者打这个标签。流程见贡献文档「界面改动」一页（`docs/contributing/ui-changes.md`）。
 
-动手前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)：#4619、#4629 实际出过的问题，#4629 把 #4619 的坑又踩了一遍。评审别人的界面 PR 照 [界面 PR 怎么评审](references/reviewing-ui-prs.md) 做。
+动手前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)：界面 PR 和体验稿里实际出过的问题，从 #4619、#4629 记起（#4629 把 #4619 的坑又踩了一遍），后来补了插件管理页、任务悬浮窗体验稿等处出的问题。评审别人的界面 PR 照 [界面 PR 怎么评审](references/reviewing-ui-prs.md) 做。
 
 规矩只在总纲里有一份，这里不抄条文：第一节告诉你每件事去读总纲哪一节，第二、三节只放总纲里没有的实现提示和自检命令。这里的说法和总纲对不上时，以总纲为准，并把这里改掉。
 
@@ -59,6 +59,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - 改 `.modal-overlay` / `.modal-dialog` 的样式时，保留 Theme Studio 的 `--nts-overlay-bg`、`--nts-modal-radius`、`--nts-modal-bg`、`--nts-modal-text` 优先、回退到 `--nk-*` 的写法；不要覆写 `.modal-overlay` 顶层的 `z-index`，否则会被 driver.js 的新手引导层遮住。
 - 带自定义下拉菜单的卡片做进场动画用 `animation-fill-mode: backwards`，不用 `both` / `forwards`：残留的 `transform` 会建一层层叠上下文，把菜单压在下面的卡片底下（见反平铺手册第二节第 4 条）。
 - 全屏遮罩只淡入，不做 `nk-rise` 位移（顶上会露一条缝）；位移只给里面的卡片。
+- 展开收起要有过渡、从哪出发、收起回到哪、点亮后等多久，总纲 3.6 写了；但同一个东西自己连续地变形、换位置（包括时长怎么取），悬停弹层（一排东西共用一个气泡），操作后内容挪到没动的鼠标底下，深色玻璃直接浮在桌面上时怎么出现和收起，这些总纲还没有写。做之前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)「动效」「交互时序」两节里，末尾注明「这一条总纲里还没有」的那几条。
 - 双程显隐的写法、列向 Flex / Grid 里折叠要补 `min-block-size: 0`、`<dialog>` 关闭时布局属性写在哪、`playLeave` 的可取消句柄、`waitFlash` 的参数，都在 [检查与截图工具说明](../../../docs/design/ui-overhaul/tools/README.md)「动效与过渡实现参考」。
 
 **字**
@@ -86,6 +87,8 @@ uv run pytest tests/frontend/test_standalone_pages_stellar.py
 - 📘 [晴窗与星辉完整设计语言](../../../docs/design/ui-overhaul/00-design-language.md) — 哲学、全套变量、动效与自查清单
 - 🧰 [检查与截图工具说明](../../../docs/design/ui-overhaul/tools/README.md) — `design-lint`、`palette-check`、`align-check`、`probe` 等用法
 - 📐 [反平铺排版实战手册](references/anti-flat-layout.md) — 反模式对照、零 JS 渐进披露写法与四页改造复盘
-- 🧯 [界面 PR 里踩过的坑](references/pr-pitfalls.md) — #4619、#4629 实际出过的问题：现象、对应总纲哪一节、正确做法
+- ✒️ [极简手绘细线稿（星图线描）纹样方案与提示词](references/fine-line-motifs.md) — **插件卡片星辉（夜间）默认层**：三档手绘线宽、内置实体语义映射、纯 CSS 双态切换公式与可复用 AI 提示词模板
+- ✂️ [双色剪纸（瓷感纸雕）纹样生成方案与提示词](references/duotone-papercut-motifs.md) — **插件卡片晴窗（日间）默认层**：双主题零硬编码色槽、140×120 `<mask>` 纸雕工艺、CRC-32 无破坏扩容与可复用 AI 提示词模板（与夜间细线 30 组 1:1 联动）
+- 🧯 [界面 PR 里踩过的坑](references/pr-pitfalls.md) — 界面 PR 和体验稿里实际出过的问题：现象、对应总纲哪一节、正确做法
 - 🔍 [界面 PR 怎么评审](references/reviewing-ui-prs.md) — 跑起来看、前后对比图、撤掉修复看测试、查 CI 是否真跑、守卫管不到的地方
 - 🗄️ [历史 V1.0 规范（已过时，仅作老代码考古）](references/design-system.md)

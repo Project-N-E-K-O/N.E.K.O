@@ -510,6 +510,7 @@ CREATE TABLE IF NOT EXISTS worktrees (
     pr_base_branch TEXT NOT NULL DEFAULT '',
     pr_repository TEXT NOT NULL DEFAULT '',
     pr_url TEXT NOT NULL DEFAULT '',
+    pr_optional INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -714,6 +715,7 @@ class Commission:
     origin_trust_tier: str = "T0"
     # Explicit one-task choice, written at filing and kept when the task resumes.
     pr_delivery_requested: int = 0
+    pr_auto_allowed: int = 0
 
     @property
     def active(self) -> bool:
@@ -764,6 +766,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("preset", "TEXT"),
     ("origin_trust_tier", "TEXT NOT NULL DEFAULT 'T0'"),
     ("pr_delivery_requested", "INTEGER NOT NULL DEFAULT 0"),
+    ("pr_auto_allowed", "INTEGER NOT NULL DEFAULT 0"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -788,6 +791,7 @@ _UPDATABLE: frozenset[str] = (
         "preset",
         "origin_trust_tier",
         "pr_delivery_requested",
+        "pr_auto_allowed",
     }
     - frozenset(_USAGE_COLUMNS)
 )
@@ -1758,10 +1762,11 @@ class Tree:
     pr_base_branch: str = ""
     pr_repository: str = ""
     pr_url: str = ""
+    pr_optional: int = 0
 
     def pr_target(self) -> dict[str, str] | None:
         """Return the destination fixed for this worktree when it was made."""
-        if not self.pr_repository:
+        if not self.pr_repository or self.pr_optional:
             return None
         return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
 
@@ -1800,7 +1805,7 @@ _TREE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Tree))
 _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
-        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url",
+        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url", "pr_optional",
     }
 )
 
@@ -2093,6 +2098,7 @@ class Ledger:
                                             ("pr_remote", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_base_branch", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_repository", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_optional", "INTEGER NOT NULL DEFAULT 0"),
                                             ("pr_url", "TEXT NOT NULL DEFAULT ''"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
@@ -2823,6 +2829,7 @@ class Ledger:
             host_instance=self.instance,
             origin_trust_tier="T0",
             pr_delivery_requested=0,
+            pr_auto_allowed=0,
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
@@ -4190,7 +4197,7 @@ class Ledger:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
-                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "",
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "", "pr_optional": 0,
             }
             row.update(values)
             if row["state"] not in TREE_STATES:

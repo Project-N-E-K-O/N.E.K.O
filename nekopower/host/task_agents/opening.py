@@ -536,6 +536,7 @@ class OpeningMixin:
         space_prefetch: str = "",
         related: str = "",
         role_note: str = "",
+        pr_available: bool = False,
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -608,7 +609,10 @@ class OpeningMixin:
                 earlier.result_summary or earlier.status_reason or earlier.status,
                 TASK_AGENT_CONTINUED_RESULT_MAX_TOKENS,
             )
-            if commission.pr_delivery_requested and earlier.session_id and earlier.session_id != commission.session_id:
+            if (
+                (commission.pr_delivery_requested or commission.pr_auto_allowed)
+                and earlier.session_id and earlier.session_id != commission.session_id
+            ):
                 prior_context = texts.TASK_AGENT_COMMISSION_CONTINUES_IN_OTHER_SESSION.format(
                     title=earlier.title, session_id=earlier.session_id, result=result,
                 )
@@ -626,6 +630,15 @@ class OpeningMixin:
         opening = "\n\n".join(part for part in (whole, capped) if part)
         if commission.pr_delivery_requested:
             opening = f"{texts.TASK_AGENT_COMMISSION_PR_DELIVERY}\n\n{opening}"
+        if pr_available:
+            opening = (
+                "Draft PR delivery is available for this task. Decide from the user's request whether they want "
+                "a new PR for this work. If they do, finish and test your changes, then call report with "
+                "status ready and create_pr true to publish this worktree's changes to its configured GitHub "
+                "repository. Otherwise complete the task normally. If you do more work after a ready report, "
+                "make your choice again in a new ready report.\n\n"
+                + opening
+            )
         # After the cap above, each within a cap of its own.
         if prior_context:
             opening += "\n\n" + prior_context

@@ -20,6 +20,8 @@
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <!-- 「星辉」设计变量和通用组件（开关、滑块、按钮）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
+    <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
@@ -706,6 +708,7 @@
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>

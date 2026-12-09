@@ -374,22 +374,22 @@ def get_runtime_config_path(filename):
 
 
 def _manager_matches_storage_env(manager) -> bool:
-    """Whether ``manager`` still matches ``NEKO_STORAGE_SELECTED_ROOT`` / ``NEKO_STORAGE_ANCHOR_ROOT``.
+    """Whether the manager still matches the active storage roots in the environment.
 
     When set, the selected root must equal ``app_docs_dir`` and the anchor root must
-    equal ``anchor_root`` (StorageRootsMixin.__init__ takes both verbatim after
-    normalization; without a selected root the anchor's storage policy decides
-    ``app_docs_dir``, so an anchor change alone can move the runtime root).
+    equal ``anchor_root``. A child layout can carry a runtime anchor distinct
+    from the anchor where its policy is read.
     Paths are compared after normalization, so re-exporting the same roots in
     canonical form (as the plugin host does) does not count as a change.
     """
+    from utils.storage_layout import NEKO_STORAGE_SELECTED_ROOT_ENV, get_runtime_anchor_override
     from utils.storage_policy import paths_equal
 
-    for env_name, attr_name in (
-        ("NEKO_STORAGE_SELECTED_ROOT", "app_docs_dir"),
-        ("NEKO_STORAGE_ANCHOR_ROOT", "anchor_root"),
+    selected_root = os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV, "").strip()
+    for env_value, attr_name in (
+        (selected_root, "app_docs_dir"),
+        (get_runtime_anchor_override(), "anchor_root"),
     ):
-        env_value = os.environ.get(env_name, "").strip()
         if not env_value:
             continue
         manager_value = getattr(manager, attr_name, None)

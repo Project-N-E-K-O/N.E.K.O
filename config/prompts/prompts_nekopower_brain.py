@@ -2172,6 +2172,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "headless_browser": "使用无头浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
+           "github_pr": "为 {detail} 创建 GitHub 草稿 PR",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
            
            
@@ -2193,6 +2194,7 @@ PERMISSION_CATEGORY_TEXTS = {
               "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "headless_browser": "使用無頭瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
+              "github_pr": "為 {detail} 建立 GitHub 草稿 PR",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
               
               
@@ -2217,6 +2219,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "run the command {detail}, which touches the familiars' long-term memory files", "dsh_plugin_add": "run the command {detail}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
+           "github_pr": "open a draft GitHub pull request for {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
            "mcp_server": "use the MCP server {detail}", 
            
@@ -2239,6 +2242,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "headless_browser": "ヘッドレスブラウザの使用", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（dsh にプラグインを読み込ませます：dsh 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
+           "github_pr": "{detail} に GitHub のドラフト PR を作成する",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
            
            
@@ -2261,6 +2265,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "headless_browser": "헤드리스 브라우저 사용", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
+           "github_pr": "{detail}에 GitHub 초안 PR 만들기",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
            
            
@@ -2285,6 +2290,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "выполнить команду {detail}, которая затрагивает файлы долговременной памяти фамильяров", "dsh_plugin_add": "выполнить команду {detail}, после которой dsh загрузит плагин: он работает внутри dsh со всеми его правами, без песочницы",
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
+           "github_pr": "создать черновик пул-реквеста в GitHub для {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
            "mcp_server": "использовать MCP-сервер {detail}", 
            
@@ -2310,6 +2316,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "ejecutar el comando {detail}, que toca los archivos de memoria a largo plazo de los familiares", "dsh_plugin_add": "ejecutar el comando {detail}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
+           "github_pr": "abrir un PR en borrador en GitHub para {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
            "mcp_server": "usar el servidor MCP {detail}", 
            
@@ -2335,6 +2342,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "space_command": "executar o comando {detail}, que mexe nos arquivos de memória de longo prazo dos familiares", "dsh_plugin_add": "executar o comando {detail}, que faz o dsh carregar um plugin: roda dentro do dsh com todas as permissões, sem sandbox",
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
+           "github_pr": "abrir um PR em rascunho no GitHub para {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
            "mcp_server": "usar o servidor MCP {detail}", 
            

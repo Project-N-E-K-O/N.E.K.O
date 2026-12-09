@@ -776,6 +776,12 @@ def test_plugin_host_keeps_active_layout_when_default_policy_differs(
     assert layout["selected_root"] == str(selected_root)
     assert layout["anchor_root"] == str(anchor_root)
     assert layout["cloudsave_root"] == str(anchor_root / "cloudsave")
+    env = storage_layout_module.export_storage_layout_to_env(layout, environ={})
+    assert env["NEKO_STORAGE_ANCHOR_ROOT"] == str(default_parent / manager.app_name)
+    assert env["NEKO_STORAGE_SELECTED_ROOT"] == str(selected_root)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert storage_layout_module.get_runtime_anchor_override() == str(anchor_root)
 
 
 @pytest.mark.plugin_unit

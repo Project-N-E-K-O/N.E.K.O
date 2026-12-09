@@ -579,6 +579,7 @@ class ReportEvent(_SessionEvent):
     details: str | None = None
     delivery: ReportDelivery | None = None
     artifacts: list[str] | None = None
+    create_pr: bool = False
 
 
 class UsageEvent(_SessionEvent):
