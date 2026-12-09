@@ -3,11 +3,10 @@ import type { Ref } from 'vue'
 import type { TimelineEntry } from '@/api/console'
 import { newLandingCues } from './activity'
 
-const MAX_CUE_AGE_MS = 5000
-
 /** One-shot presentation feedback shared by the territory and list; never a business state. */
-export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boolean, readStartedAt: () => number) {
+export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boolean, historicalThrough: () => string | null) {
   const cues = ref<Record<string, string>>({})
+  const enabled = () => active() && historicalThrough() !== null
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   function clear() {
     for (const timer of timers.values()) clearTimeout(timer)
@@ -18,10 +17,9 @@ export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boo
     entries,
     (current, previous) => {
       // Cold history is silent; later recovery increments can still celebrate recent deliveries.
-      if (!active()) return
-      // A slow response can contain events created during this read; those are still new.
-      const cutoff = Math.min(Date.now() - MAX_CUE_AGE_MS, readStartedAt()) / 1000
-      const fresh = newLandingCues(previous, current.filter(entry => entry.at >= cutoff))
+      const baseline = historicalThrough()
+      if (!active() || baseline === null) return
+      const fresh = newLandingCues(previous, current, baseline)
       if (!fresh.size) return
       cues.value = { ...cues.value, ...Object.fromEntries(fresh) }
       for (const [id, cue] of fresh) {
@@ -37,8 +35,8 @@ export function useDeliveryCues(entries: Ref<TimelineEntry[]>, active: () => boo
     },
     { flush: 'sync' }
   )
-  watch(active, (enabled) => {
-    if (!enabled) clear()
+  watch(enabled, (on) => {
+    if (!on) clear()
   })
   onBeforeUnmount(clear)
   return cues

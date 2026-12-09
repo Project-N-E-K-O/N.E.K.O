@@ -1441,6 +1441,15 @@ describe('several familiars at work in one project', () => {
 })
 
 describe('successful delivery feedback', () => {
+  it('compares server event row IDs numerically and independently of message cursors', () => {
+    expect([...newLandingCues([], [
+      entry('landed', { cursor: 'e9.m999', session_id: 'old' }),
+      entry('landed', { cursor: 'e10.m1', session_id: 'new' }),
+      entry('landed', { cursor: 'invalid', session_id: 'invalid' }),
+    ], 'e9.m100')]).toEqual([['new', 'e10.m1']])
+    expect([...newLandingCues([], [entry('landed', { cursor: 'e9007199254740993.m0' })], 'e9007199254740992.m0')]).toEqual([['lead', 'e9007199254740993.m0']])
+    expect(newLandingCues([], [entry('landed', { cursor: 'e10.m0' })], 'invalid').size).toBe(0)
+  })
   it('uses unseen landed cursors only and excludes cancellation, retention, expiry and repeated polls', () => {
     const previous = [entry('landed', { cursor: 'e1.m0', session_id: 'old' })]
     const current = [...previous,
@@ -1507,6 +1516,10 @@ describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('d
   })
   it('celebrates events created during a slow read while excluding old catch-up history', async () => {
     vi.useFakeTimers()
+    const oldDelivery = entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 })
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [oldDelivery], next: 'e1000.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1000.m0', more: false })
     await mount(component)
     let finish!: (page: unknown) => void
     api.getTimeline.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
@@ -1514,7 +1527,7 @@ describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('d
     const started = Date.now()
     await vi.advanceTimersByTimeAsync(8000)
     finish({ entries: [
-      entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: started / 1000 - 60 }),
+      oldDelivery,
       entry('landed', { cursor: 'e1001.m0', at: started / 1000 + 1 }),
     ], next: 'e1001.m0', more: false })
     await flush()
@@ -1553,6 +1566,7 @@ describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('d
     api.getTimeline.mockReset()
     api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e1.m0', at: Date.now() / 1000 })], next: 'e1.m0', more: false })
     api.getTimeline.mockRejectedValueOnce({ code: 'agent_unreachable' })
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1.m0' })
     await mount(component)
     expect(document.querySelector('.pose-success')).toBeNull()
     await vi.advanceTimersByTimeAsync(2000)
@@ -1568,11 +1582,65 @@ describe.each([['colony', FamiliarColony], ['list', FamiliarBoard]] as const)('d
   })
   it('ignores old catch-up deliveries while celebrating a recent one', async () => {
     vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    api.getTimelineStart.mockResolvedValue({ after: '', latest: 'e1000.m0' })
     api.getTimeline.mockResolvedValueOnce({ entries: [
       entry('landed', { cursor: 'e1000.m0', session_id: 'odd', at: Date.now() / 1000 - 60 }),
       entry('landed', { cursor: 'e1001.m0', at: (Date.now() + 2000) / 1000 }),
     ], next: 'e1001.m0', more: false })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    const old = document.querySelector('[data-cat="odd"], [data-familiar="odd"]')
+    expect(old?.querySelector('.pose-success')).toBeNull()
+  })
+  it.each([-3600, 3600])('celebrates new server cursors with a %ss client/server clock difference', async skew => {
+    vi.useFakeTimers()
+    const serverTime = Date.now() / 1000 + skew
+    api.getTimeline.mockReset()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e9.m8', at: serverTime })], next: 'e9.m8', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e9.m8', more: false })
+    await mount(component)
+    expect(document.querySelector('.pose-success')).toBeNull()
+    api.getTimeline.mockResolvedValueOnce({ entries: [entry('landed', { cursor: 'e10.m8', at: serverTime + 1 })], next: 'e10.m8', more: false })
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(document.querySelectorAll('.pose-success')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    await flush()
+    expect(document.querySelector('.pose-success')).toBeNull()
+  })
+  it('retries a stale resume snapshot after another background interval', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await mount(component)
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    let snapshot!: (answer: unknown) => void
+    api.getTimelineStart.mockReturnValueOnce(new Promise(resolve => { snapshot = resolve }))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    const calls = api.getTimeline.mock.calls.length
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    snapshot({ after: '', latest: 'e9.m0' })
+    await flush()
+    expect(api.getTimeline).toHaveBeenCalledTimes(calls)
+    api.getTimelineStart.mockResolvedValueOnce({ after: '', latest: 'e1000.m0' })
+    api.getTimeline.mockResolvedValueOnce({ entries: [
+      entry('landed', { cursor: 'e1000.m0', session_id: 'odd' }),
+      entry('landed', { cursor: 'e1001.m0' }),
+    ], next: 'e1001.m0', more: false })
+    api.getTimeline.mockResolvedValue({ entries: [], next: 'e1001.m0', more: false })
     await vi.advanceTimersByTimeAsync(2000)
     await flush()
     expect(document.querySelectorAll('.pose-success')).toHaveLength(1)

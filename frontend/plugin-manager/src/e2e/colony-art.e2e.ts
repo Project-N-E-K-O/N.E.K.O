@@ -144,6 +144,26 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     .toBe('none')
   await page.locator('[data-cat="worker"] img').first().dispatchEvent('error')
   await expect(page.locator('[data-cat="worker"] [data-fallback="formal"]')).toBeVisible()
+  for (const [id, size] of [['boss', 54], ['scout', 42]] as const) {
+    const cat = page.locator(`[data-cat="${id}"]`)
+    const before = await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))
+    await cat.locator('img').first().dispatchEvent('error')
+    const fallback = cat.locator('[data-fallback="formal"]')
+    await expect(fallback).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+    expect(await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))).toEqual(before)
+    await fallback.locator('img').dispatchEvent('error')
+    await expect(fallback.locator('.silhouette')).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+  }
 })
 
 test('questions start as labels, expand one across territories, close with Escape, and use the real answer endpoint', async ({

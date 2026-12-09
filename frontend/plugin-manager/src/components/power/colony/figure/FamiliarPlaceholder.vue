@@ -3,6 +3,7 @@
     class="figure placeholder"
     :class="{
       lead: leader,
+      'figure--lead': leader,
       ghost: look === 'unborn',
       working: ['working', 'landing', 'resolving'].includes(look) && !dragging,
       lifted: dragging,

@@ -30,8 +30,8 @@ export function useTimeline(
   const loading = ref(true)
   // Established only after the initial history has been read successfully, including retries.
   const initialized = ref(false)
-  /** Start of the current read, so events arriving during slow requests remain new. */
-  const readStartedAt = ref(0)
+  /** Server cursor through which entries are history; null while establishing a baseline. */
+  const historicalThrough = ref<string | null>(null)
   const error = ref('')
   /** Whether what is held begins where the record begins. */
   const whole = ref(false)
@@ -52,6 +52,8 @@ export function useTimeline(
   // Whether it is known where to begin: asked first, and again after a failure, so that a
   // failure never makes a page read everything there ever was.
   let begun = false
+  let refreshFeedbackBaseline = false
+  let feedbackBaselineTurn = 0
   let timer: ReturnType<typeof setTimeout> | null = null
   let alive = true
   let turn = 0
@@ -73,17 +75,26 @@ export function useTimeline(
     timer = null
     let wait = POLL_MS
     reading = true
-    readStartedAt.value = Date.now()
     try {
-      if (!begun) {
+      if (!begun || refreshFeedbackBaseline) {
+        const baselineTurn = feedbackBaselineTurn
         const start = await getTimelineStart()
         if (mine !== turn) return
-        after = start.after || undefined
-        // Nothing lies before where it begins: what is read is all there is.
-        whole.value = !start.after
-        before.value = start.after && typeof start.before === 'number' ? start.before : 0
-        base.value = start.after && Array.isArray(start.scene) ? start.scene : []
-        begun = true
+        if (baselineTurn !== feedbackBaselineTurn) return
+        if (refreshFeedbackBaseline && document.hidden) return
+        if (!begun) {
+          after = start.after || undefined
+          // Nothing lies before where it begins: what is read is all there is.
+          whole.value = !start.after
+          before.value = start.after && typeof start.before === 'number' ? start.before : 0
+          base.value = start.after && Array.isArray(start.scene) ? start.scene : []
+          begun = true
+        }
+        if (refreshFeedbackBaseline) {
+          // Resume from the saved read cursor, but only celebrate beyond the server snapshot.
+          historicalThrough.value = start.latest
+          refreshFeedbackBaseline = false
+        }
       }
       for (;;) {
         const page = await getTimeline({ project: project(), after, limit: PAGE_ROWS })
@@ -92,6 +103,7 @@ export function useTimeline(
         after = page.next
         // The rest waits while nobody looks: it is read from here when they do.
         if (!page.more) {
+          if (!initialized.value && !refreshFeedbackBaseline) historicalThrough.value = page.next
           initialized.value = true
           break
         }
@@ -101,6 +113,10 @@ export function useTimeline(
     } catch (failure) {
       if (mine !== turn) return
       error.value = describe(failure)
+      if (initialized.value) {
+        refreshFeedbackBaseline = true
+        historicalThrough.value = null
+      }
       wait = POLL_FAILED_MS
     } finally {
       if (mine === turn) {
@@ -117,6 +133,8 @@ export function useTimeline(
     if (timer) clearTimeout(timer)
     timer = null
     initialized.value = false
+    historicalThrough.value = null
+    refreshFeedbackBaseline = false
     loading.value = true
     entries.value = []
     dropped.value = 0
@@ -130,6 +148,12 @@ export function useTimeline(
   }
 
   function onVisibility() {
+    if (document.hidden) {
+      feedbackBaselineTurn += 1
+      refreshFeedbackBaseline = true
+      historicalThrough.value = null
+      return
+    }
     // Looked at again: read on now, unless a read is under way or one is due anyway.
     if (document.hidden || !alive || timer || reading) return
     void readOn(turn)
@@ -147,5 +171,5 @@ export function useTimeline(
     if (timer) clearTimeout(timer)
   })
 
-  return { entries, loading, initialized, readStartedAt, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
+  return { entries, loading, initialized, historicalThrough, error, whole, dropped, before, base, wholeFits, fromBeginning: () => begin(true) }
 }

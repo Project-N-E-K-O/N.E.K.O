@@ -134,12 +134,12 @@ const { asks: besides, load: loadBesides } = useBesideAsks(board)
 // The card is gone once its question is answered: that the sentence added to it was not taken is said above the colony.
 const { answering, failed, answer: answerOne } = useAskAnswers(() => Promise.all([load(), loadBesides()]), lost => { said.value = lost })
 const {
-  entries, loading: timelineLoading, initialized: timelineInitialized, readStartedAt, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
+  entries, loading: timelineLoading, initialized: timelineInitialized, historicalThrough, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
 } = useTimeline(() => null, describe)
 
 // The entry what happened is replayed up to; null: as things stand now.
 const position = ref<number | null>(null)
-const successCues = useDeliveryCues(entries, () => timelineInitialized.value && !timelineLoading.value && position.value === null, () => readStartedAt.value)
+const successCues = useDeliveryCues(entries, () => timelineInitialized.value && !timelineLoading.value && position.value === null, () => historicalThrough.value)
 const playing = ref(false)
 const tidy = ref(0)
 const holding = ref(false)
