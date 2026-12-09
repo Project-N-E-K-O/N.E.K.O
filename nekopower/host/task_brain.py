@@ -821,15 +821,7 @@ class TaskBrain:
 
         if generation is None:
             generation = self._dispatch_generation
-        pr_calls = 0
-        if raw_pr_dispatch:
-            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
-            if not self._is_enabled() or generation != self._dispatch_generation:
-                reason = "disabled" if not self._is_enabled() else "stopped"
-                return Receipt(kind="no_capability", reason=reason, model_calls=pr_calls)
-            if intent == "uncertain":
-                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=pr_calls)
-            pr_delivery = intent == "pull_request"
+
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
         if raw_user_text and not request.raw_user_text:
@@ -846,12 +838,25 @@ class TaskBrain:
         )
         by_id = {commission.id: commission for commission in rows}
         targets = [by_id[target] for target in triage.targets if target in by_id]
-        calls = triage.model_calls + pr_calls
+        calls = triage.model_calls
+        retry_with_delivery = triage.kind == "duplicate" and bool(
+            targets and targets[0].status in ("failed", "blocked")
+        )
+        follows_ended_work = triage.kind in ("tell", "continue") and bool(
+            targets and targets[0].status in ENDED_STATUSES
+        )
+        # Stop, answer, and updates to active work keep their own routing.
+        if raw_pr_dispatch and (triage.kind == "new" or follows_ended_work or retry_with_delivery):
+            intent, pr_calls = await self._decision.pr_delivery_intent(raw_user_text, raw_pr_dispatch)
+            calls += pr_calls
+            if not self._is_enabled() or generation != self._dispatch_generation:
+                reason = "disabled" if not self._is_enabled() else "stopped"
+                return Receipt(kind="no_capability", reason=reason, model_calls=calls)
+            if intent == "uncertain":
+                return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
+            pr_delivery = intent == "pull_request"
         # A request to change delivery for ended work starts a follow-up task.
-        if (
-            pr_delivery and triage.kind == "duplicate" and targets
-            and targets[0].status in ("failed", "blocked")
-        ):
+        if pr_delivery and retry_with_delivery:
             triage = replace(triage, kind="continue")
         # The commission this sentence goes on with, when it is one that is over.
         earlier = targets[0] if triage.kind == "continue" and targets else None
@@ -1289,9 +1294,7 @@ class TaskBrain:
         if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
             return Receipt(kind="nothing_active")
         also_user_text = verbatim
-        intent, pr_calls = await self._decision.pr_delivery_intent(verbatim, verbatim)
-        if intent == "uncertain":
-            return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=pr_calls)
+
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         if generation != self._dispatch_generation:
@@ -1406,10 +1409,14 @@ class TaskBrain:
                     reason=await self._no_capability_reason(),
                     model_calls=probed.model_calls,
                 )
+        intent, pr_calls = await self._decision.pr_delivery_intent(verbatim, verbatim)
+        calls = probed.model_calls + pr_calls
         if not self._is_enabled():
-            return Receipt(kind="no_capability", reason="disabled", model_calls=probed.model_calls)
+            return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
         if generation != self._dispatch_generation:
-            return Receipt(kind="no_capability", reason="stopped", model_calls=probed.model_calls)
+            return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
+        if intent == "uncertain":
+            return Receipt(kind="no_capability", reason="pr_delivery_unconfirmed", model_calls=calls)
         return await self._file_new_commission(
             also_dispatch_text,
             also_user_text,
@@ -1421,7 +1428,7 @@ class TaskBrain:
             input_mode=input_mode,
             request=also_request,
             triage=probed,
-            calls=probed.model_calls + pr_calls,
+            calls=calls,
             pr_delivery=intent == "pull_request",
         )
 

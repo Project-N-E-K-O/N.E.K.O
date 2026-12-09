@@ -8033,6 +8033,8 @@ async def test_pr_delivery_intent_keeps_a_different_task_on_its_normal_route(ser
 
 @pytest.mark.parametrize(("user_text", "decision", "expected", "model_calls"), [
     ("修好 Demo 的登录", {"delivery": "pull_request"}, "ordinary", 0),
+    ("Deliver the login fixes as PRs", {"delivery": "pull_request"}, "pull_request", 1),
+    ("Fix reports under prs_test", {"delivery": "pull_request"}, "ordinary", 0),
     ("请看示例：用「给我交个 PR」举例", {"delivery": "ordinary"}, "ordinary", 1),
     ("不用通过 PR 提交 Demo 的修改", {"delivery": "ordinary"}, "ordinary", 1),
     ("Fix Demo without opening a PR", {"delivery": "ordinary"}, "ordinary", 1),
@@ -8046,6 +8048,50 @@ async def test_pr_delivery_intent_checks_raw_mention_and_uses_the_semantic_resul
     model = LexicalDecisionModel(llm)
     assert await model.pr_delivery_intent(user_text, "修复 Demo") == (expected, model_calls)
     assert llm.count("fine") == model_calls
+
+
+async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server, hosts, tmp_path):
+    llm = FakeDecisionLLM(fine=[{"delivery": "uncertain"}])
+    llm.under_way = [{"does": "stop", "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Review PR 27", dispatch_text="Review PR 27", source="dispatch", route="task_agent",
+    )
+    await host.ledger.transition(commission.id, "working")
+
+    receipt = await host.dispatch(
+        "Stop reviewing PR 27", user_text="Stop reviewing PR 27", lanlan_name="Lan", lang="en",
+    )
+
+    assert receipt.kind == "stopped"
+    assert (await host.ledger.get(commission.id)).status == "cancelled"
+    assert llm.count("fine") == 0
+
+
+async def test_also_new_counts_pr_classification_when_stopped_during_the_call(server, hosts, tmp_path, monkeypatch):
+    from nekopower.host.decision import DecisionRequest, Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM(), task_agent_model=fake_model)
+    task = "Fix the login and open a PR."
+
+    async def probe(_request):
+        return Triage(kind="new", model_calls=2)
+
+    async def classify(user_text, dispatch_text):
+        assert user_text == dispatch_text == task
+        host.brain._dispatch_generation += 1
+        return "uncertain", 1
+
+    monkeypatch.setattr(host.brain._decision, "probe", probe)
+    monkeypatch.setattr(host.brain._decision, "pr_delivery_intent", classify)
+    receipt = await host.brain._dispatch_new_directly(
+        task, lanlan_name="Lan", conversation_id=None, lang="en", source="dispatch",
+        generation=host.brain._dispatch_generation, source_message_ref=None, input_mode="",
+        base_request=DecisionRequest(dispatch_text=task, user_text=task),
+    )
+
+    assert (receipt.kind, receipt.reason, receipt.model_calls) == ("no_capability", "stopped", 3)
+    assert not await host.ledger.select()
 
 
 async def test_pr_delivery_preserves_selected_preference_and_candidates(server, hosts, tmp_path, monkeypatch):

@@ -1260,7 +1260,9 @@ class ToolCallingMixin:
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
         dispatch_turn = getattr(owner, "speech_id", None) or current_turn
-        user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
+        user_text = getattr(owner, "user_input_text", None)
+        if user_text is None:
+            user_text = getattr(self, "_latest_user_utterance", "") if dispatch_turn == current_turn else ""
         input_mode = str(getattr(self, "input_mode", "") or "").strip().lower()
         pr_delivery = args_dict.get("pr")
         data, may_have_arrived = await self._post_to_task_system(

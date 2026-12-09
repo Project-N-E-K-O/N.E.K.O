@@ -136,7 +136,7 @@ _CALL_TYPES = {
 _FINE_ATTEMPTS = 3
 _FINE_RETRY_DELAYS = (1.0, 2.0)
 _PULL_REQUEST_MENTION = re.compile(
-    r"(?<![a-z0-9_])pr(?![a-z0-9_])|\bpull[\s-]+requests?\b|"
+    r"(?<![a-z0-9_])prs?(?![a-z0-9_])|\bpull[\s-]+requests?\b|"
     r"拉取请求|拉取請求|合并请求|合併請求|プルリク(?:エスト)?|풀\s*리퀘스트|пул[- ]реквест",
     re.IGNORECASE,
 )
