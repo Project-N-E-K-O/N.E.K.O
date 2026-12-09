@@ -698,7 +698,7 @@
 @keyframes nk-set-fade { from { opacity: 0; } }
 .nk.nk-set-scrim .nk-set:focus { outline: none; }
 /* 窗口要裁切自己的圆角，顶边的猫耳又得伸在外面：外面套一层只管尺寸的框，耳朵和窗口都放在里面 */
-.nk-set__frame { position: relative; width: min(880px, 100%); height: min(760px, 100%); min-width: 0; min-height: 0; --nk-ears-fill: var(--nk-sky-a, var(--nk-surface-solid)); }   /* min-*: 0：它是网格里的一项，不写的话会被里面的内容撑大。猫耳长在导航栏那一侧的上边：里面是晴空上端的颜色 */
+.nk-set__frame { position: relative; width: min(880px, 100%); height: min(800px, 100%); min-width: 0; min-height: 0; --nk-ears-fill: var(--nk-sky-a, var(--nk-surface-solid)); }   /* min-*: 0：它是网格里的一项，不写的话会被里面的内容撑大。猫耳长在导航栏那一侧的上边：里面是晴空上端的颜色 */
 .nk-set__frame > .nk-ears { left: 50px; z-index: 1; animation: nk-rise var(--nk-t-slow) var(--nk-ease) both, var(--nk-rise-extra, none) var(--nk-t-glow, 900ms) ease-out both; animation-delay: var(--nk-rise-delay, 0ms); }
 /* 窗口出现时外壳的那一下（样式库 8.5 节）：晴窗是一道很宽很淡的斜光横穿整扇窗，星辉是描边那一圈金线先亮起来、内容随后。
    窗口自己的 ::before / ::after 是两种玻璃，所以画在外面这层框的 ::after 上（框和窗口一样大），圆角照窗口的写 */
