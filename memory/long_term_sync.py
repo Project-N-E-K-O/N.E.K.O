@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from memory._reflection.schema import incomplete_synthesis_topics, matches_synthesis_feedback, matches_synthesis_vote_score, mobile_batch_id, mobile_batch_sources, mobile_synthesis_seed, recovered_synthesis_evidence, synthesis_sources
 from memory import cold_store
-from memory.evidence import count_fact_sources, vote_message_ids
+from memory.evidence import count_fact_sources, reinforcement_change, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
@@ -760,18 +760,12 @@ def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections, bas
     return {**incoming, 'entries': entries}
 
 
-def _unpublished_reinforcement(meta, count, other_delta):
-    from config import EVIDENCE_REINFORCEMENT_CAP, USER_FACT_REINFORCE_DELTA
-    from memory.evidence import fact_combo_bonus
-    bonus = fact_combo_bonus(meta.get('userFactReinforceCount', 0), count)
-    room = max(0, EVIDENCE_REINFORCEMENT_CAP - meta.get('reinforcement', 0) - other_delta)
-    return min(room, count * USER_FACT_REINFORCE_DELTA + bonus)
-
-
 def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
     """Remove duplicate votes and price independent supports at their merged ordinal."""
     if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
         return current
+    from config import EVIDENCE_REINFORCEMENT_CAP, USER_FACT_REINFORCE_DELTA
+    from memory.evidence import fact_combo_bonus
     previously_judged = _judged_ids(base['document'])
     done = _judged_ids(remote)
     def keyed(rows):
@@ -792,9 +786,16 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
     local_proof = {(row.get('entity'), row.get('id')): row.get('source_message_ids') or []
                    for group in ('archive', 'facts') for row in views.get(group, []) if isinstance(row, dict) and private(row)}
     for key, target in _vote_targets(views):
-        votes = target['_local_fact_votes']
         if key not in mine:
             continue
+        votes = dict(target['_local_fact_votes'])
+        for fid, vote in votes.items():
+            # A positive fact vote used to include the decrease from a legacy score to the cap.
+            # Actual objections have their own disputation field.
+            if vote['field'] == 'reinforcement' and vote['amount'] < 0:
+                votes[fid] = {**vote, 'amount': 0}
+                if repriced is not None:
+                    repriced[key, fid] = 0
         old, meta = before.get(key, {}), mine[key]
         prior_target, peer_target = shared.get(key, {}), peer.get(key, {})
         # A partially processed fact can have an already published target vote. Its
@@ -856,12 +857,18 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                                  and fid not in discarded and (v.get('subject') or key[1], v['id']) not in published]
                     # Reserve the local change from manual confirmations and other non-fact signals.
                     prior_points = sum(v['amount'] for _, _, v in surviving)
-                    other_delta = meta.get(field, 0) - old.get(field, 0) - prior_points - sum(v['amount'] for v in removed)
+                    previous, current_score = old.get(field, 0), meta.get(field, 0)
+                    other_delta = reinforcement_change(previous, current_score) - prior_points - sum(v['amount'] for v in removed)
+                    room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
+                            else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_meta.get(field, 0) - other_delta))
+                    count = peer_meta.get('userFactReinforceCount', 0)
+                    peer_debit = reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
                     total = 0
-                    for ordinal, (_, fid, vote) in enumerate(surviving, 1):
-                        after = _unpublished_reinforcement(peer_meta, ordinal, other_delta)
-                        amount = after - total
-                        total = after
+                    for offset, (_, fid, vote) in enumerate(surviving):
+                        # A fact that earned zero at the cap cannot consume a peer's later debit.
+                        amount = (0 if peer_debit and vote['amount'] == 0 else
+                                  min(room - total, USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count + offset, 1)))
+                        total += amount
                         if repriced is not None:
                             repriced[key, fid] = amount
                     delta = total - prior_points

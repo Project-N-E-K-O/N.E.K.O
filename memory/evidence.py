@@ -502,6 +502,11 @@ async def capture_fact_vote_sources(delta, directory):
     return await asyncio.to_thread(read)
 
 
+def reinforcement_change(previous, current):
+    """Count changes from the writer's actual scale, including a debit after adopting the cap."""
+    return current - (min(previous, EVIDENCE_REINFORCEMENT_CAP) if current <= EVIDENCE_REINFORCEMENT_CAP else previous)
+
+
 def fact_vote_receipt(entry, snapshot, delta, now):
     fact_id = delta.get('source_fact_id')
     if not fact_id:
@@ -509,8 +514,10 @@ def fact_vote_receipt(entry, snapshot, delta, now):
     field = 'reinforcement' if delta.get('reinforcement') else 'disputation'
     votes = entry.get('_local_fact_votes') or {}
     order = max((vote.get('order', 0) for vote in votes.values()), default=0) + 1
+    previous = float(entry.get(field) or 0)
+    amount = reinforcement_change(previous, snapshot[field]) if field == 'reinforcement' else snapshot[field] - previous
     return {'id': fact_id, 'subject': delta.get('source_fact_subject'), 'field': field, 'at': now, 'order': order,
-            'amount': snapshot[field] - float(entry.get(field) or 0),
+            'amount': amount,
             **({'sourceMessageIds': list(delta['source_message_ids'])} if 'source_message_ids' in delta else {})}
 
 

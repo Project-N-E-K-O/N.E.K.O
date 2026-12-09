@@ -1009,3 +1009,84 @@ def test_source_less_native_vote_is_acknowledged_without_borrowing_later_chat():
     assert '_local_fact_votes' not in saved['reflections'][0]
     frozen = _find_by_id(export_document(saved, 101)['entries'], 'r')['metadata']['signalVotes']
     assert sorted(frozen, key=lambda vote: vote['factId']) == sorted(expected, key=lambda vote: vote['factId'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_score,peer_action', [
+    (8, 'confirm'), (8, 'separate'), (8, 'duplicate'), (8, 'negates'), (8, 'legacy'), (8, 'all_legacy'),
+    (8, 'ignored'), (8, 'ignored_half'), (3, 'ignored'), (3, 'ignored_half'),
+])
+async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_score, peer_action):
+    from config import IGNORED_REINFORCEMENT_DELTA
+    from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
+    from copy import deepcopy
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    def fact(device):
+        return {'id': device, 'entity': 'master', 'text': device, 'source': 'user_observation',
+                'source_message_ids': ['first' if device == 'Local' or peer_action == 'duplicate' else 'second'],
+                'signal_processed': True}
+
+    target = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Tea', 'source_fact_ids': [],
+              'reinforcement': prior_score, 'user_fact_reinforce_count': 2, 'created_at': '2026-04-22T10:00:00'}
+    for device in ('Local', 'Peer'):
+        await engine.asave_reflections(device, [dict(target)])
+    start = export_document(read_views(tmp_path / 'Local'), 100)
+    base = {'document': start, 'nativeEntries': start['entries']}
+    for device in ('Local', 'Peer'):
+        if device == 'Peer' and peer_action.startswith('ignored'):
+            delta = IGNORED_REINFORCEMENT_DELTA if peer_action == 'ignored' else -0.5
+            assert await engine.aapply_signal(device, 'r', {'reinforcement': delta}, source=EVIDENCE_SOURCE_USER_IGNORE)
+            continue
+        if device == 'Peer' and peer_action == 'confirm':
+            assert await engine.amanual_review_reflection(device, 'r', 'confirm')
+            continue
+        (tmp_path / device / 'facts.json').write_text(json.dumps([fact(device)]))
+        delta = {'disputation': 1} if device == 'Peer' and peer_action == 'negates' else {'reinforcement': 0.5}
+        assert await engine.aapply_signal(device, 'r', {**delta, 'source_fact_id': device,
+                                                       'source_fact_subject': 'master'}, source='user_fact')
+    def score(packet):
+        return _find_by_id(packet['entries'], 'r')['metadata']
+    for mine, theirs in [('Local', 'Peer'), ('Peer', 'Local')]:
+        remote = export_document(read_views(tmp_path / theirs), 101)
+        native = read_views(tmp_path / mine)
+        local = export_document(native, 101)
+        local_votes = native['reflections'][0].get('_local_fact_votes', {})
+        if peer_action in ('legacy', 'all_legacy'):
+            if mine == 'Peer' or peer_action == 'all_legacy':
+                score(local)['reinforcement'] = 9
+                local_votes['master:' + mine]['amount'] = 1
+            if theirs == 'Peer' or peer_action == 'all_legacy':
+                score(remote)['reinforcement'] = 9
+        # Older native clients priced an otherwise identical support by subtracting the original eight.
+        for old_receipt in (False, True):
+            saved = deepcopy(native)
+            votes = saved['reflections'][0].get('_local_fact_votes', {})
+            if old_receipt and prior_score == 8 and mine == 'Local' and peer_action != 'all_legacy':
+                votes['master:Local']['amount'] = -5
+            repriced = {}
+            merged = merge_documents(base, reconcile_fact_votes(local, saved, base, remote, repriced=repriced), remote, 102)
+            meta = score(merged)
+            expected = {'legacy': 9, 'all_legacy': 10, 'ignored': 3 + IGNORED_REINFORCEMENT_DELTA, 'ignored_half': 2.5}.get(peer_action, 3)
+            assert meta['reinforcement'] == expected, (mine, theirs, repriced)
+            assert meta['userFactReinforceCount'] == (4 if peer_action in ('separate', 'legacy', 'all_legacy') else 3)
+            assert meta.get('userConfirmCount', 0) == int(peer_action == 'confirm')
+            assert meta.get('disputation', 0) == int(peer_action == 'negates')
+            saved = import_document(merged, saved, merged=True, published=remote, base_document=start)
+            acknowledge_fact_votes(saved, remote, repriced, base_document=start)
+            remaining = saved['reflections'][0].get('_local_fact_votes', {})
+            if peer_action == 'all_legacy':
+                assert remaining['master:' + mine]['amount'] == 1
+            elif mine == 'Local' and peer_action != 'duplicate':
+                assert remaining['master:Local']['amount'] == 0
+            elif peer_action == 'duplicate':
+                assert not remaining
+            sent = export_document(saved, 103)
+            assert score(sent)['reinforcement'] == expected
+            baseline_rows = export_document(import_document(remote, native, merged=True, base_document=start), 101)['entries']
+            resume = {'document': remote, 'nativeEntries': baseline_rows}
+            replay = merge_documents(resume, reconcile_fact_votes(sent, saved, resume, remote), remote, 104)
+            assert score(replay)['reinforcement'] == expected
+            assert score(replay)['userFactReinforceCount'] == meta['userFactReinforceCount']
+    assert read_views(tmp_path / 'Local')['reflections'][0]['_local_fact_votes']['master:Local']['amount'] == 0

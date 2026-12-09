@@ -367,3 +367,18 @@ def test_transfer_only_a_proven_native_receipt_after_the_peer_removed_the_id(cas
         assert not report.get('reflectionAliases')
     if case == 'deleted':
         assert not result['entries']
+
+@pytest.mark.parametrize('local,remote,expected', [(3, 3, 3), (3, 2.5, 2.5), (2.5, 2, 1.5),
+                                                  (9, 9, 10), (9, 3, 9), (9, 2.5, 8.5)])
+def test_concurrent_updates_from_uncapped_reinforcement(local, remote, expected):
+    def snapshot(score, votes):
+        return _document(entries=[{'kind': 'persona', 'subject': 'master', 'id': 'p', 'text': 'Tea',
+                                   'metadata': {'reinforcement': score, 'signalFactIds': votes}}])
+    start = snapshot(8, [])
+    before = {'document': start, 'nativeEntries': start['entries']}
+    for left, right in [(snapshot(local, ['a']), snapshot(remote, ['b'])), (snapshot(remote, ['b']), snapshot(local, ['a']))]:
+        result = merge_documents(before, left, right, 101)
+        assert result['entries'][0]['metadata']['reinforcement'] == expected
+        assert set(result['entries'][0]['metadata']['signalFactIds']) == {'a', 'b'}
+        replay = merge_documents({'document': result, 'nativeEntries': result['entries']}, result, result, 102)
+        assert replay['entries'] == result['entries']

@@ -182,11 +182,15 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
             value = remote + (local - (0 if base_local is _ABSENT else base_local))
         if name == 'importance':
             value = min(10, max(1, value))
-        elif name == 'reinforcement':
+        elif name == 'reinforcement' and has_base:
             from config import EVIDENCE_REINFORCEMENT_CAP
-            # Historical uncapped snapshots retain their original counter semantics.
-            if max(local, remote) <= EVIDENCE_REINFORCEMENT_CAP:
-                value = min(value, EVIDENCE_REINFORCEMENT_CAP)
+            from memory.evidence import reinforcement_change
+            capped = max(local, remote) <= EVIDENCE_REINFORCEMENT_CAP
+            change = reinforcement_change(base_local if _number(base_local) else 0, local)
+            # An uncapped peer keeps the original scale, regardless of delivery order.
+            peer = (base_remote + reinforcement_change(base_remote, remote)
+                    if not capped and remote <= EVIDENCE_REINFORCEMENT_CAP and _number(base_remote) else remote)
+            value = min(EVIDENCE_REINFORCEMENT_CAP, peer + change) if capped else peer + change
         elif name in ('userConfirmCount', 'userFactReinforceCount'):
             value = max(0, value)
         return value if abs(value) <= MAX_INTEGER else remote
