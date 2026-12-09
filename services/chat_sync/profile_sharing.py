@@ -23,14 +23,17 @@ def stage_first_read(characters, uid, owner, active):
     return False
 
 
-async def sync_profile_sharing(config, name, binding, request, commit):
+async def sync_profile_sharing(config, binding, request, commit):
     uid, owner = binding['character_uid'], binding['owner_id']
     path = f'/v1/chat-sync/characters/{uid}/profile-sharing'
 
-    def snapshot(characters):
-        role = characters['猫娘'].get(name)
-        if not isinstance(role, dict) or get_character_uid(role) != uid:
-            raise ValueError('chat_sync_character_not_found')
+    def bound_role(characters):
+        for role in characters['猫娘'].values():
+            if isinstance(role, dict) and get_character_uid(role) == uid:
+                return role
+        raise ValueError('chat_sync_retry_later')
+
+    def snapshot(role):
         receipt = get_reserved(role, 'profile_sharing_receipt')
         return character_profile_sharing_preference(role), receipt
 
@@ -41,7 +44,7 @@ async def sync_profile_sharing(config, name, binding, request, commit):
             raise ValueError('invalid_profile_sharing_receipt')
         return head
 
-    original = snapshot(await config.aload_characters())
+    original = snapshot(bound_role(await config.aload_characters()))
     desired, receipt = original
     known = (isinstance(receipt, dict) and receipt.get('owner') == owner and receipt.get('uid') == uid
              and type(receipt.get('revision')) is int and 0 <= receipt['revision'] <= 2**53 - 1
@@ -56,11 +59,12 @@ async def sync_profile_sharing(config, name, binding, request, commit):
     if edited and desired != head['enabled'] and (not desired or known and head['revision'] == receipt['revision']):
         async with character_config_mutation_lock:
             characters = await config.aload_characters()
-            if snapshot(characters) != original:
+            role = bound_role(characters)
+            if snapshot(role) != original:
                 return
             staged = {**(receipt if same_domain else {}), 'owner': owner, 'uid': uid, 'pendingWrite': desired}
             if receipt != staged:
-                set_reserved(characters['猫娘'][name], 'profile_sharing_receipt', staged)
+                set_reserved(role, 'profile_sharing_receipt', staged)
                 await commit(config.save_characters, characters)
                 original = desired, staged
                 receipt = staged
@@ -72,10 +76,10 @@ async def sync_profile_sharing(config, name, binding, request, commit):
         return
     async with character_config_mutation_lock:
         characters = await config.aload_characters()
-        current = snapshot(characters)
+        role = bound_role(characters)
+        current = snapshot(role)
         if current != original and (not wrote or current[1] != receipt):
             return
-        role = characters['猫娘'][name]
         if current == original:
             set_reserved(role, 'share_user_profile', head['enabled'])
         set_reserved(role, 'profile_sharing_receipt', latest)

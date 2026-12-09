@@ -666,7 +666,7 @@ class DesktopChatSyncRuntime:
                 task = asyncio.create_task(self._automatic_profiles(bindings, presence))
                 self._flights["profile"] = task
                 self._track(task)
-        if getattr(self.profiles.adapter, 'config', None) is not None and self.recent_character_name:
+        if getattr(self.profiles.adapter, 'config', None) is not None:
             previous = self._flights.get("profile_sharing")
             if previous is None or previous.done():
                 task = asyncio.create_task(self._poll_profile_sharing(bindings, presence))
@@ -690,11 +690,8 @@ class DesktopChatSyncRuntime:
             if not await asyncio.to_thread(self.scheduler.claim, domain, channel, binding["generation"], presence):
                 continue
             try:
-                name = await self.recent_character_name(uid)
-                if name is None:
-                    raise ValueError("chat_sync_character_not_found")
                 _, request, commit = await self._bound_transport(uid, expected_binding=binding)
-                await sync_profile_sharing(self.profiles.adapter.config, name, binding, request, commit)
+                await sync_profile_sharing(self.profiles.adapter.config, binding, request, commit)
                 await asyncio.to_thread(self.scheduler.success, domain, channel)
             except (ValueError, OSError, sqlite3.Error) as error:
                 await asyncio.to_thread(self.scheduler.failure, domain, channel, binding["generation"], presence, error)

@@ -2664,7 +2664,7 @@ async def test_existing_role_waits_for_profile_consent_after_enrollment(tmp_path
         async def commit(save, value):
             save(value)
 
-        await sync_profile_sharing(config, 'Neko', grant, request, commit)
+        await sync_profile_sharing(config, grant, request, commit)
         assert not is_character_profile_shared(roles, 'Neko')
         assert request.await_count == 1
     finally:

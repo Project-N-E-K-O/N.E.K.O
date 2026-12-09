@@ -36,7 +36,7 @@ async def test_mobile_disable_survives_restart_and_desktop_can_explicitly_reenab
         callback(*args)
 
     async def sync():
-        await sync_profile_sharing(Config(), 'Cat', binding, request, commit)
+        await sync_profile_sharing(Config(), binding, request, commit)
 
     await sync()
     assert not is_character_profile_shared(data, 'Cat') and not writes
@@ -82,7 +82,7 @@ async def test_import_waits_for_first_receipt_before_using_shared_profile(tmp_pa
             patch('utils.api_config_loader.get_new_character_default_voice_id', return_value=''):
         await profile_sync.DesktopProfileAdapter(config).import_new(uid, profile, commit)
     assert render() == ''
-    await sync_profile_sharing(config, 'Cat', dict(owner_id='owner', character_uid=uid), request, commit)
+    await sync_profile_sharing(config, dict(owner_id='owner', character_uid=uid), request, commit)
     assert ('Shared hobby.' in render()) is enabled
 
 @pytest.mark.asyncio
@@ -110,7 +110,7 @@ async def test_inflight_enable_preserves_newer_opt_out(lost_response):
         save(value)
 
     async def sync():
-        await sync_profile_sharing(config, 'Cat', {'owner_id': 'owner', 'character_uid': uid}, request, commit)
+        await sync_profile_sharing(config, {'owner_id': 'owner', 'character_uid': uid}, request, commit)
 
     if lost_response:
         with pytest.raises(ConnectionError):

@@ -34,7 +34,7 @@ async def disable_neko(tmp_path, roles):
         async def commit(save, value):
             save(value)
         request = AsyncMock(return_value={"ownerId": OWNER, "characterSyncId": UID, "enabled": False, "revision": 2})
-        await sync_profile_sharing(config, "Neko", runtime.state.binding(UID), request, commit)
+        await sync_profile_sharing(config, runtime.state.binding(UID), request, commit)
         assert request.await_count == 1
         assert roles["猫娘"]["Neko"]["_reserved"]["profile_sharing_receipt"]["enabled"] is False
     finally:

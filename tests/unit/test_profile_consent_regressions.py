@@ -13,7 +13,7 @@ import pytest
 from memory.user_profile import USER_PROFILE_RHYTHM_MIN_SAMPLES
 from services.chat_sync.profile_sharing import sync_profile_sharing
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
-from tests.unit.test_chat_sync_runtime import OWNER, UID, SyntheticService, setup_runtime
+from tests.unit.test_chat_sync_runtime import DOMAIN, OTHER_UID, OWNER, UID, SyntheticService, setup_runtime
 from tests.unit.test_shared_user_profile import _make_store, _write_char_json
 
 
@@ -38,8 +38,64 @@ async def receipt(roles, runtime, enabled):
     async def commit(save, value):
         save(value)
     request = AsyncMock(return_value={"ownerId": OWNER, "characterSyncId": UID, "enabled": enabled, "revision": 2})
-    await sync_profile_sharing(config, "Neko", runtime.state.binding(UID), request, commit)
+    await sync_profile_sharing(config, runtime.state.binding(UID), request, commit)
     assert request.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('when', ['before-read', 'after-get', 'temporarily-absent', 'previously-blocked'])
+async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tmp_path, when):
+    from services.chat_sync.scheduler import ChatSyncScheduler, PULL_INTERVAL_MS
+
+    roles = {'猫娘': {'Neko': {'_reserved': {'character_uid': UID, 'share_user_profile': True}}}}
+    other = {'_reserved': {'character_uid': OTHER_UID, 'share_user_profile': True}}
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime, _, _ = setup_runtime(tmp_path)
+    try:
+        await runtime.configure('https://sync.test')
+        grant = await runtime.enable(UID, 'Neko')
+        runtime.profiles.adapter = SimpleNamespace(config=config)
+        original = roles['猫娘']['Neko']
+        reads = []
+
+        def rename():
+            roles['猫娘']['Neko'] = other
+            roles['猫娘']['Renamed'] = original
+
+        async def request(method, path, body):
+            assert method == 'GET' and path.endswith(f'/{UID}/profile-sharing')
+            reads.append(method)
+            if when == 'after-get':
+                rename()
+            return dict(ownerId=OWNER, characterSyncId=UID, enabled=False, revision=2)
+
+        async def commit(save, value):
+            save(value)
+
+        async def transport(*args, **kwargs):
+            if when == 'before-read':
+                rename()
+            return grant, request, commit
+
+        runtime._bound_transport = transport
+        if when == 'temporarily-absent':
+            roles['猫娘']['Neko'] = other
+            await runtime._poll_profile_sharing([grant], 'session')
+            assert not reads
+            rename()
+        if when == 'previously-blocked':
+            runtime.scheduler.failure(DOMAIN.key(), 'profile_sharing', grant['generation'], 'session',
+                                      ValueError('chat_sync_character_not_found'))
+            runtime.scheduler = ChatSyncScheduler(runtime.scheduler.path, clock=lambda: runtime.test_clock[0])
+            rename()
+        runtime.test_clock[0] += PULL_INTERVAL_MS + 1
+        await runtime._poll_profile_sharing([grant], 'session')
+        assert reads == ['GET']
+        assert roles['猫娘']['Renamed']['_reserved']['share_user_profile'] is False
+        assert roles['猫娘']['Neko'] == other
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.asyncio

@@ -54,6 +54,10 @@ class ChatSyncScheduler:
             if 'last_success' not in {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}:
                 # Existing attempts are not evidence of a successful sync.
                 conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN last_success INTEGER')
+            # Older consent polls could permanently block a generation on a stale role name.
+            conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL "
+                         "WHERE channel='profile_sharing' AND last_error='chat_sync_character_not_found' "
+                         "AND blocked_generation IS NOT NULL")
 
     def _connect(self):
         """Persist admission before HTTP; a killed process cannot erase its gate."""
