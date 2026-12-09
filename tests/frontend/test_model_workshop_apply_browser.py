@@ -17,6 +17,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI, Request
@@ -312,6 +313,46 @@ def test_full_manager_renders_imported_model_and_reopens_saved_binding(full_mana
                 page.screenshot(path=str(tmp_path / 'last-page.png'), timeout=10000)
             finally:
                 browser.close()
+
+
+def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils
+
+    url, cfg, _ = full_manager_app
+    root = tmp_path / '4099310'
+    item = root / '200'
+    entry = '已保存 A/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    # Give A a distinct emotion mapping so the regression catches it being filtered against B.
+    model = json.loads((item / entry).read_text())
+    model['EmotionMapping']['expressions']['happy'] = ['expressions/exp_01.exp3.json']
+    (item / entry).write_text(json.dumps(model))
+    (item / 'B').mkdir()
+    (item / 'B/B.model3.json').write_text('{}')
+    (item / 'B/default.exp3.json').write_text('{}')
+    (item / 'Cards').mkdir()
+    (item / 'Cards/default.chara.json').write_text(json.dumps({'live2d': 'B/B.model3.json'}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
+    monkeypatch.setattr(cfg, 'workshop_dir', root)
+    roles = cfg.load_characters()
+    avatar = roles['猫娘'][NAME]['_reserved']['avatar']
+    avatar.update(asset_source='steam_workshop', asset_source_id=item.name)
+    avatar['live2d']['model_path'] = entry
+    cfg.save_characters(roles)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 800, 'height': 600})
+            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
+            refs = page.evaluate('window.live2dManager.fileReferences')
+            assert 'expressions/exp_01.exp3.json' in [exp['File'] for exp in refs['Expressions']]
+            assert 'motions/mtn_02.motion3.json' in [motion['File'] for motion in refs['Motions']['PreviewAll']]
+            assert page.evaluate('window.live2dManager.emotionMapping.expressions.happy') == ['expressions/exp_01.exp3.json']
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize('full_manager_app', ['audio'], indirect=True)

@@ -671,6 +671,32 @@ def test_model_files_by_id_uses_the_same_model_as_the_config_routes(libraries):
         assert client.get(files["model_config_url"]).status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_workshop_resource_list_follows_loaded_entry_across_libraries(libraries):
+    from httpx import ASGITransport, AsyncClient
+
+    # The first library contains the card's default B. The page restored A from another library.
+    item = libraries.b / "200"
+    saved = "A %20/表情 #1.model3.json"
+    _write_model(libraries.a / "200" / "B", "live2d", "B")
+    (libraries.a / "200" / "B/happy.exp3.json").write_text("{}")
+    _write_model(item / "A %20", "live2d", "表情 #1")
+    (item / "A %20/smile.exp3.json").write_text("{}")
+    (item / "A %20/wave.motion3.json").write_text("{}")
+    register_workshop_roots_from_items([{"installedFolder": str(item)}])
+    with _client(libraries, []) as client:
+        url = "/api/live2d/model_files_by_id/200"
+        assert client.get(url).json()["expression_files"] == ["happy.exp3.json"]
+        files = client.get(url, params={"entry": saved}).json()
+        assert files["expression_files"] == ["smile.exp3.json"]
+        assert files["motion_files"] == ["wave.motion3.json"]
+        assert files["model_config_url"] == "/workshop/200/" + quote(saved)
+        # ASGITransport decodes the request path once, like the live server.
+        async with AsyncClient(transport=ASGITransport(app=client.app), base_url="http://test") as http:
+            assert (await http.get(files["model_config_url"])).status_code == 200
+        assert not client.get(url, params={"entry": "missing.model3.json"}).json()["success"]
+
+
 def test_model_files_by_id_flat_item_is_unchanged(libraries):
     _write_model(libraries.b / "200", "live2d", "Bravo")
     (libraries.b / "200" / "idle.motion3.json").write_text("{}", encoding="utf-8")

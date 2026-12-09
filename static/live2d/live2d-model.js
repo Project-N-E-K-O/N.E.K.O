@@ -2641,10 +2641,13 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             // model_manager 页面在加载前已手动注入；此处为 index 等其他页面补齐相同逻辑
             let verifiedExpressionBasenames = null;
             try {
-                const rootParts = this.modelRootPath.split('/').filter(Boolean);
+                const loadedUrl = new URL(typeof modelPath === 'string' ? modelPath : modelPath.url, window.location.href);
+                const workshop = loadedUrl.origin === window.location.origin && loadedUrl.pathname.match(/^\/workshop\/(\d+)\/(.+)$/);
                 let filesApiUrl = null;
-                if (rootParts[0] === 'workshop' && rootParts.length >= 2 && /^\d+$/.test(rootParts[1])) {
-                    filesApiUrl = `/api/live2d/model_files_by_id/${rootParts[1]}`;
+                if (workshop) {
+                    // A restored entry can differ from the item's current card default.
+                    const query = new URLSearchParams({ entry: decodeURIComponent(workshop[2]) });
+                    filesApiUrl = `/api/live2d/model_files_by_id/${workshop[1]}?${query}`;
                 } else if (this.modelName) {
                     filesApiUrl = `/api/live2d/model_files/${encodeURIComponent(this.modelName)}`;
                 }

@@ -501,7 +501,8 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
             origin_source_id = str(
                 get_reserved(payload, 'character_origin', 'source_id', default='') or ''
             ).strip()
-            # Wearing an item may block removal while active. Only role provenance authorizes deletion.
+            # Wearing an item may block removal while active. Keep legacy avatar-only roles:
+            # without character provenance they are indistinguishable from local roles wearing the item.
             asset_source = str(
                 get_reserved(payload, 'avatar', 'asset_source', default='') or ''
             ).strip()
@@ -632,9 +633,8 @@ async def _unsubscribe_workshop_item(request: Request, commit_started: asyncio.E
         }
 
         characters_mut = await config_mgr.aload_characters()
-        # Cleanup deletes characters_mut['猫娘']; malformed root or 猫娘 field
-        # aborts with LOCAL_CONFIG_CLEANUP_FAILED, avoiding
-        # unsubscribe 500 via TypeError/AttributeError.
+        # Even with no character deletion candidates, the current role may wear this item.
+        # An unreadable role map cannot establish that its files are safe to remove.
         if (
             not isinstance(characters_mut, dict)
             or not isinstance(characters_mut.get('猫娘'), dict)

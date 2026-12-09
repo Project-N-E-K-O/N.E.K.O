@@ -45,6 +45,8 @@ async def test_subscription_through_real_character_save(application, owner, inst
     folder = installed(format)
     if kind == "vrm":
         (folder / "测试 model/Avatar.vrm").rename(folder / "测试 model/100%20 Avatar.vrm")
+    elif format == "pmd":
+        (folder / "测试 model/Models/Avatar.pmd").rename(folder / "测试 model/Models/100%20 Avatar.pmd")
     monkeypatch.setattr(config, "workshop_dir", folder.parent)
     samples = iter([None, (None, 12, 0, ""), (None, 12, 17, ""), None])
     checked = []
@@ -83,11 +85,23 @@ async def test_subscription_through_real_character_save(application, owner, inst
             stored = avatar[kind]["model_path"]
             assert stored == f"/workshop/{ITEM}/测试 model/100%20 Avatar.vrm"
             assert _resolve_vrm_path(stored, config, NAME) == row.result["url"]
+        elif format == "pmx":
+            assert avatar[kind]["model_path"] == f"/workshop/{ITEM}/测试 model/Models/Avatar.pmx"
         else:
             assert avatar[kind]["model_path"] == row.result["url"]
-        again = Launches().create(config)
-        again.selection, again.steam_install, again.result, again.phase = row.selection, row.steam_install, row.result, "installed"
-        assert (await apply_installed(config, again))["phase"] == "completed"
+        async def reselect():
+            again = Launches().create(config)
+            again.selection, again.steam_install, again.result, again.phase = row.selection, row.steam_install, row.result, "installed"
+            assert (await apply_installed(config, again))["phase"] == "completed"
+
+        await reselect()
+        if format == "pmx":
+            # Reopening a role saved by an older client must retain its existing preference key.
+            roles = config.load_characters()
+            get_reserved(roles["猫娘"][NAME], "avatar")["mmd"]["model_path"] = row.result["url"]
+            config.save_characters(roles)
+            await reselect()
+            assert config.load_characters() == roles
 
 
 def test_card_only_workshop_item_cannot_be_applied(tmp_path):
@@ -98,7 +112,8 @@ def test_card_only_workshop_item_cannot_be_applied(tmp_path):
         steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)
 
 
-def test_missing_texture_ambiguous_entry_and_changed_install(installed, monkeypatch, caplog):
+@pytest.mark.parametrize("card_dir", ["", "Cards/archive"])
+def test_missing_texture_ambiguous_entry_and_changed_install(installed, monkeypatch, caplog, card_dir):
     folder = installed("live2d")
     config = SimpleNamespace(workshop_dir=folder.parent)
     proof, _ = steam.resolve_install(config, ITEM, 12, folder)
@@ -112,7 +127,8 @@ def test_missing_texture_ambiguous_entry_and_changed_install(installed, monkeypa
         steam.resolve_install(config, ITEM, 12, folder)
     # Both the Market and the by-ID manager use the card's exact entry when the item contains two.
     from utils.frontend_utils import find_workshop_item_model_file
-    (folder / "chosen.chara.json").write_text(json.dumps({"live2d": proof.entry}))
+    (folder / card_dir).mkdir(parents=True, exist_ok=True)
+    (folder / card_dir / "chosen.chara.json").write_text(json.dumps({"live2d": proof.entry}))
     declared, _ = steam.resolve_install(config, ITEM, 12, folder)
     assert declared.entry == proof.entry
     assert find_workshop_item_model_file(str(folder)) == str(folder / proof.entry)
@@ -164,7 +180,8 @@ async def test_sdk_download_rejection_returns_a_terminal_reason(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wrong", [{"app_id": 1}, {"publishedfileid": "1"}, {"source": "neko_workshop"}, {}, {"model_format": "unknown"}])
+@pytest.mark.parametrize("wrong", [{"app_id": 1}, {"publishedfileid": "1"}, {"publishedfileid": int(ITEM)},
+                                   {"source": "neko_workshop"}, {}, {"model_format": "unknown"}])
 async def test_main_rechecks_catalog_identity_before_waiting(monkeypatch, wrong):
     import httpx
     client_class = httpx.AsyncClient
@@ -229,7 +246,8 @@ def test_declared_legacy_vrm_path_recovers_only_a_real_candidate(tmp_path):
         (tmp_path / name).touch()
     (tmp_path / "card.chara.json").write_text(json.dumps({"vrm": "/user_vrm/Avatar.vrm"}))
     assert declared_entry(tmp_path, entries) == "Avatar.vrm"
-    (tmp_path / "second.chara.json").write_text(json.dumps({"vrm": "Other.vrm"}))
+    (tmp_path / "Cards").mkdir()
+    (tmp_path / "Cards/second.chara.json").write_text(json.dumps({"vrm": "Other.vrm"}))
     assert declared_entry(tmp_path, entries) is None
 
 

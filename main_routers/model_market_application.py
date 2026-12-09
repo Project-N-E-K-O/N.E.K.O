@@ -40,6 +40,12 @@ async def apply_installed(config, launch: Launch):
         payload["item_id"] = launch.steam_id
         if kind == "live2d":
             payload["live2d"] = result["url"]
+        elif kind == "mmd" and launch.steam_install:
+            entry = launch.steam_install.entry
+            # MMD preferences use the raw model path. Its renderer also accepts old escaped URLs,
+            # so a filename containing a literal %xx must keep its escaped representation.
+            if unquote(entry) == entry:
+                payload["mmd"] = f"/workshop/{launch.steam_id}/{entry}"
 
     def check_role(characters):
         # The original save calls this inside its lock. A no-op selection must
@@ -56,6 +62,9 @@ async def apply_installed(config, launch: Launch):
                 normalized = unquote(normalized)
             # The existing API also persists a bare managed directory identity.
             same_path = normalized in {result["name"], unquote(models._normalize_live2d_catalog_path(result["url"]))}
+        elif launch.steam_id and kind == "mmd":
+            # An earlier client may already have saved the URL for this same selection.
+            same_path = current_path in (payload["mmd"], result["url"])
         else:
             same_path = current_path == (unquote(result["url"]) if launch.steam_id and kind == "vrm" else result["url"])
         if launch.steam_id:

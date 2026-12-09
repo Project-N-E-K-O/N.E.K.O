@@ -445,6 +445,18 @@ async def test_shutdown_closes_real_pending_metadata_connection(flow, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_native_metadata_transport_timeout_keeps_unavailable_error(flow, monkeypatch):
+    async def timed_out(row):
+        raise TimeoutError()
+
+    monkeypatch.setattr(flow.driver, "_metadata", timed_out)
+    launch = await opened(flow)
+    await select(flow, launch)
+    await settled(flow)
+    assert flow.driver.launches.get(launch["request_id"]).error == "model_market_unavailable"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["cancel", "close", "timeout", "expiry"])
 async def test_pending_steam_catalog_lookup_releases_worker(flow, monkeypatch, action):
     from services.model_workshop import steam

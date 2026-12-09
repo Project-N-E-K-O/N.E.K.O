@@ -138,9 +138,12 @@ def _resolve_workshop_model_ref(
 def declared_entry(folder: Path, candidates: set[str]) -> str | None:
     """Return the sole declared entry that actually exists; conflicting cards cannot choose a role's appearance."""
     declared = set()
-    for card in folder.glob("*.chara.json"):
+    root = folder.resolve()
+    # Workshop sync accepts cards in subdirectories. Their model paths are item-relative.
+    for card in folder.rglob("*.chara.json"):
         try:
-            if card.is_symlink() or not card.is_file() or card.stat().st_size > 1024 * 1024:
+            if (card.is_symlink() or not card.resolve().is_relative_to(root)
+                    or not card.is_file() or card.stat().st_size > 1024 * 1024):
                 return None
             with card.open("rb") as handle:
                 raw = handle.read(1024 * 1024 + 1)

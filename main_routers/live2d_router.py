@@ -37,7 +37,7 @@ import hashlib
 from collections import Counter, deque
 from copy import deepcopy
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Request, File, UploadFile
 from fastapi.responses import JSONResponse
@@ -50,6 +50,7 @@ from contextlib import suppress
 
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
+    _is_strictly_within,
     _is_within,
     _resolve_workshop_search_dirs,
     find_workshop_item_by_id,
@@ -1567,12 +1568,27 @@ async def update_model_config_by_id(model_id: str, request: Request):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _workshop_directory_for_entry(model_id: str, entry: str) -> str | None:
+    """Locate the exact loaded file in mount order, confined to its Workshop item."""
+    parts = entry.split('/')
+    if (not entry.endswith('.model3.json') or any(part in ('', '.', '..') for part in parts)
+            or any(char in entry for char in ('\\', ':', '\x00'))):
+        return None
+    for root in _workshop_url_roots():
+        directory = os.path.join(root, model_id)
+        path = os.path.join(directory, *parts)
+        if _is_strictly_within(root, directory) and _is_strictly_within(directory, path) and os.path.isfile(path):
+            return directory
+    return None
+
+
 @router.get('/model_files_by_id/{model_id}')
-def get_model_files_by_id(model_id: str):
+def get_model_files_by_id(model_id: str, entry: str | None = None):
     """
     Get the motion and expression file lists of the specified Live2D model.
     args:
     - model_id: model ID (from workshop.json)
+    - entry: optional item-relative path of the loaded model3.json file
     returns:
     - success: whether the file lists were retrieved successfully
     - motion_files: motion file list
@@ -1590,15 +1606,19 @@ def get_model_files_by_id(model_id: str):
         
         # First try Workshop item_id.
         try:
-            model_dir, url_prefix = find_workshop_item_by_id(model_id)
+            if entry is None:
+                model_dir, url_prefix = find_workshop_item_by_id(model_id)
+            else:
+                model_dir, url_prefix = _workshop_directory_for_entry(model_id, entry), '/workshop'
             if model_dir and _is_live2d_search_root(model_dir):
                 model_dir = None
             logger.debug(f"通过model_id {model_id} 查找模型目录: {model_dir}")
         except Exception as e:
             logger.warning(f"通过model_id查找失败: {e}")
-        # Any directory the by-id lookup returned (/workshop or its /static fallback)
-        # uses the shared model choice; only the by-name fallback below keeps the old rule.
+        # An explicit entry must resolve in its own item before any by-name fallback.
         found_by_item_id = bool(model_dir and os.path.exists(model_dir))
+        if entry is not None and not found_by_item_id:
+            return {"success": False, "error": "未找到模型配置文件(.model3.json)"}
         
         # If model_id yields no valid directory, fall back treating it as model_name.
         if not model_dir or not os.path.exists(model_dir):
@@ -1619,9 +1639,8 @@ def get_model_files_by_id(model_id: str):
             return {"success": False, "error": "模型不存在"}
 
         if found_by_item_id:
-            # Same file the by-id config routes and the model URL use, so motion and
-            # expression paths saved through those routes belong to this model.
-            chosen = find_workshop_item_model_file(model_dir)
+            # ID-only previews use the card default. Restored models list resources beside their saved file.
+            chosen = os.path.join(model_dir, entry) if entry is not None else find_workshop_item_model_file(model_dir)
             if chosen:
                 actual_model_dir, model_config_file = os.path.split(chosen)
                 subdir = os.path.relpath(actual_model_dir, model_dir)
@@ -1657,10 +1676,8 @@ def get_model_files_by_id(model_id: str):
                 # under /workshop or <mod folder>/<model_name> under /user_mods.
                 url_dir = model_url_dir(model_dir, url_prefix, model_id)
             # Keep any subfolder the config file sits in.
-            if model_name_subdir:
-                model_config_url = encode_url_path(f"{url_prefix}/{url_dir}/{model_name_subdir}/{model_config_file}")
-            else:
-                model_config_url = encode_url_path(f"{url_prefix}/{url_dir}/{model_config_file}")
+            relative_config = '/'.join(filter(None, (model_name_subdir, model_config_file)))
+            model_config_url = quote(f"{url_prefix}/{url_dir}/{relative_config}", safe='/')
             logger.debug(f"为模型 {model_id} 构建的配置URL: {model_config_url} (模型子目录: {model_name_subdir})")
         
         logger.debug(f"文件统计: {len(motion_files)} 个动作文件, {len(expression_files)} 个表情文件")

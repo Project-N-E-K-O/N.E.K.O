@@ -201,12 +201,13 @@ class ConnectedDownloads:
             try:
                 if row.steam_id:
                     # HTTP read timeouts reset per chunk. Bound the entire lookup by the pairing lifetime.
-                    async with asyncio.timeout(min(DESCRIPTOR_TIMEOUT, row.expires - time.monotonic())):
-                        await fetch
+                    try:
+                        async with asyncio.timeout(min(DESCRIPTOR_TIMEOUT, row.expires - time.monotonic())):
+                            await fetch
+                    except TimeoutError:
+                        raise WorkshopError("model_market_expired" if time.monotonic() >= row.expires else "model_market_timeout") from None
                 else:
                     metadata = await fetch
-            except TimeoutError:
-                raise WorkshopError("model_market_expired" if time.monotonic() >= row.expires else "model_market_timeout") from None
             finally:
                 self.metadata_jobs.pop(key, None)
             if row.steam_id:
