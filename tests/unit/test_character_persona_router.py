@@ -2824,3 +2824,58 @@ async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.asyncio
+async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(tmp_path, monkeypatch):
+    from main_routers.characters_router import persona as router
+    from services.chat_sync.builtin_yui import recovery_preview
+    import json
+    from types import SimpleNamespace
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    card["_reserved"]["system_prompt"] = "my reviewed custom prompt"
+    card["昵称"] = "Mint"
+    characters = {"猫娘": {"YUI": card}}
+    saved = AsyncMock()
+    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(aload_characters=AsyncMock(return_value=characters), asave_characters=saved))
+    monkeypatch.setattr(router, "get_session_manager", lambda: {})
+    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
+    monkeypatch.setattr(router, "_refresh_session_and_track_runtime_sync", AsyncMock())
+    clear_recent = AsyncMock()
+    monkeypatch.setattr(router, "_clear_character_recent_history_with_snapshot", clear_recent)
+    proof = recovery_preview("YUI", card)["proof"]
+    card["_reserved"]["system_prompt"] += " edited"
+    request = SimpleNamespace(json=AsyncMock(return_value={"proof": proof}))
+    assert (await router.restore_builtin_yui("YUI", request)).status_code == 409
+    saved.assert_not_awaited()
+    request.json = AsyncMock(return_value={"proof": recovery_preview("YUI", card)["proof"]})
+    assert (await router.restore_builtin_yui("YUI", request))["success"]
+    assert card["_reserved"]["system_prompt"] == "" and card["昵称"] == "Mint"
+    clear_recent.assert_not_awaited()
+
+
+def test_builtin_recovery_uses_original_card_evidence_with_an_empty_base_and_renamed_slot():
+    """An old cloud card can have an empty base and only authored archive fields left."""
+    import json
+    from pathlib import Path
+    from services.chat_sync.builtin_yui import recovery_preview, restore_native
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    card["昵称"] = "YUI"
+    assert recovery_preview("Postcard", card) is None
+    card["明信片"] = "背面留白，只画一把小伞。"
+    set_reserved(card, "system_prompt", "")
+    preview = recovery_preview("Postcard", card)
+    assert preview and card["明信片"] in preview["text"]
+    restore_native(card, "zh-CN")
+    assert "明信片" not in card and recovery_preview("Postcard", card) is None
+    card["明信片"] = "背面留白，只画一把小伞。"
+    from services.chat_sync.builtin_yui import remember_reference
+    typed = {"schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1", "systemPrompt": "", "fields": []}
+    remember_reference(card, typed)
+    assert recovery_preview("Postcard", card) is not None
+    restore_native(card, "zh-CN")
+    assert "synced_yui_reference" not in card["_reserved"]
+    card["明信片"] = "背面留白，只画一把小伞。"
+    remember_reference(card, typed, separate=True)
+    assert recovery_preview("Postcard", card) is None

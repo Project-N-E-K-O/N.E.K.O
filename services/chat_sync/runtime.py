@@ -381,6 +381,8 @@ class DesktopChatSyncRuntime:
         """Allow synthetic HTTP transports in tests; production verifies HTTPS."""
         from services.chat_sync.writer import ChatSyncWriter
         from services.chat_sync.source import ChatOriginalSource
+        self._profile_format_origin = None
+        self._profile_legacy_origin = None
         self._clock = clock
         self._fixed_service_url = fixed_service_url
         self.trace = get_trace()
@@ -1094,6 +1096,8 @@ class DesktopChatSyncRuntime:
         self._check_local_ca_origin(settings["service_url"])
         client = await self._http_client()
         headers = {"Authorization": f"Bearer {token}", "X-Neko-Cloud-Retention": "1"}
+        if path.split("?", 1)[0].endswith("/profile") and self._profile_format_origin == settings["service_url"]:
+            headers["X-Neko-Profile-Format"] = "2"
         if body is not None:
             headers["Content-Type"] = "application/json"
         if binding_id is not None:
@@ -1139,6 +1143,10 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
+                if path == "/v1/chat-sync/identity":
+                    supported = response.headers.get("X-Neko-Profile-Format") == "2"
+                    self._profile_format_origin = settings["service_url"] if supported else None
+                    self._profile_legacy_origin = None if supported else settings["service_url"]
         except httpx.HTTPError:
             raise ValueError("chat_sync_network_unavailable") from None
         except (TypeError, json.JSONDecodeError, UnicodeError, RecursionError):
@@ -1881,7 +1889,7 @@ async def get_desktop_chat_sync_runtime(config_manager=None) -> DesktopChatSyncR
             _runtimes[directory] = runtime
             # Attach only the storage-selected production manager. Synthetic
             # runtimes explicitly inject their own isolated raw profile adapter.
-            runtime.profiles.adapter = DesktopProfileAdapter(config_manager)
+            runtime.profiles.adapter = DesktopProfileAdapter(config_manager, versioned=lambda: runtime._profile_legacy_origin != runtime._service_settings()["service_url"])
             from services.chat_sync.model_sync import DesktopModelAdapter
             runtime.models.adapter = DesktopModelAdapter(config_manager)
         return runtime

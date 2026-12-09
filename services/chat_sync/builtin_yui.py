@@ -1,0 +1,155 @@
+"""Resolve the shipped Yui template without inferring authorship from names or fragments."""
+import hashlib
+import json
+from functools import lru_cache
+from pathlib import Path
+
+from config.prompts.prompts_chara import detect_default_prompt_info
+from services.chat_sync.profile_protocol import RESERVED_PROFILE_FIELD_KEYS
+from utils.config_manager import get_reserved
+from utils.config_manager.persona_payload import _is_default_yui_character
+
+# SHA-256 of the complete released mobile archives, including the older language rule.
+MOBILE_ARCHIVES = frozenset((
+    "621b067807cc7551c45af5a5b25f7d328a301606daf6bf305e7034c868a7cfd4",
+    "5bed7c0217fab0dd365bc8acfb88bcc2cd627730d62d93f5ec021c22000465d7",
+    "3bb8b51e8aa659a2b2c9e1159fa7b2faee3aaad52be6c3bd1dd9214abf314e82",
+    "5c160e12fd8407ef3fa1a29e6fe6e20fc35239212489e78136926ac452bd05da",
+    "83c44c850b53513ba070dccc39ea3b17381164266d47ef7acbb317bde1c2eed0",
+    "785cb6d6b09e0fbd10e21c8fa3140a5af4a534e3602be858a54c42df74271dec",
+    "aae43d969b9cfb89f4cb4d73bbe2f859497899e9ad2ee0547e43ee59d1087a0d",
+    "eca991eacd36a8e1263524d26ee58df6aa61eb51c94b69cf10e83ad749a1922b",
+    "929db2901e3dcd3db7c62076a91f153ae62023c96e8d5b62d98b5c45b8af22c1",
+))
+
+
+def _ordinary(raw):
+    return {k: v for k, v in raw.items() if not k.startswith("_") and k not in RESERVED_PROFILE_FIELD_KEYS and k not in ("档案名", "昵称")}
+
+
+@lru_cache(maxsize=1)
+def _release_cards():
+    """Load immutable release assets only. No user directory participates in matching."""
+    root = Path(__file__).resolve().parents[2] / "config" / "characters"
+    return tuple(_ordinary(json.loads(path.read_text(encoding="utf-8"))["猫娘"]["YUI"]) for path in sorted(root.glob("*.json")))
+
+
+def native_fields(raw):
+    """Structured lists are portable only for the exact release card, which can restore their types."""
+    fields = _ordinary(raw)
+    for seed in _release_cards():
+        flattened = {key: "\n".join(value) if isinstance(value, list) else value for key, value in seed.items()}
+        if fields == seed or fields == flattened:
+            return [{"key": key, "value": value} for key, value in flattened.items()]
+    return None
+
+
+def portable_default(profile):
+    """A typed reference never overrides a custom prompt or an edited identity field."""
+    text = profile["systemPrompt"]
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() in MOBILE_ARCHIVES:
+        return not profile["fields"]
+    if text and not detect_default_prompt_info(text):
+        return False
+    if not profile["fields"]:
+        return bool(text or profile.get("templateId") == "builtin:yui")
+    fields = {field["key"]: field["value"] for field in profile["fields"]}
+    return any(fields == {k: "\n".join(v) if isinstance(v, list) else v for k, v in seed.items()} for seed in _release_cards())
+
+
+def native_identity(name, raw):
+    """A matching card must also belong to the built-in slot or a previously verified binding."""
+    return (not get_reserved(raw, "synced_yui_reference")
+            and (_is_default_yui_character(name, raw) or bool(get_reserved(raw, "synced_yui_template")))
+            and native_fields(raw) is not None)
+
+
+def _base_hash(prompt, fields):
+    return hashlib.sha256(json.dumps([prompt, fields], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def remember_reference(raw, profile, *, separate=False):
+    """A separate role can relay an approved template without becoming the built-in desktop role."""
+    from utils.config_manager import delete_reserved, set_reserved
+    previous = get_reserved(raw, "synced_yui_reference")
+    was_imported = isinstance(previous, dict) and previous.get("separate") is True
+    recognized = portable_default(profile)
+    reference = {"separate": True} if was_imported or (separate and recognized) else {}
+    if profile.get("schemaVersion") == 2 and recognized:
+        reference.update(version=profile["defaultPromptVersion"],
+                         base_hash=_base_hash(profile["systemPrompt"], profile["fields"]))
+    if reference:
+        set_reserved(raw, "synced_yui_reference", reference)
+    else:
+        delete_reserved(raw, "synced_yui_reference")
+
+
+def project_reference(raw, raw_prompt, profile):
+    """Only the unchanged static definition may carry the previously accepted selector."""
+    ref = get_reserved(raw, "synced_yui_reference")
+    if (isinstance(ref, dict) and ref.get("version") in ("v1", "v2")
+            and ref.get("base_hash") == _base_hash(raw_prompt, profile["fields"])):
+        return {**profile, "schemaVersion": 2, "templateId": "builtin:yui",
+                "defaultPromptVersion": ref["version"], "systemPrompt": raw_prompt}
+    return profile
+
+
+def project(name, raw, prompt, persona):
+    """Preserve an accepted legacy head until the local default version actually changes."""
+    fields = native_fields(raw)
+    if not native_identity(name, raw) or (prompt and not detect_default_prompt_info(prompt)):
+        return None
+    version = get_reserved(raw, "persona_prompt_version", default="v2")
+    if version not in ("v1", "v2"):
+        return None
+    saved = get_reserved(raw, "synced_yui_template")
+    profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""), "systemPrompt": "",
+               "fields": fields, "persona": persona}
+    if isinstance(saved, dict) and saved.get("version") in ("v1", "v2") and isinstance(saved.get("profile"), dict):
+        from services.chat_sync.profile_protocol import encode_character_profile
+        source = saved["profile"]
+        encode_character_profile(source)
+        profile.update(systemPrompt=source["systemPrompt"], fields=source["fields"])
+        if persona and source["persona"] == persona and source.get("defaultPromptVersion"):
+            version = source["defaultPromptVersion"]
+        if saved["version"] == version and source["schemaVersion"] == 1:
+            return profile
+    return {**profile, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": version}
+
+
+def recovery_available(name, raw):
+    """Old cards may retain authored fields even when their base prompt is empty."""
+    from utils.config_manager.persona_payload import _has_custom_system_prompt
+    reference = get_reserved(raw, "synced_yui_reference")
+    if isinstance(reference, dict) and reference.get("separate"):
+        return False
+    return ((_is_default_yui_character(name, raw) or bool(get_reserved(raw, "synced_yui_template")))
+            and (bool(reference) or _has_custom_system_prompt(raw) or native_fields(raw) is None))
+
+
+def recovery_preview(name, raw):
+    """Only a confirmation matching the entire current card may replace its authored definition."""
+    if not recovery_available(name, raw) or get_reserved(raw, "persona_override") is not None:
+        return None
+    settings = {**_ordinary(raw), "systemPrompt": get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))}
+    snapshot = json.dumps(raw, ensure_ascii=False, sort_keys=True).encode()
+    return {"proof": hashlib.sha256(snapshot).hexdigest(), "version": get_reserved(raw, "persona_prompt_version") or "v2",
+            "text": "\n".join(f"{key}: {value}" for key, value in settings.items())}
+
+
+def restore_native(raw, language):
+    """Restore the local release card without replacing the role, assets, voice or nickname."""
+    from utils.config_manager import delete_reserved, set_reserved
+    root = Path(__file__).resolve().parents[2] / "config" / "characters"
+    locale = language if language in ("zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru") else "zh-CN"
+    seed = json.loads((root / f"{locale}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    for key in _ordinary(raw):
+        raw.pop(key)
+    raw.update(_ordinary(seed))
+    raw.pop("system_prompt", None)
+    set_reserved(raw, "system_prompt", "")
+    version = get_reserved(raw, "persona_prompt_version")
+    set_reserved(raw, "persona_prompt_version", version if version in ("v1", "v2") else "v2")
+    # The explicit recovery proves this slot even when neither display name still says Yui.
+    set_reserved(raw, "synced_yui_template", True)
+    delete_reserved(raw, "synced_yui_reference")

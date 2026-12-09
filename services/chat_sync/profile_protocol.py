@@ -52,9 +52,15 @@ def _fields(value):
 
 def encode_character_profile(value: object) -> bytes:
     """Validate the complete static profile and return its exact canonical UTF-8 bytes."""
-    if not isinstance(value, dict) or value.keys() != _PROFILE_KEYS:
+    if not isinstance(value, dict):
         raise ValueError("invalid_character_profile")
-    if type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1:
+    version = value.get("schemaVersion")
+    keys = _PROFILE_KEYS | {"templateId", "defaultPromptVersion"} if version == 2 else _PROFILE_KEYS
+    if value.keys() != keys:
+        raise ValueError("invalid_character_profile")
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("invalid_character_profile")
+    if version == 2 and (value["templateId"] != "builtin:yui" or value["defaultPromptVersion"] not in ("v1", "v2")):
         raise ValueError("invalid_character_profile")
     _text(value["name"], short=True, nonempty=True)
     _text(value["nickname"], short=True)

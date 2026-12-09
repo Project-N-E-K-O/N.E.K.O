@@ -240,3 +240,18 @@ test('character card manager renders v2/v1 switch wired to persona-prompt-versio
     assert.ok(src.includes('currentPersonality.hasVersionMeta'));
     assert.ok(css.includes('.character-personality-card.character-personality-card-featured'));
 });
+
+test('renamed Yui shows the reviewed recovery action only when the server offers it', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const refresh = src.slice(src.indexOf('    function refreshPersonalityDisplay()'), src.indexOf('    async function resyncPromptVersionFromServer'));
+    const context = { name: 'Postcard', cat: {}, isNew: false, form: { _builtinRecoveryAvailable: true },
+        window: {}, personalitySummary: { dataset: {} }, personalityClearBtn: {}, restoreYui: {},
+        promptVersionRow: {}, promptVersionToggle: createFakeElement('input'), promptVersionLabel: {}, promptVersionHint: {},
+        readCharacterPersonalitySelection: () => ({ hasOverride: false, hasVersionMeta: true, hasCustomSystemPrompt: false }),
+    };
+    vm.runInNewContext(refresh + '\nrefreshPersonalityDisplay()', context);
+    assert.equal(context.restoreYui.hidden, false);
+    context.form._builtinRecoveryAvailable = false;
+    vm.runInNewContext('refreshPersonalityDisplay()', context);
+    assert.equal(context.restoreYui.hidden, true);
+});

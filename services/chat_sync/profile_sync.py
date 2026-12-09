@@ -130,11 +130,15 @@ def export_profile(name: str, raw: dict) -> dict:
         elif not raw_system_prompt and effective_version == PROMPT_VERSION_V1:
             # Use a fixed canonical locale so an unedited card never drifts across UI language changes.
             exported_system_prompt = get_lanlan_prompt(lang="en", version=PROMPT_VERSION_V1)
+    from services.chat_sync import builtin_yui
+    typed = builtin_yui.project(name, raw, raw_system_prompt, persona)
+    if typed is not None:
+        return decode_character_profile(encode_character_profile(typed))
     profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""),
                "systemPrompt": exported_system_prompt,
                "fields": fields(ordinary, order if isinstance(order, list) else ()), "persona": persona}
     # Validation is shared byte-for-byte with the independent service codec.
-    return decode_character_profile(encode_character_profile(profile))
+    return decode_character_profile(encode_character_profile(builtin_yui.project_reference(raw, raw_system_prompt, profile)))
 
 
 async def read_character_directory(request, owner):
@@ -177,6 +181,15 @@ async def read_character_directory(request, owner):
         if not page or result['nextCursor'] != page[-1]['characterSyncId']:
             raise ValueError('invalid_character_profile_response')
         after = result['nextCursor']
+
+
+def _matches_legacy_head(profile, previous_hash):
+    """A client upgrade may expose two encodings of identical static data at one revision."""
+    if not profile or profile["schemaVersion"] != 2:
+        return False
+    legacy = {key: value for key, value in profile.items() if key not in ("templateId", "defaultPromptVersion")}
+    legacy["schemaVersion"] = 1
+    return _digest(encode_character_profile(legacy)) == previous_hash
 
 
 class ProfileStore:
@@ -235,7 +248,7 @@ class ProfileStore:
         value["local"] = decode_character_profile(bytes(value["local"]))
         value["head"] = decode_character_profile(bytes(value["head"])) if value["head"] is not None else None
         value["pending"] = pending
-        value["conflict"] = bool(value["dirty"] and value["head_revision"] > value["base_revision"]
+        value["conflict"] = bool(value["dirty"] and (value["head_revision"], value["head_hash"]) != (value["base_revision"], value["base_hash"])
                                  and value["head_hash"] != value["local_hash"])
         value["renameRequired"] = bool(value["head"] and value["head"]["name"] != value["local"]["name"])
         return value
@@ -248,7 +261,8 @@ class ProfileStore:
             previous = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if previous is None or head["revision"] < previous["head_revision"]:
                 raise ValueError("invalid_character_profile_response")
-            if head["revision"] == previous["head_revision"] and head["profileHash"] != previous["head_hash"]:
+            if (head["revision"] == previous["head_revision"] and head["profileHash"] != previous["head_hash"]
+                    and not _matches_legacy_head(head["profile"], previous["head_hash"])):
                 raise ValueError("invalid_character_profile_response")
             if raw is not None:
                 conn.execute("INSERT OR IGNORE INTO profile_versions VALUES (?,?,?)", (domain, head["profileHash"], raw))
@@ -263,7 +277,7 @@ class ProfileStore:
             elif raw is not None and not previous["dirty"]:
                 conn.execute("UPDATE profile_state SET apply_pending=1 WHERE domain=?", (domain,))
 
-    def approve(self, domain, expected_hash, expected_revision, *, resolve=False, operation_id=None):
+    def approve(self, domain, expected_hash, expected_revision, *, resolve=False, operation_id=None, head_hash=None):
         """Consent pins one exact local snapshot and CAS base; retries never re-read it."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -274,9 +288,11 @@ class ProfileStore:
                         raise ValueError("character_profile_changed")
                     return operation_id
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
-            if row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision:
+            if (row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision
+                    or (head_hash is not None and row["head_hash"] != head_hash)):
                 raise ValueError("character_profile_changed")
-            if not resolve and row["head_revision"] > row["base_revision"] and row["head_hash"] != expected_hash:
+            if (not resolve and (row["head_revision"], row["head_hash"]) != (row["base_revision"], row["base_hash"])
+                    and row["head_hash"] != expected_hash):
                 raise ValueError("character_profile_conflict")
             if resolve:
                 # Superseded requests remain archived rather than being rewritten.
@@ -327,12 +343,13 @@ class ProfileStore:
             if row["local_hash"] == receipt["profileHash"] and row["head_revision"] <= receipt["revision"]:
                 conn.execute("UPDATE profile_state SET dirty=0,apply_pending=0 WHERE domain=?", (domain,))
 
-    def choose_remote(self, domain, expected_hash, expected_revision):
+    def choose_remote(self, domain, expected_hash, expected_revision, head_hash=None):
         """Choosing the retained remote candidate is explicit and generation-specific."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
-            if row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision or row["head"] is None:
+            if (row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision
+                    or row["head"] is None or (head_hash is not None and row["head_hash"] != head_hash)):
                 raise ValueError("character_profile_changed")
             conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','conflict')", (domain,))
             conn.execute("UPDATE profile_state SET dirty=0,apply_pending=1 WHERE domain=?", (domain,))
@@ -371,16 +388,22 @@ class ProfileStore:
 class DesktopProfileAdapter:
     """Read saved raw profiles and apply approved revisions without memory edit APIs."""
 
-    def __init__(self, config_manager):
+    def __init__(self, config_manager, *, versioned=lambda: True):
         """Keep the chosen storage root; no runtime data is loaded at construction."""
         self.config = config_manager
+        self.versioned = versioned
 
     async def read(self, uid):
         """Resolve by immutable UID, never a copied name or card-local identifier."""
         characters = await self.config.aload_characters()
         for name, raw in characters.get("猫娘", {}).items():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
-                return export_profile(name, raw)
+                profile = export_profile(name, raw)
+                if profile["schemaVersion"] == 2 and not self.versioned():
+                    # Old authorities only see the stable static card, never the selector.
+                    profile = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
+                    profile["schemaVersion"] = 1
+                return profile
         raise ValueError("chat_sync_character_not_found")
 
     def busy(self, name):
@@ -439,15 +462,23 @@ class DesktopProfileAdapter:
                 raise ValueError("chat_sync_character_not_found")
             previous_raw = raw
             raw = copy.deepcopy(raw)
-            for key in list(raw):
-                if not key.startswith("_") and key not in RESERVED_PROFILE_FIELD_KEYS and key != "档案名":
-                    raw.pop(key)
-            for field in target["fields"]:
-                key, value = field["key"], field["value"]
-                # Preserve existing legacy scalar types when their canonical
-                # spelling already matches, avoiding unrelated local rewrites.
-                previous = previous_raw.get(key)
-                raw[key] = previous if type(previous) in {int, bool, float} and _field_text(previous) == value else value
+            from services.chat_sync import builtin_yui
+            previous_prompt = get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))
+            from config.prompts.prompts_chara import detect_default_prompt_info
+            builtin = (builtin_yui.native_identity(current["name"], raw) and (not previous_prompt or detect_default_prompt_info(previous_prompt))
+                       and builtin_yui.portable_default(target))
+            if not builtin:
+                builtin_yui.remember_reference(raw, target)
+                delete_reserved(raw, "synced_yui_template")
+                for key in list(raw):
+                    if not key.startswith("_") and key not in RESERVED_PROFILE_FIELD_KEYS and key != "档案名":
+                        raw.pop(key)
+                for field in target["fields"]:
+                    key, value = field["key"], field["value"]
+                    # Preserve existing legacy scalar types when their canonical
+                    # spelling already matches, avoiding unrelated local rewrites.
+                    previous = previous_raw.get(key)
+                    raw[key] = previous if type(previous) in {int, bool, float} and _field_text(previous) == value else value
             prev_system_prompt = get_reserved(
                 previous_raw, "system_prompt", default=None, legacy_keys=("system_prompt",)
             )
@@ -474,6 +505,14 @@ class DesktopProfileAdapter:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
                 delete_reserved(raw, "persona_prompt_version")
+            if builtin:
+                # Keep the PC's typed native card; only the explicit selector belongs in its runtime.
+                version = target.get("defaultPromptVersion") or get_reserved(previous_raw, "persona_prompt_version") or detected_base_version or "v2"
+                if target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
+                    version = get_reserved(previous_raw, "persona_prompt_version")
+                set_reserved(raw, "system_prompt", "")
+                set_reserved(raw, "persona_prompt_version", version)
+                set_reserved(raw, "synced_yui_template", {"profile": target, "version": version})
             if target["persona"] is None:
                 delete_reserved(raw, "persona_override")
             else:
@@ -540,6 +579,8 @@ class DesktopProfileAdapter:
                 if not key.startswith("_"):
                     raw.pop(key)
             raw.update({field["key"]: field["value"] for field in profile["fields"]})
+            from services.chat_sync.builtin_yui import remember_reference
+            remember_reference(raw, profile, separate=True)
             raw["昵称"] = profile["nickname"]
             set_reserved(raw, "character_uid", uid)
             ensure_catgirl_character_id(raw)
@@ -592,12 +633,12 @@ class DesktopProfileSync:
         profile = await self.adapter.read(uid)
         return await asyncio.to_thread(self.store.observe, domain, profile)
 
-    async def approve(self, uid, local_hash, revision, *, resolve=False):
+    async def approve(self, uid, local_hash, revision, *, resolve=False, head_hash=None):
         """Durably accept explicit consent even offline; the worker sends it later."""
         state = await self.local(uid)
         if state["local_hash"] != local_hash:
             raise ValueError("character_profile_changed")
-        operation_id = await asyncio.to_thread(self.store.approve, state["domain"], local_hash, revision, resolve=resolve)
+        operation_id = await asyncio.to_thread(self.store.approve, state["domain"], local_hash, revision, resolve=resolve, head_hash=head_hash)
         self.runtime.wake_scheduler()
         return {"operationId": operation_id, "pending": True}
 
@@ -621,6 +662,13 @@ class DesktopProfileSync:
         if (head.keys() != expected_keys or head["ownerId"] != owner or head["characterSyncId"] != uid
                 or type(head["revision"]) is not int or not 0 <= head["revision"] <= 2**53 - 1):
             raise ValueError("invalid_character_profile_response")
+        candidate = head["profile"]
+        if isinstance(candidate, dict):
+            schema = candidate.get("schemaVersion")
+            if ((type(schema) is int and schema > 2) or (schema == 2 and isinstance(candidate.get("templateId"), str)
+                    and isinstance(candidate.get("defaultPromptVersion"), str) and (candidate["templateId"] != "builtin:yui"
+                    or candidate["defaultPromptVersion"] not in ("v1", "v2")))):
+                raise ValueError("character_profile_update_required")
         if head["revision"] == 0:
             if head["profile"] is not None or head["profileHash"] is not None:
                 raise ValueError("invalid_character_profile_response")
@@ -710,7 +758,7 @@ class DesktopProfileSync:
                     "profileHash": local["local_hash"]}
 
     async def step(self, uid, *, presence=None, manual=False, choose_remote=False, local_hash=None, revision=None, confirm_rename=False,
-                   initial_upload_only=False):
+                   initial_upload_only=False, head_hash=None):
         """Poll at the existing two-minute cadence and retry approved requests exactly."""
         if self.adapter is None:
             return None
@@ -748,6 +796,10 @@ class DesktopProfileSync:
                     automatic_only=not manual and not initial_upload_only)
                 path = f"/prototype/chat-sync/characters/{uid}/profile"
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"])
+                if (operation and getattr(self.runtime, "_profile_legacy_origin", None)
+                        and json.loads(operation["body"])["profile"]["schemaVersion"] == 2):
+                    # Leave the sealed operation and its successors intact for a compatible authority.
+                    operation = None
                 if operation is not None and not choose_remote:
                     try:
                         receipt = await request("PUT", path, bytes(operation["body"]))
@@ -769,9 +821,9 @@ class DesktopProfileSync:
                 else:
                     version = self._version(uid, binding["owner_id"], head)
                     if (version["revision"] < state["head_revision"] or (version["revision"] == state["head_revision"]
-                            and version["profileHash"] != state["head_hash"])):
+                            and version["profileHash"] != state["head_hash"] and state["head"] and state["head"]["schemaVersion"] != 1)):
                         raise ValueError("invalid_character_profile_response")
-                    if version["revision"] != state["head_revision"] or (version["revision"] and state["head"] is None):
+                    if version["revision"] != state["head_revision"] or version["profileHash"] != state["head_hash"] or (version["revision"] and state["head"] is None):
                         head = self._head(uid, binding["owner_id"], await request("GET", path, None))
                         # A concurrent publication may advance the full read, never roll it back or change an existing hash.
                         if (head["revision"] < version["revision"] or (head["revision"] == version["revision"]
@@ -784,7 +836,7 @@ class DesktopProfileSync:
                         # remain; remote() supersedes them so they cannot republish an obsolete persona.
                         await commit(self.store.remote, state["domain"], {**version, "profile": state["head"]})
                 if choose_remote:
-                    await commit(self.store.choose_remote, state["domain"], local_hash, revision)
+                    await commit(self.store.choose_remote, state["domain"], local_hash, revision, head_hash)
                 state = await asyncio.to_thread(self.store.status, state["domain"])
                 if state["apply_pending"] and not state["dirty"]:
                     # A crash after config save but before baseline commit is safe:

@@ -934,6 +934,38 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     promptVersionControlWrap.append(promptVersionHint, promptVersionChoice);
     promptVersionRow.append(promptVersionLabel, promptVersionControlWrap);
 
+    // An older sync can turn the default Yui into an authored card. Preview the
+    // current server snapshot and require confirmation before replacing its text.
+    const restoreYui = document.createElement('button');
+    restoreYui.type = 'button';
+    restoreYui.className = 'btn btn-secondary';
+    restoreYui.textContent = window.t ? window.t('character.restoreBuiltinYui') : 'Restore built-in Yui';
+    restoreYui.addEventListener('click', async function () {
+        restoreYui.disabled = true;
+        try {
+            const base = '/api/characters/character/' + encodeURIComponent(name);
+            const preview = await (await fetch(base + '/persona-prompt-version', {cache: 'no-store'})).json();
+            const recovery = preview.builtin_recovery;
+            if (!form.isConnected) return;
+            if (!recovery) { form._builtinRecoveryAvailable = false; refreshPersonalityDisplay(); return; }
+            if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true})) return;
+            if (!form.isConnected) return;
+            const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
+                headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
+            if (!response.ok) throw new Error('character_profile_changed');
+            const result = await response.json();
+            form._builtinRecoveryAvailable = false;
+            applyCharacterPersonalitySelection(result.selection);
+            refreshPersonalityDisplay();
+            if (typeof loadCharacterCards === 'function') await loadCharacterCards();
+            if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
+        } catch (_) {
+            showMessage(window.t('character.personaPromptVersionSaveFailed'), 'error');
+        } finally {
+            restoreYui.disabled = false;
+        }
+    });
+
     function refreshPersonalityDisplay() {
         const currentPersonality = readCharacterPersonalitySelection(cat);
         if (currentPersonality.hasOverride) {
@@ -951,6 +983,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             && currentPersonality.hasVersionMeta
             && !currentPersonality.hasCustomSystemPrompt
             && Boolean(currentPersonality.supportsV1Fallback);
+        // The server identifies the original slot even after a rename or an old fields-only import.
+        restoreYui.hidden = isNew || !form._builtinRecoveryAvailable || currentPersonality.hasOverride;
         promptVersionRow.hidden = !shouldShowVersionToggle;
         const isV2 = currentPersonality.promptVersion !== 'v1';
         promptVersionToggle.checked = isV2;
@@ -978,6 +1012,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             form._lastCommittedPersonalitySyncSeq = resyncSeq;
             form._personalitySyncFailed = false;
+            form._builtinRecoveryAvailable = Boolean(data.builtin_recovery_available);
             applyCharacterPersonalitySelection(data.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1142,6 +1177,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     personalityWrapper.appendChild(personalityClearBtn);
     form.appendChild(personalityWrapper);
     form.appendChild(promptVersionRow);
+    form.appendChild(restoreYui);
 
     // Language is a conversation behavior preference, so it sits between
     // personality and voice rather than among the editable character-card fields.
@@ -1401,6 +1437,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
                 form._lastCommittedPersonalitySyncSeq = initialHydrateSeq;
                 form._personalitySyncFailed = false;
+                form._builtinRecoveryAvailable = Boolean(data.builtin_recovery_available);
                 applyCharacterPersonalitySelection(data.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();

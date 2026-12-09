@@ -22,6 +22,8 @@
             text('profileNickname') + ': ' + profile.nickname,
             text('profileSetting') + ':\n' + profile.systemPrompt];
         profile.fields.forEach(function (field) { lines.push(field.key + ': ' + field.value); });
+        // Both candidates in the conflict dialog must expose the actual default selection.
+        if (profile.templateId === 'builtin:yui') lines.push('Yui · ' + profile.defaultPromptVersion);
         if (profile.persona) {
             lines.push(text('profileStyle') + ':\n' + profile.persona.promptGuidance);
             profile.persona.fields.forEach(function (field) { lines.push(field.key + ': ' + field.value); });
@@ -109,7 +111,7 @@
                     if (dialog !== panel) return;
                     button.disabled = true;
                     await api('/characters/' + uid + '/profile/resolve', {choice: choice, localHash: state.local_hash,
-                        revision: state.head_revision, confirmRename: choice === 'remote' && state.renameRequired});
+                        revision: state.head_revision, headHash: state.head_hash, confirmRename: choice === 'remote' && state.renameRequired});
                     panel.close();
                     // Refresh saved card names through the existing list loader;
                     // never reload the page or replace an open editor's draft.
@@ -228,7 +230,8 @@
                 localHash: candidate.local_hash, revision: candidate.head_revision});
         } catch (error) {
             // Optional sync failures cannot turn a completed local save into failure.
-            await promptProfile(text(error.message === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed'), false);
+            await promptProfile(text(error.message === 'character_profile_update_required' ? 'profileUpdateRequired' :
+                error.message === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed'), false);
         }
     }
     async function poll() {
@@ -259,7 +262,7 @@
                 }
                 var profile = role.binding && role.binding.profile;
                 if (!profile) continue;
-                var key = role.characterSyncId + ':' + profile.local_hash + ':' + profile.head_revision;
+                var key = role.characterSyncId + ':' + profile.local_hash + ':' + profile.head_revision + ':' + profile.head_hash;
                 if ((profile.conflict || (profile.renameRequired && profile.apply_pending)) && !reviewed.has(key)
                     && (failedUntil.get(key) || 0) <= Date.now()) {
                     try {

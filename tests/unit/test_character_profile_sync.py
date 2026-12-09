@@ -1842,3 +1842,152 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
         }
     }
     assert _resolve_effective_character_prompt(custom_with_tag) == "Custom antique bookshop prompt."
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru"])
+async def test_builtin_yui_applies_phone_versions_without_replacing_native_fields(config, tmp_path, language):
+    """Read the released Yui JSON, then apply both mobile selections through the real adapter."""
+    from pathlib import Path
+    from utils.config_manager.persona_payload import _resolve_character_prompt_version, _resolve_effective_character_prompt
+    from config.prompts.prompts_chara import detect_default_prompt_version
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config" / "characters" / f"{language}.json").read_text())["猫娘"]["YUI"]
+    set_reserved(card, "character_uid", UID)
+    config.data["猫娘"] = {"YUI": copy.deepcopy(card)}
+    adapter = DesktopProfileAdapter(config)
+    initial = await adapter.read(UID)
+    assert initial["templateId"] == "builtin:yui" and initial["defaultPromptVersion"] == "v2"
+    store = ProfileStore(tmp_path / "profile.db")
+    domain = ChatDomain(OWNER, UID).key()
+    async def commit(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    for revision, version in enumerate(("v1", "v2"), 1):
+        phone = {**initial, "fields": [], "defaultPromptVersion": version}
+        store.observe(domain, await adapter.read(UID))
+        store.remote(domain, head(phone, revision))
+        state = store.status(domain)
+        store.choose_remote(domain, state["local_hash"], revision)
+        assert await adapter.apply(UID, store.status(domain), commit)
+        assert await adapter.read(UID) == phone
+        updated = config.data["猫娘"]["YUI"]
+        assert _resolve_character_prompt_version(updated) == version
+        assert detect_default_prompt_version(_resolve_effective_character_prompt(updated)) == version
+        for key, value in card.items():
+            if isinstance(value, list):
+                assert updated[key] == value
+
+
+async def test_imported_yui_reference_round_trips_without_replacing_its_authored_edits(config):
+    """Import a separate cloud card, receive a new version, then edit its authored definition."""
+    from utils.config_manager import set_reserved
+    adapter = DesktopProfileAdapter(config)
+    uid = "e" * 32
+    profile = {"name": "Postcard", "nickname": "", "schemaVersion": 2, "templateId": "builtin:yui",
+               "defaultPromptVersion": "v1", "systemPrompt": "", "fields": [], "persona": None}
+
+    async def commit(fn, *args):
+        return fn(*args)
+
+    assert await adapter.import_new(uid, profile, commit) == ("Postcard", False)
+    assert await adapter.read(uid) == profile
+    changed = {**profile, "defaultPromptVersion": "v2", "nickname": "Mint"}
+    status = {"local_hash": hashlib.sha256(encode_character_profile(profile)).hexdigest(), "head": changed}
+    assert await adapter.apply(uid, status, commit)
+    assert await adapter.read(uid) == changed
+    card = config.data["猫娘"]["Postcard"]
+    set_reserved(card, "system_prompt", "She draws umbrellas on postcards.")
+    authored = await adapter.read(uid)
+    assert authored["systemPrompt"] == "She draws umbrellas on postcards."
+    assert authored["schemaVersion"] == 1
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_profile_upgrade_at_same_revision_requires_identical_old_view(tmp_path, dirty):
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    legacy = {"schemaVersion": 1, "name": "YUI", "nickname": "", "systemPrompt": "", "fields": [], "persona": None}
+    typed = {**legacy, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1"}
+    store.observe(domain, legacy)
+    store.remote(domain, head(legacy, 1))
+    if dirty:
+        store.observe(domain, {**legacy, "nickname": "Personal edit"})
+    with pytest.raises(ValueError, match="invalid_character_profile_response"):
+        store.remote(domain, head({**typed, "name": "Unexpected edit"}, 1))
+    store.remote(domain, head(typed, 1))
+    state = store.status(domain)
+    assert state["head"] == typed and state["conflict"] is dirty
+    assert bool(state["apply_pending"]) is (not dirty)
+    with pytest.raises(ValueError, match="invalid_character_profile_response"):
+        store.remote(domain, head({**typed, "defaultPromptVersion": "v2"}, 1))
+
+
+async def test_confirmed_remote_rename_preserves_original_yui_and_its_classic_choice(config, monkeypatch):
+    from pathlib import Path
+    from services.chat_sync import host, builtin_yui
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text())["猫娘"]["YUI"]
+    set_reserved(card, "character_uid", UID)
+    card["昵称"] = "Mint"
+    config.data["猫娘"] = {"YUI": card}
+    adapter = DesktopProfileAdapter(config)
+    initial = await adapter.read(UID)
+    target = {**initial, "name": "Postcard", "defaultPromptVersion": "v1"}
+    state = {"local_hash": hashlib.sha256(encode_character_profile(initial)).hexdigest(), "head": target}
+
+    async def rename(old, new, *, sync_commit):
+        config.data["猫娘"][new] = config.data["猫娘"].pop(old)
+        return {"success": True}
+
+    async def commit(fn, *args):
+        return fn(*args)
+
+    monkeypatch.setattr(host, "rename_character", rename)
+    assert not await adapter.apply(UID, state, commit)
+    assert await adapter.apply(UID, state, commit, confirm_rename=True)
+    updated = config.data["猫娘"]["Postcard"]
+    assert get_reserved(updated, "persona_prompt_version") == "v1"
+    assert await adapter.read(UID) == target
+    updated["明信片"] = "保留一把小伞。"
+    assert builtin_yui.recovery_preview("Postcard", updated)
+    builtin_yui.restore_native(updated, "zh-CN")
+    assert await adapter.read(UID) == target
+
+
+@pytest.mark.parametrize("choice", ["local", "remote"])
+def test_stale_conflict_dialog_cannot_accept_reencoded_head_at_same_revision(tmp_path, choice):
+    store = ProfileStore(tmp_path / "profiles.db")
+    domain = ChatDomain(OWNER, UID).key()
+    legacy = {"schemaVersion": 1, "name": "YUI", "nickname": "", "systemPrompt": "", "fields": [], "persona": None}
+    store.observe(domain, legacy)
+    store.remote(domain, head(legacy, 1))
+    store.observe(domain, {**legacy, "nickname": "Mint"})
+    reviewed = store.status(domain)
+    store.remote(domain, head({**legacy, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1"}, 1))
+    with pytest.raises(ValueError, match="character_profile_changed"):
+        if choice == "local":
+            store.approve(domain, reviewed["local_hash"], 1, resolve=True, head_hash=reviewed["head_hash"])
+        else:
+            store.choose_remote(domain, reviewed["local_hash"], 1, reviewed["head_hash"])
+    assert store.status(domain)["conflict"] and not store.next_operation(domain)
+
+
+async def test_profile_poll_fetches_full_upgrade_once_and_keeps_the_received_base(config, tmp_path):
+    """An upgraded desktop negotiates the existing revision and then returns to metadata-only polling."""
+    config.data["猫娘"]["Synthetic"] = {"昵称": "Mint", "_reserved": {"character_uid": UID, "system_prompt": ""}}
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        legacy = {**PROFILE, "nickname": "Mint", "fields": [], "systemPrompt": ""}
+        service.head = head(legacy, 1)
+        await runtime.profiles.step(UID, manual=True)
+        typed = {**legacy, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1"}
+        service.profile_requests.clear()
+        service.head = head(typed, 1)
+        await runtime.profiles.step(UID, manual=True)
+        assert await runtime.profiles.adapter.read(UID) == typed
+        assert [request.url.params.get("metadataOnly") for request in service.profile_requests] == ["true", None]
+        service.profile_requests.clear()
+        state = await runtime.profiles.step(UID, manual=True)
+        assert not state["dirty"] and not state["pending"]
+        assert [request.url.params.get("metadataOnly") for request in service.profile_requests] == ["true"]
+    finally:
+        await runtime.close()
