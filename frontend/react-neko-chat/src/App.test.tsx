@@ -7374,6 +7374,42 @@ describe('App', () => {
     }
   });
 
+  it('does not drag the chat when swiping through attachment thumbnails inside the glass', () => {
+    const { container } = render(
+      <App
+        chatSurfaceMode="compact"
+        compactChatState="input"
+        composerAttachments={[
+          { id: 'pending-a', url: 'data:image/png;base64,AA==' },
+          { id: 'pending-b', url: 'data:image/png;base64,AA==' },
+        ]}
+      />,
+    );
+    const strip = container.querySelector('.composer-attachment-viewport') as HTMLElement;
+    expect(strip).not.toBeNull();
+    const card = (strip.querySelector('.composer-attachment-card') ?? strip) as HTMLElement;
+    const grabs: unknown[] = [];
+    const onGrab = (event: Event) => grabs.push((event as CustomEvent).detail);
+    window.addEventListener('neko:compact-surface-drag-grab', onGrab);
+    try {
+      fireEvent.pointerDown(card, {
+        pointerId: 7, clientX: 100, clientY: 200, screenX: 300, screenY: 400,
+        button: 0, buttons: 1, pointerType: 'touch',
+      });
+      fireEvent.pointerMove(card, {
+        pointerId: 7, clientX: 60, clientY: 202, screenX: 260, screenY: 402,
+        buttons: 1, pointerType: 'touch',
+      });
+      fireEvent.pointerMove(document, {
+        pointerId: 7, clientX: 30, clientY: 202, screenX: 230, screenY: 402,
+        buttons: 1, pointerType: 'touch',
+      });
+      expect(grabs).toHaveLength(0);
+    } finally {
+      window.removeEventListener('neko:compact-surface-drag-grab', onGrab);
+    }
+  });
+
   it('starts a new yarn-ball drag when the previous release was lost outside the window', () => {
     render(<App chatSurfaceMode="compact" compactChatState="input" />);
     const minimize = document.body.querySelector('.compact-chat-minimize-ball') as HTMLButtonElement;
@@ -8773,6 +8809,26 @@ describe('App', () => {
     expect(document.body.querySelector('.compact-input-tool-item-avatar')).toHaveAttribute('data-compact-tool-active', 'false');
   });
 
+  it('keeps the edit button on the props page row when no quick tool is selected', () => {
+    // 抽屉高度按道具数 + 1（编辑）格算行数；空提示横跨整行会把「编辑」挤到算不进高度的第二行
+    const emptyRule = compactChatStyles.match(/\n\.compact-input-tool-drawer \.avatar-tool-quickbar-empty\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(emptyRule).toContain('grid-column: 1 / -2;');
+    expect(emptyRule).not.toContain('grid-column: 1 / -1;');
+  });
+
+  it('reports the props page buttons as hit regions so the desktop shell lets them be clicked', async () => {
+    renderInputApp();
+    await openCompactInputTools();
+    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    // 桌面端哪里能点靠上报的矩形：道具和「编辑」按钮都要带命中区域标记（返回钮本来就有）
+    const lollipop = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer [data-avatar-tool-id="lollipop"]');
+    const edit = document.body.querySelector<HTMLElement>('.compact-input-tool-drawer .avatar-tool-quickbar-edit');
+    expect(lollipop).toHaveAttribute('data-compact-hit-region', 'true');
+    expect(lollipop).toHaveAttribute('data-compact-hit-region-id', 'input:prop:lollipop');
+    expect(edit).toHaveAttribute('data-compact-hit-region', 'true');
+    expect(edit).toHaveAttribute('data-compact-hit-region-id', 'input:prop:edit');
+  });
+
   it('slides the drawer back to the tools page after selecting an avatar tool', async () => {
     renderInputApp();
 
@@ -9312,6 +9368,56 @@ describe('compact composer behaviors kept from the design review', () => {
     const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
     expect(drawer).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
     expect(shell.style.getPropertyValue('--compact-drawer-h')).toBe(`${(rows * 56) + 12}px`);
+  });
+
+  it('re-measures the input rows when only the text area inside the input narrows (padding transition)', () => {
+    // 小加号挪出来时右侧内边距在过渡：输入框本身宽度（clientWidth）不变，能放字的内容框变窄，行数要跟着重量
+    const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      targets: Element[] = [];
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() {}
+    });
+    const originalGetComputedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+      const style = originalGetComputedStyle(element, pseudo);
+      if (!(element instanceof HTMLTextAreaElement)) return style;
+      return new Proxy(style, {
+        get(target, key) {
+          if (key === 'lineHeight') return '22px';
+          if (key === 'paddingTop' || key === 'paddingBottom') return '16px';
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    });
+    let rows = 1;
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" />);
+    const input = screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, get: () => rows * 22 + 32 });
+    fireEvent.change(input, { target: { value: '一句刚好卡在折行边上的话' } });
+    const shell = container.querySelector('.compact-chat-surface-shell') as HTMLElement;
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
+
+    const observer = observers.find(entry => entry.targets.includes(input));
+    expect(observer).toBeTruthy();
+    const notify = (width: number) => act(() => {
+      observer!.callback([{ target: input, contentRect: { width } } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+    });
+    // 先来一次初始宽度的通知，记下内容框宽度
+    notify(400);
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('54px');
+
+    // 内容框变窄、字折成两行；clientWidth 没变
+    rows = 2;
+    notify(300);
+    expect(shell.style.getPropertyValue('--compact-text-h')).toBe('76px');
   });
 
   it('opens the drawer upward when an attachment row is already there and both do not fit below', () => {
