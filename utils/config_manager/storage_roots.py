@@ -111,18 +111,22 @@ class StorageRootsMixin:
         default_anchor_root = None
         try:
             from utils.storage_policy import (
+                NEKO_STORAGE_ANCHOR_ROOT_ENV,
                 compute_anchor_root,
                 is_runtime_root_available,
                 load_storage_policy,
                 normalize_runtime_root,
                 paths_equal,
+                resolve_policy_anchor_root,
             )
 
             env_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
-            env_anchor_root = os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip()
-            default_anchor_root = compute_anchor_root(self, current_root=default_app_docs_dir)
+            env_anchor_root = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip()
+            policy_anchor_root = resolve_policy_anchor_root(self, current_root=default_app_docs_dir)
+            default_anchor_root = (
+                compute_anchor_root(self, current_root=default_app_docs_dir) if env_anchor_root else policy_anchor_root
+            )
             resolved_anchor_root = default_anchor_root
-            policy_anchor_root = normalize_runtime_root(env_anchor_root or default_anchor_root)
             policy = load_storage_policy(self, anchor_root=policy_anchor_root)
 
             if env_selected_root:

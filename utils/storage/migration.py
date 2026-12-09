@@ -2482,7 +2482,7 @@ def catch_up_v1_migration(config_manager, *, anchor_root: Path | str) -> list[st
     ):
         return []
     # Only into the root the app really runs on now.
-    committed_policy = load_storage_policy(config_manager, anchor_root=normalized_anchor_root)
+    committed_policy = load_storage_policy(config_manager)
     selected_root = str(committed_policy.get("selected_root") or "").strip() if isinstance(committed_policy, dict) else ""
     if not selected_root or not paths_equal(normalize_runtime_root(selected_root), target_root):
         return []
@@ -2844,10 +2844,7 @@ def run_pending_storage_migration(
                     f"存储策略提交失败，目标已恢复: {exc}",
                 ) from exc
         else:
-            policy_payload = load_storage_policy(
-                config_manager,
-                anchor_root=normalized_anchor_root,
-            )
+            policy_payload = load_storage_policy(config_manager)
 
         try:
             prior_version = int(payload.get("version") or 1)
@@ -3015,10 +3012,7 @@ def run_pending_storage_migration(
                 anchor_root=normalized_anchor_root,
                 txid=txid,
             )
-        committed_policy = load_storage_policy(
-            config_manager,
-            anchor_root=normalized_anchor_root,
-        )
+        committed_policy = load_storage_policy(config_manager)
         policy_selected_root = (
             str(committed_policy.get("selected_root") or "").strip()
             if isinstance(committed_policy, dict)
@@ -3055,9 +3049,7 @@ def run_pending_storage_migration(
             # selects the source (or was never written). An unreadable policy
             # or one naming another root may already be committed -- with
             # services writing to the target -- so wait instead of guessing.
-            policy_absent = committed_policy is None and _path_is_absent(
-                get_storage_policy_path(config_manager, anchor_root=normalized_anchor_root)
-            )
+            policy_absent = committed_policy is None and _path_is_absent(get_storage_policy_path(config_manager))
             policy_selects_source = bool(policy_selected_root) and paths_equal(
                 policy_selected_root, source_root
             )

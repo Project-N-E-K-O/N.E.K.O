@@ -207,16 +207,12 @@ def _reconcile_legacy_cleanup_pending_root_state(
         return root_state
 
 
-def _should_require_selection(config_manager, *, current_root: Path, anchor_root: Path) -> bool:
+def _should_require_selection(config_manager, *, current_root: Path) -> bool:
     # Retain one optional development debug switch only; default uses production logic,
     # requiring selection only on actual first use/recovery.
     if DEVELOPMENT_ALWAYS_REQUIRE_SELECTION:
         return True
-    return should_require_storage_selection(
-        config_manager,
-        current_root=current_root,
-        anchor_root=anchor_root,
-    )
+    return should_require_storage_selection(config_manager, current_root=current_root)
 
 
 def build_storage_location_bootstrap_payload(
@@ -273,11 +269,7 @@ def build_storage_location_bootstrap_payload(
         anchor_root=anchor_root,
     )
 
-    selection_required = _should_require_selection(
-        config_manager,
-        current_root=current_root,
-        anchor_root=anchor_root,
-    )
+    selection_required = _should_require_selection(config_manager, current_root=current_root)
     migration_pending = is_storage_migration_pending(migration_checkpoint)
     recovery_required = root_mode == ROOT_MODE_DEFERRED_INIT
     migration_payload = _build_migration_payload(
@@ -340,11 +332,7 @@ def get_storage_startup_blocking_reason_readonly(config_manager) -> str:
     )
 
     return derive_storage_blocking_reason(
-        selection_required=_should_require_selection(
-            config_manager,
-            current_root=current_root,
-            anchor_root=anchor_root,
-        ),
+        selection_required=_should_require_selection(config_manager, current_root=current_root),
         migration_pending=is_storage_migration_pending(migration_checkpoint),
         recovery_required=root_mode == ROOT_MODE_DEFERRED_INIT,
     )

@@ -26,6 +26,7 @@ from utils.logger_config import get_module_logger
 logger = get_module_logger(__name__)
 
 STORAGE_POLICY_VERSION = 1
+NEKO_STORAGE_ANCHOR_ROOT_ENV = "NEKO_STORAGE_ANCHOR_ROOT"
 CLOUDSAVE_STRATEGY_FIXED_ANCHOR = "fixed_anchor"
 POLICY_SELECTION_SOURCE_DEFAULT = "default"
 POLICY_SELECTION_SOURCE_USER_SELECTED = "user_selected"
@@ -141,9 +142,17 @@ def resolve_anchor_root(config_manager, *, current_root: Path | None = None) -> 
     return compute_anchor_root(config_manager, current_root=current_root)
 
 
+def resolve_policy_anchor_root(config_manager, *, current_root: Path | None = None) -> Path:
+    """Locate the policy before its contents are available."""
+    override = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip()
+    if override:
+        return normalize_runtime_root(override)
+    return compute_anchor_root(config_manager, current_root=current_root)
+
+
 def get_storage_policy_path(config_manager, *, anchor_root: Path | None = None) -> Path:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or resolve_anchor_root(config_manager)
+        anchor_root or resolve_policy_anchor_root(config_manager)
     )
     return normalized_anchor_root / "state" / "storage_policy.json"
 
@@ -193,6 +202,7 @@ def save_storage_policy(
     selection_source: str,
     anchor_root: Path | None = None,
 ) -> dict[str, Any]:
+    # The policy records the instance anchor but is committed at the discovery path.
     normalized_anchor_root = normalize_runtime_root(
         anchor_root or resolve_anchor_root(config_manager)
     )
@@ -211,7 +221,7 @@ def save_storage_policy(
         "updated_at": _utc_now_iso(),
     }
 
-    policy_path = get_storage_policy_path(config_manager, anchor_root=normalized_anchor_root)
+    policy_path = get_storage_policy_path(config_manager)
     atomic_write_json(policy_path, policy_payload, ensure_ascii=False, indent=2)
     return policy_payload
 
@@ -220,15 +230,12 @@ def should_require_storage_selection(
     config_manager,
     *,
     current_root: Path | None = None,
-    anchor_root: Path | None = None,
 ) -> bool:
     normalized_current_root = normalize_runtime_root(current_root or config_manager.app_docs_dir)
-    normalized_anchor_root = normalize_runtime_root(
-        anchor_root or resolve_anchor_root(config_manager, current_root=normalized_current_root)
-    )
 
     try:
-        policy = load_storage_policy(config_manager, anchor_root=normalized_anchor_root)
+        policy_anchor = resolve_policy_anchor_root(config_manager, current_root=normalized_current_root)
+        policy = load_storage_policy(config_manager, anchor_root=policy_anchor)
     except Exception as exc:
         logger.warning("Failed to load storage_policy; fallback to requiring selection: %s", exc)
         return True
@@ -308,9 +315,11 @@ def validate_selected_root(
             "目标路径不能位于项目目录内。",
         )
 
+    policy_anchor = resolve_policy_anchor_root(config_manager, current_root=normalized_current_root)
     reserved_roots = (
         (normalized_anchor_root / "cloudsave", "selected_root_inside_cloudsave"),
         (normalized_anchor_root / "state", "selected_root_inside_state"),
+        (policy_anchor / "state", "selected_root_inside_state"),
         (normalized_anchor_root / ".cloudsave_staging", "selected_root_inside_staging"),
         (normalized_anchor_root / "cloudsave_backups", "selected_root_inside_backups"),
     )

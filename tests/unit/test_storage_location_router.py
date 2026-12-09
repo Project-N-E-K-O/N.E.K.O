@@ -18,7 +18,7 @@ from main_routers.shared_state import init_shared_state
 from utils.cloudsave_runtime import CLOUDSAVE_DISABLED_ENV, ROOT_MODE_MAINTENANCE_READONLY
 from utils import native_directory
 from utils import storage_location_bootstrap as storage_location_bootstrap_module
-from utils.config_manager import ConfigManager
+from utils.config_manager import ConfigManager, reset_config_manager_cache
 from utils.config_manager import storage_roots as storage_roots_module
 from utils.storage_layout import resolve_storage_layout
 from utils.storage_migration import (
@@ -700,6 +700,19 @@ def _build_client(config_manager, *, request_app_shutdown=None, release_storage_
     return TestClient(app)
 
 
+@pytest.fixture
+def storage_launch_environment(monkeypatch):
+    reset_config_manager_cache()
+    # Track the launcher's env writes even for values absent at test entry.
+    for name in ("NEKO_RUNTIME_STATE_DIR", "NEKO_STORAGE_SELECTED_ROOT",
+                 "NEKO_STORAGE_ANCHOR_ROOT", "NEKO_STORAGE_CLOUDSAVE_ROOT"):
+        monkeypatch.setenv(name, "")
+    try:
+        yield
+    finally:
+        reset_config_manager_cache()
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "standard_parts",
@@ -707,7 +720,9 @@ def _build_client(config_manager, *, request_app_shutdown=None, release_storage_
     ids=["windows-path", "macos-path"],
 )
 @pytest.mark.parametrize("isolated", [False, True], ids=["ordinary", "isolated"])
-def test_storage_routes_use_the_same_anchor_as_startup(tmp_path, monkeypatch, standard_parts, isolated):
+def test_storage_routes_use_the_same_anchor_as_startup(
+    tmp_path, monkeypatch, storage_launch_environment, standard_parts, isolated,
+):
     from launcher_core import runtime as launcher
 
     tmp_path = tmp_path.resolve()
@@ -763,6 +778,64 @@ def test_storage_routes_use_the_same_anchor_as_startup(tmp_path, monkeypatch, st
         assert bootstrap["selection_required"] is False
     if isolated:
         assert not (system_anchor / "state").exists()
+
+
+@pytest.mark.unit
+def test_ordinary_migration_keeps_policy_at_the_discovery_anchor(tmp_path, monkeypatch, storage_launch_environment):
+    from launcher_core import runtime as launcher
+
+    tmp_path = tmp_path.resolve()
+    standard_parent = tmp_path / "standard"
+    source_root = standard_parent / "N.E.K.O"
+    state_anchor = tmp_path / "other-anchor"
+    target_root = tmp_path / "target" / "N.E.K.O"
+    policy_path = source_root / "state" / "storage_policy.json"
+    marker = source_root / "config" / "characters.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+    atomic_write_json(policy_path, {
+        "anchor_root": str(state_anchor),
+        "selected_root": str(source_root),
+        "first_run_completed": True,
+    })
+
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+
+    assert launcher._resolve_storage_layout_for_launch()["layout"]["anchor_root"] == str(state_anchor)
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    with _build_client(manager, request_app_shutdown=lambda: None) as client:
+        reserved = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(policy_path.parent / "reserved"),
+            "selection_source": "recommended",
+        })
+        assert reserved.json()["error_code"] == "selected_root_inside_state"
+        assert client.post("/api/storage/location/select", json={
+            "selected_root": str(source_root),
+            "selection_source": "current",
+        }).json()["ok"]
+        selection = {"selected_root": str(target_root), "selection_source": "recommended"}
+        assert client.post("/api/storage/location/select", json=selection).json()["result"] == "restart_required"
+        assert client.post("/api/storage/location/restart", json=selection).json()["result"] == "restart_initiated"
+
+    assert (state_anchor / "state" / "storage_migration.json").is_file()
+    assert (state_anchor / "state" / "root_state.json").is_file()
+    result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["completed"] is True, result
+    assert result["layout"]["selected_root"] == str(target_root)
+    assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["anchor_root"] == str(state_anchor)
+    assert json.loads(policy_path.read_text(encoding="utf-8"))["selected_root"] == str(target_root)
+    assert not (state_anchor / "state" / "storage_policy.json").exists()
+    assert not (source_root / "state" / "storage_migration.json").exists()
+
+    assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(target_root)
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as client:
+        bootstrap = client.get("/api/storage/location/bootstrap").json()
+        assert bootstrap["anchor_root"] == str(state_anchor)
+        assert bootstrap["selection_required"] is False
+        assert client.get("/api/storage/location/status").json()["ready"]
 
 
 @pytest.mark.unit
