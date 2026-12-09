@@ -1840,6 +1840,18 @@ TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
     r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)|\bpero\b",
     r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)|\b(?:mas|por[eé]m)\b",
 )
+# A bare coordinator can join an independent request to an open-ended
+# read-only qualifier. Use these only to decide whether to skip the judge.
+TURN_CHECK_LOOKUP_COORDINATORS = (
+    r"(?<![合兼吞歸归])[並并](?![且行發发列入存])",
+    r"\band\b(?!\s+then\b)",
+    r"そして|および|及び",
+    r"\s(?:및|또)\s",
+    r"\bи\b",
+    r"\by\b",
+    r"\be\b",
+)
+
 # Read-only clauses that can accompany an explicit lookup-only qualifier.
 # Unrecognized clauses still go to the judge, even when they have no action cue.
 TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS = (
