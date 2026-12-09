@@ -9540,6 +9540,28 @@ describe('compact composer behaviors kept from the design review', () => {
       fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
       expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
     });
+
+    it('measures from the anchor line in subtitle state too, where the bar has no text box', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        callback => window.setTimeout(() => callback(Date.now()), 16) as unknown as number,
+      );
+      vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
+      // 字幕态没有打字框，钉在锚线上的是「点进去打字」的透明按钮；桌面端外框包着往下长的玻璃，底边贴着窗口下沿
+      const anchorTop = window.innerHeight - 8 - 400 - 54;
+      stubRectsByClass({
+        'compact-chat-surface-shell': { left: 0, top: anchorTop, width: 430, height: 400 + 54 },
+        'compact-chat-capsule-button': { left: 56, top: anchorTop, width: 316, height: 54 },
+      });
+      render(<App chatSurfaceMode="compact" compactChatState="default" />);
+      fireEvent.click(screen.getByRole('button', { name: '更多工具' }), { detail: 1 });
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'true');
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+      // 开着时再量一次（条被挪了一下）：也不把抽屉自己算进去
+      fireEvent(window, new Event('neko:compact-surface-layout-change'));
+      await advance(50);
+      expect(getDrawer()).toHaveAttribute('data-compact-input-tool-drawer-direction', 'down');
+    });
   });
 
   describe('narrowing the bar while the drawer is open', () => {

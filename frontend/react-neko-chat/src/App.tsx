@@ -3235,10 +3235,12 @@ function CompactChatApp({
   // ── 工具抽屉（取代原来的工具轮盘） ──────────────────────────────────────
   // 点右边的加号（打了字以后是圆钮左边那颗小加号），同一块玻璃往下（下方放不下就往上）长出一行；只能点开，悬停不展开。
   // 抽屉是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
-  // 从锚线量起：打字框的底边钉在锚线上，不跟着玻璃往下长。外框在网页上不含往下长的那一截、桌面端含，
-  // 量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
+  // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
+  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
   const measureCompactSpaceBelow = useCallback(() => {
-    const anchorRect = compactFrameRef.current?.querySelector<HTMLElement>('.composer-input')?.getBoundingClientRect();
+    const anchorRect = compactFrameRef.current
+      ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
+      ?.getBoundingClientRect();
     const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
     if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
     const layout = (window as typeof window & {
