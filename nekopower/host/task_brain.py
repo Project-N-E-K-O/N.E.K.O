@@ -70,7 +70,9 @@ from nekopower.host.decision import (
     can_be_repeated,
     commission_text,
     find_duplicate,
+    forbids_turn_check_dispatch,
     is_capability_question,
+    is_turn_check_lookup_only,
     looks_like_a_task,
 
     quote_data,
@@ -848,6 +850,7 @@ class TaskBrain:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
         if triage.kind == "stop" and targets:
             return await self._execute_stop_triage(
+                source=source,
                 triage=triage,
                 targets=targets,
                 by_id=by_id,
@@ -1166,6 +1169,7 @@ class TaskBrain:
     async def _execute_stop_triage(
         self,
         *,
+        source: str,
         triage: Triage,
         targets: list[Commission],
         by_id: dict[str, Commission],
@@ -1173,6 +1177,10 @@ class TaskBrain:
         calls: int,
     ) -> Receipt:
         """Stop every targeted commission and build the resulting stop/ambiguous receipt."""
+        if source == "promised" and len(targets) > 1:
+            # A reply's promise cannot widen a stop to several tasks. Direct
+            # dispatch still handles an explicitly authorized multi-task stop.
+            return Receipt(kind="ambiguous", commissions=targets, model_calls=calls)
         # Every one it means: "stop everything on the shop site" may be several.
         # Each is stopped on its own: one that cannot be does not keep the
         # others going. Only what this stop ends is said to be stopped (not
@@ -1300,6 +1308,7 @@ class TaskBrain:
                 stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]
                 if stop_targets:
                     return await self._execute_stop_triage(
+                        source=source,
                         triage=also_triage,
                         targets=stop_targets,
                         by_id=live_by_id,
@@ -2529,6 +2538,9 @@ class TaskBrain:
         from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
+        if is_turn_check_lookup_only(user_text):
+            result.skipped = "lookup_only"
+            return result
         words = _texts(TURN_CHECK_TEXTS, lang)
         if verdict_kind == "unable":
             request.dispatch_text, request.user_text = task, user_text
@@ -2573,6 +2585,9 @@ class TaskBrain:
                 )
                 result.action = "asked" if looked_up_status else "corrected"
         elif verdict_kind == "promised":
+            if forbids_turn_check_dispatch(user_text):
+                result.skipped = "no_dispatch_requested"
+                return result
             if generation != self._dispatch_generation:
                 # Everything was stopped while this turn was being judged. A
                 # promise from before the stop is not made into work after it.
@@ -2619,6 +2634,7 @@ class TaskBrain:
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
         builtin_toolkit: bool = True,
+        task_queries: list[dict[str, str]] | None = None,
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
@@ -2634,6 +2650,7 @@ class TaskBrain:
         )
         from utils.tokenize import truncate_to_tokens
         from utils.turn_check import (
+            bounded_task_queries,
             looks_like_builtin_request,
             looks_like_settings_request,
             looks_like_strict_neko_setting,
@@ -2648,10 +2665,14 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="disabled")
         # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        user_text = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        user_text = " ".join(str(user_text or "").split())
+        lookup_only = is_turn_check_lookup_only(user_text)
+        user_text = truncate_to_tokens(user_text, TURN_CHECK_USER_TEXT_MAX_TOKENS)
         reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
+        if lookup_only:
+            return TurnCheck("skipped", skipped="lookup_only")
         request = await self._request(user_text, "", lanlan_name, lang)
         has_external_cap = bool(request.plugins or request.task_agent_available)
         external_gate_passed = has_external_cap and looks_like_a_task(
@@ -2673,7 +2694,10 @@ class TaskBrain:
         if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
-        verdict = await self._decision.judge_turn(user_text, reply_text, lang)
+        queries = bounded_task_queries(task_queries)
+        verdict = await self._decision.judge_turn(
+            user_text, reply_text, lang, **({"task_queries": queries} if queries else {}),
+        )
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 
@@ -2716,9 +2740,9 @@ class TaskBrain:
 
             if self._ledger._clock() - check_started_at > TOOLKIT_TURN_CHECK_TTL_SECONDS:
                 result.skipped = "expired"
-            elif not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool):
-                # She called the toolkit in this turn (its result told her
-                # what happened), or main_server could not name the turn.
+            elif not builtin_candidate:
+                # External intent can let a turn reach the judge, but is not
+                # evidence for a builtin handoff or for an attributable turn.
                 result.skipped = "builtin"
             else:
                 await self._reporter.builtin_turn_check(

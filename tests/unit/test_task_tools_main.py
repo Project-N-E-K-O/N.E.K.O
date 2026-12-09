@@ -469,6 +469,34 @@ async def test_querying_is_one_request_and_returns_the_answer(agent_process, log
 
 
 @pytest.mark.asyncio
+async def test_a_verified_query_result_is_attached_to_its_own_turn_only(agent_process, published):
+    agent_process(lambda request: httpx.Response(200, json={"success": True, "text": "等待确认字体"}))
+    manager = _manager()
+    manager._register_task_tools()
+    manager._user_turn_serial = 1
+    manager._user_turn_serial_by_speech_id = {"speech-1": 1}
+    await manager._on_tool_call(ToolCall(QUERY_TOOL_NAME, {"id": "Q7F2"}))
+
+    message = {}
+    manager._note_turn_toolkit_state(message, speech_id="speech-1")
+    expected = [{"question": "", "id": "Q7F2", "answer": "等待确认字体"}]
+    assert message["task_queries"] == expected
+    assert not manager._close_turn_tool_state()
+
+    assert await cross_server._publish_turn_check_with_fallback(
+        "Lan", "turn_end", _EXCHANGE, task_queries=message["task_queries"],
+    )
+    assert published[0][-1]["task_queries"] == expected
+
+    manager.current_speech_id = "speech-2"
+    manager._user_turn_serial = 2
+    manager._user_turn_serial_by_speech_id["speech-2"] = 2
+    later = {}
+    manager._note_turn_toolkit_state(later, speech_id="speech-2")
+    assert "task_queries" not in later
+
+
+@pytest.mark.asyncio
 async def test_a_query_without_a_question_asks_what_is_under_way(agent_process):
     process = agent_process(lambda request: httpx.Response(200, json={"text": "Nothing is under way."}))
     manager = _manager(lang="en")

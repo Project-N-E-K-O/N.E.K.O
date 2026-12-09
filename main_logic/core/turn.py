@@ -1477,6 +1477,9 @@ class TurnMixin:
         own = counted_calls(getattr(self, "_turn_toolkit_outcomes", None), serial if noted else None)
         if own or counted_calls(earlier):
             message['toolkit_called'] = True
+        task_queries = (getattr(self, "_task_query_receipts", None) or {}).get(str(serial))
+        if task_queries:
+            message["task_queries"] = task_queries
 
     def _drop_tool_wait_bubble(self) -> None:
         """Drop the "…" bubble a tool call lit, if it is still up."""

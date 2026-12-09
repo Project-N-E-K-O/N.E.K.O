@@ -552,6 +552,7 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             settings_write_generation=settings_write_generation,
             user_turn_serial=user_turn_serial,
             builtin_toolkit=event.get("builtin_toolkit") is not False,
+            **({"task_queries": event["task_queries"]} if isinstance(event.get("task_queries"), list) else {}),
         )
         logger.info(
             "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",

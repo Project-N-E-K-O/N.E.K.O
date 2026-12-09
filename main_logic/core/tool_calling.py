@@ -42,6 +42,7 @@ from main_logic.toolkit.turn_check import (
     PENDING,
     ToolkitCall,
     carry_user_turn_serial,
+    user_turn_serial_is_noted,
     user_turn_serial_of,
 )
 from config.prompts.prompts_sys import _loc
@@ -335,7 +336,7 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
-        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
+        if call.name in (DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
             owner_token = _reply_observation_owner.set(call.reply_owner)
@@ -1297,8 +1298,18 @@ class ToolCallingMixin:
         payload = {"text": question, "lanlan_name": self.lanlan_name, "language": self.user_language}
         if task_id:
             payload["id"] = task_id
+        owner = _reply_observation_owner.get()
+        speech_id = getattr(owner, "speech_id", None) or _tool_call_fallback_turn_id.get()
+        serial = user_turn_serial_of(self, speech_id) if user_turn_serial_is_noted(self, speech_id) else None
         data, _may_have_arrived = await self._post_to_task_system("/nekopower/query", payload)
         text = str((data or {}).get("text") or "").strip()
+        if text and serial is not None and (data or {}).get("success") is True:
+            from utils.turn_check import bounded_task_queries
+
+            key = str(serial)
+            previous = (getattr(self, "_task_query_receipts", None) or {}).get(key, [])
+            row = {"question": question, "id": task_id, "answer": text}
+            self._remember_bounded("_task_query_receipts", key, bounded_task_queries([*previous, row]))
         logger.info(
             "[query_tasks] called by name=%s mode=%s lang=%s → %s",
             self.lanlan_name, self.input_mode, _lang, "answered" if text else "unreachable",

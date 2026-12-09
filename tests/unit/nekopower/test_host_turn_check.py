@@ -253,6 +253,89 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
     assert await _notices(host) == [("filed", "passive", "你刚才答应的事已经替你派发了。已受理：查上海明天的天气")]
 
 
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "任务系统能不能合成几份纪要？我只是问功能。",
+        "Q7F2 办到哪一步？只读台账就行。",
+        "Can the task system merge these notes? This is a capability question only.",
+    ],
+)
+async def test_explicit_task_lookups_cannot_dispatch_or_self_correct(server, hosts, tmp_path, user_text):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "合成纪要", "scope": "external"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, user_text, "我查到了。", external_intent=0.9, user_turn_serial=1)
+
+    assert result.skipped == "lookup_only"
+    assert llm.tiers() == []
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    assert await outbox(host) == []
+
+
+@pytest.mark.parametrize("user_text", [
+    "看看 Willow 最近做了什么，别派新的任务。",
+    "只看看灰鸟的活动，不要派任务。",
+])
+async def test_read_only_observer_request_cannot_trigger_a_prohibited_dispatch(server, hosts, tmp_path, user_text):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "查看 Willow 的活动"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, user_text, "我这就去查。", external_intent=0.9)
+
+    assert result.skipped == "no_dispatch_requested"
+    assert await host.ledger.select(lanlan_name="Lan") == []
+    assert await outbox(host) == []
+
+
+async def test_task_query_receipts_reach_the_judge_without_blocking_separate_authorized_work(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "查上海天气", "scope": "external"}],
+                          fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "先只读台账。另外查一下上海天气。", "Q7F2在等字体。我再查天气。",
+        external_intent=0.9, task_queries=[{"question": "", "id": "Q7F2", "answer": "等待确认字体"}],
+    )
+
+    assert result.receipt.kind == "accepted"
+    assert '"id": "Q7F2"' in llm.last("turn_check")[-1]["content"]
+    assert "等待确认字体" in llm.last("turn_check")[-1]["content"]
+
+
+async def test_a_wrong_builtin_verdict_does_not_open_the_builtin_handoff(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "拟一句通知", "scope": "builtin"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "拟一句通知草稿。", "我这就写。", external_intent=0.9, user_turn_serial=1)
+
+    assert result.skipped == "builtin"
+    assert await outbox(host) == []
+
+
+async def test_a_sidecar_stop_cannot_cancel_several_tasks_from_an_ambiguous_request(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "把两份周三样稿都停掉"}])
+    llm.under_way = [{"does": "stop", "items": [1, 2], "named": True, "scope": "these"}]
+    host = _host(hosts, tmp_path, server, llm)
+    items = []
+    for team in ("排版组", "翻译组"):
+        title = f"周三样稿（{team}）"
+        item, _ = await host.ledger.create(lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch")
+        await host.ledger.transition(item.id, "working")
+        items.append(item)
+
+    result = await _check(host, "先停一下那个周三样稿。", "好，我来停。", external_intent=0.9)
+
+    assert result.receipt.kind == "ambiguous"
+    assert [(await host.ledger.get(item.id)).status for item in items] == ["working", "working"]
+    assert not server.cancelled
+
+
 async def test_a_promise_judged_while_everything_was_stopped_is_not_dispatched(server, hosts, tmp_path, monkeypatch):
     _weather(server)
     llm = FakeDecisionLLM(

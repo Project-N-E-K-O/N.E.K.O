@@ -288,7 +288,9 @@ class DecisionModel(Protocol):
     async def select(self, request: DecisionRequest, triage: Triage) -> Selection:
         """Run the second round."""
 
-    async def judge_turn(self, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
+    async def judge_turn(
+        self, user_text: str, reply_text: str, lang: str, *, task_queries: list[dict[str, str]] | None = None,
+    ) -> TurnVerdict:
         """Say what her reply did with the user's request, when she called no task tool.
 
         One of: nothing to do or she declined on purpose ("none"); she said she
@@ -478,6 +480,9 @@ class _Cues:
                 "supplement": _patterns(texts.SUPPLEMENT_CUE_PATTERNS),
                 "stop_words": _patterns(texts.UNDER_WAY_STOP_WORD_PATTERNS),
                 "capability_question": _patterns(texts.CAPABILITY_QUESTION_PATTERNS),
+                "turn_check_lookup_only": _patterns(texts.TURN_CHECK_LOOKUP_ONLY_PATTERNS),
+                "turn_check_no_dispatch": _patterns(texts.TURN_CHECK_NO_DISPATCH_PATTERNS),
+                "turn_check_separate_action": _patterns(texts.TURN_CHECK_SEPARATE_ACTION_PATTERNS),
             }
         return cls._loaded[name]
 
@@ -520,6 +525,16 @@ def looks_like_a_task(external_intent: float | None, user_text: str, plugins: Se
 def is_capability_question(text: str) -> bool:
     """Return whether a query asks if something can be done."""
     return has_cue("capability_question", text)
+
+
+def is_turn_check_lookup_only(text: str) -> bool:
+    """An explicit lookup-only boundary, with no cue for a separate request."""
+    return has_cue("turn_check_lookup_only", text) and not has_cue("turn_check_separate_action", text)
+
+
+def forbids_turn_check_dispatch(text: str) -> bool:
+    """Do not use a promise as an order when the user explicitly forbids delegation."""
+    return has_cue("turn_check_no_dispatch", text) and not has_cue("turn_check_separate_action", text)
 
 
 def commission_text(commission: Commission) -> str:
@@ -1837,9 +1852,11 @@ class LexicalDecisionModel:
 
     # -- turn check -------------------------------------------------------
 
-    async def judge_turn(self, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
+    async def judge_turn(
+        self, user_text: str, reply_text: str, lang: str, *, task_queries: list[dict[str, str]] | None = None,
+    ) -> TurnVerdict:
         """Ask the small model once (plus D28 second look); anything unreadable counts as "none"."""
-        return await judge_turn_with_llm(self._llm, user_text, reply_text, lang)
+        return await judge_turn_with_llm(self._llm, user_text, reply_text, lang, task_queries=task_queries)
 
     # -- second round -----------------------------------------------------
 

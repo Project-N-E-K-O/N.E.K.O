@@ -725,6 +725,7 @@ async def publish_turn_check_reliably(
     settings_write_generation: Optional[int] = None,
     user_turn_serial: Optional[int] = None,
     builtin_toolkit: bool = True,
+    task_queries: list[dict[str, str]] | None = None,
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -777,6 +778,8 @@ async def publish_turn_check_reliably(
     # "builtin" scope then has nothing to run it and counts as "external".
     if not builtin_toolkit:
         event["builtin_toolkit"] = False
+    if task_queries:
+        event["task_queries"] = task_queries
 
     return await _publish_analyze_reliably(
         event_id,

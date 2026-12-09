@@ -338,7 +338,24 @@ async def _turn_second_look(llm: Any, state: str) -> tuple[bool, str | None]:
     return answers is not None, turn_verdict_from((answers or {}).get("verdict"))
 
 
-async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: str) -> TurnVerdict:
+def bounded_task_queries(value: object) -> list[dict[str, str]]:
+    """Bound same-turn query receipts before putting them on the event or in a request."""
+    if not isinstance(value, list):
+        return []
+    receipts = []
+    for row in value[-3:]:
+        if not isinstance(row, dict):
+            continue
+        question, answer, task_id = (row.get(key) for key in ("question", "answer", "id"))
+        if not all(isinstance(field, str) for field in (question, answer, task_id)) or not answer.strip():
+            continue
+        receipts.append({"question": question[:250], "answer": answer[:600], "id": task_id[:64]})
+    return receipts
+
+
+async def judge_turn_with_llm(
+    llm: Any, user_text: str, reply_text: str, lang: str, *, task_queries: list[dict[str, str]] | None = None,
+) -> TurnVerdict:
     """Classify one finished turn with the small model plus optional D28 second look."""
     from config.nekopower_settings import (
         TURN_CHECK_REPLY_MAX_TOKENS,
@@ -349,6 +366,7 @@ async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: s
     from config.prompts.prompts_nekopower_brain import (
         TURN_CHECK_INPUT_TEMPLATE,
         TURN_CHECK_PROMPT,
+        TURN_CHECK_TASK_QUERY_CONTEXT,
         TURN_CHECK_VERDICTS,
     )
     from config.prompts.prompts_sys import _loc
@@ -357,9 +375,14 @@ async def judge_turn_with_llm(llm: Any, user_text: str, reply_text: str, lang: s
     norm_lang = normalize_prompt_locale(lang)
     bounded_user = truncate_to_tokens(str(user_text or ""), TURN_CHECK_USER_TEXT_MAX_TOKENS)
     bounded_reply = truncate_to_tokens(str(reply_text or ""), TURN_CHECK_REPLY_MAX_TOKENS)
+    turn = TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)
+    if task_queries:
+        turn += "\n" + _loc(TURN_CHECK_TASK_QUERY_CONTEXT, norm_lang) + "\n" + json.dumps(
+            task_queries, ensure_ascii=False,
+        )
     messages = [
         {"role": "system", "content": _loc(TURN_CHECK_PROMPT, norm_lang)},
-        {"role": "user", "content": TURN_CHECK_INPUT_TEMPLATE.format(user_text=bounded_user, reply_text=bounded_reply)},
+        {"role": "user", "content": turn},
     ]
     try:
         raw = await llm.complete(TIER_TURN_CHECK, messages)

@@ -136,6 +136,7 @@ async def _publish_turn_check_with_fallback(
     language: str | None = None,
     settings_write_generation: int | None = None,
     user_turn_serial: int | None = None,
+    task_queries: list[dict[str, str]] | None = None,
 ) -> bool:
     """Ask the agent process to check the turn that just ended, via EventBus with ack/retry.
 
@@ -195,6 +196,7 @@ async def _publish_turn_check_with_fallback(
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
             **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),
+            **({"task_queries": task_queries} if task_queries else {}),
         )
         if sent:
             logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
@@ -2008,6 +2010,8 @@ async def run_sync_connector(
                                                     settings_write_generation=turn_settings_write_generation,
                                                     # Only a turn without a toolkit call may get a builtin follow-up.
                                                     user_turn_serial=None if turn_toolkit_called else turn_user_serial,
+                                                    **({"task_queries": message["task_queries"]}
+                                                       if message.get("task_queries") else {}),
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
@@ -2129,6 +2133,8 @@ async def run_sync_connector(
                                                     user_turn_serial=(
                                                         None if message.get("toolkit_called") else message.get("user_turn_serial")
                                                     ),
+                                                    **({"task_queries": message["task_queries"]}
+                                                       if message.get("task_queries") else {}),
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
