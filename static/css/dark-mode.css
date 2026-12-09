@@ -601,17 +601,13 @@ html #chat-container {
   border-color: rgba(255, 255, 255, 0.1);
 }
 
-/* ===== 暗色模式：Agent任务面板 ===== */
-[data-theme="dark"] #agent-task-hud,
+/* ===== 暗色模式：Agent任务面板 =====
+   任务悬浮窗（#agent-task-hud）不在这里：它的两个主题都在 static/css/agent-task-hud.css，只用样式库的变量 */
 [data-theme="dark"] .agent-task-panel {
   background: var(--neko-popup-bg) !important;
   border-color: rgba(255, 255, 255, 0.1) !important;
   color: var(--neko-popup-text) !important;
   box-shadow: var(--neko-popup-shadow) !important;
-}
-
-[data-theme="dark"] #agent-task-hud .task-card {
-  color: var(--neko-popup-text);
 }
 
 [data-theme="dark"] #neko-tutorial-skip-btn{

@@ -1,0 +1,619 @@
+/* =====================================================================
+   任务悬浮窗（喵能力，agent HUD）的样式
+   ---------------------------------------------------------------------
+   设计定稿是 docs/design/ui-overhaul/experiments/agent-hud/ 那个体验页（2026-12-09），脚本是 static/agent-hud/agent-hud-view.js。
+   依赖 neko-ui.css（--nk-* 变量、.nk-glass--sky、.nk-card、.nk-btn、.nk-winbtn、.nk-chip、8.5 节的动画和登记过的数字变量）。
+   neko-avatar-menu.css 开头那一组变量（折光图浓度、圆钮玻璃）首页有、聊天窗没有，用到的地方都带了同样算式的兜底。
+   不写死任何颜色、时长：颜色全是 --nk-*，时长全从 --nk-t-* 推出来（第 0 节）。类名前缀 nkh-（零件）、nkm-（壳和动效）。
+   坐标：.nkm 的原点就是星的中心。线、面板、猫的位置都以星为准，星永远不动。
+   两个主题只换变量：动作的种类（晴窗「开窗」、星辉「点星」）由 --nkm-motion 决定，脚本读它；
+   气泡在两个主题里怎么出来（晴窗浮起加淡入、星辉从尾巴那一头裁出来）由 --nkm-bub-cut、--nkm-bub-rise 两个数决定，同一条规则两边都成立。
+   ===================================================================== */
+
+/* ---------- 0. 自己的几个量：全部从样式库的节奏变量推出来 ----------
+   登记成 <time>，脚本读到的是算好的毫秒数。 */
+@property --nkm-t-grow    { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-shrink  { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-trace   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-travel  { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-blink   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-text    { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-squeeze { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-hop     { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-stagger   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-stagger-sum { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-slide   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-bub     { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-linger  { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-dwell   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-after   { syntax: "<time>"; inherits: true; initial-value: 0s; }
+@property --nkm-t-fold    { syntax: "<time>"; inherits: true; initial-value: 0s; }   /* 回答以后问答卡收起来、一行收掉、下面的行移上来 */
+@property --nkm-t-swap    { syntax: "<time>"; inherits: true; initial-value: 0s; }   /* 猫换姿态的交叉淡变；猫走了、来了 */
+@property --nkm-more      { syntax: "<number>"; inherits: false; initial-value: 0; }  /* 列表「还有」的渐隐有多浓 */
+:root, [data-theme] {
+  --nkm-motion: window;                                               /* 晴窗：开窗 */
+  --nkm-t-grow: calc(var(--nk-t-slow) * .98);                         /* 壳变形 549：先往右铺，再往下垂（两段在里面按比例拆） */
+  --nkm-t-shrink: var(--nkm-t-grow);
+  --nkm-t-travel: calc(var(--nk-t-fast) * 2);                         /* 猫路上 400 */
+  --nkm-stagger: calc(var(--nk-t-fast) * .28);                        /* 一只接一只 56（最多） */
+  --nkm-stagger-sum: calc(var(--nkm-stagger) * 5);                    /* 猫多时间隔收紧：间隔 = min(56, 280 ÷ 只数) */
+  --nkm-t-text: var(--nk-t-fast);                                     /* 字淡入淡出 200 */
+  --nkm-t-squeeze: calc(var(--nk-t-base) * .75);                      /* 挤一挤 270 */
+  --nkm-t-hop: calc(var(--nk-t-base) * 1.05);                         /* 「跳过去」一跳 378 */
+  --nkm-t-slide: calc(var(--nk-t-base) * .9);                         /* 气泡滑到另一只猫 324 */
+  --nkm-t-bub: calc(var(--nk-t-slow) * .6);                           /* 气泡从猫那里出来 / 收回去 336 */
+  --nkm-t-linger: 320ms;                                              /* 鼠标离开后等多久再收（不是动效，两个主题一样） */
+  --nkm-t-dwell: 120ms;                                               /* 从外面进来，停多久才出气泡 */
+  --nkm-t-after: var(--nk-t-fx);                                      /* 余辉（晴窗里没有金线，不用） */
+  --nkm-t-trace: 0s; --nkm-t-blink: 0s;
+  --nkm-ease-glide: var(--nk-ease);                                   /* 气泡挪动、变成问答卡的缓动 */
+  --nkm-t-fold: calc(var(--nk-t-slow) * .8);                          /* 问答卡收起来 448 */
+  --nkm-t-swap: var(--nk-t-base);                                     /* 姿态交叉淡变 360 */
+  --nkm-bub-cut: 0;                                                   /* 气泡出来、收回去：0 是浮起加淡入，1 是从尾巴那一头裁出来 */
+  --nkm-bub-rise: 8px;                                                /* 浮起多少 */
+}
+[data-theme="dark"] {
+  --nkm-motion: star;                                                 /* 星辉：点星。时长从 --nk-t-shell（760）按比例取：通用三档对「整个东西变形」太快。2026-12-09 owner 试过后整体放慢到 1.1 倍，下面的比例已经乘进去 */
+  --nkm-t-grow: calc(var(--nk-t-shell) * .682);                       /* 壳长到位 518 */
+  --nkm-t-shrink: calc(var(--nkm-t-grow) * .88);                      /* 收回窗台 456 */
+  --nkm-t-trace: calc(var(--nk-t-shell) * .682);                      /* 金线从星走到对面合上 518 */
+  --nkm-t-travel: calc(var(--nk-t-shell) * .418);                     /* 流光从座位走到那一行 318 */
+  --nkm-t-blink: calc(var(--nk-t-shell) * .132);                      /* 猫收成一点星光 100 */
+  --nkm-stagger: calc(var(--nk-t-shell) * .077);                      /* 一只接一只 59（最多） */
+  --nkm-stagger-sum: calc(var(--nkm-stagger) * 3.2);                  /* 间隔 = min(59, 187 ÷ 只数) */
+  --nkm-t-text: calc(var(--nk-t-shell) * .22);                        /* 字的透明度那一段 167（亮度另走余辉） */
+  --nkm-t-slide: calc(var(--nk-t-shell) * .462);                      /* 气泡滑到另一只猫 351 */
+  --nkm-t-bub: calc(var(--nk-t-shell) * .44);                         /* 气泡从尾巴尖亮出来 / 收回去 334 */
+  --nkm-t-after: calc(var(--nk-t-fx) * 1.1);                          /* 金线、金光的余辉 880 */
+  --nkm-t-squeeze: 0s; --nkm-t-hop: 0s;                               /* 星辉里没有这两样动作 */
+  --nkm-ease-glide: cubic-bezier(.3, .6, .25, 1);                     /* 气泡是挪过去的：仍是起得快、收得慢，但不像 --nk-ease 那样一下就到 */
+  --nkm-t-fold: calc(var(--nk-t-shell) * .5);                         /* 问答卡收起来 380 */
+  --nkm-t-swap: calc(var(--nk-t-shell) * .3);                         /* 姿态交叉淡变 228 */
+  --nkm-bub-cut: 1;                                                   /* 深色的玻璃不做透明度淡入淡出（浅色桌面上会发灰），用裁切 */
+  --nkm-bub-rise: 0px;
+}
+
+/* ---------- 1. 外框（#agent-task-hud） ----------
+   一个 position: fixed 的盒子，大小随时跟着看得见的零件走（脚本 fitHost）：桌面壳在 X11、Wayland、触屏、节能裁剪这几条路上
+   只按它的盒子认哪里能点、哪里不能裁。盒子本身不接鼠标，零件才接：Windows、macOS 上壳按鼠标底下最上面那个元素认，
+   盒子里猫和猫、猫和气泡之间的空隙照样透到后面去。
+   层级：首页和聊天窗这两页的浮层还是老的一套大数（她身边的圆钮 99999 < 聊天条 100000 < 她身边弹出的面板 100001 起
+   < 提示 100030 < 设置窗 100040），样式库的五层（--nk-z-*，100 到 500）都在它们下面。悬浮窗要压住聊天条、让出弹出的面板和弹窗：
+   取聊天条那一层（样式库 dock 层的一千倍），脚本把它挂在 body 末尾，排在聊天条后面，同一层里画在聊天条上面。 */
+#agent-task-hud {
+  --nkh-z: calc(var(--nk-z-dock, 100) * 1000);
+  /* 折光图在贴着她的小面板上只叠两成；圆钮那种玻璃给插件、「还有几件」的座位。neko-avatar-menu.css 里有现成的，聊天窗没加载它，兜底是同一个算式 */
+  --nkh-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
+  --nkh-seat-glass: var(--nk-orb-glass, linear-gradient(180deg, var(--nk-sky-a) 30%, color-mix(in srgb, var(--nk-sky-b) 35%, var(--nk-sky-a)) 100%));
+  --nkh-seat-edge: var(--nk-orb-edge-line, var(--nk-orb-edge, var(--nk-line-strong)));
+  position: fixed; left: 0; top: 0; width: 0; height: 0;
+  z-index: var(--nkh-z);
+  pointer-events: none;
+  box-sizing: border-box;
+  /* 藏起和露出不做透明度过渡（夜里深色的玻璃浮在浅色桌面上，淡入淡出中间会发灰）：common-ui-hud.js 把外框从右边裁回到星那里 */
+  -webkit-user-select: none; user-select: none;
+}
+/* 正收回星里：不再接点击 */
+#agent-task-hud.is-leaving :is(.nkm-star, .nkm-seat, .nkm-panel, .nkm-grip, .nkm-bub__page) { pointer-events: none; }
+#agent-task-hud[hidden] { display: none !important; }
+
+/* ---------- 2. 公用 ---------- */
+.nkh, .nkh *, .nkm, .nkm * { box-sizing: border-box; }
+.nkh, .nkm {
+  font-family: var(--nk-font);
+  color: var(--nk-ink);
+  --nkh-ring: color-mix(in srgb, var(--nk-sky-a) 55%, var(--nk-sky-b));   /* 记号外面那一圈「玻璃色」描边 */
+  /* 白猫的轮廓：现在是猫身后一层很淡的影子（白桌面上也看得出轮廓）。对比度 owner 还没定，以后换只改这一处 */
+  --nkh-cat-outline: drop-shadow(0 1px 2.5px color-mix(in srgb, var(--nk-ink) 22%, transparent));
+  --nkh-cat-outline-sm: drop-shadow(0 1px 2px color-mix(in srgb, var(--nk-ink) 22%, transparent));
+  /* 面板标题「喵能力」的字色：照语音面板子窗标题的写法（主色的字，在晴空玻璃里等于图标色）。对比度 owner 还没定，以后换只改这一处 */
+  --nkh-title-ink: var(--nk-primary-ink);
+}
+.nkh.nk-glass--sky, .nkh .nk-glass--sky { --nk-refract-opacity: var(--nkh-refract); }
+.nkh-shell { border: var(--nk-stroke) solid var(--nk-line-strong); }
+.nkh button, .nkm button { font: inherit; }
+.nkh .nk-icon { flex: none; }
+.nkh-ico { width: 1em; height: 1em; flex: none; }
+/* 接鼠标的只有零件；它们之间的空隙透过去（见第 1 节） */
+.nkm, .nkm-panelwrap, .nkm-sill, .nkm-bubbles, .nkm-bub, .nkm-fly { pointer-events: none; }
+.nkm-star, .nkm-seat, .nkm-panel, .nkm-grip, .nkm-bub__page { pointer-events: auto; }
+.nkm-bub__page.is-leaving { pointer-events: none; }
+
+/* ---------- 3. 小猫：一只猫怎么画（正式美术：预先合成好的一张小图，脚本里的 drawCat） ---------- */
+/* 小图覆盖产品画布 [-12, 268]（280 个画布单位），显示成 58px 见方 → 画布 256 单位 ≈ 53px。
+   摆法：左移 7（水平居中），上移 8：产品的地面线落在座位下沿往上 3px，猫身约 37px 宽、帽顶离座位上沿约 6 到 10px。正面，不翻 */
+.nkh-cat { position: relative; display: block; flex: none; width: 44px; height: 44px; pointer-events: none; }
+.nkh-cat__sprite { position: absolute; left: var(--nkh-cat-x, -7px); top: var(--nkh-cat-y, -8px); width: var(--nkh-cat-sprite, 58px); height: var(--nkh-cat-sprite, 58px); max-width: none; display: block; }
+
+/* 一个座位上的东西（窗台上和面板行首是同一个零件，同样大、同样的画法）：44px 的猫，或者 36px 的圆底拼图 */
+.nkh-perch { position: relative; display: block; flex: none; width: 44px; height: 44px; }
+.nkh-perch .nkh-cat { filter: var(--nkh-cat-outline); }
+.nkh-perch[data-sleep="true"] .nkh-cat { opacity: .85; }
+.nkh-perch .nkh-mark { right: -6px; top: 1px; bottom: auto; }   /* 行首：挂在猫的右上角，不压猫脸 */
+.nkh-perch--plugin { width: 36px; height: 36px; margin: 4px; border-radius: 50%; display: grid; place-items: center; color: var(--nk-icon); background: var(--nkh-seat-glass); border: 1px solid var(--nkh-seat-edge); box-shadow: var(--nk-shadow-1); }
+.nkh-perch--plugin > .nkh-ico { width: 20px; height: 20px; }
+.nkh-perch--plugin .nkh-mark { right: -5px; top: -4px; }
+.nkh-perch--more { width: 30px; height: 30px; margin: 10px 7px 4px; border-radius: 50%; display: grid; place-items: center; background: var(--nkh-seat-glass); border: 1px solid var(--nkh-seat-edge); box-shadow: var(--nk-shadow-1); font: var(--nk-type-value); letter-spacing: 0; color: var(--nk-ink-2); }
+/* 几件插件差事合成一个座位：右下角带件数 */
+.nkh-count { position: absolute; right: -6px; bottom: -5px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: var(--nk-r-pill); display: grid; place-items: center; font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; color: var(--nk-ink-2); background: var(--nkh-ring); box-shadow: 0 0 0 1px var(--nkh-seat-edge); }
+
+/* ---------- 4. 头顶的记号 ---------- */
+.nkh-mark {
+  position: absolute; right: -3px; bottom: -3px; z-index: 2;
+  width: var(--nkh-mark, 16px); height: var(--nkh-mark, 16px); border-radius: 50%;
+  display: grid; place-items: center;
+  box-shadow: 0 0 0 2px var(--nkh-ring);
+}
+.nkh-mark > svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* 等你回话：点亮（除了主按钮，这是一屏里唯一点亮的东西） */
+.nkh-mark--ask { background: var(--nk-lit) border-box; color: var(--nk-on-lit); box-shadow: 0 0 0 2px var(--nkh-ring), var(--nk-lit-glow); }
+/* 办完：点亮的圆里一个猫爪（和勾选格里的猫爪同一个蒙版、同一个颜色） */
+.nkh-mark--done { background: var(--nk-lit) border-box; }
+.nkh-mark--done::after { content: ""; position: absolute; inset: 3px; background: var(--nk-on-lit-mark); -webkit-mask: var(--nk-paw-mask) center / contain no-repeat; mask: var(--nk-paw-mask) center / contain no-repeat; }
+/* 升级了：办完的记号换成角上的星 */
+.nkh-mark--level { background: none; box-shadow: none; width: calc(var(--nkh-mark, 16px) + 4px); height: calc(var(--nkh-mark, 16px) + 4px); }
+.nkh-mark--level::after { content: ""; position: absolute; inset: 0; background: var(--nk-star-corner); scale: var(--nk-star-scale, 1); -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat; filter: drop-shadow(0 0 .7px var(--nk-star-rim, transparent)) drop-shadow(0 0 .7px var(--nk-star-rim, transparent)); }
+/* 没办成、卡住：淡色的圆垫在玻璃色上（淡色本身是半透明的，直接压在猫上会透出猫） */
+.nkh-mark--failed { color: var(--nk-danger); background: linear-gradient(var(--nk-danger-soft), var(--nk-danger-soft)), var(--nkh-ring); }
+.nkh-mark--blocked { color: var(--nk-warn); background: linear-gradient(var(--nk-warn-soft), var(--nk-warn-soft)), var(--nkh-ring); }
+
+/* ---------- 5. 面板（展开着） ---------- */
+.nkh-panel {
+  position: absolute; display: flex; flex-direction: column;
+  width: 100%; max-height: var(--nkm-panel-max, 60vh);
+  border-radius: var(--nk-r-popup);
+  padding: var(--nk-s-1) var(--nk-s-3) 0;
+}
+/* 标题那一行：整条可以拖。左边标题和一句状态（基线对齐），右边只有一颗窗口按钮「收起」 */
+.nkh-head { position: relative; flex: none; display: flex; align-items: center; gap: var(--nk-s-2); min-height: 52px; padding: 0 2px 0 var(--nk-s-2); cursor: grab; border-radius: var(--nk-r-row); }
+.nkh-head__text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--nk-s-3); white-space: nowrap; overflow: hidden; }
+.nkh-head__title { flex: none; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nkh-title-ink); }
+.nkh-head__status { min-width: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); overflow: hidden; text-overflow: ellipsis; }
+.nkh .nk-winbtn { border: 0; padding: 0; background: none; cursor: pointer; flex: none; }
+.nkh .nk-winbtn > .nk-icon { width: 18px; height: 18px; }
+.nkh-fold > .nk-icon { rotate: -90deg; }
+.nkm[data-dir="up"] .nkh-fold > .nk-icon { rotate: 90deg; }   /* 面板往上开时，收起是往下收回线里 */
+
+.nkh-list { flex: 1 1 auto; min-height: 0; overflow: hidden auto; margin: 0 calc(var(--nk-s-3) * -1); padding: 0 var(--nk-s-3); scrollbar-width: none; }
+.nkh-list::-webkit-scrollbar { display: none; }
+.nkh-list[hidden] { display: none; }
+/* 「下面还有」：内容自己往下淡出（遮罩）加样式库的小三角（NekoUI.attachScrollHint）。只在展开播完以后出现，淡入；
+   往上开时最要紧的一行在最下面（紧挨窗台），列表滚在最底下，上面还有东西时上沿同样淡出（--nkm-more-up） */
+@property --nkm-more-up { syntax: "<number>"; inherits: false; initial-value: 0; }
+.nkh-list {
+  -webkit-mask: linear-gradient(to bottom, rgb(0 0 0 / calc(1 - var(--nkm-more-up))) 8px, #000 56px, #000 calc(100% - 56px), rgb(0 0 0 / calc(1 - var(--nkm-more))) calc(100% - 8px));
+          mask: linear-gradient(to bottom, rgb(0 0 0 / calc(1 - var(--nkm-more-up))) 8px, #000 56px, #000 calc(100% - 56px), rgb(0 0 0 / calc(1 - var(--nkm-more))) calc(100% - 8px));
+}
+.nkm[data-state="open"] .nkh-list { transition: --nkm-more var(--nk-t-base) ease, --nkm-more-up var(--nk-t-base) ease; }
+.nkm[data-state="open"] .nkh-list[data-nk-scroll-more="true"] { --nkm-more: 1; }
+.nkm[data-state="open"] .nkh-list[data-nkm-more-up="true"] { --nkm-more-up: 1; }
+.nkh-list .nk-scrollhint__fade { background: none; }
+.nkm:not([data-state="open"]) .nkh-list .nk-scrollhint__fade { opacity: 0; visibility: hidden; transition: none; }
+.nkh-item + .nkh-item { border-top: 1px solid var(--nk-line); }
+.nkh-item { margin: 0 var(--nk-s-2); display: flow-root; }   /* flow-root：卡片的下外边距留在这一行里面，收掉卡片时用的负外边距才不会漏到下一行去 */
+.nkh-item > .nkh-row { margin: 0 calc(var(--nk-s-2) * -1); }
+
+/* ---------- 6. 差事行：行首是一只不带圆底的猫（和窗台上同一只、同样大） ---------- */
+.nkh-row {
+  position: relative; display: flex; align-items: flex-start; gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-2) var(--nk-s-3) var(--nk-s-1);
+  border-radius: var(--nk-r-row);
+  cursor: pointer;
+  outline: none;
+  transition: background-color var(--nk-t-fast) ease;
+}
+.nkh-row[data-link="false"] { cursor: default; }
+/* 悬停：垫一层软底（和语音面板入口行同一种悬停底色） */
+.nkh-row:hover { background: var(--nk-primary-soft); }
+.nkh-row:focus-visible { box-shadow: inset 0 0 0 2px var(--nk-primary-ink); }
+/* 行首的座位：猫从这一格的下沿往上探出来，所以这一格只裁下边（上面留出记号） */
+.nkm-ava { position: relative; flex: none; width: 44px; height: 44px; margin-top: -2px; clip-path: inset(-40px -24px -3px -24px); }
+.nkm-ava > .nkh-perch { position: absolute; left: 0; top: 0; }
+.nkh-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-top: 1px; }
+.nkh-l1 { display: flex; align-items: baseline; gap: var(--nk-s-2); min-height: 21px; }
+.nkh-title { flex: 1; min-width: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 行尾那一格：平时是已用时间，悬停时换成「停下这件事」。宽度一直留着，悬停时标题不会重新截断 */
+.nkh-slot { position: relative; flex: none; min-width: 28px; text-align: right; }
+.nkh-time { font: var(--nk-type-value); font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--nk-ink-2); transition: opacity var(--nk-t-fast) ease; }
+.nkh-stop { position: absolute; right: -4px; top: 50%; translate: 0 -50%; width: 28px !important; height: 28px !important; opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast) ease, background-color var(--nk-t-base), color var(--nk-t-base) !important; }
+.nkh .nkh-stop > .nk-icon { width: 16px; height: 16px; }
+.nkh-row:is(:hover, :focus-within) .nkh-stop { opacity: 1; pointer-events: auto; }
+.nkh-row:is(:hover, :focus-within) .nkh-time { opacity: 0; }
+.nkh .nkh-stop:is(:hover, :focus-visible) { background: var(--nk-danger-soft); color: var(--nk-danger); }
+.nkh .nkh-stop[aria-busy="true"] { opacity: .5; }
+/* 气泡里那一份只是给人看的：不带「停下」 */
+.nkm-bub__page .nkh-stop { display: none; }
+.nkh-l2 { display: flex; align-items: baseline; gap: var(--nk-s-2); min-width: 0; margin-top: 2px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
+.nkh-l2__text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nkh-who { color: var(--nk-ink); font-weight: 500; }
+/* 「谁」很长（插件名）时自己先截断，后面那句状态（第几步）留得住 */
+.nkh-l2__text > .nkh-who { display: inline-block; max-width: 6em; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.nkh-l2 .nk-chip { flex: none; height: 20px; padding: 0 8px; font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track); align-self: center; }
+.nkh-l3 { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: var(--nk-s-1); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
+.nkh-l3 > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nkh-l3 > .nkh-ico { width: 13px; height: 13px; color: var(--nk-icon); }
+.nkh-l3[data-tone="danger"] { color: var(--nk-danger); }
+/* 插件报步数时，第三行换成一条 3px 的细条 */
+.nkh-bar { position: relative; height: 3px; margin: var(--nk-s-2) 0 var(--nk-s-1); border-radius: var(--nk-r-pill); background: var(--nk-line); overflow: hidden; }
+.nkh-bar > i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--nk-lit); }
+/* 排队、已取消：整行的字用最淡的一档 */
+.nkh-row:is([data-status="queued"], [data-status="cancelled"]) :is(.nkh-title, .nkh-l2, .nkh-who, .nkh-l3) { color: var(--nk-ink-3); }
+.nkh-row:is([data-status="queued"], [data-status="cancelled"]) :is(.nkh-who, .nkh-title) { font-weight: 400; }
+
+/* ---------- 7. 问答卡（面板里唯一的卡）和问话那一块 ----------
+   问话那一块（.nkh-askbox）由 static/app/app-nekopower-ask.js 的 NekoPowerAsk.render({ look: 'nk' }) 画，
+   在气泡里和问答卡里是同一个节点，挪来挪去；字色按卡片的那一组，挪的时候不变色 */
+.nkh-ask { margin: 0 0 var(--nk-s-3); padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4); }
+.nkh-askbox {
+  --nk-ink: var(--nk-ink-ice); --nk-ink-2: var(--nk-ink-ice-2); --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base); --nk-tonal-ink: var(--nk-primary-ink-base);
+  --nk-surface-1: var(--nk-glass-raise);   /* 卡片在面板的玻璃里，按钮的底跟着玻璃走；气泡里也按这一份 */
+  color: var(--nk-ink);
+  display: flex; flex-direction: column;
+}
+.nkh-ask__q { margin: 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-ask__q[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--nkh-clamp, 2); overflow: hidden; }
+.nkh-ask__sub { margin-top: var(--nk-s-1); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); overflow-wrap: anywhere; }
+.nkh-ask__sub[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+.nkh-ask__acts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); margin-top: var(--nk-s-3); }
+.nkh .nkh-ask__acts .nk-btn, .nkh .nkh-ask__reply .nk-btn { letter-spacing: calc(var(--nk-ls, 1) * .06em); padding: 0 12px; max-width: 100%; }
+.nkh .nkh-ask__acts .nk-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 拒绝（和「不要」）：只有字，退到这一排的最右边 */
+.nkh-ask__acts .nkh-deny { margin-left: auto; }
+.nkh-ask__reply { display: flex; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }
+.nkh-ask__reply .nk-field { flex: 1; width: auto; min-width: 0; }
+.nkh-ask__status { margin-top: var(--nk-s-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
+.nkh-ask__status:empty { display: none; }
+.nkh-ask__status[data-tone="danger"] { color: var(--nk-danger); }
+.nkh-ask__status[data-tone="ok"] { color: var(--nk-ok); }
+/* 改她自己设置的问话：改哪一项、风险、改前改后 */
+.nkh-ask__meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nk-s-1) var(--nk-s-2); margin-top: var(--nk-s-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
+.nkh-ask__meta b { font-weight: 500; color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-ask__risk { padding: 0 8px; border-radius: var(--nk-r-pill); background: var(--nk-warn-soft); color: var(--nk-warn); }
+.nkh-ask__risk[data-setting-risk="persona"] { background: var(--nk-danger-soft); color: var(--nk-danger); }
+.nkh-ask__warns { display: flex; flex-direction: column; gap: var(--nk-s-1); margin-top: var(--nk-s-2); }
+.nkh-ask__warn { position: relative; padding-left: 14px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-ask__warn::before { content: ""; position: absolute; left: 2px; top: .55em; width: 6px; height: 6px; border-radius: 50%; background: var(--nk-warn); }
+.nkh-ask__diffs { display: flex; flex-direction: column; gap: var(--nk-s-1); max-height: 150px; overflow: auto; margin-top: var(--nk-s-2); padding: var(--nk-s-2) var(--nk-s-3); border-radius: var(--nk-r-row); background: var(--nk-primary-soft); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink); }
+.nkh-ask__diffs[hidden] { display: none; }
+.nkh-ask__diffs .nkh-ask__diffv { font-family: var(--nk-font-mono); letter-spacing: 0; white-space: pre-wrap; word-break: break-word; color: var(--nk-ink-2); }
+/* 回答了：被点的那颗是点亮的样子（选中了：点亮的底、点亮上的字色，底下留着原来的底，晴窗里渐变从左边铺过来时右边不是空的）；
+   同一组别的回答淡到四成；整块不再接受点击；打字的输入框不能再改（字留着，不变淡） */
+.nkh-askbox[data-answered="true"] { pointer-events: none; }
+:root .nkh-askbox .nk-btn.is-chosen { color: var(--nk-on-lit); background-image: var(--nk-lit); background-origin: border-box; border-color: transparent; box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow); }
+.nkh-askbox[data-answered="true"] .nk-btn:not(.is-chosen) { opacity: .4; }
+.nkh-askbox[data-answered="true"] .nk-field input { caret-color: transparent; }
+/* 手下的小猫问话（子问话）：一只一行，正在问的那一只下面展开它的问答卡 */
+.nkh-subs { display: flex; flex-direction: column; gap: 2px; margin: calc(var(--nk-s-1) * -1) 0 var(--nk-s-3) 56px; }
+.nkh-sub { position: relative; display: flex; align-items: center; gap: var(--nk-s-2); min-height: 32px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); border-radius: var(--nk-r-row); outline: none; }
+.nkh-sub[data-open="false"] { cursor: pointer; }
+.nkh-sub[data-open="false"]:hover { background: var(--nk-primary-soft); }
+.nkh-sub:focus-visible { box-shadow: inset 0 0 0 2px var(--nk-primary-ink); }
+.nkh-sub__ava { position: relative; flex: none; width: 24px; height: 24px; }
+.nkh-sub__ava .nkh-cat { width: 24px; height: 24px; filter: var(--nkh-cat-outline-sm); --nkh-cat-sprite: 32px; --nkh-cat-x: -4px; --nkh-cat-y: -5px; }
+.nkh-sub__text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nkh-sub > .nk-icon { width: 16px; height: 16px; color: var(--nk-ink-2); }
+.nkh-sub[data-open="true"] > .nk-icon { rotate: 90deg; }
+.nkh-subs .nkh-ask { margin: 2px 0 var(--nk-s-1); }
+/* 差事变了时的那一下（脚本 rebuild）：留在原地收掉的旧东西不接鼠标；旧字、旧记号、旧姿态叠在新的上面淡出；旧节点的暂存处看不见 */
+.nkh-main, .nkh-head__text, .nkh-foot { position: relative; }
+.nkm-ghost, .nkm-ghost *, .nkm-xfade { pointer-events: none !important; }
+.nkm-hold { position: absolute; inset: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+.nkh-head__text > .nkm-xfade { white-space: nowrap; }
+
+/* ---------- 8. 插件内容（插件的界面以页签挂在面板里，static/app/app-plugin-views.js） ---------- */
+.nkh-tabs-slot { flex: none; }
+.nkh-tabs-slot:empty { display: none; }
+.nkh-content-slot { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin: 0 calc(var(--nk-s-3) * -1); }
+.nkh-content-slot[hidden] { display: none; }
+
+/* ---------- 9. 最下面一行 ---------- */
+.nkh-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-2); min-height: 52px; margin: 0 var(--nk-s-2); border-top: 1px solid var(--nk-line); }
+.nkh-open { display: inline-flex; align-items: center; gap: var(--nk-s-1); margin-left: calc(var(--nk-s-2) * -1); padding: 6px var(--nk-s-2); border: 0; background: none; border-radius: var(--nk-r-row); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); cursor: pointer; transition: background-color var(--nk-t-fast) ease; }
+/* 字长的语言（俄语、日语）放不下时不折成两行：「打开」这一边先让，尾巴省略号，悬停看全；「全部停下」不缩 */
+.nkh-open { min-width: 0; white-space: nowrap; }
+.nkh-open > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nkh-open > .nk-icon { flex: none; width: 16px; height: 16px; color: var(--nk-ink-2); }
+.nkh-open:hover { background: var(--nk-primary-soft); }
+.nkh-open:active { scale: var(--nk-press-sm, .97); }
+.nkh-open:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--nk-primary-ink); }
+.nkh .nkh-stopall { flex: none; white-space: nowrap; color: var(--nk-ink-2); margin-right: calc(var(--nk-s-2) * -1); }
+.nkh .nkh-stopall:hover, .nkh .nkh-stopall:focus-visible { color: var(--nk-danger); background: var(--nk-danger-soft); }
+
+/* ---------- 10. 气泡（全场只有一个，挪过去，不关了再开） ----------
+   一个零大小的容器 .nkm-bub 带着几个登记过的数字：框在哪（--bx/--by）、多大（--bw/--bh）、尾巴尖在哪（--tx）、
+   出来了多少（--bv，0 到 1）、尾巴还剩多少（--bt）、有多像问答卡（--bcard）、描边的金光还剩多少（--bglow，星辉）。
+   框、卡片底、投影是三片没有子内容的装饰层，直接按这几个数摆位置和大小（总纲允许的那一种例外）；
+   里面的内容一页一页叠着，各自只动 transform 和透明度（--pv），换猫时交叉淡变。
+   出来的方式：--nkm-bub-cut 是 0（晴窗）时浮起（--nkm-bub-rise）加淡入；是 1（星辉）时深色的玻璃不做透明度淡入淡出
+   （浅色桌面上会发灰），改成从尾巴那一头裁出来，投影跟着同一条线裁。算式里两种写在一起，主题只给这两个数 */
+@property --bx { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --by { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --bw { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --bh { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --tx { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --bv { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --bt { syntax: "<number>"; inherits: true; initial-value: 1; }
+@property --bcard { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --bglow { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --bgone { syntax: "<number>"; inherits: true; initial-value: 0; }   /* 气泡的玻璃退掉了多少（变成问答卡的最后一下：卡片底下是面板的玻璃） */
+@property --pv { syntax: "<number>"; inherits: false; initial-value: 0; }
+.nkm-bub {
+  position: absolute; left: 0; top: 0; width: 0; height: 0; --bsign: 1;
+  --bdy: calc((1 - var(--bv)) * var(--nkm-bub-rise) * var(--bsign));
+  --bfade: calc(1 - (1 - var(--bv)) * (1 - var(--nkm-bub-cut)));                      /* 晴窗：出来了多少就多浓；星辉：一直是 1 */
+  --bclip: calc((1 - var(--bv)) * 100% * var(--nkm-bub-cut));                          /* 星辉：从尾巴那一头裁掉多少 */
+  --bcut-on: calc(var(--nkm-bub-cut) * 1px);                                           /* 晴窗不裁：四边各留出投影那么多 */
+}
+.nkm-bub[data-place="below"] { --bsign: -1; }
+.nkm-bub[data-shown="false"] { visibility: hidden; }
+/* 气泡的几层一直放在自己的合成层上：动画开始、结束时浏览器不换画法（字和渐变的抗锯齿不会在落定那一下变一变） */
+.nkm-bub > * { will-change: transform, opacity; }
+.nkm-bub__shade, .nkm-bub__glass, .nkm-bub__card {
+  position: absolute; left: var(--bx); top: calc(var(--by) + var(--bdy)); width: var(--bw); height: var(--bh);
+  border-radius: var(--nk-r-card); pointer-events: none;
+}
+.nkm-bub__shade {
+  box-shadow: var(--nk-shadow-2); opacity: calc(var(--bfade) * (1 - var(--bgone)));
+  clip-path: inset(calc(var(--bclip) - 40px * (1 - var(--nkm-bub-cut))) -40px -40px -40px);
+}
+.nkm-bub__glass {
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-lit-a) calc(var(--bglow) * 100%), var(--nk-line-strong));
+  box-shadow: 0 0 calc(var(--bglow) * 10px) color-mix(in srgb, var(--nk-lit-a) calc(var(--bglow) * 60%), transparent);
+  opacity: calc(var(--bfade) * (1 - var(--bgone)));
+  clip-path: inset(calc(var(--bclip) - 12px * (1 - var(--nkm-bub-cut))) -12px -12px -12px round var(--nk-r-card));
+}
+.nkm-bub__glass.nk-glass--sky { position: absolute; }
+.nkm-bub__card {
+  background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  opacity: calc(var(--bfade) * var(--bcard));
+  clip-path: inset(calc(var(--bclip) - 2px * (1 - var(--nkm-bub-cut))) -2px -2px -2px round var(--nk-r-card));
+}
+.nkm-bub[data-place="below"] .nkm-bub__shade { clip-path: inset(-40px -40px calc(var(--bclip) - 40px * (1 - var(--nkm-bub-cut))) -40px); }
+.nkm-bub[data-place="below"] .nkm-bub__glass { clip-path: inset(-12px -12px calc(var(--bclip) - 12px * (1 - var(--nkm-bub-cut))) -12px round var(--nk-r-card)); }
+.nkm-bub[data-place="below"] .nkm-bub__card { clip-path: inset(-2px -2px calc(var(--bclip) - 2px * (1 - var(--nkm-bub-cut))) -2px round var(--nk-r-card)); }
+/* 尾巴：气泡在猫头上方时朝下，在猫下方时朝上 */
+.nkm-bub__tail {
+  position: absolute; left: 0; top: 0; width: 12px; height: 12px; pointer-events: none;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  background: var(--nk-sky-b);
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-lit-a) calc(var(--bglow) * 100%), var(--nk-line-strong)); border-top: 0; border-left: 0;
+  border-bottom-right-radius: 3px;
+  transform: translate(calc(var(--bx) + var(--tx) - 6px), calc(var(--by) + var(--bh) + var(--bdy) - 6px - var(--nk-stroke))) rotate(45deg) scale(var(--bt));
+  opacity: calc(min(1, var(--bv) * (1 + 5 * var(--nkm-bub-cut))) * (1 - var(--bgone)));
+}
+.nkm-bub[data-place="below"] .nkm-bub__tail {
+  background: var(--nk-sky-a);
+  transform: translate(calc(var(--bx) + var(--tx) - 6px), calc(var(--by) + var(--bdy) - 6px + var(--nk-stroke))) rotate(225deg) scale(var(--bt));
+}
+.nkm-bub__page {
+  position: absolute; left: 0; top: 0;
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4);
+  border: var(--nk-stroke) solid transparent;   /* 和问答卡一样用一圈透明的边（浏览器会把它按整像素取），变成卡片时字一个像素都不挪 */
+  transform: translate(var(--bx), calc(var(--by) + var(--bdy) - var(--bcard) * var(--btitle, 0px)));
+  opacity: calc(var(--pv) * var(--bfade));
+  clip-path: inset(calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px -4px -4px);
+}
+.nkm-bub[data-place="below"] .nkm-bub__page { clip-path: inset(-4px -4px calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px); }
+.nkm-bub__page > .nkh-bubble__title { opacity: calc(1 - var(--bcard)); }
+.nkh-bubble__title { font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: var(--nk-s-1); }
+.nkh-bubble__title b { font-weight: 500; color: var(--nk-ink); }
+.nkh-bubble__say { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-bubble__more { margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); }
+.nkh-bubble__more li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nkm-bub__page .nkh-row { padding: 0; cursor: default; }
+.nkm-bub__page .nkh-row:hover { background: none; }
+.nkm-bub__page .nkm-ava { display: none; }
+
+/* =====================================================================
+   11. 壳：星、窗台上的猫、一个会变形的壳
+   ===================================================================== */
+.nkm { position: absolute; width: 0; height: 0; touch-action: none; --nkm-sill-h: 6px; }
+.nkm[hidden] { display: none; }
+.nkm.is-dragging, .nkm.is-dragging * { cursor: grabbing !important; }
+
+/* 窗台上的猫：这一层的下沿就是窗台条的上沿，猫往下钻就被它裁掉（像躲到窗台后面）。
+   这一层压在壳上面：往上开时壳从猫身后长上去，猫还看得见 */
+.nkm-sill { position: absolute; left: 0; bottom: 0; width: 0; height: 0; z-index: 3; clip-path: inset(-120px -600px calc(var(--nkm-sill-h) * .5) -60px); }
+.nkm-seat { position: absolute; bottom: -2px; translate: -50% 0; cursor: pointer; border-radius: var(--nk-r-row); }
+.nkm-seat:focus { outline: none; }
+.nkm-seat:focus-visible { box-shadow: 0 0 0 2px var(--nk-primary-ink); }
+/* 收起态的记号：浮在猫头顶上方，像游戏里角色头上的提示。每个座位头顶那一块是自己的，不和邻座打架；
+   单独一层压在所有猫上面。合并插件座位的件数也放在这里，和记号并排。过渡时这一层跟着自己的猫一起动 */
+.nkm-tag { position: absolute; z-index: 200; bottom: var(--nkm-tag-y, 42px); translate: -50% 0; display: flex; align-items: center; gap: 2px; pointer-events: none; }
+.nkm-tag > .nkh-mark { position: relative; right: auto; bottom: auto; top: auto; }
+.nkm-tag > .nkh-count { position: relative; right: auto; bottom: auto; }
+.nkm[data-state="open"] .nkm-sill { visibility: hidden; }
+
+/* 壳：只有一个。收起时它是那条 6px 高的窄玻璃条（宽度跟着猫走），展开时它是面板；过渡就是它的范围和圆角连续地变。
+   面板（玻璃和里面的内容）一直按展开后的大小排好，看得见的那一块由 clip-path 定；描边是一层 SVG 的 rect，跟着同样几个数走，
+   粗细从头到尾不变；投影是一片没有子内容的装饰层，也跟着这几个数。脚本只播这几个登记过的数字（总纲 3.4）：
+   --nkm-it / -ir / -ib / -il：壳的四条边离面板那个盒子的四边各缩进多少；--nkm-rad：圆角（实际用的 --nkm-r 再按壳的高和宽封顶）。
+   往下开：上沿不动，下沿往下走；往上开：下沿不动，上沿往上走。星一直压在窗台那条边上，不动 */
+@property --nkm-it { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --nkm-ir { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --nkm-ib { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --nkm-il { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --nkm-rad { syntax: "<length>"; inherits: true; initial-value: 3px; }
+@property --nkm-shade { syntax: "<number>"; inherits: true; initial-value: 0; }   /* 投影有多浓 */
+@property --nkm-gold { syntax: "<number>"; inherits: true; initial-value: 0; }    /* 星辉：金线从星出发走了整圈的多少 */
+@property --nkm-gold-a { syntax: "<number>"; inherits: true; initial-value: 0; }  /* 星辉：金线有多亮（余辉慢慢暗回平时的线色） */
+@property --nkm-front-b { syntax: "<number>"; inherits: true; initial-value: 0; } /* 晴窗：长出去的那条前沿上的柔光（下沿 / 上沿） */
+@property --nkm-front-x { syntax: "<number>"; inherits: true; initial-value: 0; } /* 晴窗：往旁边铺开时，左右两头的柔光 */
+.nkm-panelwrap {
+  position: absolute; z-index: 2; width: var(--nkm-w, 320px); height: var(--nkm-h, 0px);
+  --nkm-r: min(var(--nkm-rad), calc((var(--nkm-h, 0px) - var(--nkm-it) - var(--nkm-ib)) / 2), calc((var(--nkm-w, 320px) - var(--nkm-il) - var(--nkm-ir)) / 2));
+}
+.nkm[data-dir="down"] .nkm-panelwrap { top: calc(var(--nkm-sill-h) * -.5); }
+.nkm[data-dir="up"] .nkm-panelwrap { bottom: calc(var(--nkm-sill-h) * -.5); }
+.nkm-panel {
+  left: 0; top: 0;
+  border-color: transparent !important;   /* 面板自己不画描边：描边只有 .nkm-edge 那一条 */
+  clip-path: inset(var(--nkm-it) var(--nkm-ir) var(--nkm-ib) var(--nkm-il) round var(--nkm-r));
+}
+.nkm[data-dir="up"] .nkh-panel { top: auto; bottom: 0; }
+/* 往上开时玻璃的渐变也倒过来：靠窗台那一头始终是同一种颜色，收起时的那一条不会因为方向变而换色 */
+.nkm[data-dir="up"] .nkm-panel.nk-glass--sky { background: linear-gradient(0deg, var(--nk-sky-a) 20%, var(--nk-sky-b) 90%); }
+/* 收起时面板里的东西都不在（窗台条上只看得见玻璃）；过渡里由脚本逐个淡入淡出 */
+.nkm[data-state="closed"] .nkm-panel > :not(.nkm-front) { visibility: hidden; }
+.nkm-shade {
+  position: absolute; top: var(--nkm-it); right: var(--nkm-ir); bottom: var(--nkm-ib); left: var(--nkm-il);
+  border-radius: var(--nkm-r); box-shadow: var(--nk-shadow-2); opacity: var(--nkm-shade); pointer-events: none;
+}
+.nkm-edge { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.nkm-edge rect {
+  --nkm-ew: calc(var(--nkm-w, 320px) - var(--nkm-il) - var(--nkm-ir) - var(--nk-stroke));
+  --nkm-eh: calc(var(--nkm-h, 0px) - var(--nkm-it) - var(--nkm-ib) - var(--nk-stroke));
+  --nkm-er: max(0px, calc(var(--nkm-r) - var(--nk-stroke) / 2));
+  x: calc(var(--nkm-il) + var(--nk-stroke) / 2); y: calc(var(--nkm-it) + var(--nk-stroke) / 2);
+  width: max(0px, var(--nkm-ew)); height: max(0px, var(--nkm-eh)); rx: var(--nkm-er); ry: var(--nkm-er);
+  fill: none;
+}
+.nkm-edge__base { stroke: var(--nk-line-strong); stroke-width: var(--nk-stroke); }
+/* 星辉的金线：就是同一条边亮起来。虚线只有一段，中点压在星上，从星往两边一起长，在对面合上（整圈周长按圆角矩形算）。
+   晴窗里 --nkm-gold-a 一直是 0，看不见 */
+.nkm-edge__gold {
+  stroke: var(--nk-lit-a); stroke-width: 2; stroke-linecap: butt; opacity: var(--nkm-gold-a);
+  filter: drop-shadow(0 0 3px var(--nk-lit-a));
+  --nkm-per: calc(2 * (var(--nkm-ew) + var(--nkm-eh)) - 1.7168 * var(--nkm-er));
+  --nkm-star-at: calc(var(--nkm-star-x) - var(--nkm-il) - var(--nk-stroke) / 2 - var(--nkm-er));   /* 往下开：星在上边上，离路径起点（左上角圆角之后）多远 */
+  stroke-dasharray: calc(var(--nkm-gold) * var(--nkm-per)) calc((1 - var(--nkm-gold)) * var(--nkm-per) + .01px);
+  stroke-dashoffset: calc(var(--nkm-gold) * var(--nkm-per) / 2 - var(--nkm-star-at));
+}
+.nkm[data-dir="up"] .nkm-edge__gold {
+  /* 往上开：星在下边上。路径顺时针：上边、右边、下边（从右往左）、左边 */
+  --nkm-star-at: calc(2 * var(--nkm-ew) + var(--nkm-eh) - 1.8584 * var(--nkm-er) - (var(--nkm-star-x) - var(--nkm-il) - var(--nk-stroke) / 2));
+}
+/* 晴窗：长出去的那条前沿带一道柔光（nk-wash 的语汇）。在面板里面，被壳裁着，所以只在壳里亮。星辉里 --nk-wash-front-a 是 0 */
+.nkm-front { position: absolute; left: 0; top: 0; pointer-events: none; }
+.nkm-front--b {
+  width: 100%; height: 40px; margin-top: calc(var(--nk-stroke) * -1);
+  background: linear-gradient(to bottom, transparent, rgb(255 255 255 / calc(var(--nk-wash-front-a) * .9)));
+  transform: translateY(calc(var(--nkm-h, 0px) - var(--nkm-ib) - 40px)); opacity: var(--nkm-front-b);
+}
+.nkm[data-dir="up"] .nkm-front--b {
+  background: linear-gradient(to top, transparent, rgb(255 255 255 / calc(var(--nk-wash-front-a) * .9)));
+  transform: translateY(var(--nkm-it));
+}
+.nkm-front--r, .nkm-front--l { height: 100%; width: var(--nk-wash-front-w, 48px); margin-top: calc(var(--nk-stroke) * -1); opacity: var(--nkm-front-x); }
+.nkm-front--r {
+  background: radial-gradient(closest-side at 100% 50%, rgb(255 255 255 / var(--nk-wash-front-a)), transparent);
+  transform: translateX(calc(var(--nkm-w, 320px) - var(--nkm-ir) - var(--nk-wash-front-w, 48px) - var(--nk-stroke)));
+}
+.nkm-front--l {
+  background: radial-gradient(closest-side at 0 50%, rgb(255 255 255 / var(--nk-wash-front-a)), transparent);
+  transform: translateX(calc(var(--nkm-il) - var(--nk-stroke)));
+}
+/* 改宽度：展开后鼠标放到面板左右边缘出现左右箭头 */
+.nkm-grip { position: absolute; top: 18px; bottom: 18px; width: 12px; z-index: 6; cursor: ew-resize; }
+.nkm-grip--l { left: -6px; } .nkm-grip--r { right: -6px; }
+.nkm:not([data-state="open"]) .nkm-grip { display: none; }
+.nkm[data-state="closed"] .nkm-panel { cursor: grab; }
+
+/* 星：窗台左端，压在窗台那条边上；展开和收起的开关就是它 */
+.nkm-star {
+  position: absolute; z-index: 5; left: -14px; top: -14px; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
+  background: none; cursor: pointer; outline: none;
+}
+.nkm-star::after {
+  content: ""; position: absolute; inset: 4px; pointer-events: none;
+  background: var(--nk-star-corner);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
+  scale: var(--nk-star-scale);
+}
+/* 星外面一圈很淡的玻璃色晕：白桌面上粉星、深桌面上金星都立得住 */
+.nkm-star::before {
+  content: ""; position: absolute; inset: 7px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--nk-sky-a) 70%, transparent), transparent);
+}
+.nkm-star:hover::after { filter: var(--nk-hover); }
+.nkm-star:active::after { scale: calc(var(--nk-star-scale) * var(--nk-press-sm)); }
+.nkm-star:focus-visible { box-shadow: 0 0 0 2px var(--nk-primary-ink); }
+/* NekoUI.flash(星)：样式库通用的「刚刚被点亮」规则是给底色点亮的东西的（铺渐变、过曝），星是个透明的按钮，这里把那几条压掉，
+   动的是星本身（晴窗 nk-twinkle 转四分之一圈，星辉 nk-starburst 迸星芒）和旁边散开的小星点（nk-sparks，晴窗里是 none） */
+.nkm .nkm-star.is-just-lit { background-image: none !important; filter: none !important; box-shadow: none !important; animation: none !important; }
+.nkm .nkm-star.is-just-lit::after { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) backwards; }   /* 播完不留 filter：和静止时画法一样 */
+.nkm .nkm-star.is-just-lit::before {
+  inset: -8px; border-radius: 0; background: var(--nk-star);
+  opacity: calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)));
+  --nkm-spark-at: calc(6px + var(--nk-spark) * var(--nk-spark-reach));
+  -webkit-mask:
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.8) calc(50% + var(--nkm-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .7) calc(50% + var(--nkm-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.5) calc(50% + var(--nkm-spark-at) * -.86) / 6px 6px no-repeat;
+          mask:
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.8) calc(50% + var(--nkm-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .7) calc(50% + var(--nkm-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.5) calc(50% + var(--nkm-spark-at) * -.86) / 6px 6px no-repeat;
+  animation-name: var(--nk-spark-fx, none); animation-duration: var(--nk-t-glow);
+  animation-timing-function: cubic-bezier(.1, .7, .3, 1); animation-fill-mode: backwards;
+}
+
+/* 星辉：猫到位那一下的金光和小星点（nk-flare / nk-sparks 的同一套算式，数字变量由脚本播；晴窗里 --nk-flare-gain 等是 0，看不见） */
+.nkm-flare { position: absolute; left: 50%; top: 52%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; pointer-events: none; z-index: -1;
+  /* 外圈金光照 nk-flare 的算式散开；浓度按剩下的平方收，散到外面时已经淡了，不在深靛上留一圈发浑的褐色 */
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent),
+              0 0 calc(var(--nk-flare) * 22px) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * 70%), transparent);
+}
+.nkm-sparks { position: absolute; left: 50%; top: 45%; width: 64px; height: 64px; margin: -32px 0 0 -32px; pointer-events: none; background: var(--nk-star); z-index: 3;
+  opacity: calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)));
+  --nkm-spark-at: calc(14px + var(--nk-spark) * var(--nk-spark-reach));
+  -webkit-mask:
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .9) calc(50% + var(--nkm-spark-at) * -.5) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.85) calc(50% + var(--nkm-spark-at) * -.35) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .35) calc(50% + var(--nkm-spark-at) * .9) / 6px 6px no-repeat;
+          mask:
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .9) calc(50% + var(--nkm-spark-at) * -.5) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * -.85) calc(50% + var(--nkm-spark-at) * -.35) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nkm-spark-at) * .35) calc(50% + var(--nkm-spark-at) * .9) / 6px 6px no-repeat;
+}
+/* 星辉：猫闪成一点星光消失时留下的那一点（「闪现」用） */
+.nkm-glint { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; pointer-events: none; z-index: 3; background: var(--nk-star); opacity: 0;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat; filter: drop-shadow(0 0 4px var(--nk-star)); }
+/* 星辉「流光」：猫收成的那一点光，沿一条短弧线走到自己那一行，后面拖两颗渐小渐淡的光点。中间那一点白是光芯，外面是点亮的金 */
+.nkm-mote { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; pointer-events: none; opacity: 0;
+  background: radial-gradient(closest-side, #fff 0, var(--nk-lit-a) 45%, color-mix(in srgb, var(--nk-lit-a) 0%, transparent) 100%);
+  border-radius: 50%; filter: drop-shadow(0 0 5px var(--nk-lit-a)); }
+.nkm-mote--trail { scale: .7; }
+.nkm-mote--trail2 { scale: .45; }
+/* 星辉里猫到位那一下的过曝：数字变量 --nk-flare 由脚本播，平时是 0（晴窗 --nk-flare-gain 是 0，不变亮） */
+:is(.nkm-seat, .nkm-ava) > .nkh-perch { filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))); transform-origin: 50% 60%; }
+
+/* 「跳过去」的猫、「流光」的光点：飞在最上面（播完就摘） */
+.nkm-fly { position: absolute; z-index: 7; left: 0; top: 0; }
+
+/* 气泡层 */
+.nkm-bubbles { position: absolute; z-index: 8; left: 0; top: 0; }
+
+/* 晴窗那道斜光：样式库的 nk-shell-enter 把光画在宽 60% 的一块上，面板高而窄时这一块的左下角正好落在光最亮的地方，
+   扫过去会拖出一道硬边。这里沿用它的数字变量（--nk-sheen 由同一个 nk-sheen 动画播）和亮度（--nk-sheen-a），
+   只把光铺在三倍宽的一块上，两头都是透明的：又宽又淡，没有边 */
+.nkm-panel.nk-shell-enter::after {
+  background: linear-gradient(105deg, transparent 32%, rgb(255 255 255 / var(--nk-sheen-a, 0)) 50%, transparent 68%)
+    calc((1 - var(--nk-sheen)) * 150% - 25%) 0 / 300% 100% no-repeat;   /* 走完时整道光已经出了面板（斜着的那一截也出去了），摘掉类名时不跳 */
+}
+
+/* 回答、停下以后要收掉的那一行：刚才鼠标停在它上面，悬停的样子钉住，跟着这一行一起淡出（不在挪走的那一帧没了） */
+.nkh-row.is-hover { background: var(--nk-primary-soft); }
+.nkh-row.is-hover .nkh-stop { opacity: 1; }
+.nkh-row.is-hover .nkh-time { opacity: 0; }
+.nkh .nkh-stop.is-hover { background: var(--nk-danger-soft); color: var(--nk-danger); }
+.nkh .nkh-stopall.is-hover { color: var(--nk-danger); background: var(--nk-danger-soft); }
+
+/* 回答了问话、停下了一件事以后，别的行会移到没动过的鼠标底下：鼠标真的动了之前，这些行不出悬停的样子（脚本在 .nkm 上挂 data-still） */
+/* 键盘焦点在这一行里时不压：Tab 到「停下」那颗按钮上，它得看得见 */
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) { background: transparent; }
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) .nkh-stop { opacity: 0; pointer-events: none; }
+.nkm[data-still="true"] .nkh-row:hover:not(:focus-within) .nkh-time { opacity: 1; }
+
+/* ---------- 12. 独立窗口（/agenthud，现在没有地方打开它）：面板铺满窗口，没有星、窗台、收起和拖动 ---------- */
+body.agent-hud-standalone-page #agent-task-hud { inset: 0 !important; width: auto !important; height: auto !important; }
+.nkm[data-standalone="true"] :is(.nkm-star, .nkm-sill, .nkm-grip, .nkm-edge, .nkm-shade) { display: none; }
+.nkm[data-standalone="true"] .nkm-panel { border-radius: 0; clip-path: none; }
+.nkm[data-standalone="true"] .nkh-head { cursor: default; -webkit-app-region: drag; }
+.nkm[data-standalone="true"] .nkh-head button { -webkit-app-region: no-drag; }
+
+/* 系统开了「减少动效」：全部直接到位（脚本那边不播过渡，这里把悬停、淡入淡出这些 CSS 过渡和点亮那一下也收掉） */
+@media (prefers-reduced-motion: reduce) {
+  #agent-task-hud, #agent-task-hud *, #agent-task-hud *::before, #agent-task-hud *::after { transition: none !important; animation: none !important; }
+}
