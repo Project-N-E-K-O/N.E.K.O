@@ -320,8 +320,11 @@ async def test_task_query_receipts_reach_the_judge_without_blocking_separate_aut
 
 @pytest.mark.parametrize(("user_text", "reply_text", "lang"), [
     ("Only check the task ledger. Turn off subtitles.", "I'll turn off subtitles.", "en"),
+    ("Only check the task ledger but please turn off subtitles.", "I'll turn off subtitles.", "en"),
+    ("Only check the task ledger and turn off subtitles.", "I'll turn off subtitles.", "en"),
     ("Could you turn off subtitles? Only check the task ledger.", "I'll turn off subtitles.", "en"),
     ("只查台账。关闭字幕。", "好，我这就关闭字幕。", "zh"),
+    ("只查台账并关闭字幕。", "好，我这就关闭字幕。", "zh"),
 ])
 async def test_read_only_ledger_does_not_hide_independent_settings(server, hosts, tmp_path, user_text, reply_text, lang):
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "turn off subtitles", "scope": "settings"}])
@@ -362,11 +365,15 @@ async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, 
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
-@pytest.mark.parametrize("user_text", ["停掉 {id}，别派新的任务。", "Stop {id}; do not dispatch any new tasks."])
+@pytest.mark.parametrize(("user_text", "promised_stop"), [
+    ("停掉 {id}，别派新的任务。", "停掉天气任务"),
+    ("把 {id} 停掉，别派新的任务。", "把天气任务停掉"),
+    ("Stop {id}; do not dispatch any new tasks.", "Stop the weather task"),
+])
 @pytest.mark.parametrize("action", ["stop", "new", "unrelated_promise"])
-async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_path, user_text, action):
+async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_path, user_text, promised_stop, action):
     _weather(server)
-    task = "查找另一份材料" if action == "unrelated_promise" else "停掉天气任务"
+    task = "查找另一份材料" if action == "unrelated_promise" else promised_stop
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": task, "scope": "external"}])
     llm.under_way = [{"does": "new" if action == "new" else "stop", "items": [1], "named": True}]
     host = _host(hosts, tmp_path, server, llm)
@@ -385,6 +392,52 @@ async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_p
         assert result.receipt is None
         assert (await host.ledger.get(item.id)).status == "working"
         assert await outbox(host) == []
+    assert [row.id for row in await host.ledger.select(lanlan_name="Lan")] == [item.id]
+    assert server.run_requests == []
+
+
+@pytest.mark.parametrize("does", ["stop", "new"])
+async def test_pending_stop_only_never_announces_a_dispatch(server, hosts, tmp_path, monkeypatch, does):
+    monkeypatch.setattr("config.nekopower_settings.DISPATCH_FIRST_ROUND_SECONDS", 0.01)
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "停掉天气任务", "scope": "external"}])
+    llm.under_way = [{"does": does, "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    item, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch",
+    )
+    await host.ledger.transition(item.id, "working", route="plugin", plugin_id="weather", entry_id="today")
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    first_round = host.brain._first_round
+    pending = None
+
+    async def wait_for_release(*args, **kwargs):
+        nonlocal pending
+        pending = asyncio.current_task()
+        entered.set()
+        await release.wait()
+        return await first_round(*args, **kwargs)
+
+    monkeypatch.setattr(host.brain, "_first_round", wait_for_release)
+    result = await _check(host, f"停掉 {item.id[:6]}，别派新的任务。", "我这就让它停下。", external_intent=0.9)
+    await asyncio.wait_for(entered.wait(), 2)
+    assert result.receipt.kind == "received"
+    assert result.action == ""
+    assert await outbox(host) == []
+
+    release.set()
+    receipt = await asyncio.wait_for(pending, 3)
+    if does == "stop":
+        assert receipt.kind == "stopped"
+        await wait_until(lambda: outbox(host, "receipt"), what="the final stop receipt")
+        (event,) = await outbox(host)
+        assert event.payload["receipt"] == "stopped"
+        assert (await host.ledger.get(item.id)).status == "cancelled"
+    else:
+        assert receipt.reason == "no_dispatch_requested"
+        assert await outbox(host) == []
+        assert (await host.ledger.get(item.id)).status == "working"
     assert [row.id for row in await host.ledger.select(lanlan_name="Lan")] == [item.id]
     assert server.run_requests == []
 

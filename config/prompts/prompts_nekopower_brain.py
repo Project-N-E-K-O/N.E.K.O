@@ -1809,13 +1809,16 @@ TURN_CHECK_TASK_QUERY_CONTEXT = {
 # Explicit boundaries on task capability and ledger queries. Keep the host's
 # normal dispatch available for polite requests and multiple distinct clauses.
 TURN_CHECK_LOOKUP_ONLY_PATTERNS = (
-    r"只是問功能|只是问功能|只問能不能|只问能不能|只問能力|只问能力|只確認能力|只确认能力|只想打聽|只想打听|只讀台帳|只读台账|只查台帳|只查台账|只想確認任務台帳|只想确认任务台账",
-    r"\b(?:capability question only|only asking (?:what|whether|if)|only check (?:the )?(?:task )?ledger|read the ledger only|just checking capability)\b",
-    r"可否だけ|できるかだけ|台帳を確認するだけ|進捗だけ",
-    r"가능한지만|가능 여부만|진행 상황만|원장만",
-    r"только (?:вопрос о возможности|уточняю возможность|проверь журнал|проверить статус)",
-    r"solo (?:quiero saber si|consulta de capacidad|consulta el registro|revisa el estado)",
-    r"s[oó] (?:quero saber se|pergunto se|consulte o registro|verifique o andamento)",
+    r"(?:我)?(?:只是[問问]功能|只[問问]能力|只[確确][認认]能力)(?:而已)?",
+    r"(?:先|本輪|本轮|任務|任务)?只(?:讀|读|查)台[帳账](?:就行|就好|即可)?",
+    r"(?:我)?(?:只[問问]能不能.+|只想打[聽听](?:一下)?(?:[：:].+)?|只想[確确][認认]任[務务]台[帳账](?:[裡里]有[沒没]有.+)?)",
+    r"(?:this is (?:a )?)?capability question only|(?:i(?: am|'m) )?only asking (?:what|whether|if) .+",
+    r"(?:please )?only check (?:the )?(?:task )?ledger|read the ledger only|(?:i(?: am|'m) )?just checking capability",
+    r"(?:.+の)?(?:可否だけ|できるかだけ|台帳を確認するだけ|進捗だけ)(?:でいい|で結構です)?",
+    r"(?:가능한지만|가능 여부만|진행 상황만|원장만)(?: (?:확인해|알려) ?주세요)?",
+    r"только (?:вопрос о возможности|уточняю возможность(?: .+)?|проверь журнал|проверить статус)",
+    r"solo (?:quiero saber si .+|consulta de capacidad|consulta el registro|revisa el estado)",
+    r"s[oó] (?:quero saber se .+|pergunto se .+|consulte o registro|verifique o andamento)",
 )
 TURN_CHECK_NO_DISPATCH_PATTERNS = (
     r"(?:不要|別|别)(?:再)?(?:派發|派发|派(?:新(?:的)?)?(?:任務|任务)|交辦|交办|派單|派单|開工|开工)",
@@ -1828,13 +1831,13 @@ TURN_CHECK_NO_DISPATCH_PATTERNS = (
 )
 # Connectives separate clauses but never authorize work on their own.
 TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
-    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|能的話|能的话|如果.{0,12}(?:就|則|则)",
-    r"\b(?:also|and then|if (?:so|you can)|separately)\b",
-    r"それから|別件|できるなら|できたら|ついでに",
-    r"그리고|별도로|가능하면|이어서",
-    r"а затем|также|отдельно|если (?:можно|да)",
-    r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)",
-    r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)",
+    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|並且|并且|但是|不過|不过|能的話|能的话|如果.{0,12}(?:就|則|则)",
+    r"\b(?:also|and then|but|and(?=\s+please)|if (?:so|you can)|separately)\b",
+    r"それから|別件|できるなら|できたら|ついでに|ただし|だけど",
+    r"그리고|별도로|가능하면|이어서|하지만|그런데",
+    r"а затем|также|отдельно|если (?:можно|да)|\bно\b",
+    r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)|\bpero\b",
+    r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)|\b(?:mas|por[eé]m)\b",
 )
 # Read-only clauses that can accompany an explicit lookup-only qualifier.
 # Unrecognized clauses still go to the judge, even when they have no action cue.
@@ -1851,7 +1854,8 @@ TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS = (
     r"(?:o (?:sistema de tarefas|plugin) consegue .+|qual [eé] o andamento(?: de .+)?|se n[ãa]o houver registro me avise)",
 )
 TURN_CHECK_STOP_REQUEST_PATTERNS = (
-    r"^(?:(?:請|请|幫我|帮我|先|再|也|把)\s*)*(?:停止|停下|停掉|叫停|暫停|暂停|取消)",
+    r"^(?:(?:請|请|幫我|帮我|先|再|也)\s*)*(?:停止|停下|停掉|叫停|暫停|暂停|取消)",
+    r"^(?:(?:請|请|幫我|帮我|先|再|也)\s*)*把\s*\S.*?(?:停止|停下|停掉|叫停|暫停|暂停|取消)(?:吧|一下)?$",
     r"^(?:please\s+)?(?:stop|cancel|pause|halt|abort)\b",
     r"(?:止めて|中止して|キャンセルして)(?:ください|ほしい)?$",
     r"(?:멈춰|중지해|취소해)\s*(?:줘|주세요)?$",

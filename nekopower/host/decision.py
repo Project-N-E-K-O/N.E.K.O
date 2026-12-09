@@ -539,11 +539,12 @@ def is_turn_check_lookup_only(text: str) -> bool:
     """Skip judging only when each clause is identifiable as read-only."""
     if not has_cue("turn_check_lookup_only", text):
         return False
-    read_only_cues = (*_Cues.get("turn_check_read_only_clause"), *_Cues.get("turn_check_no_dispatch"))
-    return all(
-        has_cue("turn_check_lookup_only", clause) or any(cue.fullmatch(clause) for cue in read_only_cues)
-        for clause in _turn_check_clauses(text)
+    read_only_cues = (
+        *_Cues.get("turn_check_lookup_only"),
+        *_Cues.get("turn_check_read_only_clause"),
+        *_Cues.get("turn_check_no_dispatch"),
     )
+    return all(any(cue.fullmatch(clause) for cue in read_only_cues) for clause in _turn_check_clauses(text))
 
 
 def forbids_turn_check_dispatch(text: str) -> bool:

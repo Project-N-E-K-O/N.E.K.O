@@ -2622,6 +2622,10 @@ class TaskBrain:
                 result.skipped = receipt.reason
                 return result
             result.receipt = receipt
+            if stop_request and receipt.kind == "received":
+                # dispatch() reports the eventual stop outcome. A pending
+                # stop-only triage may still reject the requested action.
+                return result
             result.action = "dispatched"
             failed = receipt.kind in _RECEIPTS_TO_ACT_ON
             reason = "promised_failed" if failed else "filed"
