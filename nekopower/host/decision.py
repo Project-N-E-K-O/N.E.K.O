@@ -62,7 +62,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -558,15 +558,26 @@ def is_turn_check_lookup_only(text: str) -> bool:
     return True
 
 
+def _turn_check_dispatch_clauses(text: str) -> Iterator[str]:
+    """Separate a follow-up joined directly to an explicit dispatch ban."""
+    for clause in _turn_check_clauses(text):
+        ban, *followup = re.split(r"(?:再|[並并])(?=幫我|帮我)", clause, maxsplit=1)
+        if followup and any(cue.fullmatch(ban.rstrip()) for cue in _Cues.get("turn_check_no_dispatch")):
+            yield ban.rstrip()
+            yield followup[0]
+        else:
+            yield clause
+
+
 def forbids_turn_check_dispatch(text: str) -> bool:
     """An explicit restriction on starting work, independent of clause connectors."""
-    return any(has_cue("turn_check_no_dispatch", clause) for clause in _turn_check_clauses(text))
+    return any(has_cue("turn_check_no_dispatch", clause) for clause in _turn_check_dispatch_clauses(text))
 
 
 def turn_check_stop_request(text: str) -> str:
     """Recover an explicit stop from the user's words for stop-only dispatch."""
     return next(
-        (clause for clause in _turn_check_clauses(text) if has_cue("turn_check_stop_request", clause)),
+        (clause for clause in _turn_check_dispatch_clauses(text) if has_cue("turn_check_stop_request", clause)),
         "",
     )
 

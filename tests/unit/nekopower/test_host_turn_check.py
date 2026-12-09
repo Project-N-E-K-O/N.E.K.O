@@ -264,6 +264,7 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
         "I'm only asking whether the task is done.",
         "I'm only asking whether the app can check the task status and send an email.",
         "我只问能不能再帮我查一下上海天气。",
+        "我只问能不能再帮我停掉这项任务，别派新的任务。",
         "我只问能不能查询任务状态并关闭字幕。",
         "我只问能不能查询任务状态并发送邮件给小王。",
         "我只問能不能查並發數。",
@@ -291,6 +292,7 @@ async def test_explicit_task_lookups_cannot_dispatch_or_self_correct(server, hos
 @pytest.mark.parametrize("user_text", [
     "看看 Willow 最近做了什么，别派新的任务。",
     "看看 Willow 最近做了什么，别派。",
+    "别派新的任务并帮我看看 Willow 最近做了什么。",
     "看看 Willow 最近做了什麼，別再派了。",
     "看看 Willow 最近做了什么，别派新的任务。另外也不要开工。",
     "只看看灰鸟的活动，不要派任务。",
@@ -397,6 +399,9 @@ async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, 
 @pytest.mark.parametrize(("user_text", "promised_stop"), [
     ("停掉 {id}，别派新的任务。", "停掉天气任务"),
     ("把 {id} 停掉，别派新的任务。", "把天气任务停掉"),
+    ("别派新的任务并帮我停掉 {id}。", "停掉天气任务"),
+    ("别派新的任务再帮我停掉 {id}。", "停掉天气任务"),
+    ("別派再幫我停掉 {id}。", "停掉天氣任務"),
     ("Stop {id}; do not dispatch any new tasks.", "Stop the weather task"),
 ])
 @pytest.mark.parametrize("action", ["stop", "new", "unrelated_promise"])
