@@ -11,9 +11,14 @@ bubble above it. Two hosts draw the same bubble with the same stylesheet and vie
 
 Both are loaded here with no backend: files come from the repository through Playwright routing,
 the home page's chat host is a small stub, and the desktop shell is a fake bridge that resizes the
-viewport the way the shell resizes its window. The tests check what people see:
+viewport the way the shell resizes its window. Both pages also load the chat stylesheet, as the real
+ones do: its build output (static/react/neko-chat/neko-chat-window.css) is not in the repository, so
+it is served from its source, frontend/react-neko-chat/src/styles.css, which holds the message text
+rules (font, pre-wrap, the theme package's font size and line height). A missing stylesheet fails
+the test. The tests check what people see:
 
-- the close button sits beside the first line instead of taking a row of its own;
+- the close button sits beside the first line instead of taking a row of its own, also when a
+  theme package makes the text larger;
 - the bubble is as wide as its widest line, and wrapped lines are balanced;
 - the tail points at the ball, also when the ball is at a screen edge, and the bubble stays inside;
 - the desktop bubble keeps its own height in a window taller than it, and reports a long message's
@@ -34,6 +39,9 @@ from playwright.sync_api import Page
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "http://bubble.test"
+CHAT_CSS = "/static/react/neko-chat/neko-chat-window.css"
+CHAT_CSS_SOURCE = ROOT / "frontend/react-neko-chat/src/styles.css"
+REQUIRED_CSS = {CHAT_CSS, "/static/css/neko-ui.css", "/static/css/minimized-chat-message.css"}
 SHADOW_INSET = 14
 WINDOW_WIDTH = 328 + 2 * SHADOW_INSET
 BALL = 51
@@ -47,9 +55,10 @@ WEB_HTML = """<!doctype html>
 <html lang="zh-CN"%THEME%>
 <head>
 <meta charset="utf-8">
-<link rel="stylesheet" href="/static/css/neko-ui.css">
+<link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css">
 <link rel="stylesheet" href="/static/css/minimized-chat-message.css">
-<style>
+<link rel="stylesheet" href="/static/css/neko-ui.css">
+<style>%THEME_PACKAGE%
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
   #ball { position: fixed; width: 51px; height: 51px; border-radius: 50%; background: #9cc9de; }
 </style>
@@ -130,8 +139,13 @@ MEASURE = """() => {
 
 
 def _route_repo(page: Page, html=None):
+    missing = []
+
     def route(request_route):
         path = urlparse(request_route.request.url).path
+        if path == CHAT_CSS:
+            request_route.fulfill(status=200, body=CHAT_CSS_SOURCE.read_bytes(), content_type="text/css; charset=utf-8")
+            return
         if path == "/" and html is not None:
             request_route.fulfill(content_type="text/html; charset=utf-8", body=html)
             return
@@ -145,9 +159,15 @@ def _route_repo(page: Page, html=None):
                 mime += "; charset=utf-8"
             request_route.fulfill(status=200, body=asset.read_bytes(), content_type=mime)
             return
+        missing.append(path)
         request_route.fulfill(status=404, body=b"")
 
     page.route(f"{ORIGIN}/**", route)
+    return missing
+
+
+def _assert_styles_loaded(missing):
+    assert not REQUIRED_CSS.intersection(missing), missing
 
 
 def _settle(page: Page):
@@ -158,10 +178,12 @@ def _settle(page: Page):
     page.wait_for_timeout(80)
 
 
-def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None):
+def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None, theme_package=""):
     page.set_viewport_size({"width": size[0], "height": size[1]})
-    _route_repo(page, WEB_HTML.replace("%THEME%", ' data-theme="dark"' if theme == "dark" else ""))
+    html = WEB_HTML.replace("%THEME%", ' data-theme="dark"' if theme == "dark" else "")
+    missing = _route_repo(page, html.replace("%THEME_PACKAGE%", theme_package))
     page.goto(f"{ORIGIN}/", wait_until="load")
+    _assert_styles_loaded(missing)
     left, top = ball_at or ((size[0] - BALL) // 2, size[1] - 140)
     page.evaluate(
         """([left, top, text]) => {
@@ -181,11 +203,12 @@ def _open_web(page: Page, text, *, theme="light", size=(1280, 800), ball_at=None
 def _open_desktop(page: Page, text, *, theme="light", ball_center=600, work_width=1200):
     """Show the desktop page the way the shell does: fixed width, height from the reported layout."""
     page.add_init_script(DESKTOP_BRIDGE)
-    _route_repo(page)
+    missing = _route_repo(page)
     x = max(0, min(ball_center - WINDOW_WIDTH / 2, work_width - WINDOW_WIDTH))
     tail_offset = ball_center - x - SHADOW_INSET
     page.set_viewport_size({"width": WINDOW_WIDTH, "height": 72 + 2 * SHADOW_INSET})
     page.goto(f"{ORIGIN}/static/minimized-chat-message-preview.html", wait_until="load")
+    _assert_styles_loaded(missing)
     message = {"key": "reply-1", "text": text, "previewSide": "above", "tailOffset": tail_offset,
                "shadowInset": SHADOW_INSET, "dark": theme == "dark", "previewOpen": True, "openId": 1,
                "chatLabel": "Chat", "closeLabel": "Close", "tasks_preview": []}
@@ -222,6 +245,16 @@ def test_close_button_sits_beside_the_first_line(page: Page, host):
     assert abs((m["close"]["top"] + m["close"]["bottom"]) / 2 - first["center"]) <= 2, m
     # And to the right of the text, not over it.
     assert m["close"]["left"] >= m["copy"]["right"] - 0.5, m
+
+
+def test_close_button_follows_a_theme_package_that_enlarges_the_text(page: Page):
+    # A theme package (Theme Studio) may set the chat text's size and line height; the bubble's text
+    # follows them (frontend/react-neko-chat/src/styles.css, .message-block-text), so must the button.
+    _open_web(page, TWO_LINES, theme_package=":root { --nts-font-size: 24px; --nts-line-height: 2; }")
+    m = page.evaluate(MEASURE)
+    first = m["lines"][0]
+    assert m["lineHeight"] == 48, m
+    assert abs((m["close"]["top"] + m["close"]["bottom"]) / 2 - first["center"]) <= 2, m
 
 
 def test_wrapped_lines_are_balanced_and_the_bubble_hugs_them(page: Page, host):

@@ -4,12 +4,20 @@
      再由 minimized-message-view.js 量出最宽的那一行写进 --message-fit-inline-size，气泡收到那么宽。
    - 关闭钮在右上角自己那一列，中线对着第一行字，不单占一行。
    - 最宽 328px：桌面端的预览窗口就这么宽（壳里写死 328，两边各留 14 给影子）；网页里再夹在视口里。 */
+
+/* 正文一行有多高。登记成长度，在气泡上按它自己的行高（1lh）算成像素再往里传：主题包改了正文的字号、行高时，
+   关闭钮、使魔动态的标题行、长消息的渐隐都跟着这一行走 */
+@property --minimized-message-line {
+    syntax: '<length>';
+    inherits: true;
+    initial-value: 24px;
+}
+
 .neko-minimized-message-frame {
     --message-bubble-surface: var(--nts-ai-bubble-bg, var(--nk-surface-solid));
     --message-bubble-border: var(--nts-ai-bubble-border, var(--nk-line-strong));
     --message-bubble-max-inline-size: 328px;
     --message-max-block-size: 280px;   /* 和壳里预览窗口的最大高度一样 */
-    --message-line: calc(var(--nk-fs-md) * 1.6);
     --message-radius: var(--nk-r-card);
     --message-close-size: 30px;   /* .nk-winbtn 的大小 */
     /* 尾巴是一个转了 45° 的小方块，露在气泡外面的那一半就是尾巴：宽约 17px，高约 8.5px */
@@ -46,8 +54,10 @@
     box-shadow: var(--nk-shadow-1);
     pointer-events: auto;
     font-family: var(--nk-font);
-    font-size: var(--nk-fs-md);
-    line-height: var(--message-line);
+    /* 和聊天窗里正文的规则（.message-block-text）一样，主题包的字号、行高优先 */
+    font-size: var(--nts-font-size, var(--nk-fs-md));
+    line-height: var(--nts-line-height, 1.6);
+    --minimized-message-line: 1lh;
     transform-origin: var(--message-tail-position) var(--message-animation-origin-y);
 }
 
@@ -127,8 +137,8 @@
 
 /* 放不下的长消息在气泡里滚动：没滚到底时最下面一行高的字渐隐，表示下面还有，不让最后一行被拦腰切开 */
 .neko-minimized-message-frame[data-copy-overflow]:not([data-copy-at-end]) .neko-minimized-message-copy {
-    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - var(--message-line)), transparent);
-    mask-image: linear-gradient(to bottom, black calc(100% - var(--message-line)), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - var(--minimized-message-line)), transparent);
+    mask-image: linear-gradient(to bottom, black calc(100% - var(--minimized-message-line)), transparent);
 }
 
 .neko-minimized-message-copy .message-block-text {
@@ -168,7 +178,7 @@
 .neko-minimized-tasks-heading {
     display: flex;
     align-items: center;
-    min-height: var(--message-line);
+    min-height: var(--minimized-message-line);
     color: var(--nk-ink-2);
     font: var(--nk-type-group);
     letter-spacing: var(--nk-type-group-track);
@@ -271,7 +281,7 @@
     align-self: start;
     width: var(--message-close-size);
     height: var(--message-close-size);
-    margin-block: calc((var(--message-line) - var(--message-close-size)) / 2);
+    margin-block: calc((var(--minimized-message-line) - var(--message-close-size)) / 2);
 }
 
 .neko-minimized-message-close::before {
