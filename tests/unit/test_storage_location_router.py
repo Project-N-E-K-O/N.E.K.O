@@ -781,7 +781,10 @@ def test_storage_routes_use_the_same_anchor_as_startup(
 
 
 @pytest.mark.unit
-def test_ordinary_migration_keeps_policy_at_the_discovery_anchor(tmp_path, monkeypatch, storage_launch_environment):
+@pytest.mark.parametrize("use_runtime_lock", [False, True], ids=["ordinary", "runtime-lock-only"])
+def test_migration_keeps_policy_and_instance_anchors_distinct(
+    tmp_path, monkeypatch, storage_launch_environment, use_runtime_lock,
+):
     from launcher_core import runtime as launcher
 
     tmp_path = tmp_path.resolve()
@@ -790,6 +793,8 @@ def test_ordinary_migration_keeps_policy_at_the_discovery_anchor(tmp_path, monke
     state_anchor = tmp_path / "other-anchor"
     target_root = tmp_path / "target" / "N.E.K.O"
     policy_path = source_root / "state" / "storage_policy.json"
+    cloudsave_root = state_anchor / "cloudsave"
+    cloudsave_manifest = cloudsave_root / "manifest.json"
     marker = source_root / "config" / "characters.json"
     marker.parent.mkdir(parents=True)
     marker.write_text("{}", encoding="utf-8")
@@ -798,12 +803,18 @@ def test_ordinary_migration_keeps_policy_at_the_discovery_anchor(tmp_path, monke
         "selected_root": str(source_root),
         "first_run_completed": True,
     })
+    atomic_write_json(cloudsave_manifest, {"test_instance": "original"})
 
     monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda _self: standard_parent)
     monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda _self: [standard_parent])
     monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    if use_runtime_lock:
+        monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(tmp_path / "runtime-lock"))
 
-    assert launcher._resolve_storage_layout_for_launch()["layout"]["anchor_root"] == str(state_anchor)
+    first_layout = launcher._resolve_storage_layout_for_launch()["layout"]
+    assert first_layout["anchor_root"] == str(state_anchor)
+    assert first_layout["policy_anchor_root"] == str(source_root)
+    assert first_layout["cloudsave_root"] == str(cloudsave_root)
     manager = launcher.get_config_manager("N.E.K.O", migrate=False)
     with _build_client(manager, request_app_shutdown=lambda: None) as client:
         reserved = client.post("/api/storage/location/preflight", json={
@@ -822,18 +833,33 @@ def test_ordinary_migration_keeps_policy_at_the_discovery_anchor(tmp_path, monke
     assert (state_anchor / "state" / "storage_migration.json").is_file()
     assert (state_anchor / "state" / "root_state.json").is_file()
     result = launcher._resolve_storage_layout_for_launch()
+    assert result["migration_result"]["attempted"] is True, result
     assert result["migration_result"]["completed"] is True, result
     assert result["layout"]["selected_root"] == str(target_root)
+    assert result["layout"]["anchor_root"] == str(state_anchor)
+    assert result["layout"]["policy_anchor_root"] == str(source_root)
+    assert result["layout"]["cloudsave_root"] == str(cloudsave_root)
     assert (target_root / "config" / marker.name).read_text(encoding="utf-8") == "{}"
     assert json.loads(policy_path.read_text(encoding="utf-8"))["anchor_root"] == str(state_anchor)
     assert json.loads(policy_path.read_text(encoding="utf-8"))["selected_root"] == str(target_root)
     assert not (state_anchor / "state" / "storage_policy.json").exists()
     assert not (source_root / "state" / "storage_migration.json").exists()
 
-    assert launcher._resolve_storage_layout_for_launch()["layout"]["selected_root"] == str(target_root)
-    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as client:
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert restarted["migration_result"]["attempted"] is False
+    assert restarted["layout"]["selected_root"] == str(target_root)
+    assert restarted["layout"]["policy_anchor_root"] == str(source_root)
+    reloaded_manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    assert reloaded_manager.cloudsave_manifest_path == cloudsave_manifest
+    assert json.loads(reloaded_manager.cloudsave_manifest_path.read_text(encoding="utf-8")) == {
+        "test_instance": "original",
+    }
+    assert not (source_root / "cloudsave").exists()
+    assert not (target_root / "cloudsave").exists()
+    with _build_client(reloaded_manager) as client:
         bootstrap = client.get("/api/storage/location/bootstrap").json()
         assert bootstrap["anchor_root"] == str(state_anchor)
+        assert bootstrap["cloudsave_root"] == str(cloudsave_root)
         assert bootstrap["selection_required"] is False
         assert client.get("/api/storage/location/status").json()["ready"]
 
