@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 import sqlite3
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -112,6 +113,62 @@ async def test_renamed_contributor_receives_remote_opt_out_in_same_generation(tm
         assert reads == ['GET']
         assert roles['猫娘']['Renamed']['_reserved']['share_user_profile'] is False
         assert roles['猫娘']['Neko'] == other
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('interruption', ['pause', 'save-error'])
+async def test_interrupted_reenable_preserves_confirmed_sharing(tmp_path, interruption):
+    from utils.cloudsave_runtime import MaintenanceModeError, ROOT_MODE_MAINTENANCE_READONLY
+
+    roles, store = old_profile(tmp_path)
+    runtime, _, _ = setup_runtime(tmp_path)
+    saves = []
+
+    async def load_roles():
+        snapshot = deepcopy(roles)
+        if interruption == 'pause':
+            await runtime.pause(UID)
+        return snapshot
+
+    def save_roles(snapshot):
+        # An independent reader must still see the paused binding while consent is being saved.
+        with closing(sqlite3.connect(runtime.state.path)) as reader:
+            assert reader.execute('SELECT enabled FROM sync_bindings WHERE character_uid=?', (UID,)).fetchone() == (0,)
+        saves.append(snapshot)
+        if interruption == 'save-error':
+            raise MaintenanceModeError(ROOT_MODE_MAINTENANCE_READONLY, operation='save', target='characters.json')
+        roles.update(deepcopy(snapshot))
+
+    def visible():
+        return 'paper lighthouses' in store.render_for_dialog('en', character_name='Peer', characters_data=roles)
+
+    try:
+        await runtime.configure('https://sync.test')
+        await runtime.enable(UID, 'Neko')
+        await receipt(roles, runtime, True)
+        await runtime.pause(UID)
+        confirmed = deepcopy(roles)
+        assert visible()
+        runtime.profiles.adapter = SimpleNamespace(config=SimpleNamespace(
+            aload_characters=load_roles, save_characters=save_roles))
+        if interruption == 'pause':
+            with pytest.raises(ValueError, match='^chat_sync_binding_changed$'):
+                await runtime.enable(UID, 'Neko')
+        else:
+            with pytest.raises(MaintenanceModeError):
+                await runtime.enable(UID, 'Neko')
+        assert not runtime.state.binding(UID)['enabled']
+        assert visible()
+        assert roles == confirmed
+        assert len(saves) == (0 if interruption == 'pause' else 1)
+
+        interruption = None
+        assert (await runtime.enable(UID, 'Neko'))['enabled']
+        assert not visible()
+        await receipt(roles, runtime, True)
+        assert visible()
     finally:
         await runtime.close()
 

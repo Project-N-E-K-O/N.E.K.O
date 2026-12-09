@@ -354,7 +354,7 @@ class DesktopSyncState:
                          "AND request_id=? AND activation_state=?",
                          (prepared["character_uid"], prepared["owner_id"], prepared["request_id"], attempt))
 
-    def activate(self, prepared: dict, binding_id: str) -> dict:
+    def activate(self, prepared: dict, binding_id: str, *, save_consent: Callable[[], None] | None = None) -> dict:
         """Publish consent only if no pause or replacement won during binding."""
         if not isinstance(binding_id, str) or not _HEX_ID.fullmatch(binding_id):
             raise ValueError("invalid_chat_sync_binding")
@@ -367,6 +367,9 @@ class DesktopSyncState:
             )
             if result.rowcount != 1:
                 raise ValueError("chat_sync_binding_changed")
+            # Save the first-read gate only for a current binding, before activation becomes visible.
+            if save_consent is not None:
+                save_consent()
             conn.commit()
         return self.binding(prepared["character_uid"])
 
@@ -1616,9 +1619,7 @@ class DesktopChatSyncRuntime:
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
-            if save_consent:
-                save_consent()
-            return self.state.activate(prepared, binding_id)
+            return self.state.activate(prepared, binding_id, save_consent=save_consent)
 
     async def pause(self, character_uid: str) -> None:
         """Pause immediately without revoking the preserved account association."""
