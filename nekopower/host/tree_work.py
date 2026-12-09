@@ -1632,6 +1632,8 @@ class TreeWork:
                 delivery=done.delivery,
                 sent=session.sent,
                 artifacts=() if last_words else done.artifacts,
+                # Keep the requested destination, but bind automatic publication to a fresh ready report.
+                pr_repository=done.pr_repository,
             )
             self._replace_done(session.commission_id, done)
         session.idle = True
@@ -1812,7 +1814,11 @@ class TreeWork:
         permitted = done.pr_permit
         if self._stale(commission.id, done):
             return await self._at_work_again(row)
-        if permitted is None or not permitted():
+        if permitted is None:
+            return await self._not_landed(
+                row, commission, done, REASON_FAILED, detail="the latest run did not request PR delivery again",
+            )
+        if not permitted():
             return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
 
         if row.pr_repository != done.pr_repository or not row.pr_remote or not row.pr_base_branch:

@@ -1750,6 +1750,33 @@ async def test_a_landing_that_waits_for_a_run_goes_by_how_the_commission_said_it
     assert landed == [second]
 
 
+async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
+    from nekopower.host.tree_work import REASON_FAILED, _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    first = _Done(
+        text="ready", reason="the task agent reported ready", delivery=None, sent=1,
+        pr_repository="github.com/example/project", pr_permit=lambda: True,
+    )
+    manager._dones["c1"] = first
+    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False)
+
+    assert manager._run_over_in_tree(session, {"text": "done with the added work"})
+    latest = manager._dones["c1"]
+    assert latest is not first
+    assert latest.pr_repository == first.pr_repository and latest.pr_permit is None
+    assert latest.run_over.is_set() and session.idle
+
+    async def retain(row, commission, done, reason, *, detail):
+        assert done is latest and reason == REASON_FAILED
+        assert detail == "the latest run did not request PR delivery again"
+        return "retained"
+
+    monkeypatch.setattr(manager, "_not_landed", retain)
+    assert await manager._land_as_task_pr(None, None, types.SimpleNamespace(id="c1"), latest) == "retained"
+
+
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:
     """A step of a run that is over a while after it was told to stop: a second, or when ``gone`` is set."""
 

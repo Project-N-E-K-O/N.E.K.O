@@ -635,7 +635,8 @@ class OpeningMixin:
                 "Draft PR delivery is available for this task. Decide from the user's request whether they want "
                 "a new PR for this work. If they do, finish and test your changes, then call report with "
                 "status ready and create_pr true to publish this worktree's changes to its configured GitHub "
-                "repository. Otherwise complete the task normally.\n\n"
+                "repository. Otherwise complete the task normally. If you do more work after a ready report, "
+                "make your choice again in a new ready report.\n\n"
                 + opening
             )
         # After the cap above, each within a cap of its own.
