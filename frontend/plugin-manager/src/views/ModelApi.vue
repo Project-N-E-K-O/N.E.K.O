@@ -345,23 +345,23 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="t('modelApi.time')" min-width="86">
+            <el-table-column :label="t('modelApi.time')" min-width="82">
               <template #default="{ row }">
                 <span class="cell-num">{{ new Date(row.started_at * 1000).toLocaleString() }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('modelApi.consumer')" min-width="128">
+            <el-table-column :label="t('modelApi.consumer')" min-width="116">
               <template #default="{ row }">
                 <span v-if="row.plugin_id === '@host:model_probe'">{{ t('modelApi.connectionTest') }}</span>
                 <span v-else class="cell-mono">{{ row.plugin_id }} / {{ row.usage_id }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('modelApi.slot')" min-width="80">
+            <el-table-column :label="t('modelApi.slot')" min-width="78">
               <template #default="{ row }">
                 <span class="cell-slot">{{ slotName(row.slot_id) }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('modelApi.result')" min-width="100">
+            <el-table-column :label="t('modelApi.result')" min-width="96">
               <template #default="{ row }">
                 <div v-if="row?.status" class="result-cell">
                   <span class="status-inline" :class="`status-inline--${row.status}`">
@@ -372,9 +372,9 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column :label="t('modelApi.duration')" width="54" align="right">
+            <el-table-column :label="t('modelApi.duration')" width="76" align="right">
               <template #default="{ row }">
-                <span class="cell-num">{{ duration(row.duration_ms) }}</span>
+                <span class="cell-num cell-duration">{{ duration(row.duration_ms) }}</span>
               </template>
             </el-table-column>
           </el-table>
@@ -1502,6 +1502,10 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
   color: var(--nk-ink);
+}
+
+.cell-duration {
+  white-space: nowrap;
 }
 
 .cell-mono {
