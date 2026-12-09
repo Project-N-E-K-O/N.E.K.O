@@ -1602,7 +1602,9 @@ function proactivePages() {
     }
     close() {}
   }
-  const page = (pathname, readonly) => {
+  // withControl: the real app-terminal-control.js in the same page, in place
+  // of the stand-in below.
+  const page = (pathname, readonly, withControl = false) => {
     const timers = new Map();
     let nextTimer = 1;
     const appState = {
@@ -1633,13 +1635,24 @@ function proactivePages() {
       BroadcastChannel: FakeBroadcastChannel,
       nekoTerminalControl: { blocksProactive: () => control.readonly },
     };
+    if (withControl) {
+      delete window.nekoTerminalControl;
+      appState.socket = { readyState: 1, send() {} };
+      Object.assign(window, {
+        WebSocket: { OPEN: 1 }, URL, Promise, sessionStorage: { getItem: () => null, setItem() {} },
+        dispatchEvent() {}, CustomEvent: class { constructor(type) { this.type = type; } },
+      });
+      Object.assign(window.document, documentStub(), window.document);
+    }
     window.window = window;
     vm.createContext(window);
     window.__clock = clock;
     vm.runInContext('Date.now = () => globalThis.__clock.now;', window);
     vm.runInContext(PROACTIVE_SOURCE, window, { filename: 'app-proactive.js' });
+    if (withControl) vm.runInContext(SOURCE, window, { filename: 'app-terminal-control.js' });
     return {
       proactive: window.appProactive,
+      terminalControl: window.nekoTerminalControl,
       appState,
       control,
       // What app-terminal-control.js does when this page's role changes.
@@ -1677,4 +1690,24 @@ test('control back on a page that lost it: it leads proactive chat once the othe
   flush();
   assert.equal(chat.proactive.isProactiveLeader(), true);
   assert.equal(chat.scheduled(), true);
+});
+
+test('a controller about to hand over stops proactive chat, and picks it up again if the handover is called off', () => {
+  // Through the real terminal-control module: handover_pending makes
+  // blocksProactive() true and tells the proactive module at once.
+  const { page } = proactivePages();
+  const home = page('/', false, true);
+  home.terminalControl.receive({ event: 'role', role: 'readonly' });
+  home.terminalControl.receive({ event: 'role', role: 'controller' });
+  assert.equal(home.proactive.isProactiveLeader(), true);
+  assert.equal(home.scheduled(), true);
+
+  home.terminalControl.receive({ event: 'handover_pending' });
+  assert.equal(home.terminalControl.blocksProactive(), true);
+  assert.equal(home.proactive.isProactiveLeader(), false);
+  assert.equal(home.scheduled(), false, 'no proactive chat while handing over');
+
+  home.terminalControl.receive({ event: 'handover_cleared' });
+  assert.equal(home.proactive.isProactiveLeader(), true);
+  assert.equal(home.scheduled(), true);
 });
