@@ -45,7 +45,9 @@
           :failed="failed"
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
+          :opened-team="shownTeamId"
           @open-ask="openedAsk = $event"
+          @team="toggleTeam"
           @ask-space="reserveAskSpace"
           @open="open(land, $event)"
           @answer="answerAbove"
@@ -57,6 +59,14 @@
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
       <p class="muted hint">{{ t('power.colony.hint') }}</p>
+      <!-- Below the colony, where the name of a team was pressed: the list it shares, as it stands now. -->
+      <Transition name="team-tasks">
+        <TeamTaskPanel
+          v-if="teamLeader"
+          :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+          @close="shownLeader = null"
+        />
+      </Transition>
     </template>
 
     <!-- What happened can be looked at with nobody left as well: those who took part come back while it is replayed. -->
@@ -83,7 +93,7 @@
       <p v-if="gone && position !== null" class="muted" role="status" data-testid="replay-gone">{{ t('power.colony.momentGone') }}</p>
 
       <h2 class="feed-title">{{ t('power.activity.title') }}</h2>
-      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :loading="timelineLoading" @pick="seek" />
+      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :team-now="teamNow" :loading="timelineLoading" @pick="seek" />
     </template>
 
     <!-- Loaded when first needed: what a dialog is drawn with is not part of the first page. -->
@@ -115,6 +125,8 @@ import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
+import { TeamTaskPanel } from './teamLazy'
+import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
@@ -296,6 +308,33 @@ const momentLabel = computed(() => {
   const entry = entries.value[position.value]
   return entry ? t('power.colony.at', { time: clockTime(entry.at, true) }) : ''
 })
+
+// The team whose list is shown below the colony, by its leader: the list is the leader's, and the team is told by the
+// commission the leader is at, which changes. Gone with the leader, and not back with it.
+const shownLeader = ref<string | null>(null)
+const teamLeader = computed(() => (shownLeader.value ? byId.value.get(shownLeader.value) : undefined))
+const shownTeamId = computed(() => teamLeader.value?.team ?? null)
+watch(teamLeader, leader => { if (!leader) shownLeader.value = null })
+const teamMembers = computed(() => cards.value.filter(card => card.parent === shownLeader.value))
+// The commissions of the team's members: those every team formed for its commission named, and those of the ones on the board.
+const teamMemberCommissions = computed(() => {
+  const team = shownTeamId.value
+  if (!team) return []
+  const found = teamCommissions(entries.value, team)
+  found.delete(team)
+  for (const card of cards.value) if (card.team === team && !card.leader && card.commission?.id) found.add(card.commission.id)
+  return [...found]
+})
+// The moment replayed, when one is: the list is as it stands now all the same, and says so.
+const replayAt = computed(() => {
+  const entry = position.value === null ? undefined : entries.value[position.value]
+  return entry ? clockTime(entry.at, true) : null
+})
+function toggleTeam(_team: string, leader: string) {
+  shownLeader.value = shownLeader.value === leader ? null : leader
+}
+/** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
+const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
 function open(land: Territory, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.

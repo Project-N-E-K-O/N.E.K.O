@@ -811,6 +811,49 @@ export const getTimelineStart = () =>
 export const getWaits = (project?: string | null) =>
   get<{ waits: Wait[]; more: boolean }>('/console/waits', project ? { project } : undefined)
 
+/** One task of the list a leader shares with its team, as the leader and its members wrote it. */
+export interface TeamTask {
+  id: string
+  subject: string
+  status: 'pending' | 'in_progress' | 'completed' | (string & {})
+  /** The name of the member that took it (as the leader named it when it started the team); empty for nobody yet. */
+  owner: string
+  /** The ids of the tasks it waits for, and of those that wait for it. */
+  blocked_by: string[]
+  blocks: string[]
+  description: string
+  /** True when the description is longer than the host gives: only its beginning is here. */
+  description_cut: boolean
+  /**
+   * Of the member whose part a task is, on the tasks the host put there when the team was formed: that
+   * member's commission (kept on the list), and how its part stands (finer than `status`: handed back,
+   * merged, not merged, stuck, failed, stopped) and why it was not merged, both read from the ledger as
+   * the list is asked for. Absent on tasks the leader or a member wrote, and the last two where the
+   * member's commission is not on record.
+   */
+  metadata?: { team_member?: string; team_state?: string; team_reason?: string }
+}
+
+/**
+ * The list a leader shares with its team as it stands now: never as it stood at an earlier moment.
+ * Empty when the team wrote none yet, when it cannot be read, and for a familiar that leads no team.
+ */
+export interface TeamTaskList {
+  tasks: TeamTask[]
+  /** How many more tasks there are than were given. */
+  more: number
+  /** When the list was last written; null when there is none. */
+  updated_at: number | null
+  /** Stands for the file as it was read: passed back as `known_revision`, an unchanged list is not sent again. */
+  revision?: string | null
+}
+
+/** The list a leader shares now; `{ revision, unchanged: true }` while it is as `knownRevision` had it. */
+export const getTeamTasks = (leaderSessionId: string, knownRevision?: string | null) =>
+  get<TeamTaskList & { unchanged?: boolean }>(
+    `/console/familiars/${encodeURIComponent(leaderSessionId)}/team-tasks`, knownRevision ? { known_revision: knownRevision } : undefined,
+  )
+
 // -- one familiar: what was said in it, what it used ---------------------------------
 
 export interface TranscriptCall {

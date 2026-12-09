@@ -991,6 +991,67 @@ class NekoPowerHost:
         """
         return await self._board.view(project, lanlan_name, known_revision)
 
+    async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
+        """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
+
+        The ``tasks.json`` in the leader's session directory, where
+        ``start_team`` points the members of a team (``tree_work.py``), found
+        as the leader's own runtime finds it (``session_dir_of``: after the
+        data folder was moved by hand, where the session is now). The list
+        stays while the leader's session is shared with a team; a private
+        one starts anew with each commission. A session that is no
+        project's leader has no team, and comes back with no tasks, as
+        does a leader whose directory cannot be found.
+
+        How each member's part stands is read from the ledger, not from
+        the file: of each task the host keeps as a member's
+        (``metadata.team_member``), ``metadata.team_state`` and, where what
+        it changed was not merged, ``metadata.team_reason``
+        (``board.member_state``). One read on the ledger's thread for all
+        of them (``board.member_states``), none for a list without such
+        tasks. A task whose member's commission is not on record has
+        neither.
+
+        With ``known_revision``, the revision of the list the caller still
+        holds, ``{"revision", "unchanged": True}`` comes back while neither
+        the file nor the ledger changed: nothing is read then. None when
+        there is no such session. Reads only: no model and no runtime is
+        asked, and nothing is written.
+        """
+        from nekopower.host.board import member_states, read_team_tasks
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        kept = await self.ledger.get_session(session_id)
+        if kept is None:
+            return None
+        if kept.kind != "project":
+            return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
+        # Taken before anything is read: a write that comes in between moves it for the next asking.
+        mark = f"{self.ledger.instance}.{await self.ledger.changes()}"
+
+        def read() -> dict[str, Any]:
+            try:
+                where = self.task_agents.session_dir_of(kept)
+            except (OSError, ValueError):
+                return {"tasks": [], "more": 0, "updated_at": None, "revision": None}
+            return read_team_tasks(Path(where) / TASKS_FILENAME, known_revision, mark)
+
+        found = await asyncio.to_thread(read)
+        if found.get("unchanged"):
+            return found
+        members = [task["metadata"]["team_member"] for task in found["tasks"] if task["metadata"].get("team_member")]
+        if members:
+            states = await self.ledger.run(lambda conn: member_states(conn, members))
+            for task in found["tasks"]:
+                standing = states.get(task["metadata"].get("team_member") or "")
+                if standing is None:
+                    continue
+                state, reason = standing
+                task["metadata"]["team_state"] = state
+                if reason:
+                    task["metadata"]["team_reason"] = reason
+        return found
+
     # -- the model each preset's sessions are sent to ------------------------
     #
     # For a page that sets them (``role_models.py``). No route leads here

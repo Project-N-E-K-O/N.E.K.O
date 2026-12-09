@@ -1920,6 +1920,21 @@ def build_console_router(
             raise _refuse(404, "no_familiar")
         return {"success": True, **found}
 
+    @router.get("/familiars/{session_id}/team-tasks")
+    async def get_team_tasks(session_id: str, known_revision: str | None = None) -> dict[str, Any]:
+        """Return the task list a project's leader shares with its team, as it stands now; see ``NekoPowerHost.team_tasks``.
+
+        Read from the leader's ``tasks.json``; no task agent is asked. A
+        list that is not there or cannot be read comes back empty. With
+        ``known_revision``, ``{"revision", "unchanged": True}`` while the list
+        is as that revision had it.
+        """
+        host = await get_host()
+        found = await host.team_tasks(session_id, known_revision or None)
+        if found is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **found}
+
     @router.get("/familiars/{session_id}/pull-request")
     async def get_familiar_pull_request(session_id: str) -> dict[str, Any]:
         """Read the status of the last GitHub pull request delivered by this familiar."""

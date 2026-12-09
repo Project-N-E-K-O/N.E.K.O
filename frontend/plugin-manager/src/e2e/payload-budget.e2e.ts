@@ -70,9 +70,13 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // sync bootstrap), and to 960_000 / 130_000 in Round 3 (~953.0 KB JS and
   // ~123.1 KB CSS measured after #4650 + grouped sidebar layout state, edge
   // collapse handle, footer customize button & 8-locale copy; SidebarLayoutEditor
-  // stays lazy-loaded at ~5.5 KB JS + 6.2 KB CSS), while RemoteUnlockCard,
-  // ChannelsTab, SettingChangesTab, AskBox, and the authoring dependency page
-  // stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(960_000)
+  // stays lazy-loaded at ~5.5 KB JS + 6.2 KB CSS), and to 966_000 with the team
+  // task list (~963.8 KB measured, +6.1 KB over main at 957.6 KB after #4660:
+  // the activity feed's team split toggle and "only this team" filter, the
+  // colony's team-list button, and the one shared loader of the team views; the
+  // list panel, the split and their 8-locale words stay lazy-loaded, ~0.2 KB per
+  // pack stays eager), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
+  // AskBox, and the authoring dependency page stay lazy-loaded.
+  expect(scriptBytes).toBeLessThan(966_000)
   expect(stylesheetBytes).toBeLessThan(130_000)
 })

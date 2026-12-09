@@ -25,8 +25,23 @@
       :data-team="team.id"
       aria-hidden="true"
     >
-      <span :style="TEAM_NAME">{{ t('power.colony.team') }}</span>
+      <span v-if="!team.leader" :style="TEAM_NAME">{{ t('power.colony.team') }}</span>
     </div>
+    <!-- The name of a team with its leader there opens the list the leader shares with it: a secondary button on the frame's
+         line, on the paper of the page so the dashes do not run through it. -->
+    <el-button
+      v-for="team in teams.filter(each => each.leader)"
+      :key="`list:${team.id}`"
+      size="small"
+      :style="{ ...TEAM_TAG, background: openedTeam === team.id ? TEAM_TAG_OPEN : TEAM_TAG.background, left: `calc(${team.left * 100}% + 12px)`, top: `calc(${team.top * 100}% - 11px)` }"
+      :data-team-list="team.id"
+      :aria-label="t('power.colony.teamTasksOpen')"
+      :aria-expanded="openedTeam === team.id"
+      @pointerdown.stop
+      @click.stop="emit('team', team.id, team.leader!)"
+    >
+      {{ t('power.colony.team') }} · {{ t('power.colony.teamTasks') }}
+    </el-button>
     <button
       v-for="member in shown"
       :key="member.id"
@@ -140,9 +155,13 @@ const props = withDefaults(defineProps<{
   /** Optional host-persisted spot coordinates (0..1) keyed by familiar id. */
   hostPositions?: Record<string, Spot>
   openedAsk?: string
+  /** The team whose list is shown below the colony, if any. */
+  openedTeam?: string | null
 }>(), { successEnabled: true })
 const emit = defineEmits<{
   open: [id: string]; dismiss: []; holding: [held: boolean]
+  /** The list a team shares is asked for: the team, and its leader. */
+  team: [team: string, leader: string]
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
   openAsk: [id: string]
@@ -211,6 +230,9 @@ const TEAM_BOX = {
   position: 'absolute', border: '1.5px dashed var(--el-color-primary-light-5)', borderRadius: '16px',
   background: 'var(--el-color-primary-light-9)', pointerEvents: 'none',
 } as const
+const TEAM_TAG = { position: 'absolute', zIndex: 1, height: '22px', margin: 0, padding: '0 10px', fontSize: '12px', background: 'var(--nk-surface-solid)' } as const
+// While its list is open: the soft wash of the primary over the same paper.
+const TEAM_TAG_OPEN = 'linear-gradient(var(--nk-primary-soft) 0 0), var(--nk-surface-solid)'
 const TEAM_NAME = {
   position: 'absolute', top: '-9px', left: '12px', padding: '0 6px', fontSize: '12px', lineHeight: '16px',
   color: 'var(--nk-primary-ink)', background: 'var(--nk-surface-solid)', borderRadius: '8px', whiteSpace: 'nowrap',
@@ -231,11 +253,14 @@ const ASK_LABEL = {
 } as const
 const UNBORN = { cursor: 'pointer' } as const
 const UNBORN_TAG = { borderStyle: 'dashed' } as const
-/** The teams of two or more that are there now, each with the box that holds those in it. */
+/** The teams of two or more that are there now, each with the box that holds those in it, and its leader if that is there. */
 const teams = computed(() => {
   const by = new Map<string, Spot[]>()
+  const leaders = new Map<string, string>()
   for (const member of shown.value) {
-    if (member.team) by.set(member.team, [...(by.get(member.team) ?? []), home(member.id)])
+    if (!member.team) continue
+    by.set(member.team, [...(by.get(member.team) ?? []), home(member.id)])
+    if (member.leader) leaders.set(member.team, member.id)
   }
   return [...by.entries()]
     .filter(([, spots]) => spots.length > 1)
@@ -244,7 +269,7 @@ const teams = computed(() => {
       const top = Math.max(0, Math.min(...spots.map(spot => spot.y)) - TEAM_PAD_Y)
       const right = Math.min(1, Math.max(...spots.map(spot => spot.x)) + TEAM_PAD_X)
       const bottom = Math.min(1, Math.max(...spots.map(spot => spot.y)) + TEAM_PAD_Y)
-      return { id, left, top, width: right - left, height: bottom - top }
+      return { id, left, top, width: right - left, height: bottom - top, leader: leaders.get(id) ?? null }
     })
 })
 
