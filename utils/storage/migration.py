@@ -34,11 +34,11 @@ from utils.file_utils import atomic_write_json, read_json
 from utils.logger_config import get_module_logger
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
-    compute_anchor_root,
     normalize_runtime_root,
     paths_equal,
     get_storage_policy_path,
     load_storage_policy,
+    resolve_anchor_root,
     save_storage_policy,
 )
 from .path_rewrite import WORKSHOP_CONFIG_PATH_FIELDS, rebase_runtime_bound_workshop_config_paths
@@ -1937,7 +1937,7 @@ def get_storage_migration_path(
     anchor_root: Path | str | None = None,
 ) -> Path:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     return normalized_anchor_root / "state" / "storage_migration.json"
 
@@ -2678,7 +2678,7 @@ def run_pending_storage_migration(
     anchor_root: Path | str | None = None,
 ) -> dict[str, Any]:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     if hasattr(config_manager, "anchor_root"):
         config_manager.anchor_root = normalized_anchor_root

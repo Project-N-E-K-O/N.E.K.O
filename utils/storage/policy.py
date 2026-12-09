@@ -133,9 +133,17 @@ def compute_anchor_root(config_manager, *, current_root: Path | None = None) -> 
     return normalized_current_root
 
 
+def resolve_anchor_root(config_manager, *, current_root: Path | None = None) -> Path:
+    """Resolve the instance's anchor, falling back to the platform default."""
+    configured_root = getattr(config_manager, "anchor_root", None)
+    if configured_root:
+        return normalize_runtime_root(configured_root)
+    return compute_anchor_root(config_manager, current_root=current_root)
+
+
 def get_storage_policy_path(config_manager, *, anchor_root: Path | None = None) -> Path:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     return normalized_anchor_root / "state" / "storage_policy.json"
 
@@ -186,7 +194,7 @@ def save_storage_policy(
     anchor_root: Path | None = None,
 ) -> dict[str, Any]:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     normalized_selected_root = normalize_runtime_root(selected_root)
     policy_payload = {
@@ -216,7 +224,7 @@ def should_require_storage_selection(
 ) -> bool:
     normalized_current_root = normalize_runtime_root(current_root or config_manager.app_docs_dir)
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager, current_root=normalized_current_root)
+        anchor_root or resolve_anchor_root(config_manager, current_root=normalized_current_root)
     )
 
     try:
@@ -279,7 +287,7 @@ def validate_selected_root(
 ) -> Path:
     normalized_current_root = normalize_runtime_root(current_root or config_manager.app_docs_dir)
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager, current_root=normalized_current_root)
+        anchor_root or resolve_anchor_root(config_manager, current_root=normalized_current_root)
     )
     normalized_target_root = normalize_selected_root(
         selected_root,
