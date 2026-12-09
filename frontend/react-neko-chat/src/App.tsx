@@ -1057,8 +1057,8 @@ function CompactChatApp({
   const resolvedGalgameAriaLabel = galgameToggleButtonAriaLabel || galgameToggleButtonLabel;
   const compactExportControlsVisible = compactExportHistoryOpen && compactExportControlsOpen;
   const compactExportHistoryToggleLabel = compactExportHistoryOpen
-    ? i18n('chat.compactHistoryToggleClose', 'Hide history')
-    : i18n('chat.compactHistoryToggleOpen', 'Show history');
+    ? i18n('chat.compactHistoryHandleClose', 'Hide chat history')
+    : i18n('chat.compactHistoryHandleOpen', 'Show chat history');
   const compactExportControlsButtonLabel = i18n(
     'chat.compactHistoryExport',
     'Export conversation history',
@@ -2615,6 +2615,10 @@ function CompactChatApp({
           hysteresis: COMPACT_CHOICE_PLACEMENT_HYSTERESIS,
         });
         setAvailableBlockSize(placement);
+        document.documentElement.style.setProperty(
+          '--compact-choice-above-reserve',
+          placement === 'above' ? `${Math.ceil(layerHeight) + 12}px` : '0px',
+        );
         return placement;
       });
     };
@@ -2674,6 +2678,7 @@ function CompactChatApp({
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
+      document.documentElement.style.removeProperty('--compact-choice-above-reserve');
     };
   }, [compactChoiceLayerOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, visitBarVisible]);
 
@@ -4667,7 +4672,7 @@ function CompactChatApp({
   // compact 输入框/胶囊左侧毛绒球：点按=折叠为 minimized（毛绒球小窗口），按住拖>6px=拖动整个 surface。
   // 复用与右侧工具轮盘原点对偶的 origin-drag 手势：data-compact-no-drag 让宿主被动 hit-test 不重复起拖，
   // 真正拖拽经 neko:compact-surface-drag-grab 交宿主接管（web: startDrag / Electron: preload 原生窗口拖拽）。
-  const compactMinimizeLabel = i18n('chat.reactWindowMinimize', 'Minimize');
+  const compactMinimizeLabel = i18n('chat.compactCollapseToBall', 'Collapse into a ball');
   const compactMinimizeButton = (
     <button
       type="button"
@@ -4918,6 +4923,7 @@ function CompactChatApp({
                     key={`${index}-${option.label}`}
                     type="button"
                     className="composer-galgame-option"
+                    style={{ '--compact-choice-order': index } as CSSProperties}
                     disabled={composerDisabled || visibleGalgameStyleLoading}
                     tabIndex={compactChoiceLayerOpen && galgameStyleOptionsVisible ? 0 : -1}
                     onMouseEnter={prepareComposerOptionMarquee}
@@ -4942,22 +4948,23 @@ function CompactChatApp({
                       }
                     }}
                   >
-                    <span className="composer-galgame-option-label" aria-hidden="true">{option.label}.</span>
+                    <span className="composer-galgame-option-label" aria-hidden="true">{option.label}</span>
                     <span className="composer-galgame-option-text">
                       <span className="composer-galgame-option-text-inner">{option.text}</span>
                     </span>
                   </button>
                 ))
               : visibleGalgameStyleLoading
-                ? ['A', 'B', 'C'].map((label) => (
+                ? ['A', 'B', 'C'].map((label, index) => (
                     <button
                       key={label}
                       type="button"
                       className="composer-galgame-option is-placeholder"
+                      style={{ '--compact-choice-order': index } as CSSProperties}
                       disabled
                       tabIndex={-1}
                     >
-                      <span className="composer-galgame-option-label" aria-hidden="true">{label}.</span>
+                      <span className="composer-galgame-option-label" aria-hidden="true">{label}</span>
                       <span className="composer-galgame-option-text">
                         <span className="composer-galgame-option-text-inner">{galgameLoadingLabel}</span>
                       </span>
@@ -5105,7 +5112,8 @@ function CompactChatApp({
       autoScrollToBottom={compactExportAutoScrollToBottom}
       previewOpen={compactExportPreviewOpen}
       controlsOpen={compactExportControlsOpen}
-      choiceLayerAbove={compactChoiceLayerOpen && compactChoiceLayerPlacement === 'above'}
+      // 选项被迫在上方时，历史整体让到选项上面（--compact-choice-above-reserve），不再被选项盖住
+      choiceLayerAbove={false}
       visibilityState={compactExportHistoryOpen ? 'open' : 'closing'}
       thinking={theaterActive ? theaterReplyPending : focusThinking}
       thinkingLabel={theaterActive ? i18n('theater.waitingReply', 'Preparing the next reply…') : undefined}
@@ -5146,7 +5154,8 @@ function CompactChatApp({
       onPointerCancel={handleCompactHistoryVisibilityPointerCancel}
       onClick={handleCompactHistoryVisibilityClick}
     >
-      <span className="compact-history-visibility-handle-triangle" aria-hidden="true" />
+      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-left" aria-hidden="true" />
+      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-right" aria-hidden="true" />
     </button>
   ) : null;
   // 音乐条可见性与「聊天历史折叠」解耦：只要有音乐内容就常显（空态由 CSS `:empty { display:none }`
@@ -5369,6 +5378,7 @@ function CompactChatApp({
                     onClickCapture={suppressCompactToolOriginClickAfterDrag}
                   >
                     {/* 玻璃里会被圆角裁掉的那一层：附件、抽屉、打字框（往上、往下长时由玻璃把它们露出来） */}
+                    <span className="compact-chat-surface-refract" aria-hidden="true" />
                     <div className="compact-chat-surface-clip">
                     {composerAttachmentPreviewNode}
                     {compactToolDrawerNode}
@@ -5598,6 +5608,7 @@ function CompactChatApp({
                     </div>
                     {/* 点按毛线球收成小球，按住拖动整条。 */}
                     {compactMinimizeButton}
+                    <span className="compact-chat-ball-divider" aria-hidden="true" />
                     {!composerHidden && audioMessageControl}
                     {compactInputToolToggleButton}
                     {compactInputToolPlusButton}
