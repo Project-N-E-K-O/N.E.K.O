@@ -516,7 +516,7 @@
     },
     "create_pr": {
      "type": "boolean",
-     "description": "Request draft GitHub PR delivery only if the opening says it is available and the user asked for a new PR for this task."
+     "description": "Draft PR, when offered."
     }
    },
    "required": [

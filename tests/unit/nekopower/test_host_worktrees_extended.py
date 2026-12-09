@@ -875,6 +875,7 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         ("merged", "review_feedback"),
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
         ("merged", "one_off_intent"), ("merged", "one_off_skip"), ("merged", "one_off_denied"),
+        ("merged", "one_off_ask"), ("merged", "one_off_clean"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -889,11 +890,12 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     _git(other, "commit", "-qm", "advance remote")
     _git(other, "push", "-q", "origin", "develop")
     base = _git(bare, "rev-parse", "refs/heads/develop").strip()
-    _write(local / "local-commit.txt", "local commit\n")
-    _git(local, "add", "local-commit.txt")
-    _git(local, "commit", "-qm", "local only")
-    _write(local / "a.txt", "local edit\n")
-    _write(local / "untracked.txt", "untracked\n")
+    if repair != "one_off_clean":
+        _write(local / "local-commit.txt", "local commit\n")
+        _git(local, "add", "local-commit.txt")
+        _git(local, "commit", "-qm", "local only")
+        _write(local / "a.txt", "local edit\n")
+        _write(local / "untracked.txt", "untracked\n")
     local_status = _git(local, "status", "--porcelain")
 
     one_off_request = {
@@ -901,6 +903,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
         "one_off_intent": ("修复 Demo 登录", "把 Demo 的登录修好，用 GitHub 交付改动"),
         "one_off_skip": ("修复 Demo 登录", "修好 Demo 登录，只看 GitHub 记录，不用开 PR"),
         "one_off_denied": ("修复 Demo 登录", "修好 Demo 登录，提交 GitHub PR"),
+        "one_off_ask": ("修复 Demo 登录", "修好 Demo 登录，提交 GitHub PR"),
+        "one_off_clean": ("Fix Demo and open a PR", "Fix Demo. Open a PR."),
     }.get(repair)
     one_off = one_off_request is not None
     remote_name = "origin" if one_off else "upstream"
@@ -918,6 +922,12 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
 
     async def started() -> None:
         assert not pushes and not created
+        if one_off and repair != "one_off_clean":
+            (active_tree,) = await host.ledger.trees(project="Demo")
+            workspace = Path(active_tree.workdir)
+            assert (workspace / "local-commit.txt").read_text(encoding="utf-8") == "local commit\n"
+            assert (workspace / "a.txt").read_text(encoding="utf-8") == "local edit\n"
+            assert (workspace / "untracked.txt").read_text(encoding="utf-8") == "untracked\n"
         worker_started.set()
 
     leader = ScriptedLLM([])
@@ -1031,7 +1041,7 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["project"]["pr_delivery"] == setting
             dispatch_text, user_text = one_off_request or ("Demo: deliver feature", "deliver feature")
-            if repair in ("one_off_skip", "one_off_denied"):
+            if repair in ("one_off_skip", "one_off_denied", "one_off_ask"):
                 await host.set_landing_settings(mode="ask")
             if repair == "one_off_denied":
                 await host.permission_store.set_mode("github_pr", "deny")
@@ -1057,6 +1067,15 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     if repair == "one_off_denied":
                         assert "permission settings forbid this" in json.dumps(worker.requests)
                     return
+                if repair == "one_off_ask":
+                    assert (held.state, held.reason) == ("held", "pr_approval")
+                    assert not pushes and not created
+                    approved = await client.post(
+                        f"/console/worktrees/{tree.id}/land",
+                        headers=headers, json={"strategy": "pr", "title": "Repair the login"},
+                    )
+                    assert approved.status_code == 200, approved.text
+                    held = await host.ledger.get_tree(tree.id)
                 assert (held.state, held.pr_url) == ("pr_open", pr_url), [
                     event.payload for event in await host.ledger.events(tree.commission_id) if event.type == "not_landed"
                 ]
@@ -1388,8 +1407,15 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert commission.status == "done"
                 latest_file = "follow-up.txt" if repair in ("update", "review_feedback") else "feature.txt"
                 assert latest_file in commission.result_summary
-                assert await host.ledger.get_tree(tree.id) is None
-                assert not Path(review.path).exists()
+                if one_off and repair != "one_off_clean":
+                    kept = await host.ledger.get_tree(tree.id)
+                    assert kept.state == "kept"
+                    assert (Path(kept.path) / "local-commit.txt").read_text(encoding="utf-8") == "local commit\n"
+                    assert (Path(kept.path) / "a.txt").read_text(encoding="utf-8") == "local edit\n"
+                    assert (Path(kept.path) / "untracked.txt").read_text(encoding="utf-8") == "untracked\n"
+                else:
+                    assert await host.ledger.get_tree(tree.id) is None
+                    assert not Path(review.path).exists()
             else:
                 assert commission.status == "cancelled"
                 kept = await host.ledger.get_tree(tree.id)

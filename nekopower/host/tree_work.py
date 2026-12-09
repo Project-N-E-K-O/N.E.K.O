@@ -1370,11 +1370,15 @@ class TreeWork:
                 return None, "moved", "the project was given another directory meanwhile"
             target: dict[str, Any] = {}
             if pr_delivery is not None:
-                start = await self.worktrees.project_pr_start(probe.repo_root, pr_delivery.remote, pr_delivery.base_branch)
+                pr_start = await self.worktrees.project_pr_start(
+                    probe.repo_root, pr_delivery.remote, pr_delivery.base_branch,
+                )
                 target = {
-                    "pr_remote": start.remote, "pr_base_branch": start.branch, "pr_repository": start.repository,
+                    "pr_remote": pr_start.remote, "pr_base_branch": pr_start.branch, "pr_repository": pr_start.repository,
                     "pr_optional": int(pr_optional),
                 }
+                if not pr_optional:
+                    start = pr_start
             handle = await (self.worktrees.create(home, path, start) if start is not None else self.worktrees.create(home, path))
         except (WorktreeError, ValueError, OSError) as exc:
             await self._ledger.drop_tree(row.id)
@@ -1823,9 +1827,12 @@ class TreeWork:
             repository=row.pr_repository,
         )
         with self._nothing_more_said(commission.id):
-            row = await self._ledger.update_tree(row.id, pr_optional=0) or row
+            ask = (await self.landing.get())["mode"] == "ask"
             if not permitted():
                 return await self._not_landed(row, commission, done, REASON_FAILED, detail="PR permission expired")
+            row = await self._ledger.update_tree(row.id, pr_optional=0) or row
+            if ask:
+                return await self._not_landed(row, commission, done, REASON_PR_APPROVAL)
             result = await self._merge_or_markers(
                 row, handle, landing=landing,
                 unless=lambda: self._stale(commission.id, done) or not permitted(),

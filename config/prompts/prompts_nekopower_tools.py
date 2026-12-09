@@ -824,10 +824,7 @@ REPORT_DUTY_PARAMETER: dict[str, Any] = {
 
 REPORT_PR_PARAMETER: dict[str, Any] = {
     "type": "boolean",
-    "description": (
-        "Request draft GitHub PR delivery only if the opening says it is available "
-        "and the user asked for a new PR for this task."
-    ),
+    "description": "Draft PR, when offered.",
 }
 
 # Optional inline image deliverables attached to a top-level session's report.

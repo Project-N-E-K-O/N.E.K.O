@@ -1021,7 +1021,13 @@ class TaskBrain:
         refusal = await pr_review_refusal()
         if refusal is not None:
             return refusal
-        if triage.kind == "tell" and targets:
+        new_pr_followup = bool(
+            follow_up is not None and follow_up.status == "failed" and not follow_up.pr_auto_allowed
+            and has_github_pr_keyword(request.grounding_user_text)
+        )
+        if new_pr_followup:
+            earlier = follow_up
+        if triage.kind == "tell" and targets and not new_pr_followup:
             # Not when NekoPower was switched off, or everything stopped, while
             # this round was looking (the reading waits for a model): a stop
             # leaves one that is stuck as it is, and passing this on would
@@ -1036,7 +1042,7 @@ class TaskBrain:
             if delivered:
                 return Receipt(kind="told", commissions=targets[:1], model_calls=calls)
             # It could not be passed on; treat the sentence as work of its own.
-        if earlier is not None and earlier.status == "failed":
+        if earlier is not None and earlier.status == "failed" and not new_pr_followup:
             # A commission that failed is taken up again as it is, where its
             # session stands, with what the sentence adds: as when it is
             # told so directly. One that was done or stopped stays over and
@@ -1089,7 +1095,9 @@ class TaskBrain:
             # same working directory, under the same project. That one
             # stays as it ended. Written down in the second round, which
             # chooses for this sentence as for any other.
-            follows = {"session_id": earlier.session_id, "continues": earlier.id, "project": earlier.project}
+            follows = {"continues": earlier.id, "project": earlier.project}
+            if not new_pr_followup:
+                follows["session_id"] = earlier.session_id
         return await self._file_new_commission(
             text,
             user_text,
@@ -1411,7 +1419,7 @@ class TaskBrain:
         # Whether a task agent has it: what was kept for one goes otherwise.
         handed_over = False
         try:
-            if commission.pr_delivery_requested and follows:
+            if (commission.pr_delivery_requested or commission.pr_auto_allowed) and follows:
                 prior_id = follows.get("continues")
                 request = replace(
                     request,

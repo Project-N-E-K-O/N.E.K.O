@@ -7963,6 +7963,55 @@ async def test_pr_auto_permission_uses_only_the_users_own_words(server, hosts, t
     assert commission.pr_delivery_requested == 0
 
 
+@pytest.mark.parametrize(("routing", "original", "new_task"), [
+    ("continue", "Fix login and open a PR", True),
+    ("tell", "Fix login on GitHub", True),
+    ("continue", "Try the login fix again", False),
+])
+async def test_failed_task_followup_can_get_new_pr_permission(
+    server, hosts, tmp_path, monkeypatch, routing, original, new_task,
+):
+    from nekopower.host.decision import Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    session = await host.ledger.create_session(lanlan_name="Lan", name="Login", kind="single", workdir=str(tmp_path))
+    earlier, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Login fix", dispatch_text="Fix the login", source="dispatch",
+        route="task_agent", session_id=session.id,
+    )
+    assert (await host.ledger.transition(earlier.id, "failed")).applied
+
+    async def triage(request: Any) -> Triage:
+        return Triage(kind=routing, targets=[earlier.id])
+
+    told: list[str] = []
+    followed: list[dict[str, Any]] = []
+
+    async def tell(commission_id: str, text: str, **kwargs: Any) -> bool:
+        told.append(commission_id)
+        return True
+
+    async def second_round(commission: Any, request: Any, decision: Any, *, follows: dict[str, Any]) -> None:
+        followed.append(follows)
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", tell)
+    monkeypatch.setattr(host.brain, "_second_round", second_round)
+    receipt = await _dispatch(host, "Fix the login and open a PR", user_text=original)
+    await host.brain.settle()
+
+    if new_task:
+        assert receipt.kind == "accepted" and receipt.commission_id != earlier.id
+        assert (await host.ledger.get(receipt.commission_id)).pr_auto_allowed == 1
+        assert followed == [{"continues": earlier.id, "project": earlier.project}]
+        assert not told
+    else:
+        assert (receipt.kind, receipt.commission_id) == ("told", earlier.id)
+        assert told == [earlier.id]
+        assert not followed
+    assert (await host.ledger.get(earlier.id)).pr_auto_allowed == 0
+
+
 async def test_pr_auto_permission_does_not_override_plugin_routing(server, hosts, tmp_path):
     _weather(server)
     llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])

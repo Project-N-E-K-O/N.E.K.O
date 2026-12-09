@@ -1409,7 +1409,21 @@ class WorktreeManager:
                     worktree.path, "merge-base", "--is-ancestor", "HEAD", pushed_commit, check=False,
                 )
                 if not ancestry.ok:
-                    return "kept"
+                    # A CurrentState checkout can be a synthetic commit with the same tree as its real parent.
+                    # Keep snapshots with local files or commits that the published branch does not contain.
+                    head = await self._resolve_commit(worktree.path, "HEAD")
+                    parent = await self._real_base_commit(worktree.path, head)
+                    if not parent or parent == head:
+                        return "kept"
+                    if await self._resolve_commit(worktree.path, f"{head}^{{tree}}", kind="tree") != await self._resolve_commit(
+                        worktree.path, f"{parent}^{{tree}}", kind="tree",
+                    ):
+                        return "kept"
+                    ancestry = await self._git(
+                        worktree.path, "merge-base", "--is-ancestor", parent, pushed_commit, check=False,
+                    )
+                    if not ancestry.ok:
+                        return "kept"
                 outcome = await self._forget(
                     worktree.repo_root, worktree.path, worktree.id, remove_directory=False, token=worktree.token,
                     before_delete=untouched, preserve_dir_times=True,
@@ -3069,9 +3083,18 @@ class WorktreeManager:
 
         target_base = existing_tip
         if target_base is None:
-            # Never build a branch or PR directly on a synthetic CurrentState snapshot commit:
-            # doing so would commit and push the user's uncommitted edits and untracked files.
+            # A synthetic snapshot may contain private files, and its parent may contain local commits.
             target_base = await self._real_base_commit(root, base)
+            if target_base != base and repository and base_branch:
+                try:
+                    target_base, _ = await self._resolve_remote_start(
+                        root, remote_name, base_branch, fetch=True, fetch_url=push_url,
+                    )
+                except (WorktreeError, GitError) as exc:
+                    return MergeResult(
+                        "failed", detail=str(exc), skipped=result.skipped, result=result.commit,
+                        result_tree=result.tree, base=base, branch=target_branch, remote=remote_name,
+                    )
             if target_base is None:
                 return MergeResult(
                     "failed",

@@ -3166,6 +3166,7 @@ class TaskAgentManager(
                     space_prefetch=space_prefetch,
                     related=related,
                     role_note=role_note,
+                    pr_available=bool(session.pr_repository),
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -3214,7 +3215,7 @@ class TaskAgentManager(
 
             text, opens = first_message(runtime_name)
             self._note_merged_said(commission.id, opens)
-            if opens and commission.pr_delivery_requested and commission.continues:
+            if opens and (commission.pr_delivery_requested or commission.pr_auto_allowed) and commission.continues:
                 await self._inherit_pr_followup_taint(commission.id, session.session_id, commission.continues)
 
             async def stopped_meanwhile() -> bool:
