@@ -7,6 +7,8 @@ const messages: PowerMessages = {
     bad_pr_delivery: '请输入有效的 Git 远端和目标分支。',
     pr_delivery_needs_workdir: '请先设置项目目录，再启用 PR 交付。',
     pr_repair_unavailable: '原 PR 必须仍处于打开状态，且已交付的提交有失败的检查。',
+    pr_update_closed: '原 PR 已关闭。如果还有未交付的改动，可以打开保留的工作树继续处理。',
+    pr_update_merged: '原 PR 已合并。如果还有未交付的改动，可以打开保留的工作树继续处理。',
     pr_update_confirmation_required: '请在工作树卡片上确认推送到原 PR。',
     pr_confirmation_required: '请在使魔卡片上确认创建草稿 PR。',
     generic: '出了点问题，请再试一次。',

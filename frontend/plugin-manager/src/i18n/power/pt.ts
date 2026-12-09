@@ -7,6 +7,8 @@ const messages: PowerMessages = {
     bad_pr_delivery: 'Informe um remoto Git e uma branch base válidos.',
     pr_delivery_needs_workdir: 'Defina a pasta do projeto antes de ativar a entrega por PR.',
     pr_repair_unavailable: 'O PR original precisa estar aberto e o commit enviado precisa ter verificações com falha.',
+    pr_update_closed: 'O PR original foi fechado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
+    pr_update_merged: 'O PR original foi incorporado. Se houver alterações locais, abra a árvore de trabalho preservada para revisá-las.',
     pr_update_confirmation_required: 'Confirme o envio ao PR existente no cartão da árvore de trabalho.',
     pr_confirmation_required: 'Confirme a criação do PR como rascunho no cartão do familiar.',
     generic: 'Algo deu errado. Tente de novo.',

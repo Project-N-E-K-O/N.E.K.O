@@ -309,6 +309,7 @@ class MergeResult:
     delivery_kind: Literal["", "branch", "pull_request"] = ""
     push_target: str = ""
     base_branch: str = ""
+    terminal_pr_state: Literal["", "closed", "merged"] = ""
 
 
 @dataclass
@@ -503,6 +504,8 @@ class UpdatePullRequest(Landing):
         from nekopower.host._github_pull_requests import open_pr_head
 
         status = await manager.pull_request_status(self.url)
+        if status is not None and status["state"] in ("closed", "merged"):
+            return MergeResult("failed", skipped=result.skipped, terminal_pr_state=status["state"])
         head = open_pr_head(
             status, repository=self.repository, branch=self.branch, base_branch=self.base_branch,
         )

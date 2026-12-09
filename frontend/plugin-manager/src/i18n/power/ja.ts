@@ -7,6 +7,8 @@ const messages: PowerMessages = {
     bad_pr_delivery: '有効な Git リモートとベースブランチを入力してください。',
     pr_delivery_needs_workdir: 'PR での納品を有効にするには、先にプロジェクトフォルダーを設定してください。',
     pr_repair_unavailable: '元の PR が開いており、送信済みのコミットでチェックが失敗している必要があります。',
+    pr_update_closed: '元の PR はクローズされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
+    pr_update_merged: '元の PR はマージされました。未反映の変更があれば、保持された作業ツリーを開いて確認できます。',
     pr_update_confirmation_required: '作業ツリーのカードから元の PR へのプッシュを確認してください。',
     pr_confirmation_required: '使い魔のカードでドラフト PR の作成を確認してください。',
     generic: '問題が発生しました。もう一度お試しください。',

@@ -358,6 +358,44 @@ describe('the worktrees of a project that wait for the user', () => {
     expect(byTest('tree-note')?.textContent).toContain(message)
   })
 
+  it('detects a background repair ready to push without a familiar board update', async () => {
+    vi.useFakeTimers()
+    try {
+      const prUrl = 'https://github.com/example/app/pull/9'
+      const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+      const reviewing = tree({ state: 'pr_open', reason: 'pr_checks_failed', pr_url: prUrl, pr_target: prTarget })
+      const repairing = { ...reviewing, state: 'active', reason: '' }
+      const ready = { ...reviewing, state: 'held', reason: 'pr_approval' }
+      api.listWorktrees.mockResolvedValueOnce({ worktrees: [reviewing] })
+        .mockResolvedValueOnce({ worktrees: [repairing] }).mockResolvedValue({ worktrees: [ready] })
+      api.repairWorktreePr.mockResolvedValue({ success: true })
+
+      await mount(ProjectTrees, { project: 'App' })
+      await click(byTest('tree-repair-pr'))
+      expect(byTest('tree-land-pr')).toBeNull()
+      await vi.advanceTimersByTimeAsync(15000)
+      await flush()
+      expect(byTest('tree-land-pr')?.textContent).toContain(words.trees.updatePr)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['pr_update_closed', 'pr_update_merged'] as const)('shows %s without retrying delivery', async code => {
+    const prTarget = { remote: 'origin', base_branch: 'main', repository: 'github.com/example/app' }
+    const held = tree({ state: 'held', reason: 'pr_approval', pr_url: 'https://github.com/example/app/pull/9', pr_target: prTarget })
+    api.landWorktree.mockRejectedValueOnce(refusal(code))
+    const onDelivering = vi.fn()
+    await mount(TreeActions, { tree: held, onDelivering })
+
+    await click(byTest('tree-land-pr'))
+    expect(onDelivering).toHaveBeenLastCalledWith(held.id, true)
+    await click(byTest('tree-deliver-confirm'))
+    expect(byTest('tree-error')?.textContent).toContain(words.errors[code])
+    expect(onDelivering).toHaveBeenLastCalledWith(held.id, false)
+    expect(api.landWorktree).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the PR link and stop action available outside the familiar board', async () => {
     const prUrl = 'https://github.com/example/app/pull/9'
     const reviewing = tree({ state: 'pr_open', reason: '', conflicts: [], pr_url: prUrl })

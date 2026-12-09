@@ -1765,7 +1765,9 @@ class Tree:
         """Return the delivery target and PR link shown on worktree and familiar cards."""
         return {
             **({"pr_target": target} if (target := self.pr_target()) else {}),
-            **({"pr_url": self.pr_url} if self.state in (TREE_WAITING_FOR_PR, "held", "unlanded") and self.pr_url else {}),
+            **({"pr_url": self.pr_url} if self.state in (
+                TREE_WAITING_FOR_PR, "active", "landing", "resolving", "held", "unlanded",
+            ) and self.pr_url else {}),
         }
 
     def to_json(self) -> dict[str, Any]:

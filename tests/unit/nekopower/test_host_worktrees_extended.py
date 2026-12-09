@@ -759,6 +759,7 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
     [
         ("merged", ""), ("closed", ""), ("stopped", ""), ("merged", "update"),
         ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
+        ("closed", "finish_original"), ("merged", "finish_original"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -1049,6 +1050,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     repair_request = asyncio.create_task(client.post(repair_url, headers=headers))
                     try:
                         await asyncio.wait_for(active_written.wait(), timeout=10)
+                        active_tree, = await host.worktrees(project="Demo")
+                        assert (active_tree["state"], active_tree["pr_url"]) == ("active", pr_url)
                         repair_request.cancel()
                         with pytest.raises(asyncio.CancelledError):
                             await repair_request
@@ -1075,11 +1078,19 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 assert (await host.ledger.get_tree(tree.id)).state == "unlanded"
 
                 update_payload = {"strategy": "update_pr"}
-                remote_pr_state = "closed"
-                closed = await client.post(land_url, headers=headers, json=update_payload)
-                assert closed.json()["status"] == "failed"
-                assert len(pushes) == 1
-                remote_pr_state = "open"
+                if repair == "finish_original":
+                    remote_pr_state = final_pr_state
+                    ended = await client.post(land_url, headers=headers, json=update_payload)
+                    assert ended.status_code == 409, ended.text
+                    assert ended.json()["detail"]["code"] == f"pr_update_{final_pr_state}"
+                    kept = await host.ledger.get_tree(tree.id)
+                    assert kept.state == "kept"
+                    assert (Path(kept.workdir) / "feature.txt").read_text(encoding="utf-8") == "fixed CI\n"
+                    commission = await host.ledger.get(tree.commission_id)
+                    assert commission.status == ("done" if final_pr_state == "merged" else "cancelled")
+                    assert len(pushes) == len(created) == 1
+                    return
+
                 head_override = "a" * 40
                 moved = await client.post(land_url, headers=headers, json=update_payload)
                 assert moved.json()["status"] == "failed"

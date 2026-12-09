@@ -2885,6 +2885,13 @@ class TreeWork:
             try:
                 from nekopower.host.worktrees import WorkingFiles
 
+                terminal_pr_state = getattr(result, "terminal_pr_state", "")
+                if isinstance(landing, UpdatePullRequest) and terminal_pr_state:
+                    await self._ledger.record_project_pr(row, row.pr_url)
+                    reviewing = await self._ledger.get_tree(row.id)
+                    if reviewing is not None and reviewing.state == TREE_WAITING_FOR_PR and reviewing.pr_url == row.pr_url:
+                        await self._finish_reviewed_pr(reviewing, merged=terminal_pr_state == "merged")
+                    raise ValueError(f"pr_update_{terminal_pr_state}")
                 explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
                 return await self._landed_at_the_users_word(
                     tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery

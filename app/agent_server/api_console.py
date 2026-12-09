@@ -1585,6 +1585,7 @@ def build_console_router(
             409, code if code in (
                 "at_work", "busy", "gone", "not_opened", "moved",
                 "pr_confirmation_required", "pr_update_confirmation_required", "pr_repair_unavailable",
+                "pr_update_closed", "pr_update_merged",
             ) else "worktree_refused",
         )
 

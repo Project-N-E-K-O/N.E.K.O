@@ -91,7 +91,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr } from '@/api/console'
+import { consoleErrorCode, discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr } from '@/api/console'
 import type { BoardTree, LandWorktreePayload, Landing, Worktree } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
@@ -214,10 +214,12 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   error.value = ''
   let said = ''
   let failed = false
+  let code: string | null = null
   try {
     said = await work(tree)
   } catch (failure) {
     failed = true
+    code = consoleErrorCode(failure)
     said = describeConsoleError(failure, t, te)
   }
   const same = props.tree.id === tree.id
@@ -229,6 +231,7 @@ async function act(name: string, work: (tree: BoardTree | Worktree) => Promise<s
   if (same && !failed && prUrl.value) emit('changed', tree.id, said, prUrl.value)
   else emit('changed', tree.id, same ? said : '')
   busy.value = ''
+  return code
 }
 
 const land = () => act('land', async tree => landed(await landWorktree(tree.id), tree.state))
@@ -271,11 +274,15 @@ async function submitDeliver() {
   }[deliverMode.value]
   let outcome: Landing | null = null
   let summary = ''
-  await act('deliver', async tree => {
+  const code = await act('deliver', async tree => {
     outcome = await landWorktree(tree.id, payload)
     summary = landed(outcome, tree.state, payload.strategy === 'update_pr')
     return summary
   })
+  if (code === 'pr_update_closed' || code === 'pr_update_merged') {
+    delivering.value = false
+    return
+  }
   if (error.value) {
     deliverError.value = error.value
     return
