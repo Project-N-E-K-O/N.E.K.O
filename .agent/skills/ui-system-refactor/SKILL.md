@@ -59,6 +59,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
 - 改 `.modal-overlay` / `.modal-dialog` 的样式时，保留 Theme Studio 的 `--nts-overlay-bg`、`--nts-modal-radius`、`--nts-modal-bg`、`--nts-modal-text` 优先、回退到 `--nk-*` 的写法；不要覆写 `.modal-overlay` 顶层的 `z-index`，否则会被 driver.js 的新手引导层遮住。
 - 带自定义下拉菜单的卡片做进场动画用 `animation-fill-mode: backwards`，不用 `both` / `forwards`：残留的 `transform` 会建一层层叠上下文，把菜单压在下面的卡片底下（见反平铺手册第二节第 4 条）。
 - 全屏遮罩只淡入，不做 `nk-rise` 位移（顶上会露一条缝）；位移只给里面的卡片。
+- 展开收起要有过渡、从哪出发、收起回到哪、点亮后等多久，总纲 3.6 写了；但同一个东西自己连续地变形、换位置，悬停弹层（一排东西共用一个气泡），操作后内容挪到没动的鼠标底下，这三类总纲还没有写。做之前先看 [界面 PR 里踩过的坑](references/pr-pitfalls.md)「动效」「交互时序」两节里出自任务悬浮窗体验稿的那几条。
 - 双程显隐的写法、列向 Flex / Grid 里折叠要补 `min-block-size: 0`、`<dialog>` 关闭时布局属性写在哪、`playLeave` 的可取消句柄、`waitFlash` 的参数，都在 [检查与截图工具说明](../../../docs/design/ui-overhaul/tools/README.md)「动效与过渡实现参考」。
 
 **字**
