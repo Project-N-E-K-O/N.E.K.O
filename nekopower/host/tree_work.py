@@ -75,6 +75,7 @@ from nekopower.host.permissions import OPEN_SESSION
 
 if TYPE_CHECKING:
     from nekopower.host.space import ProjectPRDelivery
+    from nekopower.host.task_agents.types import _Session
 
 logger = logging.getLogger(__name__)
 
@@ -368,7 +369,9 @@ class PRRepairGuard:
 class _PRRepairStart:
     tree: Tree
     head_to_record: str
+    guard: PRRepairGuard
     prompt_sent: bool = False
+    prompt_taken: bool = False
 
 
 class PullRequestUnderReview(Exception):
@@ -1278,19 +1281,26 @@ class TreeWork:
         if updated is not None and repair is not None and repair.tree == row:
             repair.tree = updated
 
-    async def _pr_repair_prompt_sent(self, commission_id: str) -> None:
-        """Consume a GitHub head only once the runtime received its repair instructions."""
-        repair = self._pr_repair_starts.get(commission_id)
-        if repair is None:
+    @staticmethod
+    def _pr_repair_prompt_taken(session: _Session, number: int) -> _PRRepairStart | None:
+        """Match the runtime's acknowledgement to the staged repair input."""
+        repair = session.pr_repair
+        if repair is None or session.pr_repair_input != number:
+            return None
+        session.pr_repair_input = None
+        repair.prompt_sent = repair.prompt_taken = True
+        return repair
+
+    async def _record_pr_repair_delivery(self, repair: _PRRepairStart) -> None:
+        """Consume a GitHub head after runtime acknowledgement or an explicit stop."""
+        if not repair.head_to_record or not (repair.prompt_taken or repair.guard.stopped()):
             return
-        repair.prompt_sent = True
-        if repair.head_to_record:
-            try:
-                await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
-            except Exception:  # noqa: BLE001 - repair_pr retries this write without failing the started task
-                logger.warning("recording the started PR repair for %s failed", repair.tree.id, exc_info=True)
-            else:
-                repair.head_to_record = ""
+        try:
+            await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
+        except Exception:  # noqa: BLE001 - keep the head for a retry without failing the started task
+            logger.warning("recording automatic PR repair for %s failed", repair.tree.id, exc_info=True)
+        else:
+            repair.head_to_record = ""
 
     async def _waits_in_tree(self) -> set[str]:
         """Return the commissions whose changes wait in a worktree for the user to decide on; empty where that cannot be read."""
@@ -2989,7 +2999,7 @@ class TreeWork:
                 active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
                 if active is None:
                     raise ValueError("busy")
-                repair = _PRRepairStart(active, automatic_head)
+                repair = _PRRepairStart(active, automatic_head, guard)
                 self._pr_repair_starts[commission.id] = repair
 
             # The normal resume path waits for this worktree's decision lock to be released.
@@ -3006,8 +3016,7 @@ class TreeWork:
             finally:
                 if self._pr_repair_starts.get(commission.id) is repair:
                     del self._pr_repair_starts[commission.id]
-                if repair.head_to_record and (repair.prompt_sent or guard.stopped()):
-                    await self._ledger.record_pr_auto_repair_head(repair.tree, repair.head_to_record)
+                await self._record_pr_repair_delivery(repair)
                 if not resumed and not repair.prompt_sent:
                     await self._ledger.record_project_pr(repair.tree, row.pr_url)
             return resumed

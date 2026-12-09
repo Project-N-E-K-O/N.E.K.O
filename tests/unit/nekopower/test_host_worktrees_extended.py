@@ -1346,6 +1346,26 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                     assert (await host.ledger.get(tree.commission_id)).status == "blocked"
                     await wait_until(repair_runtime_released, what="the disabled runtime releasing the worktree")
 
+                    runtime = host.task_agents._runtime
+                    runtime_refused = False
+
+                    async def refuse_repair_prompt(
+                        session_id: str, text: str, *, serial: int | None = None, **_kwargs: Any,
+                    ) -> None:
+                        nonlocal runtime_refused
+                        assert "GitHub triggered this repair." in text
+                        runtime_refused = True
+                        runtime.core._reject(session_id, "prompt", "test runtime refused the repair prompt", serial)
+
+                    with monkeypatch.context() as rejected_prompt:
+                        rejected_prompt.setattr(runtime, "prompt", refuse_repair_prompt)
+                        await poll()
+                        await wait_until(repair_runtime_released, what="the prompt-refusing runtime releasing the worktree")
+                    assert runtime_refused
+                    rejected = await host.ledger.get_tree(tree.id)
+                    assert rejected.state == "pr_open" and rejected.pr_last_auto_repair_head == previous_head
+                    assert (await host.ledger.get(tree.commission_id)).status == "blocked"
+
                     before_stop = await host.ledger.events(tree.commission_id)
                     cancelled_wakes = sum(event.type == "told" for event in before_stop)
 
