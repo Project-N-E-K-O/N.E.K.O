@@ -31,6 +31,7 @@ from main_logic.activity.system_signals import is_remote_backend_deployment
 from main_logic.core._shared import (
     _recall_memory_ids_sink,
     _reply_observation_owner,
+    _task_query_turn_serial,
     _tool_call_fallback_turn_id,
     _toolkit_call_arrival_owner,
     _toolkit_call_outcome_entry,
@@ -268,6 +269,23 @@ class ToolCallingMixin:
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = self._toolkit_turn_owner(arrival_turn)
+        query_serial = None
+        if call.name == QUERY_TOOL_NAME and self._only_looks_up(call.name):
+            owner = call.reply_owner
+            query_turn = fallback_turn_id if owner is None else str(getattr(owner, "speech_id", "") or "")
+            query_owner = arrival_owner if owner is None else self._toolkit_turn_owner(query_turn)
+            if query_owner == "user" and not getattr(owner, "observation_origin", None):
+                session = getattr(self, "session", None)
+                # Gemini delivers the transcript before rotating to its reply ID.
+                # Only the current user-owned realtime reply can claim the latest serial.
+                pin = (
+                    owner is None
+                    and isinstance(session, OmniRealtimeClient)
+                    and not getattr(session, "_has_server_vad", True)
+                    and getattr(self, "_user_turn_serial", 0) > 0
+                )
+                if user_turn_serial_is_noted(self, query_turn) or pin:
+                    query_serial = user_turn_serial_of(self, query_turn, pin=pin)
         # Marked before any await, so the turn end of this reply carries it
         # and a turn started meanwhile does not. For self_settings / toolkit
         # held by another source the mark is this call's own provisional
@@ -366,9 +384,11 @@ class ToolCallingMixin:
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
             entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
+            query_token = _task_query_turn_serial.set(query_serial)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
+                _task_query_turn_serial.reset(query_token)
                 if toolkit_entry is not None and toolkit_entry[1] == PENDING:
                     if not builtin_toolkit:
                         # Another source ran the call after all: not a toolkit call of the turn.
@@ -1298,9 +1318,7 @@ class ToolCallingMixin:
         payload = {"text": question, "lanlan_name": self.lanlan_name, "language": self.user_language}
         if task_id:
             payload["id"] = task_id
-        owner = _reply_observation_owner.get()
-        speech_id = getattr(owner, "speech_id", None) or _tool_call_fallback_turn_id.get()
-        serial = user_turn_serial_of(self, speech_id) if user_turn_serial_is_noted(self, speech_id) else None
+        serial = _task_query_turn_serial.get()
         data, _may_have_arrived = await self._post_to_task_system("/nekopower/query", payload)
         text = str((data or {}).get("text") or "").strip()
         if text and serial is not None and (data or {}).get("success") is True:

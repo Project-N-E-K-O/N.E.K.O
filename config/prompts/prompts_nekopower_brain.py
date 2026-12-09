@@ -1818,22 +1818,40 @@ TURN_CHECK_LOOKUP_ONLY_PATTERNS = (
     r"s[oó] (?:quero saber se|pergunto se|consulte o registro|verifique o andamento)",
 )
 TURN_CHECK_NO_DISPATCH_PATTERNS = (
-    r"(?:不要|別|别)(?:再)?(?:派發|派发|派(?:新(?:的)?)?(?:任務|任务)|交辦|交办|派單|派单)|不要開工|不要开工",
-    r"\b(?:do not|don't) (?:assign|dispatch|delegate|start)\b",
+    r"(?:不要|別|别)(?:再)?(?:派發|派发|派(?:新(?:的)?)?(?:任務|任务)|交辦|交办|派單|派单|開工|开工)",
+    r"\b(?:do not|don['’]t) (?:assign|dispatch|delegate|start)\b",
     r"委任しないで|派遣しないで|着手しないで",
     r"위임하지 마|할당하지 마|착수하지 마",
     r"не (?:поручай|делегируй|запускай)",
     r"\bno (?:delegues|asignes|encargues|empieces)\b",
     r"\bn[aã]o (?:delegue|atribua|encaminhe|comece)\b",
 )
-TURN_CHECK_SEPARATE_ACTION_PATTERNS = (
-    r"另外|順便|顺便|同時|同时|然後|然后|再幫我|再帮我|接著|接着|隨後|随后|再(?:把|去|交|做|發|发|停)|並(?:請|給|幫|交)|并(?:请|给|帮|交)|能的話|能的话|如果.{0,12}(?:就|則|则)|但.{0,12}(?:現在|现在|直接)",
-    r"\b(?:also|and then|then go ahead|if (?:so|you can)|separately|but (?:do|go|please))\b",
+# Connectives separate clauses but never authorize work on their own.
+TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
+    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|能的話|能的话|如果.{0,12}(?:就|則|则)",
+    r"\b(?:also|and then|if (?:so|you can)|separately)\b",
     r"それから|別件|できるなら|できたら|ついでに",
     r"그리고|별도로|가능하면|이어서",
     r"а затем|также|отдельно|если (?:можно|да)",
     r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)",
     r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)",
+)
+TURN_CHECK_REQUEST_PATTERNS = (
+    r"^(?:(?:但|並|并|再|也|就|直接)\s*)*(?:幫我|帮我|替我|給我|给我|請|请|把|去查|查一下|交辦|交办|做一下|發送|发送|合併|合并)\s*\S",
+    r"^(?:(?:but|then|now|and)\s+)*(?:please|go ahead|check|look up|find|send|merge|run|start)\s+\S",
+    r"(?:調べて|確認して|探して|送って|まとめて|実行して)(?:ください|ほしい)?$",
+    r"(?:확인해|찾아|보내|합쳐|실행해)\s*(?:줘|주세요)?$",
+    r"^(?:пожалуйста\s+|тогда\s+)?(?:проверь|найди|отправь|объедини|запусти)\b",
+    r"^(?:por favor\s+)?(?:consulta|revisa|busca|env[ií]a|combina|ejecuta)\b",
+    r"^(?:por favor\s+)?(?:consulte|verifique|procure|envie|junte|execute)\b",
+)
+TURN_CHECK_STOP_REQUEST_PATTERNS = (
+    r"^(?:(?:請|请|幫我|帮我|先|再|也|把)\s*)*(?:停止|停下|停掉|叫停|暫停|暂停|取消)",
+    r"^(?:please\s+)?(?:stop|cancel|pause|halt|abort)\b",
+    r"(?:止めて|中止して|キャンセルして)(?:ください|ほしい)?$",
+    r"(?:멈춰|중지해|취소해)\s*(?:줘|주세요)?$",
+    r"^(?:пожалуйста\s+)?(?:останови|отмени|прекрати)\w*\b",
+    r"^(?:por favor\s+)?(?:det[eé]n|cancela|suspende|pare|cancele|suspenda)\b",
 )
 
 # What she is told after a turn check. ``can_do`` / ``no_record`` /

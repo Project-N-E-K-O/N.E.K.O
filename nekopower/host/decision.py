@@ -482,7 +482,9 @@ class _Cues:
                 "capability_question": _patterns(texts.CAPABILITY_QUESTION_PATTERNS),
                 "turn_check_lookup_only": _patterns(texts.TURN_CHECK_LOOKUP_ONLY_PATTERNS),
                 "turn_check_no_dispatch": _patterns(texts.TURN_CHECK_NO_DISPATCH_PATTERNS),
-                "turn_check_separate_action": _patterns(texts.TURN_CHECK_SEPARATE_ACTION_PATTERNS),
+                "turn_check_clause_break": _patterns(texts.TURN_CHECK_CLAUSE_BREAK_PATTERNS),
+                "turn_check_request": _patterns(texts.TURN_CHECK_REQUEST_PATTERNS),
+                "turn_check_stop_request": _patterns(texts.TURN_CHECK_STOP_REQUEST_PATTERNS),
             }
         return cls._loaded[name]
 
@@ -527,14 +529,35 @@ def is_capability_question(text: str) -> bool:
     return has_cue("capability_question", text)
 
 
+def _turn_check_clauses(text: str) -> list[str]:
+    for pattern in _Cues.get("turn_check_clause_break"):
+        text = pattern.sub("\n", text)
+    return [clause.strip() for clause in re.split(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)", text)]
+
+
 def is_turn_check_lookup_only(text: str) -> bool:
-    """An explicit lookup-only boundary, with no cue for a separate request."""
-    return has_cue("turn_check_lookup_only", text) and not has_cue("turn_check_separate_action", text)
+    """An explicit lookup-only request without a distinct instruction to act."""
+    if not has_cue("turn_check_lookup_only", text):
+        return False
+    return not any(
+        not has_cue("turn_check_lookup_only", clause)
+        and not is_capability_question(clause)
+        and (has_cue("turn_check_request", clause) or has_cue("turn_check_stop_request", clause))
+        for clause in _turn_check_clauses(text)
+    )
 
 
 def forbids_turn_check_dispatch(text: str) -> bool:
-    """Do not use a promise as an order when the user explicitly forbids delegation."""
-    return has_cue("turn_check_no_dispatch", text) and not has_cue("turn_check_separate_action", text)
+    """An explicit restriction on starting work, independent of clause connectors."""
+    return has_cue("turn_check_no_dispatch", text)
+
+
+def turn_check_stop_request(text: str) -> str:
+    """Recover an explicit stop from the user's words for stop-only dispatch."""
+    return next(
+        (clause for clause in _turn_check_clauses(text) if has_cue("turn_check_stop_request", clause)),
+        "",
+    )
 
 
 def commission_text(commission: Commission) -> str:

@@ -497,6 +497,41 @@ async def test_a_verified_query_result_is_attached_to_its_own_turn_only(agent_pr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("callback", [False, True])
+async def test_gemini_queries_keep_their_original_user_turn_after_speech_id_rotation(agent_process, callback):
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    agent_process(lambda request: httpx.Response(200, json={"success": True, "text": "等待确认字体"}))
+    manager = _manager()
+    manager._register_task_tools()
+    manager.session = object.__new__(OmniRealtimeClient)
+    manager.session._has_server_vad = False
+    manager.session._proactive_inject_awaiting_outcome = callback
+    manager._user_turn_serial = 1
+    manager._user_turn_serial_by_speech_id = {"pre-transcript": 1}
+    manager.current_speech_id = "rotated-after-transcript"
+
+    async def switch_while_waiting(_active):
+        manager._user_turn_serial = 2
+        manager.current_speech_id = "next-user-reply"
+        manager._user_turn_serial_by_speech_id["next-user-reply"] = 2
+
+    manager._push_focus_thinking = switch_while_waiting
+    await manager._on_tool_call(ToolCall(QUERY_TOOL_NAME, {"id": "Q7F2"}))
+    next_turn = {}
+    manager._note_turn_toolkit_state(next_turn, speech_id="next-user-reply")
+    assert "task_queries" not in next_turn
+    if callback:
+        assert "rotated-after-transcript" not in manager._user_turn_serial_by_speech_id
+        assert not getattr(manager, "_task_query_receipts", {})
+    else:
+        assert manager._user_turn_serial_by_speech_id["rotated-after-transcript"] == 1
+        original_turn = {}
+        manager._note_turn_toolkit_state(original_turn, speech_id="rotated-after-transcript")
+        assert original_turn["task_queries"] == [{"question": "", "id": "Q7F2", "answer": "等待确认字体"}]
+
+
+@pytest.mark.asyncio
 async def test_a_query_without_a_question_asks_what_is_under_way(agent_process):
     process = agent_process(lambda request: httpx.Response(200, json={"text": "Nothing is under way."}))
     manager = _manager(lang="en")

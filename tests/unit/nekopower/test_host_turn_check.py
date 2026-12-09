@@ -276,6 +276,7 @@ async def test_explicit_task_lookups_cannot_dispatch_or_self_correct(server, hos
 
 @pytest.mark.parametrize("user_text", [
     "看看 Willow 最近做了什么，别派新的任务。",
+    "看看 Willow 最近做了什么，别派新的任务。另外也不要开工。",
     "只看看灰鸟的活动，不要派任务。",
 ])
 async def test_read_only_observer_request_cannot_trigger_a_prohibited_dispatch(server, hosts, tmp_path, user_text):
@@ -290,20 +291,91 @@ async def test_read_only_observer_request_cannot_trigger_a_prohibited_dispatch(s
     assert await outbox(host) == []
 
 
-async def test_task_query_receipts_reach_the_judge_without_blocking_separate_authorized_work(server, hosts, tmp_path):
+@pytest.mark.parametrize("user_text", [
+    "先只读台账。另外查一下上海天气。",
+    "合并文档我只问能力。帮我查一下上海天气。",
+    "Only check the task ledger. Please check the weather in Shanghai.",
+])
+async def test_task_query_receipts_reach_the_judge_without_blocking_separate_authorized_work(
+    server, hosts, tmp_path, user_text,
+):
     _weather(server)
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "查上海天气", "scope": "external"}],
                           fine=[pick_plugin("weather", "today", {"city": "Shanghai"})])
     host = _host(hosts, tmp_path, server, llm)
 
     result = await _check(
-        host, "先只读台账。另外查一下上海天气。", "Q7F2在等字体。我再查天气。",
+        host, user_text, "Q7F2在等字体。我再查天气。",
         external_intent=0.9, task_queries=[{"question": "", "id": "Q7F2", "answer": "等待确认字体"}],
     )
 
     assert result.receipt.kind == "accepted"
     assert '"id": "Q7F2"' in llm.last("turn_check")[-1]["content"]
     assert "等待确认字体" in llm.last("turn_check")[-1]["content"]
+
+
+@pytest.mark.parametrize("scope", ["external", "settings", "both", "fallback"])
+async def test_no_dispatch_at_the_end_of_long_input_survives_truncation(server, hosts, tmp_path, scope):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "查一下活动", "scope": scope}])
+    host = _host(hosts, tmp_path, server, llm)
+    user_text = "看看 Willow 的活动。" + "下面是这次观察的背景资料。" * 150 + "不要派任务。"
+
+    if scope == "fallback":
+        result = await host.complete_external_turn_check(
+            lanlan_name="Lan", verdict="promised", task="查一下活动", user_text=user_text, lang="zh",
+        )
+    else:
+        result = await _check(host, user_text, "我这就去查。", external_intent=0.9)
+        assert "不要派任务" not in llm.last("turn_check")[-1]["content"]
+
+    if scope in ("settings", "both"):
+        events = await outbox(host)
+        assert len(events) == 1
+        assert events[0].payload["allow_external_fallback"] is False
+    else:
+        assert result.skipped == "no_dispatch_requested"
+        assert await outbox(host) == []
+    assert result.receipt is None
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+@pytest.mark.parametrize("user_text", ["停掉 {id}，别派新的任务。", "Stop {id}; do not dispatch any new tasks."])
+@pytest.mark.parametrize("action", ["stop", "new", "unrelated_promise"])
+async def test_no_new_dispatch_allows_only_an_explicit_stop(server, hosts, tmp_path, user_text, action):
+    _weather(server)
+    task = "查找另一份材料" if action == "unrelated_promise" else "停掉天气任务"
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": task, "scope": "external"}])
+    llm.under_way = [{"does": "new" if action == "new" else "stop", "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    item, _ = await host.ledger.create(
+        lanlan_name="Lan", title="查上海明天的天气", dispatch_text="查上海明天的天气", source="dispatch",
+    )
+    await host.ledger.transition(item.id, "working", route="plugin", plugin_id="weather", entry_id="today")
+
+    result = await _check(host, user_text.format(id=item.id[:6]), "好，我去处理。", external_intent=0.9)
+
+    if action == "stop":
+        assert result.receipt.kind == "stopped"
+        assert (await host.ledger.get(item.id)).status == "cancelled"
+    else:
+        assert result.skipped == "no_dispatch_requested"
+        assert result.receipt is None
+        assert (await host.ledger.get(item.id)).status == "working"
+        assert await outbox(host) == []
+    assert [row.id for row in await host.ledger.select(lanlan_name="Lan")] == [item.id]
+    assert server.run_requests == []
+
+
+async def test_no_new_dispatch_also_blocks_a_notice_that_instructs_dispatch(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "task": "查上海天气", "scope": "external"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "查上海天气的台账就好，别派新任务。", "我查不了。", external_intent=0.9)
+
+    assert result.skipped == "no_dispatch_requested"
+    assert await outbox(host) == []
 
 
 async def test_a_wrong_builtin_verdict_does_not_open_the_builtin_handoff(server, hosts, tmp_path):

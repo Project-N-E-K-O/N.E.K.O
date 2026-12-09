@@ -74,6 +74,7 @@ from nekopower.host.decision import (
     is_capability_question,
     is_turn_check_lookup_only,
     looks_like_a_task,
+    turn_check_stop_request,
 
     quote_data,
 )
@@ -675,7 +676,7 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
-
+        stop_only: bool = False,
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
 
@@ -715,6 +716,8 @@ class TaskBrain:
             return Receipt(kind="nothing_active")
 
         first_kwargs: dict[str, Any] = {}
+        if stop_only:
+            first_kwargs["stop_only"] = True
         if input_mode:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
@@ -755,6 +758,8 @@ class TaskBrain:
                 # Looked at when it is written (a stop of everything may come
                 # between this callback and then).
                 said = receipt
+                if receipt.reason == "no_dispatch_requested":
+                    return
                 if generation != self._dispatch_generation:
                     if receipt.kind != "stop_failed":
                         # Everything was stopped since: what this round came
@@ -809,7 +814,7 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
-
+        stop_only: bool = False,
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
@@ -821,6 +826,10 @@ class TaskBrain:
         if raw_user_text and not request.raw_user_text:
             request = replace(request, raw_user_text=raw_user_text)
         triage = await self._decision.triage(request)
+        if stop_only and triage.kind not in ("stop", "ambiguous", "nothing_active"):
+            # A stop under an explicit ban on new work must never fall through
+            # to creating or continuing a commission.
+            return Receipt(kind="nothing_active", reason="no_dispatch_requested", model_calls=triage.model_calls)
         # What was read is acted on as it was read. One that ended while the
         # lists were read is among those under way and those that ended: an
         # answer goes to it as it waited (with that question), and what goes
@@ -2524,6 +2533,8 @@ class TaskBrain:
         verdict_kind: str,
         task: str,
         user_text: str,
+        dispatch_forbidden: bool,
+        stop_request: str,
         lanlan_name: str,
         lang: str,
         request: DecisionRequest,
@@ -2538,9 +2549,13 @@ class TaskBrain:
         from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
-        if is_turn_check_lookup_only(user_text):
-            result.skipped = "lookup_only"
+        if dispatch_forbidden and (
+            verdict_kind == "unable"
+            or (verdict_kind == "promised" and not (stop_request and turn_check_stop_request(task)))
+        ):
+            result.skipped = "no_dispatch_requested"
             return result
+
         words = _texts(TURN_CHECK_TEXTS, lang)
         if verdict_kind == "unable":
             request.dispatch_text, request.user_text = task, user_text
@@ -2585,9 +2600,6 @@ class TaskBrain:
                 )
                 result.action = "asked" if looked_up_status else "corrected"
         elif verdict_kind == "promised":
-            if forbids_turn_check_dispatch(user_text):
-                result.skipped = "no_dispatch_requested"
-                return result
             if generation != self._dispatch_generation:
                 # Everything was stopped while this turn was being judged. A
                 # promise from before the stop is not made into work after it.
@@ -2595,18 +2607,22 @@ class TaskBrain:
                 return result
             # Her word is what gives the order; it is filed in her name.
             receipt = await self.dispatch(
-                task,
+                stop_request or task,
                 lanlan_name=lanlan_name,
-                user_text=user_text,
+                user_text=stop_request or user_text,
                 conversation_id=conversation_id,
                 lang=lang,
                 source="promised",
                 source_message_ref=source_message_ref,
                 generation=generation,
+                **({"stop_only": True} if stop_request else {}),
             )
+            result.model_calls += receipt.model_calls
+            if receipt.reason == "no_dispatch_requested":
+                result.skipped = receipt.reason
+                return result
             result.receipt = receipt
             result.action = "dispatched"
-            result.model_calls += receipt.model_calls
             failed = receipt.kind in _RECEIPTS_TO_ACT_ON
             reason = "promised_failed" if failed else "filed"
             await self._reporter.turn_notice(
@@ -2665,9 +2681,11 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="disabled")
         # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        user_text = " ".join(str(user_text or "").split())
-        lookup_only = is_turn_check_lookup_only(user_text)
-        user_text = truncate_to_tokens(user_text, TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        full_user_text = str(user_text or "")
+        lookup_only = is_turn_check_lookup_only(full_user_text)
+        dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
+        stop_request = turn_check_stop_request(full_user_text) if dispatch_forbidden else ""
+        user_text = truncate_to_tokens(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
         reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
@@ -2772,6 +2790,8 @@ class TaskBrain:
                     verdict_kind=verdict.kind,
                     task=task,
                     user_text=user_text,
+                    dispatch_forbidden=dispatch_forbidden,
+                    stop_request=stop_request,
                     lanlan_name=lanlan_name,
                     lang=lang,
                     request=request,
@@ -2799,7 +2819,10 @@ class TaskBrain:
                     lang=lang,
                     dispatch_generation=generation,
                     looked_up_status=looked_up_status,
-                    allow_external_fallback=external_gate_passed,
+                    # The event carries a truncated copy of the input.
+                    allow_external_fallback=external_gate_passed and (
+                        not dispatch_forbidden or verdict.kind == "claimed_done"
+                    ),
                     raw_scope=raw_scope,
                     effective_scope=effective_scope,
                     promoted_by_guard=promoted_by_guard,
@@ -2820,6 +2843,8 @@ class TaskBrain:
                             verdict_kind=verdict.kind,
                             task=task,
                             user_text=user_text,
+                            dispatch_forbidden=dispatch_forbidden,
+                            stop_request=stop_request,
                             lanlan_name=lanlan_name,
                             lang=lang,
                             request=request,
@@ -2932,7 +2957,8 @@ class TaskBrain:
         if dispatch_generation is not None and int(dispatch_generation) != self._dispatch_generation:
             return TurnCheck(verdict, skipped="stopped", task=task, scope="external")
 
-        bounded_user = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        full_user_text = str(user_text or "")
+        bounded_user = truncate_to_tokens(" ".join(full_user_text.split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
         bounded_task = truncate_to_tokens(" ".join(str(task or "").split()), TURN_CHECK_TASK_MAX_TOKENS) or bounded_user
         if not bounded_user and not bounded_task:
             return TurnCheck("skipped", skipped="empty", scope="external")
@@ -2948,12 +2974,18 @@ class TaskBrain:
         if not request.plugins and not request.task_agent_available:
             return TurnCheck(verdict, skipped="no_capability", task=bounded_task, scope="external")
 
+        if is_turn_check_lookup_only(full_user_text):
+            return TurnCheck(verdict, skipped="lookup_only", task=bounded_task, scope="external")
+        dispatch_forbidden = forbids_turn_check_dispatch(full_user_text)
+        stop_request = turn_check_stop_request(full_user_text) if dispatch_forbidden else ""
         effective_gen = int(dispatch_generation) if dispatch_generation is not None else self._dispatch_generation
         result = TurnCheck(verdict, task=bounded_task, model_calls=0, scope="external")
         await self._run_external_turn_check_action(
             verdict_kind=verdict,
             task=bounded_task,
             user_text=bounded_user,
+            dispatch_forbidden=dispatch_forbidden,
+            stop_request=stop_request,
             lanlan_name=lanlan_name,
             lang=lang,
             request=request,
