@@ -1,9 +1,9 @@
 <template>
   <div class="nav-editor-shell">
     <div id="sidebar-navigation" class="nav-editor">
-      <!-- Visible top-level module cards: only top-level modules can be reordered; children stay nested in-place. -->
+      <!-- Top-level modules: drag or ArrowUp/ArrowDown to reorder, or tuck infrequently used ones into "More". -->
       <div
-        v-for="group in visibleGroups"
+        v-for="group in primaryGroups"
         :key="group.id"
         class="nav-edit-group"
         :class="{
@@ -33,94 +33,46 @@
             <component :is="itemFor(group.id)!.icon" />
           </el-icon>
           <span class="nav-edit-row__label">{{ itemFor(group.id)?.label }}</span>
+          <span v-if="group.children.length > 0" class="nav-edit-row__subcount" aria-hidden="true">
+            +{{ group.children.length }}
+          </span>
           <button
             type="button"
-            class="nav-edit-btn nav-edit-btn--hide"
-            :disabled="visibleGroups.length <= 1"
-            :aria-label="t('nav.customizeHideItem', { name: itemFor(group.id)?.label ?? '' })"
-            :title="visibleGroups.length <= 1 ? t('nav.customizeMinOneHint') : t('nav.customizeHideItem', { name: itemFor(group.id)?.label ?? '' })"
-            @click.stop="$emit('hide-group', group.id)"
+            class="nav-edit-btn nav-edit-btn--tuck"
+            :disabled="primaryGroups.length <= 1"
+            :aria-label="t('nav.customizeMoveToMore', { name: itemFor(group.id)?.label ?? '' })"
+            :title="primaryGroups.length <= 1 ? t('nav.customizeMinOneHint') : t('nav.customizeMoveToMore', { name: itemFor(group.id)?.label ?? '' })"
+            @click.stop="$emit('move-to-more', group.id)"
           >
             <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <path d="M2.5 6h7" />
             </svg>
           </button>
         </div>
-
-        <!-- Sub-items stay bound to their parent in canonical order; hidden children stay in-place for 1-click restore. -->
-        <div v-if="group.children.length > 0" class="nav-edit-children">
-          <div
-            v-for="child in group.children"
-            :key="child.path"
-            class="nav-edit-child"
-            :class="{ 'nav-edit-child--hidden': child.hidden }"
-            :data-child-path="child.path"
-          >
-            <el-icon v-if="itemFor(child.path)" class="nav-edit-child__icon">
-              <component :is="itemFor(child.path)!.icon" />
-            </el-icon>
-            <span class="nav-edit-child__label">{{ itemFor(child.path)?.label }}</span>
-            <button
-              type="button"
-              class="nav-edit-btn"
-              :class="child.hidden ? 'nav-edit-btn--add' : 'nav-edit-btn--hide'"
-              :aria-label="t(child.hidden ? 'nav.customizeShowItem' : 'nav.customizeHideItem', { name: itemFor(child.path)?.label ?? '' })"
-              :title="t(child.hidden ? 'nav.customizeShowItem' : 'nav.customizeHideItem', { name: itemFor(child.path)?.label ?? '' })"
-              @click.stop="$emit('toggle-child', child.path)"
-            >
-              <svg
-                v-if="child.hidden"
-                viewBox="0 0 12 12"
-                width="11"
-                height="11"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <path d="M6 2.5v7M2.5 6h7" />
-              </svg>
-              <svg
-                v-else
-                viewBox="0 0 12 12"
-                width="11"
-                height="11"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <path d="M2.5 6h7" />
-              </svg>
-            </button>
-          </div>
-        </div>
       </div>
 
-      <!-- Hidden top-level modules tray -->
-      <template v-if="hiddenGroupList.length > 0">
+      <!-- Modules tucked into the collapsible "More" section -->
+      <template v-if="moreGroups.length > 0">
         <div class="nav-editor__divider" />
-        <div class="nav-edit-section-label">{{ t('nav.customizeHiddenGroup') }}</div>
+        <div class="nav-edit-section-label">{{ t('nav.customizeMoreGroup') }}</div>
         <button
-          v-for="group in hiddenGroupList"
+          v-for="group in moreGroups"
           :key="group.id"
           type="button"
-          class="nav-hidden-row"
-          :data-hidden-group-id="group.id"
-          :aria-label="t('nav.customizeShowItem', { name: itemFor(group.id)?.label ?? '' })"
-          :title="t('nav.customizeShowItem', { name: itemFor(group.id)?.label ?? '' })"
-          @click="$emit('show-group', group.id)"
+          class="nav-more-row"
+          :data-more-group-id="group.id"
+          :aria-label="t('nav.customizeMoveToMain', { name: itemFor(group.id)?.label ?? '' })"
+          :title="t('nav.customizeMoveToMain', { name: itemFor(group.id)?.label ?? '' })"
+          @click="$emit('move-to-main', group.id)"
         >
           <el-icon v-if="itemFor(group.id)" class="nav-edit-row__icon">
             <component :is="itemFor(group.id)!.icon" />
           </el-icon>
           <span class="nav-edit-row__label">{{ itemFor(group.id)?.label }}</span>
-          <span v-if="group.children.length > 0" class="nav-hidden-row__subcount" aria-hidden="true">
+          <span v-if="group.children.length > 0" class="nav-edit-row__subcount" aria-hidden="true">
             +{{ group.children.length }}
           </span>
-          <span class="nav-edit-btn nav-edit-btn--add" aria-hidden="true">
+          <span class="nav-edit-btn nav-edit-btn--restore" aria-hidden="true">
             <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
               <path d="M6 2.5v7M2.5 6h7" />
             </svg>
@@ -154,7 +106,7 @@
 <script setup lang="ts">
 import { ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SidebarLayoutGroupView } from '@/composables/useSidebarLayout'
+import type { SidebarNavGroupDef } from '@/composables/useSidebarLayout'
 
 export interface SidebarNavItemDescriptor {
   path: string
@@ -163,8 +115,8 @@ export interface SidebarNavItemDescriptor {
 }
 
 const props = defineProps<{
-  visibleGroups: readonly SidebarLayoutGroupView[]
-  hiddenGroupList: readonly SidebarLayoutGroupView[]
+  primaryGroups: readonly SidebarNavGroupDef[]
+  moreGroups: readonly SidebarNavGroupDef[]
   itemMap: ReadonlyMap<string, SidebarNavItemDescriptor>
   isDefault: boolean
 }>()
@@ -172,9 +124,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   'move-group': [fromId: string, toId: string]
   'move-group-by': [groupId: string, delta: -1 | 1]
-  'hide-group': [groupId: string]
-  'show-group': [groupId: string]
-  'toggle-child': [childPath: string]
+  'move-to-more': [groupId: string]
+  'move-to-main': [groupId: string]
   reset: []
   done: []
 }>()
@@ -265,8 +216,8 @@ function handleDragEnd() {
   display: flex;
   align-items: center;
   gap: 7px;
-  min-height: 34px;
-  padding: 0 7px 0 7px;
+  min-height: 36px;
+  padding: 0 8px 0 7px;
   color: var(--nk-ink-sky);
   font: var(--nk-fw-text) var(--nk-fs-sm) / 1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
@@ -298,53 +249,13 @@ function handleDragEnd() {
   text-overflow: ellipsis;
   text-box: trim-both cap alphabetic;
 }
-
-.nav-edit-children {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0 7px 6px 19px;
-  padding-left: 9px;
-  border-left: 1.5px solid color-mix(in srgb, var(--nk-line-strong) 72%, transparent);
-  cursor: default;
-}
-
-.nav-edit-child {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 28px;
-  padding: 0 0 0 4px;
-  border-radius: var(--nk-r-row);
+.nav-edit-row__subcount {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nk-fs-xs);
   color: var(--nk-ink-sky-2);
-  font: var(--nk-fw-text) var(--nk-fs-xs) / 1 var(--nk-font);
-  letter-spacing: calc(var(--nk-ls, 1) * .05em);
-  transition: opacity var(--nk-t-fast), color var(--nk-t-fast);
-}
-.nav-edit-child--hidden { opacity: .56; }
-.nav-edit-child__icon {
-  font-size: 14px;
+  letter-spacing: 0;
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--nk-icon);
-}
-.nav-edit-child__label {
-  min-width: 0;
-  flex: 1;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow-x: clip;
-  overflow-y: visible;
-  text-overflow: ellipsis;
-  text-box: trim-both cap alphabetic;
-}
-.nav-edit-child--hidden .nav-edit-child__label {
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--nk-ink-sky-2) 55%, transparent);
 }
 
 .nav-edit-btn {
@@ -362,10 +273,10 @@ function handleDragEnd() {
   transition: background-color var(--nk-t-fast), color var(--nk-t-fast), transform var(--nk-t-fast);
 }
 .nav-edit-btn:disabled { opacity: .3; pointer-events: none; }
-.nav-edit-btn--hide { color: var(--nk-danger); background: var(--nk-danger-soft); }
-.nav-edit-btn--hide:hover { background: var(--nk-danger-hover-bg); color: var(--nk-danger-hover-ink, var(--nk-danger)); }
-.nav-edit-btn--add { color: var(--nk-primary-ink-base); background: var(--nk-primary-soft); }
-.nav-edit-btn--add:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base)); }
+.nav-edit-btn--tuck { color: var(--nk-danger); background: var(--nk-danger-soft); }
+.nav-edit-btn--tuck:hover { background: var(--nk-danger-hover-bg); color: var(--nk-danger-hover-ink, var(--nk-danger)); }
+.nav-edit-btn--restore { color: var(--nk-primary-ink-base); background: var(--nk-primary-soft); }
+.nav-edit-btn--restore:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-tonal-hover-ink, var(--nk-primary-ink-base)); }
 .nav-edit-btn:active { transform: scale(var(--nk-press-sm)); }
 
 .nav-editor__divider {
@@ -382,14 +293,14 @@ function handleDragEnd() {
   color: var(--nk-ink-sky-2);
 }
 
-.nav-hidden-row {
+.nav-more-row {
   display: flex;
   align-items: center;
   gap: 7px;
   flex: none;
   width: 100%;
-  min-height: 34px;
-  padding: 0 7px 0 10px;
+  min-height: 36px;
+  padding: 0 8px 0 10px;
   border: 1px dashed color-mix(in srgb, var(--nk-line-strong) 62%, transparent);
   border-radius: var(--nk-r-ctl);
   background: transparent;
@@ -398,22 +309,14 @@ function handleDragEnd() {
   letter-spacing: calc(var(--nk-ls, 1) * .06em);
   cursor: pointer;
   text-align: left;
-  opacity: .84;
+  opacity: .86;
   transition: background-color var(--nk-t-fast), border-color var(--nk-t-fast), color var(--nk-t-fast), opacity var(--nk-t-fast);
 }
-.nav-hidden-row:hover {
+.nav-more-row:hover {
   background: var(--nk-primary-soft);
   border-color: var(--nk-primary);
   color: var(--nk-ink);
   opacity: 1;
-}
-.nav-hidden-row__subcount {
-  font-family: var(--nk-font-num);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-sky-2);
-  letter-spacing: 0;
-  flex-shrink: 0;
 }
 
 .nav-editor-footer {
@@ -448,9 +351,8 @@ function handleDragEnd() {
 
 @media (prefers-reduced-motion: reduce) {
   .nav-edit-group,
-  .nav-edit-child,
   .nav-edit-btn,
-  .nav-hidden-row,
+  .nav-more-row,
   .nav-editor-footer__reset,
   .nav-editor-footer__done {
     transition: none;

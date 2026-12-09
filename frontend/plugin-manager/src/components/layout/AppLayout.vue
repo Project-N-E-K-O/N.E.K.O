@@ -321,7 +321,7 @@ onBeforeUnmount(() => {
 .app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
-.app-root--focused .titlebar-left { width: auto; padding: 0 12px 0 20px; color: var(--nk-ink); }
+.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
 .app-root--focused .titlebar-star { color: var(--nk-icon); }
 .titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
 .titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }

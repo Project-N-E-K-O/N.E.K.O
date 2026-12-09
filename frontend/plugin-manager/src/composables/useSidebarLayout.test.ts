@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import {
   SIDEBAR_LAYOUT_STORAGE_KEY,
+  reconcileExpandedGroups,
   reconcileGroupOrder,
-  reconcileHiddenChildren,
-  reconcileHiddenGroups,
+  reconcileMoreGroups,
   useSidebarLayout,
   type SidebarNavGroupDef,
 } from './useSidebarLayout'
@@ -18,7 +18,7 @@ const GROUPS: readonly SidebarNavGroupDef[] = [
   { id: '/runs', children: [] },
 ]
 
-describe('useSidebarLayout (grouped hierarchy)', () => {
+describe('useSidebarLayout (Option B: top-level order + More group + tree expansion)', () => {
   let store: Map<string, string>
 
   beforeEach(() => {
@@ -35,96 +35,72 @@ describe('useSidebarLayout (grouped hierarchy)', () => {
     vi.unstubAllGlobals()
   })
 
-  it('rejects child paths in groupOrder and reconciles stale/duplicate entries safely', () => {
-    // Sub-items must never become top-level reorderable entries.
+  it('reconciles groupOrder, moreGroups (with min-one guard), and expandedGroups cleanly', () => {
+    // Sub-items must never enter top-level order or moreGroups.
     expect(reconcileGroupOrder(['/plugins/_privacy', '/runs', '/unknown', '/runs', '/'], GROUPS)).toEqual([
       '/runs',
       '/',
       '/plugins',
       '/knowledge',
     ])
-    expect(reconcileHiddenGroups(['/runs', '/plugins/_overview', '/runs'], ['/', '/plugins', '/knowledge', '/runs'])).toEqual([
+    expect(reconcileMoreGroups(['/runs', '/plugins/_overview', '/runs'], ['/', '/plugins', '/knowledge', '/runs'])).toEqual([
       '/runs',
     ])
-    // Hiding every top-level group is rejected so navigation is never empty.
-    expect(reconcileHiddenGroups(['/', '/plugins', '/knowledge', '/runs'], ['/', '/plugins', '/knowledge', '/runs'])).toEqual([])
-    expect(reconcileHiddenChildren(['/plugins/_forge', '/unknown', '/plugins'], GROUPS)).toEqual(['/plugins/_forge'])
+    expect(reconcileMoreGroups(['/', '/plugins', '/knowledge', '/runs'], ['/', '/plugins', '/knowledge', '/runs'])).toEqual([])
+    expect(reconcileExpandedGroups({ '/plugins': true, '/': true, '/unknown': false }, GROUPS)).toEqual({
+      '/plugins': true,
+    })
   })
 
-  it('moves parent groups atomically with children, toggles children in-place, preserves child state across parent hide/show, and persists', async () => {
+  it('reorders top-level groups, tucks/restores via More, persists expanded preferences, and resets', async () => {
     const layout = useSidebarLayout(GROUPS)
     expect(layout.isDefault.value).toBe(true)
-    expect(layout.hiddenEntryCount.value).toBe(0)
 
-    // Moving /plugins to top carries its 3 children in canonical order.
     layout.moveGroup('/plugins', '/')
-    expect(layout.visibleFlatPaths.value).toEqual([
-      '/plugins',
-      '/plugins/_overview',
-      '/plugins/_privacy',
-      '/plugins/_forge',
-      '/',
-      '/knowledge',
-      '/runs',
-    ])
+    expect(layout.primaryGroupList.value.map((g) => g.id)).toEqual(['/plugins', '/', '/knowledge', '/runs'])
+    expect(layout.isDefault.value).toBe(false)
 
-    // Keyboard nudge moves visible top-level group down by 1.
-    layout.moveVisibleGroupBy('/plugins', 1)
-    expect(layout.visibleGroups.value.map((g) => g.id)).toEqual(['/', '/plugins', '/knowledge', '/runs'])
+    layout.movePrimaryGroupBy('/plugins', 1)
+    expect(layout.primaryGroupList.value.map((g) => g.id)).toEqual(['/', '/plugins', '/knowledge', '/runs'])
 
-    // Toggle a child off -> stays in visibleGroups[1].children marked hidden, omitted from visibleFlatPaths.
-    layout.toggleChild('/plugins/_forge')
-    expect(layout.visibleFlatPaths.value).not.toContain('/plugins/_forge')
-    expect(layout.visibleGroups.value[1]!.children.find((c) => c.path === '/plugins/_forge')?.hidden).toBe(true)
-    expect(layout.hiddenEntryCount.value).toBe(1)
+    layout.setGroupExpanded('/plugins', true)
+    expect(layout.expandedGroups.value['/plugins']).toBe(true)
 
-    // Hide parent /plugins -> hides parent + all children (4 total entries hidden).
-    expect(layout.hideGroup('/plugins')).toBe(true)
-    expect(layout.visibleFlatPaths.value).toEqual(['/', '/knowledge', '/runs'])
-    expect(layout.hiddenEntryCount.value).toBe(4)
-
-    // Min-1 visible top-level group guard.
-    expect(layout.hideGroup('/knowledge')).toBe(true)
-    expect(layout.hideGroup('/runs')).toBe(true)
-    expect(layout.hideGroup('/')).toBe(false)
+    expect(layout.moveToMore('/knowledge')).toBe(true)
+    expect(layout.moveToMore('/runs')).toBe(true)
+    expect(layout.moveToMore('/plugins')).toBe(true)
+    // Last primary module cannot be moved into More.
+    expect(layout.moveToMore('/')).toBe(false)
+    expect(layout.primaryGroupList.value.map((g) => g.id)).toEqual(['/'])
+    expect(layout.moreGroupList.value.map((g) => g.id)).toEqual(['/plugins', '/knowledge', '/runs'])
 
     await nextTick()
     expect(store.has(SIDEBAR_LAYOUT_STORAGE_KEY)).toBe(true)
 
-    // Reloading restores group order, hidden groups, and child preference.
+    // Reloading restores order, More modules, and submenu expanded preference.
     const reloaded = useSidebarLayout(GROUPS)
-    expect(reloaded.hiddenGroupList.value.map((g) => g.id)).toEqual(['/plugins', '/knowledge', '/runs'])
+    expect(reloaded.primaryGroupList.value.map((g) => g.id)).toEqual(['/'])
+    expect(reloaded.moreGroupList.value.map((g) => g.id)).toEqual(['/plugins', '/knowledge', '/runs'])
+    expect(reloaded.expandedGroups.value['/plugins']).toBe(true)
 
-    // Restoring /plugins preserves the previously hidden /plugins/_forge child preference.
-    reloaded.showGroup('/plugins')
-    expect(reloaded.visibleFlatPaths.value).toEqual(['/', '/plugins', '/plugins/_overview', '/plugins/_privacy'])
-    expect(reloaded.visibleGroups.value[1]!.children.find((c) => c.path === '/plugins/_forge')?.hidden).toBe(true)
+    reloaded.moveToMain('/plugins')
+    expect(reloaded.primaryGroupList.value.map((g) => g.id)).toEqual(['/', '/plugins'])
 
-    // Restoring child in-place brings it back at its canonical slot.
-    reloaded.toggleChild('/plugins/_forge')
-    expect(reloaded.visibleFlatPaths.value).toEqual([
-      '/',
-      '/plugins',
-      '/plugins/_overview',
-      '/plugins/_privacy',
-      '/plugins/_forge',
-    ])
+    reloaded.clearGroupExpandedOverride('/plugins')
+    expect('/plugins' in reloaded.expandedGroups.value).toBe(false)
 
     reloaded.resetLayout()
     await nextTick()
     expect(reloaded.isDefault.value).toBe(true)
-    expect(reloaded.hiddenEntryCount.value).toBe(0)
+    expect(reloaded.moreGroupList.value).toEqual([])
     expect(store.has(SIDEBAR_LAYOUT_STORAGE_KEY)).toBe(false)
   })
 
   it('degrades safely when localStorage throws or holds malformed JSON', async () => {
     store.set(SIDEBAR_LAYOUT_STORAGE_KEY, '{broken')
-    expect(useSidebarLayout(GROUPS).visibleFlatPaths.value).toEqual([
+    expect(useSidebarLayout(GROUPS).primaryGroupList.value.map((g) => g.id)).toEqual([
       '/',
       '/plugins',
-      '/plugins/_overview',
-      '/plugins/_privacy',
-      '/plugins/_forge',
       '/knowledge',
       '/runs',
     ])
@@ -135,9 +111,9 @@ describe('useSidebarLayout (grouped hierarchy)', () => {
       removeItem: () => { throw new DOMException('Denied', 'SecurityError') },
     })
     const layout = useSidebarLayout(GROUPS)
-    expect(layout.hideGroup('/runs')).toBe(true)
+    expect(layout.moveToMore('/runs')).toBe(true)
     await nextTick()
-    expect(layout.hiddenEntryCount.value).toBe(1)
+    expect(layout.moreGroupList.value.map((g) => g.id)).toEqual(['/runs'])
     layout.resetLayout()
     await nextTick()
     expect(layout.isDefault.value).toBe(true)

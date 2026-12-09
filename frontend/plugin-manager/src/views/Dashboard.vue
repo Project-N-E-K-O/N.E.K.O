@@ -776,16 +776,21 @@ function handleStartTutorial() {
     },
   ]
 
+  window.dispatchEvent(new CustomEvent('neko:sidebar:reveal-guide-targets'))
   void startPluginDashboardTutorial({
     steps,
     labels: {
       skip: t('yuiTutorial.dismiss'),
       keyboardHint: t('yuiTutorial.keyboardSkipHint'),
     },
-  }).catch((error) => {
-    console.warn('Could not start tutorial', error)
-    ElMessage.error(t('messages.operationFailed'))
   })
+    .catch((error) => {
+      console.warn('Could not start tutorial', error)
+      ElMessage.error(t('messages.operationFailed'))
+    })
+    .finally(() => {
+      window.dispatchEvent(new CustomEvent('neko:sidebar:restore-guide-targets'))
+    })
 }
 
 function startAutoRefresh() {

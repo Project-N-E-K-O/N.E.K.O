@@ -185,8 +185,6 @@ appearanceTest(
       'Familiar space',
       'Familiar runtime',
       'Plugins',
-      'Overview',
-      'Plugin forge',
       // Keep main's expanded navigation and the unified knowledge entry's label.
       'Knowledge base',
       'Plugin API',
@@ -194,6 +192,15 @@ appearanceTest(
       'Server Logs',
     ]) {
       await expect(sidebar.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    // Option B: expandable parent groups reveal their submenus via keyboard toggle without hiding entries.
+    const pluginsSubmenuToggle = sidebar.locator('[data-submenu-toggle="/plugins"]')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'false')
+    await pluginsSubmenuToggle.focus()
+    await page.keyboard.press('Enter')
+    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'true')
+    for (const childName of ['Overview', 'Privacy', 'Plugin forge']) {
+      await expect(sidebar.getByRole('button', { name: childName, exact: true })).toBeVisible()
     }
     const group = sidebar.getByRole('button', { name: 'Adapters', exact: true })
     await group.focus()
@@ -1517,32 +1524,40 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         allGhostWinbtn: true,
       })
 
-      // R3: 中缝收起把手静止隐藏、悬停侧栏显现；底部自定义导航保持父子绑定与隐藏计数恢复。
+      // R3（选项B）：中缝收起把手静止隐藏、悬停显现；二级菜单树形展开/收起；顶层收纳至侧栏直达「更多 ⌄」。
       const edgeToggle = page.locator('.sidebar-edge-toggle')
       await page.mouse.move(700, 400)
       await expect(edgeToggle).toHaveCSS('opacity', '0')
       await page.mouse.move(100, 420)
       await expect(edgeToggle).toHaveCSS('opacity', '1')
 
+      // 当前在插件管理，插件子菜单展开；非当前父组（使魔空间）默认收起且可点击小箭头原地展开
+      await expect(page.locator('[data-submenu-for="/plugins"]')).toBeVisible()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toBeVisible()
+      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
+      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
+
       await page.getByTestId('sidebar-customize-toggle').click()
       await expect(page.locator('.nav-editor')).toBeVisible()
       await expect(page.locator('.nav-edit-group')).toHaveCount(8)
-      const childDraggables = await page.locator('.nav-edit-child').evaluateAll((els) =>
-        els.filter((el) => el.getAttribute('draggable') === 'true').length,
-      )
-      expect(childDraggables, '子菜单不允许独立拖拽排序').toBe(0)
-      await page.locator('[data-child-path="/plugins/_forge"] .nav-edit-btn').click()
-      await expect(page.locator('[data-child-path="/plugins/_forge"]')).toHaveClass(/nav-edit-child--hidden/)
-      await page.locator('[data-group-id="/logs/_server"] .nav-edit-row .nav-edit-btn--hide').click()
-      await expect(page.locator('[data-hidden-group-id="/logs/_server"]')).toBeVisible()
+      await page.locator('[data-group-id="/logs/_server"] .nav-edit-btn--tuck').click()
+      await expect(page.locator('[data-more-group-id="/logs/_server"]')).toBeVisible()
       await page.getByTestId('sidebar-customize-done').click()
-      await expect(page.getByTestId('sidebar-hidden-count')).toHaveText('2')
+
+      // 「更多」折叠分组在侧栏直接可展开访问，无需再次进入编辑模式
+      const moreToggle = page.getByTestId('sidebar-more-toggle')
+      await expect(moreToggle).toBeVisible()
+      await moreToggle.click()
+      await expect(page.locator('[data-yui-guide-id="sidebar-server-logs"]')).toBeVisible()
+
       // 恢复默认，避免污染后续路由导航断言
       await page.getByTestId('sidebar-customize-toggle').click()
       await expect(page.locator('.nav-editor')).toBeVisible()
       await page.getByTestId('sidebar-customize-reset').click()
       await page.getByTestId('sidebar-customize-done').click()
-      await expect(page.getByTestId('sidebar-hidden-count')).toHaveCount(0)
+      await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
 
       // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
       // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。

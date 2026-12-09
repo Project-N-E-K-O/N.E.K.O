@@ -7,48 +7,53 @@ export interface SidebarNavGroupDef {
   readonly children: readonly string[]
 }
 
-export interface SidebarLayoutGroupView {
-  readonly id: string
-  readonly children: readonly { path: string; hidden: boolean }[]
-}
-
 interface StoredSidebarLayout {
   groupOrder?: unknown
-  hiddenGroups?: unknown
-  hiddenChildren?: unknown
+  moreGroups?: unknown
+  expandedGroups?: unknown
 }
 
-function readStoredLayout(): { groupOrder: string[]; hiddenGroups: string[]; hiddenChildren: string[] } {
+function readStoredLayout(): {
+  groupOrder: string[]
+  moreGroups: string[]
+  expandedGroups: Record<string, boolean>
+} {
   try {
     const raw = localStorage.getItem(SIDEBAR_LAYOUT_STORAGE_KEY)
-    if (!raw) return { groupOrder: [], hiddenGroups: [], hiddenChildren: [] }
+    if (!raw) return { groupOrder: [], moreGroups: [], expandedGroups: {} }
     const parsed = JSON.parse(raw) as StoredSidebarLayout
     const asStrings = (value: unknown) =>
       Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+    const expandedGroups: Record<string, boolean> = {}
+    if (parsed?.expandedGroups && typeof parsed.expandedGroups === 'object' && !Array.isArray(parsed.expandedGroups)) {
+      for (const [key, val] of Object.entries(parsed.expandedGroups as Record<string, unknown>)) {
+        if (typeof val === 'boolean') expandedGroups[key] = val
+      }
+    }
     return {
       groupOrder: asStrings(parsed?.groupOrder),
-      hiddenGroups: asStrings(parsed?.hiddenGroups),
-      hiddenChildren: asStrings(parsed?.hiddenChildren),
+      moreGroups: asStrings(parsed?.moreGroups),
+      expandedGroups,
     }
   } catch {
-    return { groupOrder: [], hiddenGroups: [], hiddenChildren: [] }
+    return { groupOrder: [], moreGroups: [], expandedGroups: {} }
   }
 }
 
 function writeStoredLayout(
   groupOrder: string[],
-  hiddenGroups: string[],
-  hiddenChildren: string[],
-  isDefault: boolean,
+  moreGroups: string[],
+  expandedGroups: Record<string, boolean>,
+  isDefaultLayout: boolean,
 ): void {
   try {
-    if (isDefault) {
+    if (isDefaultLayout && Object.keys(expandedGroups).length === 0) {
       localStorage.removeItem(SIDEBAR_LAYOUT_STORAGE_KEY)
       return
     }
     localStorage.setItem(
       SIDEBAR_LAYOUT_STORAGE_KEY,
-      JSON.stringify({ groupOrder, hiddenGroups, hiddenChildren }),
+      JSON.stringify({ groupOrder, moreGroups, expandedGroups }),
     )
   } catch {
     // Embedded/restricted panels still allow in-session customization.
@@ -78,120 +83,74 @@ export function reconcileGroupOrder(
   return next
 }
 
-export function reconcileHiddenGroups(
-  storedHidden: readonly string[],
+export function reconcileMoreGroups(
+  storedMore: readonly string[],
   groupIds: readonly string[],
 ): string[] {
   const valid = new Set(groupIds)
-  const unique = Array.from(new Set(storedHidden.filter((id) => valid.has(id))))
-  // Never trap the user with zero visible top-level modules.
+  const unique = Array.from(new Set(storedMore.filter((id) => valid.has(id))))
+  // Always keep at least one primary top-level module outside "More".
   if (unique.length >= groupIds.length) return []
   return unique
 }
 
-export function reconcileHiddenChildren(
-  storedHidden: readonly string[],
+export function reconcileExpandedGroups(
+  storedExpanded: Readonly<Record<string, boolean>>,
   groups: readonly SidebarNavGroupDef[],
-): string[] {
-  const valid = new Set(groups.flatMap((group) => group.children))
-  return Array.from(new Set(storedHidden.filter((path) => valid.has(path))))
+): Record<string, boolean> {
+  const expandable = new Set(groups.filter((g) => g.children.length > 0).map((g) => g.id))
+  const next: Record<string, boolean> = {}
+  for (const [id, value] of Object.entries(storedExpanded)) {
+    if (expandable.has(id) && typeof value === 'boolean') next[id] = value
+  }
+  return next
 }
 
 export function useSidebarLayout(groups: readonly SidebarNavGroupDef[]) {
   const defaultGroupIds = groups.map((group) => group.id)
   const groupById = new Map(groups.map((group) => [group.id, group]))
-  const validChildSet = new Set(groups.flatMap((group) => group.children))
-  const totalNavCount = groups.reduce((acc, group) => acc + 1 + group.children.length, 0)
+  const expandableIds = new Set(groups.filter((group) => group.children.length > 0).map((group) => group.id))
 
   const initial = readStoredLayout()
   const groupOrder = ref<string[]>(reconcileGroupOrder(initial.groupOrder, groups))
-  const hiddenGroups = ref<string[]>(reconcileHiddenGroups(initial.hiddenGroups, groupOrder.value))
-  const hiddenChildren = ref<string[]>(reconcileHiddenChildren(initial.hiddenChildren, groups))
+  const moreGroups = ref<string[]>(reconcileMoreGroups(initial.moreGroups, groupOrder.value))
+  const expandedGroups = ref<Record<string, boolean>>(reconcileExpandedGroups(initial.expandedGroups, groups))
 
-  const hiddenGroupSet = computed(() => new Set(hiddenGroups.value))
-  const hiddenChildSet = computed(() => new Set(hiddenChildren.value))
+  const moreGroupSet = computed(() => new Set(moreGroups.value))
 
-  const visibleGroups = computed<SidebarLayoutGroupView[]>(() =>
+  const primaryGroupList = computed<SidebarNavGroupDef[]>(() =>
     groupOrder.value
-      .filter((id) => !hiddenGroupSet.value.has(id))
-      .map((id) => {
-        const group = groupById.get(id)!
-        return {
-          id,
-          children: group.children.map((path) => ({
-            path,
-            hidden: hiddenChildSet.value.has(path),
-          })),
-        }
-      }),
+      .filter((id) => !moreGroupSet.value.has(id))
+      .map((id) => groupById.get(id)!),
   )
 
-  const hiddenGroupList = computed<SidebarLayoutGroupView[]>(() =>
+  const moreGroupList = computed<SidebarNavGroupDef[]>(() =>
     groupOrder.value
-      .filter((id) => hiddenGroupSet.value.has(id))
-      .map((id) => {
-        const group = groupById.get(id)!
-        return {
-          id,
-          children: group.children.map((path) => ({
-            path,
-            hidden: hiddenChildSet.value.has(path),
-          })),
-        }
-      }),
+      .filter((id) => moreGroupSet.value.has(id))
+      .map((id) => groupById.get(id)!),
   )
-
-  const visibleFlatPaths = computed<string[]>(() => {
-    const paths: string[] = []
-    for (const group of visibleGroups.value) {
-      paths.push(group.id)
-      for (const child of group.children) {
-        if (!child.hidden) paths.push(child.path)
-      }
-    }
-    return paths
-  })
-
-  const hiddenEntryCount = computed(() => Math.max(0, totalNavCount - visibleFlatPaths.value.length))
 
   const isDefault = computed(
     () =>
-      hiddenGroups.value.length === 0 &&
-      hiddenChildren.value.length === 0 &&
+      moreGroups.value.length === 0 &&
       groupOrder.value.length === defaultGroupIds.length &&
       groupOrder.value.every((id, idx) => id === defaultGroupIds[idx]),
   )
 
-  watch([groupOrder, hiddenGroups, hiddenChildren], () => {
-    writeStoredLayout(groupOrder.value, hiddenGroups.value, hiddenChildren.value, isDefault.value)
-  })
+  watch([groupOrder, moreGroups, expandedGroups], () => {
+    writeStoredLayout(groupOrder.value, moreGroups.value, expandedGroups.value, isDefault.value)
+  }, { deep: true })
 
-  function hideGroup(groupId: string): boolean {
-    if (hiddenGroupSet.value.has(groupId) || visibleGroups.value.length <= 1) return false
+  function moveToMore(groupId: string): boolean {
+    if (moreGroupSet.value.has(groupId) || primaryGroupList.value.length <= 1) return false
     if (!groupById.has(groupId)) return false
-    hiddenGroups.value = [...hiddenGroups.value, groupId]
+    moreGroups.value = [...moreGroups.value, groupId]
     return true
   }
 
-  function showGroup(groupId: string): void {
-    if (!hiddenGroupSet.value.has(groupId)) return
-    hiddenGroups.value = hiddenGroups.value.filter((id) => id !== groupId)
-  }
-
-  function hideChild(childPath: string): boolean {
-    if (!validChildSet.has(childPath) || hiddenChildSet.value.has(childPath)) return false
-    hiddenChildren.value = [...hiddenChildren.value, childPath]
-    return true
-  }
-
-  function showChild(childPath: string): void {
-    if (!hiddenChildSet.value.has(childPath)) return
-    hiddenChildren.value = hiddenChildren.value.filter((path) => path !== childPath)
-  }
-
-  function toggleChild(childPath: string): void {
-    if (hiddenChildSet.value.has(childPath)) showChild(childPath)
-    else hideChild(childPath)
+  function moveToMain(groupId: string): void {
+    if (!moreGroupSet.value.has(groupId)) return
+    moreGroups.value = moreGroups.value.filter((id) => id !== groupId)
   }
 
   function moveGroup(fromId: string, toId: string): void {
@@ -206,37 +165,46 @@ export function useSidebarLayout(groups: readonly SidebarNavGroupDef[]) {
     groupOrder.value = next
   }
 
-  function moveVisibleGroupBy(groupId: string, delta: -1 | 1): void {
-    const visibleIds = visibleGroups.value.map((group) => group.id)
-    const currentIndex = visibleIds.indexOf(groupId)
+  function movePrimaryGroupBy(groupId: string, delta: -1 | 1): void {
+    const primaryIds = primaryGroupList.value.map((group) => group.id)
+    const currentIndex = primaryIds.indexOf(groupId)
     const targetIndex = currentIndex + delta
-    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= visibleIds.length) return
-    const targetId = visibleIds[targetIndex]
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= primaryIds.length) return
+    const targetId = primaryIds[targetIndex]
     if (targetId) moveGroup(groupId, targetId)
+  }
+
+  function setGroupExpanded(groupId: string, expanded: boolean): void {
+    if (!expandableIds.has(groupId)) return
+    expandedGroups.value = { ...expandedGroups.value, [groupId]: expanded }
+  }
+
+  function clearGroupExpandedOverride(groupId: string): void {
+    if (!(groupId in expandedGroups.value)) return
+    const next = { ...expandedGroups.value }
+    delete next[groupId]
+    expandedGroups.value = next
   }
 
   function resetLayout(): void {
     groupOrder.value = [...defaultGroupIds]
-    hiddenGroups.value = []
-    hiddenChildren.value = []
+    moreGroups.value = []
+    expandedGroups.value = {}
   }
 
   return {
     groupOrder,
-    hiddenGroups,
-    hiddenChildren,
-    visibleGroups,
-    hiddenGroupList,
-    visibleFlatPaths,
-    hiddenEntryCount,
+    moreGroups,
+    expandedGroups,
+    primaryGroupList,
+    moreGroupList,
     isDefault,
-    hideGroup,
-    showGroup,
-    hideChild,
-    showChild,
-    toggleChild,
+    moveToMore,
+    moveToMain,
     moveGroup,
-    moveVisibleGroupBy,
+    movePrimaryGroupBy,
+    setGroupExpanded,
+    clearGroupExpandedOverride,
     resetLayout,
   }
 }
