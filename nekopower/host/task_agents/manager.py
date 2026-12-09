@@ -1455,6 +1455,19 @@ class TaskAgentManager(
             if not self._closed:
                 self._spawn_persist_session_taint(sid, True, gen=gen)
 
+    async def _inherit_pr_followup_taint(self, commission_id: str, session_id: str, earlier_id: str) -> None:
+        """Persist the earlier task's taint before handing its context to the PR worker."""
+        earlier = await self._ledger.get(earlier_id)
+        if earlier is None:
+            return
+        if self._is_externally_tainted(earlier) or await self._ledger.commission_is_space_tainted(
+            earlier_id, include_descendants=True,
+        ):
+            if await self._ledger.update_session(session_id, space_tainted=1) is None:
+                raise RuntimeError("the session receiving the PR follow-up is no longer on record")
+            self._tainted_sessions.add(session_id)
+            self._tainted_commissions.add(commission_id)
+
     async def _persist_session_taint(
         self, session_id: str, tainted: bool, *, gen: int | None = None
     ) -> None:
@@ -3187,6 +3200,8 @@ class TaskAgentManager(
 
             text, opens = first_message(runtime_name)
             self._note_merged_said(commission.id, opens)
+            if opens and commission.pr_delivery_requested and commission.continues:
+                await self._inherit_pr_followup_taint(commission.id, session.session_id, commission.continues)
 
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)

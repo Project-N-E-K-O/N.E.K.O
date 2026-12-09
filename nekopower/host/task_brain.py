@@ -729,8 +729,10 @@ class TaskBrain:
         lang = prompt_language(lang)
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
-        text = truncate_to_tokens(" ".join(str(text).split()), DISPATCH_TEXT_MAX_TOKENS)
+        raw_dispatch_text = str(text)
         raw_user_text = str(user_text or "")
+        pr_delivery = _requests_pr_delivery(raw_user_text, raw_dispatch_text)
+        text = truncate_to_tokens(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
         user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
@@ -740,6 +742,8 @@ class TaskBrain:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
             first_kwargs["raw_user_text"] = raw_user_text
+        if pr_delivery:
+            first_kwargs["pr_delivery"] = True
         first = self._spawn(
             self._first_round(
                 text,
@@ -830,6 +834,7 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
+        pr_delivery: bool = False,
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
@@ -1032,7 +1037,7 @@ class TaskBrain:
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
         if (
             follow_up is not None and follow_up.status not in ("done", "cancelled")
-            and _requests_pr_delivery(request.grounding_user_text, request.dispatch_text)
+            and pr_delivery
         ):
             return Receipt(
                 kind="no_capability", commissions=[follow_up], reason="pr_delivery_new_task_only", model_calls=calls,
@@ -1131,6 +1136,7 @@ class TaskBrain:
             triage=triage,
             calls=calls,
             follows=follows,
+            pr_delivery=pr_delivery,
         )
 
     async def _file_new_commission(
@@ -1148,11 +1154,11 @@ class TaskBrain:
         triage: Triage,
         calls: int,
         follows: dict[str, Any] | None = None,
+        pr_delivery: bool = False,
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
-        pr_delivery = _requests_pr_delivery(request.grounding_user_text, request.dispatch_text)
         if pr_delivery and not request.task_agent_available:
             return Receipt(kind="no_capability", reason="pr_delivery_needs_task_agent", model_calls=calls)
         commission, created = await self._ledger.create(
@@ -1412,6 +1418,7 @@ class TaskBrain:
             request=also_request,
             triage=probed,
             calls=probed.model_calls,
+            pr_delivery=_requests_pr_delivery(verbatim, verbatim),
         )
 
     async def _second_round(

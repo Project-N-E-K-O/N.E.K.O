@@ -806,6 +806,67 @@ async def test_one_off_pr_followup_keeps_context(
         await host.shutdown()
 
 
+@pytest.mark.parametrize(("prior_tainted", "reuse_member"), [(True, True), (True, False), (False, True)])
+async def test_one_off_pr_followup_inherits_context_taint_before_opening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_tainted: bool, reuse_member: bool,
+) -> None:
+    observed: list[tuple[int, bool]] = []
+
+    async def observe_context_trust() -> None:
+        followup = await host.ledger.get(task.id)
+        assert followup is not None
+        recipient = await host.ledger.get_session(followup.session_id)
+        assert recipient is not None
+        observed.append((recipient.space_tainted, host.task_agents.is_commission_tainted(followup)))
+
+    worker = ScriptedLLM([
+        [observe_context_trust, call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")],
+    ])
+    host = make_host(
+        tmp_path / "data", None,
+        runtime_factory=scripted_runtime(lambda _spec: worker),
+        task_agent_model=fake_model,
+    )
+
+    async def no_worktree(*_args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(host.task_agents, "_tree_to_work_in", no_worktree)
+    try:
+        await host.space.touch_project("Demo", workdir=str(tmp_path))
+        prior = await host.ledger.create_session(
+            kind="line", lanlan_name="Lan", name="Original", project="Demo", workdir=str(tmp_path), preset="worker",
+        )
+        earlier, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Investigate login", dispatch_text="Investigate login",
+            source="dispatch", project="Demo", session_id=prior.id,
+        )
+        await host.ledger.transition(earlier.id, "working")
+        await host.ledger.transition(earlier.id, "done", result_summary="The investigation is complete.")
+        if prior_tainted:
+            await host.ledger.update_session(prior.id, space_tainted=1)
+        alternate = None
+        if reuse_member:
+            alternate = await host.ledger.create_session(
+                kind="line", lanlan_name="Lan", name="Alternate", project="Demo",
+                workdir=str(tmp_path), preset="worker", seat="tree",
+            )
+
+        task, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Fix login", dispatch_text="Fix the previous problem",
+            source="dispatch", project="Demo", continues=earlier.id, pr_delivery_requested=1,
+        )
+        assert await host.task_agents.submit(task)
+        await wait_until(lambda: bool(observed), what="the PR worker receives the opening")
+        followup = await host.ledger.get(task.id)
+        assert followup is not None
+        assert followup.session_id == (alternate.id if alternate else task.id)
+        assert observed == [(int(prior_tainted), prior_tainted)]
+        assert "The investigation is complete." in json.dumps(worker.requests)
+    finally:
+        await host.shutdown()
+
+
 @pytest.mark.parametrize(
     ("final_pr_state", "repair"),
     [
@@ -813,6 +874,7 @@ async def test_one_off_pr_followup_keeps_context(
         ("closed", "stop_queued"), ("closed", "fail_queued"), ("merged", "recover_delivered"),
         ("merged", "review_feedback"),
         ("closed", "finish_original"), ("merged", "finish_original"), ("merged", "one_off"),
+        ("merged", "one_off_newline"), ("merged", "one_off_comma"),
     ],
 )
 async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
@@ -834,7 +896,12 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
     _write(local / "untracked.txt", "untracked\n")
     local_status = _git(local, "status", "--porcelain")
 
-    one_off = repair == "one_off"
+    one_off_request = {
+        "one_off": ("Fix Demo and open a PR", "Fix Demo. Open a PR."),
+        "one_off_newline": ("修 Demo 登录\n开个 PR", "修 Demo 登录\n开个 PR"),
+        "one_off_comma": ("修 Demo 登录，开个 PR", "修 Demo 登录，开个 PR"),
+    }.get(repair)
+    one_off = one_off_request is not None
     remote_name = "origin" if one_off else "upstream"
     remote_url = "https://github.com/example/demo.git"
     if not one_off:
@@ -956,12 +1023,8 @@ async def test_project_pr_delivery_uses_remote_base_and_waits_for_confirmation(
                 saved = await client.post(setting_url, headers=headers, json={"project": "Demo", "delivery": setting})
                 assert saved.status_code == 200, saved.text
                 assert saved.json()["project"]["pr_delivery"] == setting
-            if one_off:
-                await host.dispatch(
-                    "Fix Demo and open a PR", user_text="Fix Demo. Open a PR.", lanlan_name="Lan",
-                )
-            else:
-                await host.dispatch("Demo: deliver feature", user_text="deliver feature", lanlan_name="Lan")
+            dispatch_text, user_text = one_off_request or ("Demo: deliver feature", "deliver feature")
+            await host.dispatch(dispatch_text, user_text=user_text, lanlan_name="Lan")
             await asyncio.wait_for(worker_started.wait(), timeout=20)
             (tree,) = await host.ledger.trees(project="Demo")
             await wait_status(host, tree.commission_id, "blocked", timeout=30)
