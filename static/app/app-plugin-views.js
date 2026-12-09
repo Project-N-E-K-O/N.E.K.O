@@ -116,17 +116,27 @@
         element.addEventListener('click', onClick);
         return element;
     }
+    // The task HUD (since its 2026-12 redesign) says where the tabs and the content go: the tabs
+    // under the panel's title, the content where the task list is (the list makes way while a
+    // plugin's page is selected). Without it, the old way: around #agent-task-list.
+    function hudMounts() {
+        var api = window.AgentHUD;
+        return api && typeof api.pluginMounts === 'function' ? api.pluginMounts() : null;
+    }
     function syncHud() {
         var hud = document.getElementById('agent-task-hud');
         if (!hud) return;
         var taskList = document.getElementById('agent-task-list');
         if (!taskList) return;
+        var mounts = hudMounts();
         var tabs = document.getElementById('agent-content-tabs');
         if (!tabs) {
             var navigation = document.createElement('div');
             navigation.id = 'agent-content-navigation';
             tabs = document.createElement('div');
             tabs.id = 'agent-content-tabs';
+            // New HUD: the style library's tab strip (underline under the selected one).
+            if (mounts) tabs.className = 'nk-tabs';
             tabs.setAttribute('role', 'tablist');
             var tasksButton = button('agent-content-tasks-tab', function () { selectTab(''); });
             tasksButton.setAttribute('role', 'tab');
@@ -149,9 +159,12 @@
                 var selected = tabs.querySelector('[aria-selected="true"]');
                 if (selected) selected.focus();
             });
-            close.textContent = '×';
+            if (mounts) close.className = 'nk-winbtn';
+            if (mounts) close.appendChild(window.NekoUI && window.NekoUI.icon ? window.NekoUI.icon('x') : document.createTextNode('×'));
+            else close.textContent = '×';
             navigation.append(tabs, close);
-            hud.insertBefore(navigation, taskList);
+            if (mounts) mounts.tabs.appendChild(navigation);
+            else hud.insertBefore(navigation, taskList);
             taskList.setAttribute('role', 'tabpanel');
             taskList.setAttribute('aria-labelledby', tasksButton.id);
             var panel = document.createElement('div');
@@ -159,14 +172,20 @@
             var content = document.createElement('div');
             content.id = 'agent-plugin-views';
             panel.appendChild(content);
-            hud.appendChild(panel);
+            if (mounts) mounts.content.appendChild(panel);
+            else hud.appendChild(panel);
         }
         if (!records.has(selectedKey)) selectedKey = records.size ? records.keys().next().value : '';
         if (!records.size) activeTab = 'tasks';
         var pluginSelected = activeTab === 'plugins' && records.size > 0;
-        var collapsed = hud.dataset.agentHudCollapsed === 'true';
+        var collapsed = mounts ? false : hud.dataset.agentHudCollapsed === 'true';
         hud.classList.toggle('has-plugin-content', records.size > 0);
         document.getElementById('agent-content-navigation').style.display = records.size && !collapsed ? 'flex' : 'none';
+        if (mounts) {
+            // The panel itself is folded into the sill when the HUD is collapsed; the tabs need not hide for it.
+            mounts.setContentMode(pluginSelected);
+            mounts.setPresence(records.size > 0);
+        }
         tabs.setAttribute('aria-label', t('contentTabs', 'Tasks and plugin content'));
         var tasksTab = document.getElementById('agent-content-tasks-tab');
         var taskData = window.AgentHUD._latestTasksData;
@@ -176,7 +195,7 @@
         tasksTab.textContent = t('tasksTab', 'Tasks') + (activeTasks ? ' · ' + activeTasks : '');
         tasksTab.setAttribute('aria-selected', String(!pluginSelected));
         tasksTab.tabIndex = pluginSelected ? -1 : 0;
-        taskList.style.display = !collapsed && !pluginSelected ? 'flex' : 'none';
+        if (!mounts) taskList.style.display = !collapsed && !pluginSelected ? 'flex' : 'none';
         document.getElementById('agent-plugin-content').style.display = !collapsed && pluginSelected ? 'flex' : 'none';
         var stats = document.getElementById('agent-task-hud-stats');
         if (stats) stats.style.display = pluginSelected ? 'none' : 'flex';

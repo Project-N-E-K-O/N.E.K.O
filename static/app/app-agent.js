@@ -467,6 +467,12 @@
             return;
         }
 
+        // 任务悬浮窗自己知道每一行从什么时候开始算（common-ui-hud.js → agent-hud-view.js 的 tick）
+        if (window.AgentHUD && typeof window.AgentHUD.tickTaskTimes === 'function') {
+            window.AgentHUD.tickTaskTimes();
+            return;
+        }
+
         const timeElements = taskList.querySelectorAll('[id^="task-time-"]');
         timeElements.forEach(timeEl => {
             const taskId = timeEl.id.replace('task-time-', '');
