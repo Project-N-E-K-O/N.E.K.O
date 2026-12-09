@@ -200,3 +200,61 @@ async def test_scoped_media_carries_canonical_speech_ahead_of_optional_evidence(
     batch[0]["speech"] = ["too many words " * 200]
     with pytest.raises(ValueError, match="invalid_media_input"):
         ExternalChannelAdapter._render_incoming_section(batch, chat_type="group", platform="qq_official", canonical_items=canonical)
+
+
+async def test_media_wire_split_preserves_durable_speech_and_immutable_proofs(monkeypatch):
+    import copy
+    import json
+    from config import nekopower_settings as settings
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from main_routers.platform_dialogue_router import PlatformContentBody
+    from utils.platform_content import platform_content_fingerprint
+    post = AsyncMock(return_value=httpx.Response(200,
+        json={"ok": True, "started": True, "text": "reply", "reason": ""},
+        request=httpx.Request("POST", "http://test/internal/platform/dialogue")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = []
+    for index in range(3):
+        attachments = [{"type": "audio" if a == 0 else "file", "url": "https://example.com/" + "x" * 6000}
+                       for a in range(4)]
+        content = {"version": 1, "text": "hello", "attachments": attachments}
+        PlatformContentBody(character="cat", contents=[content])  # Each message is individually valid.
+        rows.append({"id": index + 1, "event_id": f"M{index + 1}", "sender_id": "owner",
+                     "plugin_id": "@host:qq_official", "platform": "qq_official", "chat_type": "dm",
+                     "trust_tier": "T1", "is_owner": True, "text": "hello [unread audio]", "content": content})
+    assert len(json.dumps([r["content"] for r in rows], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS
+    original = copy.deepcopy(rows)
+    rows[0]["content"]["host_audio_transcripts"] = {"0": "I prefer coffee."}
+    pending = rows
+    requests = []
+    while pending:
+        chunk, pending = ExternalChannelAdapter._split_fitting_batch(pending, max_tokens=100000)
+        assert chunk
+        args = inputs()
+        args["batch"] = chunk
+        assert (await bridge.run_owner_core_turn(**args)).ok
+        requests.append(post.call_args.kwargs["json"])
+    assert [body["message_ids"] for body in requests] == [[1, 2], [3]]
+    assert requests[0]["stored_transcriptions"] == [{"0": "I prefer coffee."}, {}]
+    assert requests[1]["stored_transcriptions"] == [{}]
+    contents = [c for body in requests for c in body["contents"]]
+    assert contents == [r["content"] for r in original]
+    assert all(platform_content_fingerprint(c) == platform_content_fingerprint(r["content"])
+               for c, r in zip(contents, rows))
+    assert all(len(json.dumps(body["contents"], ensure_ascii=False)) <= settings.PLATFORM_MEDIA_WIRE_CHARS
+               for body in requests)
+    # No durable speech is smuggled into unverified prompt/history fields.
+    assert all("I prefer coffee." not in body["text"] + body["memory_text"] for body in requests)
+
+
+async def test_unfittable_durable_speech_never_silently_uses_metadata_only(monkeypatch):
+    from config import nekopower_settings as settings
+    post = AsyncMock()
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    args = inputs()
+    args["batch"][0]["content"] = {"text": "", "attachments": [
+        {"type": "audio", "url": "x" * settings.PLATFORM_MEDIA_WIRE_CHARS}],
+        "host_audio_transcripts": {"0": "Preserve my words."}}
+    result = await bridge.run_owner_core_turn(**args)
+    assert not result.ok and result.reason == "invalid_core_input" and not result.tool_used
+    post.assert_not_awaited()

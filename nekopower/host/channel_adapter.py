@@ -1663,7 +1663,16 @@ class ExternalChannelAdapter:
             )
             return cur.rowcount > 0
 
-        claimed = await self._ledger.run(work)
+        try:
+            claimed = await self._ledger.run(work)
+        except sqlite3.OperationalError:
+            # A rolled-back claim is not an incorrect guess. Refund only this
+            # reservation; other concurrent guesses must still count.
+            try:
+                fail_window.remove(now)
+            except ValueError:
+                pass  # Already expired while the ledger operation was pending.
+            raise
         if claimed:
             self._pairing_fail_windows.pop(sender_key, None)
         return claimed
@@ -2527,6 +2536,7 @@ class ExternalChannelAdapter:
         chunk: list[dict[str, Any]] = []
         used = 0
         used_chars = 0
+        wire_chars = 2  # JSON list brackets; match platform_core_client encoding.
         native_dm = (sample.get("chat_type") == "dm"
                      and sample.get("plugin_id") == f"@host:{sample.get('platform')}")
         for idx, item in enumerate(pending):
@@ -2538,13 +2548,20 @@ class ExternalChannelAdapter:
             line = f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
             line_tokens = count_tokens(line) + 1
             chars = len(str(item.get("text") or "")) + (1 if chunk else 0)
+            content_chars = 0
+            if native_dm and has_media:
+                # Keep IDs/content intact so Main can authenticate durable ASR.
+                content = item.get("content") or {"text": str(item.get("text") or "")}
+                immutable_content = {k: v for k, v in content.items() if k != "host_audio_transcripts"}
+                content_chars = len(json.dumps(immutable_content, ensure_ascii=False)) + (2 if chunk else 0)
             if chunk and ((used + line_tokens) > budget or (
                 native_dm and used_chars + chars > settings.PLATFORM_CORE_MAX_TEXT_CHARS
-            )):
+            ) or (native_dm and has_media and wire_chars + content_chars > settings.PLATFORM_MEDIA_WIRE_CHARS)):
                 return chunk, list(pending[idx:])
             chunk.append(item)
             used += line_tokens
             used_chars += chars
+            wire_chars += content_chars
         return chunk, []
 
     async def _run_channel_queue(self, channel_slug: str) -> None:

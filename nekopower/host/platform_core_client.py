@@ -50,6 +50,11 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
     has_media = any(c.get("attachments") for c in contents)
     media_fits = (len(contents) <= settings.PLATFORM_MEDIA_MAX_MESSAGES
                   and len(json.dumps(contents, ensure_ascii=False)) <= settings.PLATFORM_MEDIA_WIRE_CHARS)
+    if any(stored_transcriptions) and (not has_media or not media_fits):
+        # The queue splits media batches before claiming them. Fail closed for
+        # an individually invalid row: never bypass Main's ASR proof validation
+        # by copying durable speech into text, or silently omit those words.
+        return DialogueTurnResult(ok=False, fallback=False, reason="invalid_core_input")
     # Oversized structured batches use the honest metadata-only prompt rather
     # than a 422 which could otherwise be mistaken for uncertain delivery.
     media_payload = {"contents": contents, "message_ids": [item["id"] for item in batch],

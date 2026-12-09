@@ -532,7 +532,9 @@ async def test_startup_restore_needs_opt_in_before_building_host(tmp_path, monke
     service = await configured(tmp_path / "nekopower")
     if configured_auto:
         await service.set_auto_connect(auto_connect=True, revision=1)
-    ready = AsyncMock(return_value=SimpleNamespace(platform_adapters=SimpleNamespace(restore_connections=AsyncMock())))
+    ready = AsyncMock(return_value=qq_host(service))
+    ready.return_value.platform_adapters.restore_connections = AsyncMock()
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: None)
     monkeypatch.setattr(paths, "data_root", lambda: tmp_path)
     monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: on)
     monkeypatch.setattr(nekopower_mount, "ready_host", ready)
@@ -540,7 +542,7 @@ async def test_startup_restore_needs_opt_in_before_building_host(tmp_path, monke
     await nekopower_mount.restore_platform_connections()
     if on and configured_auto:
         ready.assert_awaited_once()
-        ready.return_value.platform_adapters.restore_connections.assert_awaited_once_with(("qq-official",))
+        ready.return_value.platform_adapters.restore_connections.assert_awaited_once_with(("qq-official",), generations={"qq-official": (0, 0)})
     else:
         ready.assert_not_awaited()
 
@@ -871,7 +873,7 @@ async def test_close_at_connect_completion_does_not_lose_cancellation(tmp_path):
         await service.close()
 
 
-async def test_inbound_retries_same_payload_before_receiving_next_event(tmp_path):
+async def test_inbound_retries_same_payload_before_dispatching_next_event(tmp_path):
     service = await configured(tmp_path)
     connection = Connection()
     for message_id in ("m1", "m2"):
@@ -920,7 +922,7 @@ async def test_non_sqlite_inbound_failure_does_not_retry_or_block_next_event(tmp
 
 
 @pytest.mark.parametrize("stop_mode", ["cancel", "disable"])
-async def test_inbound_retry_stops_without_consuming_next_event(tmp_path, stop_mode):
+async def test_inbound_retry_stops_without_dispatching_next_event(tmp_path, stop_mode):
     enabled = True
     service = await configured(tmp_path, enabled=lambda: enabled)
     connection = Connection()
@@ -937,17 +939,19 @@ async def test_inbound_retry_stops_without_consuming_next_event(tmp_path, stop_m
     worker = asyncio.create_task(service._receive(connection))
     try:
         await asyncio.wait_for(entered.wait(), 1)
+        await until(lambda: service.received == 2)
         if stop_mode == "cancel":
             worker.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(worker, 1)
+                await asyncio.wait_for(worker, 2)
         else:
             enabled = False
             with pytest.raises(RuntimeError, match="nekopower_disabled"):
-                await asyncio.wait_for(worker, 1)
-        assert service.received == 1
+                await asyncio.wait_for(worker, 2)
+        assert service.received == 2
         service.bridge.handle_platform_inbound.assert_awaited_once()
-        assert connection.messages.qsize() == 1
+        assert connection.messages.qsize() == 0
+        assert service.inbound_pending == 0
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
@@ -1029,3 +1033,248 @@ async def test_real_inbound_retry_rolls_back_once_and_preserves_rate_limit(tmp_p
         await adapter.shutdown()
         await host.shutdown()
         trust_store.reset_for_tests()
+
+
+async def test_inbound_retry_isolates_chats_and_preserves_each_fifo(tmp_path):
+    service = await configured(tmp_path)
+    connection = Connection()
+    release = asyncio.Event()
+    calls = []
+
+    async def ingest(source, payload):
+        mid = payload["external_message_id"]
+        calls.append(mid)
+        if mid == "dm-first" and not release.is_set():
+            raise sqlite3.OperationalError("busy")
+        return {"accepted": True}
+
+    service.bridge.handle_platform_inbound.side_effect = ingest
+    # Same external ID but different chat types must not share a retry lane.
+    for mid, kind in [("dm-first", "private"), ("dm-next", "private"), ("group-first", "group")]:
+        await connection.messages.put({"message_type": kind, "user_id": "peer", "group_id": "peer",
+                                       "message_id": mid, "content": "hi", "is_at_bot": True})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: "group-first" in calls)
+        assert "dm-first" in calls and "dm-next" not in calls
+        assert connection.messages.empty()
+        assert (await service.snapshot())["inbound_pending"] == 2
+        release.set()
+        await until(lambda: "dm-next" in calls)
+        assert calls.index("group-first") < calls.index("dm-next")
+        assert service.inbound_pending == 0
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.parametrize("limit_kind", ["chat", "global"])
+async def test_inbound_capacity_rejects_newest_without_evicting_accepted(tmp_path, monkeypatch, limit_kind):
+    from nekopower.host import builtin_qq
+    monkeypatch.setattr(builtin_qq, "INBOUND_PENDING_LIMIT", 3)
+    monkeypatch.setattr(builtin_qq, "INBOUND_CHAT_LIMIT", 2)
+    service = await configured(tmp_path)
+    connection = Connection()
+    release = asyncio.Event()
+    delivered = []
+
+    async def ingest(source, payload):
+        await release.wait()
+        delivered.append(payload["external_message_id"])
+        return {"accepted": True}
+
+    service.bridge.handle_platform_inbound.side_effect = ingest
+    peers = ["a", "a", "a", "b"] if limit_kind == "chat" else ["a", "b", "c", "d"]
+    for index, peer in enumerate(peers):
+        await connection.messages.put({"message_type": "private", "user_id": peer,
+                                       "message_id": str(index), "content": "hi"})
+    worker = asyncio.create_task(service._receive(connection))
+    try:
+        await until(lambda: service.inbound_overloaded == 1 and service.received == 3)
+        assert service.inbound_pending == 3 and service.received == 3
+        assert (await service.snapshot())["inbound_overloaded"] == 1
+        assert connection.messages.empty()
+        release.set()
+        await until(lambda: service.inbound_pending == 0)
+        assert set(delivered) == ({"0", "1", "3"} if limit_kind == "chat" else {"0", "1", "2"})
+        if limit_kind == "chat":
+            assert delivered.index("0") < delivered.index("1")
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        assert service.inbound_pending == 0
+        await service.close()
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+async def test_master_disable_finishes_existing_ack_without_resending(tmp_path, permanent):
+    enabled = True
+    service = await configured(tmp_path, enabled=lambda: enabled)
+    item = {"outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "incoming",
+            "text": "reply", "external_chat_id": "peer", "chat_type": "dm"}
+    service.bridge.pull_outbound.side_effect = [{"items": [item]}, {"items": []}]
+    entered = asyncio.Event()
+
+    async def ack(*args):
+        if not entered.is_set() or permanent:
+            entered.set()
+            raise sqlite3.OperationalError("busy")
+        return {"ok": True}
+
+    service.bridge.ack_outbound.side_effect = ack
+    await service.start()
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        connection = service.connection
+        enabled = False
+        await asyncio.wait_for(service.task, 4)
+        connection.send_private_message_segments.assert_awaited_once()
+        assert connection.disconnected
+        acks = service.bridge.ack_outbound.call_args_list
+        assert len(acks) >= 2
+        assert all(call.args[1] is acks[0].args[1] for call in acks)
+        assert acks[-1].args[1]["status"] == "delivered"
+        assert acks[-1].args[1]["external_msg_id"] == "out-dm"
+        assert service.bridge.pull_outbound.await_count == 1
+        count = len(acks)
+        await asyncio.sleep(.15)
+        assert service.bridge.ack_outbound.await_count == count
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("stage", ["probe", "ready"])
+@pytest.mark.parametrize("control", ["direct", "registry"])
+async def test_cold_restore_cannot_override_stop_on_new_host(tmp_path, monkeypatch, stage, control):
+    from app.agent_server import nekopower_mount
+    from nekopower.host import platform_adapters
+    service = await configured(tmp_path)
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    host = qq_host(service)
+    visible = [None]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def probe(root):
+        if stage == "probe":
+            entered.set()
+            await release.wait()
+        return ("qq-official",)
+
+    async def ready():
+        visible[0] = host
+        if stage == "ready":
+            entered.set()
+            await release.wait()
+        return host
+
+    monkeypatch.setattr(platform_adapters, "configured_platform_ids", probe)
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: visible[0])
+    monkeypatch.setattr(nekopower_mount, "ready_host", ready)
+    monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: True)
+    monkeypatch.setattr(nekopower_mount, "_platform_restore_stopping", False)
+    task = asyncio.create_task(nekopower_mount.restore_platform_connections())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        visible[0] = host
+        if control == "direct":
+            await service.stop()
+        else:
+            await host.platform_adapters.control("qq-official", "stop")
+        service.bridge.bind_plugin_platform.reset_mock()
+        release.set()
+        await asyncio.wait_for(task, 2)
+        assert service.task is None and service.state == "stopped"
+        service.bridge.bind_plugin_platform.assert_not_awaited()
+        # A later, independent enable still restores saved opt-in normally.
+        await nekopower_mount.restore_platform_connections()
+        assert service.task is not None
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.close()
+
+
+async def test_pairing_rolled_back_fifth_attempt_is_refunded_but_wrong_guess_counts(tmp_path):
+    from nekopower.host.channel_adapter import ExternalChannelAdapter
+    from tests.unit.nekopower.host_fakes import make_host
+    from tests.unit.nekopower.test_messenger_channel_and_notes import _FakeChannelService, _InMemoryScopedBridge
+    host = make_host(tmp_path)
+    now = [1000.0]
+    adapter = ExternalChannelAdapter(ledger=host.ledger, paths=host.paths,
+        channels=_FakeChannelService(host.ledger), memory_bridge=_InMemoryScopedBridge(),
+        default_lanlan_provider=lambda: "Xiao8", clock=lambda: now[0])
+    try:
+        pairing = await adapter.start_pairing_code()
+        wrong = "000000" if pairing["code"] != "000000" else "111111"
+        async def claim(code, sender="owner"):
+            now[0] += 1
+            return await adapter._try_claim_pairing_code(code, platform=PLATFORM, sender_id=sender, sender_name="Owner")
+        for _ in range(4):
+            assert not await claim(wrong)
+        before = list(adapter._pairing_fail_windows[f"{PLATFORM}:owner"])
+        run = host.ledger.run
+        async def rollback(work):
+            def fail(conn):
+                assert work(conn) is True
+                raise sqlite3.OperationalError("database is locked")
+            return await run(fail)
+        host.ledger.run = rollback
+        with pytest.raises(sqlite3.OperationalError):
+            await claim(pairing["code"])
+        host.ledger.run = run
+        assert list(adapter._pairing_fail_windows[f"{PLATFORM}:owner"]) == before
+        assert (await adapter.list_pairing_codes())[0]["status"] == "open"
+        assert await claim(pairing["code"])
+        assert (await adapter.list_pairing_codes())[0]["status"] == "claimed"
+        assert f"{PLATFORM}:owner" not in adapter._pairing_fail_windows
+        for _ in range(5):
+            assert not await claim(wrong, "guesser")
+        counted = list(adapter._pairing_fail_windows[f"{PLATFORM}:guesser"])
+        fresh = await adapter.start_pairing_code()
+        assert not await claim(fresh["code"], "guesser")
+        assert list(adapter._pairing_fail_windows[f"{PLATFORM}:guesser"]) == counted
+    finally:
+        await adapter.shutdown()
+        await host.shutdown()
+
+
+async def test_receive_honors_cancellation_even_if_transport_swallows_it(tmp_path):
+    service = await configured(tmp_path)
+    class RacingConnection(Connection):
+        async def receive_message(self, timeout=1):
+            asyncio.current_task().cancel()
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                return {"message_type": "private", "user_id": "peer", "message_id": "late", "content": "hi"}
+    worker = asyncio.create_task(service._receive(RacingConnection()))
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(worker, 1)
+        service.bridge.handle_platform_inbound.assert_not_awaited()
+        assert service.received == 0 and service.inbound_pending == 0
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await service.close()
+
+
+async def test_cold_restore_starts_untouched_new_host(tmp_path, monkeypatch):
+    from app.agent_server import nekopower_mount
+    from nekopower.host import platform_adapters
+    service = await configured(tmp_path)
+    await service.set_auto_connect(auto_connect=True, revision=1)
+    host = qq_host(service)
+    monkeypatch.setattr(platform_adapters, "configured_platform_ids", AsyncMock(return_value=("qq-official",)))
+    monkeypatch.setattr(nekopower_mount, "peek_host", lambda: None)
+    monkeypatch.setattr(nekopower_mount, "ready_host", AsyncMock(return_value=host))
+    monkeypatch.setattr(nekopower_mount, "nekopower_on", lambda: True)
+    monkeypatch.setattr(nekopower_mount, "_platform_restore_stopping", False)
+    try:
+        await nekopower_mount.restore_platform_connections()
+        await until(lambda: service.state == "connected")
+        service.bridge.bind_plugin_platform.assert_awaited_once()
+    finally:
+        await service.close()

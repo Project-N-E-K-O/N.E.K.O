@@ -35,6 +35,7 @@ model; the legacy bounded dialogue executor remains during core-dialogue migrati
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import sqlite3
 import logging
 from typing import Any, Callable
@@ -87,6 +88,12 @@ def normalize_message(message: dict[str, Any]) -> PlatformMessage | None:
     }
 
 
+# In-memory admission limits include the item currently being retried. Reject
+# newest on overload: never evict an accepted event or reorder a conversation.
+INBOUND_PENDING_LIMIT = 256
+INBOUND_CHAT_LIMIT = 32
+
+
 class BuiltinQQ:
     def __init__(self, root: Callable[[], Path], bridge: Any, *, factory: Any = None, enabled: Callable[[], bool] | None = None):
         self.bridge = bridge
@@ -106,6 +113,8 @@ class BuiltinQQ:
         self.invalid_fields: list[str] = []
         self.received = 0
         self.sent = 0
+        self.inbound_pending = 0
+        self.inbound_overloaded = 0
 
     async def snapshot(self) -> dict[str, Any]:
         config = await self.store.get()
@@ -116,6 +125,7 @@ class BuiltinQQ:
             "id": "qq-official", "platform": PLATFORM, "plugin_id": PLUGIN_ID,
             "state": state, "error": self.error, "last_inbound": self.last_inbound,
             "invalid_fields": self.invalid_fields,
+            "inbound_pending": self.inbound_pending, "inbound_overloaded": self.inbound_overloaded,
             "received": self.received, "sent": self.sent, "last_delivery": self.last_delivery,
             "config": {key: config[key] for key in ("app_id", "sandbox", "auto_connect", "revision")},
             "secret_configured": bool(config["client_secret"]),
@@ -316,33 +326,81 @@ class BuiltinQQ:
             self.connection = None
 
     async def _receive(self, connection: Any) -> None:
-        while True:
-            if not self.enabled():
-                raise RuntimeError("nekopower_disabled")
-            message = await connection.receive_message(timeout=1.0)
-            if not self.enabled():
-                raise RuntimeError("nekopower_disabled")
-            if not message:
-                continue
+        conversations: dict[tuple[str, str], deque] = {}
+        workers: set[asyncio.Task] = set()
+
+        async def ingest(key, queue):
             try:
-                payload = normalize_message(message)
-                if payload is None:
+                while queue and self.enabled():
+                    payload = queue[0]
+                    try:
+                        answer = await self._bridge_retry(self.bridge.handle_platform_inbound, QQ_SOURCE, payload)
+                        self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
+                        self.invalid_fields = [field for field in answer.get("invalid_fields", [])
+                                               if field in {"external_chat_id", "sender_id", "external_message_id"}]
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        self.last_inbound = "ingest_failed:" + type(exc).__name__
+                        self.invalid_fields = []
+                        logger.warning("Built-in QQ ingest failed (%s)", type(exc).__name__)
+                    finally:
+                        queue.popleft()
+                        self.inbound_pending -= 1
+            finally:
+                self.inbound_pending -= len(queue)
+                conversations.pop(key, None)
+
+        try:
+            while True:
+                if not self.enabled():
+                    raise RuntimeError("nekopower_disabled")
+                message = await connection.receive_message(timeout=1.0)
+                # A transport's nested wait_for can race a completed dequeue
+                # and swallow cancellation. Do not start more work in that case.
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
+                if not self.enabled():
+                    raise RuntimeError("nekopower_disabled")
+                if not message:
                     continue
-                self.received += 1
-                # The transport has already dequeued and deduplicated this event.
-                # Keep its normalized payload until transient ledger work succeeds.
-                answer = await self._bridge_retry(self.bridge.handle_platform_inbound, QQ_SOURCE, payload)
-                self.last_inbound = str(answer.get("reason") or ("accepted" if answer.get("accepted") else "rejected"))
-                self.invalid_fields = [field for field in answer.get("invalid_fields", [])
-                                       if field in {"external_chat_id", "sender_id", "external_message_id"}]
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # A single ingest failure must not take down both socket workers.
-                self.last_inbound = "ingest_failed:" + type(exc).__name__
-                self.invalid_fields = []
-                logger.warning("Built-in QQ ingest failed (%s)", type(exc).__name__)
-                continue
+                try:
+                    payload = normalize_message(message)
+                    if payload is None:
+                        continue
+                    key = (payload["chat_type"], payload["external_chat_id"])
+                    queue = conversations.get(key)
+                    if self.inbound_pending >= INBOUND_PENDING_LIMIT or (queue is not None and len(queue) >= INBOUND_CHAT_LIMIT):
+                        self.inbound_overloaded += 1
+                        self.last_inbound = "inbound_overloaded"
+                        self.invalid_fields = []
+                        if self.inbound_overloaded == 1 or self.inbound_overloaded % 100 == 0:
+                            logger.warning("Built-in QQ inbound capacity exceeded; rejecting newest event (count=%s)",
+                                           self.inbound_overloaded)
+                        continue
+                    if queue is None:
+                        queue = conversations[key] = deque()
+                        worker = asyncio.create_task(ingest(key, queue))
+                        workers.add(worker)
+                        worker.add_done_callback(workers.discard)
+                    queue.append(payload)
+                    self.inbound_pending += 1
+                    self.received += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.last_inbound = "ingest_failed:" + type(exc).__name__
+                    self.invalid_fields = []
+                    logger.warning("Built-in QQ ingest failed (%s)", type(exc).__name__)
+        finally:
+            # Join all per-chat work before binding retirement / ledger shutdown.
+            pending = list(workers)
+            for worker in pending:
+                worker.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            # Tasks cancelled before their first instruction do not run finally.
+            conversations.clear()
+            self.inbound_pending = 0
 
     async def _deliver(self, connection: Any) -> None:
         while True:
@@ -391,25 +449,34 @@ class BuiltinQQ:
             logger.warning("Built-in QQ delivery %s (%s)", ack["status"], self.last_delivery)
         await self._ack_item(ack)
 
-    async def _bridge_retry(self, operation, *args):
+    async def _bridge_retry(self, operation, *args, stop_when_disabled=True):
         delay = 0.1
+        disabled_deadline = None
         while True:
             try:
                 return await operation(*args)
             except sqlite3.OperationalError:
                 if not self.enabled():
-                    raise
-                # Retry ledger work only. In particular never repeat a QQ send
-                # just because persisting its existing ACK temporarily failed.
-                await asyncio.sleep(delay)
-                if not self.enabled():
+                    if stop_when_disabled:
+                        raise
+                    # ACK-only grace, also bounded when invoked without _run.
+                    now = asyncio.get_running_loop().time()
+                    if disabled_deadline is None:
+                        disabled_deadline = now + 2.0
+                    if now >= disabled_deadline:
+                        raise
+                # Retry ledger work only; never repeat the QQ send.
+                pause = delay if disabled_deadline is None else min(
+                    delay, max(0.0, disabled_deadline - asyncio.get_running_loop().time()))
+                await asyncio.sleep(pause)
+                if stop_when_disabled and not self.enabled():
                     raise
                 delay = min(2.0, delay * 2)
 
     async def _ack_item(self, ack: dict, *, stopping: bool = False) -> None:
         # Join the ACK even when stop cancels this worker. A detached shielded
         # task could otherwise race binding retirement or database shutdown.
-        task = asyncio.create_task(self._bridge_retry(self.bridge.ack_outbound, PLUGIN_ID, ack))
+        task = asyncio.create_task(self._bridge_retry(self.bridge.ack_outbound, PLUGIN_ID, ack, stop_when_disabled=False))
         try:
             if stopping:
                 try:

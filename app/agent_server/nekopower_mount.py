@@ -1787,7 +1787,11 @@ async def restore_platform_connections() -> None:
             if existing_host is host:
                 await host.platform_adapters.restore_connections(adapter_ids, generations=generations)
             elif existing_host is None:
-                await host.platform_adapters.restore_connections(adapter_ids)
+                # The host may have been built and explicitly stopped during
+                # either the settings probe or ready_host(). Fence against its
+                # registration state, not the post-await lifecycle state.
+                await host.platform_adapters.restore_connections(
+                    adapter_ids, generations=host.platform_adapters.initial_lifecycle_generations())
     except Exception as exc:
         logger.warning("[Agent] Platform auto-connect restore failed (exc_type=%s)", type(exc).__name__)
 

@@ -94,6 +94,7 @@ class PlatformAdapterRegistry:
         self._timeout = timeout
         self._closed = False
         self._generations: dict[str, int] = {}
+        self._initial_generations: dict[str, tuple[int, int | None]] = {}
 
     def register(self, descriptor: PlatformDescriptor, adapter: PlatformAdapter) -> None:
         if self._closed:
@@ -103,6 +104,7 @@ class PlatformAdapterRegistry:
         ):
             raise ValueError("duplicate_platform_adapter")
         self._entries[descriptor.id] = (descriptor, adapter)
+        self._initial_generations[descriptor.id] = (0, getattr(adapter, "lifecycle_generation", None))
 
     def get(self, adapter_id: str) -> PlatformAdapter:
         return self._entries[adapter_id][1]
@@ -143,6 +145,10 @@ class PlatformAdapterRegistry:
         self._generations[adapter_id] = self._generations.get(adapter_id, 0) + 1
         await asyncio.wait_for(getattr(adapter, action)(), timeout=15)
         return await self.snapshot(adapter_id)
+
+    def initial_lifecycle_generations(self) -> dict[str, tuple[int, int | None]]:
+        """Cold restore is allowed only if no lifecycle intent changed since registration."""
+        return dict(self._initial_generations)
 
     def lifecycle_generations(self) -> dict[str, tuple[int, int | None]]:
         return {key: (self._generations.get(key, 0), getattr(adapter, "lifecycle_generation", None))
