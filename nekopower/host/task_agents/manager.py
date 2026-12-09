@@ -32,6 +32,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from nekopower.host import call_audit
@@ -1454,6 +1455,19 @@ class TaskAgentManager(
             if not self._closed:
                 self._spawn_persist_session_taint(sid, True, gen=gen)
 
+    async def _inherit_pr_followup_taint(self, commission_id: str, session_id: str, earlier_id: str) -> None:
+        """Persist the earlier task's taint before handing its context to the PR worker."""
+        earlier = await self._ledger.get(earlier_id)
+        if earlier is None:
+            return
+        if self._is_externally_tainted(earlier) or await self._ledger.commission_is_space_tainted(
+            earlier_id, include_descendants=True,
+        ):
+            if await self._ledger.update_session(session_id, space_tainted=1) is None:
+                raise RuntimeError("the session receiving the PR follow-up is no longer on record")
+            self._tainted_sessions.add(session_id)
+            self._tainted_commissions.add(commission_id)
+
     async def _persist_session_taint(
         self, session_id: str, tainted: bool, *, gen: int | None = None
     ) -> None:
@@ -2132,6 +2146,11 @@ class TaskAgentManager(
             self._session_of[commission.id] = commission.session_id
             await self._note_writer(commission.session_id)
             return commission
+        if commission.pr_delivery_requested:
+            commission, session = await self._give_pr_worktree_session(commission)
+            self._session_of[commission.id] = session.id
+            await self._note_writer(session.id)
+            return commission
         if (
             self._space is not None
             and commission.parent_id is None
@@ -2217,6 +2236,46 @@ class TaskAgentManager(
         # The model it is sent to is settled as the commission starts in it,
         # which is now unless it waits for a place (``_start``).
         return commission
+
+    async def _give_pr_worktree_session(self, commission: Commission) -> tuple[Commission, Session]:
+        """Give an explicit PR task a branch member of a known project."""
+        from config.nekopower_settings import PROJECT_MEMBERS_MAX
+        from nekopower.host.orchestrator import WORKING_PRESET
+        from nekopower.host.paths import same_directory
+
+        commission = await self._file_under_project(commission)
+        if self._space is None or not commission.project or commission.project == DEFAULT_PROJECT:
+            raise RuntimeError("Name a project with a Git working directory for PR delivery.")
+        project, readable = await self._space.read_project(commission.project)
+        if not readable or project is None or not project.workdir or not await asyncio.to_thread(Path(project.workdir).is_dir):
+            raise RuntimeError("Set the project's Git working directory before requesting PR delivery.")
+
+        async with self.families.placing:
+            members = [
+                member for member in await self._ledger.members(commission.lanlan_name, project.name)
+                if await self._ledger.session_alive(member)
+            ]
+            earlier = await self._ledger.get(commission.continues) if commission.continues else None
+            if earlier is not None:
+                members.sort(key=lambda member: member.id != earlier.session_id)
+            for member in members:
+                if member.seat != "tree" or not same_directory(member.workdir, project.workdir):
+                    continue
+                try:
+                    changes = (await self._template_of(member)).changes_files
+                except RuntimeError:
+                    continue
+                if changes:
+                    moved = await self._ledger.update(commission.id, session_id=member.id, workdir=project.workdir)
+                    return moved or commission, member
+            if len(members) >= PROJECT_MEMBERS_MAX:
+                raise RuntimeError("This project has no free member slot or worktree member for PR delivery.")
+            commission = await self._ledger.update(commission.id, workdir=project.workdir) or commission
+            name = await self._ledger.member_name(commission.lanlan_name, project.name, project.name)
+            return await self._ledger.give_session(
+                commission.id, kind="line", name=name, preset=WORKING_PRESET,
+                duty=project.description or commission.title, seat="tree",
+            )
 
     async def _project_home(self, commission: Commission) -> tuple[Commission, Session]:
         """Give a commission of a project that was not sent anywhere (``families.py``) its session; returns both.
@@ -3141,6 +3200,8 @@ class TaskAgentManager(
 
             text, opens = first_message(runtime_name)
             self._note_merged_said(commission.id, opens)
+            if opens and commission.pr_delivery_requested and commission.continues:
+                await self._inherit_pr_followup_taint(commission.id, session.session_id, commission.continues)
 
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)

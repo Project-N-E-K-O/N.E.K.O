@@ -12,6 +12,7 @@
         <el-radio value="files" data-testid="project-delivery-files">{{ t('power.space.prDelivery.files') }}</el-radio>
         <el-radio value="pr" data-testid="project-delivery-pr">{{ t('power.space.prDelivery.pr') }}</el-radio>
       </el-radio-group>
+      <p class="delivery-hint">{{ t('power.space.prDelivery.oneTaskHint') }}</p>
       <template v-if="mode === 'pr'">
         <p class="delivery-hint">{{ t('power.space.prDelivery.hint') }}</p>
         <el-form-item :label="t('power.space.prDelivery.remote')">

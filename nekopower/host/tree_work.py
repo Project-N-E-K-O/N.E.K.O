@@ -1201,8 +1201,16 @@ class TreeWork:
         if repairing is not None:
             raise RuntimeError("the worktree for this pull request is no longer available")
         if kept.seat != "tree" or not changes or kept.kind not in ("line", "child"):
+            if commission.pr_delivery_requested:
+                raise RuntimeError("PR delivery requires a project member that can edit a Git worktree.")
             return None
         project = kept.project or commission.project
+        if commission.pr_delivery_requested:
+            if self._space is None or not project or is_stray_scope(project):
+                raise RuntimeError("PR delivery requires a project with a Git working directory.")
+            active_project, readable = await self._space.read_project(project)
+            if not readable or active_project is None or not same_directory(active_project.workdir, home):
+                raise RuntimeError("The working directory for PR delivery no longer matches the project.")
         delivery = None
         if kept.kind == "line" and self._space is not None and project and not is_stray_scope(project):
             delivery, readable = await self._space.read_project_pr_delivery(project)
@@ -1210,6 +1218,10 @@ class TreeWork:
                 detail = "the project's delivery settings cannot be read"
                 await self._note_tree_event(commission.id, "tree_not_made", {"reason": "project_unreadable", "detail": detail})
                 raise RuntimeError(detail)
+        if commission.pr_delivery_requested and delivery is None:
+            from nekopower.host.space import ProjectPRDelivery
+
+            delivery = ProjectPRDelivery(remote="origin", base_branch=None)
         if delivery is None:
             row, why, detail = await self._make_tree(commission, kept, home)
         else:

@@ -11,7 +11,10 @@
       class="grid-section"
       :class="[
         sectionClass,
-        { 'grid-section--large': items.length > motionPolicy.largeList },
+        {
+          'grid-section--large': items.length > motionPolicy.largeList,
+          'grid-section--with-header': Boolean($slots.header || title),
+        },
       ]"
       :data-yui-guide-id="sectionGuideId"
     >
@@ -209,7 +212,7 @@ function itemClass(item: T) {
   position: relative;
 }
 
-.grid-section--adapter {
+.grid-section--adapter.grid-section--with-header {
   margin-top: var(--nk-s-6);
 }
 

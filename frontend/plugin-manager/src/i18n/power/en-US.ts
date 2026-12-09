@@ -503,6 +503,7 @@ const messages = {
       hint: 'Starts from the remote base branch. You confirm before NekoPower pushes and opens a draft PR.',
       remote: 'Git remote',
       baseBranch: 'Base branch',
+      oneTaskHint: 'For a single task, name the project and end your request with “open a PR”.',
       defaultBranch: 'Remote default branch',
     },
     title: 'Familiar space',
