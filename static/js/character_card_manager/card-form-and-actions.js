@@ -944,7 +944,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         if (form.inert || form.dataset.submitting === 'true') return;
         restoreYui.disabled = true;
         form.inert = true;
-        let needsFreshForm = false;
+        let submitted = false;
         try {
             // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -958,25 +958,21 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (!recovery) { form._builtinRecoveryAvailable = false; refreshPersonalityDisplay(); return; }
             if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true, scrollMessage: true})) return;
             if (!form.isConnected) return;
-            // A dropped response or server failure can arrive after the card was written.
-            needsFreshForm = true;
+            // Even a rejected proof can mean another editor already changed these fields.
+            submitted = true;
             try {
                 const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
                     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
-                if (!response.ok) {
-                    // These two responses reject the request before the route changes the card.
-                    needsFreshForm = response.status !== 400 && response.status !== 409;
-                    throw new Error('character_profile_changed');
-                }
+                if (!response.ok) throw new Error('character_profile_changed');
             } finally {
-                if (needsFreshForm) await refreshCommittedCatgirlPanel(form, name);
+                await refreshCommittedCatgirlPanel(form, name);
             }
             if (typeof loadCharacterCards === 'function') await loadCharacterCards();
             if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
         } catch (_) {
             showMessage(window.t('character.personaPromptVersionSaveFailed'), 'error');
         } finally {
-            if (!needsFreshForm) { form._profileWritesPaused = false; form.inert = false; }
+            if (!submitted) { form._profileWritesPaused = false; form.inert = false; }
             restoreYui.disabled = false;
         }
     });

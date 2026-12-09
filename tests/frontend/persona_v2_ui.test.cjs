@@ -319,10 +319,10 @@ test('recovery waits for an in-flight field save before fetching proof and unloc
     assert.deepEqual(calls, ['write', 'preview']); assert.equal(form.inert, false); assert.equal(form._profileWritesPaused, false);
 });
 
-test('a lost recovery response reloads or closes the old editor, while an explicit rejection unlocks it', async () => {
+test('a lost response or rejected recovery reloads or closes the old editor', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
     const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
-    for (const [status, canRead] of [[0, true], [0, false], [503, false], [409, true]]) {
+    for (const [status, canRead] of [[0, true], [0, false], [503, false], [400, true], [409, true], [409, false]]) {
         const form = {isConnected:true, dataset:{}}, calls = [];
         const context = {form, setTimeout, name:'Postcard', document:{createElement:createFakeElement},
             window:{t:key=>key}, showConfirmDialog:async()=>true, showMessage:()=>calls.push('error'),
@@ -336,10 +336,11 @@ test('a lost recovery response reloads or closes the old editor, while an explic
         };
         const btn = vm.runInNewContext(committedPanelRefreshSource(src) + action + '\nrestoreYui', context);
         await btn.listeners.click[0]();
-        const expected = status === 409 ? [] : canRead ? ['read'] : ['read', 'close'];
+        const expected = canRead ? ['read'] : ['read', 'close'];
         assert.deepEqual(calls.filter(call => call !== 'error'), expected);
         assert.ok(calls.includes('error'));
-        assert.equal(form.inert, status !== 409);
+        assert.equal(form.inert, true);
+        assert.equal(form._profileWritesPaused, true);
     }
 });
 
@@ -357,4 +358,35 @@ test('a blocked card maker never leaves the successfully created postcard editab
         await vm.runInNewContext(committedPanelRefreshSource(src) + '(async () => {' + branch + '})()', context);
         assert.deepEqual(calls, canRead ? ['read'] : ['read', 'close']);
     }
+});
+
+test('after a recovery conflict the next nickname save includes the postcard text from the other tab', async () => {
+    const script = file => fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager', file + '.js'), 'utf8');
+    const src = script('card-form-and-actions'), master = script('master-profile');
+    const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
+    const refresh = src.slice(src.indexOf('async function refreshCommittedCatgirlPanel'), src.indexOf('async function saveCatgirlFromPanel'));
+    const form = {isConnected:true, dataset:{}, parentNode:{closest:()=>null}, fields:{postcard:'Old draft'}};
+    const remote = {postcard:'Keep the blue umbrella from tab B'};
+    let freshForm, saved;
+    const context = {form, name:'Postcard', document:{createElement:createFakeElement}, window:{t:key=>key}, setTimeout,
+        showConfirmDialog:async()=>true, showMessage:()=>{},
+        loadCharacterData:async()=>({'猫娘':{Postcard:remote}}),
+        buildCatgirlDetailForm:(_name, fields)=>{ form.isConnected=false; freshForm={fields:{...fields}}; },
+        normalizeCharacterFieldName:key=>key, collectCharacterFields:target=>({data:{...target.fields},fieldOrder:[]}),
+        attachCharacterFieldOrderPayload:()=>{},
+        fetch:async (_url, options)=>{
+            if (options.method === 'POST') return {ok:false,status:409};
+            if (options.method === 'PUT') { saved=JSON.parse(options.body); return {ok:false}; }
+            return {json:async()=>({builtin_recovery:{text:'Old draft',proof:'outdated'}})};
+        },
+    };
+    const button = vm.runInNewContext(refresh + action + '\nrestoreYui', context);
+    const autoSave = vm.runInNewContext(master.slice(master.indexOf('async function panelAutoSaveCatgirlField'), master.indexOf('async function addMasterField')) + '\npanelAutoSaveCatgirlField', context);
+    await button.listeners.click[0]();
+    await autoSave({name:'nickname',closest:()=>form}, 'Postcard');
+    assert.equal(saved, undefined);
+    assert.deepEqual(freshForm.fields, remote);
+    freshForm.fields.nickname = 'Yui';
+    await autoSave({name:'nickname',closest:()=>freshForm}, 'Postcard');
+    assert.deepEqual(saved, {...remote,nickname:'Yui'});
 });
