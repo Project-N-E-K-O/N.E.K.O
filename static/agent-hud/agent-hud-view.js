@@ -478,10 +478,12 @@
                 shown = asks.concat(others).slice(0, keepN);
                 rest = asks.concat(others).slice(keepN);
             }
-            // 窗台。键盘选中的那只猫：整排重建后按它是哪只重新选中（差事推送频繁时焦点不掉回页面）
+            // 窗台。键盘选中的那只猫：整排重建后按它是哪只重新选中（差事推送频繁时焦点不掉回页面）。
+            // 按 unitKey 认：插件那只猫是一组插件，排头那件办完换了别的排头，还是同一只
+            const focusKeyOf = (s) => (s && s.unit ? unitKey(s.unit) : 'more');
             const had = document.activeElement;
             const hadSeat = had && sill.contains(had) && had.closest ? had.closest('.nkm-seat') : null;
-            const focusKey = hadSeat ? seatKeyOf(seats[Number(hadSeat.dataset.seat)]) : null;
+            const focusKey = hadSeat ? focusKeyOf(seats[Number(hadSeat.dataset.seat)]) : null;
             sill.replaceChildren();
             seats = shown.map((u, i) => {
                 const first = u.tasks[0];
@@ -527,7 +529,7 @@
                 seats.push({ el, perch: p, unit: null, more: rest, i });
             }
             if (focusKey) {
-                const again = seatByKey(focusKey);
+                const again = seats.find((s) => focusKeyOf(s) === focusKey);
                 if (again) { try { again.el.focus({ preventScroll: true }); } catch (_) { again.el.focus(); } }
             }
             buildPanel(us, o.keep);

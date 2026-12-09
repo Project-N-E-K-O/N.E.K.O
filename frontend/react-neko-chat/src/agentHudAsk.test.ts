@@ -1005,6 +1005,17 @@ describe('the task HUD around its edges', () => {
     expect(document.activeElement).toBe(seatOf('c2'));
   });
 
+  it('keeps the keyboard on the cat of the plugins when the first of them is done and another comes first', () => {
+    const plugin = (id, status) => task(id, { type: 'user_plugin', status, params: { description: `plugin ${id}`, plugin_id: id, plugin_name: `Plugin ${id}` } });
+    const pluginsSeat = () => [...document.querySelectorAll('.nkm-seat')].find(el => !(el.getAttribute('aria-label') || '').includes('task c1'));
+    show([task('c1'), plugin('p1', 'running'), plugin('p2', 'running')]);
+    pluginsSeat().focus();
+    expect(document.activeElement).toBe(pluginsSeat());
+    // p1 done: p2 at work comes first in the plugins' cat, which is the same cat all the same.
+    show([task('c1'), plugin('p1', 'completed'), plugin('p2', 'running')]);
+    expect(document.activeElement).toBe(pluginsSeat());
+  });
+
   it('leaves one drawing in its frame when it sets one up again after a try that broke halfway', () => {
     const view = window.NekoHudView;
     const said = vi.spyOn(console, 'error').mockImplementation(() => {});
