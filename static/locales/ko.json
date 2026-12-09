@@ -4509,7 +4509,7 @@
         },
         "interval": {
             "chatIntervalBase": "최소 간격",
-            "visionInterval": "인지 간격"
+            "visionInterval": "화면 확인 간격"
         },
         "widgetMode": {
             "enabledNotice": "가장자리 엿보기가 켜졌습니다.",
@@ -4562,9 +4562,9 @@
             "proactiveMemeChat": "밈 공유",
             "proactiveMemeChatTooltip": "재미있는 밈을 공유하며 먼저 말을 겁니다",
             "proactiveMiniGameInviteChat": "미니게임 초대",
-            "proactiveMiniGameInviteChatTooltip": "조건이 맞을 때 미니게임에 초대하여 말걸기",
+            "proactiveMiniGameInviteChatTooltip": "조건이 맞을 때 미니게임에 초대하며 먼저 말을 겁니다",
             "proactiveTheaterInviteChat": "작은 극장",
-            "proactiveTheaterInviteChatTooltip": "상황이 맞으면 함께 이야기를 연기하자고 초대해요",
+            "proactiveTheaterInviteChatTooltip": "조건이 맞을 때 함께 이야기를 연기하자고 권하며 먼저 말을 겁니다",
             "agentMaster": "냥파워",
             "showTaskHud": "플로팅 창 표시",
             "taskHudHiddenByPowerSave": "절전 창 축소 중에는 플로팅 창을 표시하지 않습니다",
@@ -5528,7 +5528,7 @@
         },
         "step13": {
             "title": "💬 먼저 말 걸기",
-            "desc": "동반자가 먼저 말을 걸어 대화를 시작합니다. 여기서 간격을 조정하세요~"
+            "desc": "켜면 동반자가 먼저 말을 걸어 대화를 시작합니다. 여기서 간격을 조정하세요~"
         },
         "step14": {
             "title": "🔒 프라이버시 모드",
@@ -6254,12 +6254,12 @@
         "heroDescription": "각 플랫폼의 <span class=\"highlight\">Cookie</span>를 붙여넣고 암호화하여 나중에 사용할 수 있도록 저장합니다.",
         "emptyStatus": "저장된 자격 증명이 없습니다. 플랫폼을 선택해 추가하세요.",
         "bilibili": "빌리빌리 (Bilibili)",
-        "xhh": "Xiaoheihe",
+        "xhh": "샤오헤이허 (Xiaoheihe)",
         "youtube": "YouTube",
         "twitch": "Twitch",
         "douyin": "도인 (Douyin)",
         "kuaishou": "쾌수 (Kuaishou)",
-        "weibo": "위보 (Weibo)",
+        "weibo": "웨이보 (Weibo)",
         "twitter": "트위터/X (Twitter/X)",
         "reddit": "레딧 (Reddit)",
         "netease": "넷이즈 뮤직 (NetEase)",
@@ -6329,11 +6329,11 @@
         "fields": {
             "user_heybox_id": {
                 "label": "user_heybox_id",
-                "desc": "Xiaoheihe 계정 ID (필수)"
+                "desc": "샤오헤이허 계정 ID (필수)"
             },
             "user_pkey": {
                 "label": "user_pkey",
-                "desc": "Xiaoheihe 로그인 자격 증명 (필수)"
+                "desc": "샤오헤이허 로그인 자격 증명 (필수)"
             },
             "x_xhh_tokenid": {
                 "label": "x_xhh_tokenid",
