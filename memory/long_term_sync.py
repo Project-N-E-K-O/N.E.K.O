@@ -699,6 +699,30 @@ def _judged_ids(document):
             and row['metadata'].get('signalJudged', True)}
 
 
+def _target_vote_receipts(document, judged, previous=None):
+    targets = {(r['kind'], r['subject'], r['id']): r['metadata'] for r in document['entries'] if r['kind'] != 'fact'}
+    legacy = not any('signalVotes' in meta or 'signalFactIds' in meta for meta in targets.values())
+    by_id = {}
+    for row in [*document['entries'], *document.get('cold', [])]:
+        if row['kind'] == 'fact':
+            by_id[row['id']] = None if row['id'] in by_id else (row['subject'], row['id'])
+    previous = previous or {}
+    result = {}
+    for key, meta in targets.items():
+        if legacy:
+            # Old writers had no target IDs. A newly completed fact needs a score change on this target.
+            old = previous.get(key, {})
+            if any(meta.get(field, 0) != old.get(field, 0) for field in
+                   ('reinforcement', 'disputation', 'userFactReinforceCount', 'reinLastSignalAt', 'dispLastSignalAt')):
+                result[key] = judged
+            continue
+        proofs = {(v['subject'], v['factId']) for v in meta.get('signalVotes', [])}
+        frozen = {fid for _, fid in proofs}
+        proofs.update(by_id[fid] for fid in meta.get('signalFactIds', []) if fid not in frozen and by_id.get(fid) in judged)
+        result[key] = proofs
+    return result
+
+
 def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections):
     """A legacy vote can be recovered only from its one unambiguous original chat."""
     from memory.evidence import legacy_single_chat_votes
@@ -757,6 +781,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
     result = deepcopy(current)
     before, mine, peer = keyed(base['nativeEntries']), keyed(result['entries']), keyed(remote['entries'])
     shared = keyed(base['document']['entries'])
+    published_votes = _target_vote_receipts(base['document'], previously_judged)
+    completed_votes = _target_vote_receipts(remote, done, shared)
     # Targets carry bare fact IDs. An ambiguous ID cannot establish which message was processed.
     peer_proof = {row['id']: None for row in remote.get('cold', []) if row['kind'] == 'fact'}
     for key, meta in peer.items():
@@ -775,8 +801,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
         prior_target, peer_target = shared.get(key, {}), peer.get(key, {})
         # A partially processed fact can have an already published target vote. Its
         # later completion must not subtract that vote from the accepted baseline.
-        published = previously_judged.union((v['subject'], v['factId']) for v in prior_target.get('signalVotes', []))
-        completed = done.union((v['subject'], v['factId']) for v in peer_target.get('signalVotes', []))
+        published = published_votes.get(key, set())
+        completed = completed_votes.get(key, set())
         overlaps = completed - published
         discarded = {fid for fid, vote in votes.items() if (vote.get('subject') or key[1], vote['id']) in overlaps}
 
@@ -862,25 +888,28 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
     return result
 
 
-def acknowledge_fact_votes(views, remote, repriced=None):
+def acknowledge_fact_votes(views, remote, repriced=None, base_document=None):
     from memory.long_term_merge import merge_signal_votes
-    done = _judged_ids(remote)
+    previous = {(r['kind'], r['subject'], r['id']): r['metadata'] for r in (base_document or {}).get('entries', [])}
+    completed_votes = _target_vote_receipts(remote, _judged_ids(remote), previous)
     proofs = {(row['kind'], row['subject'], row['id']): row['metadata']['signalVotes']
               for row in remote['entries'] if row['metadata'].get('signalVotes')}
     reported = {(row['kind'], row['subject'], row['id']): row['metadata']['signalFactIds']
                 for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
     for target_key, target in _vote_targets(views):
         receipts = target['_local_fact_votes']
-        completed = done.union((v['subject'], v['factId']) for v in proofs.get(target_key, []))
+        completed = completed_votes.get(target_key, ())
         finished = {fid for fid, v in receipts.items() if (v.get('subject') or target_key[1], v['id']) in completed}
         # An unchanged native row bypasses reconstruction during import. Preserve its acknowledged
         # target references before removing the private receipts that used to project them.
-        finished_ids = {receipts[fid]['id'] for fid in finished}
+        finished_scopes = {(receipts[fid].get('subject') or target_key[1], receipts[fid]['id']) for fid in finished}
+        finished_ids = {fid for _, fid in finished_scopes}
         accepted = [fid for fid in reported.get(target_key, []) if fid in finished_ids]
-        if accepted:
+        accepted_proofs = [v for v in proofs.get(target_key, []) if (v['subject'], v['factId']) in finished_scopes]
+        if accepted or accepted_proofs:
             meta = target.setdefault('_sync_metadata', {})
-            meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *accepted]))[-1000:]
-            accepted_proofs = [v for v in proofs.get(target_key, []) if v['factId'] in accepted]
+            if accepted:
+                meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *accepted]))[-1000:]
             if accepted_proofs:
                 meta['signalVotes'] = merge_signal_votes(meta.get('signalVotes', []), accepted_proofs)
         votes = {fid: v for fid, v in receipts.items() if fid not in finished

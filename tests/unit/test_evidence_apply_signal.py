@@ -720,8 +720,8 @@ def test_reprice_surviving_native_vote_after_replaying_partial_sources_in_order(
     assert {fid: vote['amount'] for fid, vote in views['reflections'][0]['_local_fact_votes'].items()} == {'z-first': 1}
 
 
-def test_reprice_with_missing_peer_target_uses_native_baseline():
-    from memory.long_term_sync import reconcile_fact_votes
+def test_judged_fact_without_the_target_preserves_its_local_votes():
+    from memory.long_term_sync import acknowledge_fact_votes, reconcile_fact_votes
 
     target = {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': 'Music'}
     before = dict(target, metadata={'reinforcement': 2.75, 'userFactReinforceCount': 3})
@@ -733,8 +733,28 @@ def test_reprice_with_missing_peer_target_uses_native_baseline():
     views = {'persona': {}, 'reflections': [{'id': 'r', 'entity': 'master', '_local_fact_votes': votes}]}
     repriced = {}
     result = reconcile_fact_votes({'entries': [local]}, views, base, {'entries': [removed]}, repriced=repriced)
-    assert result['entries'][0]['metadata'] == {'reinforcement': 3, 'userFactReinforceCount': 4}
-    assert repriced[(('reflection', 'master', 'r'), 'b')] == 0.25
+    assert result['entries'][0]['metadata'] == local['metadata']
+    assert not repriced
+    acknowledge_fact_votes(views, {'entries': [removed]}, repriced)
+    assert set(views['reflections'][0]['_local_fact_votes']) == {'a', 'b'}
+
+
+def test_acknowledgement_requires_the_target_and_source_subject_even_for_a_completed_fact():
+    from memory.long_term_sync import acknowledge_fact_votes
+
+    vote = {'id': 'f', 'subject': 'master', 'at': 10, 'field': 'reinforcement', 'amount': 1}
+    views = {'persona': {}, 'reflections': [{'id': key, 'entity': 'master', '_local_fact_votes': {'f': vote}}
+                                            for key in ('accepted', 'other-source', 'unseen')]}
+    def target(key, subject):
+        return {'id': key, 'kind': 'reflection', 'subject': 'master', 'metadata': {
+            'signalVotes': [{'subject': subject, 'factId': 'f', 'sourceMessageIds': ['original']}]}}
+    remote = {'entries': [target('accepted', 'master'), target('other-source', 'neko'),
+                          {'id': 'f', 'kind': 'fact', 'subject': 'master', 'metadata': {'signalJudged': True}}]}
+    acknowledge_fact_votes(views, remote)
+    accepted, other_source, unseen = views['reflections']
+    assert '_local_fact_votes' not in accepted
+    assert accepted['_sync_metadata']['signalVotes'] == remote['entries'][0]['metadata']['signalVotes']
+    assert other_source['_local_fact_votes'] == unseen['_local_fact_votes'] == {'f': vote}
 
 
 def test_expanding_a_previously_judged_fact_does_not_consume_an_independent_vote():

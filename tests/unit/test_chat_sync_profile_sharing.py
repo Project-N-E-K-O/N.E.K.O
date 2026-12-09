@@ -86,7 +86,8 @@ async def test_import_waits_for_first_receipt_before_using_shared_profile(tmp_pa
     assert ('Shared hobby.' in render()) is enabled
 
 @pytest.mark.asyncio
-async def test_inflight_enable_preserves_newer_opt_out():
+@pytest.mark.parametrize('lost_response', [False, True])
+async def test_inflight_enable_preserves_newer_opt_out(lost_response):
     uid = 'a' * 32
     head = {'enabled': False, 'revision': 1, 'ownerId': 'owner', 'characterSyncId': uid}
     data = {'猫娘': {'Cat': {'_reserved': {'character_uid': uid, 'share_user_profile': True,
@@ -101,12 +102,22 @@ async def test_inflight_enable_preserves_newer_opt_out():
             head.update(enabled=enabled, revision=head['revision'] + 1)
             if enabled:
                 data['猫娘']['Cat']['_reserved']['share_user_profile'] = False
+                if lost_response:
+                    raise ConnectionError('response lost after accepting the change')
         return dict(head)
 
     async def commit(save, value):
         save(value)
 
-    for _ in range(2):
+    async def sync():
         await sync_profile_sharing(config, 'Cat', {'owner_id': 'owner', 'character_uid': uid}, request, commit)
-        assert not is_character_profile_shared(data, 'Cat')
+
+    if lost_response:
+        with pytest.raises(ConnectionError):
+            await sync()
+    else:
+        await sync()
+    assert not is_character_profile_shared(data, 'Cat')
+    await sync()
+    assert not is_character_profile_shared(data, 'Cat')
     assert not head['enabled'] and head['revision'] == 3

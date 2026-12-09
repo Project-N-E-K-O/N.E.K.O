@@ -49,11 +49,21 @@ async def sync_profile_sharing(config, name, binding, request, commit):
     head = checked(await request('GET', path, None))
     if known and head['revision'] < receipt['revision']:
         return
-    edited = desired != (receipt['enabled'] if known else True)
+    same_domain = isinstance(receipt, dict) and receipt.get('owner') == owner and receipt.get('uid') == uid
+    pending = receipt.get('pendingWrite') if same_domain else None
+    edited = desired != (receipt['enabled'] if known else True) or type(pending) is bool and desired != pending
     wrote = False
     if edited and desired != head['enabled'] and (not desired or known and head['revision'] == receipt['revision']):
-        if snapshot(await config.aload_characters()) != original:
-            return
+        async with character_config_mutation_lock:
+            characters = await config.aload_characters()
+            if snapshot(characters) != original:
+                return
+            staged = {**(receipt if same_domain else {}), 'owner': owner, 'uid': uid, 'pendingWrite': desired}
+            if receipt != staged:
+                set_reserved(characters['猫娘'][name], 'profile_sharing_receipt', staged)
+                await commit(config.save_characters, characters)
+                original = desired, staged
+                receipt = staged
         data = canonical({'baseRevision': head['revision'], 'enabled': desired})
         head = checked(await request('PUT', path, data))
         wrote = True
