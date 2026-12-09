@@ -549,7 +549,7 @@ def is_turn_check_lookup_only(text: str) -> bool:
 
 def forbids_turn_check_dispatch(text: str) -> bool:
     """An explicit restriction on starting work, independent of clause connectors."""
-    return has_cue("turn_check_no_dispatch", text)
+    return any(has_cue("turn_check_no_dispatch", clause) for clause in _turn_check_clauses(text))
 
 
 def turn_check_stop_request(text: str) -> str:

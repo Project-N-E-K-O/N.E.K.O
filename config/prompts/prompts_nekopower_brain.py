@@ -1822,6 +1822,7 @@ TURN_CHECK_LOOKUP_ONLY_PATTERNS = (
 )
 TURN_CHECK_NO_DISPATCH_PATTERNS = (
     r"(?:不要|別|别)(?:再)?(?:派發|派发|派(?:新(?:的)?)?(?:任務|任务)|交辦|交办|派單|派单|開工|开工)",
+    r"^(?:也|請|请)?(?:不要|別|别)(?:再)?派(?:了)?$",
     r"\b(?:do not|don['’]t) (?:assign|dispatch|delegate|start)\b",
     r"委任しないで|派遣しないで|着手しないで",
     r"위임하지 마|할당하지 마|착수하지 마",
@@ -1831,7 +1832,7 @@ TURN_CHECK_NO_DISPATCH_PATTERNS = (
 )
 # Connectives separate clauses but never authorize work on their own.
 TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
-    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|並且|并且|但是|不過|不过|能的話|能的话|如果.{0,12}(?:就|則|则)",
+    r"另外|順便|顺便|同時|同时|然後|然后|接著|接着|隨後|随后|並且|并且|但是|不過|不过|再(?=幫我|帮我)|[並并](?=請|请|幫我|帮我)|能的話|能的话|如果.{0,12}(?:就|則|则)",
     r"\b(?:also|and then|but|and(?=\s+please)|if (?:so|you can)|separately)\b",
     r"それから|別件|できるなら|できたら|ついでに|ただし|だけど",
     r"그리고|별도로|가능하면|이어서|하지만|그런데",
@@ -1844,7 +1845,8 @@ TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
 TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS = (
     r"(?:任[務务]系[統统]|喵能力)\s*(?:能不能|能否|可不可以).+",
     r"(?:(?:幫我|帮我)?(?:看一下|查一下)\s*)?(?:[a-z0-9-]{2,16}\s+)?(?:辦到哪一步|办到哪一步|做到哪一步|進度如何|进度如何)(?:了|啦)?",
-    r"沒有就告訴我沒有|没有就告诉我没有|(?:別|别|不要)派",
+    r"沒有就告訴我沒有|没有就告诉我没有",
+    r".+?我(?:只是[問问]功能|只[問问]能力|只[確确][認认]能力)(?:而已)?",
     r"(?:(?:can|could) (?:the task system|the (?:task )?tool|the plugin)|is the task system able to)\s+.+",
     r"what(?:'s| is) the (?:current )?(?:status|progress)(?: of .+)?|just tell me if (?:there is|there's) no record",
     r"(?:タスクシステムで.+できますか|(?:タスクの)?進捗はどうですか|記録がなければ教えて(?:ください)?)",
