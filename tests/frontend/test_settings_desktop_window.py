@@ -1562,6 +1562,30 @@ def test_stacked_track_rows_align_every_column_and_keep_form_labels_single_line_
                 for row in form_card["rows"]:
                     for label in row["labels"]:
                         assert label["lines"] == 1, (lang, row["title"], label)
+            elif section == "desktop":
+                # Precondition guard: custom animated startup media must have both the source row (2 stops)
+                # and the playback-end row (3 stops) present in the audited card so this check cannot pass vacuously.
+                desktop_copy = locales[lang]["avatarMenu"]["settings"]["desktop"]
+                source_title = desktop_copy["startupMediaSource"]
+                playback_title = desktop_copy["startupMediaPlaybackMode"]
+                startup_card = next(
+                    (
+                        card
+                        for card in report
+                        if {r["title"] for r in card["rows"]} >= {source_title, playback_title}
+                    ),
+                    None,
+                )
+                assert startup_card is not None, (lang, source_title, playback_title, report)
+                playback_row = next(r for r in startup_card["rows"] if r["title"] == playback_title)
+                assert len(playback_row["labels"]) == 3, (lang, playback_row)
+                if lang == "ru":
+                    black_label = desktop_copy["startupMediaPlaybackBlack"]
+                    middle_stop = next(
+                        (lb for lb in playback_row["labels"] if lb["text"] == black_label),
+                        None,
+                    )
+                    assert middle_stop is not None and middle_stop["lines"] >= 2, (lang, playback_row)
 
     # Toggling server mode (petAvailable) rebuilds the active avatar section in place; fitTracks must re-run.
     page.evaluate("() => window.__setTestLocale('en')")
