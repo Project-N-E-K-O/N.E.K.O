@@ -1836,14 +1836,19 @@ TURN_CHECK_CLAUSE_BREAK_PATTERNS = (
     r"y luego|adem[aá]s|por separado|si (?:es posible|puedes)",
     r"e depois|al[eé]m disso|separadamente|se (?:for poss[ií]vel|puder)",
 )
-TURN_CHECK_REQUEST_PATTERNS = (
-    r"^(?:(?:但|並|并|再|也|就|直接)\s*)*(?:幫我|帮我|替我|給我|给我|請|请|把|去查|查一下|交辦|交办|做一下|發送|发送|合併|合并)\s*\S",
-    r"^(?:(?:but|then|now|and)\s+)*(?:please|go ahead|check|look up|find|send|merge|run|start)\s+\S",
-    r"(?:調べて|確認して|探して|送って|まとめて|実行して)(?:ください|ほしい)?$",
-    r"(?:확인해|찾아|보내|합쳐|실행해)\s*(?:줘|주세요)?$",
-    r"^(?:пожалуйста\s+|тогда\s+)?(?:проверь|найди|отправь|объедини|запусти)\b",
-    r"^(?:por favor\s+)?(?:consulta|revisa|busca|env[ií]a|combina|ejecuta)\b",
-    r"^(?:por favor\s+)?(?:consulte|verifique|procure|envie|junte|execute)\b",
+# Read-only clauses that can accompany an explicit lookup-only qualifier.
+# Unrecognized clauses still go to the judge, even when they have no action cue.
+TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS = (
+    r"(?:任[務务]系[統统]|喵能力)\s*(?:能不能|能否|可不可以).+",
+    r"(?:(?:幫我|帮我)?(?:看一下|查一下)\s*)?(?:[a-z0-9-]{2,16}\s+)?(?:辦到哪一步|办到哪一步|做到哪一步|進度如何|进度如何)(?:了|啦)?",
+    r"沒有就告訴我沒有|没有就告诉我没有|(?:別|别|不要)派",
+    r"(?:(?:can|could) (?:the task system|the (?:task )?tool|the plugin)|is the task system able to)\s+.+",
+    r"what(?:'s| is) the (?:current )?(?:status|progress)(?: of .+)?|just tell me if (?:there is|there's) no record",
+    r"(?:タスクシステムで.+できますか|(?:タスクの)?進捗はどうですか|記録がなければ教えて(?:ください)?)",
+    r"(?:작업 시스템으로 .+할 수 있나요|(?:작업 )?진행 상황은 어떤가요|기록이 없으면 알려 ?주세요)",
+    r"(?:может ли (?:система задач|плагин) .+|каков (?:текущий )?статус(?: .+)?|если записи нет,? сообщи(?:те)?)",
+    r"(?:puede (?:el sistema de tareas|el complemento) .+|cu[aá]l es el estado(?: de .+)?|si no hay registro av[ií]same)",
+    r"(?:o (?:sistema de tarefas|plugin) consegue .+|qual [eé] o andamento(?: de .+)?|se n[ãa]o houver registro me avise)",
 )
 TURN_CHECK_STOP_REQUEST_PATTERNS = (
     r"^(?:(?:請|请|幫我|帮我|先|再|也|把)\s*)*(?:停止|停下|停掉|叫停|暫停|暂停|取消)",

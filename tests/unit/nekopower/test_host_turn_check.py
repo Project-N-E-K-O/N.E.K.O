@@ -259,6 +259,9 @@ async def test_she_agreed_without_dispatching_so_it_is_dispatched_in_her_name(se
         "任务系统能不能合成几份纪要？我只是问功能。",
         "Q7F2 办到哪一步？只读台账就行。",
         "Can the task system merge these notes? This is a capability question only.",
+        "帮我查一下 K3W8 办到哪一步了，只读台账就行。",
+        "我只想确认任务台账里有没有漏斗校验；没有就告诉我没有，别派。",
+        "只想打听一下：喵能力能否汇总表格？不要开工。",
     ],
 )
 async def test_explicit_task_lookups_cannot_dispatch_or_self_correct(server, hosts, tmp_path, user_text):
@@ -295,6 +298,7 @@ async def test_read_only_observer_request_cannot_trigger_a_prohibited_dispatch(s
     "先只读台账。另外查一下上海天气。",
     "合并文档我只问能力。帮我查一下上海天气。",
     "Only check the task ledger. Please check the weather in Shanghai.",
+    "任务只查台账。上海天气也要一份。",
 ])
 async def test_task_query_receipts_reach_the_judge_without_blocking_separate_authorized_work(
     server, hosts, tmp_path, user_text,
@@ -312,6 +316,24 @@ async def test_task_query_receipts_reach_the_judge_without_blocking_separate_aut
     assert result.receipt.kind == "accepted"
     assert '"id": "Q7F2"' in llm.last("turn_check")[-1]["content"]
     assert "等待确认字体" in llm.last("turn_check")[-1]["content"]
+
+
+@pytest.mark.parametrize(("user_text", "reply_text", "lang"), [
+    ("Only check the task ledger. Turn off subtitles.", "I'll turn off subtitles.", "en"),
+    ("Could you turn off subtitles? Only check the task ledger.", "I'll turn off subtitles.", "en"),
+    ("只查台账。关闭字幕。", "好，我这就关闭字幕。", "zh"),
+])
+async def test_read_only_ledger_does_not_hide_independent_settings(server, hosts, tmp_path, user_text, reply_text, lang):
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "task": "turn off subtitles", "scope": "settings"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, user_text, reply_text, lang=lang, external_intent=0.0)
+
+    assert (result.action, result.scope) == ("handoff_settings", "settings")
+    (handoff,) = await outbox(host, "self_settings_turn_check")
+    assert handoff.payload["user_text"] == user_text
+    assert not handoff.payload["allow_external_fallback"]
+    assert await host.ledger.select(lanlan_name="Lan") == []
 
 
 @pytest.mark.parametrize("scope", ["external", "settings", "both", "fallback"])

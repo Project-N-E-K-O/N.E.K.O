@@ -483,7 +483,7 @@ class _Cues:
                 "turn_check_lookup_only": _patterns(texts.TURN_CHECK_LOOKUP_ONLY_PATTERNS),
                 "turn_check_no_dispatch": _patterns(texts.TURN_CHECK_NO_DISPATCH_PATTERNS),
                 "turn_check_clause_break": _patterns(texts.TURN_CHECK_CLAUSE_BREAK_PATTERNS),
-                "turn_check_request": _patterns(texts.TURN_CHECK_REQUEST_PATTERNS),
+                "turn_check_read_only_clause": _patterns(texts.TURN_CHECK_READ_ONLY_CLAUSE_PATTERNS),
                 "turn_check_stop_request": _patterns(texts.TURN_CHECK_STOP_REQUEST_PATTERNS),
             }
         return cls._loaded[name]
@@ -532,17 +532,16 @@ def is_capability_question(text: str) -> bool:
 def _turn_check_clauses(text: str) -> list[str]:
     for pattern in _Cues.get("turn_check_clause_break"):
         text = pattern.sub("\n", text)
-    return [clause.strip() for clause in re.split(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)", text)]
+    return [part for clause in re.split(r"[\n\r。！？；，!?;,]+|(?<!\d)\.(?=\s|$)", text) if (part := clause.strip())]
 
 
 def is_turn_check_lookup_only(text: str) -> bool:
-    """An explicit lookup-only request without a distinct instruction to act."""
+    """Skip judging only when each clause is identifiable as read-only."""
     if not has_cue("turn_check_lookup_only", text):
         return False
-    return not any(
-        not has_cue("turn_check_lookup_only", clause)
-        and not is_capability_question(clause)
-        and (has_cue("turn_check_request", clause) or has_cue("turn_check_stop_request", clause))
+    read_only_cues = (*_Cues.get("turn_check_read_only_clause"), *_Cues.get("turn_check_no_dispatch"))
+    return all(
+        has_cue("turn_check_lookup_only", clause) or any(cue.fullmatch(clause) for cue in read_only_cues)
         for clause in _turn_check_clauses(text)
     )
 
