@@ -105,8 +105,8 @@
     let selectedStickerId = null;
     let modelLayerSelected = false;  // 图层面板中模型是否被选中
 
-    // 当前激活的标签页: 'model-tab' | 'decor-tab'
-    let activeTab = 'model-tab';
+    // 当前工作台模式: 合并为一体化工作台后默认开启贴纸与构图双直操（保留变量名供既有契约兼容）
+    let activeTab = 'decor-tab';
 
     // 可用贴纸列表；带形态数组的条目会在列表和已放置贴纸上提供形态切换。
     const STICKER_LIBRARY_ITEMS = [
@@ -155,6 +155,7 @@
     const offsetYVal    = $('#offset-y-val');
     const scaleVal      = $('#scale-val');
     const rotationVal   = $('#rotation-val');
+    const compositionSummaryPill = $('#composition-summary-pill');
     const placeholder   = $('#portrait-placeholder');
     const portraitCanvas = $('#card-portrait-canvas');
     const loadingOverlay = $('#model-loading-overlay');
@@ -268,27 +269,47 @@
             });
         }
 
+        // 使用 NekoUI.enhanceSlider 接管全部构图与贴纸滑块（嵌入模式未加载 neko-ui.js 时安全跳过）
+        if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+            [
+                offsetXInput,
+                offsetYInput,
+                scaleInput,
+                rotationInput,
+                $('#sticker-rotation'),
+                $('#sticker-w'),
+                $('#sticker-h'),
+            ].forEach(el => {
+                if (el) window.NekoUI.enhanceSlider(el);
+            });
+        }
+
         // 构图滑块（实时预览由循环驱动，滑块仅更新参数）
         offsetXInput.addEventListener('input', () => {
             composition.offsetX = clamp(Number(offsetXInput.value), MODEL_OFFSET_X_MIN, MODEL_OFFSET_X_MAX);
             offsetXInput.value = composition.offsetX;
             offsetXVal.textContent = composition.offsetX;
+            syncCompositionSummary();
         });
         offsetYInput.addEventListener('input', () => {
             composition.offsetY = clamp(Number(offsetYInput.value), MODEL_OFFSET_Y_MIN, MODEL_OFFSET_Y_MAX);
             offsetYInput.value = composition.offsetY;
             offsetYVal.textContent = composition.offsetY;
+            syncCompositionSummary();
         });
         scaleInput.addEventListener('input', () => {
             composition.scale = clamp(Number(scaleInput.value), MODEL_SCALE_MIN, MODEL_SCALE_MAX);
             scaleInput.value = composition.scale;
             scaleVal.textContent = composition.scale + '%';
+            syncCompositionSummary();
             updatePreviewSourceScaleForZoom();
         });
         rotationInput.addEventListener('input', () => {
             composition.rotation = Number(rotationInput.value);
             rotationVal.textContent = composition.rotation + '°';
+            syncCompositionSummary();
         });
+        syncCompositionSummary();
 
         resetBtn.addEventListener('click', resetComposition);
         refreshBtn.addEventListener('click', () => refreshPreview());
@@ -309,9 +330,13 @@
         // 标签页切换
         document.querySelectorAll('.panel-tab').forEach(tab => {
             tab.addEventListener('click', () => {
-                document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
+                document.querySelectorAll('.panel-tab').forEach(t => {
+                    t.classList.remove('active');
+                    t.setAttribute('aria-selected', 'false');
+                });
                 document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
                 tab.classList.add('active');
+                tab.setAttribute('aria-selected', 'true');
                 const target = document.getElementById(tab.dataset.tab);
                 if (target) target.classList.add('active');
                 activeTab = tab.dataset.tab;
@@ -337,7 +362,8 @@
         // 锁定比例按钮切换
         if (lockRatioBox) {
             lockRatioBox.addEventListener('click', () => {
-                lockRatioBox.classList.toggle('active');
+                const isActive = lockRatioBox.classList.toggle('active');
+                lockRatioBox.setAttribute('aria-pressed', isActive ? 'true' : 'false');
             });
         }
         const switchVariantBtn = $('#sticker-switch-variant-btn');
@@ -1569,7 +1595,13 @@
         previewEl.addEventListener('pointerdown', (e) => {
             if (!isModelLoaded) return;
             if (e.button !== 0) return;
-            if (activeTab !== 'model-tab' && !modelLayerSelected) return;
+            if (e.target && typeof e.target.closest === 'function' && e.target.closest('.sticker-placed, .sticker-rotate-handle')) {
+                return;
+            }
+            if (selectedStickerId != null) {
+                selectSticker(null);
+                refreshLayerPanel();
+            }
             dragging = true;
             startX = e.clientX;
             startY = e.clientY;
@@ -1589,29 +1621,30 @@
             offsetYInput.value = composition.offsetY;
             offsetXVal.textContent = composition.offsetX;
             offsetYVal.textContent = composition.offsetY;
+            syncCompositionSummary();
         });
 
         const stopDrag = () => { dragging = false; };
         previewEl.addEventListener('pointerup', stopDrag);
         previewEl.addEventListener('pointercancel', stopDrag);
 
-        // 滚轮：模型 tab 缩放模型，装饰 tab 缩放选中贴纸或模型
+        // 滚轮：选中贴纸时缩放贴纸，否则直接缩放立绘构图
         previewEl.addEventListener('wheel', (e) => {
             e.preventDefault();
-            if (activeTab === 'model-tab' || modelLayerSelected) {
+            const selectedSticker = (!modelLayerSelected && activeTab === 'decor-tab') ? getSelectedSticker() : null;
+            if (selectedSticker) {
+                const factor = e.deltaY > 0 ? 0.95 : 1.05;
+                selectedSticker.w = clamp(Math.round(selectedSticker.w * factor), 1, 2000);
+                selectedSticker.h = clamp(Math.round(selectedSticker.h * factor), 1, 2000);
+                _syncStickerSizeUI(selectedSticker);
+                updateStickerElement(selectedSticker);
+            } else {
                 const delta = e.deltaY > 0 ? -5 : 5;
                 composition.scale = clamp(composition.scale + delta, MODEL_SCALE_MIN, MODEL_SCALE_MAX);
                 scaleInput.value = composition.scale;
                 scaleVal.textContent = composition.scale + '%';
+                syncCompositionSummary();
                 updatePreviewSourceScaleForZoom();
-            } else if (activeTab === 'decor-tab') {
-                const s = getSelectedSticker();
-                if (!s) return;
-                const factor = e.deltaY > 0 ? 0.95 : 1.05;
-                s.w = clamp(Math.round(s.w * factor), 1, 2000);
-                s.h = clamp(Math.round(s.h * factor), 1, 2000);
-                _syncStickerSizeUI(s);
-                updateStickerElement(s);
             }
         }, { passive: false });
 
@@ -2349,10 +2382,10 @@
         document.querySelectorAll('.sticker-placed').forEach(el => {
             el.style.pointerEvents = (enabled && !modelLayerSelected) ? 'auto' : 'none';
         });
-        // 模型模式显示拖拽光标，装饰模式显示默认光标
+        // 一体化工作台始终支持在画布上直接拖拽构图
         const preview = $('#card-preview');
         if (preview) {
-            preview.style.cursor = (activeTab === 'model-tab') ? 'grab' : 'default';
+            preview.style.cursor = 'grab';
         }
         // 非装饰模式隐藏旋转手柄
         if (!enabled) {
@@ -2689,7 +2722,7 @@
         document.body?.classList.toggle('card-maker-loading', isLocked);
 
         const controls = document.querySelectorAll(
-            '#control-panel button, #control-panel input, #control-panel select, #control-panel textarea, ' +
+            '#control-panel button, #control-panel input, #control-panel select, #control-panel textarea, .card-stage-toolbar button, ' +
             '.page-title-bar button, [data-neko-window-control]'
         );
         controls.forEach(control => {
@@ -2721,6 +2754,17 @@
         updateCardMakerInteractivity(show);
     }
 
+    function syncCompositionSummary() {
+        if (!compositionSummaryPill) return;
+        const parts = [`${composition.scale}%`, `${composition.rotation}°`];
+        if (composition.offsetX !== 0 || composition.offsetY !== 0) {
+            const ox = composition.offsetX > 0 ? `+${composition.offsetX}` : `${composition.offsetX}`;
+            const oy = composition.offsetY > 0 ? `+${composition.offsetY}` : `${composition.offsetY}`;
+            parts.push(`${ox}, ${oy}`);
+        }
+        compositionSummaryPill.textContent = parts.join(' · ');
+    }
+
     function resetComposition() {
         composition.offsetX = 0;
         composition.offsetY = 0;
@@ -2734,6 +2778,7 @@
         offsetYVal.textContent = '0';
         scaleVal.textContent = '100%';
         rotationVal.textContent = '0°';
+        syncCompositionSummary();
     }
 
     function waitForCondition(condFn, timeoutMs, label) {
