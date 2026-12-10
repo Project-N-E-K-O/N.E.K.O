@@ -148,6 +148,7 @@ export class CompactYarnFold {
   private contentHidden = false;
   private unfoldPaintPending = false;
   private unfoldHeld = false;
+  private unfoldFrom: Point | null = null;
   private collapseHandoffPending = false;
   private phase: CompactYarnFoldPhase = 'idle';
   private travel: Point = [0, 0];   // 小球被拖开以后再展开：球先从那里滚回条里
@@ -195,6 +196,7 @@ export class CompactYarnFold {
     const hold = options?.hold === true;
     this.collapseHandoffPending = false;
     this.unfoldHeld = hold;
+    this.unfoldFrom = from ? [from[0], from[1]] : null;
     this.lastToggle = performance.now();   // 点小球的那一下和紧接着落在条里球上的一下，算一次
     this.ensureSnapshot(true);
     this.m = 1;
@@ -209,18 +211,7 @@ export class CompactYarnFold {
       this.curl.t = hang?.curl ?? 1; snapSpring(this.curl);
     }
     const els = this.opts.getElements();
-    if (from && els && this.snap) {
-      // 宿主的小球外框以条里那颗球的球心为中心摆放：比较外框中心和球心
-      const r = els.ball.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const dx = from[0] - cx;
-      const dy = from[1] - cy;
-      if (Math.hypot(dx, dy) > 2) {
-        this.travel = [dx, dy];
-        this.travelSeg = { from: [dx, dy], m0: 1, m1: 0.7 };
-      }
-    }
+    this.syncUnfoldTravelFromBall(els);
     // 刚挂上来的条：字和把手直接藏着，不从「看得见」淡下去（不然放线的头一下能看到一层淡淡的字）
     els?.shell.removeAttribute('data-compact-yarn-handoff');
     els?.shell.setAttribute('data-compact-yarn-from-ball', '');
@@ -237,11 +228,29 @@ export class CompactYarnFold {
     this.render(performance.now());
   }
 
+  private syncUnfoldTravelFromBall(els: CompactYarnFoldElements | null) {
+    this.travel = [0, 0];
+    this.travelSeg = null;
+    if (!this.unfoldFrom || !els || !this.snap) return;
+    // 宿主的小球外框以条里那颗球的球心为中心摆放：比较外框中心和球心
+    const r = els.ball.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = this.unfoldFrom[0] - cx;
+    const dy = this.unfoldFrom[1] - cy;
+    if (Math.hypot(dx, dy) > 2) {
+      this.travel = [dx, dy];
+      this.travelSeg = { from: [dx, dy], m0: 1, m1: 0.7 };
+    }
+  }
+
   /** 桌面窗口 bounds 与位置稳定后（仍 opacity:0）：用最终 DOM 重拍展开快照并重画 m = 1 首帧，确保尺寸/球心严丝合缝。 */
   resnapHeldUnfold() {
     if (!this.unfoldHeld || this.disposed) return;
     this.ensureSnapshot(true, { keepRolling: true });
-    this.opts.getElements()?.shell.setAttribute('data-compact-yarn-rolling', '');
+    const els = this.opts.getElements();
+    this.syncUnfoldTravelFromBall(els);
+    els?.shell.setAttribute('data-compact-yarn-rolling', '');
     this.render(performance.now());
   }
 
@@ -264,7 +273,10 @@ export class CompactYarnFold {
     els?.shell.toggleAttribute('data-compact-yarn-handoff', next);
     if (next) {
       this.setPhase('handoff');
-    } else if (!this.dir && this.m === 0) {
+    } else if (!this.dir) {
+      // 无论当前停在 m = 0 还是 m = 1（例如宿主只清 pending 而未走 reset/commit），都退出滚动态并回到 idle，
+      // 避免 data-compact-yarn-rolling 残留导致交互几何同步被永久冻结。
+      els?.shell.removeAttribute('data-compact-yarn-rolling');
       this.setPhase('idle');
     }
   }
@@ -292,6 +304,7 @@ export class CompactYarnFold {
     this.travelSeg = null;
     this.unfoldPaintPending = false;
     this.unfoldHeld = false;
+    this.unfoldFrom = null;
     this.collapseHandoffPending = false;
     this.hoverT = -1;
     this.pressed = false;
@@ -314,12 +327,22 @@ export class CompactYarnFold {
   /** 挂上（组件的 effect 里调）。React 开发模式会把 effect 装、拆、再装一遍，拆掉以后要能再挂上 */
   attach() {
     this.disposed = false;
+    if (this.collapseHandoffPending) {
+      this.setPhase('handoff');
+    } else if (this.unfoldHeld || this.dir < 0) {
+      this.setPhase('unfolding');
+    } else if (this.dir > 0) {
+      this.setPhase('collapsing');
+    }
   }
 
   dispose() {
     this.disposed = true;
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
+    // 组件在收起/挂起中途卸载时补发 idle，避免桌面端桥接层一直认为仍在动效中而冻结 relayout；
+    // React StrictMode 重挂时 attach() 会按当前状态把阶段恢复回来。
+    this.setPhase('idle');
   }
 
   private setContentHidden(hidden: boolean) {
@@ -504,6 +527,7 @@ export class CompactYarnFold {
       // 宿主接了就把聊天窗换成小球（这一层随即卸掉或进入交接等待）；没接时条留在小球的样子，点它照样展开
       const handedOff = this.opts.onFolded();
       if (handedOff === false && !this.collapseHandoffPending) {
+        this.opts.getElements()?.shell.removeAttribute('data-compact-yarn-rolling');
         this.setPhase('idle');
       }
     } else {
@@ -511,6 +535,7 @@ export class CompactYarnFold {
       this.snap = null;
       this.travel = [0, 0];
       this.travelSeg = null;
+      this.unfoldFrom = null;
       this.setContentHidden(false);
       this.setPhase('idle');
     }

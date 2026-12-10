@@ -132,4 +132,13 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
     assert.equal(modeCalls.length, 3);
     assert.equal(modeCalls[2].mode, 'minimized');
     assert.equal(modeCalls[2].opts.desktopBallAlreadyTakenOver, undefined);
+
+    // 5. When desktop requestCollapseHandoff throws, catches and falls back cleanly without breaking rAF
+    windowObj.__nekoDesktopCompactBallHandoff.requestCollapseHandoff = () => {
+        throw new Error('bridge exploded');
+    };
+    I.handleCompactMinimizeRequest();
+    assert.equal(modeCalls.length, 4);
+    assert.equal(modeCalls[3].mode, 'minimized');
+    assert.equal(modeCalls[3].opts.desktopBallAlreadyTakenOver, undefined);
 });

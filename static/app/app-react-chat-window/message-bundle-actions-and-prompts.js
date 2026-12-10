@@ -1442,18 +1442,26 @@
         if (I.isElectronChatWindow()
             && desktopHandoff
             && typeof desktopHandoff.requestCollapseHandoff === 'function') {
-            var handled = desktopHandoff.requestCollapseHandoff({
-                commit: function (options) {
-                    if (I.getCurrentChatSurfaceMode() !== 'compact') return;
-                    var takenOver = !(options && options.fallbackToLegacy === true);
-                    I.setChatSurfaceMode('minimized', {
-                        skipShellCollapseAnimation: true,
-                        fromCompactMinimizeButton: true,
-                        desktopBallAlreadyTakenOver: takenOver
-                    });
+            var handled = false;
+            try {
+                handled = desktopHandoff.requestCollapseHandoff({
+                    commit: function (options) {
+                        if (I.getCurrentChatSurfaceMode() !== 'compact') return;
+                        var takenOver = !(options && options.fallbackToLegacy === true);
+                        I.setChatSurfaceMode('minimized', {
+                            skipShellCollapseAnimation: true,
+                            fromCompactMinimizeButton: true,
+                            desktopBallAlreadyTakenOver: takenOver
+                        });
+                    }
+                }) === true;
+            } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                    console.warn('[ReactChat] requestCollapseHandoff failed, falling back to legacy minimize:', err);
                 }
-            });
-            if (handled === true) return;
+                handled = false;
+            }
+            if (handled) return;
         }
         I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
     }

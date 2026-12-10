@@ -476,4 +476,45 @@ describe('compact yarn fold', () => {
       delete (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff;
     }
   });
+
+  it('clears rolling state and returns to idle when pending clears without reset, onFolded returns false, or controller disposes mid-fold', () => {
+    const phases: string[] = [];
+    const { els, done } = loneFold();
+    const fold = new CompactYarnFold({
+      getElements: () => els,
+      desktop: () => false,
+      onFolded: () => false,
+      onContentHidden: () => {},
+      onRollingChange: (phase) => phases.push(phase),
+    });
+    fold.attach();
+    try {
+      // 1. onFolded() returns false -> removes data-compact-yarn-rolling and transitions to idle
+      reduceMotion();
+      fold.toggle();
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 2. setCollapseHandoffPending(true) -> false without reset while at m=1 -> clears rolling & returns to idle
+      els.shell.setAttribute('data-compact-yarn-rolling', '');
+      fold.setCollapseHandoffPending(true);
+      expect(phases[phases.length - 1]).toBe('handoff');
+      fold.setCollapseHandoffPending(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 3. dispose() while held unfolding emits idle, and attach() restores unfolding phase
+      fold.reset();
+      fold.beginUnfold([200, 120], { hold: true });
+      expect(phases[phases.length - 1]).toBe('unfolding');
+      fold.dispose();
+      expect(phases[phases.length - 1]).toBe('idle');
+      fold.attach();
+      expect(phases[phases.length - 1]).toBe('unfolding');
+    } finally {
+      fold.dispose();
+      done();
+    }
+  });
 });
