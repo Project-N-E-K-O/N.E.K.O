@@ -11,6 +11,8 @@
     }
     const FADE_CLASS = 'is-cat1-edge-peek-locked-hover-fade';
     const PASSTHROUGH_CLASS = 'is-cat1-edge-peek-passthrough';
+    const DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS = 500;
+    let lastDesktopCursorSampleAt = -Infinity;
     function isStateLocked(state) {
         return !!state && state.phase === 'peeking' && state.locked === true;
     }
@@ -170,19 +172,25 @@
         pruneDetached();
         active.forEach(button => clearFade(states.get(button)));
     }
-    function onPointerBoundary(event) {
+    function onDesktopCursorMove(event) {
+        const point = event.detail;
+        if (!Number.isFinite(point?.clientX) || !Number.isFinite(point?.clientY)) return;
+        lastDesktopCursorSampleAt = Date.now();
+        onMouseMove(point);
+    }
+    function onPointerBoundary() {
         pruneDetached();
+        // Native input handoff can emit mouseleave or blur with a stationary
+        // cursor. Ignore that boundary only while the shell is sending samples.
+        const hasFreshDesktopCursor = Date.now() - lastDesktopCursorSampleAt < DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS;
         for (const button of active) {
             const state = states.get(button);
-            const desktop = global.__NEKO_DESKTOP_RUNTIME__;
-            // Relinquishing native input can itself trigger mouseleave or blur.
-            // Use the desktop cursor samples to detect actual movement afterward.
-            if (desktop && state.fadeActive && (desktop.canReadGlobalCursorScreenPoint ||
-                event.type === 'blur' || nearArt(state, event))) continue;
+            if (state.fadeActive && hasFreshDesktopCursor) continue;
             clearFade(state);
         }
     }
-    // Recheck the lock if a press started before locking or a click bypasses hit testing.
+    // Keep the locked cat inert for earlier presses and for synthetic or
+    // keyboard clicks that bypass pointer hit testing.
     function blockLockedPointerInput(event) {
         const container = event.target?.closest?.(`.${PASSTHROUGH_CLASS}`);
         if (!container) return;
@@ -190,7 +198,7 @@
         event.stopImmediatePropagation();
     }
     global.addEventListener('mousemove', onMouseMove, { capture: true, passive: true });
-    global.addEventListener('neko:edge-peek-cursor-move', (event) => onMouseMove(event.detail));
+    global.addEventListener('neko:edge-peek-cursor-move', onDesktopCursorMove);
     global.addEventListener('blur', onPointerBoundary);
     global.addEventListener('mouseleave', onPointerBoundary);
     global.addEventListener('neko-locked-hover-fade-changed', onLockedHoverFadeChanged);

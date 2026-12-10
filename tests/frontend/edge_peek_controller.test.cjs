@@ -9,7 +9,7 @@ const PASSTHROUGH_CLASS = 'is-cat1-edge-peek-passthrough';
 
 function harness() {
     const listeners = new Map(), timers = new Map();
-    let nextTimer = 0, observerCallback, observing = false;
+    let nextTimer = 0, now = 0, observerCallback, observing = false;
     const listen = (type, callback) => {
         const callbacks = listeners.get(type) || [];
         callbacks.push(callback); listeners.set(type, callbacks);
@@ -40,7 +40,7 @@ function harness() {
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/avatar/avatar-ui-buttons/edge-peek-controller.js'), 'utf8'), {
         window, setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
-        clearTimeout: id => timers.delete(id),
+        clearTimeout: id => timers.delete(id), Date: { now: () => now },
     });
     return {
         window, button, container, timers,
@@ -49,6 +49,7 @@ function harness() {
         controller: window.NekoEdgePeekController,
         emit(type, event = {}) { for (const callback of listeners.get(type) || []) callback(event); },
         fireTimers() { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(callback => callback()); },
+        advanceClock(ms) { now += ms; },
         remove() { button.isConnected = container.isConnected = false; observerCallback(); },
         get observing() { return observing; },
     };
@@ -116,6 +117,27 @@ test('desktop passthrough follows the lock independently of hover fade', () => {
     assert.equal(h.passthrough, false);
     assert.deepEqual(changes, [true, false]);
 });
+
+for (const boundary of ['blur', 'mouseleave']) {
+    test(`${boundary} clears hover fade in a desktop shell without a fresh cursor sample`, () => {
+        const h = harness();
+        h.window.__NEKO_DESKTOP_RUNTIME__ = { canReadGlobalCursorScreenPoint: true };
+        h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+        h.emit('mousemove', { clientX: 10, clientY: 10 });
+        h.fireTimers();
+        assert.equal(h.faded, true);
+        h.emit(boundary, { type: boundary });
+        assert.equal(h.faded, false, 'a legacy shell advertises cursor capability without forwarding samples');
+
+        h.emit('neko:edge-peek-cursor-move', { detail: { clientX: 10, clientY: 10 } });
+        h.fireTimers();
+        assert.equal(h.faded, true);
+        h.advanceClock(1000);
+        h.emit(boundary, { type: boundary });
+        assert.equal(h.faded, false, 'an expired sample cannot replace the DOM boundary');
+        assert.equal(h.passthrough, true);
+    });
+}
 
 test('the breathing-ball appearance keeps its return click', () => {
     const h = harness();
