@@ -953,7 +953,10 @@ function CompactChatApp({
     });
   }
   const compactYarnFold = compactYarnFoldRef.current;
-  useEffect(() => () => compactYarnFold.dispose(), [compactYarnFold]);
+  useEffect(() => {
+    compactYarnFold.attach();
+    return () => compactYarnFold.dispose();
+  }, [compactYarnFold]);
   useEffect(() => {
     // 关窗时宿主只藏起聊天窗、不卸 React：收到一半的条不能留到下次打开
     const onClosed = () => compactYarnFold.reset();

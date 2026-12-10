@@ -1,5 +1,8 @@
+import { StrictMode } from 'react';
 import { act, fireEvent, render } from '@testing-library/react';
 import App from './App';
+import { CompactYarnFold } from './compactYarnFold';
+import chatStyles from './styles.css?raw';
 import '../../../static/app/app-react-chat-window/yarn-ball.js';
 
 // 聊天条 ↔ 毛线球的收放（拉线头）：整段只由一个进度数决定，所以中途再点就是掉头；
@@ -107,5 +110,64 @@ describe('compact yarn fold', () => {
     expect(onCompactMinimizeRequest).not.toHaveBeenCalled();
     expect(shell(container)).not.toHaveAttribute('data-compact-yarn-rolling');
     expect(shell(container)).not.toHaveAttribute('data-compact-yarn-folded');
+  });
+
+  it('keeps everything inside the hidden layers off the pointer, not just the layers themselves', () => {
+    // 首页 index.css 给条里所有子元素写了 pointer-events: auto：只关外壳的话，藏着的输入框、附件钮照样点得到
+    const css = chatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
+    const hidden = css.match(/\[data-compact-yarn-folded\] :is\(\.compact-chat-surface-clip[^{]*\) \* \{[^}]*\}/)?.[0] ?? '';
+    expect(hidden).toContain('pointer-events: none !important;');
+    const orbAndPlus = css.match(/\[data-compact-yarn-folded\]:not\(\[data-compact-yarn-rolling\]\) :is\(\.compact-input-tool-plus, \.compact-input-tool-toggle\) \* \{[^}]*\}/)?.[0] ?? '';
+    expect(orbAndPlus).toContain('pointer-events: none !important;');
+  });
+
+  it('still folds under React StrictMode (effects mounted, torn down and mounted again)', async () => {
+    const onCompactMinimizeRequest = vi.fn();
+    const { container } = render(
+      <StrictMode>
+        <App chatSurfaceMode="compact" onCompactMinimizeRequest={onCompactMinimizeRequest} />
+      </StrictMode>,
+    );
+    fireEvent.click(ball(container));
+    await advance(FOLD_MS * 1.2);
+    expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['after it rolled all the way into the ball', 1.2],
+    ['halfway through', 0.4],
+  ])('stops asking for frames once reset %s', async (_when, part) => {
+    // 只有这一个控制器在跑：数得清它要了几帧
+    const svg = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const els = {
+      shell: document.createElement('div'),
+      frame: document.createElement('div'),
+      ball: document.createElement('button'),
+      icon: document.createElement('img'),
+      under: svg(),
+      tail: svg(),
+      orb: document.createElement('button'),
+    };
+    els.frame.append(els.ball, els.orb, els.under);
+    els.ball.append(els.icon, els.tail);
+    els.shell.append(els.frame);
+    document.body.append(els.shell);
+    const onFolded = vi.fn();
+    const fold = new CompactYarnFold({ getElements: () => els, desktop: () => false, onFolded, onContentHidden: () => {} });
+    fold.attach();
+    try {
+      fold.toggle();
+      await advance(FOLD_MS * part);
+      expect(onFolded).toHaveBeenCalledTimes(part > 1 ? 1 : 0);
+      fold.reset();
+      const raf = vi.spyOn(window, 'requestAnimationFrame');
+      await advance(3000);
+      expect(raf).not.toHaveBeenCalled();
+      expect(fold.busy).toBe(false);
+      raf.mockRestore();
+    } finally {
+      fold.dispose();
+      els.shell.remove();
+    }
   });
 });

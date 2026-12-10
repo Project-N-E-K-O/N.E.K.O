@@ -7126,8 +7126,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   transition: none !important;
 }
 
-.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-resize-handle {
-  pointer-events: none;
+/* 收放途中、收着时藏起来的那几层连同里面的东西都不接指针（首页 index.css 给条里所有子元素写了 pointer-events: auto，
+   只关外壳的话，看着空了的地方还点得到藏着的输入框、附件钮）；球不在这几层里，照常能点来掉头 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] :is(.compact-chat-resize-handle, .compact-chat-resize-handle *) {
+  pointer-events: none !important;
 }
 
 .compact-chat-surface-shell :is(.compact-chat-surface-clip, .compact-chat-ball-divider) {
@@ -7139,6 +7141,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   pointer-events: none !important;
 }
 
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) * {
+  pointer-events: none !important;
+}
+
 .compact-chat-surface-shell[data-compact-yarn-folded][data-compact-yarn-from-ball] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
   transition: none !important;
 }
@@ -7146,6 +7152,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-plus,
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-toggle {
   opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) :is(.compact-input-tool-plus, .compact-input-tool-toggle) * {
   pointer-events: none !important;
 }
 

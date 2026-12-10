@@ -207,18 +207,30 @@ export class CompactYarnFold {
     this.wake();
   }
 
-  /** 关窗、切到 full 之类：直接回到条的样子，什么都不留 */
+  /** 关窗、切到 full、收成小球以后之类：直接回到条的样子，什么都不留（量好的快照、排着的下一帧也不留，不然动画循环一直空转） */
   reset() {
+    if (this.raf) cancelAnimationFrame(this.raf);
+    this.raf = 0;
     this.m = 0;
     this.dir = 0;
+    this.snap = null;
     this.travel = [0, 0];
+    this.travelStart = [0, 0];
+    this.unfoldPaintPending = false;
     this.hoverT = -1;
     this.pressed = false;
+    this.dragV = [0, 0];
+    this.lastBall = null;
     [this.sq, this.lean].forEach((s) => { s.t = 0; snapSpring(s); });
     this.ang.t = -4; snapSpring(this.ang);
     this.curl.t = 0; snapSpring(this.curl);
     this.clear();
     this.setContentHidden(false);
+  }
+
+  /** 挂上（组件的 effect 里调）。React 开发模式会把 effect 装、拆、再装一遍，拆掉以后要能再挂上 */
+  attach() {
+    this.disposed = false;
   }
 
   dispose() {
