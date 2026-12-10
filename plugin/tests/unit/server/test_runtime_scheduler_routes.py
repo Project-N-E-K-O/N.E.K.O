@@ -2126,3 +2126,51 @@ async def test_round14_overview_excludes_evaluated_tenant_capacity_and_prefers_r
         pool_default._unloading_tenants.pop("cap_member_a", None)
         pool_b._tenants.pop("cap_member_a", None)
         host_p1_unloading.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_create_pool_returns_409_when_old_empty_pool_cleanup_unsettled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """create_pool() must reject recreating a deleted pool name with 409 POOL_DRAIN_PENDING
+    while the prior pool object still has unsettled pending cleanup, and succeed once settled.
+    """
+    from plugin.server.domain.errors import ServerDomainError
+
+    store = TenantPolicyStore(path=tmp_path / "recreate_unsettled.json")
+    store.create_pool(pool_id="recreate_pool", max_plugins=4)
+    mgr = SharedHostManager(policy_store=store)
+    old_pool = mgr.get_or_create_pool("recreate_pool")
+    # Delete policy while leaving an idle empty pool object whose shutdown_pool fails to settle.
+    store.delete_pool("recreate_pool")
+
+    svc = RuntimeSchedulerService(policy_store=store, shared_manager=mgr)
+    shutdown_outcomes = [False, True]
+    shutdown_calls = 0
+
+    async def _fake_shutdown_pool(pool_id: str, timeout: float = 5.0) -> bool:
+        nonlocal shutdown_calls
+        del timeout
+        assert pool_id == "recreate_pool"
+        idx = min(shutdown_calls, len(shutdown_outcomes) - 1)
+        shutdown_calls += 1
+        settled = shutdown_outcomes[idx]
+        if settled:
+            mgr._evict_if_same(pool_id, old_pool)
+        return settled
+
+    monkeypatch.setattr(mgr, "shutdown_pool", _fake_shutdown_pool)
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await svc.create_pool(pool_id="recreate_pool", max_plugins=4)
+    assert exc_info.value.code == "POOL_DRAIN_PENDING"
+    assert exc_info.value.status_code == 409
+    assert shutdown_calls == 1
+    assert store.get_pool("recreate_pool") is None
+
+    # Once cleanup settles on retry, create_pool() commits the fresh policy cleanly.
+    created = await svc.create_pool(pool_id="recreate_pool", max_plugins=4)
+    assert shutdown_calls == 2
+    assert created["pool"]["pool_id"] == "recreate_pool"
+    assert store.get_pool("recreate_pool") is not None

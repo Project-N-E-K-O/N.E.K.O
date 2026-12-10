@@ -478,9 +478,26 @@ class RuntimeSchedulerService:
                 )
             if live_pool is not None and existing_policy is None and not live_members and not live_pool_alive:
                 # Retire any idle empty pool object left behind by a prior delete before recreating.
-                _, evict_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
+                evicted, evict_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
                 if evict_cancelled:
                     raise asyncio.CancelledError()
+                if not evicted:
+                    pool_after = self.shared_manager.get_pool(norm_pool_id)
+                    raise ServerDomainError(
+                        code="POOL_DRAIN_PENDING",
+                        message=(
+                            f"Pool '{norm_pool_id}' still has unsettled cleanup from a prior delete; "
+                            "retry recreating it once cleanup settles"
+                        ),
+                        status_code=409,
+                        details={
+                            "pool_id": norm_pool_id,
+                            "pending_plugins": [],
+                            "live_worker": bool(
+                                pool_after is not None and pool_after.is_alive() is True
+                            ),
+                        },
+                    )
             create_task = asyncio.create_task(
                 self.policy_store.acreate_pool(
                     pool_id=norm_pool_id,

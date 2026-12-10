@@ -255,6 +255,7 @@ class SharedPluginHost(PluginHostBase):
         self._pool: SharedWorkerPool | None = None
         self._host_instance_id: str = str(uuid.uuid4())
         self._worker_gen: int | None = None
+        self._loaded_worker_gen: int | None = None
         self._remote_load_dispatched: bool = False
         self._admission_rolled_back: bool = False
         self._startup_aborted: bool = False
@@ -574,7 +575,6 @@ class SharedPluginHost(PluginHostBase):
                         _, remote_unload_pending = await self._execute_remote_unload(
                             pool=pool,
                             timeout=timeout,
-                            already_pending=remote_unload_pending,
                         )
                     except Exception:
                         # Best-effort remote unload during failed-startup rollback;
@@ -873,13 +873,12 @@ class SharedPluginHost(PluginHostBase):
         *,
         pool: SharedWorkerPool,
         timeout: float,
-        already_pending: bool,
     ) -> tuple[dict[str, Any] | None, bool]:
         if (
-            already_pending
-            and self._remote_unload_proc is not None
+            self._remote_unload_proc is not None
             and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
         ):
+            pool.detach_tenant(self.plugin_id, expected_host=self)
             return (
                 {
                     "success": True,
@@ -892,8 +891,12 @@ class SharedPluginHost(PluginHostBase):
                 },
                 False,
             )
-        if self._remote_unload_proc is None:
-            self._remote_unload_proc = getattr(pool, "_process", None)
+        if self._remote_unload_proc is None and self._loaded_worker_gen is None:
+            pool_gen = getattr(pool, "_worker_gen", None)
+            if self._worker_gen is None or self._worker_gen == pool_gen:
+                self._remote_unload_proc = getattr(pool, "_process", None)
+                if isinstance(pool_gen, int) and pool_gen > 0 and self._remote_unload_proc is not None:
+                    self._loaded_worker_gen = pool_gen
         unload_result = await pool.unload_tenant(self, timeout=timeout)
         return unload_result, not self._is_remote_unload_confirmed(unload_result)
 
@@ -979,11 +982,10 @@ class SharedPluginHost(PluginHostBase):
                 unload_result, remote_unload_pending = await self._execute_remote_unload(
                     pool=pool,
                     timeout=timeout,
-                    already_pending=remote_unload_pending,
                 )
             elif pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id)
-                pool.detach_tenant(self.plugin_id)
+                pool.detach_tenant(self.plugin_id, expected_host=self)
         finally:
             self._draining_shutdown_rpc = False
             comm_cleaned = self._comm_cleaned
@@ -1384,7 +1386,7 @@ class SharedPluginHost(PluginHostBase):
         self._mark_locally_stopped()
         if pool is not None:
             pool.clear_cold_start_deadline(self.plugin_id)
-            pool.detach_tenant(self.plugin_id)
+            pool.detach_tenant(self.plugin_id, expected_host=self)
         if getattr(self, "comm_manager", None) is not None:
             ev = getattr(self.comm_manager, "_shutdown_event", None)
             if ev is not None:
@@ -3281,6 +3283,8 @@ class SharedWorkerPool:
                 and host._worker_gen is not None
                 and host._worker_gen == self._worker_gen
             )
+            load_worker_gen = self._worker_gen if reservation_active else None
+            load_worker_proc = self._process if reservation_active else None
         if not reservation_active or self._retired or not self.is_alive():
             self.clear_cold_start_deadline(host.plugin_id)
             with self._tenants_lock:
@@ -3300,6 +3304,8 @@ class SharedWorkerPool:
             )
         try:
             host._remote_load_dispatched = True
+            host._loaded_worker_gen = load_worker_gen
+            host._remote_unload_proc = load_worker_proc
             result = await self._send_control_request("LOAD_PLUGIN", load_payload, timeout=remaining)
         except Exception:
             self.clear_cold_start_deadline(host.plugin_id)
@@ -3432,19 +3438,77 @@ class SharedWorkerPool:
         # Keep the departing host visible in _unloading_tenants and profile so shutdown-hook
         # watchdog events still attribute plugin_version and install_channel accurately.
         self.clear_cold_start_deadline(host.plugin_id)
+        stale_target_exited = False
+        stale_target_alive = False
+        unload_worker_gen = 0
+        unload_proc: Any = None
+        should_send_unload = False
         async with self._get_lock():
             with self._tenants_lock:
                 if self._tenants.get(host.plugin_id) is host:
                     self._tenants.pop(host.plugin_id, None)
-                self._unloading_tenants[host.plugin_id] = host
-            profile = self._profile_for(host.plugin_id)
-            profile.sync_version(host.plugin_version, install_channel=host.install_channel)
+                if self._pending_admissions.get(host.plugin_id) is host:
+                    self._pending_admissions.pop(host.plugin_id, None)
+            target_gen = (
+                host._loaded_worker_gen
+                if host._loaded_worker_gen is not None
+                else host._worker_gen
+            )
+            target_proc = host._remote_unload_proc
             host._worker_gen = None
-            unload_worker_gen = self._worker_gen
-            unload_proc = self._process
-            should_send_unload = self.is_alive() and self._control_transport is not None
-            if should_send_unload:
-                self._mark_unload_started()
+            if target_proc is not None and self._is_process_exited(target_proc):
+                stale_target_exited = True
+            elif (
+                (target_gen is not None and target_gen != self._worker_gen)
+                or (target_proc is not None and target_proc is not self._process)
+            ):
+                if target_proc is not None and not self._is_process_exited(target_proc):
+                    stale_target_alive = True
+                else:
+                    stale_target_exited = True
+            else:
+                with self._tenants_lock:
+                    self._unloading_tenants[host.plugin_id] = host
+                profile = self._profile_for(host.plugin_id)
+                profile.sync_version(host.plugin_version, install_channel=host.install_channel)
+                unload_worker_gen = self._worker_gen
+                unload_proc = self._process
+                if host._remote_unload_proc is None and unload_proc is not None:
+                    host._remote_unload_proc = unload_proc
+                if (
+                    host._loaded_worker_gen is None
+                    and unload_worker_gen > 0
+                    and unload_proc is not None
+                ):
+                    host._loaded_worker_gen = unload_worker_gen
+                should_send_unload = self.is_alive() and self._control_transport is not None
+                if should_send_unload:
+                    self._mark_unload_started()
+
+        if stale_target_exited:
+            return {
+                "success": True,
+                "data": {
+                    "unloaded": True,
+                    "plugin_id": host.plugin_id,
+                    "pool_id": self.pool_id,
+                    "lingering_threads": [],
+                    "unclean_tasks_count": 0,
+                    "clean": True,
+                    "worker_exited": True,
+                },
+            }
+        if stale_target_alive:
+            return {
+                "success": False,
+                "error": "Original worker process is still alive after pool generation changed",
+                "data": {
+                    "unloaded": False,
+                    "plugin_id": host.plugin_id,
+                    "pool_id": self.pool_id,
+                    "worker_exited": False,
+                },
+            }
 
         unclean_reported = False
         unclean_unload = False
@@ -3688,10 +3752,21 @@ class SharedWorkerPool:
                 }
         return result
 
-    def detach_tenant(self, plugin_id: str) -> None:
+    def detach_tenant(
+        self,
+        plugin_id: str,
+        *,
+        expected_host: SharedPluginHost | None = None,
+    ) -> None:
         with self._tenants_lock:
-            self._pending_admissions.pop(plugin_id, None)
-            self._tenants.pop(plugin_id, None)
+            if expected_host is None:
+                self._pending_admissions.pop(plugin_id, None)
+                self._tenants.pop(plugin_id, None)
+            else:
+                if self._pending_admissions.get(plugin_id) is expected_host:
+                    self._pending_admissions.pop(plugin_id, None)
+                if self._tenants.get(plugin_id) is expected_host:
+                    self._tenants.pop(plugin_id, None)
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
         return await self._run_on_owner_loop(

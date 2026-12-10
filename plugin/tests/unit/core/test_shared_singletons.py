@@ -3241,6 +3241,25 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         monkeypatch.setattr(pool_up, "_send_control_request", _fake_up_ctrl)
         monkeypatch.setattr(pool_up, "_stop_worker_locked", _fake_up_stop)
         monkeypatch.setattr(pool_up, "_ensure_worker_started_locked", _fake_up_ensure)
+        # Keep policy demotion check non-blocking and free of disk I/O during failure cleanup.
+        monkeypatch.setattr(pool_up, "_can_auto_demote", lambda _pid: False)
+
+        async def _reap_up_tasks(tasks: list[asyncio.Task[Any] | None]) -> None:
+            pending = {t for t in tasks if t is not None and not t.done()}
+            if not pending:
+                return
+            done, pending = await asyncio.wait(pending, timeout=2.0)
+            for t in done:
+                if not t.cancelled():
+                    t.exception()
+            if pending:
+                for t in pending:
+                    t.cancel()
+                done2, _ = await asyncio.wait(pending, timeout=0.5)
+                for t in done2:
+                    if not t.cancelled():
+                        t.exception()
+
         t_up_a: asyncio.Task[Any] | None = None
         t_up_b: asyncio.Task[Any] | None = None
         try:
@@ -3317,33 +3336,11 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                 assert host_up_c._worker_gen == 11
             finally:
                 up_clean_release.set()
-                inner_tasks = [t for t in (t_up_b_unld, t_up_c) if t is not None and not t.done()]
-                if inner_tasks:
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.gather(*inner_tasks, return_exceptions=True),
-                            timeout=2.0,
-                        )
-                    except (asyncio.TimeoutError, TimeoutError):
-                        for t in inner_tasks:
-                            if not t.done():
-                                t.cancel()
-                        await asyncio.gather(*inner_tasks, return_exceptions=True)
+                await _reap_up_tasks([t_up_b_unld, t_up_c])
                 host_up_c.transport.close()
         finally:
             up_unload_release.set()
-            outer_tasks = [t for t in (t_up_a, t_up_b) if t is not None and not t.done()]
-            if outer_tasks:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(*outer_tasks, return_exceptions=True),
-                        timeout=2.0,
-                    )
-                except (asyncio.TimeoutError, TimeoutError):
-                    for t in outer_tasks:
-                        if not t.done():
-                            t.cancel()
-                    await asyncio.gather(*outer_tasks, return_exceptions=True)
+            await _reap_up_tasks([t_up_a, t_up_b])
             pool_up._tenants.clear()
             pool_up._pending_admissions.clear()
             pool_up._process = None
@@ -8618,3 +8615,120 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         pool_arb._pending_cleanup_hosts.discard(host_pre)
         host_arb.transport.close()
         host_pre.transport.close()
+
+    # 10i. Startup rollback and unload_tenant target the exact worker generation/process
+    #      that received LOAD_PLUGIN: if gen 1 exits and roommate B starts on replacement
+    #      gen 2, rolling back A must confirm A exited without sending UNLOAD_PLUGIN to or
+    #      recycling gen 2; if gen 1 is stubbornly alive after replacement, do not touch gen 2
+    #      and do not falsely confirm unload.
+    store.create_pool(pool_id="r14_gen_pin_pool", max_plugins=4)
+    pool_gp = mgr.get_or_create_pool("r14_gen_pin_pool")
+
+    class _GenProc:
+        def __init__(self, alive: bool = True) -> None:
+            self.alive = alive
+
+        @property
+        def exitcode(self) -> int | None:
+            return None if self.alive else -9
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+    proc_gen1 = _GenProc(alive=True)
+    proc_gen2 = _GenProc(alive=True)
+    pool_gp._worker_gen = 1
+    pool_gp._process = proc_gen1
+    pool_gp._control_transport = MagicMock()
+
+    host_gp_a = SharedPluginHost("gp_a", "x:Y", cfg, pool_id="r14_gen_pin_pool", pool_manager=mgr)
+    host_gp_a._pool = pool_gp
+    host_gp_b = SharedPluginHost("gp_b", "x:Y", cfg, pool_id="r14_gen_pin_pool", pool_manager=mgr)
+    host_gp_b._pool = pool_gp
+    host_gp_stubborn = SharedPluginHost(
+        "gp_stubborn", "x:Y", cfg, pool_id="r14_gen_pin_pool", pool_manager=mgr
+    )
+    host_gp_stubborn._pool = pool_gp
+
+    gp_ctrl_calls: list[tuple[str, int, str]] = []
+    gp_stopped_gens: list[int] = []
+
+    async def _gp_ensure(*, timeout: float, incoming_plugin_id: str | None = None) -> None:
+        del timeout, incoming_plugin_id
+        return None
+
+    async def _gp_ctrl(cmd: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        del timeout
+        gp_ctrl_calls.append((cmd, pool_gp._worker_gen, str(payload.get("plugin_id") or "")))
+        if cmd == "LOAD_PLUGIN":
+            return {"success": True, "data": {"loaded": True}}
+        raise asyncio.TimeoutError("simulated blocked replacement worker")
+
+    async def _gp_stop(*, timeout: float) -> bool:
+        del timeout
+        gp_stopped_gens.append(pool_gp._worker_gen)
+        return True
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_gp, "_ensure_worker_started_locked", _gp_ensure)
+            mp.setattr(pool_gp, "_send_control_request", _gp_ctrl)
+            mp.setattr(pool_gp, "_stop_worker_locked", _gp_stop)
+            mp.setattr(host_gp_a.comm_manager, "shutdown", AsyncMock())
+
+            # A dispatches LOAD_PLUGIN on worker gen 1 (proc_gen1).
+            res_a = await pool_gp.load_tenant(host_gp_a, {"plugin_id": "gp_a"}, timeout=2.0)
+            assert res_a["success"] is True
+            assert host_gp_a._loaded_worker_gen == 1
+            assert host_gp_a._remote_unload_proc is proc_gen1
+
+            # Gen 1 exits and roommate B starts on replacement gen 2 (proc_gen2).
+            proc_gen1.alive = False
+            pool_gp._tenants.pop("gp_a", None)
+            host_gp_a._worker_gen = None
+            pool_gp._worker_gen = 2
+            pool_gp._process = proc_gen2
+            pool_gp._tenants["gp_b"] = host_gp_b
+            host_gp_b._worker_gen = 2
+            host_gp_b._loaded_worker_gen = 2
+            host_gp_b._remote_unload_proc = proc_gen2
+
+            # Direct pool.unload_tenant(host_gp_a) confirms gen 1 exited without sending
+            # UNLOAD_PLUGIN to gen 2 or stopping gen 2.
+            direct_res = await pool_gp.unload_tenant(host_gp_a, timeout=1.0)
+            assert direct_res is not None
+            assert direct_res["success"] is True
+            assert direct_res["data"]["worker_exited"] is True
+            assert [c for c in gp_ctrl_calls if c[0] == "UNLOAD_PLUGIN"] == []
+            assert gp_stopped_gens == []
+            assert pool_gp._tenants.get("gp_b") is host_gp_b
+
+            # Startup rollback on A also keeps proc_gen1 (never captures proc_gen2) and settles cleanly.
+            await host_gp_a._abort_startup_after_failure(timeout=1.0, unload_remote=True)
+            assert host_gp_a._remote_unload_proc is proc_gen1
+            assert host_gp_a._remote_unload_pending is False
+            assert host_gp_a not in pool_gp._pending_cleanup_hosts
+            assert [c for c in gp_ctrl_calls if c[0] == "UNLOAD_PLUGIN"] == []
+            assert gp_stopped_gens == []
+            assert pool_gp._tenants.get("gp_b") is host_gp_b
+
+            # Stubborn gen 1 still alive while pool is on gen 2: must not send UNLOAD_PLUGIN
+            # to gen 2 and must not falsely confirm worker_exited=True.
+            proc_stubborn = _GenProc(alive=True)
+            host_gp_stubborn._loaded_worker_gen = 1
+            host_gp_stubborn._remote_unload_proc = proc_stubborn
+            stub_res = await pool_gp.unload_tenant(host_gp_stubborn, timeout=1.0)
+            assert stub_res is not None
+            assert stub_res["success"] is False
+            assert stub_res["data"]["unloaded"] is False
+            assert stub_res["data"]["worker_exited"] is False
+            assert [c for c in gp_ctrl_calls if c[0] == "UNLOAD_PLUGIN"] == []
+            assert gp_stopped_gens == []
+    finally:
+        pool_gp._tenants.clear()
+        pool_gp._pending_admissions.clear()
+        pool_gp._process = None
+        pool_gp._control_transport = None
+        host_gp_a.transport.close()
+        host_gp_b.transport.close()
+        host_gp_stubborn.transport.close()
