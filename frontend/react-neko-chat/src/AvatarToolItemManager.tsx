@@ -1308,7 +1308,7 @@ export default function AvatarToolItemManager({
                       data-neko-tooltip={`${i18n('chat.avatarToolRemove', 'Remove')} ${label}`}
                       onClick={() => handleRemoveSlot(index)}
                     >
-                      {i18n('chat.avatarToolRemove', 'Remove')}
+                      <span className="avatar-tool-sr-only">{i18n('chat.avatarToolRemove', 'Remove')}</span>
                     </button>
                   ) : null}
                 </div>
@@ -1359,7 +1359,7 @@ export default function AvatarToolItemManager({
                     </button>
                     {localToolId && onLoadDetail && onUpdate ? (
                       <button
-                        className="avatar-tool-manager-modify"
+                        className="avatar-tool-manager-modify nk-btn nk-btn--tonal nk-btn--sm"
                         type="button"
                         disabled={!!loadingEditToolId}
                         data-avatar-tool-edit-id={localToolId}
@@ -1434,11 +1434,11 @@ export default function AvatarToolItemManager({
       ) : null}
 
       <footer className="avatar-tool-manager-actions">
-        <button className="avatar-tool-manager-action secondary" type="button" onClick={onCancel}>
+        <button className="avatar-tool-manager-action secondary nk-btn nk-btn--ghost" type="button" data-nk-ghost-exit="true" onClick={onCancel}>
           {i18n('chat.avatarToolCancel', 'Cancel')}
         </button>
         <button
-          className="avatar-tool-manager-action primary"
+          className="avatar-tool-manager-action primary nk-btn nk-btn--primary"
           type="button"
           disabled={catalogSaveBlocked}
           onClick={handleSave}

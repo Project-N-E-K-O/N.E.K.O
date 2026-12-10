@@ -59,10 +59,11 @@ export default function AvatarToolEditorWorkspace({
         onClick={(event) => event.stopPropagation()}
       >
         {showHeader ? (
-          <header className="avatar-tool-workspace-header">
+          <header className="avatar-tool-workspace-header nk-glass--sky">
             <button
-              className="avatar-tool-workspace-back"
+              className="avatar-tool-workspace-back nk-btn nk-btn--ghost nk-btn--sm"
               type="button"
+              data-nk-ghost-exit="true"
               ref={backButtonRef}
               onClick={onBack}
             >
@@ -74,7 +75,7 @@ export default function AvatarToolEditorWorkspace({
               <h2 id="avatar-tool-editor-workspace-title">{title}</h2>
             </div>
             <span className="avatar-tool-workspace-local-badge">
-              <span aria-hidden="true">●</span>
+              <span className="nk-status-dot nk-status-dot--ok" aria-hidden="true" />
               {i18n('chat.avatarToolWorkspaceLocalOnly', 'Saved on this device')}
             </span>
           </header>
@@ -101,10 +102,17 @@ export default function AvatarToolEditorWorkspace({
           >
             <div className="avatar-tool-workspace-settings-heading">
               <h3>{i18n('chat.avatarToolWorkspaceEditorTitle', 'Tool editor')}</h3>
-              <p className="avatar-tool-workspace-content-note">{i18n(
-                'chat.avatarToolCreatePrivacy',
-                'Images and sounds stay on this device. During interactions, the prompt text for the current image or surprise is sent to the model, and the tool\'s name is saved to the character\'s memory and may come up in later conversations.',
-              )}</p>
+              <details className="avatar-tool-privacy-disclosure">
+                <summary className="avatar-tool-privacy-summary">
+                  <span className="nk-status-dot nk-status-dot--ok" aria-hidden="true" />
+                  <span>{i18n('chat.avatarToolWorkspaceLocalOnly', 'Saved on this device')}</span>
+                  <span className="avatar-tool-privacy-caret" aria-hidden="true" />
+                </summary>
+                <p className="avatar-tool-workspace-content-note">{i18n(
+                  'chat.avatarToolCreatePrivacy',
+                  'Images and sounds stay on this device. During interactions, the prompt text for the current image or surprise is sent to the model, and the tool\'s name is saved to the character\'s memory and may come up in later conversations.',
+                )}</p>
+              </details>
             </div>
             <div className="avatar-tool-workspace-settings-body">
               {children}

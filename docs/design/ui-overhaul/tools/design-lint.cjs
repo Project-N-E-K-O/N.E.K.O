@@ -29,6 +29,7 @@ const PAGE_CSS = [
   'static/css/cloudsave_manager.css',
   'static/css/voice_identity.css',
   'static/css/voice_clone.css',
+  'static/css/avatar_tool_editor.css',
   'static/css/agent-task-hud.css',
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',

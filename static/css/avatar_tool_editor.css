@@ -1,0 +1,93 @@
+/* =====================================================================
+   自定义互动道具编辑器独立页（/avatar_tool_editor）：晴窗与星辉外壳
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css、static/css/window_controls.css、
+   static/css/neko-page.css 及 React 编辑器样式。
+   - 顶栏统一走 .nk-page-header（晴空 / 夜空玻璃 + 四芒星 + 无胶囊窗控钮）；
+   - 整窗主体透出 body.nk-standalone-page 的冰晶 / 暗玻璃与呼吸折光图；
+   - 零硬编码色值，零 [data-theme="dark"] 覆写，晴窗 / 星辉 / 黑金三态自动切换。
+   ===================================================================== */
+
+html:has(> body.avatar-tool-editor-page) {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body.nk-standalone-page.avatar-tool-editor-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  min-width: 320px;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--nk-font);
+  color: var(--nk-ink);
+}
+
+.avatar-tool-editor-header {
+  flex: 0 0 auto;
+}
+
+.avatar-tool-editor-header .neko-window-controls .neko-window-control-btn {
+  min-height: 0;
+}
+
+#avatar-tool-editor-root.avatar-tool-editor-root {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 独立页已有 .nk-page-header 与冰晶 / 暗玻璃视口底板，不再叠第二层实底或外框 */
+#avatar-tool-editor-root .avatar-tool-editor-workspace {
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+#avatar-tool-editor-root .avatar-tool-workspace-main {
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-4);
+}
+
+#avatar-tool-editor-root .avatar-tool-standalone-status {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: var(--nk-s-3);
+  min-height: 220px;
+  padding: var(--nk-s-6) var(--nk-s-4);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-align: center;
+}
+
+#avatar-tool-editor-root .avatar-tool-standalone-status.is-error {
+  color: var(--nk-danger);
+}
+
+#avatar-tool-editor-root .avatar-tool-standalone-status p {
+  max-width: 340px;
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  #avatar-tool-editor-root .avatar-tool-workspace-main {
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-2);
+  }
+}

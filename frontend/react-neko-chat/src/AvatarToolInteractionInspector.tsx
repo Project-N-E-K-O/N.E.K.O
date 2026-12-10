@@ -293,7 +293,7 @@ export default function AvatarToolInteractionInspector({
               })}</strong>
             </div>
             <button
-              className="avatar-tool-interaction-danger-action"
+              className="avatar-tool-interaction-danger-action nk-btn nk-btn--danger nk-btn--sm"
               type="button"
               disabled={busy}
               onClick={() => dispatch({
@@ -328,7 +328,7 @@ export default function AvatarToolInteractionInspector({
               })}</strong>
             </div>
             <button
-              className="avatar-tool-interaction-danger-action"
+              className="avatar-tool-interaction-danger-action nk-btn nk-btn--danger nk-btn--sm"
               type="button"
               disabled={busy}
               onClick={() => dispatch({ type: 'remove-link', linkId: selectedLink.id })}
@@ -448,6 +448,7 @@ export default function AvatarToolInteractionInspector({
           </div>
           <div className="avatar-tool-interaction-inspector-actions">
             <button
+              className="nk-btn nk-btn--secondary nk-btn--sm"
               type="button"
               disabled={busy || state.items.length >= maxInteractions}
               onClick={() => dispatch({
@@ -460,7 +461,7 @@ export default function AvatarToolInteractionInspector({
               {i18n('chat.avatarToolInteractionDuplicate', 'Duplicate')}
             </button>
             <button
-              className="avatar-tool-interaction-danger-action"
+              className="avatar-tool-interaction-danger-action nk-btn nk-btn--danger nk-btn--sm"
               type="button"
               disabled={busy}
               onClick={() => dispatch({ type: 'remove-interaction', interactionId: selectedItem.id })}
