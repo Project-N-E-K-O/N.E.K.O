@@ -1,503 +1,593 @@
+/* =====================================================================
+   形象互动反应气泡（#avatar-reaction-bubble）— N.E.K.O. 猫耳星芒翘尾矢量气泡
+   ---------------------------------------------------------------------
+   - 全程保持 pointer-events: none（不阻挡形象拖拽与桌面点击穿透）。
+   - 保留 --bubble-width / --bubble-height 几何变量（由脚本写入并供定位单测读取）。
+   - 忠实复刻原版 chat_bubble.png 标志性软萌猫耳 + 左上双星芒 + 右侧小胡须 +
+     翘起猫尾矢量轮廓（支持 data-side="left|right" 镜像），全量绑定 --nk-* 与
+     Theme Studio --nts-ai-bubble-* 语义令牌，零硬编码彩色、零 [data-theme="dark"]。
+   - 猫猫情绪贴图精确落在气泡圆润内腔视觉重心正中（饱满度 ~70%，零上方死白）；
+     思考文字态切换同源轻盈扁宽猫耳气泡，紧凑贴合「正在认真想… / 。。。」。
+   - 注意：本元素上的 [data-theme="thinking|happy|sad|angry|neutral|surprised"]
+     表示角色情绪态，而非页面日夜主题。
+   ===================================================================== */
+
 #avatar-reaction-bubble.avatar-reaction-bubble {
-    --bubble-text: #28415e;
-    --bubble-shell-image: url('/static/icons/chat_bubble.png');
-    --bubble-emotion-image: none;
-    --bubble-width: 340px;
-    --bubble-height: 260px;
-    --bubble-stage-left: 15%;
-    --bubble-stage-top: 11%;
-    --bubble-stage-width: 72%;
-    --bubble-stage-height: 72%;
-    --bubble-art-width: 138%;
-    --bubble-art-height: 138%;
-    position: fixed;
-    left: -9999px;
-    top: -9999px;
-    z-index: 99990;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transform: translateY(8px) scale(0.96);
-    transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
-    filter: drop-shadow(0 10px 20px rgba(22, 46, 84, 0.12));
+  --bubble-text: var(--nts-ai-bubble-text, var(--nk-ink));
+  --bubble-stroke: var(--nts-ai-bubble-border, var(--nk-primary));
+  --bubble-fill-top: var(--nts-ai-bubble-bg, color-mix(in srgb, var(--nk-sky-a) 52%, var(--nk-surface-solid)));
+  --bubble-fill-bottom: var(--nts-ai-bubble-bg, var(--nk-surface-solid));
+  --bubble-ear-fill: color-mix(in srgb, var(--bubble-stroke) 48%, var(--bubble-fill-top));
+  --bubble-star-fill: var(--bubble-stroke);
+  --bubble-emotion-image: none;
+  --bubble-width: 240px;
+  --bubble-height: 164px;
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  z-index: 99990;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(var(--nk-rise-shift, 14px));
+  transition: opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 #avatar-reaction-bubble.avatar-reaction-bubble.is-visible {
-    opacity: 0.92;
-    visibility: visible;
-    transform: translateY(0) scale(1);
+  opacity: 0.98;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 #avatar-reaction-bubble.avatar-reaction-bubble.is-fading {
-    opacity: 0;
-    visibility: visible;
-    transform: translateY(-4px) scale(0.98);
+  opacity: 0;
+  visibility: visible;
+  transform: translateY(-4px);
+  transition: opacity var(--nk-t-fast) ease-in,
+    transform var(--nk-t-fast) ease-in;
 }
 
+/* 外框承接脚本定位写入的 --bubble-width / --bubble-height，内部将猫耳气泡优雅停靠于贴近形象的底角 */
 #avatar-reaction-bubble .avatar-reaction-bubble-frame {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--bubble-width);
-    height: var(--bubble-height);
-    opacity: 1;
-    transform: scale(1);
-    transition: opacity 0.18s ease, transform 0.18s ease;
+  position: relative;
+  display: grid;
+  grid-template: auto / auto;
+  align-content: end;
+  justify-content: end;
+  width: var(--bubble-width);
+  height: var(--bubble-height);
+  box-sizing: border-box;
+  opacity: 1;
+  transition: opacity var(--nk-t-base) var(--nk-ease);
+}
+
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-frame {
+  justify-content: start;
+}
+
+/* ---------- 矢量猫耳气泡外壳与内部舞台共享受限尺寸与底角对齐 ---------- */
+/* 正常/大模型保持易读上限，小模型受 min(var(--bubble-width), ...) 与 max-height: 100% 约束不溢出 frame，
+   shell 与 stage 尺寸完全重合，确保思考文案与百分比猫猫贴图始终稳落猫耳气泡内 */
+#avatar-reaction-bubble .avatar-reaction-bubble-shell,
+#avatar-reaction-bubble .avatar-reaction-bubble-stage {
+  grid-area: 1 / 1;
+  position: relative;
+  width: min(var(--bubble-width), clamp(208px, calc(var(--bubble-width) * 0.94), 248px));
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 300 / 154;
+  align-self: end;
+  justify-self: end;
+}
+
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-shell,
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-stage {
+  justify-self: start;
+}
+
+#avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-shell,
+#avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-stage {
+  width: min(var(--bubble-width), clamp(170px, calc(var(--bubble-width) * 0.80), 216px));
+  aspect-ratio: 300 / 200;
 }
 
 #avatar-reaction-bubble .avatar-reaction-bubble-shell {
-    position: absolute;
-    inset: 0;
-    opacity: 0.9;
-    background-image: var(--bubble-shell-image);
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
-    filter: drop-shadow(0 10px 18px rgba(64, 122, 170, 0.18));
+  pointer-events: none;
+  filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--nk-ink) 14%, transparent));
 }
 
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-shell {
+  transform: scaleX(-1);
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-svg--art {
+  display: none;
+}
+
+#avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-svg--wide {
+  display: none;
+}
+
+#avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-svg--art {
+  display: block;
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-stop-top {
+  stop-color: var(--bubble-fill-top);
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-stop-bottom {
+  stop-color: var(--bubble-fill-bottom);
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-ear-inner {
+  fill: var(--bubble-ear-fill);
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-sparkle {
+  fill: var(--bubble-star-fill);
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-outline {
+  stroke: var(--bubble-stroke);
+  stroke-width: 6.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke var(--nk-t-base) ease;
+}
+
+#avatar-reaction-bubble .avatar-reaction-bubble-whisker {
+  stroke: var(--bubble-stroke);
+  stroke-width: 5.8;
+  stroke-linecap: round;
+  transition: stroke var(--nk-t-base) ease;
+}
+
+/* ---------- 内部舞台：精确锁定在猫耳气泡圆润腹腔重心，避开右侧/左侧翘尾 ---------- */
 #avatar-reaction-bubble .avatar-reaction-bubble-stage {
-    position: absolute;
-    left: var(--bubble-stage-left);
-    top: var(--bubble-stage-top);
-    width: var(--bubble-stage-width);
-    height: var(--bubble-stage-height);
-    display: grid;
-    place-items: center;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  /* 默认 data-side="left"（翘尾在右侧）：为左侧主体留出 25% 右侧尾距、24% 顶耳距 */
+  padding: 23% 26% 10% 8%;
 }
 
-#avatar-reaction-bubble[data-side="right"] {
-    --bubble-stage-left: 20%;
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-stage {
+  /* data-side="right"（外壳镜像后翘尾在左侧）：对称避让左侧尾距 */
+  padding: 23% 8% 10% 26%;
 }
 
+#avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-stage {
+  padding: 18% 25% 9% 7%;
+}
+
+#avatar-reaction-bubble.has-emotion-art[data-side="right"] .avatar-reaction-bubble-stage {
+  padding: 18% 7% 9% 25%;
+}
+
+/* 猫猫情绪贴图：依据 5 张 *_cat.png 非透明包围盒（重心偏左 5.7%）精确补偿，稳落猫耳腹腔正中 */
 #avatar-reaction-bubble .avatar-reaction-bubble-mascot {
-    position: absolute;
-    width: var(--bubble-art-width);
-    height: var(--bubble-art-height);
-    left: 50%;
-    top: 50%;
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.92);
-    transform-origin: center center;
-    background-image: var(--bubble-emotion-image);
-    background-repeat: no-repeat;
-    background-position: center;
-    background-size: contain;
-    transition: opacity 0.18s ease, transform 0.18s ease;
-    will-change: transform, opacity;
+  position: absolute;
+  width: 152%;
+  height: 184%;
+  left: 50%;
+  top: 50%;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
+  transform-origin: center center;
+  background-image: var(--bubble-emotion-image);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: contain;
+  transition: opacity var(--nk-t-fast) ease, transform var(--nk-t-fast) ease;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-mascot {
+  left: 66.5%;
 }
 
 #avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-mascot {
-    opacity: 0.86;
-    transform: translate(-50%, -50%) scale(1);
+  opacity: 0.96;
+  transform: translate(-50%, -50%) scale(1);
 }
 
 #avatar-reaction-bubble.avatar-reaction-bubble.is-fading .avatar-reaction-bubble-frame,
 #avatar-reaction-bubble.avatar-reaction-bubble.is-hidden .avatar-reaction-bubble-frame {
-    opacity: 0;
-    transform: scale(0.98);
+  opacity: 0;
 }
 
 #avatar-reaction-bubble.avatar-reaction-bubble.is-fading .avatar-reaction-bubble-mascot,
 #avatar-reaction-bubble.avatar-reaction-bubble.is-hidden .avatar-reaction-bubble-mascot {
-    animation: none !important;
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.92);
+  animation: none !important;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
 }
 
 #avatar-reaction-bubble.has-emotion-art[data-theme="happy"] .avatar-reaction-bubble-mascot {
-    transform-origin: bottom center;
-    animation: neko-bubble-happy-bounce 0.95s ease-in-out infinite;
+  transform-origin: bottom center;
+  animation: neko-bubble-happy-bounce 0.95s ease-in-out infinite;
 }
 
 #avatar-reaction-bubble.has-emotion-art[data-theme="neutral"] .avatar-reaction-bubble-mascot {
-    animation: neko-bubble-neutral-breathe 2.4s ease-in-out infinite;
+  animation: neko-bubble-neutral-breathe 2.4s ease-in-out infinite;
 }
 
 #avatar-reaction-bubble.has-emotion-art[data-theme="sad"] .avatar-reaction-bubble-mascot {
-    animation: neko-bubble-sad-shiver 1.15s ease-in-out infinite;
+  animation: neko-bubble-sad-shiver 1.15s ease-in-out infinite;
 }
 
 #avatar-reaction-bubble.has-emotion-art[data-theme="angry"] .avatar-reaction-bubble-mascot {
-    animation: neko-bubble-angry-shake 0.3s ease-in-out infinite;
+  animation: neko-bubble-angry-shake 0.3s ease-in-out infinite;
 }
 
 #avatar-reaction-bubble.has-emotion-art[data-theme="surprised"] .avatar-reaction-bubble-mascot {
-    animation: neko-bubble-surprised-pop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) 1 both;
-}
-
-#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-mascot {
-    left: 52%;
+  animation: neko-bubble-surprised-pop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) 1 both;
 }
 
 #avatar-reaction-bubble .avatar-reaction-bubble-content {
-    position: relative;
-    z-index: 1;
-    display: inline-block;
-    max-width: 82%;
-    white-space: nowrap;
-    text-align: center;
-    color: var(--bubble-text);
-    font-family: "Trebuchet MS", "Verdana", sans-serif;
-    font-size: calc(var(--bubble-height) * 0.2);
-    font-weight: 700;
-    line-height: 1;
-    letter-spacing: 0.02em;
-    opacity: 0.8;
-    transform: none;
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  color: var(--bubble-text);
+  font-size: min(var(--nk-fs-lg), calc(var(--bubble-width) * 0.085));
+  font-weight: 400;
+  line-height: 1.3;
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  opacity: 0.96;
+  transform: none;
 }
 
 #avatar-reaction-bubble[data-phase="emotion-ready"] .avatar-reaction-bubble-content,
 #avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-content {
-    opacity: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 #avatar-reaction-bubble[data-phase="thinking"] .avatar-reaction-bubble-content {
-    color: #6f85a0;
-    opacity: 0.68;
-    letter-spacing: 0.08em;
-    animation: neko-bubble-thinking 1.6s ease-in-out infinite;
+  color: var(--nts-ai-bubble-text, var(--nk-ink));
+  opacity: 0.92;
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  animation: neko-bubble-thinking 1.6s ease-in-out infinite;
 }
 
-#avatar-reaction-bubble[data-side="left"][data-phase="thinking"] .avatar-reaction-bubble-content {
-    transform: translateX(-5%);
-}
-
-#avatar-reaction-bubble[data-side="right"] .avatar-reaction-bubble-shell {
-    transform: scaleX(-1);
-}
-
+/* 情绪令牌映射：全量 --nk-* 变量，随晴窗 / 星辉 / 黑金自动切换 */
 #avatar-reaction-bubble[data-theme="thinking"] {
-    --bubble-text: #5c7693;
+  --bubble-text: var(--nts-ai-bubble-text, var(--nk-ink));
+  --bubble-stroke: var(--nts-ai-bubble-border, color-mix(in srgb, var(--nk-primary) 82%, var(--nk-line-strong)));
 }
 
 #avatar-reaction-bubble[data-theme="happy"] {
-    --bubble-text: #7a4f10;
-    --bubble-emotion-image: url('/static/icons/happy_cat.png');
+  --bubble-text: var(--nk-primary-ink);
+  --bubble-stroke: var(--nk-primary);
+  --bubble-emotion-image: url('/static/icons/happy_cat.png');
 }
 
 #avatar-reaction-bubble[data-theme="sad"] {
-    --bubble-text: #30517b;
-    --bubble-emotion-image: url('/static/icons/sad_cat.png');
+  --bubble-text: var(--nk-ink-2);
+  --bubble-stroke: var(--nk-line-strong);
+  --bubble-emotion-image: url('/static/icons/sad_cat.png');
 }
 
 #avatar-reaction-bubble[data-theme="angry"] {
-    --bubble-text: #8c2f1f;
-    --bubble-emotion-image: url('/static/icons/angry_cat.png');
+  --bubble-text: var(--nk-danger);
+  --bubble-stroke: color-mix(in srgb, var(--nk-danger) 78%, var(--nk-line-strong));
+  --bubble-emotion-image: url('/static/icons/angry_cat.png');
 }
 
 #avatar-reaction-bubble[data-theme="neutral"] {
-    --bubble-text: #445469;
-    --bubble-emotion-image: url('/static/icons/calm_cat.png');
+  --bubble-text: var(--nts-ai-bubble-text, var(--nk-ink));
+  --bubble-stroke: var(--nts-ai-bubble-border, color-mix(in srgb, var(--nk-primary) 75%, var(--nk-line-strong)));
+  --bubble-emotion-image: url('/static/icons/calm_cat.png');
 }
 
 #avatar-reaction-bubble[data-theme="surprised"] {
-    --bubble-text: #185b45;
-    --bubble-emotion-image: url('/static/icons/surprise_cat.png');
+  --bubble-text: var(--nk-ok);
+  --bubble-stroke: color-mix(in srgb, var(--nk-ok) 56%, var(--nk-primary));
+  --bubble-emotion-image: url('/static/icons/surprise_cat.png');
 }
 
+/* ---------- 调试覆盖层（仅在显式调试启用时挂载，全量走 --nk-* 变量） ---------- */
 #avatar-reaction-bubble-debug-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 99991;
-    pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 99991;
+  pointer-events: none;
 }
 
 #avatar-reaction-bubble-debug-overlay.is-hidden {
-    display: none;
+  display: none;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect {
-    position: fixed;
-    border: 2px solid;
-    border-radius: 12px;
-    background: transparent;
-    box-sizing: border-box;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24) inset;
+  position: fixed;
+  border: 2px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: transparent;
+  box-sizing: border-box;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect::after {
-    content: attr(data-label);
-    position: absolute;
-    left: 0;
-    top: -24px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    color: #fff7ea;
-    font: 600 11px/1.2 "Trebuchet MS", "Verdana", sans-serif;
-    letter-spacing: 0.03em;
-    white-space: nowrap;
+  content: attr(data-label);
+  position: absolute;
+  left: 0;
+  top: -24px;
+  padding: 2px 8px;
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-on-lit);
+  background: var(--nk-primary);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-hidden,
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-anchor.is-hidden,
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-guide.is-hidden {
-    display: none;
+  display: none;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-bounds {
-    border-color: rgba(255, 180, 71, 0.95);
-    background: rgba(255, 180, 71, 0.06);
+  border-color: var(--nk-warn);
+  background: var(--nk-warn-soft);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-bounds::after {
-    background: rgba(255, 180, 71, 0.9);
+  background: var(--nk-warn);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-head {
-    border-color: rgba(61, 214, 161, 0.98);
-    background: rgba(61, 214, 161, 0.08);
+  border-color: var(--nk-ok);
+  background: var(--nk-ok-soft);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-head::after {
-    background: rgba(31, 170, 125, 0.92);
+  background: var(--nk-ok);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-body {
-    border-color: rgba(61, 137, 255, 0.98);
-    background: rgba(61, 137, 255, 0.06);
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-body::after {
-    background: rgba(39, 103, 214, 0.92);
+  background: var(--nk-primary);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-bubble {
-    border-color: rgba(255, 88, 111, 0.98);
-    background: rgba(255, 88, 111, 0.05);
+  border-color: var(--nk-danger);
+  background: var(--nk-danger-soft);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-rect.is-bubble::after {
-    background: rgba(220, 57, 81, 0.94);
+  background: var(--nk-danger);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-anchor {
-    position: fixed;
-    width: 14px;
-    height: 14px;
-    margin-left: -7px;
-    margin-top: -7px;
-    border-radius: 50%;
-    background: #ffe168;
-    box-shadow: 0 0 0 3px rgba(255, 225, 104, 0.28);
+  position: fixed;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-guide {
-    position: fixed;
-    height: 2px;
-    transform-origin: 0 50%;
-    background:
-        linear-gradient(
-            90deg,
-            rgba(255, 225, 104, 0.95) 0%,
-            rgba(255, 225, 104, 0.95) 45%,
-            rgba(255, 112, 136, 0.95) 100%
-        );
-    opacity: 0.88;
+  position: fixed;
+  height: 2px;
+  transform-origin: 0 50%;
+  background: var(--nk-lit);
+  opacity: 0.88;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-panel {
-    position: fixed;
-    right: 16px;
-    top: 16px;
-    width: min(320px, calc(100vw - 32px));
-    padding: 12px 13px;
-    border-radius: 18px;
-    background: rgba(17, 23, 35, 0.86);
-    color: #eef6ff;
-    box-shadow: 0 18px 40px rgba(8, 13, 24, 0.32);
-    backdrop-filter: blur(12px);
+  position: fixed;
+  right: 16px;
+  top: 16px;
+  width: min(320px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border-radius: var(--nk-r-card);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-title {
-    font: 700 13px/1.2 "Trebuchet MS", "Verdana", sans-serif;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+  font: 500 var(--nk-fs-sm)/1.25 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  text-transform: uppercase;
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-hint {
-    margin-top: 4px;
-    color: rgba(227, 237, 251, 0.72);
-    font: 500 11px/1.2 "Trebuchet MS", "Verdana", sans-serif;
+  margin-top: 4px;
+  color: var(--nk-ink-3);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font);
 }
 
 #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-body {
-    margin: 10px 0 0;
-    color: #f4f8ff;
-    font: 500 11px/1.55 "SFMono-Regular", "Consolas", "Menlo", monospace;
-    white-space: pre-wrap;
+  margin: 10px 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.55 var(--nk-font-mono);
+  letter-spacing: 0;
+  white-space: pre-wrap;
 }
 
 @keyframes neko-bubble-thinking {
-    0%,
-    100% {
-        transform: translateY(0);
-        opacity: 0.88;
-    }
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.84;
+  }
 
-    50% {
-        transform: translateY(-2px);
-        opacity: 1;
-    }
+  50% {
+    transform: translateY(-1.5px);
+    opacity: 1;
+  }
 }
 
 @keyframes neko-bubble-angry-shake {
-    0%,
-    100% {
-        transform: translate(-50%, -50%) rotate(0deg);
-    }
+  0%,
+  100% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
 
-    15% {
-        transform: translate(calc(-50% - 3px), calc(-50% + 2px)) rotate(-2deg);
-    }
+  15% {
+    transform: translate(calc(-50% - 3px), calc(-50% + 2px)) rotate(-2deg);
+  }
 
-    30% {
-        transform: translate(calc(-50% + 3px), calc(-50% - 3px)) rotate(1.6deg);
-    }
+  30% {
+    transform: translate(calc(-50% + 3px), calc(-50% - 3px)) rotate(1.6deg);
+  }
 
-    45% {
-        transform: translate(calc(-50% - 4px), calc(-50% - 1px)) rotate(-1.4deg);
-    }
+  45% {
+    transform: translate(calc(-50% - 4px), calc(-50% - 1px)) rotate(-1.4deg);
+  }
 
-    60% {
-        transform: translate(calc(-50% + 4px), calc(-50% + 2px)) rotate(1.8deg);
-    }
+  60% {
+    transform: translate(calc(-50% + 4px), calc(-50% + 2px)) rotate(1.8deg);
+  }
 
-    75% {
-        transform: translate(calc(-50% - 3px), calc(-50% + 3px)) rotate(-2deg);
-    }
+  75% {
+    transform: translate(calc(-50% - 3px), calc(-50% + 3px)) rotate(-2deg);
+  }
 
-    90% {
-        transform: translate(calc(-50% + 2px), calc(-50% - 2px)) rotate(1deg);
-    }
+  90% {
+    transform: translate(calc(-50% + 2px), calc(-50% - 2px)) rotate(1deg);
+  }
 }
 
 @keyframes neko-bubble-happy-bounce {
-    0%,
-    100% {
-        transform: translate(-50%, -50%) scale(1, 1);
-    }
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1, 1);
+  }
 
-    20% {
-        transform: translate(-50%, calc(-50% + 4px)) scale(1.05, 0.92);
-    }
+  20% {
+    transform: translate(-50%, calc(-50% + 4px)) scale(1.05, 0.92);
+  }
 
-    42% {
-        transform: translate(-50%, calc(-50% - 2px)) scale(0.98, 1.08);
-    }
+  42% {
+    transform: translate(-50%, calc(-50% - 2px)) scale(0.98, 1.08);
+  }
 
-    60% {
-        transform: translate(-50%, calc(-50% + 1px)) scale(1.02, 0.98);
-    }
+  60% {
+    transform: translate(-50%, calc(-50% + 1px)) scale(1.02, 0.98);
+  }
 
-    80% {
-        transform: translate(-50%, calc(-50% + 3px)) scale(1.04, 0.94);
-    }
+  80% {
+    transform: translate(-50%, calc(-50% + 3px)) scale(1.04, 0.94);
+  }
 }
 
 @keyframes neko-bubble-neutral-breathe {
-    0%,
-    100% {
-        transform: translate(-50%, -50%) scale(1) rotate(0deg);
-        opacity: 0.84;
-    }
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1) rotate(0deg);
+    opacity: 0.92;
+  }
 
-    25% {
-        transform: translate(calc(-50% - 1px), calc(-50% - 2px)) scale(1.015) rotate(-0.5deg);
-        opacity: 0.88;
-    }
+  25% {
+    transform: translate(calc(-50% - 1px), calc(-50% - 2px)) scale(1.015) rotate(-0.5deg);
+    opacity: 0.98;
+  }
 
-    50% {
-        transform: translate(-50%, calc(-50% + 1px)) scale(0.992) rotate(0deg);
-        opacity: 0.82;
-    }
+  50% {
+    transform: translate(-50%, calc(-50% + 1px)) scale(0.992) rotate(0deg);
+    opacity: 0.9;
+  }
 
-    75% {
-        transform: translate(calc(-50% + 1px), calc(-50% - 1px)) scale(1.012) rotate(0.5deg);
-        opacity: 0.88;
-    }
+  75% {
+    transform: translate(calc(-50% + 1px), calc(-50% - 1px)) scale(1.012) rotate(0.5deg);
+    opacity: 0.98;
+  }
 }
 
 @keyframes neko-bubble-sad-shiver {
-    0%,
-    100% {
-        transform: translate(-50%, -50%) scale(0.975);
-        opacity: 0.76;
-    }
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(0.975);
+    opacity: 0.88;
+  }
 
-    22% {
-        transform: translate(calc(-50% - 1px), calc(-50% + 1px)) scale(0.978);
-        opacity: 0.8;
-    }
+  22% {
+    transform: translate(calc(-50% - 1px), calc(-50% + 1px)) scale(0.978);
+    opacity: 0.94;
+  }
 
-    48% {
-        transform: translate(calc(-50% + 1px), calc(-50% - 1px)) scale(0.97);
-        opacity: 0.82;
-    }
+  48% {
+    transform: translate(calc(-50% + 1px), calc(-50% - 1px)) scale(0.97);
+    opacity: 0.96;
+  }
 
-    74% {
-        transform: translate(calc(-50% - 1px), -50%) scale(0.978);
-        opacity: 0.79;
-    }
+  74% {
+    transform: translate(calc(-50% - 1px), -50%) scale(0.978);
+    opacity: 0.92;
+  }
 }
 
 @keyframes neko-bubble-surprised-pop {
-    0% {
-        transform: translate(-50%, -50%) scale(0.42);
-        opacity: 0;
-    }
+  0% {
+    transform: translate(-50%, -50%) scale(0.42);
+    opacity: 0;
+  }
 
-    50% {
-        transform: translate(-50%, calc(-50% - 3px)) scale(1.3);
-        opacity: 0.96;
-    }
+  50% {
+    transform: translate(-50%, calc(-50% - 3px)) scale(1.24);
+    opacity: 1;
+  }
 
-    72% {
-        transform: translate(-50%, calc(-50% + 2px)) scale(0.94);
-        opacity: 0.9;
-    }
+  72% {
+    transform: translate(-50%, calc(-50% + 2px)) scale(0.95);
+    opacity: 0.96;
+  }
 
-    100% {
-        transform: translate(-50%, -50%) scale(1);
-        opacity: 0.86;
-    }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.96;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    #avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-mascot,
-    #avatar-reaction-bubble[data-phase="thinking"] .avatar-reaction-bubble-content {
-        animation-duration: 0.01ms;
-        animation-iteration-count: 1;
-    }
+  #avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-mascot,
+  #avatar-reaction-bubble[data-phase="thinking"] .avatar-reaction-bubble-content {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+  }
 }
 
 @media (max-width: 768px) {
-    #avatar-reaction-bubble.avatar-reaction-bubble {
-        --bubble-width: 250px;
-        --bubble-height: 192px;
-        --bubble-stage-left: 8%;
-        --bubble-stage-top: 10%;
-        --bubble-stage-width: 70%;
-        --bubble-stage-height: 70%;
-        --bubble-art-width: 130%;
-        --bubble-art-height: 130%;
-    }
+  #avatar-reaction-bubble.avatar-reaction-bubble {
+    --bubble-width: 204px;
+    --bubble-height: 142px;
+  }
 
-    #avatar-reaction-bubble[data-side="right"] {
-        --bubble-stage-left: 21%;
-    }
+  #avatar-reaction-bubble .avatar-reaction-bubble-content {
+    font-size: var(--nk-fs-md);
+  }
 
-    #avatar-reaction-bubble .avatar-reaction-bubble-content {
-        max-width: 78%;
-        font-size: calc(var(--bubble-height) * 0.18);
-    }
-
-    #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-panel {
-        right: 10px;
-        top: 10px;
-        width: min(280px, calc(100vw - 20px));
-        padding: 10px 11px;
-        border-radius: 14px;
-    }
+  #avatar-reaction-bubble-debug-overlay .avatar-reaction-bubble-debug-panel {
+    right: 10px;
+    top: 10px;
+    width: min(280px, calc(100vw - 20px));
+    padding: 10px 12px;
+    border-radius: var(--nk-r-ctl);
+  }
 }
