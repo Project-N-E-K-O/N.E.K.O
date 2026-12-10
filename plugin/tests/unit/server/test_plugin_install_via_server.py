@@ -1,20 +1,26 @@
-"""The server's own install path with the checked extraction targets.
+"""The server's install paths with the checked extraction targets.
 
-The service installs into a staging root, then moves each plugin to its final
-name after a plain target check. Both steps use the functions this change
-touches, so the default server install is exercised here end to end.
+The service extracts into a staging root via ``install_package()``, then
+promotes each plugin into an immutable generation directory under ``.g/``.
+Both the default generation-transaction path and the staging-sync path use
+the functions this change touches, so server installs are exercised here
+end to end.
 """
 from __future__ import annotations
 
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
+from plugin.server.application.install_source import (
+    InstallSourceManager,
+    set_global_manager,
+)
 from plugin.server.application.plugin_cli import service as service_module
 from plugin.server.application.plugin_cli.service import PluginCliService
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import HostStateStore
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -32,58 +38,45 @@ def write_plugin_package(path: Path, plugin_id: str) -> None:
             archive.writestr(name, content)
 
 
-def install_record_for(plugin_id: str, builtin_root: Path, user_root: Path):
-    """An install-source manager that knows only the two roots of this test.
-
-    The real one is a process-wide object that reads the plugin directories
-    once, when it is built, so one built by an earlier test points at that
-    test's directories. This one is given the roots used here and nothing is
-    written to any durable install record.
-    """
-    entry = install_record_entry(plugin_id)
-    return SimpleNamespace(
-        is_degraded=False,
-        builtin_root=builtin_root,
-        user_root=user_root,
-        entry_for_directory=lambda *args, **kwargs: None,
-        record_market_install=lambda **kwargs: (entry, []),
-        record_market_upgrade=lambda **kwargs: (entry, []),
-        find_active_user_entry=lambda _plugin_id: None,
-    )
-
-
-def install_record_entry(plugin_id: str) -> SimpleNamespace:
-    """The one record the stand-in manager reports for a plugin it has installed."""
-    return SimpleNamespace(
-        root_id="user",
-        channel="market",
-        directory_name=plugin_id,
-        plugin_id=plugin_id,
-        package_id=plugin_id,
-    )
-
-
 @pytest.fixture
-def service_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def service_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Keep everything the service reads and writes under tmp_path."""
     import plugin.settings as settings
 
+    user_root = tmp_path / "installations" / "plugins"
     roots = {
         "BUILTIN_PLUGIN_CONFIG_ROOT": tmp_path / "builtin",
-        "USER_PLUGIN_CONFIG_ROOT": tmp_path / "installations" / "plugins",
+        "USER_PLUGIN_CONFIG_ROOT": user_root,
+        "USER_PLUGIN_EXEC_ROOT": user_root,
         "USER_PLUGIN_PACKAGES_ROOT": tmp_path / "packages",
         "USER_PACKAGE_PROFILES_ROOT": tmp_path / "profiles",
         "PLUGIN_STATE_ROOT": tmp_path / "state",
     }
     for path in roots.values():
-        path.mkdir(parents=True)
+        path.mkdir(parents=True, exist_ok=True)
     for name, path in roots.items():
         monkeypatch.setattr(settings, name, path)
+    # Keep env-backed root getters aligned with the patched module attributes.
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(user_root))
+    monkeypatch.setenv("PLUGIN_PACKAGES_ROOT", str(roots["USER_PLUGIN_PACKAGES_ROOT"]))
+    monkeypatch.setenv("PACKAGE_PROFILES_ROOT", str(roots["USER_PACKAGE_PROFILES_ROOT"]))
+    assert settings.get_user_plugin_exec_root() == user_root.resolve()
+
     builtin_root = roots["BUILTIN_PLUGIN_CONFIG_ROOT"]
-    user_root = roots["USER_PLUGIN_CONFIG_ROOT"]
-    manager = install_record_for("demo", builtin_root, user_root)
+    host_store = HostStateStore(path=tmp_path / "host_state.json")
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        host_state_store=host_store,
+    )
+    monkeypatch.setattr(service_module, "get_host_state_store", lambda: host_store)
     monkeypatch.setattr(service_module, "get_install_source_manager", lambda: manager)
-    return user_root
+    set_global_manager(manager)
+    try:
+        yield user_root
+    finally:
+        set_global_manager(None)
 
 
 def installed_names(result: dict[str, object]) -> list[str]:
@@ -102,29 +95,43 @@ async def test_default_server_install_moves_the_plugin_into_place(tmp_path, serv
     result = await PluginCliService().install(package=str(package))
 
     assert installed_names(result) == ["demo"]
-    assert (service_roots / "demo" / "payload.txt").read_text() == "payload-bytes"
-    # nothing from the staging step is left next to the installed plugin
-    assert sorted(p.name for p in service_roots.iterdir()) == ["demo"]
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == service_roots / ".g"
+    assert (installed_dir / "payload.txt").read_text() == "payload-bytes"
+    # nothing from the staging step is left next to the generations root
+    assert sorted(p.name for p in service_roots.iterdir()) == [".g"]
 
 
 async def test_default_server_install_refuses_to_overwrite_an_installed_plugin(tmp_path, service_roots):
     package = write_demo_package(tmp_path)
     service = PluginCliService()
-    await service.install(package=str(package))
+    first = await service.install(package=str(package))
+    installed_dir = Path(first["installed_plugins"][0]["target_dir"])
 
     with pytest.raises(ServerDomainError) as exc_info:
         await service.install(package=str(package))
 
     assert exc_info.value.status_code == 409
-    assert (service_roots / "demo" / "payload.txt").read_text() == "payload-bytes"
-    assert sorted(p.name for p in service_roots.iterdir()) == ["demo"]
+    assert (installed_dir / "payload.txt").read_text() == "payload-bytes"
+    assert sorted(p.name for p in service_roots.iterdir()) == [".g"]
+    assert list((service_roots / ".g").iterdir()) == [installed_dir.parent]
 
 
-async def test_default_server_install_honours_a_forced_directory_name(tmp_path, service_roots):
+async def test_staged_server_install_honours_a_forced_directory_name(tmp_path, service_roots):
     package = write_demo_package(tmp_path)
+    staged_root = service_roots / "staged"
+    staged_root.mkdir()
 
-    result = await PluginCliService().install(package=str(package), forced_directory_name="renamed_demo")
+    result = await PluginCliService().install(
+        package=str(package),
+        plugins_root=str(staged_root),
+        forced_directory_name="renamed_demo",
+    )
 
     assert installed_names(result) == ["renamed_demo"]
-    assert (service_roots / "renamed_demo" / "payload.txt").read_text() == "payload-bytes"
-    assert sorted(p.name for p in service_roots.iterdir()) == ["renamed_demo"]
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "renamed_demo"
+    assert installed_dir.parent.parent == staged_root / ".g"
+    assert (installed_dir / "payload.txt").read_text() == "payload-bytes"
+    assert sorted(p.name for p in staged_root.iterdir()) == [".g"]
