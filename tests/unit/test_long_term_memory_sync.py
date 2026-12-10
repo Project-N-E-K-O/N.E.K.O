@@ -233,6 +233,59 @@ def test_existing_complete_clock_survives_one_peer_omitting_it(reverse, also_cha
     assert merged['entries'][0]['metadata'].get('sourceCreatedAt') == 1001
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('change', ['rewrite', 'source'])
+@pytest.mark.parametrize('new_time', [None, 2002])
+def test_source_time_belongs_to_the_surviving_fact_wording_and_origin(tmp_path, change, new_time, reverse):
+    from memory.long_term_sync import _portable_partial_receipt, matches_mobile_partial_synthesis
+    old = _source_time_packet(['sync:a'], 1001, source='user_observation')
+    new_source = 'ai_disclosure' if change == 'source' else 'user_observation'
+    changed = _source_time_packet(['recent:a'], new_time, source=new_source)
+    if change == 'rewrite':
+        changed['entries'][0]['text'] = 'Coffee'
+    base = _source_time_packet(['sync:a'], None, source='user_observation')
+    mine, peer = (changed, old) if reverse else (old, changed)
+    prior = {'document': base, 'nativeEntries': base['entries']}
+    merged = merge_documents(prior, mine, peer, 200)
+    row = merged['entries'][0]
+    assert (row['text'], row['metadata']['source']) == (changed['entries'][0]['text'], new_source)
+    assert row['metadata'].get('sourceCreatedAt') == new_time
+    assert row['metadata']['sourceMessageIds'] == changed['entries'][0]['metadata']['sourceMessageIds']
+    held = import_document(mine, read_views(tmp_path))
+    received = import_document(merged, held, merged=True, published=peer, base_document=base)
+    atomic_write_json(tmp_path / FILES['facts'], received['facts'])
+    native = read_views(tmp_path)
+    assert matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt(changed['entries']))
+    echoed = export_document(native, 300)['entries'][0]
+    assert echoed['metadata'].get('sourceCreatedAt') == new_time
+    assert not matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt(old['entries']))
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_rewrite_cannot_date_chat_evidence_from_the_old_wording(reverse):
+    old = _source_time_packet(['sync:a'], 1001, source='user_observation')
+    rewritten = _source_time_packet(['sync:b'], 2002, source='user_observation')
+    rewritten['entries'][0]['text'] = 'Coffee'
+    base = _source_time_packet([], None, source='user_observation')
+    mine, peer = (rewritten, old) if reverse else (old, rewritten)
+    merged = merge_documents({'document': base, 'nativeEntries': base['entries']}, mine, peer, 200)
+    row = merged['entries'][0]
+    assert row['text'] == 'Coffee'
+    expected_ids = [r['entries'][0]['metadata']['sourceMessageIds'][0] for r in (old, rewritten)]
+    assert set(row['metadata']['sourceMessageIds']) == set(expected_ids)
+    assert 'sourceCreatedAt' not in row['metadata']
+
+
+@pytest.mark.parametrize('prior,source', [(None, 'chat'), (None, 'user_observation'), ('chat', 'user_observation')])
+def test_human_fact_source_spellings_share_a_source_clock(prior, source):
+    old = _source_time_packet(['sync:a'], 1001, **({'source': prior} if prior else {}))
+    human = _source_time_packet(['recent:a'], None, source=source)
+    old['entries'][0]['subject'] = human['entries'][0]['subject'] = 'neko'
+    for local, remote in ((old, human), (human, old)):
+        merged = merge_documents(None, local, remote, 200)
+        assert merged['entries'][0]['metadata']['sourceCreatedAt'] == 1001
+
+
 @pytest.mark.parametrize('milliseconds', [1000, 1234])
 def test_epoch_day_roundtrip_avoids_windows_naive_timestamp_limit(monkeypatch, milliseconds):
     from memory import long_term_sync
