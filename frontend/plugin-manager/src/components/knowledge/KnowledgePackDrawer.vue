@@ -73,6 +73,7 @@
                 </dd>
               </template>
             </dl>
+            <p v-if="pack.subscription" class="pack-drawer__subscribed">{{ t('knowledge.subscribedHint') }}</p>
             <KnowledgeRow class="pack-drawer__remove" :name="w('pack.removePack')" :hint="w('pack.removeHint')">
               <el-button type="danger" :disabled="pack.retained || busy" data-testid="pack-drawer-remove" @click="emit('remove-pack', pack)">
                 {{ t('knowledge.remove') }}
@@ -450,6 +451,7 @@ async function exportPack() {
 .pack-facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; }
 .pack-facts__mono { font-family: var(--nk-font-mono); letter-spacing: 0; }
 .pack-facts__link { color: var(--nk-primary-ink); letter-spacing: 0; }
+.pack-drawer__subscribed { margin: calc(var(--nk-s-3) * -1) 0 var(--nk-s-5); color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .pack-drawer__remove { border-top: 1px solid var(--nk-line); }
 
 .pack-drawer__bar { display: flex; justify-content: flex-end; margin-bottom: var(--nk-s-2); }

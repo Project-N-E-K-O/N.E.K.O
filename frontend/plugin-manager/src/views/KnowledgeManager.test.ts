@@ -920,6 +920,30 @@ describe('KnowledgeManager under the console’s head', () => {
     expect(container.querySelector('[data-tab-panel="packs"]')).toBeTruthy()
   })
 
+  it.each(['entries', 'packs'] as const)('says on the %s that the knowledge base is still starting, not that there is nothing', async name => {
+    api.status.mockResolvedValue({ ok: true, status: { state: 'starting', error_code: '', ready: false, enabled: false, tool_available: false } })
+    api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_starting'))
+    api.entries.mockRejectedValue(new KnowledgeApiError('knowledge_starting'))
+    const container = await mount(name)
+    expect(container.querySelector('[data-testid="knowledge-not-ready"]')?.textContent).toContain(enUS.knowledge.startingHint)
+    expect(container.textContent).not.toContain(words.packs.empty)
+    expect(container.textContent).not.toContain(words.entries.empty)
+  })
+
+  it('does not take packs it could not read for none at all', async () => {
+    api.packs.mockRejectedValue(new KnowledgeApiError('knowledge_error'))
+    const container = await mount('packs')
+    expect(container.textContent).not.toContain(words.packs.empty)
+    const failed = container.querySelector('[data-testid="knowledge-load-failed"]')!
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    failed.querySelector('button')!.click()
+    await flush()
+    expect(container.querySelector('[data-testid="knowledge-load-failed"]')).toBeNull()
+    expect(container.textContent).toContain(words.packs.empty)
+    await openTab('overview')
+    expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeTruthy()
+  })
+
   it('loads the entries when opened straight on them', async () => {
     await mount('entries')
     expect(api.entries).toHaveBeenCalledExactlyOnceWith({ query: '', pack_id: '', limit: 20, offset: 0 })

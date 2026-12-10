@@ -2,6 +2,7 @@
   <el-dialog
     :model-value="modelValue"
     :title="t('knowledge.importDocumentTitle')"
+    append-to-body
     width="min(700px, 94vw)"
     :close-on-click-modal="!saving"
     :close-on-press-escape="!saving"

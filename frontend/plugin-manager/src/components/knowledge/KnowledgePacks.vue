@@ -13,6 +13,10 @@
         </p>
         <KnowledgePackRows :packs="packs" :pending-packs="pendingPacks" @enabled="(pack, on) => emit('enabled', pack, on)" @open-pack="emit('open-pack', $event)" />
       </template>
+      <ConsoleEmpty v-else-if="notReady" :text="notReady" data-testid="knowledge-not-ready" />
+      <ConsoleEmpty v-else-if="!packsLoaded && !packsLoading" :text="t('knowledge.loadFailed')" data-testid="knowledge-load-failed">
+        <el-button @click="emit('retry')">{{ t('market.retry') }}</el-button>
+      </ConsoleEmpty>
       <ConsoleEmpty v-else-if="!packsLoading" :text="w('packs.empty')" :hint="`${w('packs.emptyHint')} · ${w('packs.formats')}`" data-testid="knowledge-no-packs">
         <KnowledgeImportButton />
       </ConsoleEmpty>
@@ -44,7 +48,11 @@ import { useKnowledgeWords } from './words'
 
 const props = defineProps<{
   packs: KnowledgePack[]
+  /** They were read at least once: an empty list means there are none. */
+  packsLoaded: boolean
   packsLoading: boolean
+  /** Why there is nothing yet. */
+  notReady: string
   jobs: KnowledgePackJob[]
   retriedJobs: ReadonlySet<string>
   pendingJobs: ReadonlySet<string>
@@ -56,6 +64,7 @@ const emit = defineEmits<{
   'discard-job': [job: KnowledgePackJob]
   enabled: [pack: KnowledgePack, enabled: boolean]
   'open-pack': [pack: KnowledgePack]
+  retry: []
 }>()
 const { t } = useI18n()
 const { w } = useKnowledgeWords()

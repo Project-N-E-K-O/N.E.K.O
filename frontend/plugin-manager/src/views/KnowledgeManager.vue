@@ -6,23 +6,23 @@
       <div :key="activeTab" class="knowledge-tab" :data-tab-panel="activeTab">
         <KnowledgeOverview
           v-if="activeTab === 'overview'"
-          :status="status" :packs="packs" :loading="loading" :packs-loading="packsLoading" :saving-enabled="savingEnabled" :pending-packs="pendingPacks"
+          :status="status" :packs="packs" :loading="loading" :packs-loaded="packsLoaded" :saving-enabled="savingEnabled" :pending-packs="pendingPacks"
           @enabled="setGlobalEnabled" @pack-enabled="setPackEnabled" @open-pack="openPack" @retry="refreshAll"
         />
         <KnowledgeEntries
           v-else-if="activeTab === 'entries'"
           v-model:query="query" v-model:pack-filter="packFilter"
           :packs="packs" :entries="entries" :entries-loading="entriesLoading" :offset="offset"
-          :total-entries="totalEntries" :has-more="hasMore" :narrowed="Boolean(query.trim() || packFilter)"
+          :total-entries="totalEntries" :has-more="hasMore" :narrowed="Boolean(query.trim() || packFilter)" :not-ready="notReady"
           @search="loadEntries(true)" @previous="previousPage" @next="nextPage"
           @open-entry="openEntry"
         />
         <KnowledgePacks
           v-else
-          :packs="packs" :packs-loading="packsLoading" :jobs="packJobs" :retried-jobs="retriedJobs"
+          :packs="packs" :packs-loaded="packsLoaded" :packs-loading="packsLoading" :not-ready="notReady" :jobs="packJobs" :retried-jobs="retriedJobs"
           :pending-jobs="pendingJobs" :pending-packs="pendingPacks"
           @cancel-job="cancelJob" @retry-job="retryJob" @discard-job="discardJob"
-          @enabled="setPackEnabled" @open-pack="openPack"
+          @enabled="setPackEnabled" @open-pack="openPack" @retry="refreshAll"
         />
       </div>
     </MotionTransition>
@@ -166,6 +166,12 @@ const statusLine = computed(() => {
   if (status.value?.state !== 'ready' || status.value.enabled !== true || !packsLoaded.value || !packs.value.length) return ''
   const count = packs.value.reduce((sum, row) => sum + (row.enabled === false ? 0 : Math.max(0, (row.entries ?? 0) - (row.disabled_entries ?? 0))), 0)
   return w('status', { count }, count)
+})
+
+/** Why there is nothing to list yet: the knowledge base is still starting, or could not. */
+const notReady = computed(() => {
+  if (status.value?.state === 'starting') return t('knowledge.startingHint')
+  return status.value?.state === 'unavailable' ? t('knowledge.unavailableHint') : ''
 })
 
 const hasBackgroundProgress = computed(() => {

@@ -37,6 +37,7 @@
     </div>
 
     <LoadingSpinner v-if="!entries.length && entriesLoading" :loading="true" :text="t('common.loading')" />
+    <ConsoleEmpty v-else-if="!entries.length && notReady" :text="notReady" data-testid="knowledge-not-ready" />
     <!-- Nothing found says which of the two it is: nothing there at all, or nothing that fits. -->
     <ConsoleEmpty v-else-if="!entries.length && (narrowed || offset > 0)" :text="w('entries.noMatch')" data-testid="knowledge-no-match">
       <el-button @click="showAll">{{ w('entries.clear') }}</el-button>
@@ -108,6 +109,8 @@ const props = defineProps<{
   hasMore: boolean
   /** The rows shown are those of a search or of one pack. */
   narrowed: boolean
+  /** Why there is nothing yet. */
+  notReady: string
 }>()
 const query = defineModel<string>('query', { required: true })
 const packFilter = defineModel<string>('packFilter', { required: true })

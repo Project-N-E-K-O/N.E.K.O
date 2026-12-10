@@ -51,7 +51,7 @@
           </template>
           <KnowledgePackRows :packs="packs.slice(0, SHOWN)" :pending-packs="pendingPacks" @enabled="(pack, on) => emit('pack-enabled', pack, on)" @open-pack="emit('open-pack', $event)" />
         </KnowledgeSection>
-        <ConsoleEmpty v-else-if="!packsLoading" :text="w('packs.empty')" :hint="w('packs.emptyHint')" data-testid="knowledge-empty">
+        <ConsoleEmpty v-else-if="packsLoaded" :text="w('packs.empty')" :hint="w('packs.emptyHint')" data-testid="knowledge-empty">
           <KnowledgeImportButton />
         </ConsoleEmpty>
       </template>
@@ -85,7 +85,7 @@ const props = defineProps<{
   status: KnowledgeStatus | null
   packs: KnowledgePack[]
   loading: boolean
-  packsLoading: boolean
+  packsLoaded: boolean
   savingEnabled: boolean
   pendingPacks: ReadonlySet<string>
 }>()

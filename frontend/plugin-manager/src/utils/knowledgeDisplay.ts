@@ -4,7 +4,6 @@ import {
   type KnowledgeDiagnosticQuery,
   type KnowledgeEntry,
   type KnowledgePackJob,
-  type KnowledgeVectorState,
 } from '@/api/knowledge'
 
 export type KnowledgeTagType = 'success' | 'info' | 'warning' | 'danger' | 'primary'
@@ -36,23 +35,6 @@ export function visibleDiagnosticQueries(
   showMisses: boolean,
 ): KnowledgeDiagnosticQuery[] {
   return showMisses ? [...queries] : queries.filter((query) => query.result !== 'miss')
-}
-
-export function vectorStateTagType(state: KnowledgeVectorState | string): KnowledgeTagType {
-  switch (state) {
-    // Reuse the pack's repair state instead of presenting an endless build.
-    case 'unavailable':
-      return 'danger'
-    case 'complete':
-      return 'success'
-    case 'building':
-      return 'primary'
-    case 'partial':
-      return 'warning'
-    default:
-      // none, waiting, paused, off
-      return 'info'
-  }
 }
 
 export function vectorProgressPercent(ready: unknown, total: unknown): number {
