@@ -598,8 +598,31 @@ def _resolve_hosted_tsx_relative_dependency(root: Path, from_path: Path, specifi
     return None
 
 
+_HOSTED_EXPR_PREFIX_PUNCT = frozenset({
+    "=", "=>", "(", "[", "{", ",", ":", ";", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">",
+})
+_HOSTED_JSX_PREFIX_PUNCT = _HOSTED_EXPR_PREFIX_PUNCT - {"<", ">"}
+_HOSTED_EXPR_PREFIX_KEYWORDS = frozenset({
+    "return", "throw", "case", "typeof", "void", "delete",
+    "await", "yield", "in", "instanceof", "new", "of", "else", "do",
+})
+
+
+def _hosted_is_identifier_start(value: str) -> bool:
+    return bool(value) and (value.isalpha() or value in {"_", "$"})
+
+
 def _hosted_is_identifier_char(value: str) -> bool:
-    return value.isalnum() or value in {"_", "$"}
+    return bool(value) and (value.isalnum() or value in {"_", "$"})
+
+
+def _hosted_read_identifier(source: str, index: int) -> tuple[str, int] | None:
+    if index >= len(source) or not _hosted_is_identifier_start(source[index]):
+        return None
+    end = index + 1
+    while end < len(source) and _hosted_is_identifier_char(source[end]):
+        end += 1
+    return source[index:end], end
 
 
 def _hosted_matches_keyword(source: str, index: int, keyword: str) -> bool:
@@ -611,26 +634,52 @@ def _hosted_matches_keyword(source: str, index: int, keyword: str) -> bool:
     return not _hosted_is_identifier_char(before) and not _hosted_is_identifier_char(after)
 
 
-def _hosted_skip_whitespace(source: str, index: int) -> int:
+def _hosted_skip_whitespace(source: str, index: int) -> tuple[int, bool]:
+    saw_newline = False
     while index < len(source) and source[index].isspace():
+        if source[index] in {"\n", "\r"}:
+            saw_newline = True
         index += 1
-    return index
+    return index, saw_newline
+
+
+def _hosted_skip_line_comment(source: str, index: int) -> int:
+    newline = source.find("\n", index + 2)
+    return len(source) if newline < 0 else newline + 1
+
+
+def _hosted_skip_block_comment(source: str, index: int) -> tuple[int, bool]:
+    end = source.find("*/", index + 2)
+    if end < 0:
+        segment = source[index + 2 :]
+        return len(source), ("\n" in segment or "\r" in segment)
+    segment = source[index + 2 : end]
+    return end + 2, ("\n" in segment or "\r" in segment)
 
 
 def _hosted_skip_trivia(source: str, index: int) -> int:
+    cursor, _ = _hosted_skip_trivia_with_newline(source, index)
+    return cursor
+
+
+def _hosted_skip_trivia_with_newline(source: str, index: int) -> tuple[int, bool]:
+    saw_newline = False
     while index < len(source):
-        index = _hosted_skip_whitespace(source, index)
+        index, ws_newline = _hosted_skip_whitespace(source, index)
+        saw_newline = saw_newline or ws_newline
         if index + 1 >= len(source) or source[index] != "/":
-            return index
+            return index, saw_newline
         next_char = source[index + 1]
         if next_char == "/":
             index = _hosted_skip_line_comment(source, index)
+            saw_newline = True
             continue
         if next_char == "*":
-            index = _hosted_skip_block_comment(source, index)
+            index, comment_newline = _hosted_skip_block_comment(source, index)
+            saw_newline = saw_newline or comment_newline
             continue
-        return index
-    return index
+        return index, saw_newline
+    return index, saw_newline
 
 
 def _hosted_skip_quoted(source: str, index: int) -> int:
@@ -648,6 +697,8 @@ def _hosted_skip_quoted(source: str, index: int) -> int:
 
 
 def _hosted_read_quoted(source: str, index: int) -> tuple[str, int] | None:
+    if index >= len(source) or source[index] not in {"'", '"'}:
+        return None
     quote = source[index]
     index += 1
     value: list[str] = []
@@ -665,46 +716,20 @@ def _hosted_read_quoted(source: str, index: int) -> tuple[str, int] | None:
     return None
 
 
-def _hosted_skip_line_comment(source: str, index: int) -> int:
-    newline = source.find("\n", index + 2)
-    return len(source) if newline < 0 else newline + 1
+def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
+    if prev_kind == "start":
+        return True
+    if prev_kind == "punct" and prev_text in _HOSTED_EXPR_PREFIX_PUNCT:
+        return True
+    return prev_kind == "keyword" and prev_text in _HOSTED_EXPR_PREFIX_KEYWORDS
 
 
-def _hosted_skip_block_comment(source: str, index: int) -> int:
-    end = source.find("*/", index + 2)
-    return len(source) if end < 0 else end + 2
-
-
-def _hosted_skip_template(source: str, index: int, *, scan_expressions: bool = False) -> int:
-    index += 1
-    while index < len(source):
-        char = source[index]
-        if char == "\\":
-            index += 2
-            continue
-        if scan_expressions and char == "$" and index + 1 < len(source) and source[index + 1] == "{":
-            index = _hosted_skip_jsx_expression(source, index + 1)
-            continue
-        index += 1
-        if char == "`":
-            break
-    return index
-
-
-def _hosted_previous_significant_char(source: str, index: int) -> str:
-    index -= 1
-    while index >= 0:
-        char = source[index]
-        if char.isspace():
-            index -= 1
-            continue
-        return char
-    return ""
-
-
-def _hosted_can_start_regex_literal(source: str, index: int) -> bool:
-    previous = _hosted_previous_significant_char(source, index)
-    return previous == "" or previous in "=([{,:!?&|^~+-*%<>;"
+def _hosted_can_start_jsx_element(prev_kind: str, prev_text: str) -> bool:
+    if prev_kind == "start":
+        return True
+    if prev_kind == "punct" and prev_text in _HOSTED_JSX_PREFIX_PUNCT:
+        return True
+    return prev_kind == "keyword" and prev_text in _HOSTED_EXPR_PREFIX_KEYWORDS
 
 
 def _hosted_skip_regex_literal(source: str, index: int) -> int:
@@ -732,112 +757,229 @@ def _hosted_skip_regex_literal(source: str, index: int) -> int:
     return index
 
 
-def _hosted_looks_like_jsx_start(source: str, index: int) -> bool:
-    if source[index] != "<" or index + 1 >= len(source):
-        return False
-    next_char = source[index + 1]
-    return next_char in {"/", ">"} or next_char.isalpha()
-
-
-def _hosted_skip_jsx_expression(source: str, index: int) -> int:
-    depth = 1
+def _hosted_skip_template(source: str, index: int, *, allow_jsx: bool) -> int:
     index += 1
-    while index < len(source) and depth > 0:
+    while index < len(source):
         char = source[index]
-        if char == "/" and index + 1 < len(source):
-            next_char = source[index + 1]
-            if next_char == "/":
-                index = _hosted_skip_line_comment(source, index)
-                continue
-            if next_char == "*":
-                index = _hosted_skip_block_comment(source, index)
-                continue
-            if _hosted_can_start_regex_literal(source, index):
-                index = _hosted_skip_regex_literal(source, index)
-                continue
-        if char in {"'", '"'}:
-            index = _hosted_skip_quoted(source, index)
+        if char == "\\":
+            index += 2
             continue
-        if char == "`":
-            index = _hosted_skip_template(source, index, scan_expressions=True)
+        if char == "$" and index + 1 < len(source) and source[index + 1] == "{":
+            index = _hosted_skip_balanced_braces(source, index + 1, allow_jsx=allow_jsx)
             continue
-        if _hosted_matches_keyword(source, index, "import") and _hosted_is_dynamic_import_call(source, index):
-            _hosted_raise_dynamic_import_unsupported()
-        if char == "<" and _hosted_looks_like_jsx_start(source, index):
-            index = _hosted_skip_jsx_element(source, index)
-            continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
         index += 1
+        if char == "`":
+            break
     return index
 
 
-def _hosted_skip_jsx_tag(source: str, index: int) -> tuple[int, bool, bool]:
-    closing = index + 1 < len(source) and source[index + 1] == "/"
-    index += 2 if closing else 1
-    while index < len(source):
-        char = source[index]
+def _hosted_read_jsx_tag_name(source: str, index: int) -> int | None:
+    ident = _hosted_read_identifier(source, index)
+    if ident is None:
+        return None
+    cursor = ident[1]
+    while cursor < len(source):
+        if source[cursor] == "-":
+            cursor += 1
+            while cursor < len(source) and (_hosted_is_identifier_char(source[cursor]) or source[cursor] == "-"):
+                cursor += 1
+            continue
+        if source[cursor] in {".", ":"}:
+            next_ident = _hosted_read_identifier(source, cursor + 1)
+            if next_ident is None:
+                return None
+            cursor = next_ident[1]
+            continue
+        break
+    return cursor
+
+
+def _hosted_looks_like_jsx_open_at_expr(source: str, index: int) -> bool:
+    """Distinguish `<Tag ...>` / `<>` at primary-expression position from `.tsx` generic arrows."""
+    if source[index : index + 1] != "<":
+        return False
+    cursor = _hosted_skip_trivia(source, index + 1)
+    if cursor >= len(source):
+        return False
+    if source[cursor] == ">":
+        return True
+    if source[cursor] == "/":
+        # A closing tag `</...>` cannot start a root primary expression in valid JSX.
+        return False
+    name_end = _hosted_read_jsx_tag_name(source, cursor)
+    if name_end is None:
+        return False
+    after_name = _hosted_skip_trivia(source, name_end)
+    if after_name >= len(source):
+        return False
+    # `.tsx` generic arrow functions write `<T,>(x: T) => x`, `<T = Foo>(...) => ...`,
+    # or `<T extends Foo>(...) => ...`. Valid JSX tags never put `,` or bare `=` right
+    # after the tag name, and an `extends` attribute in JSX requires `extends=...`.
+    if source[after_name] in {",", "="}:
+        return False
+    if _hosted_matches_keyword(source, after_name, "extends"):
+        after_extends = _hosted_skip_trivia(source, after_name + len("extends"))
+        if source[after_extends : after_extends + 1] != "=":
+            return False
+    return True
+
+
+def _hosted_skip_type_angle_args(source: str, index: int) -> int:
+    """Skip `<Row, Col>` type arguments on a generic JSX tag such as `<Table<Row> ...>`."""
+    angle_depth = 1
+    paren_depth = 0
+    cursor = index + 1
+    while cursor < len(source) and angle_depth > 0:
+        char = source[cursor]
+        if char == "/" and source[cursor + 1 : cursor + 2] == "/":
+            cursor = _hosted_skip_line_comment(source, cursor)
+            continue
+        if char == "/" and source[cursor + 1 : cursor + 2] == "*":
+            cursor, _ = _hosted_skip_block_comment(source, cursor)
+            continue
         if char in {"'", '"'}:
-            index = _hosted_skip_quoted(source, index)
+            cursor = _hosted_skip_quoted(source, cursor)
+            continue
+        if char == "`":
+            cursor = _hosted_skip_template(source, cursor, allow_jsx=False)
+            continue
+        if char in {"(", "[", "{"}:
+            paren_depth += 1
+        elif char in {")", "]", "}"}:
+            paren_depth = max(0, paren_depth - 1)
+        elif paren_depth == 0:
+            if char == "<":
+                angle_depth += 1
+            elif char == ">" and source[cursor - 1 : cursor] != "=":
+                angle_depth -= 1
+        cursor += 1
+    return cursor
+
+
+def _hosted_skip_jsx_tag(source: str, index: int, *, allow_jsx: bool) -> tuple[int, bool, bool]:
+    cursor = _hosted_skip_trivia(source, index + 1)
+    closing = cursor < len(source) and source[cursor] == "/"
+    if closing:
+        cursor = _hosted_skip_trivia(source, cursor + 1)
+    name_end = _hosted_read_jsx_tag_name(source, cursor)
+    if name_end is not None:
+        cursor = _hosted_skip_trivia(source, name_end)
+        if not closing and cursor < len(source) and source[cursor] == "<":
+            cursor = _hosted_skip_type_angle_args(source, cursor)
+    last_sig = ""
+    while cursor < len(source):
+        char = source[cursor]
+        if char.isspace():
+            cursor += 1
+            continue
+        if char == "/" and source[cursor + 1 : cursor + 2] == "/":
+            cursor = _hosted_skip_line_comment(source, cursor)
+            continue
+        if char == "/" and source[cursor + 1 : cursor + 2] == "*":
+            cursor, _ = _hosted_skip_block_comment(source, cursor)
+            continue
+        if char in {"'", '"'}:
+            # JSX attribute string literals do not use backslash escapes.
+            quote = char
+            end_quote = source.find(quote, cursor + 1)
+            cursor = len(source) if end_quote < 0 else end_quote + 1
+            last_sig = quote
             continue
         if char == "{":
-            index = _hosted_skip_jsx_expression(source, index)
+            cursor = _hosted_skip_balanced_braces(source, cursor, allow_jsx=allow_jsx)
+            last_sig = "}"
             continue
         if char == ">":
-            self_closing = index > 0 and source[index - 1] == "/"
-            return index + 1, closing, self_closing
-        index += 1
-    return index, closing, False
+            self_closing = (not closing) and last_sig == "/"
+            return cursor + 1, closing, self_closing
+        last_sig = char
+        cursor += 1
+    return cursor, closing, False
 
 
 def _hosted_skip_jsx_element(source: str, index: int) -> int:
-    depth = 0
-    while index < len(source):
-        char = source[index]
+    cursor, closing, self_closing = _hosted_skip_jsx_tag(source, index, allow_jsx=True)
+    if closing or self_closing:
+        return cursor
+    jsx_depth = 1
+    while cursor < len(source) and jsx_depth > 0:
+        char = source[cursor]
         if char == "{":
-            index = _hosted_skip_jsx_expression(source, index)
+            cursor = _hosted_skip_balanced_braces(source, cursor, allow_jsx=True)
             continue
-        if char == "<" and _hosted_looks_like_jsx_start(source, index):
-            index, closing, self_closing = _hosted_skip_jsx_tag(source, index)
-            if closing:
-                depth -= 1
-                if depth <= 0:
-                    return index
-            elif not self_closing:
-                depth += 1
-            continue
-        index += 1
-    return index
+        if char == "<":
+            probe = _hosted_skip_trivia(source, cursor + 1)
+            if probe < len(source) and (
+                source[probe] in {"/", ">"} or _hosted_is_identifier_start(source[probe])
+            ):
+                cursor, is_close, is_self = _hosted_skip_jsx_tag(source, cursor, allow_jsx=True)
+                if is_close:
+                    jsx_depth -= 1
+                elif not is_self:
+                    jsx_depth += 1
+                continue
+        cursor += 1
+    return cursor
 
 
-def _hosted_find_keyword_before_statement_end(source: str, index: int, keyword: str) -> int:
-    while index < len(source):
-        char = source[index]
-        if char == ";":
-            return -1
-        if char == "/" and index + 1 < len(source):
-            next_char = source[index + 1]
-            if next_char == "/":
-                index = _hosted_skip_line_comment(source, index)
-                continue
-            if next_char == "*":
-                index = _hosted_skip_block_comment(source, index)
-                continue
+def _hosted_skip_balanced_braces(source: str, index: int, *, allow_jsx: bool) -> int:
+    """Skip `{ ... }` (starting at `{`) using the full JS/TSX lexical state machine."""
+    brace_depth = 1
+    cursor = index + 1
+    prev_kind = "punct"
+    prev_text = "{"
+    while cursor < len(source) and brace_depth > 0:
+        cursor, _ = _hosted_skip_trivia_with_newline(source, cursor)
+        if cursor >= len(source):
+            break
+        char = source[cursor]
+        if char == "/" and _hosted_can_start_regex_literal(prev_kind, prev_text):
+            cursor = _hosted_skip_regex_literal(source, cursor)
+            prev_kind, prev_text = "literal", "/"
+            continue
         if char in {"'", '"'}:
-            index = _hosted_skip_quoted(source, index)
+            cursor = _hosted_skip_quoted(source, cursor)
+            prev_kind, prev_text = "literal", char
             continue
         if char == "`":
-            index = _hosted_skip_template(source, index, scan_expressions=True)
+            cursor = _hosted_skip_template(source, cursor, allow_jsx=allow_jsx)
+            prev_kind, prev_text = "literal", "`"
             continue
-        if char == "<" and _hosted_looks_like_jsx_start(source, index):
-            index = _hosted_skip_jsx_element(source, index)
+        if (
+            allow_jsx
+            and char == "<"
+            and _hosted_can_start_jsx_element(prev_kind, prev_text)
+            and _hosted_looks_like_jsx_open_at_expr(source, cursor)
+        ):
+            cursor = _hosted_skip_jsx_element(source, cursor)
+            prev_kind, prev_text = "literal", "<jsx>"
             continue
-        if _hosted_matches_keyword(source, index, keyword):
-            return index
-        index += 1
-    return -1
+        if char == "=" and source[cursor + 1 : cursor + 2] == ">":
+            cursor += 2
+            prev_kind, prev_text = "punct", "=>"
+            continue
+        if _hosted_is_identifier_start(char):
+            ident = _hosted_read_identifier(source, cursor)
+            assert ident is not None
+            word, cursor = ident
+            prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
+            prev_text = word
+            continue
+        if char.isdigit():
+            cursor += 1
+            while cursor < len(source) and (source[cursor].isalnum() or source[cursor] in {"_", "."}):
+                cursor += 1
+            prev_kind, prev_text = "literal", "0"
+            continue
+        if char == "{":
+            brace_depth += 1
+        elif char == "}":
+            brace_depth -= 1
+            if brace_depth == 0:
+                return cursor + 1
+        cursor += 1
+        prev_kind, prev_text = "punct", char
+    return cursor
 
 
 def _hosted_relative_specifier(value: str | None) -> str | None:
@@ -846,307 +988,340 @@ def _hosted_relative_specifier(value: str | None) -> str | None:
     return None
 
 
-def _hosted_named_bindings_have_runtime(raw_bindings: str) -> bool:
-    stripped = raw_bindings.strip()
-    if not (stripped.startswith("{") and stripped.endswith("}")):
-        return bool(stripped)
-    for item in stripped[1:-1].split(","):
-        if item.strip() and not _hosted_is_type_only_binding(item):
-            return True
-    return False
+def _hosted_is_type_only_named_item(raw_item: str) -> bool:
+    """Whether one `{ ... }` specifier item is an inline `type Foo` / `type Foo as Bar`.
 
-
-def _hosted_is_type_only_binding(raw_binding: str) -> bool:
-    # Mirror the frontend scanner's isTypeOnlyBinding so the server and the
-    # bundler agree: `type Foo` / `type Foo as Bar` / `type { ... }` / `type * as
-    # ns` are erased, but `type as kind` imports a value literally named `type`.
-    stripped = raw_binding.strip()
-    if re.match(r"type\s*\{", stripped):
-        return True
-    if re.fullmatch(r"type\s+\*\s+as\s+[A-Za-z_$][\w$]*", stripped):
-        return True
-    if re.match(r"type\s+[A-Za-z_$][\w$]*\s*,", stripped):
-        return True
-    return bool(re.fullmatch(r"type\s+[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?", stripped))
-
-
-def _hosted_import_is_type_only(raw_bindings: str) -> bool:
-    # Fully-erased imports only: `import type …` and named lists whose every
-    # binding is inline-type. Bare `import './x'` and empty `import {} from './x'`
-    # are runtime side-effect deps, not type-only.
-    bindings = raw_bindings.strip()
-    if not bindings:
+    `type` alone or `type as kind` imports/exports a runtime binding named `type`.
+    """
+    cursor = _hosted_skip_trivia(raw_item, 0)
+    if not _hosted_matches_keyword(raw_item, cursor, "type"):
         return False
-    if _hosted_is_type_only_binding(bindings):
-        return True
-    named_start = bindings.find("{")
-    if named_start < 0:
+    after_type = _hosted_skip_trivia(raw_item, cursor + len("type"))
+    if after_type >= len(raw_item):
         return False
-    if bindings[:named_start].strip().rstrip(",").strip():
+    if _hosted_matches_keyword(raw_item, after_type, "as"):
+        # `type as alias` (value named `type`), UNLESS followed by another `as`
+        # (`type as as alias` where the exported type itself is named `as`).
+        after_as = _hosted_skip_trivia(raw_item, after_type + len("as"))
+        ident = _hosted_read_identifier(raw_item, after_as)
+        if ident is None:
+            return False
+        trailing = _hosted_skip_trivia(raw_item, ident[1])
+        return _hosted_matches_keyword(raw_item, trailing, "as")
+    return True
+
+
+def _hosted_brace_list_is_type_only(source: str, open_brace: int, close_brace: int) -> bool:
+    """Return True iff `{ ... }` is non-empty and every specifier inside is inline `type ...`.
+
+    Empty `{}` (`import {} from './x'` / `export {} from './x'`) is a runtime
+    side-effect dependency, NOT type-only.
+    """
+    items: list[str] = []
+    cursor = open_brace + 1
+    item_start = cursor
+    while cursor < close_brace:
+        char = source[cursor]
+        if char == "/" and source[cursor + 1 : cursor + 2] == "/":
+            cursor = min(close_brace, _hosted_skip_line_comment(source, cursor))
+            continue
+        if char == "/" and source[cursor + 1 : cursor + 2] == "*":
+            end, _ = _hosted_skip_block_comment(source, cursor)
+            cursor = min(close_brace, end)
+            continue
+        if char in {"'", '"'}:
+            cursor = min(close_brace, _hosted_skip_quoted(source, cursor))
+            continue
+        if char == ",":
+            segment = source[item_start:cursor].strip()
+            if _hosted_skip_trivia(segment, 0) < len(segment):
+                items.append(segment)
+            cursor += 1
+            item_start = cursor
+            continue
+        cursor += 1
+    tail = source[item_start:close_brace].strip()
+    if _hosted_skip_trivia(tail, 0) < len(tail):
+        items.append(tail)
+    if not items:
         return False
-    inner = bindings[named_start:].strip()
-    if re.fullmatch(r"\{\s*\}", inner):
-        return False
-    return not _hosted_named_bindings_have_runtime(inner)
+    return all(_hosted_is_type_only_named_item(item) for item in items)
 
 
-def _hosted_raise_bare_import_unsupported(specifier: str) -> None:
-    raise ServerDomainError(
-        code="PLUGIN_UI_BARE_IMPORT_UNSUPPORTED",
-        message=(
-            f"Bare import '{specifier}' cannot resolve inside the surface iframe; "
-            "import only relative helpers and '@neko/plugin-ui'"
-        ),
-        status_code=400,
-        details={"specifier": specifier},
-    )
-
-
-def _hosted_is_dynamic_import_call(source: str, index: int) -> bool:
-    if _hosted_previous_significant_char(source, index) == ".":
-        return False
-    import_target = _hosted_skip_trivia(source, index + len("import"))
-    return import_target < len(source) and source[import_target] == "("
-
-
-def _hosted_classify_import_specifier(specifier: str | None) -> str | None:
-    # Relative → a bundled dependency. '@neko/plugin-ui' / 'neko:ui' → rewritten
-    # by the frontend, no dep. Any other bare/external module can't resolve inside
-    # the iframe and would leave a raw ESM import in the classic script — reject it
-    # (installed plugins reach this endpoint without running check-hosted-tsx).
-    if specifier is None:
-        return None
-    relative = _hosted_relative_specifier(specifier)
-    if relative is not None:
-        return relative
-    if specifier in {"@neko/plugin-ui", "neko:ui"}:
-        return None
-    _hosted_raise_bare_import_unsupported(specifier)
+def _hosted_find_closing_clause_brace(source: str, open_brace: int) -> int | None:
+    cursor = open_brace + 1
+    while cursor < len(source):
+        char = source[cursor]
+        if char == "/" and source[cursor + 1 : cursor + 2] == "/":
+            cursor = _hosted_skip_line_comment(source, cursor)
+            continue
+        if char == "/" and source[cursor + 1 : cursor + 2] == "*":
+            cursor, _ = _hosted_skip_block_comment(source, cursor)
+            continue
+        if char in {"'", '"'}:
+            cursor = _hosted_skip_quoted(source, cursor)
+            continue
+        if char == "}":
+            return cursor
+        cursor += 1
     return None
 
 
-def _hosted_import_specifier(source: str, index: int) -> str | None:
-    import_index = index
-    index = _hosted_skip_trivia(source, index + len("import"))
-    if _hosted_is_dynamic_import_call(source, import_index):
-        _hosted_raise_dynamic_import_unsupported()
-    if index >= len(source) or source[index] in {"(", "."}:
+def _hosted_read_from_specifier(source: str, index: int) -> tuple[str, int] | None:
+    cursor = _hosted_skip_trivia(source, index)
+    if not _hosted_matches_keyword(source, cursor, "from"):
         return None
-    if _hosted_matches_keyword(source, index, "type"):
-        # `import type { Foo } from './types'` is erased at runtime — no dep.
-        return None
-    if source[index] in {"'", '"'}:
-        # Bare `import './x'` runs for side effects — a runtime dependency.
-        read = _hosted_read_quoted(source, index)
-        return _hosted_classify_import_specifier(read[0] if read else None)
-    from_index = _hosted_find_keyword_before_statement_end(source, index, "from")
-    if from_index < 0:
-        return None
-    if _hosted_import_is_type_only(source[index:from_index]):
-        return None
-    specifier_index = _hosted_skip_trivia(source, from_index + len("from"))
-    if specifier_index >= len(source) or source[specifier_index] not in {"'", '"'}:
-        return None
-    read = _hosted_read_quoted(source, specifier_index)
-    return _hosted_classify_import_specifier(read[0] if read else None)
+    spec_index = _hosted_skip_trivia(source, cursor + len("from"))
+    return _hosted_read_quoted(source, spec_index)
 
 
-def _hosted_raise_dynamic_import_unsupported() -> None:
-    raise ServerDomainError(
-        code="PLUGIN_UI_DYNAMIC_IMPORT_UNSUPPORTED",
-        message="Dynamic import is not supported in hosted TSX",
-        status_code=400,
-    )
+def _hosted_read_import_dependency(source: str, import_index: int) -> tuple[str | None, int] | None:
+    """Parse a static `import` declaration at `import_index`, returning `(relative_dep, next_index)`."""
+    cursor = _hosted_skip_trivia(source, import_index + len("import"))
+    if cursor >= len(source) or source[cursor] in {"(", "."}:
+        return None
+    # 1. Bare side-effect import: `import './setup'`
+    if source[cursor] in {"'", '"'}:
+        quoted = _hosted_read_quoted(source, cursor)
+        if quoted is None:
+            return None
+        return _hosted_relative_specifier(quoted[0]), quoted[1]
+
+    # 2. Check `import type ...` vs default value binding literally named `type` (`import type from './x'`)
+    if _hosted_matches_keyword(source, cursor, "type"):
+        after_type = _hosted_skip_trivia(source, cursor + len("type"))
+        direct_from = _hosted_read_from_specifier(source, after_type)
+        if direct_from is not None:
+            return _hosted_relative_specifier(direct_from[0]), direct_from[1]
+        if after_type < len(source) and source[after_type] != ",":
+            # Type-only import (`import type Foo from ...`, `import type { ... } from ...`, `import type * as ns from ...`)
+            if source[after_type] == "{":
+                close_brace = _hosted_find_closing_clause_brace(source, after_type)
+                if close_brace is None:
+                    return None
+                from_spec = _hosted_read_from_specifier(source, close_brace + 1)
+                return (None, from_spec[1]) if from_spec is not None else None
+            if source[after_type] == "*":
+                after_star = _hosted_skip_trivia(source, after_type + 1)
+                if not _hosted_matches_keyword(source, after_star, "as"):
+                    return None
+                alias = _hosted_read_identifier(source, _hosted_skip_trivia(source, after_star + len("as")))
+                if alias is None:
+                    return None
+                from_spec = _hosted_read_from_specifier(source, alias[1])
+                return (None, from_spec[1]) if from_spec is not None else None
+            ident = _hosted_read_identifier(source, after_type)
+            if ident is not None:
+                from_spec = _hosted_read_from_specifier(source, ident[1])
+                if from_spec is not None:
+                    return None, from_spec[1]
+            return None
+
+    # 3. `import * as ns from './x'`
+    if source[cursor] == "*":
+        after_star = _hosted_skip_trivia(source, cursor + 1)
+        if not _hosted_matches_keyword(source, after_star, "as"):
+            return None
+        alias = _hosted_read_identifier(source, _hosted_skip_trivia(source, after_star + len("as")))
+        if alias is None:
+            return None
+        from_spec = _hosted_read_from_specifier(source, alias[1])
+        if from_spec is None:
+            return None
+        return _hosted_relative_specifier(from_spec[0]), from_spec[1]
+
+    # 4. `import { ... } from './x'`
+    if source[cursor] == "{":
+        close_brace = _hosted_find_closing_clause_brace(source, cursor)
+        if close_brace is None:
+            return None
+        from_spec = _hosted_read_from_specifier(source, close_brace + 1)
+        if from_spec is None:
+            return None
+        if _hosted_brace_list_is_type_only(source, cursor, close_brace):
+            return None, from_spec[1]
+        return _hosted_relative_specifier(from_spec[0]), from_spec[1]
+
+    # 5. `import DefaultName [ , (* as ns | { ... }) ] from './x'`
+    default_ident = _hosted_read_identifier(source, cursor)
+    if default_ident is None:
+        return None
+    after_default = _hosted_skip_trivia(source, default_ident[1])
+    if after_default < len(source) and source[after_default] == ",":
+        second = _hosted_skip_trivia(source, after_default + 1)
+        if second >= len(source):
+            return None
+        if source[second] == "*":
+            after_star = _hosted_skip_trivia(source, second + 1)
+            if not _hosted_matches_keyword(source, after_star, "as"):
+                return None
+            alias = _hosted_read_identifier(source, _hosted_skip_trivia(source, after_star + len("as")))
+            if alias is None:
+                return None
+            after_default = alias[1]
+        elif source[second] == "{":
+            close_brace = _hosted_find_closing_clause_brace(source, second)
+            if close_brace is None:
+                return None
+            after_default = close_brace + 1
+        else:
+            return None
+    from_spec = _hosted_read_from_specifier(source, after_default)
+    if from_spec is None:
+        return None
+    return _hosted_relative_specifier(from_spec[0]), from_spec[1]
 
 
-def _hosted_tsx_relative_import_specifiers(source: str) -> list[str]:
+def _hosted_read_reexport_dependency(source: str, export_index: int) -> tuple[str | None, int] | None:
+    """Parse an `export ... from` clause if present; return None for normal local exports."""
+    cursor = _hosted_skip_trivia(source, export_index + len("export"))
+    if cursor >= len(source):
+        return None
+
+    # `export type * [as ns] from './types'` or `export type { ... } [from './types']`
+    if _hosted_matches_keyword(source, cursor, "type"):
+        after_type = _hosted_skip_trivia(source, cursor + len("type"))
+        if after_type < len(source) and source[after_type] == "{":
+            close_brace = _hosted_find_closing_clause_brace(source, after_type)
+            if close_brace is None:
+                return None
+            from_spec = _hosted_read_from_specifier(source, close_brace + 1)
+            return None, (from_spec[1] if from_spec is not None else close_brace + 1)
+        if after_type < len(source) and source[after_type] == "*":
+            after_star = _hosted_skip_trivia(source, after_type + 1)
+            if _hosted_matches_keyword(source, after_star, "as"):
+                alias = _hosted_read_identifier(source, _hosted_skip_trivia(source, after_star + len("as")))
+                if alias is None:
+                    return None
+                after_star = alias[1]
+            from_spec = _hosted_read_from_specifier(source, after_star)
+            return (None, from_spec[1]) if from_spec is not None else None
+        return None
+
+    # `export * [as ns] from './sub'`
+    if source[cursor] == "*":
+        after_star = _hosted_skip_trivia(source, cursor + 1)
+        if _hosted_matches_keyword(source, after_star, "as"):
+            alias = _hosted_read_identifier(source, _hosted_skip_trivia(source, after_star + len("as")))
+            if alias is None:
+                return None
+            after_star = alias[1]
+        from_spec = _hosted_read_from_specifier(source, after_star)
+        if from_spec is None:
+            return None
+        return _hosted_relative_specifier(from_spec[0]), from_spec[1]
+
+    # `export { ... } [from './sub']`
+    if source[cursor] == "{":
+        close_brace = _hosted_find_closing_clause_brace(source, cursor)
+        if close_brace is None:
+            return None
+        from_spec = _hosted_read_from_specifier(source, close_brace + 1)
+        if from_spec is None:
+            return None, close_brace + 1
+        if _hosted_brace_list_is_type_only(source, cursor, close_brace):
+            return None, from_spec[1]
+        return _hosted_relative_specifier(from_spec[0]), from_spec[1]
+
+    return None
+
+
+def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = True) -> list[str]:
+    """Collect runtime relative module specifiers (`./*`, `../*`) from a hosted module.
+
+    Architectural boundary: the backend endpoint `/plugin/{id}/hosted-ui/source`
+    only discovers and reads relative plugin files within `plugin_root` (enforcing
+    path containment, cycle detection, and file/byte quotas). JS/TSX module and
+    syntax validation (bare package imports, dynamic `import()`, unsupported export
+    forms) is owned by the frontend Sucrase compiler and the offline TS AST gate,
+    preventing cross-language syntax-scanner drift.
+    """
     specifiers: list[str] = []
     index = 0
     depth = 0
+    prev_kind = "start"
+    prev_text = ""
     while index < len(source):
+        index, saw_newline = _hosted_skip_trivia_with_newline(source, index)
+        if index >= len(source):
+            break
         char = source[index]
-        if char == "/" and index + 1 < len(source):
-            next_char = source[index + 1]
-            if next_char == "/":
-                index = _hosted_skip_line_comment(source, index)
-                continue
-            if next_char == "*":
-                index = _hosted_skip_block_comment(source, index)
-                continue
-            if _hosted_can_start_regex_literal(source, index):
-                index = _hosted_skip_regex_literal(source, index)
-                continue
+        if char == "/" and _hosted_can_start_regex_literal(prev_kind, prev_text):
+            index = _hosted_skip_regex_literal(source, index)
+            prev_kind, prev_text = "literal", "/"
+            continue
         if char in {"'", '"'}:
             index = _hosted_skip_quoted(source, index)
+            prev_kind, prev_text = "literal", char
             continue
         if char == "`":
-            index = _hosted_skip_template(source, index, scan_expressions=True)
+            index = _hosted_skip_template(source, index, allow_jsx=allow_jsx)
+            prev_kind, prev_text = "literal", "`"
             continue
-        if char == "<" and _hosted_looks_like_jsx_start(source, index):
-            index = _hosted_skip_jsx_element(source, index)
-            continue
-        if char in {"(", "[", "{"}:
-            depth += 1
-            index += 1
-            continue
-        if char in {")", "]", "}"}:
-            depth = max(0, depth - 1)
-            index += 1
-            continue
-        specifier: str | None = None
         if (
-            _hosted_matches_keyword(source, index, "import")
-            and _hosted_is_dynamic_import_call(source, index)
+            allow_jsx
+            and char == "<"
+            and _hosted_can_start_jsx_element(prev_kind, prev_text)
+            and _hosted_looks_like_jsx_open_at_expr(source, index)
         ):
-            _hosted_raise_dynamic_import_unsupported()
-        if depth == 0 and _hosted_matches_keyword(source, index, "import"):
-            specifier = _hosted_import_specifier(source, index)
-            index += len("import")
-        else:
-            index += 1
-            continue
-        if specifier is not None:
-            specifiers.append(specifier)
-    return specifiers
-
-
-def _hosted_declaration_has_top_level_comma(source: str, index: int) -> bool:
-    depth = 0
-    while index < len(source):
-        char = source[index]
-        if char == "/" and source[index + 1 : index + 2] == "/":
-            index = _hosted_skip_line_comment(source, index)
-            continue
-        if char == "/" and source[index + 1 : index + 2] == "*":
-            index = _hosted_skip_block_comment(source, index)
-            continue
-        if char == "/" and _hosted_can_start_regex_literal(source, index):
-            index = _hosted_skip_regex_literal(source, index)
-            continue
-        if char in {"'", '"'}:
-            index = _hosted_skip_quoted(source, index)
-            continue
-        if char == "`":
-            index = _hosted_skip_template(source, index, scan_expressions=True)
-            continue
-        if char in {"(", "[", "{"}:
-            depth += 1
-            index += 1
-            continue
-        if char in {")", "]", "}"}:
-            if depth == 0:
-                return False
-            depth -= 1
-            index += 1
-            continue
-        if depth == 0 and char == ",":
-            return True
-        if depth == 0 and char in {";", "\n", "\r"}:
-            return False
-        index += 1
-    return False
-
-
-def _hosted_classify_export_rejection(source: str, index: int) -> str | None:
-    # Mirrors the frontend classifyHostedExportRejection so the server rejects the
-    # same unsupported export forms (installed plugins reach /hosted-ui/source
-    # without running check-hosted-tsx, and the bundler only strips simple
-    # declaration exports).
-    cursor = _hosted_skip_trivia(source, index + len("export"))
-    if _hosted_matches_keyword(source, cursor, "default"):
-        return None
-    if _hosted_matches_keyword(source, cursor, "interface"):
-        return None
-    if _hosted_matches_keyword(source, cursor, "type"):
-        after_type = _hosted_skip_trivia(source, cursor + len("type"))
-        if source[after_type : after_type + 1] == "*":
-            return "re-export (`export … from`) is not supported"
-        if source[after_type : after_type + 1] == "{":
-            if _hosted_find_keyword_before_statement_end(source, after_type, "from") >= 0:
-                return "re-export (`export … from`) is not supported"
-            return None
-        return None
-    if source[cursor : cursor + 1] == "*":
-        return "re-export (`export … from`) is not supported"
-    if source[cursor : cursor + 1] == "{":
-        if _hosted_find_keyword_before_statement_end(source, cursor, "from") >= 0:
-            return "re-export (`export … from`) is not supported"
-        return "`export { … }` lists are not supported"
-    if _hosted_matches_keyword(source, cursor, "enum"):
-        return "exported enums are not supported"
-    if _hosted_matches_keyword(source, cursor, "abstract"):
-        return "exported abstract classes are not supported"
-    if _hosted_matches_keyword(source, cursor, "namespace") or _hosted_matches_keyword(source, cursor, "module"):
-        return "exported namespaces are not supported"
-    kw_cursor = cursor
-    if _hosted_matches_keyword(source, kw_cursor, "async"):
-        kw_cursor = _hosted_skip_trivia(source, kw_cursor + len("async"))
-    if _hosted_matches_keyword(source, kw_cursor, "function"):
-        after_function = _hosted_skip_trivia(source, kw_cursor + len("function"))
-        if source[after_function : after_function + 1] == "*":
-            return "exported generator functions are not supported"
-        return None
-    if _hosted_matches_keyword(source, cursor, "class"):
-        return None
-    for keyword in ("const", "let", "var"):
-        if not _hosted_matches_keyword(source, cursor, keyword):
-            continue
-        after_keyword = _hosted_skip_trivia(source, cursor + len(keyword))
-        if keyword == "const" and _hosted_matches_keyword(source, after_keyword, "enum"):
-            return "exported enums are not supported"
-        if keyword != "const":
-            return "mutable exports (`export let`/`export var`) are not supported"
-        if source[after_keyword : after_keyword + 1] in {"{", "["}:
-            return "destructured exports are not supported"
-        if _hosted_declaration_has_top_level_comma(source, after_keyword):
-            return "multiple declarators in one `export const` are not supported"
-        return None
-    return None
-
-
-def _hosted_assert_export_contract(source: str) -> None:
-    depth = 0
-    index = 0
-    while index < len(source):
-        char = source[index]
-        if char == "/" and source[index + 1 : index + 2] == "/":
-            index = _hosted_skip_line_comment(source, index)
-            continue
-        if char == "/" and source[index + 1 : index + 2] == "*":
-            index = _hosted_skip_block_comment(source, index)
-            continue
-        if char == "/" and _hosted_can_start_regex_literal(source, index):
-            index = _hosted_skip_regex_literal(source, index)
-            continue
-        if char in {"'", '"'}:
-            index = _hosted_skip_quoted(source, index)
-            continue
-        if char == "`":
-            index = _hosted_skip_template(source, index, scan_expressions=True)
-            continue
-        if char == "<" and _hosted_looks_like_jsx_start(source, index):
             index = _hosted_skip_jsx_element(source, index)
+            prev_kind, prev_text = "literal", "<jsx>"
             continue
-        if depth == 0 and _hosted_matches_keyword(source, index, "export"):
-            reason = _hosted_classify_export_rejection(source, index)
-            if reason is not None:
-                raise ServerDomainError(
-                    code="PLUGIN_UI_EXPORT_UNSUPPORTED",
-                    message=f"Unsupported hosted TSX export: {reason}",
-                    status_code=400,
-                    details={"reason": reason},
-                )
-            index += len("export")
+
+        at_statement_start = depth == 0 and prev_text != "." and (
+            prev_kind == "start" or prev_text in {";", "}"} or saw_newline
+        )
+        if at_statement_start and _hosted_matches_keyword(source, index, "import"):
+            parsed = _hosted_read_import_dependency(source, index)
+            if parsed is not None:
+                specifier, index = parsed
+                if specifier is not None:
+                    specifiers.append(specifier)
+                prev_kind, prev_text = "punct", ";"
+                continue
+        if at_statement_start and _hosted_matches_keyword(source, index, "export"):
+            parsed = _hosted_read_reexport_dependency(source, index)
+            if parsed is not None:
+                specifier, index = parsed
+                if specifier is not None:
+                    specifiers.append(specifier)
+                prev_kind, prev_text = "punct", ";"
+                continue
+
+        if char == "=" and source[index + 1 : index + 2] == ">":
+            index += 2
+            prev_kind, prev_text = "punct", "=>"
             continue
-        if char in {"(", "[", "{"}:
+        if char == "{":
+            index = _hosted_skip_balanced_braces(source, index, allow_jsx=allow_jsx)
+            prev_kind, prev_text = "punct", "}"
+            continue
+        if char in {"(", "["}:
             depth += 1
             index += 1
+            prev_kind, prev_text = "punct", char
             continue
-        if char in {")", "]", "}"}:
+        if char in {")", "]"}:
             depth = max(0, depth - 1)
             index += 1
+            prev_kind, prev_text = "punct", char
+            continue
+        if _hosted_is_identifier_start(char):
+            ident = _hosted_read_identifier(source, index)
+            assert ident is not None
+            word, index = ident
+            prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
+            prev_text = word
+            continue
+        if char.isdigit():
+            index += 1
+            while index < len(source) and (source[index].isalnum() or source[index] in {"_", "."}):
+                index += 1
+            prev_kind, prev_text = "literal", "0"
             continue
         index += 1
+        prev_kind, prev_text = "punct", char
+    return specifiers
 
 
 def _load_hosted_tsx_dependencies_sync(
@@ -1214,10 +1389,10 @@ def _load_hosted_tsx_dependencies_sync(
 
     def visit(path: Path, *, count_bytes: bool = True) -> str:
         source = read_source(path, count_bytes=count_bytes)
-        _hosted_assert_export_contract(source)
+        allow_jsx = path.suffix.lower() in {".tsx", ".jsx"}
         visiting.append(path)
         try:
-            for specifier in _hosted_tsx_relative_import_specifiers(source):
+            for specifier in _hosted_tsx_relative_import_specifiers(source, allow_jsx=allow_jsx):
                 dependency_path = _resolve_hosted_tsx_relative_dependency(root, path, specifier)
                 if dependency_path is None:
                     raise ServerDomainError(
