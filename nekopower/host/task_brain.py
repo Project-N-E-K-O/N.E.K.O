@@ -842,7 +842,10 @@ class TaskBrain:
         if triage.kind == "answer" and targets:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
-            if is_permission and triage.choice is None:
+            if is_permission and (
+                triage.choice is None
+                or (triage.has_note and not request.grounding_user_text.strip())
+            ):
                 return Receipt(
                     kind="unclear_answer",
                     commissions=[target],

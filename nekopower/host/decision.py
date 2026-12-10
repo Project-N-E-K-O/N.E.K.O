@@ -174,7 +174,9 @@ class DecisionRequest:
     # Rendered task preferences for the fine selection (already within budget).
     preferences: str = ""
     # Un-stripped, un-truncated user utterance reserved for verbatim grounding
-    # and permission-note forwarding (never placed directly into LLM prompts).
+    # and permission-note forwarding (used as fallback ``user_text`` for
+    # ``_read_choice`` when ``user_text`` is empty and it fits within
+    # ``DISPATCH_USER_TEXT_MAX_TOKENS``).
     raw_user_text: str = ""
 
     @property
@@ -1348,7 +1350,10 @@ class LexicalDecisionModel:
                 for other_id, other in all_waiting.items():
                     if other_id != target.id:
                         elsewhere |= _offered(other.question() or {})
-                spoken = f"{request.user_text} {request.dispatch_text}".casefold()
+                # Use the dispatched answer text when present so an unrelated
+                # clause in the full user turn cannot mention another option
+                # and falsely disambiguate shared-option questions.
+                spoken = (request.dispatch_text if request.dispatch_text.strip() else request.user_text).casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}
                 # (Requests for approval all offer the same answers: which of
                 # them, the rule for several of those below asks.)
@@ -1380,7 +1385,10 @@ class LexicalDecisionModel:
                         DISPATCH_TEXT_MAX_TOKENS,
                         DISPATCH_USER_TEXT_MAX_TOKENS,
                     )
-                    from nekopower.host.task_agents.types import within_grounding_budget
+                    from nekopower.host.task_agents.types import (
+                        normalize_permission_note,
+                        within_grounding_budget,
+                    )
 
                     choice_request = request
                     primary_user_source = (
@@ -1389,7 +1397,11 @@ class LexicalDecisionModel:
                         else request.user_text
                     )
                     if primary_user_source.strip():
-                        if not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
+                        normalized_user_source = normalize_permission_note(primary_user_source)
+                        if not (
+                            within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS)
+                            and within_grounding_budget(normalized_user_source, DISPATCH_USER_TEXT_MAX_TOKENS)
+                        ):
                             return answered(target, None, calls=1)
                         if not request.user_text.strip() and request.raw_user_text.strip():
                             choice_request = replace(request, user_text=request.raw_user_text)
@@ -1397,6 +1409,10 @@ class LexicalDecisionModel:
                         if not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
                             return answered(target, None, calls=1)
                     choice, has_note = await self._read_choice(choice_request, target)
+                    if has_note and not primary_user_source.strip():
+                        # Fail closed when a note/constraint was flagged without
+                        # a raw user utterance to forward verbatim.
+                        return answered(target, None, calls=2)
                     return answered(target, choice, calls=2, has_note=has_note)
                 return answered(target, None)
         if does == "stop" and picked:
@@ -1543,7 +1559,10 @@ class LexicalDecisionModel:
         answers_it = said == "1" or (type(said) is int and said == 1)
         if not (answers_it and choice in ANSWER_CHOICES):
             return None, False
-        return choice, reading.get("has_note") is True
+        raw_has_note = reading.get("has_note")
+        if type(raw_has_note) is not bool:
+            return None, False
+        return choice, raw_has_note
 
     # -- first round ------------------------------------------------------
 

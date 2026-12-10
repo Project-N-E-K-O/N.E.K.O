@@ -2083,7 +2083,7 @@ async def test_an_answer_read_while_everything_was_stopped_is_not_given(server, 
 
     decisions = Reading()
     decisions.under_way = [{"does": "answer", "items": [1], "named": True}]
-    decisions.choices = [{"answers": 1, "choice": "once"}]
+    decisions.choices = [{"answers": 1, "choice": "once", "has_note": False}]
     host.brain._decision = LexicalDecisionModel(decisions)
     answered: list[str] = []
 
@@ -3379,19 +3379,24 @@ async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omission
     lines = [line for line in answer.text.splitlines() if line.strip()]
     shown_rows = [line for line in lines if line.startswith("- ")]
     assert 1 <= len(shown_rows) < 8
-    assert len(answer.commissions) == len(shown_rows)
+    shown_ids = [line.split("[", 1)[1].split("]", 1)[0] for line in shown_rows]
+    assert len(answer.commissions) == len(shown_ids)
+    assert all(c.id.startswith(short_id) for c, short_id in zip(answer.commissions, shown_ids))
+    assert len({c.id for c in answer.commissions}) == len(shown_ids)
     assert "abc123" in lines[0]
     expected_omitted = 9 - len(shown_rows)
     assert lines[-1] == QUERY_TEXTS["en"]["more"].format(count=expected_omitted)
     assert len(answer.text.splitlines()) == len(shown_rows) + 2
 
-    # With sufficient budget, all 8 capped rows render and QueryAnswer.commissions returns all 8.
+    # With sufficient budget, all 8 capped rows render and QueryAnswer.commissions returns all 8 in exact order.
     monkeypatch.setattr(settings, "QUERY_RESULT_MAX_TOKENS", 600)
     full_answer = await host.brain.query("", lanlan_name="Lan", lang="en", commission_id="abc123")
     full_lines = [line for line in full_answer.text.splitlines() if line.strip()]
     full_rows = [line for line in full_lines if line.startswith("- ")]
+    full_ids = [line.split("[", 1)[1].split("]", 1)[0] for line in full_rows]
     assert len(full_rows) == 8
     assert len(full_answer.commissions) == 8
+    assert all(c.id.startswith(short_id) for c, short_id in zip(full_answer.commissions, full_ids))
     assert full_lines[-1] == QUERY_TEXTS["en"]["more"].format(count=1)
 
 
@@ -3597,12 +3602,16 @@ async def test_ask_permission_forwards_verbatim_user_text_only_when_has_note_is_
 
     # 2. Approval with constraint (has_note=True) -> verbatim raw_user_text (CRLF normalized, spaces preserved).
     raw_constraint = "可以，但别删备份\r\n    保留  /tmp/keep  目录"
-    assert await run_ask("2", text="同意但保留备份", choice="once", user_text=raw_constraint, has_note=True) == "once"
-    assert len(told) == 1 and told[-1][1] == "可以，但别删备份\n    保留  /tmp/keep  目录"
+    from nekopower.host.task_agents.types import _PERMISSION_NOTE_PREFIX
 
-    # 3. Denial with alternative direction (has_note=True) -> returns "deny" and forwards verbatim raw utterance.
+    assert await run_ask("2", text="同意但保留备份", choice="once", user_text=raw_constraint, has_note=True) == "once"
+    assert len(told) == 1
+    assert told[-1][1] == f"{_PERMISSION_NOTE_PREFIX}可以，但别删备份\n    保留  /tmp/keep  目录"
+
+    # 3. Denial with alternative direction (has_note=True) -> returns "deny" and forwards framed verbatim raw utterance.
     assert await run_ask("3", text="别删了，改名吧", choice="deny", user_text="别删了，改名吧", has_note=True) == "deny"
-    assert len(told) == 2 and told[-1][1] == "别删了，改名吧"
+    assert len(told) == 2
+    assert told[-1][1] == f"{_PERMISSION_NOTE_PREFIX}别删了，改名吧"
 
     # 4. Button click (empty text, no user_text, has_note=False) -> no tell().
     assert await run_ask("4", text="", choice="once") == "once"
@@ -3752,4 +3761,52 @@ async def test_first_round_oversized_permission_reply_fails_closed(server, hosts
     assert receipt.kind == "unclear_answer"
     assert receipt.model_calls == 1
     assert answered == []
-    assert decisions.count("answer_choice") == 0
+    assert not decisions.choice_calls
+
+
+async def test_first_round_permission_note_without_raw_user_text_fails_closed(server, hosts, tmp_path, monkeypatch):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    question = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission(
+        "c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(question)
+    )
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+
+    class StubDecision:
+        async def triage(self, _req: DecisionRequest) -> Triage:
+            return Triage(kind="answer", targets=["c1"], choice="once", has_note=True, model_calls=2)
+
+    host.brain._decision = StubDecision()
+    answered: list[Any] = []
+
+    async def req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="可以，但保留备份",
+            user_text="",
+            raw_user_text="",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def ans(commission_id: str, text: str, **kwargs: Any) -> bool:
+        answered.append((commission_id, text, kwargs))
+        return True
+
+    monkeypatch.setattr(host.brain, "_request", req)
+    monkeypatch.setattr(host.brain, "answer", ans)
+
+    receipt = await host.brain._first_round("可以，但保留备份", "", "Lan", None, "zh", "dispatch")
+    assert receipt.kind == "unclear_answer"
+    assert receipt.model_calls == 2
+    assert answered == []

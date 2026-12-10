@@ -316,10 +316,10 @@ request for approval chose (``LexicalDecisionModel._read_choice``). The small mo
 task brain; the decision model may take it over (its answer is a few labels
 and numbers)."""
 
-UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 64
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 128
 """What that model may write: one line of JSON (what the sentence does, the
 numbers of the items, or a choice with ``has_note``), with headroom for a code
-fence or a stop of a dozen items."""
+fence or a stop across all ``UNDER_WAY_READ_ROWS`` items."""
 
 UNDER_WAY_READ_SECONDS = 6.0
 """How long it is read for. A reading that does not come by then, like one

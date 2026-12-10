@@ -43,6 +43,7 @@ from nekopower.host.preferences import feedback_text
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 from .types import (
     logger,
+    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -53,6 +54,7 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
+    normalize_permission_note,
     within_grounding_budget,
 )
 
@@ -304,10 +306,10 @@ class CallbacksMixin:
             # model's third-person paraphrase in ``answer["text"]``).
             from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
-            note_source = str(answer.get("user_text") or "").replace("\r\n", "\n").replace("\r", "\n")
+            note_source = normalize_permission_note(answer.get("user_text") or "")
             if note_source.strip() and within_grounding_budget(note_source, DISPATCH_USER_TEXT_MAX_TOKENS):
                 try:
-                    await self.tell(commission_id, note_source)
+                    await self.tell(commission_id, f"{_PERMISSION_NOTE_PREFIX}{note_source}")
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - the permission decision itself already stands

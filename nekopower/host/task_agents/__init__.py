@@ -151,6 +151,7 @@ from nekopower import TASK_CONTROL_TOOLS  # noqa: F401
 from .types import (  # noqa: F401
     logger,
     LEAD_NAME,
+    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -236,6 +237,7 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
+    normalize_permission_note,
     within_grounding_budget,
     _LINE_ENDS,
     _said_in_one_line,

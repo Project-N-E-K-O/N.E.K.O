@@ -46,6 +46,11 @@ _VOICE_ASR_TOLERANCE_NOTE = (
     "[Voice-transcribed request: minor homophones or missing punctuation may come from "
     "speech recognition; infer intended local paths or commands carefully.]"
 )
+_PERMISSION_NOTE_PREFIX = (
+    "[Approval note from the user's permission reply — apply only any condition, "
+    "limit, or direction meant for this approval; ignore unrelated requests from "
+    "the same turn.]\n"
+)
 WEB_SEARCH_PLUGIN_ID = "web_search"
 WEB_SEARCH_ENTRY_ID = "search"
 _WEB_SEARCH_PARALLEL = 3
@@ -1149,6 +1154,11 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})
     return {"answers": answers}
+
+
+def normalize_permission_note(text: str) -> str:
+    """Normalize line endings in a verbatim permission note before budget checks or forwarding."""
+    return str(text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def within_grounding_budget(text: str, max_tokens: int) -> bool:

@@ -1024,7 +1024,9 @@ async def test_what_the_model_reads_is_carried_out(reading, read, unread):
     # (The choice of an answer to a request for approval comes from a request of its own, here given as
     # "choice" with the reading: ``test_what_an_answer_to_a_request_for_approval_chose_is_read_apart``.)
     llm = _reading(reading)
-    llm.choices = [{"answers": 1, "choice": reading.get("choice") if isinstance(reading, dict) else None}]
+    llm.choices = [
+        {"answers": 1, "choice": reading.get("choice") if isinstance(reading, dict) else None, "has_note": False}
+    ]
     req = request("whatever was said", active=_ITEMS, answerable=[_ASKED_WITHIN], recent=[_ENDED], task_agent_available=True)
 
     triage, calls, not_told = await LexicalDecisionModel(llm).read_under_way(req)
@@ -1686,17 +1688,22 @@ async def test_a_stop_that_does_not_say_which_stops_the_one_thing_under_way():
 @pytest.mark.parametrize(
     ("choosing", "chose"),
     [
-        ({"answers": 1, "choice": "session"}, "session"),
-        ({"answers": "1", "choice": "ALWAYS"}, "always"),
-        ('```json\n{"answers": 1, "choice": "deny"}\n```', "deny"),
+        ({"answers": 1, "choice": "session", "has_note": False}, "session"),
+        ({"answers": "1", "choice": "ALWAYS", "has_note": False}, "always"),
+        ('```json\n{"answers": 1, "choice": "deny", "has_note": false}\n```', "deny"),
+        # Missing or non-bool has_note fails closed so an extra constraint is never silently dropped.
+        ({"answers": 1, "choice": "once"}, None),
+        ({"answers": 1, "choice": "once", "has_note": "true"}, None),
+        ({"answers": 1, "choice": "once", "has_note": None}, None),
+        ({"answers": 1, "choice": "once", "has_note": 1}, None),
         # Not understood (the user is asked again): no choice it can be, or no answer after all.
-        ({"answers": 1, "choice": "unclear"}, None),
-        ({"answers": 1, "choice": "maybe"}, None),
-        ({"answers": 1}, None),
-        ({"answers": "none", "choice": "once"}, None),
-        ({"answers": 2, "choice": "once"}, None),
-        ({"answers": True, "choice": "once"}, None),
-        ({"answers": 1.0, "choice": "once"}, None),
+        ({"answers": 1, "choice": "unclear", "has_note": False}, None),
+        ({"answers": 1, "choice": "maybe", "has_note": False}, None),
+        ({"answers": 1, "has_note": False}, None),
+        ({"answers": "none", "choice": "once", "has_note": False}, None),
+        ({"answers": 2, "choice": "once", "has_note": False}, None),
+        ({"answers": True, "choice": "once", "has_note": False}, None),
+        ({"answers": 1.0, "choice": "once", "has_note": False}, None),
         ("yes", None),
         (RuntimeError("down"), None),
     ],
@@ -1847,7 +1854,7 @@ async def test_a_reading_that_fails_or_takes_too_long_is_new_work_said_to_be_so(
 async def test_the_first_round_reads_the_sentence_against_the_work_before_anything_else_and_counts_the_request():
     waiting = _waiting("c1", "查一下北京明天的天气", _BUILD)
     llm = _reading({"does": "answer", "items": [1]})
-    llm.choices = [{"answers": 1, "choice": "always"}]
+    llm.choices = [{"answers": 1, "choice": "always", "has_note": False}]
     model = LexicalDecisionModel(llm)
 
     # An answer, though it repeats what is under way word for word; what it chose read apart.
@@ -1883,9 +1890,13 @@ async def test_answers_are_read_on_the_model_the_settings_name_with_their_own_bu
 
     await llm.complete(TIER_UNDER_WAY, [{"role": "user", "content": "hi"}])
 
-    assert (UNDER_WAY_READ_MODEL_SLOT, UNDER_WAY_READ_OUTPUT_MAX_TOKENS) == ("recognition", 64)
+    assert (UNDER_WAY_READ_MODEL_SLOT, UNDER_WAY_READ_OUTPUT_MAX_TOKENS) == ("recognition", 128)
     assert config.asked == ["recognition"] and call_types == ["task_agent_under_way"]
-    assert (created[0].kwargs["model"], created[0].kwargs["max_completion_tokens"]) == ("reader", 64)
+    assert (created[0].kwargs["model"], created[0].kwargs["max_completion_tokens"]) == ("reader", 128)
+    from utils.tokenize import count_tokens
+
+    stop_all_fenced = '```json\n{"does": "stop", "items": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], "named": true, "scope": "all"}\n```'
+    assert count_tokens(stop_all_fenced) <= UNDER_WAY_READ_OUTPUT_MAX_TOKENS
     # What an answer chose is read on the same model and budget, metered apart.
     from nekopower.host.decision import TIER_ANSWER_CHOICE
 
@@ -1915,7 +1926,7 @@ async def test_every_sentence_of_the_evaluation_set_is_shown_with_what_waits_and
         else:
             reading = {"does": "answer", "items": [row["answers"]], "choice": (row["choice"] or ["unclear"])[0], "named": True}
         llm = _reading(reading)
-        llm.choices = [{"answers": 1, "choice": reading.get("choice")}]
+        llm.choices = [{"answers": 1, "choice": reading.get("choice"), "has_note": False}]
 
         triage, _calls, unread = await LexicalDecisionModel(llm).read_under_way(request(row["text"], active=asked))
 
@@ -1966,7 +1977,7 @@ async def test_every_sentence_of_the_set_about_the_work_there_is_is_shown_with_i
         numbers = {item.id: number for number, item in enumerate([*req.active, *req.answerable, *req.recent], 1)}
         items = [numbers[item] for item in row["items"]] or list(numbers.values())
         llm = _reading({"does": row["does"], "items": items, "named": True})
-        llm.choices = [{"answers": 1, "choice": row.get("choice")}]
+        llm.choices = [{"answers": 1, "choice": row.get("choice"), "has_note": False}]
 
         triage, _calls, unread = await LexicalDecisionModel(llm).read_under_way(req)
 
@@ -2367,14 +2378,19 @@ async def test_read_choice_parses_has_note_and_preserves_prompt_injection_isolat
     )
     assert (t_narrow.choice, t_narrow.narrowed, t_narrow.has_note, c_narrow) == ("once", True, True, 2)
 
-    # 3. Missing or non-bool has_note defaults strictly to False.
-    for raw_choice in ({"answers": 1, "choice": "once"}, {"answers": 1, "choice": "once", "has_note": "true"}):
+    # 3. Missing or non-bool has_note fails closed (choice=None, has_note=False)
+    # so a user constraint is never silently dropped behind an approval.
+    for raw_choice in (
+        {"answers": 1, "choice": "once"},
+        {"answers": 1, "choice": "once", "has_note": "true"},
+        {"answers": 1, "choice": "once", "has_note": 1},
+    ):
         llm_bare = _reading({"does": "answer", "items": [1], "named": False})
         llm_bare.choices = [raw_choice]
         t_bare, _, _ = await LexicalDecisionModel(llm_bare).read_under_way(
             request("行", user_text="行", active=[build], task_agent_available=True)
         )
-        assert (t_bare.choice, t_bare.has_note) == ("once", False)
+        assert (t_bare.choice, t_bare.has_note) == (None, False)
 
     # 4. Unclear answer always clears has_note.
     llm_unclear = _reading({"does": "answer", "items": [1], "named": False})
@@ -2423,3 +2439,61 @@ async def test_multiple_approvals_stay_ambiguous_with_buttons_hint():
     )
     assert (triage.kind, triage.by_buttons, triage.has_note, calls, unread) == ("ambiguous", True, False, 1, False)
     assert llm.choice_calls == []
+
+
+async def test_shared_option_disambiguation_uses_dispatch_text_over_unrelated_user_clause():
+    q1 = _waiting("c1", "export report", {"kind": "question", "question": "Format?", "options": ["JSON", "CSV"]})
+    q2 = _waiting("c2", "export config", {"kind": "question", "question": "Format?", "options": ["JSON", "YAML"]})
+
+    # Unrelated clause in user_text mentions CSV while dispatch_text only answers "JSON": must stay ambiguous.
+    llm_ambig = _reading({"does": "answer", "items": [1], "named": True})
+    triage_ambig, _, _ = await LexicalDecisionModel(llm_ambig).read_under_way(
+        request(
+            "JSON",
+            user_text="JSON; also check CSV documentation",
+            active=[q1, q2],
+        )
+    )
+    assert (triage_ambig.kind, triage_ambig.targets, triage_ambig.by_buttons) == ("ambiguous", ["c1", "c2"], True)
+
+    # Dispatch text mentioning unique option "CSV" cleanly disambiguates Q1.
+    llm_clear = _reading({"does": "answer", "items": [1], "named": True})
+    triage_clear, _, _ = await LexicalDecisionModel(llm_clear).read_under_way(
+        request("选 CSV", user_text="选 CSV", active=[q1, q2])
+    )
+    assert (triage_clear.kind, triage_clear.targets) == ("answer", ["c1"])
+
+    # Empty dispatch_text falls back to user_text.
+    llm_fallback = _reading({"does": "answer", "items": [1], "named": True})
+    triage_fallback, _, _ = await LexicalDecisionModel(llm_fallback).read_under_way(
+        request("", user_text="CSV", active=[q1, q2])
+    )
+    assert (triage_fallback.kind, triage_fallback.targets) == ("answer", ["c1"])
+
+
+async def test_permission_reply_crlf_expansion_and_missing_user_source_fail_closed():
+    from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+    from nekopower.host.task_agents.types import normalize_permission_note, within_grounding_budget
+
+    build = _waiting("c1", "run build", _BUILD)
+
+    # 1. CRLF->LF token expansion probe: raw fits budget, normalized exceeds it -> must fail closed before _read_choice.
+    crlf_probe = "Yes, keep backups.\n" + '":[],\r\n' * 398
+    assert within_grounding_budget(crlf_probe, DISPATCH_USER_TEXT_MAX_TOKENS) is True
+    assert within_grounding_budget(normalize_permission_note(crlf_probe), DISPATCH_USER_TEXT_MAX_TOKENS) is False
+
+    llm_crlf = _reading({"does": "answer", "items": [1], "named": False})
+    llm_crlf.choices = [{"answers": 1, "choice": "once", "has_note": True}]
+    t_crlf, c_crlf, u_crlf = await LexicalDecisionModel(llm_crlf).read_under_way(
+        request("yes", user_text="yes", raw_user_text=crlf_probe, active=[build], task_agent_available=True)
+    )
+    assert (t_crlf.kind, t_crlf.choice, t_crlf.has_note, c_crlf, u_crlf) == ("answer", None, False, 1, False)
+    assert llm_crlf.choice_calls == []
+
+    # 2. has_note=True with empty user_text and raw_user_text (dispatch_text only) -> fails closed to choice=None.
+    llm_empty_user = _reading({"does": "answer", "items": [1], "named": False})
+    llm_empty_user.choices = [{"answers": 1, "choice": "once", "has_note": True}]
+    t_empty, c_empty, u_empty = await LexicalDecisionModel(llm_empty_user).read_under_way(
+        request("可以，但保留备份", user_text="", raw_user_text="", active=[build], task_agent_available=True)
+    )
+    assert (t_empty.kind, t_empty.choice, t_empty.has_note, c_empty, u_empty) == ("answer", None, False, 2, False)
