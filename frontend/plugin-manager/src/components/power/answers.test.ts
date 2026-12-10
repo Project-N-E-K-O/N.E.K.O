@@ -322,6 +322,19 @@ describe('the bubble beside a familiar that waits', () => {
     expect(opened).toBe(1)
   })
 
+  it('approves nothing with one click while the page is shown inside another page’s frame', async () => {
+    const top = Object.getOwnPropertyDescriptor(window, 'top')
+    Object.defineProperty(window, 'top', { configurable: true, get: () => ({}) })
+    try {
+      // Saying no stays; approving, and yes or no, take the whole question.
+      expect(shown((await bubble(permission())).container)).toEqual(['deny', 'bubble-answer'])
+      expect(shown((await bubble(confirmation)).container)).toEqual(['bubble-answer'])
+    } finally {
+      if (top) Object.defineProperty(window, 'top', top)
+      else delete (window as { top?: unknown }).top
+    }
+  })
+
   it('answers yes or no; anything else, a few options or words, is answered where the whole of it is shown', async () => {
     const answers: unknown[] = []
     let opened = 0

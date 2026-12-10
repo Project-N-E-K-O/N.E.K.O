@@ -20,7 +20,7 @@
           :disabled="held" :data-choice="option" @click="give({ choice: option })"
         >{{ choiceLabel(ask, option, t, te) }}</el-button>
       </template>
-      <template v-else-if="shape === 'confirmation'">
+      <template v-else-if="shape === 'confirmation' && quick">
         <el-button size="small" :disabled="held" data-confirm="no" @click="give(confirmation(false, ''))">{{ t('power.ask.confirm.no') }}</el-button>
         <el-button size="small" type="primary" :disabled="held" data-confirm="yes" @click="give(confirmation(true, ''))">{{ t('power.ask.confirm.yes') }}</el-button>
       </template>
@@ -52,17 +52,26 @@ const { t, te } = useI18n()
 
 // Saying no first, the approval last: the lit button at the end, as in every dialog.
 const QUICK_CHOICES = ['deny', 'once']
+// Shown inside another page's frame (the console is its own window; nothing of the app frames it):
+// approving takes the whole question, so one click lured onto the frame approves nothing.
+const framed = (() => {
+  try {
+    return window.self !== window.top
+  } catch {
+    return true
+  }
+})()
 const shape = computed(() => askShape(props.ask))
 const planApproval = computed(() => isPlanApprovalAsk(props.ask) || (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim().length > 0))
 // What must be read in full first (persisted schedules, changes to her own settings with
 // warnings, a plan) is never approved from here; saying no is.
 const quickChoices = computed(() => {
   const offered = askOptions(props.ask)
-  const blocked = blocksBubbleQuickApprove(props.ask) || planApproval.value
+  const blocked = blocksBubbleQuickApprove(props.ask) || planApproval.value || framed
   return QUICK_CHOICES.filter(option => offered.includes(option) && !(blocked && option !== 'deny'))
 })
 /** Whether it is answered here: an approval that may be given for this once, or a plain yes or no. */
-const quick = computed(() => (shape.value === 'permission' && quickChoices.value.includes('once')) || (shape.value === 'confirmation' && !planApproval.value))
+const quick = computed(() => (shape.value === 'permission' && quickChoices.value.includes('once')) || (shape.value === 'confirmation' && !planApproval.value && !framed))
 const line = computed(() => askSummary(props.ask, t, te, 120))
 const whole = computed(() => askWhole(props.ask)?.text ?? askLines(props.ask, t, te).join('\n'))
 const cwd = computed(() => (shape.value === 'permission' && typeof props.ask.detail?.cwd === 'string' ? props.ask.detail.cwd.trim() : ''))
