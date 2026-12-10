@@ -148,11 +148,14 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
     """
     default_exec_root: Path | None = None
     if state_root is not None and os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip():
-        default_exec_root = (
-            Path(state_root).expanduser().resolve().parent
-            / ".neko-plugin-installations"
-            / "plugins"
-        )
+        try:
+            default_exec_root = (
+                Path(state_root).expanduser().resolve().parent
+                / ".neko-plugin-installations"
+                / "plugins"
+            )
+        except (OSError, RuntimeError):
+            default_exec_root = None
     env_override = resolve_env_host_state_override(default_exec_root=default_exec_root)
     if env_override is not None:
         return env_override

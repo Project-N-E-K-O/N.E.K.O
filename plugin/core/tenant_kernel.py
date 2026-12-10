@@ -479,6 +479,7 @@ class TenantCommandKernel:
         )
         self._control_reply_executor = control_reply_executor
         self._log_prefix = log_prefix
+        self.unreported_exit_reason: str | None = None
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
         return self._execution_scope_fn() if self._execution_scope_fn is not None else nullcontext()
@@ -774,6 +775,7 @@ class TenantCommandKernel:
                         self._log_prefix,
                         self.plugin_id,
                     )
+                    self.unreported_exit_reason = "freeze_rollback_failed"
                     return False
                 self.logger.error(
                     "{} Freeze succeeded locally for plugin '{}' but reply delivery failed; "

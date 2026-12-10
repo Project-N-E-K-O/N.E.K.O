@@ -1897,26 +1897,73 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
             return orig_eff_fn(*args, **kwargs)
 
         main_tid = threading.get_ident()
-        monkeypatch.setattr(store, "effective_shared_host_enabled", _forbid_sync_eff)
-        res_env_blocked = await svc.set_shared_host_enabled(False, apply_now=True)
-        assert res_env_blocked["success"] is False
-        assert res_env_blocked["policy_shared_host_enabled"] is False
-        assert res_env_blocked["shared_host_enabled"] is True
-        assert res_env_blocked["env_overridden"] is True
-        assert res_env_blocked["superseded"] is False
-        assert res_env_blocked["remaining_shared_plugins"] == ["env_stuck_plug"]
-        assert all(tid != main_tid for tid in sync_eff_calls)
+        with monkeypatch.context() as mp_eff:
+            mp_eff.setattr(store, "effective_shared_host_enabled", _forbid_sync_eff)
+            res_env_blocked = await svc.set_shared_host_enabled(False, apply_now=True)
+            assert res_env_blocked["success"] is False
+            assert res_env_blocked["policy_shared_host_enabled"] is False
+            assert res_env_blocked["shared_host_enabled"] is True
+            assert res_env_blocked["env_overridden"] is True
+            assert res_env_blocked["superseded"] is False
+            assert res_env_blocked["remaining_shared_plugins"] == ["env_stuck_plug"]
+            assert all(tid != main_tid for tid in sync_eff_calls)
 
-        # Round 10 (4875744124): /overview also computes shared_host_enabled from snap + env
-        # without ever calling sync effective_shared_host_enabled on the HTTP event-loop thread.
-        shared_mgr.get_runtime_telemetry_snapshot = MagicMock(return_value={})
-        shared_mgr.pool_member_counts = MagicMock(return_value={})
-        shared_mgr.get_tenant_profile = MagicMock(return_value=None)
-        sync_eff_calls.clear()
-        overview = await svc.get_overview(refresh_telemetry=False)
-        assert overview["shared_host_enabled"] is True
-        assert overview["policy_shared_host_enabled"] is False
-        assert all(tid != main_tid for tid in sync_eff_calls)
+            # Round 10 (4875744124): /overview also computes shared_host_enabled from snap + env
+            # without ever calling sync effective_shared_host_enabled on the HTTP event-loop thread.
+            shared_mgr.get_runtime_telemetry_snapshot = MagicMock(return_value={})
+            shared_mgr.pool_member_counts = MagicMock(return_value={})
+            shared_mgr.get_tenant_profile = MagicMock(return_value=None)
+            sync_eff_calls.clear()
+            overview = await svc.get_overview(refresh_telemetry=False)
+            assert overview["shared_host_enabled"] is True
+            assert overview["policy_shared_host_enabled"] is False
+            assert all(tid != main_tid for tid in sync_eff_calls)
+
+        # Round 11 (4876072302): /overview evaluates every plugin against the exact same snap
+        # snapshot, so a concurrent policy mutation between asnapshot() and _evaluate_all_sync()
+        # cannot produce contradictory top-level vs per-plugin placement decisions.
+        monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
+        store.set_shared_host_enabled(True)
+        plug_dir = tmp_path / "ov_snap_plug"
+        plug_dir.mkdir(parents=True, exist_ok=True)
+        plug_cfg = plug_dir / "plugin.toml"
+        plug_cfg.write_text('[plugin]\nid = "ov_snap_plug"\nversion = "1.0.0"\nentry = "m:P"\n', encoding="utf-8")
+        (plug_dir / "m.py").write_text("class P:\n    pass\n", encoding="utf-8")
+        monkeypatch.setattr(
+            sched_mod,
+            "_snapshot_plugins_and_hosts_sync",
+            lambda: (
+                {
+                    "ov_snap_plug": {
+                        "name": "ov_snap_plug",
+                        "version": "1.0.0",
+                        "config_path": str(plug_cfg),
+                    }
+                },
+                {},
+            ),
+        )
+        orig_asnapshot = store.asnapshot
+
+        async def _mutating_asnapshot():
+            snap_before = await orig_asnapshot()
+            # Simulate concurrent disable landing right after asnapshot() returns!
+            store.set_shared_host_enabled(False)
+            return snap_before
+
+        monkeypatch.setattr(store, "asnapshot", _mutating_asnapshot)
+        real_resolve_p = svc.planner.resolve_placement
+        monkeypatch.setattr(
+            svc.planner,
+            "resolve_placement",
+            lambda pid, path, **kw: real_resolve_p(pid, path, install_channel="builtin", **kw),
+        )
+        ov_consistent = await svc.get_overview(refresh_telemetry=False)
+        assert ov_consistent["shared_host_enabled"] is True
+        assert ov_consistent["policy_shared_host_enabled"] is True
+        ov_rows = {row["plugin_id"]: row for row in ov_consistent["plugins"]}
+        assert ov_rows["ov_snap_plug"]["placement"]["isolation_mode"] == "shared"
+        assert ov_rows["ov_snap_plug"]["placement"]["reason_code"] != "shared_host_disabled"
     finally:
         lc_mod._hot_reload_failed.discard("retry_plug")
         lc_mod._hot_reload_failed.discard("offline_pending_plug")

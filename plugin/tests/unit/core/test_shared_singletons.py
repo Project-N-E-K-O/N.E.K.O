@@ -4834,11 +4834,8 @@ async def test_shared_runtime_coderabbit_round10_fixes(
 
         # 3b. When clear() returns Err (is_ok() == False), kernel exits (returns False)
         #     instead of resuming with an undeleted checkpoint on disk.
-        class _ErrClearPersistence:
-            async def clear(self):
-                return SimpleNamespace(is_ok=lambda: False, error="EACCES")
-
-        inst_err = SimpleNamespace(_state_persistence=_ErrClearPersistence())
+        clear_err_mock = AsyncMock(return_value=SimpleNamespace(is_ok=lambda: False, error="EACCES"))
+        inst_err = SimpleNamespace(_state_persistence=SimpleNamespace(clear=clear_err_mock))
         ctx_err = SimpleNamespace(_image_uploads_blocked=False)
         kernel_err = TenantCommandKernel(
             plugin_id="rb_err_plug",
@@ -4869,6 +4866,8 @@ async def test_shared_runtime_coderabbit_round10_fixes(
             timeout=1.5,
         )
         assert keep_err is False
+        assert clear_err_mock.await_count == 1
+        assert kernel_err.unreported_exit_reason == "freeze_rollback_failed"
     finally:
         hog_release.set()
         await hog_fut
@@ -4923,3 +4922,386 @@ async def test_shared_runtime_coderabbit_round10_fixes(
     finally:
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts.pop("r10_recover_plug", None)
+
+
+@pytest.mark.asyncio
+async def test_round11_review_6284489430_regressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6284489430 fixes:
+    1) Unreported FREEZE rollback failure emits TENANT_EXITED and host detaches/marks stopped;
+    2) _trigger_auto_demotion resolves host_instance_id from _unloading_tenants and skips
+       migration when no faulting host instance is tracked;
+    3) STOP_WORKER reply and run() stall-monitor teardown succeed under a saturated default executor;
+    4) reload_plugin(..., expected_host_instance_id=...) skips when offline even if _hot_reload_failed is set;
+    5) PoolUnavailableError(..., 'pool_generation_changed') triggers a single re-plan in start_plugin.
+    """
+    import concurrent.futures
+    import queue
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import (
+        PoolUnavailableError,
+        SharedHostManager,
+        SharedPluginHost,
+    )
+    from plugin.core.shared_worker import (
+        TENANT_EXITED_TYPE,
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+    )
+    from plugin.core.state import state
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.core.zmq_transport import CH_CMD, CH_RES, CH_STS
+    from plugin.server.application.plugins import lifecycle_service as lc_mod
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    # 1. Worker emits TENANT_EXITED on unreported FREEZE rollback failure; host detaches matching proxy.
+    store = TenantPolicyStore(path=tmp_path / "r11_state.json")
+    store.create_pool(pool_id="r11_pool", max_plugins=4)
+    mgr = SharedHostManager(policy_store=store)
+    pool = mgr.get_or_create_pool("r11_pool")
+    cfg = tmp_path / "r11_plugin.toml"
+    cfg.write_text('[plugin]\nid = "exit_plug"\nentry = "x:Y"\n', encoding="utf-8")
+
+    host_a = SharedPluginHost("exit_plug", "x:Y", cfg, pool_id="r11_pool", pool_manager=mgr)
+    host_a._pool = pool
+    host_a._loaded = True
+    host_a._worker_gen = 1
+    pool._worker_gen = 1
+    pool._process = MagicMock(is_alive=lambda: True, exitcode=None)
+    pool._control_transport = MagicMock()
+    pool._tenants["exit_plug"] = host_a
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["exit_plug"] = host_a
+
+    # Mismatched host_instance_id must be ignored.
+    pool._handle_tenant_exited_event(
+        {
+            "type": TENANT_EXITED_TYPE,
+            "plugin_id": "exit_plug",
+            "host_instance_id": "other-host-id",
+            "reason": "freeze_rollback_failed",
+        }
+    )
+    assert host_a.is_alive() is True
+    assert "exit_plug" in pool._tenants
+
+    # Matching host_instance_id revokes liveness, detaches tenant, and cleans state.plugin_hosts.
+    idle_scheduled = {"n": 0}
+    monkeypatch.setattr(
+        pool,
+        "_schedule_idle_worker_cleanup",
+        lambda: idle_scheduled.__setitem__("n", idle_scheduled["n"] + 1),
+    )
+    pool._handle_tenant_exited_event(
+        {
+            "type": TENANT_EXITED_TYPE,
+            "plugin_id": "exit_plug",
+            "host_instance_id": host_a._host_instance_id,
+            "reason": "freeze_rollback_failed",
+        }
+    )
+    await asyncio.sleep(0.02)
+    assert host_a.is_alive() is False
+    assert "exit_plug" not in pool._tenants
+    with state.acquire_plugin_hosts_read_lock():
+        assert "exit_plug" not in state.plugin_hosts
+    assert idle_scheduled["n"] == 1
+    host_a.transport.close()
+
+    # Worker-side _tenant_command_loop emits TENANT_EXITED when FREEZE reply+rollback fail.
+    status_sent: list[dict] = []
+
+    class _FakeStatusSender:
+        def put_nowait(self, payload):
+            status_sent.append(payload)
+
+    class _FakeResSender:
+        def put(self, payload, timeout=None):
+            del payload, timeout
+
+    class _FullResSender:
+        def put_nowait(self, payload):
+            del payload
+            raise queue.Full("full")
+
+        def put(self, payload, timeout=None):
+            del payload, timeout
+            raise queue.Full("full")
+
+    ctrl_transport = MagicMock()
+    ctrl_transport.channel_sender.side_effect = (
+        lambda ch: _FakeStatusSender() if ch == CH_STS else _FakeResSender()
+    )
+    multi = MultiPluginSystemAuditor()
+    worker_rt = _SharedWorkerRuntime(
+        pool_id="r11_pool",
+        control_transport=ctrl_transport,
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    t_transport = MagicMock()
+    t_transport.recv_downlink = AsyncMock(
+        side_effect=[(CH_CMD, {"type": "FREEZE", "req_id": "frz-exit-1"}), None]
+    )
+    clear_err = AsyncMock(return_value=SimpleNamespace(is_ok=lambda: False, error="EACCES"))
+    t_obj = _SharedPluginTenant(
+        plugin_id="exit_plug",
+        service_name="exit_plug",
+        entry_point="x:Y",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=SimpleNamespace(_image_uploads_blocked=False),
+        instance=SimpleNamespace(_state_persistence=SimpleNamespace(clear=clear_err)),
+        child_transport=t_transport,
+        res_sender=_FullResSender(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=["k"],
+        persist_mode="off",
+        executor=MagicMock(),
+        load_gen=7,
+        host_instance_id="host-exit-7",
+    )
+    worker_rt.tenants["exit_plug"] = t_obj
+    monkeypatch.setattr(worker_rt, "_start_cleanup_task", MagicMock())
+    monkeypatch.setattr("plugin.core.shared_worker._persist_plugin_state", AsyncMock(return_value=None))
+    try:
+        await asyncio.wait_for(worker_rt._tenant_command_loop(t_obj), timeout=2.0)
+        assert any(
+            ev.get("type") == TENANT_EXITED_TYPE
+            and ev.get("plugin_id") == "exit_plug"
+            and ev.get("host_instance_id") == "host-exit-7"
+            and ev.get("reason") == "freeze_rollback_failed"
+            for ev in status_sent
+        )
+    finally:
+        if worker_rt._control_reply_executor is not None:
+            worker_rt._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+        multi.close()
+
+    # 2. _trigger_auto_demotion binds unloading tenant's host_instance_id and skips unbound migration.
+    migrated: list[tuple[str, str, str | None]] = []
+
+    async def _track_migrate(pid: str, reason: str, *, host_instance_id: str | None = None) -> None:
+        migrated.append((pid, reason, host_instance_id))
+
+    mgr.set_migration_handler(_track_migrate)
+    host_unloading = SharedPluginHost("unload_plug", "x:Y", cfg, pool_id="r11_pool", pool_manager=mgr)
+    pool._unloading_tenants["unload_plug"] = host_unloading
+    try:
+        pool._trigger_auto_demotion(
+            "unload_plug",
+            reason_code="event_loop_blocking_demotion",
+            evidence={"duration_ms": 1500.0},
+            migrate_now=True,
+        )
+        for _ in range(40):
+            if migrated:
+                break
+            await asyncio.sleep(0.02)
+        assert migrated == [
+            ("unload_plug", "event_loop_blocking_demotion", host_unloading._host_instance_id)
+        ]
+
+        # When neither _tenants nor _unloading_tenants has the plugin, demotion still persists
+        # while migration handler is NOT invoked without a faulting host_instance_id.
+        migrated.clear()
+        pool._trigger_auto_demotion(
+            "gone_plug",
+            reason_code="event_loop_blocking_demotion",
+            evidence={"duration_ms": 1500.0},
+            migrate_now=True,
+        )
+        for _ in range(40):
+            if "gone_plug" in store.snapshot().watchdog_demotions:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.03)
+        assert "gone_plug" in store.snapshot().watchdog_demotions
+        assert migrated == []
+    finally:
+        pool._unloading_tenants.pop("unload_plug", None)
+        host_unloading.transport.close()
+
+    # 3. STOP_WORKER reply and run() stall-monitor teardown succeed while default executor is saturated.
+    loop = asyncio.get_running_loop()
+    prev_default_exec = getattr(loop, "_default_executor", None)
+    tiny_default = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="r11-hog")
+    hog_started = threading.Event()
+    hog_release = threading.Event()
+
+    def _hog() -> None:
+        hog_started.set()
+        hog_release.wait(timeout=5.0)
+
+    stop_replies: list[dict] = []
+
+    class _RecordingResSender:
+        def put(self, payload, timeout=None):
+            del timeout
+            stop_replies.append(payload)
+
+    run_ctrl_transport = MagicMock()
+    run_ctrl_transport.channel_sender.side_effect = (
+        lambda ch: _RecordingResSender() if ch == CH_RES else MagicMock()
+    )
+    run_ctrl_transport.recv_downlink = AsyncMock(
+        side_effect=[(CH_CMD, {"type": "STOP_WORKER", "req_id": "stop-sat-1", "timeout": 1.0})]
+    )
+    multi2 = MultiPluginSystemAuditor()
+    worker_run = _SharedWorkerRuntime(
+        pool_id="r11_stop_pool",
+        control_transport=run_ctrl_transport,
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi2,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    monkeypatch.setattr(worker_run, "install_shared_executor", lambda _lp: None)
+    monkeypatch.setattr(worker_run, "install_task_factory", lambda _lp: None)
+    hog_fut = None
+    try:
+        orig_recv = run_ctrl_transport.recv_downlink
+
+        async def _recv_after_hog(*, timeout_ms: int = 200):
+            nonlocal hog_fut
+            del timeout_ms
+            if hog_fut is None:
+                loop._default_executor = tiny_default  # type: ignore[attr-defined]
+                hog_fut = loop.run_in_executor(None, _hog)
+                for _ in range(100):
+                    if hog_started.is_set():
+                        break
+                    await asyncio.sleep(0.01)
+                assert hog_started.is_set()
+            return await orig_recv()
+
+        run_ctrl_transport.recv_downlink = _recv_after_hog
+        await asyncio.wait_for(worker_run.run(), timeout=2.0)
+        assert any(
+            rep.get("req_id") == "stop-sat-1" and rep.get("success") is True
+            for rep in stop_replies
+        )
+    finally:
+        hog_release.set()
+        if hog_fut is not None:
+            await hog_fut
+        loop._default_executor = prev_default_exec  # type: ignore[attr-defined]
+        tiny_default.shutdown(wait=True)
+        if worker_run._control_reply_executor is not None:
+            worker_run._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+        multi2.close()
+
+    # 4. Offline reload_plugin with expected_host_instance_id skips even if _hot_reload_failed is set.
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op_r11.lock"))
+    monkeypatch.setattr(
+        "plugin.server.application.plugin_project_commands.require_plugin_project_available",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._preflight_project_source",
+        AsyncMock(return_value=None),
+    )
+    lc = PluginLifecycleService()
+    start_mock = AsyncMock(return_value={"success": True, "skipped": False})
+    monkeypatch.setattr(lc, "start_plugin", start_mock)
+    lc_mod._hot_reload_failed.add("r11_offline_plug")
+    try:
+        res_offline = await lc.reload_plugin(
+            "r11_offline_plug",
+            only_if_running=True,
+            expected_host_instance_id="host-stale-A",
+        )
+        assert res_offline["skipped"] is True
+        assert res_offline["reason"] == "host_replaced"
+        assert start_mock.await_count == 0
+        assert "r11_offline_plug" in lc_mod._hot_reload_failed
+    finally:
+        lc_mod._hot_reload_failed.discard("r11_offline_plug")
+
+    # 5. PoolUnavailableError(..., 'pool_generation_changed') triggers re-plan in start_plugin.
+    plan_calls = {"n": 0}
+    replan_host = MagicMock()
+    replan_host.start = AsyncMock(return_value={"startup_error": None})
+    replan_host.is_alive = MagicMock(return_value=True)
+    replan_host.isolation_mode = "shared"
+    replan_host.pool_id = "r11_pool"
+    replan_host.process = SimpleNamespace(pid=12345, is_alive=lambda: True)
+    replan_host.comm_manager = MagicMock()
+    replan_host.comm_manager.wait_for_startup = AsyncMock(return_value=None)
+
+    first_host = MagicMock()
+    first_host.start = AsyncMock(
+        side_effect=PoolUnavailableError("r11_gen_plug", "r11_pool", "pool_generation_changed")
+    )
+
+    def _fake_create_host(**kwargs):
+        del kwargs
+        plan_calls["n"] += 1
+        return first_host if plan_calls["n"] == 1 else replan_host
+
+    gen_cfg = tmp_path / "r11_gen" / "plugin.toml"
+    gen_cfg.parent.mkdir(parents=True, exist_ok=True)
+    gen_cfg.write_text(
+        '[plugin]\nid = "r11_gen_plug"\nname = "R11 Gen"\nentry = "x:Y"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(lc_mod, "create_plugin_host", _fake_create_host)
+    monkeypatch.setattr(lc_mod, "_configure_plugin_host_before_start", AsyncMock(return_value=None))
+    monkeypatch.setattr(lc_mod, "_get_plugin_meta_sync", lambda _pid: None)
+    monkeypatch.setattr(lc_mod, "_get_plugin_config_path", lambda _pid: gen_cfg)
+    monkeypatch.setattr(
+        lc_mod,
+        "resolve_plugin_config_from_path",
+        lambda *args, **kwargs: {"effective_config": kwargs["base_config"], "warnings": []},
+    )
+    monkeypatch.setattr(lc_mod, "_resolve_plugin_id_conflict", lambda pid, *_a, **_kw: pid)
+    monkeypatch.setattr(lc_mod, "_find_missing_python_requirements", lambda *_a, **_kw: [])
+    monkeypatch.setattr(lc_mod, "reconcile_permission_source", lambda _pid: None)
+    monkeypatch.setattr(lc_mod, "install_isolated_plugin_metadata", lambda _pid, _meta: None)
+    monkeypatch.setattr(
+        lc_mod,
+        "scan_plugin_metadata_isolated",
+        lambda *a, **kw: SimpleNamespace(
+            entries_preview=[],
+            plugin_metadata={},
+            plugin_description="",
+            plugin_version="1.0.0",
+            plugin_name="R11 Gen",
+            plugin_author="",
+            ui_schema=None,
+            event_handlers={},
+        ),
+    )
+    monkeypatch.setattr(lc_mod, "_project_source_dir_sync", lambda _pid: None)
+    monkeypatch.setattr(lc_mod, "_resolve_bound_vendor_key_sync", lambda _pid, _p: None)
+    monkeypatch.setattr(lc_mod, "_set_plugin_runtime_metadata_sync", lambda *a, **kw: None)
+    monkeypatch.setattr(lc_mod, "emit_lifecycle_event", lambda _ev: None)
+    try:
+        res_replan = await PluginLifecycleService().start_plugin(
+            "r11_gen_plug",
+            refresh_registry=False,
+            persist_user_intent=False,
+        )
+        assert res_replan["success"] is True
+        assert plan_calls["n"] == 2
+        assert replan_host.start.await_count == 1
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("r11_gen_plug", None)
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop("r11_gen_plug", None)

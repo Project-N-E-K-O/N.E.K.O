@@ -35,6 +35,7 @@ from plugin.core.host import (
     _refresh_child_storage_layout_env,
 )
 from plugin.core.shared_worker import (
+    TENANT_EXITED_TYPE,
     WATCHDOG_EVENT_TYPE,
     WORKER_HEARTBEAT_TYPE,
     WORKER_READY_REQ_ID,
@@ -426,6 +427,7 @@ class SharedPluginHost(PluginHostBase):
 
             load_payload: dict[str, Any] = {
                 "plugin_id": self.plugin_id,
+                "host_instance_id": self._host_instance_id,
                 "entry_point": self.entry_point,
                 "config_path": str(self.config_path),
                 "downlink_endpoint": self.transport.downlink_endpoint,
@@ -1382,6 +1384,8 @@ class SharedWorkerPool:
                             self._last_lag_p95_ms = float(payload["p95_lag_ms"])
                 elif msg_type == WATCHDOG_EVENT_TYPE:
                     self._handle_watchdog_event(payload)
+                elif msg_type == TENANT_EXITED_TYPE:
+                    self._handle_tenant_exited_event(payload)
 
     async def _monitor_worker_process(self, proc: Any, *, worker_gen: int | None = None) -> None:
         while self._process is proc and not self._stopping_worker:
@@ -1481,6 +1485,78 @@ class SharedWorkerPool:
             _cleanup_if_still_idle(),
             name=f"shared-idle-cleanup:{self.pool_id}",
         )
+
+    def _handle_tenant_exited_event(self, payload: Mapping[str, Any]) -> None:
+        plugin_id = str(payload.get("plugin_id") or "").strip()
+        if not plugin_id:
+            return
+        expected_host_id = str(payload.get("host_instance_id") or "").strip() or None
+        reason = str(payload.get("reason") or "tenant_exited")
+        with self._tenants_lock:
+            host = self._tenants.get(plugin_id)
+            if host is None:
+                return
+            if expected_host_id is not None and host._host_instance_id != expected_host_id:
+                return
+            self._tenants.pop(plugin_id, None)
+            no_tenants = not self._tenants and not self._pending_admissions
+
+        self.logger.warning(
+            "Shared tenant '{}' exited unexpectedly in pool '{}' ({}); detaching host proxy",
+            plugin_id,
+            self.pool_id,
+            reason,
+        )
+        self.clear_cold_start_deadline(plugin_id, host._worker_gen)
+        host._startup_aborted = True
+        comm_manager = getattr(host, "comm_manager", None)
+        if comm_manager is not None:
+            reject_startup = getattr(comm_manager, "reject_startup_results", None)
+            if callable(reject_startup):
+                reject_startup()
+        host._mark_locally_stopped()
+        removed_from_state = False
+        with state.acquire_plugin_hosts_write_lock():
+            if state.plugin_hosts.get(plugin_id) is host:
+                state.plugin_hosts.pop(plugin_id, None)
+                removed_from_state = True
+        if removed_from_state:
+            state.remove_downlink_sender(plugin_id)
+
+        async def _cleanup_detached_host() -> None:
+            try:
+                if comm_manager is not None:
+                    shutdown_comm = getattr(comm_manager, "shutdown", None)
+                    if callable(shutdown_comm):
+                        await shutdown_comm(timeout=2.0)
+            except Exception:
+                pass
+            finally:
+                transport = getattr(host, "transport", None)
+                close_fn = getattr(transport, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            transport = getattr(host, "transport", None)
+            close_fn = getattr(transport, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+        else:
+            self._spawn_background_task(
+                _cleanup_detached_host(),
+                name=f"shared-tenant-exit-cleanup:{self.pool_id}:{plugin_id}",
+            )
+            if no_tenants:
+                self._schedule_idle_worker_cleanup()
 
     def _handle_watchdog_event(self, payload: dict[str, Any]) -> None:
         kind = str(payload.get("kind") or "soft_lag")
@@ -1583,6 +1659,11 @@ class SharedWorkerPool:
                 reason_code="event_loop_blocking_demotion",
                 evidence=evidence,
                 migrate_now=True,
+                host_instance_id=(
+                    getattr(active_host, "_host_instance_id", None)
+                    if active_host is not None
+                    else None
+                ),
             )
 
     def _can_auto_demote(self, plugin_id: str) -> bool:
@@ -1616,13 +1697,18 @@ class SharedWorkerPool:
         reason_code: DemotionReasonCode,
         evidence: dict[str, Any],
         migrate_now: bool,
+        host_instance_id: str | None = None,
     ) -> None:
         plugin_version, install_channel = self._resolve_tenant_identity(plugin_id)
-        with self._tenants_lock:
-            target_host = self._tenants.get(plugin_id)
-            target_host_instance_id = (
-                getattr(target_host, "_host_instance_id", None) if target_host is not None else None
-            )
+        target_host_instance_id = host_instance_id
+        if target_host_instance_id is None:
+            with self._tenants_lock:
+                target_host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
+                target_host_instance_id = (
+                    getattr(target_host, "_host_instance_id", None)
+                    if target_host is not None
+                    else None
+                )
 
         async def _persist_and_migrate() -> None:
             try:
@@ -1649,7 +1735,7 @@ class SharedWorkerPool:
                         event_code=reason_code,
                         metrics_summary=evidence,
                     )
-                if migrate_now:
+                if migrate_now and target_host_instance_id is not None:
                     handler = self._manager.get_migration_handler()
                     if handler is not None:
                         await _invoke_migration_handler(

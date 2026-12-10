@@ -124,6 +124,7 @@ from plugin.sdk.shared.permissions.runtime import PluginPermissions
 WORKER_READY_REQ_ID = "__shared_worker_ready__"
 WATCHDOG_EVENT_TYPE = "WATCHDOG_EVENT"
 WORKER_HEARTBEAT_TYPE = "WORKER_HEARTBEAT"
+TENANT_EXITED_TYPE = "TENANT_EXITED"
 
 _UI_CONTEXT_MIN_SENSIBLE_BUDGET = 0.05
 _WATCHDOG_PROBE_INTERVAL_SECONDS = 0.25
@@ -468,6 +469,7 @@ class _SharedPluginTenant:
     executor: EntryExecutor
     load_gen: int = 0
     watcher_gen: int = 0
+    host_instance_id: str | None = None
     auditor: SystemAuditor | None = None
     pending_downlink: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     run_tasks: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
@@ -566,6 +568,7 @@ class _SharedWorkerRuntime:
         self._active_sync_owner: tuple[str, str, float, bool] | None = None
         self._last_loop_heartbeat: float = time.perf_counter()
         self._stall_stop_event = threading.Event()
+        self._stall_done_event = threading.Event()
         self._stall_monitor_thread: threading.Thread | None = None
         self._shared_executor: _TenantTrackingThreadPoolExecutor | None = None
         self._control_reply_executor: concurrent.futures.ThreadPoolExecutor | None = None
@@ -883,68 +886,71 @@ class _SharedWorkerRuntime:
         last_reported_owner: tuple[str, str, float, bool] | None = None
         last_reported_hb: float = 0.0
         last_cold_start_ping: float = 0.0
-        while not self._stall_stop_event.wait(_WATCHDOG_PROBE_INTERVAL_SECONDS):
-            if self._shutdown_requested:
-                break
-            now = time.perf_counter()
-            owner = self._active_sync_owner
-            if owner is not None:
-                pid, handler, started, cold_start = owner
-                elapsed_ms = (now - started) * 1000.0
-                stall_threshold = (
-                    max(self.catastrophic_block_ms * 5.0, 15000.0)
-                    if cold_start
-                    else self.catastrophic_block_ms
-                )
-                if elapsed_ms >= stall_threshold and owner != last_reported_owner:
-                    last_reported_owner = owner
-                    self._emit_watchdog_event(
-                        kind="sustained_blocking",
-                        plugin_id=pid,
-                        handler=handler,
-                        duration_ms=elapsed_ms,
-                        loop_lag_ms=elapsed_ms,
-                        attributed=True,
-                        cold_start=cold_start,
+        try:
+            while not self._stall_stop_event.wait(_WATCHDOG_PROBE_INTERVAL_SECONDS):
+                if self._shutdown_requested:
+                    break
+                now = time.perf_counter()
+                owner = self._active_sync_owner
+                if owner is not None:
+                    pid, handler, started, cold_start = owner
+                    elapsed_ms = (now - started) * 1000.0
+                    stall_threshold = (
+                        max(self.catastrophic_block_ms * 5.0, 15000.0)
+                        if cold_start
+                        else self.catastrophic_block_ms
                     )
-                elif (
-                    cold_start
-                    and elapsed_ms >= 1000.0
-                    and elapsed_ms < stall_threshold
-                    and (now - last_cold_start_ping) >= 2.0
-                ):
-                    # Provide positive out-of-loop evidence to the host that the
-                    # current event-loop silence is legitimate cold-start sync work.
-                    last_cold_start_ping = now
-                    try:
-                        self.control_status_sender.put_nowait(
-                            {
-                                "type": WORKER_HEARTBEAT_TYPE,
-                                "pool_id": self.pool_id,
-                                "cold_start_active": True,
-                                "plugin_id": pid,
-                                "handler": str(handler)[:128],
-                                "timestamp": time.time(),
-                            }
+                    if elapsed_ms >= stall_threshold and owner != last_reported_owner:
+                        last_reported_owner = owner
+                        self._emit_watchdog_event(
+                            kind="sustained_blocking",
+                            plugin_id=pid,
+                            handler=handler,
+                            duration_ms=elapsed_ms,
+                            loop_lag_ms=elapsed_ms,
+                            attributed=True,
+                            cold_start=cold_start,
                         )
-                    except Exception:
-                        # Best-effort out-of-loop telemetry send.
-                        pass
-                continue
-            if self.tenants:
-                hb = self._last_loop_heartbeat
-                stall_ms = (now - hb) * 1000.0
-                threshold_ms = max(self.catastrophic_block_ms, 1500.0)
-                if stall_ms >= threshold_ms and hb != last_reported_hb:
-                    last_reported_hb = hb
-                    self._emit_watchdog_event(
-                        kind="loop_stall",
-                        plugin_id="",
-                        handler="event_loop",
-                        duration_ms=stall_ms,
-                        loop_lag_ms=stall_ms,
-                        attributed=False,
-                    )
+                    elif (
+                        cold_start
+                        and elapsed_ms >= 1000.0
+                        and elapsed_ms < stall_threshold
+                        and (now - last_cold_start_ping) >= 2.0
+                    ):
+                        # Provide positive out-of-loop evidence to the host that the
+                        # current event-loop silence is legitimate cold-start sync work.
+                        last_cold_start_ping = now
+                        try:
+                            self.control_status_sender.put_nowait(
+                                {
+                                    "type": WORKER_HEARTBEAT_TYPE,
+                                    "pool_id": self.pool_id,
+                                    "cold_start_active": True,
+                                    "plugin_id": pid,
+                                    "handler": str(handler)[:128],
+                                    "timestamp": time.time(),
+                                }
+                            )
+                        except Exception:
+                            # Best-effort out-of-loop telemetry send.
+                            pass
+                    continue
+                if self.tenants:
+                    hb = self._last_loop_heartbeat
+                    stall_ms = (now - hb) * 1000.0
+                    threshold_ms = max(self.catastrophic_block_ms, 1500.0)
+                    if stall_ms >= threshold_ms and hb != last_reported_hb:
+                        last_reported_hb = hb
+                        self._emit_watchdog_event(
+                            kind="loop_stall",
+                            plugin_id="",
+                            handler="event_loop",
+                            duration_ms=stall_ms,
+                            loop_lag_ms=stall_ms,
+                            attributed=False,
+                        )
+        finally:
+            self._stall_done_event.set()
 
     def _record_sync_block(
         self,
@@ -1466,6 +1472,7 @@ class _SharedWorkerRuntime:
                     executor=executor,
                     load_gen=load_gen,
                     watcher_gen=watcher_gen,
+                    host_instance_id=str(msg.get("host_instance_id") or "").strip() or None,
                     auditor=auditor,
                 )
                 rebuild_ui_context_map(
@@ -1861,6 +1868,26 @@ class _SharedWorkerRuntime:
                 # Self-initiated STOP or FREEZE exit: track cleanup task so a
                 # concurrent UNLOAD_PLUGIN waits for shutdown hooks to finish.
                 self._start_cleanup_task(tenant, run_shutdown_hook=True, timeout=5.0)
+            if kernel.unreported_exit_reason and not self._shutdown_requested:
+                exit_payload = {
+                    "type": TENANT_EXITED_TYPE,
+                    "plugin_id": tenant.plugin_id,
+                    "pool_id": self.pool_id,
+                    "load_gen": tenant.load_gen,
+                    "host_instance_id": tenant.host_instance_id,
+                    "reason": kernel.unreported_exit_reason,
+                }
+                try:
+                    self.control_status_sender.put_nowait(exit_payload)
+                except Exception:
+                    try:
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(
+                            self._get_control_reply_executor(),
+                            lambda: self.control_status_sender.put(exit_payload, timeout=2.0),
+                        )
+                    except Exception:
+                        pass
 
     def _start_cleanup_task(
         self,
@@ -2314,6 +2341,7 @@ class _SharedWorkerRuntime:
         notify_receiver_ready()
         self._last_loop_heartbeat = time.perf_counter()
         self._stall_stop_event.clear()
+        self._stall_done_event.clear()
         self._stall_monitor_thread = threading.Thread(
             target=self._loop_stall_monitor_worker,
             name="neko-shared-exec-watchdog",
@@ -2363,15 +2391,15 @@ class _SharedWorkerRuntime:
                     await self._unload_all_tenants(timeout=float(msg.get("timeout") or 5.0))
                     if req_id:
                         try:
-                            await asyncio.to_thread(
-                                self.control_res_sender.put,
-                                {
-                                    "req_id": req_id,
-                                    "success": True,
-                                    "data": {"stopped": True, "pool_id": self.pool_id},
-                                    "error": None,
-                                },
-                                timeout=5.0,
+                            stop_reply = {
+                                "req_id": req_id,
+                                "success": True,
+                                "data": {"stopped": True, "pool_id": self.pool_id},
+                                "error": None,
+                            }
+                            await loop.run_in_executor(
+                                self._get_control_reply_executor(),
+                                lambda: self.control_res_sender.put(stop_reply, timeout=5.0),
                             )
                         except Exception:
                             pass
@@ -2387,7 +2415,13 @@ class _SharedWorkerRuntime:
             self._shutdown_requested = True
             self._stall_stop_event.set()
             if self._stall_monitor_thread is not None and self._stall_monitor_thread.is_alive():
-                await asyncio.to_thread(self._stall_monitor_thread.join, 1.0)
+                stall_deadline = time.monotonic() + 1.0
+                while (
+                    self._stall_monitor_thread.is_alive()
+                    and not self._stall_done_event.is_set()
+                    and time.monotonic() < stall_deadline
+                ):
+                    await asyncio.sleep(0.02)
             self._stall_monitor_thread = None
             if self._watchdog_task is not None and not self._watchdog_task.done():
                 self._watchdog_task.cancel()
@@ -2533,6 +2567,7 @@ def _shared_worker_process_runner(
 
 
 __all__ = [
+    "TENANT_EXITED_TYPE",
     "WATCHDOG_EVENT_TYPE",
     "WORKER_HEARTBEAT_TYPE",
     "WORKER_READY_REQ_ID",

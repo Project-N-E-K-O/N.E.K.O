@@ -241,6 +241,7 @@ class RuntimeSchedulerService:
         *,
         member_counts: dict[str, int],
         verify_capability_revision: bool = False,
+        policy_snapshot: Any | None = None,
     ) -> dict[str, Any]:
         raw_cfg = meta.get("config_path")
         config_path = Path(str(raw_cfg)) if raw_cfg else None
@@ -284,6 +285,7 @@ class RuntimeSchedulerService:
             vendor_key=bound_vendor_key,
             capability_report=cap_report,
             pool_member_counts=member_counts,
+            policy_snapshot=policy_snapshot,
         )
         return {
             "plugin_id": plugin_id,
@@ -333,7 +335,12 @@ class RuntimeSchedulerService:
         def _evaluate_all_sync() -> list[dict[str, Any]]:
             rows: list[dict[str, Any]] = []
             for pid in sorted(plugins_map):
-                info = self._evaluate_plugin_sync(pid, plugins_map[pid], member_counts=member_counts)
+                info = self._evaluate_plugin_sync(
+                    pid,
+                    plugins_map[pid],
+                    member_counts=member_counts,
+                    policy_snapshot=snap,
+                )
                 host = hosts_map.get(pid)
                 running = host is not None and bool(getattr(host, "is_alive", lambda: False)())
                 override = snap.user_overrides.get(pid)

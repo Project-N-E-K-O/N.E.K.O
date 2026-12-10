@@ -1261,3 +1261,17 @@ def test_runtime_policy_path_override_treats_explicit_default_exec_root_as_defau
         encoding="utf-8",
     )
     assert store_dyn.exec_root_scope == compute_exec_root_scope(exec_a)
+
+    # 6. Unresolvable explicit state_root (e.g. symlink loop raising RuntimeError) must not
+    #    block explicit NEKO_PLUGIN_HOST_STATE_PATH + PLUGIN_CONFIG_ROOT resolution.
+    class _BrokenStateRootPath(type(tmp_path)):
+        def resolve(self, strict: bool = False):  # type: ignore[override]
+            raise RuntimeError("Symlink loop in explicit state_root")
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    p_broken, s_broken = hss.resolve_host_state_location(
+        state_root=_BrokenStateRootPath(state_root)
+    )
+    assert p_broken == explicit_state.resolve()
+    assert s_broken == DEFAULT_EXEC_ROOT_SCOPE

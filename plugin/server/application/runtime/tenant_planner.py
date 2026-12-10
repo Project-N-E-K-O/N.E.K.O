@@ -36,6 +36,7 @@ from plugin.server.infrastructure.tenant_policy import (
     MARKET_SHARED_POOL_ID,
     SHARED_MODE,
     MarketReputationRecord,
+    TenantPolicySnapshot,
     TenantPolicyStore,
     get_tenant_policy_store,
     is_shared_host_env_enabled,
@@ -541,6 +542,7 @@ def evaluate_shared_host_eligibility(
     reputation: MarketReputationRecord | None = None,
     capability_report: Mapping[str, Any] | None = None,
     policy_store: TenantPolicyStore | None = None,
+    policy_snapshot: TenantPolicySnapshot | None = None,
 ) -> EligibilityDecision:
     """Evaluate 1B technical eligibility and trust/reputation admission for ``plugin_id``."""
     cfg_path = Path(config_path).expanduser().resolve(strict=False)
@@ -651,8 +653,11 @@ def evaluate_shared_host_eligibility(
     channel = str(resolved_channel or "manual").strip().lower()
 
     store = policy_store or get_tenant_policy_store()
-    policy_snap_fn = getattr(store, "policy_snapshot", None)
-    snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
+    if policy_snapshot is not None:
+        snap = policy_snapshot
+    else:
+        policy_snap_fn = getattr(store, "policy_snapshot", None)
+        snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
     resolved_rep = reputation
     if resolved_rep is None and channel == "market":
         resolved_rep = store.resolve_market_reputation(
@@ -715,6 +720,7 @@ class TenantPlanner:
         reputation: MarketReputationRecord | None = None,
         capability_report: Mapping[str, Any] | None = None,
         pool_member_counts: Mapping[str, int] | None = None,
+        policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> PlacementDecision:
         store = self.policy_store
         eligibility = evaluate_shared_host_eligibility(
@@ -729,12 +735,16 @@ class TenantPlanner:
             reputation=reputation,
             capability_report=capability_report,
             policy_store=store,
+            policy_snapshot=policy_snapshot,
         )
         # Read a single fresh policy snapshot AFTER the filesystem/AST scan so
         # concurrent assignment, switch, pool, or demotion updates committed
         # during the scan are reflected consistently in placement.
-        policy_snap_fn = getattr(store, "policy_snapshot", None)
-        snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
+        if policy_snapshot is not None:
+            snap = policy_snapshot
+        else:
+            policy_snap_fn = getattr(store, "policy_snapshot", None)
+            snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
         demotion_rec = snap.watchdog_demotions.get(plugin_id)
         active_demotion = None
         if demotion_rec is not None:
