@@ -1515,6 +1515,10 @@ class DesktopChatSyncRuntime:
             if before_send is not None:
                 await before_send()
             binding = await asyncio.to_thread(self._activate, prepared, receipt.get("bindingId"), fingerprint, writer_epoch)
+            # A chat-only host may expose busy state without a local character-card adapter.
+            seed = getattr(self.profiles.adapter, "seed_default_version", None)
+            if not prepared["binding_id"] and seed is not None:
+                await seed(character_uid, binding["binding_id"], self.profiles.store)
             await self._recover_originals()
             self.wake_scheduler()
             return binding
@@ -1909,13 +1913,15 @@ async def close_desktop_chat_sync_runtimes() -> None:
 
 
 async def queue_default_prompt_version(config_manager, uid, version):
-    """Only the role's enabled device grant may publish this explicit choice."""
+    """Retain a bound choice locally and wake transport only while its grant is enabled."""
     if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
         return
     runtime = await get_desktop_chat_sync_runtime(config_manager)
     binding = await asyncio.to_thread(runtime.state.binding, uid)
-    if binding and binding["enabled"] and binding["binding_id"]:
+    if binding and binding["binding_id"]:
         await asyncio.to_thread(runtime.profiles.store.queue_default_version, binding["binding_id"], version)
+        if not binding["enabled"]:
+            return  # A paused grant retains the latest tap without sending it.
         domain = ChatDomain(binding["owner_id"], uid).key()
         await asyncio.to_thread(runtime.scheduler.request_check, domain, "profile")
         runtime.wake_scheduler()

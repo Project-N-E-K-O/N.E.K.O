@@ -1868,3 +1868,95 @@ async def test_version_only_roundtrip_on_a_custom_role_keeps_profile_and_active_
     assert _resolve_character_prompt_version(saved) == "v1"
     assert await adapter.read(UID) == original
     assert config.data["猫娘"]["Other"]["_reserved"] == {"character_uid": "b" * 32}
+
+
+@pytest.mark.asyncio
+async def test_mobile_role_setting_reaches_both_desktop_prompt_versions(tmp_path, config, monkeypatch):
+    from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+    from config.prompts.prompts_chara import get_lanlan_prompt
+
+    # A regular mobile editor saves its background in systemPrompt, without separate fields.
+    setting = "I restore silver postcards at a lighthouse."
+    profile = {**PROFILE, "name": "Clara", "systemPrompt": setting, "fields": []}
+    config.data["猫娘"].pop("Synthetic")
+    adapter = DesktopProfileAdapter(config)
+    monkeypatch.setattr("utils.api_config_loader.get_new_character_default_voice_id", lambda: "local")
+
+    async def commit(fn, *args):
+        return fn(*args)
+
+    await adapter.import_new(UID, profile, commit)
+    store = ProfileStore(tmp_path / "selector.sqlite")
+    for version in ("v2", "v1"):
+        await adapter.sync_default_version(UID, "grant", store, AsyncMock(return_value={"defaultPromptVersion": version}), commit)
+        prompt = _resolve_effective_character_prompt(config.data["猫娘"]["Clara"])
+        assert prompt == get_lanlan_prompt(version=version) + "\n\n" + setting
+        assert await adapter.read(UID) == profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [404, 503, {}, {"defaultPromptVersion": "v2"}])
+async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_profile(tmp_path, config, response):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        binding = runtime.state.binding(UID)
+        key = binding["binding_id"]
+        runtime.profiles.store.queue_default_version(key, "v1")
+        original = service.request
+
+        async def older(request):
+            if request.url.path.endswith("/default-prompt-version"):
+                return httpx.Response(response, json={}) if isinstance(response, int) else httpx.Response(200, json=response)
+            return await original(request)
+
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(older))
+        local = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, local["local_hash"], 0)
+        await runtime.profiles.step(UID, manual=True)
+        assert service.head["profile"] == local["local"]
+        assert runtime.profiles.store.pending_default_version(key) == "v1"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_unbound_and_paused_version_choices_publish_only_after_consent(tmp_path, config, monkeypatch):
+    from services.chat_sync.runtime import queue_default_prompt_version
+
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    config.app_docs_dir = tmp_path
+    runtime, service, _ = await bound(tmp_path, config)
+    monkeypatch.setattr("services.chat_sync.runtime.get_desktop_chat_sync_runtime", AsyncMock(return_value=runtime))
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v1"
+        await runtime.pause(UID)
+        await queue_default_prompt_version(config, UID, "v2")
+        assert service.versions[path] == "v1"
+        await runtime.enable(UID, "Synthetic")
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions[path] == "v2"
+        assert not any(r.method == "PUT" for r in service.profile_requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_field", ["x" * 65537, {"structured": "value"}], ids=["oversized", "structured"])
+async def test_invalid_local_profile_keeps_subsequent_version_polls_eligible(tmp_path, config, bad_field):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        key = runtime.state.binding(UID)["binding_id"]
+        config.data["猫娘"]["Synthetic"]["背景"] = bad_field
+        for version in ("v1", "v2"):
+            runtime.profiles.store.queue_default_version(key, version)
+            with pytest.raises(ValueError, match="invalid_character_profile|character_profile_unsupported_value"):
+                await runtime.profiles.step(UID, manual=True)
+            assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == version
+        del config.data["猫娘"]["Synthetic"]["背景"]
+        await runtime.profiles.step(UID, manual=True)
+        assert service.profile_requests
+    finally:
+        await runtime.close()

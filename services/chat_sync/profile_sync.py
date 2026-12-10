@@ -22,6 +22,10 @@ from utils.config_manager.reserved_schema import get_character_uid
 from utils.config_manager.persona_payload import _is_default_yui_character
 
 
+class LocalProfileExportError(ValueError):
+    """Invalid local card bytes can be corrected without reauthorizing the grant."""
+
+
 def _canonical(value):
     """Keep pending operation bytes fixed across response loss and process restarts."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -220,9 +224,10 @@ class ProfileStore:
         conn.execute("PRAGMA synchronous=FULL")
         return conn
 
-    def queue_default_version(self, binding, version):
+    def queue_default_version(self, binding, version, *, first=False):
         with closing(self._connect()) as conn, conn:
-            conn.execute("INSERT OR REPLACE INTO pending_default_version VALUES (?, ?)", (binding, version))
+            operation = "IGNORE" if first else "REPLACE"
+            conn.execute(f"INSERT OR {operation} INTO pending_default_version VALUES (?, ?)", (binding, version))
 
     def pending_default_version(self, binding):
         with closing(self._connect()) as conn:
@@ -404,6 +409,17 @@ class DesktopProfileAdapter:
                 return export_profile(name, raw)
         raise ValueError("chat_sync_character_not_found")
 
+    async def seed_default_version(self, uid, binding_id, store):
+        """Carry a pre-binding local selection into its first authorized grant."""
+        from utils.config_manager import get_reserved
+        characters = await self.config.aload_characters()
+        for raw in characters.get("猫娘", {}).values():
+            if isinstance(raw, dict) and get_character_uid(raw) == uid:
+                version = get_reserved(raw, "default_prompt_version")
+                if version in ("v1", "v2"):
+                    await asyncio.to_thread(store.queue_default_version, binding_id, version, first=True)
+                break
+
     async def sync_default_version(self, uid, binding_id, store, request, commit):
         """Update only the base selector. An active preset or call keeps its own prompt."""
         from utils.character_memory import character_config_mutation_lock
@@ -417,13 +433,20 @@ class DesktopProfileAdapter:
 
         path = f"/prototype/chat-sync/characters/{uid}/default-prompt-version"
         pending = await asyncio.to_thread(store.pending_default_version, binding_id)
-        reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
+        try:
+            reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
+        except ValueError as error:
+            # Defer only a failed selector response. Auth and rate limits still apply to the grant.
+            status = getattr(error, "status_code", 0)
+            if status == 404 or 500 <= status < 600 or str(error) == "invalid_chat_sync_response":
+                return
+            raise
         if not isinstance(reply, dict) or "defaultPromptVersion" not in reply or reply["defaultPromptVersion"] not in (None, "v1", "v2"):
-            raise ValueError("invalid_character_profile_response")
+            return  # Keep the pending choice and continue the independent profile transfer.
         version = reply["defaultPromptVersion"]
         if pending:
             if version != pending:
-                raise ValueError("invalid_character_profile_response")
+                return
             await commit(store.acknowledge_default_version, binding_id, pending)
         elif version is not None:
             async with character_config_mutation_lock:
@@ -640,7 +663,12 @@ class DesktopProfileSync:
             raise ValueError("chat_sync_not_bound")
         from services.chat_sync.ledger import ChatDomain
         domain = ChatDomain(binding["owner_id"], uid).key()
-        profile = await self.adapter.read(uid)
+        try:
+            profile = await self.adapter.read(uid)
+        except ValueError as exc:
+            if str(exc) in {"invalid_character_profile", "character_profile_unsupported_value"}:
+                raise LocalProfileExportError(str(exc)) from exc
+            raise
         return await asyncio.to_thread(self.store.observe, domain, profile)
 
     async def approve(self, uid, local_hash, revision, *, resolve=False):
@@ -854,6 +882,10 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_retry_later")
                 await asyncio.to_thread(scheduler.success, state["domain"], "profile")
                 return await asyncio.to_thread(self.store.status, state["domain"])
+            except LocalProfileExportError:
+                # The selector already ran. Keep normal polling and explicit version taps eligible.
+                await asyncio.to_thread(scheduler.success, domain, "profile", pending=True)
+                raise
             except (ValueError, OSError) as exc:
                 await asyncio.to_thread(scheduler.failure, domain, "profile", binding["generation"], presence, exc)
                 raise

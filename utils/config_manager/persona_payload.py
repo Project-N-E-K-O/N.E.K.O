@@ -616,10 +616,6 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
             return get_lanlan_prompt()
         return get_lanlan_prompt(None, prompt_version)
 
-    # An explicit switch selects a shipped frame. Character fields are assembled separately.
-    if not _get_persona_override(character_payload) and get_reserved(character_payload, "default_prompt_version") in ("v1", "v2"):
-        return _default_base_prompt()
-
     if stored_prompt is None or is_default_prompt(stored_prompt):
         return _default_base_prompt()
 
@@ -629,6 +625,9 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
         cleaned_prompt = strip_generated_persona_selection_prompt(stored_prompt)
         if not cleaned_prompt or is_default_prompt(cleaned_prompt):
             return _default_base_prompt()
-        return cleaned_prompt
+        stored_prompt = cleaned_prompt
 
+    # Mobile stores its ordinary character description here. Keep it beside the local template.
+    if not _get_persona_override(character_payload) and get_reserved(character_payload, "default_prompt_version") in ("v1", "v2"):
+        return _default_base_prompt() + "\n\n" + stored_prompt
     return stored_prompt

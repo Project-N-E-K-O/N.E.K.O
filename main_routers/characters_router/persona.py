@@ -27,6 +27,7 @@ from .notify import send_reload_page_notice
 import asyncio
 from contextlib import nullcontext
 import copy
+import sqlite3
 from datetime import datetime, timezone
 import json
 import os
@@ -1128,7 +1129,11 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
         if get_reserved(character_payload, "default_prompt_version") != raw_version:
             set_reserved(character_payload, "default_prompt_version", raw_version)
             await config_manager.asave_characters(characters)
-        await queue_default_prompt_version(config_manager, get_character_uid(character_payload), raw_version)
+        # The selection is already durable even when sync storage is unavailable.
+        try:
+            await queue_default_prompt_version(config_manager, get_character_uid(character_payload), raw_version)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            logger.warning("Could not queue the saved prompt version (%s)", type(error).__name__)
         return {"success": True, "selection": _build_persona_selection_payload(character_payload)}
 
     current_version = _resolve_character_prompt_version(character_payload)

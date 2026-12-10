@@ -2738,7 +2738,8 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
-    """When PUT /persona-prompt-version fails during live refresh, version, prompt text, and recent history roll back cleanly."""
+    """A quarantined sync writer must not undo a local switch or clear recent chat."""
+    from services.chat_sync.writer import WriterQuarantined
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -2773,10 +2774,11 @@ async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
             before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
             assert before_sel["prompt_version"] == "v2"
 
-            retry_res = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-            )
+            with patch("services.chat_sync.runtime.queue_default_prompt_version", side_effect=WriterQuarantined()) as queue:
+                retry_res = await router_module.update_character_persona_prompt_version(
+                    name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+                )
+                queue.assert_awaited_once()
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
             assert init_calls == []
