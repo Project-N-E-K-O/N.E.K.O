@@ -108,11 +108,16 @@ def test_persona_card_contradiction_log_redacts_private_and_scoped_bodies() -> N
     assert code_priv == PersonaManager.FACT_REJECTED_CARD
     assert code_scoped == PersonaManager.FACT_REJECTED_CARD
     messages = [r.getMessage() for r in sink.records]
-    assert len(messages) == 2
-    for msg in messages:
-        assert "card_len=" in msg and "new_len=" in msg
-        assert card_secret not in msg
-        assert new_secret not in msg
+    assert messages == [
+        (
+            f"[Persona] Lan: 新条目与角色卡矛盾，无条件拒绝: "
+            f"card_len={len(card_secret)} new_len={len(new_secret)}"
+        ),
+        (
+            f"[Persona] Lan: scoped/常驻区新条目与角色卡矛盾，无条件拒绝: "
+            f"card_len={len(card_secret)} new_len={len(new_secret)}"
+        ),
+    ]
 
 
 def test_reflection_score_driven_confirmation_log_redacts_body(

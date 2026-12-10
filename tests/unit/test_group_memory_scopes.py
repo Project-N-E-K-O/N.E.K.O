@@ -3994,11 +3994,9 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[], redact_text=True,
     )
     assert code == PersonaManager.FACT_REJECTED_CARD
-    assert len(lines) == 1
-    assert "scoped/常驻区" in lines[-1]
-    assert "她不讨厌咖啡" not in lines[-1]
-    assert "她讨厌咖啡" not in lines[-1]
-    assert "card_len=5" in lines[-1] and "new_len=6" in lines[-1]
+    assert lines == [
+        "[Persona] Neko: scoped/常驻区新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
 
     # The legacy private path also redacts raw text, without the scoped prefix.
     lines.clear()
@@ -4006,8 +4004,6 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[],
     )
     assert code == PersonaManager.FACT_REJECTED_CARD
-    assert len(lines) == 1
-    assert "scoped/常驻区" not in lines[-1]
-    assert "她不讨厌咖啡" not in lines[-1]
-    assert "她讨厌咖啡" not in lines[-1]
-    assert "card_len=5" in lines[-1] and "new_len=6" in lines[-1]
+    assert lines == [
+        "[Persona] Neko: 新条目与角色卡矛盾，无条件拒绝: card_len=5 new_len=6",
+    ]
