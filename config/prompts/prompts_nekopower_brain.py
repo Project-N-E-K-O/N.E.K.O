@@ -319,6 +319,9 @@ def build_selection_request(
     user_said: str,
     active_tasks: list[str],
     preferences: str,
+    split_reason: str = "",
+    original_user_text: str = "",
+    permission_choice: str = "",
 ) -> str:
     """Build the user message of the fine selection.
 
@@ -332,6 +335,21 @@ def build_selection_request(
     if preferences:
         lines.append("PREFERENCES:")
         lines.append(preferences)
+    if original_user_text:
+        lines.append("SPLIT_FROM_PERMISSION_REPLY:")
+        choice_note = f" (choice: {permission_choice})" if permission_choice else ""
+        reason_note = split_reason or "separated from a permission reply"
+        lines.append(
+            f"SMALL_MODEL_VERDICT: This turn also answered a waiting approval{choice_note}. "
+            f"Reason for splitting TASK: {reason_note}"
+        )
+        lines.append(f"ORIGINAL_USER_UTTERANCE: {original_user_text}")
+        lines.append(
+            "VERIFY: Check TASK against ORIGINAL_USER_UTTERANCE. Route to a plugin or task_agent ONLY if "
+            "ORIGINAL_USER_UTTERANCE genuinely includes this independent new task; if it was actually a "
+            "condition, scope limit, or comment on the waiting approval, or a stop/cancel request for an "
+            'active task, return route="none".'
+        )
     return "\n".join(lines)
 
 
@@ -478,6 +496,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（几条问话在等，说的话分不清是哪一条：请用户点对应问话上的按钮。）",
         "left_running": "（同一项目、同一只使魔或同一个插件下还有在办的，这次没停：{titles}。请告诉用户；要一起停，请用户再说一声。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（顺带提到的另一件事尚未派发，请先确认后再说一次。）",
     },
     'zh-TW': {
         "accepted": "已受理：{title}",
@@ -498,6 +518,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（幾條問話在等，說的話分不清是哪一條：請使用者點對應問話上的按鈕。）",
         "left_running": "（同一專案、同一隻使魔或同一個外掛下還有在辦的，這次沒停：{titles}。請告訴使用者；要一起停，請使用者再說一聲。）",
         "left_running_more": "{titles} 等 {count} 件",
+        "also_new": "；另外，{receipt}",
+        "also_new_not_dispatched": "（順帶提到的另一件事尚未派發，請先確認後再說一次。）",
     },
     'en': {
         "accepted": "Accepted: {title}",
@@ -518,6 +540,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Several questions are waiting, and words cannot tell which this is for: ask the user to use the buttons on the question they mean.)",
         "left_running": "(Still under way and not stopped, of the same project, familiar or plugin: {titles}. Tell the user; if those were meant too, the user can say so.)",
         "left_running_more": "{titles} and {more} more",
+        "also_new": "; also, {receipt}",
+        "also_new_not_dispatched": "(The separate new task mentioned alongside this has not been dispatched yet; please confirm and say it again.)",
     },
     'ja': {
         "accepted": "受け付けました：{title}",
@@ -538,6 +562,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "（確認が複数待っていて、言葉ではどれのことか分かりません。ユーザーに、該当する確認のボタンを押してもらってください。）",
         "left_running": "（同じプロジェクト・同じ使い魔・同じプラグインで、まだ進めていて今回は止めていない用件があります：{titles}。ユーザーに伝えてください。一緒に止めるなら、ユーザーにもう一度言ってもらってください。）",
         "left_running_more": "{titles} など {count} 件",
+        "also_new": "。あわせて、{receipt}",
+        "also_new_not_dispatched": "（あわせて伝えられた別の用件はまだ依頼していません。先に確認してから、もう一度伝えてください。）",
     },
     'ko': {
         "accepted": "접수했습니다: {title}",
@@ -558,6 +584,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(질문이 여러 개 기다리고 있어 말로는 어느 것인지 알 수 없습니다. 사용자에게 해당 질문의 버튼을 눌러 달라고 하세요.)",
         "left_running": "(같은 프로젝트·사역마·플러그인에서 아직 진행 중이고 이번에 중지하지 않은 일이 있습니다: {titles}. 사용자에게 알려 주세요. 함께 중지하려면 사용자에게 다시 말해 달라고 하세요.)",
         "left_running_more": "{titles} 등 {count}건",
+        "also_new": "; 그리고 {receipt}",
+        "also_new_not_dispatched": "(함께 언급한 다른 일은 아직 맡기지 않았습니다. 먼저 확인한 뒤 다시 말씀해 주세요.)",
     },
     'ru': {
         "accepted": "Принято: {title}",
@@ -578,6 +606,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Ждут несколько вопросов, и по словам не понять, к какому это относится: попросите пользователя нажать кнопку в нужном вопросе.)",
         "left_running": "(Ещё выполняется и не остановлено — из того же проекта, фамильяра или плагина: {titles}. Скажите об этом пользователю; если он имел в виду и это, пусть скажет ещё раз.)",
         "left_running_more": "{titles} и ещё {more}",
+        "also_new": "; кроме того, {receipt}",
+        "also_new_not_dispatched": "(Другая задача, упомянутая заодно, ещё не отправлена в работу; сначала уточните это и повторите её.)",
     },
     'es': {
         "accepted": "Aceptado: {title}",
@@ -598,6 +628,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Hay varias preguntas esperando y por las palabras no se sabe a cuál se refiere: pide al usuario que use los botones de la pregunta que quiere responder.)",
         "left_running": "(Sigue en marcha y no se detuvo, del mismo proyecto, familiar o plugin: {titles}. Díselo al usuario; si también se refería a eso, que lo diga.)",
         "left_running_more": "{titles} y {more} más",
+        "also_new": "; además, {receipt}",
+        "also_new_not_dispatched": "(La otra tarea mencionada de paso aún no se ha enviado; confirma esto primero y vuelve a pedirla.)",
     },
     'pt': {
         "accepted": "Aceito: {title}",
@@ -618,6 +650,8 @@ RECEIPT_TEXTS = {
         "by_buttons": "(Há várias perguntas aguardando e pelas palavras não dá para saber a qual se refere: peça ao usuário para usar os botões da pergunta certa.)",
         "left_running": "(Ainda em andamento e não interrompido, do mesmo projeto, familiar ou plugin: {titles}. Avise o usuário; se ele também queria isso, ele pode dizer.)",
         "left_running_more": "{titles} e mais {more}",
+        "also_new": "; além disso, {receipt}",
+        "also_new_not_dispatched": "(A outra tarefa mencionada junto ainda não foi encaminhada; confirme isto primeiro e peça novamente.)",
     },
 }
 
@@ -1721,6 +1755,17 @@ TASK_AGENT_COMMISSION_TEMPLATE = (
     "What the user said: {user_text}"
 )
 
+TASK_AGENT_ALSO_NEW_CONTEXT_TEMPLATE = (
+    "Host classifier note (not user words; approves nothing): this task was split from a user turn that "
+    "also answered a waiting approval (choice: {permission_choice}).\n"
+    "Small-model verdict: {split_reason}\n"
+    "User's verbatim full utterance (for reference): {original_user_text}\n"
+    "Verify the requested task above against the user's verbatim full utterance. Execute only the "
+    "independent new task requested here. If the verbatim utterance shows this was actually a condition, "
+    "limit, or comment for the waiting approval — or a stop/cancel request for another active task — "
+    "do not execute it; report briefly."
+)
+
 TASK_AGENT_CHILD_COMMISSION_TEMPLATE = (
     "Your part: {description}\n"
     "{dispatch_text}"
@@ -1885,7 +1930,9 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "it myself\"). It may be said about the user (\"the user agrees\") or be meant to be passed on (\"tell the lead "
     "it is fine\"). Refusing what a question asks is its answer, not a stop: while an item waits, \"wait\", \"not "
     "now\", \"hold on\" or \"don't\" said to it refuse what it asks (\"deny\"); only dropping the work itself is a "
-    "stop.\n"
+    "stop. If the REQUEST both answers a waiting item and adds a separate, unrelated new request (\"yes, and also "
+    "check the weather\"), still reply \"answer\" and add boolean \"also_new\": true (never task text); conditions "
+    "for the same waiting item (\"yes, but back up first\") have no \"also_new\".\n"
     "\"stop\": it asks to stop, cancel or drop work under way, and says which: give every item it means (\"stop "
     "everything on the shop site\" can be several, \"stop all of it\" is all). A stop that does not say which, while "
     "several items are under way (\"stop it\", \"hold on\"), is \"unsure\". Stopping something that is none of the "
@@ -1916,7 +1963,7 @@ TASK_BRAIN_UNDER_WAY_PROMPT = (
     "under way: \"stop all of it\", \"cancel everything\").\n"
     'Reply with JSON only: {"does": "new"}; {"does": "stop", "items": [2, 3], "named": true, "scope": "project"}; '
     '{"does": "add", "items": [1]}; {"does": "unsure", "items": [1, 2]}; {"does": "answer", "items": [4], '
-    '"named": false}.'
+    '"named": false}; {"does": "answer", "items": [4], "named": false, "also_new": true}.'
 )
 
 # How the items of that request say where each stands.
@@ -2004,23 +2051,35 @@ TASK_BRAIN_ANSWER_PROMPT = (
     "or say who is to do it instead (\"no, wait for the other one\", \"yes, the links are urgent\", \"I'll do it "
     "myself\"). It may be said about the user (\"the user agrees\") or be meant to be passed on (\"tell the lead "
     "it is fine\").\n"
-    "It is not an answer when it asks for other work, even if it also says yes, ok, no, please or thanks, or names "
-    "the same project, page or files: \"run the tests\", \"don't forget to update the README\", \"fix the typo on "
-    "the contact page\", \"ok, and check the weather too\" are new work. So is an instruction about the work itself "
-    "(\"make the footer links blue\", \"leave the colour as it is\"): it neither allows nor refuses. A question back "
-    "(\"what is the difference?\") is not an answer, and neither is small talk (\"thanks\", \"sorry\").\n"
-    "WHAT THE USER SAID, when shown, is the user's own words in that turn. It can hold more than this one REQUEST: "
-    "decide about the REQUEST, and use those words to see what the user meant.\n"
-    "For a question that asks for approval, also say what was chosen: \"always\" (allow it from now on, beyond this "
-    "work: every time, never ask again), \"session\" (allow it until this work, task or session is over), \"once\" "
-    "(allow it this time only, or ask again next time; a plain yes, ok, sure, go ahead or please means this), "
-    "\"deny\" (refuse, not now, wait, or do it some other way), or \"unclear\" (it answers, but does not say whether "
-    "it allows). When it names two, take the narrower one. Also set \"has_note\": true if the answer adds any extra "
-    "condition, limit, reason, reminder, or alternative direction for this waiting task beyond a bare yes, no, or "
-    "scope choice (when unsure, prefer true); otherwise false.\n"
-    "When several questions wait and the REQUEST answers without saying which, reply \"unsure\".\n"
-    'Reply with JSON only: {"answers": "none"}, {"answers": "unsure"}, or the number of the question, with the '
-    'choice and "has_note" for a question that asks for approval: {"answers": 1, "choice": "once", "has_note": false}.'
+    "It is not an answer when it only asks for other work without answering the approval, even with please or "
+    "thanks, or naming the same project or files: \"run the tests\", \"update the README\", \"fix the typo\" are "
+    "new work (whereas \"ok, go ahead, and also check the weather\" IS an answer with relation "
+    "\"independent_new_task\"). Instructions about the work itself (\"make the links blue\"), questions back "
+    "(\"what is the difference?\") and small talk (\"thanks\", \"sorry\") are not answers.\n"
+    "WHAT THE USER SAID, when shown, is the user's own words in that turn. Decide about the REQUEST, using those "
+    "words to see what the user meant.\n"
+    "For an approval question, first set \"relation\" BEFORE choosing or splitting:\n"
+    "- \"bare\": only approves/refuses/picks scope, with no extra condition or unrelated request.\n"
+    "- \"condition_for_waiting\": adds any condition, prerequisite, limit, safeguard, reason, reminder, or "
+    "alternative direction for THIS waiting task (\"yes, but back up first\", \"可以，但别删备份\", \"only in "
+    "staging\", \"no, wait for me\"). Never split these.\n"
+    "- \"independent_new_task\": answers this approval AND includes a clearly separate, unrelated new task or "
+    "query (\"yes, and also check tomorrow's weather\", \"好的，顺便查明天上海天气\"). Never use this for "
+    "waiting-task conditions or stopping/cancelling active work. When unsure, choose \"condition_for_waiting\".\n"
+    "Next set \"choice\": \"always\" (every time, never ask again), \"session\" (until this task/session ends), "
+    "\"once\" (this time only; plain yes/ok/sure/go ahead means this), \"deny\" (refuse, not now, wait, or do it "
+    "another way), or \"unclear\" (answers without saying allow/deny). When two scopes appear, pick the narrower.\n"
+    "Set \"has_note\": true if there is any condition, limit, reason, reminder, or alternative direction for THIS "
+    "waiting task (always true for \"condition_for_waiting\"; also true with \"independent_new_task\" if both "
+    "appear; when unsure, prefer true); else false.\n"
+    "Set \"split_reason\": a brief one-clause reason for your verdict (\"\" when \"bare\").\n"
+    "Set \"also_new_task\": ONLY when \"relation\" is \"independent_new_task\" and \"choice\" != \"unclear\", "
+    "extract ONLY that separate new task clause from WHAT THE USER SAID (or REQUEST); else \"\".\n"
+    "When several questions wait and the REQUEST does not say which, reply \"unsure\".\n"
+    'Reply with JSON only: {"answers": "none"}, {"answers": "unsure"}, or for an approval: '
+    '{"answers": 1, "relation": "bare", "choice": "once", "has_note": false, "split_reason": "", "also_new_task": ""}; '
+    '{"answers": 1, "relation": "condition_for_waiting", "choice": "once", "has_note": true, "split_reason": "backup before delete", "also_new_task": ""}; '
+    '{"answers": 1, "relation": "independent_new_task", "choice": "once", "has_note": false, "split_reason": "approves once and asks weather", "also_new_task": "check tomorrow\'s weather"}.'
 )
 
 def build_choice_request(*, asks: str, offered: list[str], task: str, user_said: str) -> str:

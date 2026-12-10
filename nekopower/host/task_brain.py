@@ -66,6 +66,7 @@ from nekopower.host.decision import (
     DecisionModel,
     DecisionRequest,
     Selection,
+    SplitTaskContext,
     Triage,
     commission_text,
     find_duplicate,
@@ -127,6 +128,13 @@ class Receipt:
     # meant the items it named and the reading was not shown these
     # (``Triage.left_running``). The receipt says they go on.
     left_running: list[Commission] = field(default_factory=list)
+    # For "answered" when the same utterance also bundled an independent new
+    # task (``Triage.also_new``): the receipt of dispatching that new task.
+    also_receipt: Receipt | None = None
+    # True when a bundled unrelated request was noticed alongside an answer that
+    # was ambiguous, unclear, non-permission, or failed to dispatch cleanly, so
+    # the separate request was not filed.
+    also_new_not_dispatched: bool = False
 
     @property
     def first(self) -> Commission | None:
@@ -366,6 +374,8 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
                 titles=named, count=count, more=count - RECEIPT_LEFT_RUNNING_TITLES
             )
         note += " " + templates["left_running"].format(titles=named)
+    if receipt.also_new_not_dispatched:
+        note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
         return templates["no_capability"].format(reason=reason) + note
@@ -394,7 +404,12 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     template = templates.get(receipt.kind)
     if template is None:
         return receipt.kind
-    return template.format(title=title) + note
+    # Attach notes about the answered task (e.g. narrowed permission) before the
+    # separate ``also_new`` receipt so they clearly describe the first task.
+    rendered = template.format(title=title) + note
+    if receipt.also_receipt is not None:
+        rendered += templates["also_new"].format(receipt=render_receipt(receipt.also_receipt, lang))
+    return rendered
 
 
 class _CancelNotTaken(RuntimeError):
@@ -824,6 +839,7 @@ class TaskBrain:
                 commissions=targets,
                 model_calls=calls,
                 by_buttons=triage.by_buttons,
+                also_new_not_dispatched=triage.also_new_deferred,
             )
         if triage.kind == "duplicate" and targets:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
@@ -840,20 +856,31 @@ class TaskBrain:
             is_permission = (target.question() or {}).get("kind") == "permission"
             if is_permission and (
                 triage.choice is None
-                or (triage.has_note and not request.grounding_user_text.strip())
+                or ((triage.has_note or triage.also_new) and not request.grounding_user_text.strip())
             ):
                 return Receipt(
                     kind="unclear_answer",
                     commissions=[target],
                     model_calls=calls,
+                    also_new_not_dispatched=triage.also_new_deferred or bool(triage.also_new),
                 )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
             # would start the work again.
             if not self._is_enabled():
-                return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
+                return Receipt(
+                    kind="no_capability",
+                    reason="disabled",
+                    model_calls=calls,
+                    also_new_not_dispatched=triage.also_new_deferred or bool(triage.also_new),
+                )
             if generation != self._dispatch_generation:
-                return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
+                return Receipt(
+                    kind="no_capability",
+                    reason="stopped",
+                    model_calls=calls,
+                    also_new_not_dispatched=triage.also_new_deferred or bool(triage.also_new),
+                )
             # As the answer to the question it was read against: that one
             # may be answered, or gone, by now, with another in its place.
             answer_kwargs: dict[str, Any] = {
@@ -863,18 +890,62 @@ class TaskBrain:
             if is_permission:
                 answer_kwargs["user_text"] = request.grounding_user_text
                 answer_kwargs["has_note"] = triage.has_note
+                if triage.split_reason:
+                    answer_kwargs["split_reason"] = triage.split_reason
+                if triage.also_new:
+                    answer_kwargs["also_new"] = triage.also_new
             delivered = await self.answer(target.id, text, **answer_kwargs)
             if not delivered:
                 return Receipt(
                     kind="ambiguous",
                     commissions=[target],
                     model_calls=calls,
+                    also_new_not_dispatched=triage.also_new_deferred or bool(triage.also_new),
                 )
+            also_receipt: Receipt | None = None
+            also_new_failed = triage.also_new_deferred
+            if is_permission and triage.also_new:
+                from nekopower.host.task_agents.types import normalize_permission_note
+
+                split_context = SplitTaskContext(
+                    split_reason=triage.split_reason,
+                    original_user_text=normalize_permission_note(request.grounding_user_text),
+                    permission_choice=triage.choice or "",
+                )
+                try:
+                    also_receipt = await self._dispatch_also_new(
+                        triage.also_new,
+                        lanlan_name=lanlan_name,
+                        conversation_id=conversation_id,
+                        lang=lang,
+                        source=source,
+                        generation=generation,
+                        source_message_ref=source_message_ref,
+                        input_mode=input_mode,
+                        base_request=request,
+                        split_context=split_context,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - answer already delivered; never lose the answered receipt
+                    logger.warning(
+                        "dispatching also_new task after answering commission %s failed",
+                        target.id,
+                        exc_info=True,
+                    )
+                    also_new_failed = True
+                else:
+                    calls += also_receipt.model_calls
+                    if also_receipt.kind == "nothing_active":
+                        also_receipt = None
+                        also_new_failed = True
             return Receipt(
                 kind="answered",
                 commissions=[target],
                 model_calls=calls,
                 narrowed=triage.narrowed,
+                also_receipt=also_receipt,
+                also_new_not_dispatched=also_new_failed,
             )
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
         async def pr_review_refusal() -> Receipt | None:
@@ -982,6 +1053,79 @@ class TaskBrain:
 
         )
 
+    async def _dispatch_also_new(
+        self,
+        also_text: str,
+        *,
+        lanlan_name: str,
+        conversation_id: str | None,
+        lang: str,
+        source: str,
+        generation: int,
+        source_message_ref: str | None,
+        input_mode: str,
+        base_request: DecisionRequest,
+        split_context: SplitTaskContext,
+    ) -> Receipt:
+        """Dispatch an independent ``also_new`` task split from a permission reply.
+
+        Avoids re-running ``read_under_way`` on the just-answered permission
+        while preserving duplicate checks, capability probing, and passing
+        ``split_context`` (small-model verdict + verbatim turn utterance) to
+        both the big-model plugin selector and any spawned task agent.
+        """
+        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        also_dispatch_text = truncate_to_tokens(" ".join(str(also_text or "").split()), DISPATCH_TEXT_MAX_TOKENS)
+        if not also_dispatch_text:
+            return Receipt(kind="nothing_active")
+        if not self._is_enabled():
+            return Receipt(kind="no_capability", reason="disabled")
+        if generation != self._dispatch_generation:
+            return Receipt(kind="no_capability", reason="stopped")
+        under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
+        live_active = [item for item in under_way if item.parent_id is None]
+        best = find_duplicate(also_dispatch_text, also_dispatch_text, live_active)
+        if best is not None:
+            return Receipt(kind="duplicate", commissions=[best])
+        also_request = replace(
+            base_request,
+            dispatch_text=also_dispatch_text,
+            user_text=also_dispatch_text,
+            raw_user_text=also_dispatch_text,
+            active=live_active,
+            answerable=[],
+            recent=[],
+            preferences="",
+            split_context=split_context,
+        )
+        also_triage = await self._decision.probe(also_request)
+        if also_triage.kind == "none":
+            return Receipt(
+                kind="no_capability",
+                reason=await self._no_capability_reason(),
+                model_calls=also_triage.model_calls,
+            )
+        if not self._is_enabled():
+            return Receipt(kind="no_capability", reason="disabled", model_calls=also_triage.model_calls)
+        if generation != self._dispatch_generation:
+            return Receipt(kind="no_capability", reason="stopped", model_calls=also_triage.model_calls)
+        return await self._file_new_commission(
+            also_dispatch_text,
+            also_dispatch_text,
+            lanlan_name=lanlan_name,
+            conversation_id=conversation_id,
+            lang=lang,
+            source=source,
+            source_message_ref=source_message_ref,
+            input_mode=input_mode,
+            request=also_request,
+            triage=also_triage,
+            calls=also_triage.model_calls,
+            split_context=split_context,
+        )
+
     async def _file_new_commission(
         self,
         text: str,
@@ -997,7 +1141,7 @@ class TaskBrain:
         triage: Triage,
         calls: int,
         follows: dict[str, Any] | None = None,
-
+        split_context: SplitTaskContext | None = None,
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
@@ -1027,6 +1171,10 @@ class TaskBrain:
                 mark_voice = getattr(self._task_agents, "note_voice_dispatch", None)
                 if callable(mark_voice):
                     mark_voice(commission.id)
+            if split_context is not None:
+                note_split = getattr(self._task_agents, "note_also_new_context", None)
+                if callable(note_split):
+                    note_split(commission.id, split_context)
         request.active = [item for item in request.active if item.id != commission.id]
         self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)
@@ -1741,6 +1889,8 @@ class TaskBrain:
         selected: dict[str, list[str]] | None = None,
         has_note: bool = False,
         user_text: str | None = None,
+        split_reason: str = "",
+        also_new: str = "",
     ) -> bool:
         """Give the user's answer to a commission that waits for one.
 
@@ -1755,6 +1905,10 @@ class TaskBrain:
             kwargs["has_note"] = True
         if user_text is not None:
             kwargs["user_text"] = user_text
+        if split_reason:
+            kwargs["split_reason"] = split_reason
+        if also_new:
+            kwargs["also_new"] = also_new
         return await self._task_agents.answer(commission_id, text, choice, **kwargs)
 
     # -- query ------------------------------------------------------------

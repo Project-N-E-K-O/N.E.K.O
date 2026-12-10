@@ -143,6 +143,15 @@ _FINE_RETRY_DELAYS = (1.0, 2.0)
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class SplitTaskContext:
+    """Small-model split verdict and verbatim turn reference for a bundled ``also_new`` task."""
+
+    split_reason: str = ""
+    original_user_text: str = ""
+    permission_choice: str = ""
+
+
 @dataclass(slots=True)
 class DecisionRequest:
     """Everything one decision is based on."""
@@ -179,6 +188,9 @@ class DecisionRequest:
     # ``_read_choice`` when ``user_text`` is empty and it fits within
     # ``DISPATCH_USER_TEXT_MAX_TOKENS``).
     raw_user_text: str = ""
+    # Small-model split verdict and verbatim full utterance when this request
+    # carries an independent ``also_new`` task split from a permission reply.
+    split_context: SplitTaskContext | None = None
 
     @property
     def grounding_user_text(self) -> str:
@@ -234,6 +246,15 @@ class Triage:
     # For "answer" to a permission prompt: whether the user's words carry extra
     # conditions, limits, reasons, or steering to pass verbatim via ``tell()``.
     has_note: bool = False
+    # For "answer" to a permission prompt: an unrelated new task clause split
+    # out by ``_read_choice`` when ``relation == "independent_new_task"``.
+    also_new: str = ""
+    # Short small-model rationale for the relation / note / split verdict.
+    split_reason: str = ""
+    # True when a bundled unrelated request could not be dispatched alongside
+    # this turn (e.g. ambiguous / unclear / non-permission answer) so the
+    # receipt explicitly tells the user to repeat it after confirming.
+    also_new_deferred: bool = False
 
 
 @dataclass(slots=True)
@@ -412,6 +433,7 @@ class ConfiguredDecisionLLM:
         )
 
         from config.nekopower_settings import (
+            ANSWER_CHOICE_OUTPUT_MAX_TOKENS,
             UNDER_WAY_READ_OUTPUT_MAX_TOKENS,
             BESIDE_JUDGE_OUTPUT_MAX_TOKENS,
             ORCHESTRATOR_OUTPUT_MAX_TOKENS,
@@ -430,7 +452,7 @@ class ConfiguredDecisionLLM:
             TIER_SESSION_DRAFT: SESSION_DRAFT_OUTPUT_MAX_TOKENS,
             TIER_ORCHESTRATE: ORCHESTRATOR_OUTPUT_MAX_TOKENS,
             TIER_UNDER_WAY: UNDER_WAY_READ_OUTPUT_MAX_TOKENS,
-            TIER_ANSWER_CHOICE: UNDER_WAY_READ_OUTPUT_MAX_TOKENS,
+            TIER_ANSWER_CHOICE: ANSWER_CHOICE_OUTPUT_MAX_TOKENS,
         }.get(tier, AGENT_PLUGIN_FULL_MAX_TOKENS)
         client = await self._client(tier, budget)
         response = await client.ainvoke(messages)
@@ -522,6 +544,20 @@ def commission_text(commission: Commission) -> str:
 
 # What the answer to a request for approval may choose (``LexicalDecisionModel.read_under_way``).
 ANSWER_CHOICES = ("always", "session", "once", "deny")
+# How extra text in a permission reply relates to the waiting request (``LexicalDecisionModel._read_choice``).
+ANSWER_RELATIONS = ("bare", "condition_for_waiting", "independent_new_task")
+
+
+@dataclass(frozen=True, slots=True)
+class _ChoiceReading:
+    """Validated output of ``LexicalDecisionModel._read_choice``."""
+
+    choice: str | None = None
+    has_note: bool = False
+    relation: str = "bare"
+    split_reason: str = ""
+    also_new: str = ""
+    also_new_deferred: bool = False
 
 # Where an item shown to that reading stands: her work under way, a question
 # within it that waits for the user (asked by a task agent it started), or
@@ -1234,6 +1270,9 @@ class LexicalDecisionModel:
             return None, 1, True
         reading = parse_json_object(raw or "") or {}
         does = str(reading.get("does") or "").strip().lower()
+        # Closed-set boolean signal only: never accept free-form task strings from
+        # ``read_under_way``, which views quoted untrusted task-agent ``ITEMS:``.
+        under_way_also_new = reading.get("also_new") is True
         picked = [numbered[number - 1] for number in _numbers(reading.get("items"), len(numbered))]
         if does == "new":
             return None, 1, False
@@ -1247,7 +1286,7 @@ class LexicalDecisionModel:
         approvals = [item_id for item_id, item in all_waiting.items() if (item.question() or {}).get("kind") == "permission"]
 
         def which(
-            targets: list[str], *, words_cannot: bool = False
+            targets: list[str], *, words_cannot: bool = False, also_new_deferred: bool = False
         ) -> tuple[Triage | None, int, bool]:
             # Which, the user is asked. Among several requests for approval, or
             # questions that offer the same answers, words would say no more
@@ -1259,6 +1298,7 @@ class LexicalDecisionModel:
                     targets=targets,
                     by_buttons=by_buttons,
                     model_calls=1,
+                    also_new_deferred=also_new_deferred,
                 ),
                 1,
                 False,
@@ -1284,7 +1324,10 @@ class LexicalDecisionModel:
         if (does == "unsure" or does in ("answer", "add")) and len(picked) > 1:
             # It means one of these and cannot say which (an answer or an
             # addition is to one): which, the user is asked.
-            return which([item.id for _place, item in picked])
+            return which(
+                [item.id for _place, item in picked],
+                also_new_deferred=does == "answer" and under_way_also_new,
+            )
         if does in ("unsure", "stop") and reading.get("items") in (None, []):
             # Some of the work is meant, and none is named ("stop it" read with
             # no items). (Numbers it gave that are none of the items are no
@@ -1313,6 +1356,9 @@ class LexicalDecisionModel:
             calls: int = 1,
             *,
             has_note: bool = False,
+            also_new: str = "",
+            split_reason: str = "",
+            also_new_deferred: bool = False,
         ) -> tuple[Triage | None, int, bool]:
             # (A choice is read for a request for approval alone.) Read from
             # what was typed or said, an answer allows the one
@@ -1332,6 +1378,9 @@ class LexicalDecisionModel:
                     narrowed=offered_here,
                     model_calls=calls,
                     has_note=has_note if choice is not None else False,
+                    also_new=also_new if choice is not None else "",
+                    split_reason=split_reason if choice is not None else "",
+                    also_new_deferred=also_new_deferred,
                 ),
                 calls,
                 False,
@@ -1379,7 +1428,7 @@ class LexicalDecisionModel:
                     # user is asked, and none of them is answered on a guess.
                     # (Where the answers are shared, naming the question again
                     # would be asked about again: the buttons say which.)
-                    return which(waiting, words_cannot=shared)
+                    return which(waiting, words_cannot=shared, also_new_deferred=under_way_also_new)
                 if (target.question() or {}).get("kind") == "permission":
                     if len(approvals) > 1:
                         # Several requests for approval wait: which this allows
@@ -1389,7 +1438,7 @@ class LexicalDecisionModel:
                         # decided by a reading words a task agent wrote could
                         # steer.) Asked again, the words would say no more:
                         # she is told the buttons on each question do.
-                        return which(approvals)
+                        return which(approvals, also_new_deferred=under_way_also_new)
                     # What it chose is read apart, from the user's words alone.
                     # Fail closed if the raw reply exceeds budget so a late
                     # negation or constraint is never silently truncated off.
@@ -1414,19 +1463,40 @@ class LexicalDecisionModel:
                             within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS)
                             and within_grounding_budget(normalized_user_source, DISPATCH_USER_TEXT_MAX_TOKENS)
                         ):
-                            return answered(target, None, calls=1)
+                            return answered(target, None, calls=1, also_new_deferred=under_way_also_new)
                         if not request.user_text.strip() and request.raw_user_text.strip():
                             choice_request = replace(request, user_text=request.raw_user_text)
                     elif request.dispatch_text.strip():
                         if not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
-                            return answered(target, None, calls=1)
-                    choice, has_note = await self._read_choice(choice_request, target)
-                    if has_note and not primary_user_source.strip():
-                        # Fail closed when a note/constraint was flagged without
-                        # a raw user utterance to forward verbatim.
-                        return answered(target, None, calls=2)
-                    return answered(target, choice, calls=2, has_note=has_note)
-                return answered(target, None)
+                            return answered(target, None, calls=1, also_new_deferred=under_way_also_new)
+                    cr = await self._read_choice(choice_request, target)
+                    if cr.choice is None:
+                        return answered(
+                            target,
+                            None,
+                            calls=2,
+                            also_new_deferred=cr.also_new_deferred or under_way_also_new,
+                        )
+                    if (cr.has_note or cr.also_new) and not primary_user_source.strip():
+                        # Fail closed when a note/constraint or split task was
+                        # flagged without a raw user utterance to pass verbatim
+                        # for downstream self-verification.
+                        return answered(
+                            target,
+                            None,
+                            calls=2,
+                            also_new_deferred=bool(cr.also_new) or cr.also_new_deferred or under_way_also_new,
+                        )
+                    return answered(
+                        target,
+                        cr.choice,
+                        calls=2,
+                        has_note=cr.has_note,
+                        also_new=cr.also_new,
+                        split_reason=cr.split_reason,
+                        also_new_deferred=cr.also_new_deferred,
+                    )
+                return answered(target, None, also_new_deferred=under_way_also_new)
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]
             hidden = [item for item in request.active if item.id not in under_way]
@@ -1525,8 +1595,8 @@ class LexicalDecisionModel:
         logger.warning("what a request does with the work under way could not be read: %s", why)
         return None, 1, True
 
-    async def _read_choice(self, request: DecisionRequest, target: Commission) -> tuple[str | None, bool]:
-        """Read what an answer to a request for approval chose (``ANSWER_CHOICES``) and whether it carries a note.
+    async def _read_choice(self, request: DecisionRequest, target: Commission) -> _ChoiceReading:
+        """Read what an answer to a request for approval chose, its relation, note flag, and any split task.
 
         One request (``TIER_ANSWER_CHOICE``), made once ``read_under_way``
         has read the sentence as its answer: asked within that longer
@@ -1535,19 +1605,25 @@ class LexicalDecisionModel:
         (``reports.permission_kind``), the answers on offer and what the
         user said (her words only where the user's are not there), and
         nothing a task agent wrote: not the command, the path or
-        the title of what asks, which could otherwise say what to choose.
-        The choice comes from the user's words alone. One that says it is no answer after
-        all, names no choice, fails or comes too late is an answer not
-        understood: the user is asked again.
+        the title of what asks, which could otherwise say what to choose or
+        inject a split task.
+        The choice and any independent ``also_new_task`` split come from the
+        user's words alone. One that says it is no answer after all, names no
+        choice, fails, contradicts its ``relation``, or comes too late is an
+        answer not understood: the user is asked again.
         """
-        from config.nekopower_settings import UNDER_WAY_READ_SECONDS
+        from config.nekopower_settings import (
+            ANSWER_SPLIT_REASON_MAX_TOKENS,
+            DISPATCH_TEXT_MAX_TOKENS,
+            UNDER_WAY_READ_SECONDS,
+        )
         from config.prompts.prompts_nekopower_brain import (
             PERMISSION_OPTION_NAMES,
             TASK_BRAIN_ANSWER_PROMPT,
             build_choice_request,
         )
-
         from nekopower.host.reports import permission_kind
+        from utils.tokenize import truncate_to_tokens
 
         question = target.question() or {}
         names = PERMISSION_OPTION_NAMES["en"]
@@ -1563,18 +1639,83 @@ class LexicalDecisionModel:
             raw = await asyncio.wait_for(self._llm.complete(TIER_ANSWER_CHOICE, messages), UNDER_WAY_READ_SECONDS)
         except Exception as exc:  # noqa: BLE001 - not understood: the user is asked again
             logger.warning("reading what an answer chose failed: %s", type(exc).__name__)
-            return None, False
+            return _ChoiceReading()
         reading = parse_json_object(raw or "") or {}
+        raw_relation = reading.get("relation")
+        raw_also_new = reading.get("also_new_task")
+        saw_also_signal = (
+            isinstance(raw_relation, str) and raw_relation.strip().lower() == "independent_new_task"
+        ) or (isinstance(raw_also_new, str) and bool(raw_also_new.strip()))
         choice = str(reading.get("choice") or "").strip().lower()
         said = reading.get("answers")
         # The one question, as a number or its digit ("true" and 1.0 are no answer it gave).
         answers_it = said == "1" or (type(said) is int and said == 1)
         if not (answers_it and choice in ANSWER_CHOICES):
-            return None, False
+            return _ChoiceReading(also_new_deferred=saw_also_signal)
         raw_has_note = reading.get("has_note")
         if type(raw_has_note) is not bool:
-            return None, False
-        return choice, raw_has_note
+            return _ChoiceReading(also_new_deferred=saw_also_signal)
+        if raw_relation is not None:
+            if not isinstance(raw_relation, str):
+                return _ChoiceReading(also_new_deferred=saw_also_signal)
+            relation = raw_relation.strip().lower()
+            if relation not in ANSWER_RELATIONS:
+                return _ChoiceReading(also_new_deferred=saw_also_signal)
+        else:
+            relation = "condition_for_waiting" if raw_has_note else "bare"
+        if raw_also_new not in (None, "") and not isinstance(raw_also_new, str):
+            return _ChoiceReading(also_new_deferred=True)
+        also_new_clean = " ".join(str(raw_also_new or "").split())
+        if also_new_clean:
+            also_new_clean = truncate_to_tokens(also_new_clean, DISPATCH_TEXT_MAX_TOKENS)
+        raw_split_reason = reading.get("split_reason")
+        split_reason = (
+            truncate_to_tokens(" ".join(raw_split_reason.split()), ANSWER_SPLIT_REASON_MAX_TOKENS)
+            if isinstance(raw_split_reason, str) and raw_split_reason.strip()
+            else ""
+        )
+        if relation == "condition_for_waiting":
+            # Never split a waiting-task condition into a concurrent Target 2.
+            return _ChoiceReading(
+                choice=choice,
+                has_note=True,
+                relation=relation,
+                split_reason=split_reason,
+                also_new="",
+                also_new_deferred=False,
+            )
+        if relation == "bare":
+            if also_new_clean:
+                # Contradictory reply (said "bare" or omitted relation while emitting a split task): fail closed.
+                return _ChoiceReading(also_new_deferred=True)
+            return _ChoiceReading(
+                choice=choice,
+                has_note=raw_has_note,
+                relation=relation,
+                split_reason=split_reason,
+                also_new="",
+                also_new_deferred=False,
+            )
+        # relation == "independent_new_task"
+        if not also_new_clean:
+            # Independent task was flagged without an extracted clause: keep the
+            # permission reply, forward verbatim note, and report the split was not dispatched.
+            return _ChoiceReading(
+                choice=choice,
+                has_note=True,
+                relation=relation,
+                split_reason=split_reason,
+                also_new="",
+                also_new_deferred=True,
+            )
+        return _ChoiceReading(
+            choice=choice,
+            has_note=raw_has_note,
+            relation=relation,
+            split_reason=split_reason,
+            also_new=also_new_clean,
+            also_new_deferred=False,
+        )
 
     # -- first round ------------------------------------------------------
 
@@ -1737,6 +1878,7 @@ class LexicalDecisionModel:
     async def select(self, request: DecisionRequest, triage: Triage) -> Selection:
         from config import AGENT_PLUGIN_DESC_BM25_THRESHOLD
         from config.nekopower_settings import (
+            ANSWER_SPLIT_REASON_MAX_TOKENS,
             DISPATCH_TEXT_MAX_TOKENS,
             DISPATCH_USER_TEXT_MAX_TOKENS,
             PREFERENCE_PROMPT_MAX_TOKENS,
@@ -1791,11 +1933,23 @@ class LexicalDecisionModel:
         plugins_desc = annotate_keyword_hits(plugins_desc, hits)
         system = _loc(TASK_BRAIN_SELECT_PROMPT, request.lang).format(plugins_desc=plugins_desc)
         active_lines, active_rows = self._active_rows(request)
+        split_ctx = request.split_context
         user = build_selection_request(
             task=truncate_to_tokens(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS),
             user_said=truncate_to_tokens(request.user_text, DISPATCH_USER_TEXT_MAX_TOKENS),
             active_tasks=active_lines,
             preferences=truncate_to_tokens(request.preferences, PREFERENCE_PROMPT_MAX_TOKENS),
+            split_reason=(
+                truncate_to_tokens(split_ctx.split_reason, ANSWER_SPLIT_REASON_MAX_TOKENS)
+                if split_ctx is not None and split_ctx.split_reason
+                else ""
+            ),
+            original_user_text=(
+                truncate_to_tokens(split_ctx.original_user_text, DISPATCH_USER_TEXT_MAX_TOKENS)
+                if split_ctx is not None and split_ctx.original_user_text
+                else ""
+            ),
+            permission_choice=split_ctx.permission_choice if split_ctx is not None else "",
         )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},

@@ -2728,8 +2728,23 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
         "ambiguous", "nothing_active", "unclear_answer", "joined", "unread", "narrowed", "stop_failed", "by_buttons",
-        "stop_unconfirmed", "left_running", "left_running_more",
+        "stop_unconfirmed", "left_running", "left_running_more", "also_new", "also_new_not_dispatched",
     }
+    from nekopower.host.task_brain import Receipt
+    from tests.unit.nekopower.test_host_decision import commission
+
+    c1 = commission("c1", "run build")
+    c2 = commission("c2", "check weather")
+    combined = Receipt(
+        kind="answered",
+        commissions=[c1],
+        also_receipt=Receipt(kind="accepted", commissions=[c2]),
+    )
+    deferred = Receipt(kind="unclear_answer", commissions=[c1], also_new_not_dispatched=True)
+    for lang in languages:
+        text_combined = combined.text(lang)
+        assert "run build" in text_combined and "check weather" in text_combined
+        assert RECEIPT_TEXTS[lang]["also_new_not_dispatched"] in deferred.text(lang)
 
 
 # ---------------------------------------------------------------------------
@@ -3810,3 +3825,226 @@ async def test_first_round_permission_note_without_raw_user_text_fails_closed(se
     assert receipt.kind == "unclear_answer"
     assert receipt.model_calls == 2
     assert answered == []
+
+
+async def test_permission_reply_with_independent_also_new_routes_to_direct_plugin_and_forwards_verdicts(
+    server, hosts, tmp_path
+):
+    from nekopower.host.decision import LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _PERMISSION_NOTE_PREFIX, _Session
+
+    _weather(server)
+    decisions = FakeDecisionLLM(
+        fine=[{"route": "plugin", "plugin_id": "weather", "entry_id": "today", "plugin_args": {"city": "上海"}}]
+    )
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "approves once and separately asks for tomorrow's weather",
+            "also_new_task": "查一下明天上海天气",
+        }
+    ]
+    host = _host(hosts, tmp_path, server, decisions, task_agent_model=fake_model)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+    assert mgr is not None
+
+    told: list[tuple[str, str]] = []
+
+    async def fake_tell(commission_id: str, text: str, **_kwargs: Any) -> bool:
+        told.append((commission_id, text))
+        return True
+
+    mgr.tell = fake_tell  # type: ignore[method-assign]
+
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan", title="run build", dispatch_text="run build", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(c1.id, "working")
+    mgr._sessions[c1.id] = _Session(c1.id)
+    ask = PermissionAsk(category="run_command", key="run_command:build", detail={"command": "npm run build"}, options=("once", "deny"))
+    ask_task = asyncio.create_task(mgr.ask_permission(c1.id, ask))
+    await wait_until(lambda: mgr._sessions[c1.id].question is not None, what="permission question pending")
+
+    raw_utterance = "好的，顺便查一下明天上海天气"
+    receipt = await host.brain.dispatch(raw_utterance, lanlan_name="Lan", user_text=raw_utterance, lang="zh")
+    assert await ask_task == "once"
+    await host.brain.settle()
+
+    # Target 1 received small-model verdict + separately-dispatched notice + verbatim utterance.
+    assert len(told) == 1
+    assert told[0][0] == c1.id
+    assert told[0][1].startswith(_PERMISSION_NOTE_PREFIX.rstrip("\n"))
+    assert "approves once and separately asks for tomorrow's weather" in told[0][1]
+    assert "查一下明天上海天气" in told[0][1]
+    assert told[0][1].endswith(raw_utterance)
+
+    # Combined single-turn receipt covers both permission answer and Target 2 acceptance.
+    assert receipt.kind == "answered"
+    assert receipt.also_new_not_dispatched is False
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
+    rendered = receipt.text("zh")
+    assert "run build" in rendered and "查一下明天上海天气" in rendered
+
+    # Target 2 ran fine selection with small-model verdict + verbatim utterance and executed direct plugin.
+    fine_user = decisions.last("fine")[1]["content"]
+    assert "SPLIT_FROM_PERMISSION_REPLY:" in fine_user
+    assert "ORIGINAL_USER_UTTERANCE: 好的，顺便查一下明天上海天气" in fine_user
+    assert "approves once and separately asks for tomorrow's weather" in fine_user
+    runs = server.runs()
+    assert len(runs) == 1 and runs[0].plugin_id == "weather" and runs[0].entry_id == "today"
+    # Direct plugin path drops ephemeral _also_new_context once handed off (not leaked in TaskAgentManager).
+    assert mgr._also_new_context == {}
+
+
+async def test_permission_reply_with_independent_also_new_routes_to_task_agent_and_verifies_opening(
+    server, hosts, tmp_path
+):
+    from nekopower.host.decision import LexicalDecisionModel
+    from nekopower.host.permissions import PermissionAsk
+    from nekopower.host.task_agents.types import _Session
+
+    decisions = FakeDecisionLLM(fine=[{"route": "task_agent"}])
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": True,
+            "split_reason": "allows PR review approval with note and adds an independent note summary task",
+            "also_new_task": "整理一下桌面笔记",
+        }
+    ]
+    host = _host(hosts, tmp_path, server, decisions, task_agent_model=fake_model)
+    host.brain._decision = LexicalDecisionModel(decisions)
+    mgr = host.task_agents
+    assert mgr is not None
+
+    submitted_openings: list[tuple[str, str, int]] = []
+
+    async def fake_submit(commission, **_kwargs: Any) -> None:
+        opening = await mgr._opening(commission, cleared=False)
+        submitted_openings.append((commission.id, opening, commission.pr_auto_allowed))
+
+    mgr.submit = fake_submit  # type: ignore[method-assign]
+    mgr.tell = lambda *_a, **_k: asyncio.sleep(0, result=True)  # type: ignore[method-assign]
+
+    c1, _ = await host.ledger.create(
+        lanlan_name="Lan", title="review PR", dispatch_text="review PR", source="dispatch", route="task_agent"
+    )
+    await host.ledger.transition(c1.id, "working")
+    mgr._sessions[c1.id] = _Session(c1.id)
+    ask = PermissionAsk(category="run_command", key="run_command:git", detail={"command": "git status"}, options=("once", "deny"))
+    ask_task = asyncio.create_task(mgr.ask_permission(c1.id, ask))
+    await wait_until(lambda: mgr._sessions[c1.id].question is not None, what="permission question pending")
+
+    raw_utterance = "这个 PR 可以先跑，别改配置；另外帮我整理一下桌面笔记"
+    receipt = await host.brain.dispatch(raw_utterance, lanlan_name="Lan", user_text=raw_utterance, lang="zh")
+    assert await ask_task == "once"
+    await host.brain.settle()
+
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
+    assert len(submitted_openings) == 1
+    c2_id, opening_text, c2_pr_allowed = submitted_openings[0]
+    assert "整理一下桌面笔记" in opening_text
+    assert "allows PR review approval with note and adds an independent note summary task" in opening_text
+    assert raw_utterance in opening_text
+    assert "Verify the requested task above against the user's verbatim full utterance" in opening_text
+    # "PR" belonged to Target 1's clause, NOT Target 2's extracted clause -> must not inherit pr_auto_allowed.
+    assert c2_pr_allowed == 0
+    assert c2_id in mgr._also_new_context
+
+
+async def test_permission_reply_also_new_big_model_can_overrule_false_split_and_deferred_cases_never_file(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from nekopower.host.decision import DecisionRequest, LexicalDecisionModel
+    from tests.unit.nekopower.test_host_decision import commission
+
+    async def run_backup(_args: dict[str, Any]) -> dict[str, Any]:
+        return finish({"ok": True})
+
+    server.add_plugin(
+        plugin("backup", "Back up files", [entry("run", "Run backup")], keywords=["backup", "备份"]),
+        run=run_backup,
+    )
+
+    # 1. Big model select() sees ORIGINAL_USER_UTTERANCE and overrules false split with route="none".
+    q = {"kind": "permission", "category": "run_command", "detail": {"command": "rm -rf tmp"}, "options": ["once", "deny"], "id": "q1"}
+    waiting = commission("c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
+    decisions = FakeDecisionLLM(fine=[{"route": "none", "reason": "actually a precondition on the waiting approval"}])
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "looks like a backup task",
+            "also_new_task": "先把备份做好",
+        }
+    ]
+    host = _host(hosts, tmp_path, server, decisions)
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    async def req(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="可以，但先把备份做好再删",
+            user_text="可以，但先把备份做好再删",
+            raw_user_text="可以，但先把备份做好再删",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req)
+    monkeypatch.setattr(host.brain, "answer", lambda *_a, **_k: asyncio.sleep(0, result=True))
+
+    receipt = await host.brain._first_round(
+        "可以，但先把备份做好再删",
+        "可以，但先把备份做好再删",
+        "Lan",
+        None,
+        "zh",
+        "dispatch",
+        raw_user_text="可以，但先把备份做好再删",
+    )
+    await host.brain.settle()
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
+    # Overruled by big-model select() -> no plugin run executed, commission marked failed.
+    assert server.runs() == []
+    c2 = await host.ledger.get(receipt.also_receipt.commission_id)
+    assert c2 is not None and c2.status == "failed"
+
+    # 2. Failed permission delivery -> Target 2 is NEVER filed and receipt sets also_new_not_dispatched=True.
+    decisions2 = FakeDecisionLLM()
+    decisions2.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions2.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "separate weather query",
+            "also_new_task": "查天气",
+        }
+    ]
+    host.brain._decision = LexicalDecisionModel(decisions2)
+    monkeypatch.setattr(host.brain, "answer", lambda *_a, **_k: asyncio.sleep(0, result=False))
+    before_count = len(await host.ledger.select(lanlan_name="Lan"))
+    receipt_undelivered = await host.brain._first_round(
+        "好的，顺便查天气", "好的，顺便查天气", "Lan", None, "zh", "dispatch", raw_user_text="好的，顺便查天气"
+    )
+    assert receipt_undelivered.kind == "ambiguous"
+    assert receipt_undelivered.also_new_not_dispatched is True
+    assert len(await host.ledger.select(lanlan_name="Lan")) == before_count

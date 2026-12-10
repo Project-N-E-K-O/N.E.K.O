@@ -54,6 +54,7 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
+    format_permission_note,
     normalize_permission_note,
     within_grounding_budget,
 )
@@ -299,17 +300,40 @@ class CallbacksMixin:
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
         resolved = choice if choice in CHOICES else "deny"
-        if direct is None and answer.get("has_note") is True:
-            # Forward the user's raw utterance verbatim to the waiting task agent
-            # when ``_read_choice`` flagged an extra condition, limit, reason, or
-            # alternative direction (never falling back to the main dialogue
-            # model's third-person paraphrase in ``answer["text"]``).
-            from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
+        has_note = answer.get("has_note") is True
+        split_reason = str(answer.get("split_reason") or "").strip()
+        also_new = str(answer.get("also_new") or "").strip()
+        if direct is None and (has_note or also_new):
+            # Forward the user's raw utterance verbatim (alongside the small-model
+            # verdict and any separately dispatched ``also_new`` task) to the waiting
+            # task agent so its big model can self-verify conditions/limits and avoid
+            # duplicating work dispatched to Target 2.
+            from config.nekopower_settings import (
+                ANSWER_SPLIT_REASON_MAX_TOKENS,
+                DISPATCH_TEXT_MAX_TOKENS,
+                DISPATCH_USER_TEXT_MAX_TOKENS,
+            )
+            from utils.tokenize import truncate_to_tokens
 
             note_source = normalize_permission_note(answer.get("user_text") or "")
             if note_source.strip() and within_grounding_budget(note_source, DISPATCH_USER_TEXT_MAX_TOKENS):
+                bounded_reason = (
+                    truncate_to_tokens(" ".join(split_reason.split()), ANSWER_SPLIT_REASON_MAX_TOKENS)
+                    if split_reason
+                    else ""
+                )
+                bounded_also_new = (
+                    truncate_to_tokens(" ".join(also_new.split()), DISPATCH_TEXT_MAX_TOKENS)
+                    if also_new
+                    else ""
+                )
+                note_text = format_permission_note(
+                    note_source,
+                    split_reason=bounded_reason,
+                    also_new=bounded_also_new,
+                )
                 try:
-                    await self.tell(commission_id, f"{_PERMISSION_NOTE_PREFIX}{note_source}")
+                    await self.tell(commission_id, note_text)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - the permission decision itself already stands

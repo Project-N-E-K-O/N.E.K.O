@@ -1161,6 +1161,27 @@ def normalize_permission_note(text: str) -> str:
     return str(text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def format_permission_note(
+    note_source: str,
+    *,
+    split_reason: str = "",
+    also_new: str = "",
+) -> str:
+    """Format the host steering note forwarded to a task agent after a permission reply."""
+    if not split_reason and not also_new:
+        return f"{_PERMISSION_NOTE_PREFIX}{note_source}"
+    header_lines = [_PERMISSION_NOTE_PREFIX.rstrip("\n")]
+    if split_reason:
+        header_lines.append(f"[Small-model verdict: {split_reason}]")
+    if also_new:
+        header_lines.append(
+            f"[Separate new task already dispatched by host: {also_new} — "
+            "do not execute it here; verify against the user's verbatim reply below and apply "
+            "only any condition, limit, or direction meant for your waiting task.]"
+        )
+    return "\n".join(header_lines) + "\n" + note_source
+
+
 def within_grounding_budget(text: str, max_tokens: int) -> bool:
     """Return whether ``text`` fits within ``max_tokens``, fast-rejecting huge pastes in O(1)."""
     if not text:

@@ -237,6 +237,7 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
+    format_permission_note,
     normalize_permission_note,
     within_grounding_budget,
     _LINE_ENDS,
