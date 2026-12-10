@@ -88,7 +88,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     emptyHintText.classList.add('flash');
                     hintTextTimer = setTimeout(() => {
                         if (emptyGroup.classList.contains('expanded')) {
-                            emptyHintText.textContent = t('live2d.parameterEditor.foundYou', '你找到我了！');
+                            emptyHintText.textContent = translateEditor('live2d.parameterEditor.foundYou', '你找到我了！');
                         }
                         hintTextTimer = null;
                     }, 150);
@@ -102,7 +102,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                 } else {
                     emptyHintText.classList.remove('flash');
-                    emptyHintText.textContent = t('live2d.parameterEditor.emptyHint', '里面什么也没有！');
+                    emptyHintText.textContent = translateEditor('live2d.parameterEditor.emptyHint', '里面什么也没有！');
                 }
             }
         };
@@ -423,7 +423,7 @@ const statusDiv = document.getElementById('status');
 const backToMainBtn = document.getElementById('backToMainBtn');
 let modelSelectControl = null;
 
-const CATEGORY_ALL_KEY = '__all__';
+let activeCategoryMode = null; // 'all' | 'group' | null
 let activeParameterCategory = null;
 let allModeExpandedGroups = new Set();
 let lastRenderedParamIsZh = null;
@@ -481,7 +481,7 @@ if (parameterCategoryTabs) {
 
 if (parameterCategoryAllBtn) {
     parameterCategoryAllBtn.addEventListener('click', () => {
-        selectParameterCategory(CATEGORY_ALL_KEY, { fromUser: true });
+        selectParameterCategory({ mode: 'all', category: null }, { fromUser: true });
     });
 }
 
@@ -501,7 +501,13 @@ if (parameterCategoryBar) {
         const targetChip = chips[nextIdx];
         if (targetChip) {
             targetChip.focus();
-            selectParameterCategory(targetChip.dataset.category, { fromUser: true });
+            const targetMode = (targetChip === parameterCategoryAllBtn || targetChip.dataset.categoryMode === 'all')
+                ? 'all'
+                : 'group';
+            selectParameterCategory(
+                { mode: targetMode, category: targetMode === 'all' ? null : targetChip.dataset.category },
+                { fromUser: true }
+            );
         }
     });
 }
@@ -511,15 +517,14 @@ window.addEventListener('resize', updateCategoryTabsScrollMask);
 function formatParameterDisplayValue(value) {
     const num = Number(value);
     if (!Number.isFinite(num)) return '0';
-    const normalized = Math.abs(num) < 1e-6 ? 0 : Math.round(num * 10000) / 10000;
-    return String(normalized);
+    return Object.is(num, -0) ? '0' : String(num);
 }
 
 function initModelSelectControl() {
     if (modelSelectControl || !modelSelectWrapper || !modelSelect) return;
     if (!window.NekoUI || typeof window.NekoUI.createSelect !== 'function') return;
 
-    const placeholder = t('live2d.parameterEditor.selectModel', '选择模型');
+    const placeholder = translateEditor('live2d.parameterEditor.selectModel', '选择模型');
     modelSelectControl = window.NekoUI.createSelect({
         options: [],
         value: '',
@@ -564,6 +569,8 @@ let statusTimeoutId = null;
 
 // 是否已选择模型（用于区分初始状态和用户主动选择）
 let hasSelectedModel = false;
+// 上一次成功加载的模型名称（用于加载失败时恢复选择器，支持再次选择失败项重试）
+let lastLoadedModelName = '';
 
 // 计算字符串的视觉宽度（中文字符宽度为2，其他为1）
 function getVisualWidth(str) {
@@ -699,12 +706,22 @@ function sendMessageToMainPage(action, payload = {}) {
     }
 }
 
-// 翻译辅助函数（优先返回中文fallback，确保始终显示中文）
-function t(key, fallback, params = {}) {
-    // 如果提供了fallback，优先使用fallback（确保显示中文）
+function interpolateFallback(template, params) {
+    if (!template || !params || typeof params !== 'object') return template;
+    return String(template).replace(/\{\{\s*(\w+)\s*\}\}/g, (match, name) => (
+        Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined
+            ? String(params[name])
+            : match
+    ));
+}
+
+// 翻译辅助函数（避免覆盖全局 window.t 导致带 params 的 3 参数调用被 i18n-i18next.js 吞掉插值参数）
+function translateEditor(key, fallback, params = {}) {
     if (fallback) {
         try {
-            if (window.t && typeof window.t === 'function' && window.i18n && window.i18n.isInitialized) {
+            const i18nReady = (window.i18n && window.i18n.isInitialized)
+                || (window.i18next && window.i18next.isInitialized);
+            if (window.t && typeof window.t === 'function' && i18nReady) {
                 const result = window.t(key, params);
                 // 如果翻译成功且不是key本身，使用翻译结果
                 if (result && result !== key) {
@@ -714,8 +731,8 @@ function t(key, fallback, params = {}) {
         } catch (e) {
             console.error(`[i18n] Translation failed for key "${key}":`, e);
         }
-        // 始终返回中文fallback
-        return fallback;
+        // 始终返回插值后的中文fallback
+        return interpolateFallback(fallback, params);
     }
 
     // 如果没有fallback，尝试翻译
@@ -740,8 +757,9 @@ function showStatus(message, duration = 0, tone = 'idle') {
         statusTimeoutId = null;
     }
 
+    const normalizedTone = tone || 'idle';
     if (statusDiv) {
-        statusDiv.dataset.tone = tone || 'idle';
+        statusDiv.dataset.tone = normalizedTone;
     }
 
     let statusTextSpan = document.getElementById('status-text');
@@ -755,6 +773,7 @@ function showStatus(message, duration = 0, tone = 'idle') {
         const newSpan = document.createElement('span');
         newSpan.id = 'status-text';
         newSpan.textContent = message;
+        newSpan.title = message || '';
 
         statusDiv.appendChild(dot);
         statusDiv.appendChild(newSpan);
@@ -762,17 +781,21 @@ function showStatus(message, duration = 0, tone = 'idle') {
     } else if (statusTextSpan) {
         statusTextSpan.removeAttribute('data-i18n');
         statusTextSpan.textContent = message;
+        statusTextSpan.title = message || '';
     }
 
-    if (duration > 0) {
+    // 错误与警告保留展示直到下一次状态更新，避免几秒后被「就绪」静默覆盖导致无法完整阅读
+    const shouldAutoReset = duration > 0 && normalizedTone !== 'danger' && normalizedTone !== 'warn';
+    if (shouldAutoReset) {
         statusTimeoutId = setTimeout(() => {
             statusTimeoutId = null;
-            const readyText = t('live2d.parameterEditor.ready', '就绪');
+            const readyText = translateEditor('live2d.parameterEditor.ready', '就绪');
             if (statusDiv) {
                 statusDiv.dataset.tone = live2dModel ? 'ok' : 'idle';
             }
             if (statusTextSpan) {
                 statusTextSpan.textContent = readyText;
+                statusTextSpan.title = readyText;
             } else if (statusDiv) {
                 // 兜底重建
                 statusDiv.textContent = '';
@@ -782,6 +805,7 @@ function showStatus(message, duration = 0, tone = 'idle') {
                 const newSpan = document.createElement('span');
                 newSpan.id = 'status-text';
                 newSpan.textContent = readyText;
+                newSpan.title = readyText;
                 statusDiv.appendChild(dot);
                 statusDiv.appendChild(newSpan);
             }
@@ -799,6 +823,64 @@ backToMainBtn.addEventListener('click', () => {
     }
     window.location.href = targetUrl;
 });
+
+// 备用下拉菜单开关：统一同步 hidden、视口定位/限高与按钮 aria-expanded
+function setFallbackModelDropdownOpen(isOpen) {
+    if (!modelDropdown || !modelSelectBtn || modelSelectControl) return;
+    const shouldOpen = Boolean(isOpen);
+    if (!shouldOpen) {
+        modelDropdown.hidden = true;
+        modelSelectBtn.setAttribute('aria-expanded', 'false');
+        return;
+    }
+
+    const rect = modelSelectBtn.getBoundingClientRect();
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
+    const spaceAbove = Math.max(0, rect.top - 12);
+    const openUpward = spaceBelow < 150 && spaceAbove > spaceBelow;
+    const availableHeight = openUpward ? spaceAbove : spaceBelow;
+    const maxHeight = availableHeight > 0 ? Math.min(300, Math.floor(availableHeight)) : 300;
+    modelDropdown.style.minWidth = `${Math.round(rect.width)}px`;
+    modelDropdown.style.maxHeight = `${maxHeight}px`;
+    modelDropdown.hidden = false;
+
+    const renderedWidth = modelDropdown.offsetWidth || Math.max(rect.width, 220);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - renderedWidth - 8));
+    modelDropdown.style.left = `${Math.round(left)}px`;
+
+    if (openUpward) {
+        const renderedHeight = Math.min(modelDropdown.offsetHeight || modelDropdown.scrollHeight, maxHeight);
+        modelDropdown.style.top = `${Math.max(8, Math.round(rect.top - renderedHeight - 6))}px`;
+    } else {
+        modelDropdown.style.top = `${Math.round(rect.bottom + 6)}px`;
+    }
+
+    modelSelectBtn.setAttribute('aria-expanded', 'true');
+}
+
+function syncFallbackDropdownSelection() {
+    if (!modelDropdown || modelSelectControl) return;
+    const activeValue = hasSelectedModel ? modelSelect.value : '';
+    modelDropdown.querySelectorAll('.dropdown-item').forEach((item) => {
+        const selected = Boolean(activeValue) && item.dataset.value === activeValue;
+        item.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+}
+
+function restoreModelSelectionAfterFailure() {
+    if (!modelSelect) return;
+    const canRestorePrevious = Boolean(lastLoadedModelName)
+        && Array.from(modelSelect.options).some((opt) => opt.value === lastLoadedModelName);
+    if (canRestorePrevious) {
+        hasSelectedModel = true;
+        modelSelect.value = lastLoadedModelName;
+    } else {
+        hasSelectedModel = false;
+        modelSelect.value = '';
+        modelSelect.selectedIndex = -1;
+    }
+    updateModelSelectButtonText();
+}
 
 // 加载模型列表
 // 更新下拉菜单和按钮文字
@@ -822,12 +904,18 @@ function updateModelDropdown() {
     }
 
     if (!modelDropdown) return;
+    modelDropdown.setAttribute('role', 'listbox');
     modelDropdown.innerHTML = '';
 
     options.forEach((option) => {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'nk-select__option dropdown-item';
+        item.setAttribute('role', 'option');
+        item.setAttribute(
+            'aria-selected',
+            hasSelectedModel && option.value !== '' && option.value === modelSelect.value ? 'true' : 'false'
+        );
         item.dataset.value = option.value;
 
         const textSpan = document.createElement('span');
@@ -841,18 +929,19 @@ function updateModelDropdown() {
             const value = item.dataset.value;
             modelSelect.value = value;
             modelSelect.dispatchEvent(new Event('change', { bubbles: true }));
-            modelDropdown.hidden = true;
+            setFallbackModelDropdownOpen(false);
         });
 
         modelDropdown.appendChild(item);
     });
+    setFallbackModelDropdownOpen(false);
 }
 
 // 更新按钮文字
 function updateModelSelectButtonText() {
     if (!modelSelect) return;
 
-    const placeholderText = t('live2d.parameterEditor.selectModel', '选择模型');
+    const placeholderText = translateEditor('live2d.parameterEditor.selectModel', '选择模型');
 
     if (modelSelectControl) {
         if (hasSelectedModel && modelSelect.value) {
@@ -903,6 +992,7 @@ function updateModelSelectButtonText() {
             modelSelectBtn.setAttribute('data-i18n-title', 'live2d.parameterEditor.selectModel');
         }
     }
+    syncFallbackDropdownSelection();
 }
 
 // 缓存模型列表，避免重复请求
@@ -931,10 +1021,10 @@ async function loadModelList() {
         renderModelList(models);
     } catch (error) {
         console.error('加载模型列表失败:', error);
-        modelSelect.innerHTML = `<option value="">${t('live2d.parameterEditor.loadFailed', '加载失败')}</option>`;
+        modelSelect.innerHTML = `<option value="">${translateEditor('live2d.parameterEditor.loadFailed', '加载失败')}</option>`;
         updateModelDropdown();
         updateModelSelectButtonText();
-        showStatus(t('live2d.parameterEditor.modelListLoadFailed', '加载模型列表失败: {{error}}', { error: error.message }), 3000, 'danger');
+        showStatus(translateEditor('live2d.parameterEditor.modelListLoadFailed', '加载模型列表失败: {{error}}', { error: error.message }), 0, 'danger');
     }
 }
 
@@ -947,14 +1037,17 @@ function renderModelList(models) {
             option.textContent = model.display_name || model.name;
             modelSelect.appendChild(option);
         });
+        if (!hasSelectedModel) {
+            modelSelect.selectedIndex = -1;
+        }
         updateModelDropdown();
         updateModelSelectButtonText();
-        showStatus(t('live2d.parameterEditor.modelListLoaded', '模型列表加载成功'), 2000, 'ok');
+        showStatus(translateEditor('live2d.parameterEditor.modelListLoaded', '模型列表加载成功'), 2000, 'ok');
     } else {
-        modelSelect.innerHTML = `<option value="">${t('live2d.parameterEditor.noModels', '暂无模型')}</option>`;
+        modelSelect.innerHTML = `<option value="">${translateEditor('live2d.parameterEditor.noModels', '暂无模型')}</option>`;
         updateModelDropdown();
         updateModelSelectButtonText();
-        showStatus(t('live2d.parameterEditor.noModelsFound', '未找到模型'), 3000, 'warn');
+        showStatus(translateEditor('live2d.parameterEditor.noModelsFound', '未找到模型'), 0, 'warn');
     }
 }
 
@@ -965,11 +1058,11 @@ function updateModelPlaceholder() {
         // 检查当前占位符文本，根据内容决定使用哪个翻译键
         const currentText = placeholderOption.textContent;
         if (currentText.includes('暂无') || currentText.includes('No models')) {
-            placeholderOption.textContent = t('live2d.parameterEditor.noModels', '暂无模型');
+            placeholderOption.textContent = translateEditor('live2d.parameterEditor.noModels', '暂无模型');
         } else if (currentText.includes('加载') || currentText.includes('Loading')) {
-            placeholderOption.textContent = t('live2d.parameterEditor.loading', '加载中...');
+            placeholderOption.textContent = translateEditor('live2d.parameterEditor.loading', '加载中...');
         } else {
-            placeholderOption.textContent = t('live2d.parameterEditor.pleaseSelectModelOption', '选择模型');
+            placeholderOption.textContent = translateEditor('live2d.parameterEditor.pleaseSelectModelOption', '选择模型');
         }
     }
 }
@@ -1003,8 +1096,10 @@ async function loadModel(modelName) {
 
     // 增加加载序列号并捕获当前值
     const currentLoadSeq = ++loadSeq;
+    const prevParameterInfo = parameterInfo;
+    const prevParameterGroups = parameterGroups;
 
-    showStatus(t('live2d.parameterEditor.loadingModel', '正在加载模型...'));
+    showStatus(translateEditor('live2d.parameterEditor.loadingModel', '正在加载模型...'));
 
     try {
         // 确保 PIXI 应用已初始化
@@ -1040,19 +1135,18 @@ async function loadModel(modelName) {
 
         const modelInfo = models.find(m => m.name === modelName);
         if (!modelInfo) {
-            throw new Error(t('live2d.parameterEditor.modelNotFound', '模型不存在'));
+            throw new Error(translateEditor('live2d.parameterEditor.modelNotFound', '模型不存在'));
         }
 
         // 检查序列号
         if (currentLoadSeq !== loadSeq) return;
-        currentModelInfo = modelInfo;
 
         // 获取模型文件
         const filesResponse = await fetch(`/api/live2d/model_files/${encodeURIComponent(modelName)}`);
         const filesData = await filesResponse.json();
         if (currentLoadSeq !== loadSeq) return;
         if (!filesData.success) {
-            throw new Error(t('live2d.parameterEditor.cannotGetModelFiles', '无法获取模型文件'));
+            throw new Error(translateEditor('live2d.parameterEditor.cannotGetModelFiles', '无法获取模型文件'));
         }
 
         // 构建模型配置
@@ -1060,7 +1154,7 @@ async function loadModel(modelName) {
         const modelConfigRes = await fetch(modelJsonUrl);
         if (currentLoadSeq !== loadSeq) return;
         if (!modelConfigRes.ok) {
-            throw new Error(t('live2d.parameterEditor.cannotGetModelConfig', '无法获取模型配置'));
+            throw new Error(translateEditor('live2d.parameterEditor.cannotGetModelConfig', '无法获取模型配置'));
         }
         const modelConfig = await modelConfigRes.json();
         if (currentLoadSeq !== loadSeq) return;
@@ -1090,6 +1184,13 @@ async function loadModel(modelName) {
         
         if (currentLoadSeq !== loadSeq) return;
 
+        currentModelInfo = modelInfo;
+        lastLoadedModelName = modelInfo.name;
+        hasSelectedModel = true;
+        if (modelSelect) {
+            modelSelect.value = modelInfo.name;
+            updateModelSelectButtonText();
+        }
         live2dModel = window.live2dManager.getCurrentModel();
 
         // 从已加载的有效覆盖项初始化编辑草稿。
@@ -1102,11 +1203,14 @@ async function loadModel(modelName) {
         if (saveBtn) saveBtn.disabled = false;
         document.body.classList.add('has-loaded-model');
 
-        showStatus(t('live2d.parameterEditor.modelLoadSuccess', '模型加载成功'), 2000, 'ok');
+        showStatus(translateEditor('live2d.parameterEditor.modelLoadSuccess', '模型加载成功'), 2000, 'ok');
     } catch (error) {
         if (currentLoadSeq === loadSeq) {
             console.error('加载模型失败:', error);
-            showStatus(t('live2d.parameterEditor.modelLoadFailed', '加载模型失败: {{error}}', { error: error.message }), 3000, 'danger');
+            parameterInfo = prevParameterInfo;
+            parameterGroups = prevParameterGroups;
+            restoreModelSelectionAfterFailure();
+            showStatus(translateEditor('live2d.parameterEditor.modelLoadFailed', '加载模型失败: {{error}}', { error: error.message }), 0, 'danger');
         }
     }
 }
@@ -1236,28 +1340,42 @@ function updateParameterUIValues() {
 }
 
 function pickDefaultParameterCategory(sortedGroups, groupedParams, priorityGroups) {
-    if (!sortedGroups.length) return CATEGORY_ALL_KEY;
+    if (!sortedGroups.length) return { mode: 'all', category: null };
     const priorityIdeal = sortedGroups.find((name) => {
         const count = groupedParams[name]?.length || 0;
         return priorityGroups.includes(name) && count >= 3 && count <= 8;
     });
-    if (priorityIdeal) return priorityIdeal;
+    if (priorityIdeal) return { mode: 'group', category: priorityIdeal };
     const anyThreePlus = sortedGroups.find((name) => (groupedParams[name]?.length || 0) >= 3);
-    return anyThreePlus || sortedGroups[0];
+    return { mode: 'group', category: anyThreePlus || sortedGroups[0] };
 }
 
-function selectParameterCategory(category, { fromUser = false } = {}) {
-    if (!parametersList || !category) return;
+function selectParameterCategory(selection, { fromUser = false } = {}) {
+    if (!parametersList || !selection) return;
     const groups = Array.from(parametersList.querySelectorAll('.parameter-group:not(.parameter-group-empty)'));
     if (!groups.length) return;
 
-    const isAll = category === CATEGORY_ALL_KEY;
-    const hasMatch = isAll || groups.some((g) => g.dataset.groupName === category);
-    const nextCategory = hasMatch ? category : (groups[0].dataset.groupName || CATEGORY_ALL_KEY);
-    const changed = activeParameterCategory !== nextCategory;
+    let nextMode = selection.mode === 'all' ? 'all' : 'group';
+    let nextCategory = nextMode === 'group' ? String(selection.category ?? '') : null;
+
+    if (nextMode === 'group') {
+        const hasMatch = groups.some((g) => g.dataset.groupName === nextCategory);
+        if (!hasMatch) {
+            const fallbackGroup = groups[0].dataset.groupName;
+            if (fallbackGroup !== undefined) {
+                nextCategory = fallbackGroup;
+            } else {
+                nextMode = 'all';
+                nextCategory = null;
+            }
+        }
+    }
+
+    const changed = activeCategoryMode !== nextMode || activeParameterCategory !== nextCategory;
+    activeCategoryMode = nextMode;
     activeParameterCategory = nextCategory;
 
-    const singleMode = nextCategory !== CATEGORY_ALL_KEY;
+    const singleMode = nextMode === 'group';
     parametersList.classList.toggle('is-single-category', singleMode);
 
     groups.forEach((groupDiv) => {
@@ -1279,7 +1397,10 @@ function selectParameterCategory(category, { fromUser = false } = {}) {
     if (parameterCategoryBar) {
         const chips = Array.from(parameterCategoryBar.querySelectorAll('.l2d-category-chip'));
         chips.forEach((chip) => {
-            const selected = chip.dataset.category === nextCategory;
+            const isAllChip = chip === parameterCategoryAllBtn || chip.dataset.categoryMode === 'all';
+            const selected = isAllChip
+                ? nextMode === 'all'
+                : (nextMode === 'group' && chip.dataset.category === nextCategory);
             chip.setAttribute('aria-selected', selected ? 'true' : 'false');
             chip.setAttribute('tabindex', selected ? '0' : '-1');
             if (selected && fromUser && chip.parentElement === parameterCategoryTabs) {
@@ -1308,10 +1429,11 @@ function renderParameterCategoryChips(sortedGroups) {
         chip.setAttribute('role', 'tab');
         chip.setAttribute('aria-selected', 'false');
         chip.setAttribute('tabindex', '-1');
+        chip.dataset.categoryMode = 'group';
         chip.dataset.category = groupName;
         chip.textContent = groupName;
         chip.addEventListener('click', () => {
-            selectParameterCategory(groupName, { fromUser: true });
+            selectParameterCategory({ mode: 'group', category: groupName }, { fromUser: true });
         });
         parameterCategoryTabs.appendChild(chip);
     });
@@ -1372,7 +1494,7 @@ function displayParameters() {
                     groupName = groupNameMap[groupId];
                 }
             } else if (groupName === 'Other' || groupId === 'Other') {
-                groupName = t('live2d.parameterEditor.other', 'Other');
+                groupName = translateEditor('live2d.parameterEditor.other', 'Other');
             }
 
             if (!groupedParams[groupName]) {
@@ -1405,7 +1527,7 @@ function displayParameters() {
                     continue;
                 }
 
-                const groupName = isZh ? '其他' : t('live2d.parameterEditor.other', 'Other');
+                const groupName = isZh ? '其他' : translateEditor('live2d.parameterEditor.other', 'Other');
                 if (!groupedParams[groupName]) {
                     groupedParams[groupName] = [];
                 }
@@ -1421,6 +1543,7 @@ function displayParameters() {
     }
 
     parametersList.innerHTML = '';
+    activeCategoryMode = null;
     activeParameterCategory = null;
 
     if (Object.keys(groupedParams).length === 0) {
@@ -1430,7 +1553,7 @@ function displayParameters() {
         if (parameterCategoryTabs) parameterCategoryTabs.innerHTML = '';
         const emptyMsg = document.createElement('div');
         emptyMsg.className = 'parameters-empty-message';
-        const emptyText = t('live2d.parameterEditor.noParametersFound', '未找到匹配的参数');
+        const emptyText = translateEditor('live2d.parameterEditor.noParametersFound', '未找到匹配的参数');
         emptyMsg.textContent = emptyText;
         emptyMsg.setAttribute('data-i18n', 'live2d.parameterEditor.noParametersFound');
         parametersList.appendChild(emptyMsg);
@@ -1498,7 +1621,7 @@ function displayParameters() {
         const toggleGroup = () => {
             const isExpanded = groupDiv.classList.toggle('expanded');
             groupHeader.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
-            if (activeParameterCategory === CATEGORY_ALL_KEY) {
+            if (activeCategoryMode === 'all') {
                 if (isExpanded) allModeExpandedGroups.add(groupName);
                 else allModeExpandedGroups.delete(groupName);
             }
@@ -1568,7 +1691,7 @@ function displayParameters() {
                 const resetBtn = document.createElement('button');
                 resetBtn.type = 'button';
                 resetBtn.className = 'btn-reset nk-btn nk-btn--ghost nk-btn--sm';
-                const resetTextContent = t('live2d.parameterEditor.reset', '重置');
+                const resetTextContent = translateEditor('live2d.parameterEditor.reset', '重置');
                 resetBtn.title = resetTextContent;
                 resetBtn.setAttribute('aria-label', resetTextContent);
                 resetBtn.setAttribute('data-i18n-title', 'live2d.parameterEditor.reset');
@@ -1647,6 +1770,10 @@ function displayParameters() {
                     if (Number.isFinite(num)) {
                         const clamped = Math.max(minValue, Math.min(maxValue, num));
                         input.value = formatParameterDisplayValue(clamped);
+                    } else {
+                        try {
+                            input.value = formatParameterDisplayValue(coreModel.getParameterValueByIndex(i));
+                        } catch (_) {}
                     }
                 });
 
@@ -1686,31 +1813,37 @@ if (modelSelectBtn && !modelSelectControl) {
     modelSelectBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (modelDropdown) {
-            const isVisible = !modelDropdown.hidden;
-            if (isVisible) {
-                modelDropdown.hidden = true;
-            } else {
-                const rect = modelSelectBtn.getBoundingClientRect();
-                modelDropdown.style.left = rect.left + 'px';
-                modelDropdown.style.top = (rect.bottom + 6) + 'px';
-                modelDropdown.hidden = false;
-            }
+            setFallbackModelDropdownOpen(modelDropdown.hidden);
         }
     });
 }
 
-// 点击外部关闭兜底下拉菜单
+// 点击外部、按 Escape 或窗口缩放时关闭兜底下拉菜单
 document.addEventListener('click', (e) => {
     if (!modelSelectControl && modelDropdown && modelSelectBtn &&
         !modelDropdown.contains(e.target) &&
         !modelSelectBtn.contains(e.target)) {
-        modelDropdown.hidden = true;
+        setFallbackModelDropdownOpen(false);
+    }
+});
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modelSelectControl && modelDropdown && !modelDropdown.hidden) {
+        setFallbackModelDropdownOpen(false);
+        if (modelSelectBtn) modelSelectBtn.focus();
+    }
+});
+
+window.addEventListener('resize', () => {
+    if (!modelSelectControl && modelDropdown && !modelDropdown.hidden) {
+        setFallbackModelDropdownOpen(false);
     }
 });
 
 // 事件监听
 if (modelSelect) {
     modelSelect.addEventListener('change', (e) => {
+        if (!e.target.value) return;
         hasSelectedModel = true;
         updateModelSelectButtonText();
         loadModel(e.target.value);
@@ -1765,7 +1898,8 @@ if (resetAllBtn) {
 
         // 更新UI中的滑块和输入框值，不重新渲染整个列表
         updateParameterUIValues();
-        showStatus(t('live2d.parameterEditor.resetAllParameters', '已重置所有参数'), 2000);
+        const resetTranslator = typeof translateEditor === 'function' ? translateEditor : t;
+        showStatus(resetTranslator('live2d.parameterEditor.resetAllParameters', '已重置所有参数'), 2000);
     });
 }
 
@@ -1839,7 +1973,7 @@ if (saveBtn) {
     saveBtn.addEventListener('click', async () => {
         if (!currentModelInfo || !live2dModel) return;
 
-        showStatus(t('live2d.parameterEditor.savingParameters', '正在保存参数...'));
+        showStatus(translateEditor('live2d.parameterEditor.savingParameters', '正在保存参数...'));
 
         const manager = window.live2dManager;
         const coreModel = live2dModel.internalModel?.coreModel;
@@ -1867,21 +2001,21 @@ if (saveBtn) {
                 });
 
                 if (fileSuccess) {
-                    showStatus(t('live2d.parameterEditor.parametersSaved', '参数保存成功！'), 2000, 'ok');
+                    showStatus(translateEditor('live2d.parameterEditor.parametersSaved', '参数保存成功！'), 2000, 'ok');
                 } else {
-                    showStatus(t(
+                    showStatus(translateEditor(
                         'live2d.parameterEditor.modelDirectoryMirrorSaveWarning',
                         '参数已保存；模型目录兼容镜像写入失败'
-                    ), 3500, 'warn');
+                    ), 0, 'warn');
                     console.warn('模型目录 parameters.json 兼容镜像保存失败:', fileError);
                 }
             } else {
-                const message = t('live2d.parameterEditor.userPreferencesSaveFailed', '用户偏好设置保存失败');
-                showStatus(t('live2d.parameterEditor.parametersSaveFailed', '参数保存失败: {{error}}', { error: message }), 3000, 'danger');
+                const message = translateEditor('live2d.parameterEditor.userPreferencesSaveFailed', '用户偏好设置保存失败');
+                showStatus(translateEditor('live2d.parameterEditor.parametersSaveFailed', '参数保存失败: {{error}}', { error: message }), 0, 'danger');
                 console.error('权威用户偏好保存失败:', { fileSuccess, fileError, prefError });
             }
         } catch (error) {
-            showStatus(t('live2d.parameterEditor.parametersSaveFailed', '参数保存失败: {{error}}', { error: error.message }), 3000, 'danger');
+            showStatus(translateEditor('live2d.parameterEditor.parametersSaveFailed', '参数保存失败: {{error}}', { error: error.message }), 0, 'danger');
             console.error('参数保存失败:', error);
         }
     });

@@ -678,6 +678,10 @@ def test_live2d_parameter_editor_controls_sliders_groups_reset_and_save(page: Pa
     page.locator("#save-btn").click()
     page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
     assert len(saved_file_requests) == 1
+    assert saved_file_requests[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.6)
+    saved_prefs = page.evaluate("() => window.__stellarSavedPrefs")
+    assert len(saved_prefs) == 1
+    assert saved_prefs[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.6)
     status_tone = page.locator("#status").get_attribute("data-tone")
     assert status_tone == "ok"
 
@@ -961,6 +965,8 @@ def test_live2d_parameter_editor_all_8_locales_no_overflow_or_truncation(page: P
 
     failures: list[str] = []
     for lang in locales:
+        locale_data = json.loads((ROOT / "static/locales" / f"{lang}.json").read_text(encoding="utf-8"))
+        expected_all_groups = locale_data["live2d"]["parameterEditor"]["allGroups"]
         current_lang["code"] = lang
         page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
         page.evaluate(
@@ -1006,6 +1012,23 @@ def test_live2d_parameter_editor_all_8_locales_no_overflow_or_truncation(page: P
         page.locator(".nk-select__menu .nk-select__option").first.click()
         page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
         page.wait_for_timeout(120)
+
+        i18n_check = page.evaluate(
+            """() => {
+                const allBtn = document.getElementById('parameter-category-all');
+                return {
+                    language: window.i18next ? window.i18next.language : null,
+                    allBtnText: allBtn ? allBtn.textContent.trim() : null,
+                };
+            }"""
+        )
+        assert i18n_check["language"] == lang, (
+            f"Expected i18next.language == {lang!r}, got {i18n_check['language']!r}"
+        )
+        assert i18n_check["allBtnText"] == expected_all_groups, (
+            f"Expected #parameter-category-all text for {lang!r} to be {expected_all_groups!r}, "
+            f"got {i18n_check['allBtnText']!r}"
+        )
 
         edit_metrics = page.evaluate(
             """() => {
@@ -1064,4 +1087,509 @@ def test_live2d_parameter_editor_all_8_locales_no_overflow_or_truncation(page: P
             failures.append(f"{lang}: failed={bad} idle={idle_metrics} edit={edit_metrics}")
 
     assert failures == [], f"8-locale geometry audit failed: {failures}"
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_narrow_zero_layout_shift_idle_to_editing(page: Page) -> None:
+    """Narrow viewport (520x820) must keep top dock controls anchored (<= 0.5px) from idle to editing."""
+    _mount_editor(page, theme="light", viewport=(520, 820), load_first_model=False, settle_ms=420)
+
+    measure_js = """async () => {
+        const dock = document.getElementById('sidebar');
+        if (dock && typeof dock.getAnimations === 'function') {
+            await Promise.all(dock.getAnimations().map((a) => a.finished.catch(() => {})));
+        }
+        const header = document.querySelector('.nk-page-header').getBoundingClientRect();
+        const selectors = [
+            '.nk-page-header',
+            '#sidebar',
+            '.l2d-dock-top',
+            '#model-select-btn',
+            '#status',
+            '.parameters-list-header',
+            '#parameters-list',
+            '#save-btn',
+        ];
+        const rects = {};
+        for (const sel of selectors) {
+            const el = document.querySelector(sel);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            rects[sel] = {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+                bottom: r.bottom,
+                clientWidth: el.clientWidth,
+                scrollWidth: el.scrollWidth,
+            };
+        }
+        return { headerBottom: header.bottom, rects };
+    }"""
+
+    def diff_rects(before_map: dict, after_map: dict) -> dict:
+        out = {}
+        for sel, before in before_map.items():
+            after = after_map[sel]
+            for prop in ("x", "y", "width", "height", "clientWidth"):
+                diff = abs(after[prop] - before[prop])
+                if diff > 0.5:
+                    out[f"{sel}.{prop}"] = {"before": before[prop], "after": after[prop], "diff": diff}
+        return out
+
+    idle_snap = page.evaluate(measure_js)
+    assert idle_snap["rects"]["#sidebar"]["y"] - idle_snap["headerBottom"] >= 240
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+    page.wait_for_timeout(240)
+
+    focused_snap = page.evaluate(measure_js)
+    assert diff_rects(idle_snap["rects"], focused_snap["rects"]) == {}
+    assert focused_snap["rects"]["#sidebar"]["y"] - focused_snap["headerBottom"] >= 240
+
+    page.locator("#parameter-category-all").click()
+    page.wait_for_timeout(120)
+    page.evaluate(
+        """() => {
+            document.querySelectorAll('.parameter-group:not(.parameter-group-empty) .group-header').forEach((header) => {
+                if (header.getAttribute('aria-expanded') !== 'true') header.click();
+            });
+        }"""
+    )
+    page.wait_for_timeout(360)
+
+    expanded_snap = page.evaluate(measure_js)
+    assert diff_rects(idle_snap["rects"], expanded_snap["rects"]) == {}
+    assert expanded_snap["rects"]["#parameters-list"]["scrollWidth"] <= expanded_snap["rects"]["#parameters-list"]["clientWidth"]
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: Page) -> None:
+    """Editable number inputs must preserve applied precision on blur without rounding past max."""
+    saved_file_requests = _mount_editor(page, theme="light", load_first_model=True)
+
+    result = page.evaluate(
+        """() => {
+            const firstItem = document.querySelector('.parameter-group:not([hidden]) .parameter-item');
+            const input = firstItem.querySelector('.parameter-input');
+            const slider = firstItem.querySelector('.parameter-slider');
+            const paramIndex = Number(slider.dataset.paramIndex);
+
+            // Control value remains unchanged on blur.
+            input.focus();
+            input.value = '0.25';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.blur();
+            const controlAfterBlur = input.value;
+
+            // High-precision value must stay exact and never round to 0.1235.
+            input.focus();
+            input.value = '0.123456';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.blur();
+            return {
+                controlAfterBlur,
+                preciseAfterBlur: input.value,
+                coreVal: window.__stellarMockCoreValues[paramIndex],
+            };
+        }"""
+    )
+    assert result["controlAfterBlur"] == "0.25"
+    assert result["preciseAfterBlur"] == "0.123456"
+    assert result["coreVal"] == pytest.approx(0.123456)
+
+    # Also verify exact max boundary 0.123456 never rounds up past max on blur.
+    max_boundary = page.evaluate(
+        """() => {
+            const firstItem = document.querySelector('.parameter-group:not([hidden]) .parameter-item');
+            const input = firstItem.querySelector('.parameter-input');
+            const origMax = input.max;
+            input.max = '0.123456';
+            input.focus();
+            input.value = '0.123456';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.blur();
+            const out = {
+                value: input.value,
+                max: input.max,
+                withinMax: Number(input.value) <= Number(input.max),
+            };
+            input.max = origMax;
+            return out;
+        }"""
+    )
+    assert max_boundary == {"value": "0.123456", "max": "0.123456", "withinMax": True}
+
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
+    assert saved_file_requests[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.123456)
+    saved_prefs = page.evaluate("() => window.__stellarSavedPrefs")
+    assert saved_prefs[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.123456)
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_load_failure_wraps_error_and_allows_retry(page: Page) -> None:
+    """Failed model loads must keep long errors readable, restore previous selection, and allow retrying."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    long_error = "E_MODEL_LOAD_FAILED_" + ("network_timeout_segment_" * 6) + "tail_marker"
+
+    page.evaluate(
+        """(errText) => {
+            const origLoadModel = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.__loadAttempts = [];
+            window.__failTargets = new Set(['mao_pro', 'yui_stellar']);
+            window.live2dManager.loadModel = async (cfg, opts) => {
+                const url = cfg && cfg.url ? cfg.url : '';
+                const key = url.includes('yui_stellar') ? 'yui_stellar' : 'mao_pro';
+                window.__loadAttempts.push(key);
+                if (window.__failTargets.has(key)) {
+                    throw new Error(errText);
+                }
+                return origLoadModel(cfg, opts);
+            };
+        }""",
+        long_error,
+    )
+
+    # First load fails -> long danger status wraps cleanly, stays persistent, and resets selector to placeholder.
+    page.evaluate(
+        """() => {
+            const origSetTimeout = window.setTimeout.bind(window);
+            window.__statusTimersDuringFail = [];
+            window.__restoreSetTimeout = () => { window.setTimeout = origSetTimeout; };
+            window.setTimeout = (fn, delay, ...args) => {
+                if (typeof delay === 'number' && delay >= 1500) {
+                    window.__statusTimersDuringFail.push(delay);
+                }
+                return origSetTimeout(fn, delay, ...args);
+            };
+        }"""
+    )
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+    page.evaluate("() => window.__restoreSetTimeout && window.__restoreSetTimeout()")
+
+    first_fail = page.evaluate(
+        """() => {
+            const status = document.getElementById('status');
+            const statusText = document.getElementById('status-text');
+            const cs = getComputedStyle(statusText);
+            const sel = document.getElementById('model-select');
+            const triggerText = document.getElementById('model-select-text');
+            return {
+                tone: status.dataset.tone,
+                text: statusText.textContent,
+                whiteSpace: cs.whiteSpace,
+                textOverflow: cs.textOverflow,
+                height: statusText.getBoundingClientRect().height,
+                selectValue: sel.value,
+                isPlaceholder: triggerText.classList.contains('is-placeholder'),
+                attempts: window.__loadAttempts.slice(),
+                autoDismissTimers: window.__statusTimersDuringFail.slice(),
+            };
+        }"""
+    )
+    assert first_fail["tone"] == "danger"
+    assert long_error in first_fail["text"]
+    assert first_fail["whiteSpace"] == "normal"
+    assert first_fail["textOverflow"] == "clip"
+    assert first_fail["height"] > 24
+    assert first_fail["selectValue"] == ""
+    assert first_fail["isPlaceholder"] is True
+    assert first_fail["attempts"] == ["mao_pro"]
+    assert first_fail["autoDismissTimers"] == []
+
+    # Retrying the same failed model via shared select must trigger loadModel again and succeed.
+    page.evaluate("() => window.__failTargets.delete('mao_pro')")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+
+    after_retry = page.evaluate(
+        """() => ({
+            selectValue: document.getElementById('model-select').value,
+            attempts: window.__loadAttempts.slice(),
+        })"""
+    )
+    assert after_retry["selectValue"] == "mao_pro"
+    assert after_retry["attempts"] == ["mao_pro", "mao_pro"]
+
+    # Failing to switch to a second model restores selection back to mao_pro so yui_stellar can be retried.
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+
+    second_fail = page.evaluate(
+        """() => ({
+            selectValue: document.getElementById('model-select').value,
+            triggerText: document.getElementById('model-select-text').textContent.trim(),
+            attempts: window.__loadAttempts.slice(),
+        })"""
+    )
+    assert second_fail["selectValue"] == "mao_pro"
+    assert "Mao Pro" in second_fail["triggerText"]
+    assert second_fail["attempts"] == ["mao_pro", "mao_pro", "yui_stellar"]
+
+    # Retry yui_stellar now that it succeeds -> switches normally.
+    page.evaluate("() => window.__failTargets.delete('yui_stellar')")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function(
+        "() => window.__loadAttempts.length === 4 && document.getElementById('status').dataset.tone === 'ok'",
+        timeout=5000,
+    )
+    assert page.evaluate("() => document.getElementById('model-select').value") == "yui_stellar"
+    assert page.evaluate("() => window.__loadAttempts.slice()") == ["mao_pro", "mao_pro", "yui_stellar", "yui_stellar"]
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_real_dunder_all_group_distinct_from_all_mode(page: Page) -> None:
+    """A real CDI group named __all__ must not collide with All mode or cause double tab selection."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-dunder-test")
+    dunder_params = {
+        "success": True,
+        "parameter_groups": {
+            "Eye": {"name": "Eye"},
+            "SpecialAll": {"name": "__all__"},
+        },
+        "parameters": [
+            {"id": "ParamEyeLOpen", "name": "Eye L_Open", "groupId": "Eye"},
+            {"id": "ParamEyeROpen", "name": "Eye R_Open", "groupId": "Eye"},
+            {"id": "ParamEyeLSmile", "name": "Eye L_Smile", "groupId": "Eye"},
+            {"id": "ParamBlush", "name": "Blush", "groupId": "SpecialAll"},
+        ],
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = MOCK_MODELS
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = dunder_params
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["mao_pro.model3.json"]}
+        elif path == "/api/config/steam_language":
+            payload = {"success": True, "steam_language": "schinese", "i18n_language": "zh-CN"}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function("() => document.querySelectorAll('#model-select option').length >= 2", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector('#parameter-category-tabs .l2d-category-chip[data-category="__all__"]')
+
+    # Clicking the real __all__ CDI group chip enters single-group mode with only that chip selected.
+    page.locator('#parameter-category-tabs .l2d-category-chip[data-category="__all__"]').click()
+    page.wait_for_timeout(120)
+    group_state = page.evaluate(
+        """() => {
+            const list = document.getElementById('parameters-list');
+            const selected = Array.from(document.querySelectorAll('#parameter-category-bar .l2d-category-chip[aria-selected="true"]'));
+            const visibleGroups = Array.from(document.querySelectorAll('.parameter-group:not(.parameter-group-empty)'))
+                .filter((g) => !g.hidden);
+            return {
+                isSingleCategory: list.classList.contains('is-single-category'),
+                selectedCount: selected.length,
+                selectedIsAllBtn: selected.some((el) => el.id === 'parameter-category-all'),
+                selectedCategory: selected[0] ? selected[0].dataset.category : null,
+                visibleGroupNames: visibleGroups.map((g) => g.dataset.groupName),
+            };
+        }"""
+    )
+    assert group_state == {
+        "isSingleCategory": True,
+        "selectedCount": 1,
+        "selectedIsAllBtn": False,
+        "selectedCategory": "__all__",
+        "visibleGroupNames": ["__all__"],
+    }
+
+    # Clicking #parameter-category-all switches to All mode with only the All button selected.
+    page.locator("#parameter-category-all").click()
+    page.wait_for_timeout(120)
+    all_state = page.evaluate(
+        """() => {
+            const list = document.getElementById('parameters-list');
+            const selected = Array.from(document.querySelectorAll('#parameter-category-bar .l2d-category-chip[aria-selected="true"]'));
+            const visibleGroups = Array.from(document.querySelectorAll('.parameter-group:not(.parameter-group-empty)'))
+                .filter((g) => !g.hidden);
+            return {
+                isSingleCategory: list.classList.contains('is-single-category'),
+                selectedCount: selected.length,
+                selectedId: selected[0] ? selected[0].id : null,
+                visibleGroupCount: visibleGroups.length,
+            };
+        }"""
+    )
+    assert all_state == {
+        "isSingleCategory": False,
+        "selectedCount": 1,
+        "selectedId": "parameter-category-all",
+        "visibleGroupCount": 2,
+    }
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_fallback_dropdown_scroll_and_aria_expanded(page: Page) -> None:
+    """When neko-ui.js is unavailable, fallback dropdown must scroll within viewport and sync aria-expanded."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-fallback-test")
+    many_models = {
+        "success": True,
+        "models": [
+            {
+                "name": f"model_{idx:02d}",
+                "display_name": f"Fallback Model {idx:02d}",
+                "path": f"/static/model_{idx:02d}/model.model3.json",
+            }
+            for idx in range(25)
+        ],
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path == "/static/neko-ui.js":
+                route.fulfill(status=404, body=b"")
+                return
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = many_models
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = MOCK_PARAMETERS
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["model.model3.json"]}
+        elif path == "/api/config/steam_language":
+            payload = {"success": True, "steam_language": "schinese", "i18n_language": "zh-CN"}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 540})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.querySelectorAll('#model-dropdown .dropdown-item').length === 25", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    assert page.locator("#model-select-btn").get_attribute("aria-expanded") == "false"
+    assert page.locator("#model-dropdown").is_hidden()
+
+    # Open fallback menu -> aria-expanded syncs to true, menu uses fixed positioning with vertical scroll inside viewport.
+    page.locator("#model-select-btn").click()
+    opened = page.evaluate(
+        """() => {
+            const btn = document.getElementById('model-select-btn');
+            const dd = document.getElementById('model-dropdown');
+            const cs = getComputedStyle(dd);
+            const rect = dd.getBoundingClientRect();
+            return {
+                hidden: dd.hidden,
+                ariaExpanded: btn.getAttribute('aria-expanded'),
+                position: cs.position,
+                overflowY: cs.overflowY,
+                scrollable: dd.scrollHeight > dd.clientHeight,
+                fitsViewport: rect.bottom <= window.innerHeight && rect.top >= 0,
+            };
+        }"""
+    )
+    assert opened == {
+        "hidden": False,
+        "ariaExpanded": "true",
+        "position": "fixed",
+        "overflowY": "auto",
+        "scrollable": True,
+        "fitsViewport": True,
+    }
+
+    # Click outside -> closes menu and resets aria-expanded to false.
+    page.locator(".nk-page-header__title").click()
+    assert page.locator("#model-dropdown").is_hidden()
+    assert page.locator("#model-select-btn").get_attribute("aria-expanded") == "false"
+
+    # Re-open and pick an option -> closes menu, resets aria-expanded to false, and loads model.
+    page.locator("#model-select-btn").click()
+    assert page.locator("#model-select-btn").get_attribute("aria-expanded") == "true"
+    page.locator("#model-dropdown .dropdown-item").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+    assert page.locator("#model-dropdown").is_hidden()
+    assert page.locator("#model-select-btn").get_attribute("aria-expanded") == "false"
+    assert page.evaluate("() => document.getElementById('model-select').value") == "model_00"
 

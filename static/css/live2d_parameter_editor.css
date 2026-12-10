@@ -188,6 +188,27 @@ body.has-loaded-model .l2d-stage-star {
   clip-path: inset(50%);
 }
 
+/* 备用模型下拉菜单（当 neko-ui.js 未加载时启用）：独立浮层定位、按视口限高并可纵向滚动 */
+.model-dropdown {
+  position: fixed;
+  z-index: var(--nk-z-popover);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: min(300px, calc(100vh - 24px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line-strong);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+}
+
 .model-dropdown[hidden] {
   display: none;
 }
@@ -229,6 +250,16 @@ body.has-loaded-model .l2d-stage-star {
   color: var(--nk-danger);
 }
 
+#status[data-tone="warn"],
+#status[data-tone="danger"] {
+  align-items: flex-start;
+}
+
+#status[data-tone="warn"] .l2d-status-dot,
+#status[data-tone="danger"] .l2d-status-dot {
+  margin-top: 6px;
+}
+
 #status-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -236,6 +267,17 @@ body.has-loaded-model .l2d-stage-star {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: inherit;
+}
+
+#status[data-tone="warn"] #status-text,
+#status[data-tone="danger"] #status-text {
+  white-space: normal;
+  overflow: visible;
+  overflow-y: auto;
+  max-height: 96px;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* ---------- 4. 参数列表主体（顶部部位芯片栏 + 单部位聚焦 / 全部折叠视图） ---------- */
@@ -852,13 +894,20 @@ body.has-loaded-model .l2d-stage-star {
 /* ---------- 8. 响应式窄屏布局 ---------- */
 @media (max-width: 720px) {
   #sidebar.l2d-dock {
-    top: auto;
+    top: max(calc(var(--l2d-header-h) + var(--nk-s-3)), calc(46vh - var(--nk-s-3)));
     left: var(--nk-s-3);
     right: var(--nk-s-3);
     bottom: var(--nk-s-3);
     width: auto;
     max-width: none;
-    max-height: 54vh;
+    height: auto;
+    max-height: none;
+  }
+
+  .l2d-dock-body,
+  .parameters-list-wrapper,
+  .parameters-list {
+    flex: 1 1 auto;
   }
 
   .l2d-dock-top {
@@ -915,6 +964,7 @@ body.has-loaded-model .l2d-stage-star {
 
 @media (forced-colors: active) {
   #sidebar.l2d-dock,
+  .model-dropdown,
   .parameter-input,
   .parameter-group-empty,
   .l2d-category-chip[aria-selected="true"] {

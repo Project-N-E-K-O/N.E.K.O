@@ -54,7 +54,7 @@
                 <select id="model-select" class="control-select" tabindex="-1" aria-hidden="true">
                     <option value="" data-i18n="live2d.parameterEditor.loading">加载中...</option>
                 </select>
-                <div id="model-dropdown" class="model-dropdown" hidden></div>
+                <div id="model-dropdown" class="model-dropdown nk-scrollbar" role="listbox" hidden></div>
             </div>
 
             <div id="status" class="l2d-status" role="status" aria-live="polite" data-tone="idle">
@@ -70,7 +70,7 @@
                     <div id="parameter-category-bar" class="l2d-category-bar" role="tablist" data-i18n-aria="live2d.parameterEditor.parameterList" aria-label="参数列表" hidden>
                         <div id="parameter-category-tabs" class="l2d-category-tabs"></div>
                         <span class="l2d-category-divider" aria-hidden="true"></span>
-                        <button type="button" id="parameter-category-all" class="l2d-category-chip l2d-category-chip--all" role="tab" aria-selected="false" data-category="__all__" data-i18n="live2d.parameterEditor.allGroups">全部</button>
+                        <button type="button" id="parameter-category-all" class="l2d-category-chip l2d-category-chip--all" role="tab" aria-selected="false" data-category-mode="all" data-i18n="live2d.parameterEditor.allGroups">全部</button>
                     </div>
                 </div>
                 <div id="parameters-list" class="parameters-list">
