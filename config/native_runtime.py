@@ -39,7 +39,7 @@ such programs an environment without it.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Collection, Mapping, MutableMapping
 
 OPENBLAS_THREADS_ENV = "OPENBLAS_NUM_THREADS"
 DEFAULT_OPENBLAS_THREADS = "1"
@@ -57,6 +57,125 @@ THREAD_COUNT_ENVS = (
 # Set next to an injected default, holding the injected value. A thread count
 # the user set carries no marker.
 INJECTED_THREADS_MARKER_ENV = "NEKO_INJECTED_OPENBLAS_THREADS"
+
+# Environment variables that user commands rely on to run tools, resolve paths,
+# reach virtual environments, or route HTTP traffic. They are never scrubbed,
+# even if a caller passes them in custom scrub lists.
+PROTECTED_USER_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "VIRTUAL_ENV",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TERM",
+        "SHELL",
+        "USER",
+        "USERNAME",
+        "LOGNAME",
+        "PWD",
+        "SHLVL",
+    }
+)
+
+# Prefixes of user toolchain variables that are never scrubbed.
+PROTECTED_USER_ENV_PREFIXES: tuple[str, ...] = ("CONDA_",)
+
+# Exact internal N.E.K.O. and host control secrets scrubbed before spawning
+# user-facing or task-agent subprocesses. ``NEKO_INSTANCE_ID`` is included
+# because ``config/network.py`` falls back ``AUTOSTART_CSRF_TOKEN`` to it when
+# ``NEKO_AUTOSTART_CSRF_TOKEN`` is unset.
+INTERNAL_SENSITIVE_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "NEKO_RUNTIME_SHUTDOWN_TOKEN",
+        "NEKO_AUTOSTART_CSRF_TOKEN",
+        "NEKO_INSTANCE_ID",
+        "NEKO_INSTANCE_ACCESS_KEY",
+        "NEKO_OWNER_START_TOKEN",
+        "NEKO_RUN_TOKEN_SECRET",
+        "NEKO_SURVEY_HMAC_SECRET",
+        "NEKO_TELEMETRY_HMAC_SECRET",
+        "NEKO_VISIT_DEV_LIVEKIT_API_KEY",
+        "NEKO_VISIT_DEV_LIVEKIT_SECRET",
+        "NEKO_VISIT_DEV_KEYFILE",
+        "VISIT_DEV_LIVEKIT_API_KEY",
+        "VISIT_DEV_LIVEKIT_SECRET",
+        "VISIT_DEV_KEYFILE",
+        # Legacy monitor tokens retained so stale entries in old .env files are
+        # still scrubbed before spawning subprocesses.
+        "MONITOR_TOKEN",
+        "MONITOR_VIEWER_TOKEN",
+        "NEKOPOWER_DSH_ENDPOINT_TOKEN",
+        "ANTIGRAVITY_CSRF_TOKEN",
+    }
+)
+
+# Internal N.E.K.O. and host prefixes whose variables are scrubbed when their
+# remaining name carries a sensitive token below. Ordinary user developer
+# variables (such as ``OPENAI_API_KEY`` or ``GITHUB_TOKEN``) do not start with
+# these prefixes and are left untouched unless explicitly requested.
+INTERNAL_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
+    "NEKO_",
+    "NEKOPOWER_",
+    "ANTIGRAVITY_",
+)
+
+# Underscore-delimited segments that mark an internal variable as sensitive.
+# Matching by segment prevents false positives on words such as ``AUTHOR`` or
+# ``KEYWORDS`` while still catching any internal auth/token/secret/key/password
+# variable.
+INTERNAL_SENSITIVE_ENV_TOKENS: tuple[str, ...] = (
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "KEYFILE",
+    "APIKEY",
+    "PASSWORD",
+    "PASSWD",
+    "AUTH",
+    "CSRF",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "COOKIE",
+    "PRIVATE",
+    "HMAC",
+    "SIGNATURE",
+)
+
+# Unambiguous suffixes that also match compound segments without an underscore
+# (e.g. ``NEKO_MYTOKEN`` or ``NEKO_DBPASSWD``) when present in the active
+# ``sensitive_tokens`` set.
+_COMPOUND_SENSITIVE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "KEYFILE",
+        "APIKEY",
+        "CSRF",
+    }
+)
 
 _ASCII_DIGITS = "0123456789"
 # What C ``isspace`` accepts in the "C" locale: space, tab, newline, vertical
@@ -109,16 +228,130 @@ def apply_native_runtime_defaults(environ: MutableMapping[str, str] | None = Non
     env[INJECTED_THREADS_MARKER_ENV] = DEFAULT_OPENBLAS_THREADS
 
 
-def env_for_user_programs(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+def _normalize_env_names(names: Collection[str]) -> frozenset[str]:
+    return frozenset(item.strip().upper() for item in names if item and item.strip())
+
+
+def _is_protected_env_name(
+    upper_name: str,
+    *,
+    protected_names: frozenset[str],
+    protected_prefixes: tuple[str, ...],
+) -> bool:
+    if upper_name in protected_names:
+        return True
+    return any(upper_name.startswith(prefix) for prefix in protected_prefixes)
+
+
+def _is_sensitive_env_name(
+    name: str,
+    *,
+    exact_names: frozenset[str],
+    sensitive_prefixes: tuple[str, ...],
+    sensitive_tokens: frozenset[str],
+    compound_suffixes: tuple[str, ...],
+    protected_names: frozenset[str],
+    protected_prefixes: tuple[str, ...],
+    extra_names: frozenset[str],
+) -> bool:
+    upper = name.upper()
+    if _is_protected_env_name(
+        upper,
+        protected_names=protected_names,
+        protected_prefixes=protected_prefixes,
+    ):
+        return False
+    if upper in exact_names or upper in extra_names:
+        return True
+    for prefix in sensitive_prefixes:
+        if not upper.startswith(prefix):
+            continue
+        remainder = upper[len(prefix) :]
+        for segment in remainder.split("_"):
+            if not segment:
+                continue
+            if segment in sensitive_tokens:
+                return True
+            if compound_suffixes and any(segment.endswith(suffix) for suffix in compound_suffixes):
+                return True
+    return False
+
+
+def scrub_sensitive_env(
+    environ: Mapping[str, str] | None = None,
+    *,
+    exact_names: Collection[str] = INTERNAL_SENSITIVE_ENV_NAMES,
+    sensitive_prefixes: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES,
+    sensitive_tokens: Collection[str] = INTERNAL_SENSITIVE_ENV_TOKENS,
+    protected_names: Collection[str] = PROTECTED_USER_ENV_NAMES,
+    protected_prefixes: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES,
+    extra_names: Collection[str] = (),
+) -> dict[str, str]:
+    """Return a copy of ``environ`` with internal N.E.K.O. and host secrets removed.
+
+    Matching is case-insensitive so Windows mixed-case variables are handled
+    consistently, while preserved keys keep their original casing. Variables in
+    ``protected_names`` or matching ``protected_prefixes`` are always retained,
+    even if also listed in ``exact_names`` or ``extra_names``. Ordinary user
+    developer variables (such as ``OPENAI_API_KEY``) are kept unless explicitly
+    passed in ``extra_names`` or ``exact_names``.
+    """
+    source = os.environ if environ is None else environ
+    norm_exact = _normalize_env_names(exact_names)
+    norm_extra = _normalize_env_names(extra_names)
+    norm_protected = _normalize_env_names(protected_names)
+    norm_protected_prefixes = tuple(p.strip().upper() for p in protected_prefixes if p and p.strip())
+    norm_prefixes = tuple(p.strip().upper() for p in sensitive_prefixes if p and p.strip())
+    norm_tokens = _normalize_env_names(sensitive_tokens)
+    compound_suffixes = tuple(sorted(norm_tokens & _COMPOUND_SENSITIVE_SUFFIXES))
+    return {
+        key: value
+        for key, value in source.items()
+        if not _is_sensitive_env_name(
+            key,
+            exact_names=norm_exact,
+            sensitive_prefixes=norm_prefixes,
+            sensitive_tokens=norm_tokens,
+            compound_suffixes=compound_suffixes,
+            protected_names=norm_protected,
+            protected_prefixes=norm_protected_prefixes,
+            extra_names=norm_extra,
+        )
+    }
+
+
+def env_for_user_programs(
+    environ: Mapping[str, str] | None = None,
+    *,
+    exact_names: Collection[str] = INTERNAL_SENSITIVE_ENV_NAMES,
+    sensitive_prefixes: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES,
+    sensitive_tokens: Collection[str] = INTERNAL_SENSITIVE_ENV_TOKENS,
+    protected_names: Collection[str] = PROTECTED_USER_ENV_NAMES,
+    protected_prefixes: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES,
+    extra_names: Collection[str] = (),
+) -> dict[str, str]:
     """Return a copy of the environment for a program run on the user's behalf.
 
-    The injected default and its marker are left out, so the program gets the
-    thread count it would have had if the user had started it themselves. A
-    thread count the user set has no marker and is kept. So is one that no
-    longer equals the marker: something changed it on purpose after injection.
+    The injected OpenBLAS thread default and its marker are left out, so the
+    program gets the thread count it would have had if the user had started it
+    themselves. A thread count the user set has no marker and is kept. So is
+    one that no longer equals the marker: something changed it on purpose after
+    injection.
+
+    Internal N.E.K.O. and host control secrets are also scrubbed via
+    ``scrub_sensitive_env`` while keeping user system, proxy, virtualenv, and
+    developer variables intact.
     """
     env = dict(os.environ if environ is None else environ)
     injected = env.pop(INJECTED_THREADS_MARKER_ENV, None)
     if injected is not None and env.get(OPENBLAS_THREADS_ENV) == injected:
         del env[OPENBLAS_THREADS_ENV]
-    return env
+    return scrub_sensitive_env(
+        env,
+        exact_names=exact_names,
+        sensitive_prefixes=sensitive_prefixes,
+        sensitive_tokens=sensitive_tokens,
+        protected_names=protected_names,
+        protected_prefixes=protected_prefixes,
+        extra_names=extra_names,
+    )

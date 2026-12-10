@@ -173,15 +173,17 @@ def _material_log_preview(material: Mapping[str, Any]) -> str:
     hint_summary = ""
     if isinstance(hint, Mapping):
         hint_summary = _clean_text(hint.get("summary"), token_limit=100)
+    interest_text = _clean_text(material.get("interest"), token_limit=80)
     parts = [
         f"relevance={material.get('relevance')}",
         f"risk={material.get('risk')}",
-        f"interest={_clean_text(material.get('interest'), token_limit=80)}",
+        f"interest_len={len(interest_text)}",
     ]
     if material.get("online_used"):
-        parts.append(f"online={_clean_text(material.get('online_angle'), token_limit=100)}")
+        online_text = _clean_text(material.get("online_angle"), token_limit=100)
+        parts.append(f"online_len={len(online_text)}")
     if hint_summary:
-        parts.append(f"hint={hint_summary}")
+        parts.append(f"hint_len={len(hint_summary)}")
     return " | ".join(parts)
 
 
@@ -1176,8 +1178,8 @@ class TopicHookPool:
                 shared = len(bigram_units & record_bigrams)
                 if shared >= 2 and _topic_similarity(bigram_units, record_bigrams) >= 0.6:
                     logger.info(
-                        "[%s] topic dedup veto by ngram fallback (keyword miss): shared=%d interest=%s",
-                        name, shared, interest,
+                        "[%s] topic dedup veto by ngram fallback (keyword miss): shared=%d interest_len=%d",
+                        name, shared, len(interest),
                     )
                     return True
             record_bigram_hashes = set(record.get("bigram_hashes") or ())
@@ -1185,8 +1187,8 @@ class TopicHookPool:
                 shared = len(bigram_hashes & record_bigram_hashes)
                 if shared >= 2 and _topic_similarity(bigram_hashes, record_bigram_hashes) >= 0.6:
                     logger.info(
-                        "[%s] topic dedup veto by persisted ngram fingerprint: shared=%d interest=%s",
-                        name, shared, interest,
+                        "[%s] topic dedup veto by persisted ngram fingerprint: shared=%d interest_len=%d",
+                        name, shared, len(interest),
                     )
                     return True
         return False

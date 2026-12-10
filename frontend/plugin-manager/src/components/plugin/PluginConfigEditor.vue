@@ -16,7 +16,8 @@
       />
       <el-dropdown trigger="click" @command="(value: ConfigFilter) => (filter = value)">
         <el-button
-          text
+          :type="filter !== 'all' ? 'primary' : undefined"
+          :plain="filter !== 'all'"
           :class="{ 'filter-active': filter !== 'all' }"
           :aria-label="t('plugins.configUi.filterFields')"
         >
@@ -37,13 +38,12 @@
         >
       </el-dropdown>
       <div class="toolbar-spacer" />
-      <el-button class="profile-entry" text :icon="Setting" @click="profilesOpen = true">
+      <el-button class="profile-entry" :icon="Setting" @click="profilesOpen = true">
         {{ t('plugins.profiles') }}<span class="profile-name">{{ selected }}</span
         ><el-icon class="trailing-icon"><ArrowDown /></el-icon>
       </el-button>
       <el-dropdown trigger="click" @command="toolbarCommand">
         <el-button
-          text
           :icon="MoreFilled"
           :aria-label="t('plugins.configUi.configData') + ' / ' + t('common.refresh')"
         />
@@ -106,7 +106,6 @@
             active ? t('plugins.configUi.activeProfile', { name: active }) : ''
           }}</span>
           <el-button
-            text
             type="danger"
             :icon="Delete"
             :disabled="loading || saving || applying"
@@ -118,7 +117,11 @@
       </div>
       <template #footer>
         <div class="profile-dialog-actions">
-          <el-button @click="profilesOpen = false">{{ t('common.close') }}</el-button>
+          <el-button
+            :text="virtualDefault(selected || '') || Boolean(selected && selected !== active)"
+            @click="profilesOpen = false"
+            >{{ t('common.close') }}</el-button
+          >
           <el-button
             v-if="virtualDefault(selected || '')"
             type="primary"
@@ -194,7 +197,7 @@
         <template v-else-if="current?.loaded">
           <div v-if="search || filter !== 'all'" class="search-scope">
             {{ t('plugins.configUi.searchScope') }}
-            <el-button text size="small" @click="clearFilters">{{
+            <el-button size="small" @click="clearFilters">{{
               t('plugins.configUi.clearFilters')
             }}</el-button>
           </div>
@@ -236,7 +239,6 @@
             <!-- Every change is undoable here, including a deleted field whose row the
                  form no longer shows. -->
             <el-button
-              link
               size="small"
               :title="t('plugins.configUi.undoField')"
               :aria-label="t('plugins.configUi.undoField')"
@@ -290,7 +292,7 @@
         </p>
       </div>
       <div class="footer-actions">
-        <el-button v-if="dirty || reviewOpen" text @click="reviewOpen = !reviewOpen">{{
+        <el-button v-if="dirty || reviewOpen" @click="reviewOpen = !reviewOpen">{{
           t('plugins.configUi.reviewChanges')
         }}</el-button>
         <el-button v-if="dirty" text :disabled="saving || applying" @click="undoAll">{{
@@ -320,7 +322,7 @@
         >
         <el-button
           v-if="dirty || !pendingForActive"
-          type="primary"
+          :type="pendingApplication && !dirty ? undefined : 'primary'"
           :icon="Check"
           :loading="saving"
           :disabled="!saveEnabled || !dirty || applying"
@@ -371,7 +373,7 @@ import {
   Search,
   Setting,
 } from '@element-plus/icons-vue'
-import { getPluginConfig, hotUpdatePluginConfig } from '@/api/config'
+import { hotUpdatePluginConfig } from '@/api/config'
 import { usePluginStore } from '@/stores/plugin'
 import { useConfigEditorLayout } from '@/composables/useConfigEditorLayout'
 import { usePluginConfigDrafts } from '@/composables/usePluginConfigDrafts'
@@ -383,7 +385,6 @@ import {
   schemaField,
   schemaFieldKeys,
   configValueText,
-  deepClone,
   type ConfigFilter,
 } from '@/utils/configEditor'
 import { isRequestTimeout } from '@/utils/request'
@@ -723,13 +724,10 @@ async function hotUpdate() {
   applying.value = true
   operationError.value = null
   try {
-    // The profile is already persisted. Permanent hot updates write the shared
-    // base, so apply the server-resolved saved config only to the running plugin.
-    const saved = await getPluginConfig(id)
-    if (!alive || id !== props.pluginId || name !== selected.value || name !== active.value) return
-    const config = deepClone(saved.config)
-    delete config.plugin
-    const result = await hotUpdatePluginConfig(id, config, 'temporary', name)
+    // The profile is already persisted. Sync pushes the server-resolved
+    // persisted effective config to the running plugin so deleted keys are
+    // removed and application-state can converge to 'matched'.
+    const result = await hotUpdatePluginConfig(id, {}, 'sync', name)
     if (!alive || id !== props.pluginId) return
     if (!result.success) {
       operationError.value = result.message || t('plugins.hotUpdateFailed')
@@ -738,9 +736,10 @@ async function hotUpdate() {
     applicationNotice.value = result.hot_reloaded
       ? t('plugins.configUi.hotRequested')
       : t('plugins.hotUpdatePartial')
-    // Keep the pending marker: the host merges this payload into its live
-    // configuration, so removed or replaced tables stay live until a reload.
-    // The backend also reports success when the plugin never acknowledged.
+    // Refresh drafts and server application-state: once the running host
+    // acknowledges the synced snapshot, application-state transitions to
+    // 'matched' and clears pendingApplication; timeouts or rejected handlers
+    // leave it 'pending' so reload stays available.
     await drafts.loadAll()
   } catch (err) {
     if (alive && id === props.pluginId) operationError.value = errorText(err)
@@ -789,17 +788,17 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 4px 0 0;
+  padding: var(--nk-s-1) 0 0;
   min-width: 0;
   container-type: inline-size;
   container-name: config-editor;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 .config-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 0 12px;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) 0 var(--nk-s-3);
   flex-shrink: 0;
 }
 .config-toolbar > .el-input {
@@ -808,96 +807,97 @@ onBeforeUnmount(() => {
 }
 .config-toolbar :deep(.el-input__wrapper) {
   min-height: 36px;
-  border-radius: var(--radius-control);
+  border-radius: var(--nk-r-ctl);
 }
 .toolbar-spacer {
   flex: 1;
 }
 .trailing-icon {
-  margin-left: 8px;
-  font-size: 11px;
+  margin-left: var(--nk-s-2);
+  font-size: var(--nk-fs-xs);
 }
 .profile-name {
-  margin-left: 9px;
-  font-weight: 600;
+  margin-left: var(--nk-s-2);
+  font-weight: 500;
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .filter-active {
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
+  color: var(--nk-tonal-ink, var(--nk-primary-ink-base));
+  background: var(--nk-primary-soft);
 }
 .filter-count {
-  margin-left: 12px;
-  color: var(--el-text-color-secondary);
+  margin-left: var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 :global(.profile-manager-dialog) {
-  padding: 24px;
-  border-radius: var(--radius-card);
+  padding: var(--nk-s-6);
+  border-radius: var(--nk-r-popup);
 }
 :global(.profile-manager-dialog .el-dialog__header) {
   padding: 0 28px 22px 0;
 }
 :global(.profile-manager-dialog .el-dialog__title) {
-  font-size: 18px;
-  font-weight: 600;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
   line-height: 26px;
 }
 :global(.profile-manager-dialog .el-dialog__headerbtn) {
-  top: 16px;
-  right: 16px;
+  top: var(--nk-s-4);
+  right: var(--nk-s-4);
 }
 :global(.profile-manager-dialog .el-dialog__footer) {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--surface-border);
+  margin-top: var(--nk-s-6);
+  padding-top: var(--nk-s-5);
+  border-top: 1px solid var(--nk-line);
 }
 .profile-label {
   display: block;
   margin-bottom: 10px;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
 }
 .profile-picker-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
 }
 .profile-picker-row :deep(.el-select__wrapper) {
   min-height: 40px;
-  border-radius: var(--radius-control);
+  border-radius: var(--nk-r-ctl);
 }
 .profile-picker-row > .el-button,
 .profile-dialog-actions > .el-button {
   height: 40px;
   margin: 0;
-  border-radius: var(--radius-control);
 }
 .profile-current-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   margin-top: 10px;
 }
 .active-profile {
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .profile-current-row > .el-button {
   flex-shrink: 0;
-  padding-right: 0;
 }
 .profile-help {
-  margin: 16px 0 0;
-  font-size: 12px;
+  margin: var(--nk-s-4) 0 0;
+  font-size: var(--nk-fs-xs);
   line-height: 1.7;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .profile-dialog-actions {
   display: flex;
@@ -914,7 +914,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1;
   min-height: 0;
-  gap: 20px;
+  gap: var(--nk-s-5);
   overflow: hidden;
 }
 .config-nav {
@@ -923,28 +923,31 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-right: 1px solid var(--surface-border);
-  padding: 8px 12px 12px 0;
+  border-right: 1px solid var(--nk-line);
+  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-3) 0;
 }
 .config-nav-title {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  padding: 4px 10px 12px;
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  color: var(--nk-ink-2);
+  padding: var(--nk-s-1) 10px var(--nk-s-3);
 }
 .config-nav button {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   text-align: left;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--nk-r-row);
   padding: 10px;
   background: transparent;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease);
 }
 .config-nav button span {
   min-width: 0;
@@ -953,19 +956,27 @@ onBeforeUnmount(() => {
 }
 .config-nav button small {
   flex-shrink: 0;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 .config-nav button:hover:not(:disabled),
 .config-nav button.is-active {
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font-weight: 500;
 }
 .config-nav button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .config-nav button:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .config-nav button {
+    transition: none;
+  }
 }
 .config-content {
   flex: 1;
@@ -973,23 +984,23 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: 4px 8px 16px 0;
+  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽并进右内边距，字段位置不变，滑块浮在这条留白里 */
+  padding: var(--nk-s-1) calc(var(--nk-s-2) + 10px) var(--nk-s-4) 0;
   container-type: inline-size;
   container-name: config-fields;
 }
 @container config-editor (max-width: 760px) {
   .config-workspace {
     flex-direction: column;
-    gap: 8px;
+    gap: var(--nk-s-2);
   }
   .config-nav {
     flex: 0 0 auto;
     display: flex;
     max-height: 88px;
-    padding: 0 0 8px;
+    padding: 0 0 var(--nk-s-2);
     border-right: 0;
-    border-bottom: 1px solid var(--surface-border);
+    border-bottom: 1px solid var(--nk-line);
     overflow: auto;
   }
   .config-nav-title {
@@ -1003,28 +1014,27 @@ onBeforeUnmount(() => {
 }
 
 .config-error {
-  margin-bottom: 20px;
+  margin-bottom: var(--nk-s-5);
 }
 .search-scope {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
-  margin-bottom: 16px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  margin-bottom: var(--nk-s-4);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .config-footer {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-  padding: 12px 0;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) 0;
   flex-shrink: 0;
-
-  background: var(--surface-card);
-  border-top: 1px solid var(--surface-border);
+  background: var(--nk-card);
+  border-top: 1px solid var(--nk-line);
 }
 .footer-status {
   min-width: 0;
@@ -1032,33 +1042,34 @@ onBeforeUnmount(() => {
 .footer-status strong {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   font-weight: 400;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
+  color: var(--nk-ink);
 }
 .footer-status small {
   display: block;
   margin-top: 6px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--el-color-info);
+  background: var(--nk-dot-ok);
 }
 .status-dot.dirty {
-  background: var(--el-color-primary);
+  background: var(--nk-dot-warn);
 }
 .apply-status {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   margin: 6px 0 0;
   max-width: 480px;
 }
 .apply-status.pending {
-  color: var(--el-color-warning);
+  color: var(--nk-warn);
 }
 .footer-actions {
   min-width: 0;
@@ -1066,7 +1077,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
 }
 .footer-actions .el-button {
   max-width: 100%;
@@ -1074,7 +1085,6 @@ onBeforeUnmount(() => {
   min-height: 32px;
   white-space: normal;
   margin-left: 0;
-  border-radius: var(--radius-control);
 }
 .change-review {
   max-height: 55vh;
@@ -1086,80 +1096,96 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  background: var(--surface-card);
-  padding: 12px 0;
-  border-bottom: 1px solid var(--surface-border);
+  gap: var(--nk-s-3);
+  background: var(--nk-surface-solid);
+  padding: var(--nk-s-3) 0;
+  border-bottom: 1px solid var(--nk-line);
 }
 .change-review h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 .change-review h3 span {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   margin-left: 5px;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 .change-review header p,
 .no-changes {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   margin: 6px 0;
 }
 .change-row {
   display: grid;
   grid-template-columns: minmax(130px, 1fr) minmax(160px, 1fr) minmax(160px, 1fr);
-  gap: 14px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--el-border-color-extra-light);
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) 0;
+  border-bottom: 1px solid var(--nk-line);
 }
 .change-path {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--nk-s-1);
   min-width: 0;
 }
 .change-row code {
-  font-size: 12px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 .change-row small {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .change-row pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 180px;
   overflow: auto;
-  font: 12px/1.6 monospace;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  line-height: 1.6;
+  letter-spacing: 0;
   margin: 5px 0;
 }
 .change-intent {
-  font-size: 11px;
-  color: var(--el-color-primary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-primary-ink);
 }
 .config-meta {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .config-meta strong {
   margin-right: 10px;
 }
 .config-meta code {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 .data-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .config-json {
-  background: var(--surface-inset);
-  padding: 14px;
-  border-radius: var(--radius-control);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-line);
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
   max-height: 55vh;
   overflow: auto;
-  font: 12px/1.6 monospace;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  line-height: 1.6;
+  letter-spacing: 0;
+  color: var(--nk-ink);
   white-space: pre;
 }
 @container config-editor (max-width: 660px) {
@@ -1177,7 +1203,6 @@ onBeforeUnmount(() => {
   }
   .profile-entry {
     max-width: calc(100% - 40px);
-    margin-left: -12px;
   }
   .config-footer {
     gap: 10px;
@@ -1205,6 +1230,8 @@ onBeforeUnmount(() => {
 }
 .page-scroll .config-content {
   overflow: visible;
+  /* 不滚就没有原来那条槽（槽只在滚动容器上留）：右内边距照旧 */
+  padding-right: var(--nk-s-2);
 }
 .page-scroll .config-nav {
   max-height: 200px;

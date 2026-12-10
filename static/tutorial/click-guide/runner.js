@@ -98,7 +98,7 @@
             + 'textarea, select, [contenteditable]:not([contenteditable="false"])';
         const escapeOverlaySelector = '[role="dialog"], [role="menu"], [aria-modal="true"], '
             + '.modal-overlay, .neko-social-embed-backdrop, .composer-icon-popover, '
-            + '[data-compact-input-tool-fan-open="true"], #chat-avatar-preview-popup';
+            + '[data-compact-input-tool-drawer-open="true"], #chat-avatar-preview-popup';
         const tabOverlaySelector = escapeOverlaySelector + ', ' + avatarPopupSelector
             + ', .neko-mic-subwindow, [data-neko-sidepanel-owner]';
         function hasEditableOwner(event) {
@@ -396,8 +396,8 @@
                 if (clicked?.advanceOnClick) void advance(true, clicked);
             }, activeView);
             if (step.advanceOnHover) {
-                // Follow the wheel's real open state: its hover may occur before React
-                // replaces the send button, or while the pointer is already in place.
+                // Follow the target's real open state: the hover may occur before React
+                // re-renders, or while the pointer is already in place.
                 const observeOpen = root.setInterval(() => {
                     if (!busy && step.ready?.()) void advance(true);
                 }, 50);

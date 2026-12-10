@@ -1,34 +1,76 @@
 <template>
-  <el-dialog :model-value="modelValue" :title="t('knowledge.importDocumentTitle')" width="min(720px, 94vw)" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @close="close">
-    <template v-if="file">
-      <el-form v-if="!preview" label-position="top" @submit.prevent="prepare">
-        <el-form-item :label="t('knowledge.sourceName')"><span>{{ file.name }}</span></el-form-item>
-        <el-form-item v-if="!pack" :label="t('knowledge.sourceTarget')">
-          <el-select v-model="targetId" class="source-input">
-            <el-option value="" :label="t('knowledge.newSourcePack')" />
-            <el-option v-for="row in importedPacks" :key="row.pack_id" :value="row.pack_id" :label="row.source.name || row.pack_id" />
-          </el-select>
-        </el-form-item>
-        <el-form-item v-if="!targetId" :label="t('knowledge.sourcePackName')">
-          <el-input v-model="packName" maxlength="160" />
-        </el-form-item>
-      </el-form>
+  <el-dialog
+    :model-value="modelValue"
+    :title="t('knowledge.importDocumentTitle')"
+    width="min(700px, 94vw)"
+    :close-on-click-modal="!saving"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
+    @close="close"
+  >
+    <div v-if="file" class="import-flow">
+      <template v-if="!preview">
+        <div class="import-file-kv">
+          <span class="import-file-kv__label">{{ t('knowledge.sourceName') }}</span>
+          <code class="import-file-kv__value">{{ file.name }}</code>
+        </div>
+
+        <el-form label-position="top" class="import-form" @submit.prevent="prepare">
+          <el-form-item v-if="!pack" :label="t('knowledge.sourceTarget')">
+            <el-select v-model="targetId" class="source-input">
+              <el-option value="" :label="t('knowledge.newSourcePack')" />
+              <el-option
+                v-for="row in importedPacks"
+                :key="row.pack_id"
+                :value="row.pack_id"
+                :label="row.source.name || row.pack_id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="!targetId" :label="t('knowledge.sourcePackName')">
+            <el-input v-model="packName" maxlength="160" />
+          </el-form-item>
+        </el-form>
+      </template>
+
       <template v-else>
-        <p>{{ t('knowledge.sourcePreviewMeta', { name: preview.name, chars: preview.chars }) }}</p>
+        <p class="import-preview-meta">
+          {{ t('knowledge.sourcePreviewMeta', { name: preview.name, chars: preview.chars }) }}
+        </p>
         <pre class="source-preview" data-testid="source-preview">{{ preview.content }}</pre>
-        <el-alert :title="t(targetPack?.enabled !== false && targetPack ? 'knowledge.enabledPackDisclosure' : 'knowledge.cloudDisclosure')" type="warning" :closable="false" show-icon />
-        <el-checkbox v-if="targetPack?.enabled !== false && targetPack" v-model="acknowledged" data-testid="source-privacy-confirm">
+        <el-alert
+          :title="t(targetPack?.enabled !== false && targetPack ? 'knowledge.enabledPackDisclosure' : 'knowledge.cloudDisclosure')"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-checkbox
+          v-if="targetPack?.enabled !== false && targetPack"
+          v-model="acknowledged"
+          class="import-check"
+          data-testid="source-privacy-confirm"
+        >
           {{ t('knowledge.acknowledgeEnabledPack') }}
         </el-checkbox>
-        <el-checkbox v-else-if="!targetPack" v-model="enableAfterImport" data-testid="source-enable-after-import">
+        <el-checkbox
+          v-else-if="!targetPack"
+          v-model="enableAfterImport"
+          class="import-check"
+          data-testid="source-enable-after-import"
+        >
           {{ t('knowledge.enableImported') }}
         </el-checkbox>
       </template>
-    </template>
+    </div>
+
     <template #footer>
-      <el-button :disabled="saving" @click="close">{{ t('common.cancel') }}</el-button>
-      <el-button v-if="!preview" type="primary" :loading="loading" :disabled="!file || targetMissing" @click="prepare">{{ t('knowledge.previewDocument') }}</el-button>
-      <el-button v-else type="primary" :loading="saving" :disabled="requiresAcknowledgment && !acknowledged" @click="commit">{{ t('knowledge.sourceCommit') }}</el-button>
+      <el-button text :disabled="saving" @click="close">{{ t('common.cancel') }}</el-button>
+      <el-button v-if="!preview" type="primary" :loading="loading" :disabled="!file || targetMissing" @click="prepare">
+        {{ t('knowledge.previewDocument') }}
+      </el-button>
+      <el-button v-else type="primary" :loading="saving" :disabled="requiresAcknowledgment && !acknowledged" @click="commit">
+        {{ t('knowledge.sourceCommit') }}
+      </el-button>
     </template>
   </el-dialog>
 </template>
@@ -176,7 +218,84 @@ async function commit() {
 </script>
 
 <style scoped>
-.source-input { width: 100%; }
-.source-preview { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 14px; background: var(--el-fill-color-light); border-radius: 8px; }
-.el-checkbox { height: auto; margin-top: 14px; white-space: normal; }
+.import-flow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-4);
+  min-width: 0;
+}
+
+.import-file-kv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nk-s-2) var(--nk-s-3);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.import-file-kv__label {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.import-file-kv__value {
+  color: var(--nk-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-form :deep(.el-form-item) {
+  margin-bottom: var(--nk-s-4);
+}
+
+.import-form :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
+}
+
+.import-form :deep(.el-form-item__label) {
+  color: var(--nk-ink-2);
+  font-weight: 500;
+  font-size: var(--nk-fs-sm);
+}
+
+.source-input {
+  width: 100%;
+}
+
+.import-preview-meta {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.source-preview {
+  max-height: 42vh;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--nk-s-4);
+  background: var(--nk-surface-sunken);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.7;
+}
+
+.import-check {
+  height: auto;
+  white-space: normal;
+  align-items: flex-start;
+}
 </style>

@@ -1,5 +1,7 @@
 # Plugin model slots
 
+**Status: current contract.**
+
 The host stores plugin-only model settings in the selected runtime root's
 `config/plugin_models.json`. This configuration is independent of Main/Agent
 model slots and does not trigger `/api/config/core_api` session reloads.
@@ -47,6 +49,8 @@ capability declarations are `text`, `image_input`, `tool_calling`, and `streamin
 Omitted capabilities default to `text`; omitted `required` defaults to true.
 Declarations come from the installed manifest, not plugin runtime overrides.
 Existing plugins without declarations continue to work.
+`neko-plugin check` validates `[plugin.models.*]` with the same schema the
+server reads declarations with and reports a mismatch as an error (#3887).
 
 ## Storage and management API
 
@@ -168,6 +172,13 @@ raise `ModelSlotUnavailable` with `slot_not_found`, `model_config_unreadable`,
 `host_api_not_configured`, `host_api_unsupported` or `capability_missing`.
 Both read files synchronously; async callers use a worker thread.
 
+NekoPower's per-preset model settings (`role_models.json`, #3991) use this
+resolver: a preset can point at a slot only if the slot declares
+`tool_calling` (`nekopower/host/role_models.py`). When the slot cannot be
+resolved, the session uses the preset's default for that start. Only
+`slot_not_found`, `capability_missing` and `slot_changed` settle the session on
+that default; other failures keep the stored setting to try again next start.
+
 All endpoints are served by the plugin HTTP app under `/api/model-config` and
 use its existing management access policy.
 
@@ -267,6 +278,15 @@ is sent; the gateway logs a warning once per plugin usage per process, and the
 provider default applies. Explicit request values override slot defaults. An omitted
 output budget defaults to 1024 tokens. Unknown fields, unsupported modalities,
 unmatched tool results and missing declared slot capabilities are rejected.
+
+The final message may be an assistant message with `"prefix": true` and
+nonempty text content, for chat prefix completion (DeepSeek's form: the model
+continues that text instead of answering it). The mark is accepted nowhere
+else, never added by the gateway, and forwarded as sent on the OpenAI backend;
+providers that do not support it may reject the request, and the plugin
+decides what to do then. The Anthropic backend sends a final assistant message
+as its native prefill and drops the mark; Anthropic rejects a prefill that
+ends in whitespace.
 
 The OpenAI adapter forwards the supported Chat Completions request and preserves
 response/chunk extensions without claiming that they work across providers.

@@ -124,6 +124,7 @@ async def _embedding_cycle(args: argparse.Namespace, cycle: int) -> dict[str, An
         VECTORS_MODEL_PROFILE_ID,
         VECTORS_QUANTIZATION,
     )
+    from memory._embeddings.schema import EmbeddingPurpose
     from memory.embeddings import EmbeddingService
 
     model_root = Path(args.embedding_root).resolve()
@@ -143,7 +144,9 @@ async def _embedding_cycle(args: argparse.Namespace, cycle: int) -> dict[str, An
         if not await service.request_load():
             reason = service.disable_reason() or "embedding_load_unavailable"
             raise FeatureUnavailable(reason)
-        vector = await service.embed(SYNTHETIC_EMBEDDING_TEXT)
+        vector = await service.embed(
+            SYNTHETIC_EMBEDDING_TEXT, purpose=EmbeddingPurpose.DOCUMENT,
+        )
         if vector is None:
             raise RuntimeError("embedding_inference_returned_none")
         active = _checkpoint(args, f"cycle_{cycle:04d}_embedding_active")

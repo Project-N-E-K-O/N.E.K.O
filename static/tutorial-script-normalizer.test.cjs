@@ -119,50 +119,28 @@ test('normalizeTutorialScene can freeze cursor after a move scene', () => {
     assert.equal(scene.timeline.some((event) => event.command === 'cursor.hold'), false);
 });
 
-test('normalizeTutorialScene maps day3 galgame wheel rotation to a dedicated timeline command', () => {
+test('normalizeTutorialScene moves the cursor straight to the galgame tool (no wheel to rotate)', () => {
     const scene = normalizeTutorialScene({
         id: 'day2_galgame_entry',
         voiceKey: 'avatar_floating_day2_galgame_intro',
-        persistent: 'chat-tool-toggle',
+        emotion: 'surprised',
         target: 'chat-galgame',
+        cursorTarget: 'chat-galgame',
         cursorAction: 'move',
-        operation: 'rotate-galgame-tool-into-center',
         cursorMoveDurationMs: 640
     });
 
     assert.deepEqual(scene.timeline.map((event) => event.command), [
         'chat.message',
+        'emotion.set',
         'spotlight.show',
-        'cursor.move',
-        'compactToolWheel.rotateGalgameIntoCenter'
+        'cursor.move'
     ]);
-    assert.deepEqual(scene.timeline.find((event) => event.command === 'compactToolWheel.rotateGalgameIntoCenter'), {
-        id: 'day2_galgame_entry:galgame-wheel-rotation',
-        at: 860,
-        command: 'compactToolWheel.rotateGalgameIntoCenter',
-        target: 'chat-galgame',
-        blocking: true
-    });
-    assert.equal(scene.timeline.some((event) => event.command === 'operation.run'), false);
-});
-
-test('normalizeTutorialScene does not duplicate galgame rotation for click scenes', () => {
-    const scene = normalizeTutorialScene({
-        id: 'day2_galgame_entry_click',
-        target: 'chat-galgame',
-        cursorAction: 'click',
-        operation: 'rotate-galgame-tool-into-center'
-    });
-
+    const move = scene.timeline.find((event) => event.command === 'cursor.move');
+    assert.equal(move.target, 'chat-galgame');
+    assert.equal(move.durationMs, 640);
     assert.equal(
-        scene.timeline.filter((event) => event.command === 'compactToolWheel.rotateGalgameIntoCenter').length,
-        1
-    );
-    assert.equal(scene.timeline.some((event) => event.command === 'operation.run'), false);
-    assert.equal(
-        scene.timeline.some((event) => Array.isArray(event.onStart) && event.onStart.some((nested) => (
-            nested.command === 'operation.run'
-        ))),
+        scene.timeline.some((event) => /wheel/i.test(String(event.command || '')) || /wheel/i.test(String(event.id || ''))),
         false
     );
 });

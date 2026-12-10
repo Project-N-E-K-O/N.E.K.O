@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CARD_MAKER_JS = PROJECT_ROOT / "static" / "js" / "card_maker.js"
@@ -33,9 +35,12 @@ MODEL_MANAGER_PART_NAMES = (
     "card-face.js",
     "path-request-fullscreen.js",
     "vrm-emotion-source.js",
+    # Optional workshop UI must load before the page controller mounts it.
+    "model-workshop.js",
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
+    "pngtuber-downloads.js",
 )
 
 
@@ -468,9 +473,10 @@ def test_model_manager_model_type_switch_marks_unsaved_for_card_face_prompt():
     start = script.index("// 模型类型选择事件")
     end = script.index("// 加载 VRM 模型列表", start)
     block = script[start:end]
+    switch_start = block.index("await switchModelDisplay(type, restoredSubType")
     switch_block = block[
-        block.index("await switchModelDisplay(type, restoredSubType);"):
-        block.index("// 从 VRM 切回 Live2D", block.index("await switchModelDisplay(type, restoredSubType);"))
+        switch_start:
+        block.index("// 从 VRM 切回 Live2D", switch_start)
     ]
 
     assert "window.hasUnsavedChanges = true;" in switch_block
@@ -566,6 +572,51 @@ def test_card_maker_selected_sticker_uses_overlay_selection_frame():
     assert "const target = (s.layer === 'below') ? below : above;" in script
 
 
+def _contrast_ratio(foreground: str, background: str) -> float:
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
+    match = re.search(prop_pattern + r":\s*(#[0-9A-Fa-f]{6})\b", declarations)
+    if match is None and re.search(prop_pattern + r":", declarations):
+        raise AssertionError(f"{selector} 的颜色不是六位十六进制，这条测试算不了对比度，请同步改测试")
+    return match.group(1) if match else None
+
+
+def test_card_maker_unified_workbench_and_dark_selected_contrast():
+    template = CARD_MAKER_TEMPLATE.read_text(encoding="utf-8")
+    styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
+    neko_ui = (PROJECT_ROOT / "static" / "css" / "neko-ui.css").read_text(encoding="utf-8")
+
+    # 双页签已合体为一体化工作台（贴纸库直出 + 构图调整折叠收纳），选中态与点亮控件由 --nk-* 语义令牌托管日夜对比度，
+    # 不再在页面 CSS 中写 [data-theme="dark"] 颜色覆写。
+    assert 'id="panel-tabs"' not in template
+    assert 'id="composition-disclosure"' in template
+    assert '[data-theme="dark"]' not in styles
+    assert ".lock-ratio-btn.active {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-primary-ink-base);" in styles
+    assert ".layer-item.selected {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-ink);" in styles
+
+    dark_block = neko_ui.split('[data-theme="dark"] {', 1)[1].split('\n}\n', 1)[0]
+    lit_a = _css_hex(dark_block, r"--nk-lit-a", "neko-ui dark --nk-lit-a")
+    lit_b = _css_hex(dark_block, r"--nk-lit-b", "neko-ui dark --nk-lit-b")
+    on_lit = _css_hex(dark_block, r"--nk-on-lit", "neko-ui dark --nk-on-lit")
+    assert lit_a and lit_b and on_lit
+    assert _contrast_ratio(on_lit, lit_a) >= 4.5, (on_lit, lit_a)
+    assert _contrast_ratio(on_lit, lit_b) >= 4.5, (on_lit, lit_b)
+
+    script = CARD_MAKER_JS.read_text(encoding="utf-8")
+    assert "getComputedStyle(previewEl).backgroundColor" in script
+    assert "getComputedStyle(portraitAreaEl).backgroundColor" in script
+
+
 def test_card_maker_deleting_selected_sticker_inherits_selection():
     script = CARD_MAKER_JS.read_text(encoding="utf-8")
 
@@ -641,3 +692,71 @@ def test_card_maker_japanese_sticker_variant_translation_is_consistent():
     payload = json.loads((LOCALE_DIR / "ja.json").read_text(encoding="utf-8"))
 
     assert payload["cardExport"]["switchStickerVariant"] == "形態を切り替え"
+
+
+def test_card_companion_empty_reply_uses_frontend_i18n_without_polluting_chat_history():
+    import shutil
+
+    from tests.node_harness import run_node_script
+
+    node_path = shutil.which("node")
+    if node_path is None:
+        pytest.skip("node is required to run card-companion behavioral contract")
+    companion_path = (CHARACTER_CARD_MANAGER_JS_DIR / "card-companion.js").as_posix()
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync({json.dumps(companion_path)}, 'utf8');
+const appended = [];
+const applied = [];
+const sandbox = {{
+  window: {{
+    t(key) {{
+      if (key === 'character.aiCompanionEmptyReply') return 'Translated empty reply';
+      return key;
+    }},
+  }},
+  console,
+  Promise,
+  Array,
+  Object,
+  String,
+  Set,
+}};
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox, {{ filename: 'card-companion.js' }});
+sandbox._companionSetBusy = () => {{}};
+sandbox._companionAppendTyping = () => ({{ remove() {{}} }});
+sandbox._companionEnsureLiveForm = () => true;
+sandbox._cardAssistCollectCurrentFormData = () => ({{}});
+sandbox._cardAssistCollectFieldKeys = () => [];
+sandbox._companionAppendAssistant = (_state, text) => appended.push(text);
+sandbox._companionAppendSystem = (_state, text) => applied.push(text);
+sandbox._companionAppendError = (_state, err) => {{ throw err; }};
+sandbox._companionApplyActions = (_state, actions) => (actions.length ? 'applied:' + actions.length : '');
+sandbox._companionRefreshFormSnapshot = () => {{}};
+sandbox._companionTryAutoSave = async () => {{}};
+
+(async () => {{
+  const state1 = {{ closed: false, isNew: false, form: {{ dataset: {{}} }}, devCatName: 'YUI', chatHistory: [{{ role: 'user', content: 'hi' }}] }};
+  sandbox._cardAssistFetch = async () => ({{ success: true, reply: '', actions: [], warning: 'llm_empty_reply' }});
+  await sandbox._companionRunChat(state1);
+
+  const state2 = {{ closed: false, isNew: false, form: {{ dataset: {{}} }}, devCatName: 'YUI', chatHistory: [{{ role: 'user', content: 'edit' }}] }};
+  sandbox._cardAssistFetch = async () => ({{ success: true, reply: '', actions: [{{ type: 'refine_field', field_key: 'Nickname', value: 'Mimi' }}] }});
+  await sandbox._companionRunChat(state2);
+
+  process.stdout.write(JSON.stringify({{
+    appended,
+    applied,
+    history1Len: state1.chatHistory.length,
+    history2Len: state2.chatHistory.length,
+  }}));
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    proc = run_node_script(node_path, script, rerun_safe=True, capture_output=True, check=True, timeout=30)
+    data = json.loads(proc.stdout)
+    assert data["appended"] == ["Translated empty reply"]
+    assert data["applied"] == ["applied:1"]
+    assert data["history1Len"] == 1
+    assert data["history2Len"] == 1

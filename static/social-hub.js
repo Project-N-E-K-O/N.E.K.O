@@ -170,6 +170,13 @@
   function button(label, className, handler) {
     var node = el('button', className, label);
     node.type = 'button';
+    // 样子用通用按钮组件（类名在 static/css/neko-ui.css）：整个面板唯一的主按钮（登录、重试）是金色主按钮；
+    // 每一行都有的主要动作（邀请、同意）用主色浅底；其余是次要按钮。
+    if (node.classList.contains('neko-social-hub-button')) {
+      var variant = node.classList.contains('neko-social-hub-empty-action') ? 'nk-btn--primary'
+        : (node.classList.contains('primary') ? 'nk-btn--tonal' : 'nk-btn--secondary');
+      node.classList.add('nk-btn', 'nk-btn--sm', variant);
+    }
     node.addEventListener('click', handler);
     return node;
   }
@@ -824,8 +831,8 @@
     if (!presenceMenu || !state.open) return;
     var picker = panel.querySelector('.neko-social-hub-presence-picker');
     if (!picker) return;
-    var anchor = picker.getBoundingClientRect();
     var viewport = panelViewport();
+    var anchor = getPanelPlacementRect(picker, viewport);
     var leftEdge = viewport.left + 12;
     var rightEdge = viewport.right - 12;
     var topEdge = viewport.top + 12;
@@ -1320,8 +1327,96 @@
     }
     target.appendChild(empty);
   }
+  // 读取完的那一下（总纲 3.6「异步换内容」，用样式库现成的三件套）：转圈的卡先淡出（beginSwapLeave），
+  // 再换成新内容：面板高度从转圈时的高度补到新高度、新出现的内容按 .nk-swap-enter 进场（smoothSwap）。
+  // 只在「画着转圈 → 读完」这一次播；好友上下线、邀请、改在线状态这些重画不走这里，不重播。
+  // render() 一直是同步的：调用方画完马上要用新的节点（按方向键打开在线状态菜单后立刻聚焦第一项）。
+  // 所以转圈还在淡出时有人要画，就不等它淡完、马上换成新内容（照样进场）；进场播到一半有人要画，动画直接到位、按最新状态画；
+  // 又回到读取中（重试）也是动画直接到位。
+  // 减少动效、没加载样式库（预览页）、面板没在屏幕上时直接换，内容不会停在透明里。
+  var loadingSwap = null;
+  function swapMotionReady() {
+    var ui = window.NekoUI;
+    if (!ui || typeof ui.beginSwapLeave !== 'function' || typeof ui.smoothSwap !== 'function') return false;
+    return !(typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+  function loadingCardOnScreen() {
+    if (!panel || !panel.isConnected || (layer && layer.hidden)) return null;
+    var card = panel.querySelector('.neko-social-hub-empty.is-loading');
+    if (!card) return null;
+    var rect = card.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? card : null;
+  }
+  function motionMs(name, fallback) {
+    var raw = String(window.getComputedStyle(panel).getPropertyValue(name) || '').trim();
+    var value = Number.parseFloat(raw);
+    if (!Number.isFinite(value)) return fallback;
+    return /ms$/.test(raw) ? value : (/s$/.test(raw) ? value * 1000 : value);
+  }
+  function cancelLoadingSwap() {
+    var swap = loadingSwap;
+    loadingSwap = null;
+    if (!swap) return;
+    clearTimeout(swap.timer);
+    if (swap.leave) swap.leave.cancel();
+    if (swap.slide) swap.slide.cancel();
+    if (panel && typeof panel._nekoHeightDone === 'function') panel._nekoHeightDone();
+  }
+  function startLoadingSwap(card) {
+    var swap = { phase: 'leave', leave: window.NekoUI.beginSwapLeave(card), slide: null, timer: 0 };
+    loadingSwap = swap;
+    (swap.leave ? swap.leave.done : Promise.resolve()).then(function () {
+      if (loadingSwap === swap && swap.phase === 'leave') enterLoadingSwap(swap);
+    });
+  }
+  function enterLoadingSwap(swap) {
+    swap.phase = 'enter';
+    // 转圈时已经在面板上的区块（换账号、重开时的账号区、缓存的推荐）不算新内容，不重播
+    var before = new Set(Array.from(panel.children).map(function (node) { return node.classList[0]; }));
+    var reveal = [];
+    var shift = 0;
+    try {
+      window.NekoUI.smoothSwap(panel, function () {
+        var oldTop = Number.parseFloat(panel.style.top);
+        reveal = renderPanel({ entering: before });
+        // 面板变高时底边会越出屏幕，顶边要往上挪：按新高度先定好位置，再从原来的位置滑过去
+        if (!standalone && state.open) {
+          keepPanelInViewport();
+          var newTop = Number.parseFloat(panel.style.top);
+          if (Number.isFinite(oldTop) && Number.isFinite(newTop)) shift = oldTop - newTop;
+        }
+      }, { content: function () { return reveal; } });
+    } catch (error) {
+      if (loadingSwap === swap) loadingSwap = null;
+      throw error;
+    }
+    var base = motionMs('--nk-t-base', 360);
+    if (Math.abs(shift) >= 1 && typeof panel.animate === 'function') {
+      var ease = String(window.getComputedStyle(panel).getPropertyValue('--nk-ease') || '').trim() || 'ease';
+      try { swap.slide = panel.animate([{ translate: '0 ' + shift + 'px' }, { translate: '0 0' }], { duration: base, easing: ease }); } catch (_) {}
+    }
+    var extra = String(window.getComputedStyle(panel).getPropertyValue('--nk-rise-extra') || '').trim();
+    var longest = Math.max(base, extra && extra !== 'none' ? motionMs('--nk-t-slow', 560) : 0);
+    swap.timer = setTimeout(function () {
+      if (loadingSwap !== swap) return;
+      loadingSwap = null;
+      if (state.open && !standalone) keepPanelInViewport();
+    }, longest + 80);
+  }
   function render() {
     if (!panel) return;
+    var swap = loadingSwap;
+    if (swap) {
+      if (!state.loading && swap.phase === 'leave') { enterLoadingSwap(swap); return; }
+      cancelLoadingSwap();
+    }
+    var card = !state.loading && swapMotionReady() ? loadingCardOnScreen() : null;
+    if (card) startLoadingSwap(card);
+    else renderPanel(null);
+  }
+  // entering：读完那一下的新内容（见上面 startLoadingSwap），值是转圈时面板上已有区块的类名；返回要进场的节点
+  function renderPanel(entering) {
+    entering = entering && entering.entering;
     var oldScroller = panel.querySelector('.neko-social-hub-friend-scroller');
     var oldScrollTop = oldScroller ? oldScroller.scrollTop : 0;
     var active = document.activeElement;
@@ -1402,25 +1497,60 @@
       try { panel.focus({ preventScroll: true }); } catch (_) { panel.focus(); }
     }
     if (state.open) requestAnimationFrame(function () {
-      if (!standalone) keepPanelInViewport();
+      // 读完那一下面板正在长高、滑到新位置，位置已按新高度定好，这里量到的是半路的样子，不再挪
+      if (!standalone && !entering) keepPanelInViewport();
       positionPresenceMenu();
     });
+    if (!entering) return null;
+    // 面板长高的这段时间里好友列表比内容矮，不许闪出滚动条（样式库 .nk-scroll-settle）
+    friendScroller.classList.add('nk-scroll-settle');
+    var reveal = Array.from(friendScroller.children);
+    Array.from(panel.children).forEach(function (node) {
+      if (node !== header && node !== friendScroller && !entering.has(node.classList[0])) reveal.push(node);
+    });
+    return reveal;
+  }
+
+  function getPanelCropLayout() {
+    if (standalone) return null;
+    try {
+      var api = window.__nekoNiriPetPhysicalCrop;
+      var state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
+      if (state?.enabled !== true) return null;
+      var bounds = state.virtualBounds;
+      var x = Number(bounds?.x ?? NaN);
+      var y = Number(bounds?.y ?? NaN);
+      var width = Number(bounds?.width);
+      var height = Number(bounds?.height);
+      if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+      var offsetX = Number(state.offsetX ?? NaN);
+      var offsetY = Number(state.offsetY ?? NaN);
+      if (!Number.isFinite(offsetX)) offsetX = Number(state.cropBounds?.x ?? NaN) - x;
+      if (!Number.isFinite(offsetY)) offsetY = Number(state.cropBounds?.y ?? NaN) - y;
+      if (!Number.isFinite(offsetX) || !Number.isFinite(offsetY)) return null;
+      return { x: x, y: y, width: width, height: height, offsetX: offsetX, offsetY: offsetY };
+    } catch (_) {
+      return null;
+    }
   }
 
   function panelViewport() {
-    var visual = window.visualViewport;
+    // 裁剪会平移 body。浮层的 CSS 使用裁剪前坐标，DOM 测量结果需要加回这段偏移。
+    // 桌面端会把按钮旁的浮层计入原生窗口的裁剪范围。
+    var crop = getPanelCropLayout();
+    var visual = crop ? null : window.visualViewport;
     var left = visual ? Number(visual.offsetLeft) || 0 : 0;
     var top = visual ? Number(visual.offsetTop) || 0 : 0;
-    var width = visual && visual.width > 0 ? visual.width : innerWidth;
-    var height = visual && visual.height > 0 ? visual.height : innerHeight;
+    var width = crop ? crop.width : (visual && visual.width > 0 ? visual.width : innerWidth);
+    var height = crop ? crop.height : (visual && visual.height > 0 ? visual.height : innerHeight);
     var right = left + width;
     var bottom = top + height;
 
     // Electron 的透明桌面窗可能覆盖 Dock / 任务栏，innerHeight 因而比实际可用区大。
-    // 把 visual viewport 与 screen.avail* 的工作区取交集，沿用其他头像悬浮框的边界思路。
+    // 把浮层的布局视口与 screen.avail* 的工作区取交集。
     var screenRef = window.screen || {};
-    var windowLeft = Number(window.screenX);
-    var windowTop = Number(window.screenY);
+    var windowLeft = crop ? crop.x : Number(window.screenX);
+    var windowTop = crop ? crop.y : Number(window.screenY);
     var availableLeft = Number(screenRef.availLeft);
     var availableTop = Number(screenRef.availTop);
     var availableWidth = Number(screenRef.availWidth);
@@ -1433,7 +1563,21 @@
       right = Math.min(right, availableLeft + availableWidth - windowLeft);
       bottom = Math.min(bottom, availableTop + availableHeight - windowTop);
     }
-    return { left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom) };
+    return {
+      left: left, top: top, right: Math.max(left + 1, right), bottom: Math.max(top + 1, bottom),
+      offsetX: crop?.offsetX ?? 0,
+      offsetY: crop?.offsetY ?? 0
+    };
+  }
+
+  function getPanelPlacementRect(element, viewport) {
+    var rect = element.getBoundingClientRect();
+    return {
+      left: rect.left + viewport.offsetX,
+      right: rect.right + viewport.offsetX,
+      top: rect.top + viewport.offsetY,
+      bottom: rect.bottom + viewport.offsetY
+    };
   }
 
   function clamp(value, min, max) {
@@ -1444,8 +1588,8 @@
     if (standalone || !panel || !state.open) return;
     var currentTop = Number.parseFloat(panel.style.top);
     if (!Number.isFinite(currentTop)) return;
-    var rect = panel.getBoundingClientRect();
     var viewport = panelViewport();
+    var rect = getPanelPlacementRect(panel, viewport);
     var topEdge = viewport.top + 12;
     var bottomEdge = viewport.bottom - 12;
     var nextTop = currentTop;
@@ -1459,7 +1603,10 @@
     if (standalone) { positionPresenceMenu(); return; }
     var margin = 12;
     var gap = 14;
-    var anchor = document.querySelector('[id$="-btn-social"]');
+    var anchor = Array.from(document.querySelectorAll('[id$="-btn-social"]')).find(function (button) {
+      var rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && window.getComputedStyle(button).visibility === 'visible';
+    });
     var viewport = panelViewport();
     var leftEdge = viewport.left + margin;
     var rightEdge = viewport.right - margin;
@@ -1483,11 +1630,18 @@
     var left = clamp(rightEdge - width, leftEdge, rightEdge - width);
     var top = clamp((topEdge + bottomEdge - height) / 2, topEdge, bottomEdge - height);
     if (anchor) {
-      var rect = anchor.getBoundingClientRect();
+      var rect = getPanelPlacementRect(anchor, viewport);
       var rightCandidate = rect.right + gap;
       var leftCandidate = rect.left - width - gap;
-      if (rightCandidate + width <= rightEdge) left = rightCandidate;
-      else if (leftCandidate >= leftEdge) left = leftCandidate;
+      // 圆钮栏站在她的哪一侧，面板就朝外侧（背着她的那一侧）开，不压在她身上；那一侧放不下才换另一侧。
+      // 栏上没有标出站位时（旧界面、预览页）照旧先试右边。
+      var toolbar = anchor.closest ? anchor.closest('[id$="-floating-buttons"]') : null;
+      var preferLeft = !!(toolbar && toolbar.dataset && toolbar.dataset.nkSide === 'left');
+      var fitsRight = rightCandidate + width <= rightEdge;
+      var fitsLeft = leftCandidate >= leftEdge;
+      if (preferLeft && fitsLeft) left = leftCandidate;
+      else if (fitsRight) left = rightCandidate;
+      else if (fitsLeft) left = leftCandidate;
       else left = clamp(rightCandidate, leftEdge, rightEdge - width);
       panel.style.transformOrigin = left >= rect.right ? 'left top' : 'right top';
       // 顶部仍优先和按钮对齐；一旦底部会越过工作区（例如被 macOS Dock 遮住），
@@ -1515,9 +1669,21 @@
       document.body.appendChild(layer);
     }
   }
+  // 面板开着时，打开它的那颗圆钮要亮起，别的圆钮不再出悬停标签（和设置、语音面板一致）
+  function markSocialButtons(active) {
+    if (standalone) return;
+    document.querySelectorAll('[id$="-btn-social"]').forEach(function (socialButton) {
+      socialButton.dataset.active = active ? 'true' : 'false';
+      var toolbar = socialButton.closest ? socialButton.closest('[id$="-floating-buttons"]') : null;
+      if (!toolbar) return;
+      if (active) toolbar.dataset.nkOpen = 'social';
+      else if (toolbar.dataset.nkOpen === 'social') delete toolbar.dataset.nkOpen;
+    });
+  }
   function revealOpenPanel(generation) {
     if (!state.open || generation !== openGeneration) return;
     if (layer) layer.hidden = false;
+    markSocialButtons(true);
     notifyOverlayVisibilityChanged();
     render();
     requestAnimationFrame(function () {
@@ -1568,7 +1734,16 @@
     if (!layer) return;
     openGeneration += 1;
     state.open = false;
+    // 收起要有过渡：面板照旧马上隐藏，原地留一个只给人看的替身淡出（通用组件，没加载时直接隐藏）
+    if (!layer.hidden && panel && window.NekoUI && typeof window.NekoUI.leaveGhost === 'function') {
+      window.NekoUI.leaveGhost(panel);
+    }
+    // 读完那一下还没播完就关：放弃过渡，隐藏以后按最新状态直接画好
+    var swapPending = !!loadingSwap;
+    cancelLoadingSwap();
     layer.hidden = true;
+    if (swapPending) renderPanel(null);
+    markSocialButtons(false);
     notifyOverlayVisibilityChanged();
     if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
   }
@@ -1626,6 +1801,7 @@
     render();
   });
   window.addEventListener('resize', positionPanel);
+  window.addEventListener('neko:niri-pet-physical-crop-state-applied', positionPanel);
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', positionPanel);
     window.visualViewport.addEventListener('scroll', positionPanel);

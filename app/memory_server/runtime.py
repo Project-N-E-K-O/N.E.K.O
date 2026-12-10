@@ -84,6 +84,7 @@ _CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
     ("/process/", frozenset({"POST"})),
     ("/renew/", frozenset({"POST"})),
     ("/settle/", frozenset({"POST"})),
+    ("/replay_character_outbox/", frozenset({"POST"})),
     # Reflection synthesis and surfaced cooldown registration also write reflections.json /
     # surfaced.json under character directories; late post-deletion writes recreate old identities.
     ("/reflect/", frozenset({"POST"})),
@@ -110,6 +111,8 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "scoped_mentions",
     # Visit remember-as-diary fact writes (OD-16 v4).
     "visit_facts",
+    # Verified Owner DM Stage-1 fact extraction (Decision 1C).
+    "owner_dm_extract",
     # Theater forgetting changes recent and time indexes; it must share the fence during character deletion.
     "theater/forget",
     # Retracting a declined archive capsule writes recent and the time index too.
@@ -118,6 +121,11 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "habitual_phrases/recompute",
     # Restoring what the one-time duplicate cleanup folded away rewrites facts.json.
     "legacy_dedup/restore",
+    # Undoing legacy in-game fact consolidation deletes legacy:* cards and restores cold facts.
+    "legacy_ingame_cleanup/restore",
+    # Shared-experience cards written by Main (a finished mini game, a
+    # watch-together video) rewrite shared_experiences.json.
+    "experiences/upsert",
 })
 _admitted_character_context: ContextVar[frozenset[str]] = ContextVar(
     "admitted_character_context",
@@ -388,6 +396,17 @@ fact_dedup_resolver = None
 # persona manager on reload; its file locks are module-level, so in-flight
 # writes on the old instance still serialize against the new one.
 pinned_fact_store = None
+# Shared experiences (memory/experiences.py): written by the recent-history
+# compression and the structured channels, read by recall. One instance for
+# the life of the process: it keeps no data in memory (every write re-reads
+# the file under its per-character lock), so a reload or a cloud-save restore
+# has nothing of it to drop, and keeping the instance keeps those locks.
+experience_store = None
+# Shared cross-character user profile (memory/user_profile.py): derived,
+# rebuildable cache at memory/_user_profile.json (not cloudsave-managed).
+# Holds no long-lived in-process cache; every read inspects disk under a
+# module-level lock.
+user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
@@ -516,6 +535,7 @@ async def reload_memory_components(
     resume_derived_task_names: set[str] | None = None,
     resume_derived_task_generations: dict[str, int] | None = None,
     release_derived_task_claims: dict[str, set[str]] | None = None,
+    replay_released_outbox: bool = False,
 ):
     """Reload memory component config (used after a new character is created)
 
@@ -531,7 +551,7 @@ async def reload_memory_components(
     extreme last-writer-wins case at most one cursor advance is lost — the next tick
     recovers it.
     """
-    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store
+    global recent_history_manager, settings_manager, time_manager, fact_store, persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     requested_resume_names = set(resume_derived_task_names or ())
     capture_characters = None
     requested_resume_generations = dict(resume_derived_task_generations or {})
@@ -547,6 +567,10 @@ async def reload_memory_components(
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
+            if experience_store is None:
+                from memory.experiences import ExperienceStore
+                experience_store = ExperienceStore(_config_manager)
+            new_recent.experience_store = experience_store
             new_settings = ImportantSettingsManager()
             new_time = TimeIndexedMemory(
                 new_recent,
@@ -612,6 +636,16 @@ async def reload_memory_components(
             except Exception as e:
                 logger.warning(f"[MemoryServer] reload: pinned_fact_store 重建失败: {e}")
                 new_pinned_fact_store = None
+            try:
+                from memory.user_profile import UserProfileStore
+                new_user_profile_store = (
+                    user_profile_store
+                    if user_profile_store is not None
+                    else UserProfileStore(config_manager=_config_manager)
+                )
+            except Exception as e:
+                logger.warning(f"[MemoryServer] reload: user_profile_store 初始化失败: {e}")
+                new_user_profile_store = None
 
             # Then swap references atomically.
             recent_history_manager = new_recent
@@ -626,6 +660,7 @@ async def reload_memory_components(
             reconciler = new_reconciler
             fact_dedup_resolver = new_fact_dedup_resolver
             pinned_fact_store = new_pinned_fact_store
+            user_profile_store = new_user_profile_store
 
             if old_time_manager is not None and old_time_manager is not new_time:
                 _defer_time_manager_cleanup(old_time_manager)
@@ -662,7 +697,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import review
+                from . import outbox_infra, review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -671,6 +706,11 @@ async def reload_memory_components(
                                 name,
                                 token,
                             )
+                        # An abort/rollback may have cancelled durable work.
+                        # Queue its replay when admission reopens, even if the
+                        # requester timed out or the component rebuild failed.
+                        if replay_released_outbox:
+                            outbox_infra._schedule_resumed_outbox_replay(name)
                     for name in sorted(requested_resume_names):
                         await review.resume_character_derived_task_admission(
                             name,
@@ -742,7 +782,11 @@ async def release_character_resources(
     # The publication hold above prevents queued/new work from reopening the
     # engine. Requests admitted before the hold keep their request-local lease;
     # drain them and their spawned post-turn tasks before disposing any manager.
-    from . import post_turn
+    from . import outbox_infra, post_turn
+
+    # A cloud download can reopen the same name without a publication hold.
+    # Its new roster may be visible before an earlier replay scan finishes.
+    outbox_infra._invalidate_resumed_outbox_replays(lanlan_name)
 
     # One budget for the whole release: drain plus both lock waits must fit caller
     # timeouts, or abandoned/compensated calls still dispose in the background.
@@ -774,6 +818,8 @@ async def release_character_resources(
             lanlan_name,
             derived_task_claim_token,
         )
+        if holding_publication:
+            outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
         logger.warning("[MemoryServer] 释放角色 %s 中止：%s", lanlan_name, message)
         return JSONResponse(
             {
@@ -802,6 +848,8 @@ async def release_character_resources(
             if not review.is_character_derived_task_claim_active(
                 lanlan_name, derived_task_claim_token,
             ):
+                if holding_publication:
+                    outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
                 logger.warning(
                     "[MemoryServer] 角色 %s 的释放声明已被撤回，跳过 dispose",
                     lanlan_name,
@@ -833,16 +881,7 @@ async def release_character_resources(
                     "derived_task_claim_token": derived_task_claim_token,
                 }
             except Exception as exc:
-                if derived_task_claim_token:
-                    await review.release_character_derived_task_admission_claim(
-                        lanlan_name,
-                        derived_task_claim_token,
-                    )
-                logger.warning("[MemoryServer] 释放角色 %s 的 SQLite 引擎失败: %s", lanlan_name, exc)
-                return JSONResponse(
-                    {"status": "error", "character_name": lanlan_name, "message": str(exc)},
-                    status_code=500,
-                )
+                return await _fail_release(str(exc), 500)
         finally:
             _reload_lock.release()
     finally:
@@ -1116,6 +1155,7 @@ async def _bootstrap_embedding_worker() -> None:
                 get_character_names=_current_catgirl_names,
                 warmup_delay_seconds=VECTORS_WARMUP_DELAY_SECONDS,
                 get_dedup_resolver=lambda: fact_dedup_resolver,
+                get_experience_store=lambda: experience_store,
                 # The same barrier brackets reload and scoped forget. A sweep
                 # that captured old managers must finish saving before either
                 # operation can erase through replacement instances.
@@ -1149,7 +1189,7 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
 
     global recent_history_manager, settings_manager, time_manager, fact_store
     global persona_manager, reflection_engine, cursor_store, outbox, event_log, reconciler
-    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store
+    global embedding_warmup_worker, fact_dedup_resolver, pinned_fact_store, experience_store, user_profile_store
     global _memory_runtime_init_completed, _memory_background_tasks_started, _recent_sync_wake_task
 
     if _memory_runtime_init_completed:
@@ -1180,6 +1220,9 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             logger.warning(f"[Memory] 目录迁移失败: {_e}")
 
         recent_history_manager = CompressedRecentHistoryManager()
+        from memory.experiences import ExperienceStore
+        experience_store = ExperienceStore(_config_manager)
+        recent_history_manager.experience_store = experience_store
         settings_manager = ImportantSettingsManager()
         time_manager = TimeIndexedMemory(
             recent_history_manager,
@@ -1200,6 +1243,12 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         from memory.pinned_facts import PinnedFactStore
         pinned_fact_store = PinnedFactStore(persona_manager=persona_manager)
         fact_store.attach_pinned_fact_store(pinned_fact_store)
+        try:
+            from memory.user_profile import UserProfileStore
+            user_profile_store = UserProfileStore(config_manager=_config_manager)
+        except Exception as e:
+            logger.warning(f"[MemoryServer] user_profile_store 初始化失败（降级跳过）: {e}")
+            user_profile_store = None
         cursor_store = CursorStore()
         outbox = Outbox()
         reconciler = Reconciler(event_log)
@@ -1250,8 +1299,9 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
             character_data = await _config_manager.aload_characters()
             catgirl_names = list(character_data.get('猫娘', {}).keys())
             if catgirl_names:
-                # A Memory Browser restore interrupted by a crash is finished
-                # before the persona check below can rewrite persona.json
+                # A Memory Browser restore interrupted by a crash is finished,
+                # where it is still in effect, before the persona check below
+                # can rewrite persona.json
                 # (card sync, cold-copy drop); its replay handler would then
                 # see a third version and leave memories from two points in
                 # time. The full reconcile further down replays it again as a
@@ -1273,8 +1323,11 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
                 finished = await asyncio.gather(
                     *(_finish_pending_restore(n) for n in catgirl_names),
                 )
-                # Best effort: a character whose restore could not be finished
-                # skips this check, so it does not rewrite persona.json now.
+                # Best effort: a character whose restore raised skips this
+                # check, so it does not rewrite persona.json now. A False
+                # return is not a failure: no record was in effect (for
+                # instance a partly applied restore whose snapshot is gone,
+                # which is skipped rather than finished), and the check runs.
                 # Later steps (reconcile, migrations, card sync on first use)
                 # may still write it before the next start retries.
                 checked = [n for n, ok in zip(catgirl_names, finished) if ok]
@@ -1479,6 +1532,10 @@ async def startup_event_handler():
     # Same floor as the main server: Python's default (cpu + 4) leaves low-end machines
     # with a handful of workers shared by every to_thread read and lock wait.
     configure_default_executor(asyncio.get_running_loop(), logger=logger)
+    # This process is the directive store's writer; only the writer rewrites
+    # old directive files on disk (memory.user_directives schema-2 migration).
+    from memory.user_directives import enable_on_disk_migration
+    enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
     blocking_reason = get_storage_startup_blocking_reason(_config_manager)
@@ -1721,10 +1778,12 @@ async def reload_config(request: Request):
                 and isinstance(tokens, list)
             )
         } if isinstance(raw_claim_releases, dict) else {}
+        replay_released_outbox = isinstance(payload, dict) and payload.get("replay_released_outbox") is True
         success = await reload_memory_components(
             resume_derived_task_names=resume_names,
             resume_derived_task_generations=resume_generations,
             release_derived_task_claims=claim_releases,
+            replay_released_outbox=replay_released_outbox,
         )
         if success:
             return {"status": "success", "message": "配置已重新加载"}
@@ -1733,3 +1792,13 @@ async def reload_config(request: Request):
     except Exception as e:
         logger.error(f"重新加载配置时出错: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+
+@app.post("/replay_character_outbox/{lanlan_name}")
+async def replay_character_outbox(lanlan_name: str):
+    """Schedule pending work after the caller commits or rolls back a character change."""
+    from . import outbox_infra
+
+    name = validate_lanlan_name(lanlan_name)
+    outbox_infra._schedule_resumed_outbox_replay(name)
+    return {"status": "success"}

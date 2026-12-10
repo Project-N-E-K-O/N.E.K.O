@@ -90,6 +90,15 @@ _IMAGE_ANALYSIS_PENDING_DESCRIPTION = "[实时屏幕截图或相机画面正在�
 # string_above_max_length), preventing item creation and leaving the whole turn unanswered (#3350). All client-generated
 # item IDs must use new_client_item_id; do not hand-build prefix + full UUID hex at call sites.
 CLIENT_ITEM_ID_MAX_LENGTH = 32
+
+# Set while ``on_sid_rotate`` runs because a response ended (response.done,
+# no server VAD): only such a rotation may continue the ended response's
+# turn after a tool call. A proactive inject's own rotation does not.
+import contextvars as _contextvars  # noqa: E402
+
+RESPONSE_DONE_SID_ROTATION: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
+    "response_done_sid_rotation", default=False,
+)
 # Retain at least this many random hex digits after truncation (80 bits), making same-connection collisions negligible.
 _CLIENT_ITEM_ID_MIN_RANDOM_HEX = 20
 

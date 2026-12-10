@@ -31,7 +31,10 @@ from ..system_router._shared import _validate_local_mutation_request
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import ensure_default_yui_voice_for_free_api
+from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
+from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
+from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -39,13 +42,20 @@ from utils.decision_client.workspace import (
     workspace_id_of,
 )
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
+from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
+
+# Absent-field marker (a stored value may be None).
+_MISSING = object()
 
 CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
 
 CORE_CONFIG_MODEL_TYPES = (
     'conversation', 'memory', 'gameMain', 'gameSummary', 'recognition',
     'decision', 'vision', 'agent', 'agentAdvanced', 'agentSmall', 'gameRecognition', 'omni', 'tts', 'image',
+    # Speech-recognition slot (main_logic/asr_client/slot.py). Its transport
+    # is stored separately in asrModelTransport.
+    'asr',
 )
 
 # Model types merged away; their saved fields are dropped on the next save.
@@ -85,6 +95,10 @@ CORE_CONFIG_ASSIST_API_KEY_FIELDS = (
     'assistApiKeyRequesty',
     'assistApiKeyOpper',
     'assistApiKeyAtlascloud',
+    'assistApiKeyStandardcompute',
+    'assistApiKeyCheaperinference',
+    'assistApiKeyMartllm',
+    'assistApiKeyWorldrouter',
 )
 
 # Bailian workspace API Hosts (core_config.json field names, legacy ID-only
@@ -225,6 +239,8 @@ async def get_core_config_api():
             core_cfg = await read_json_async(core_config_path)
             # Old tier names (emotion / summary) are shown under the new ones.
             migrate_renamed_tier_fields(core_cfg)
+            migrate_custom_slot_protocols(core_cfg)
+            migrate_legacy_gptsovits_provider(core_cfg)
             api_key = core_cfg.get('coreApiKey', '')
             runtime_core_config = await config_manager.aget_core_config()
         except FileNotFoundError:
@@ -260,12 +276,25 @@ async def get_core_config_api():
             or _core_api_provider
         ).strip().lower()
         from main_logic.asr_client import (
+            AsrConfigRead,
             get_asr_core_capabilities,
             is_local_asr_available,
+            read_asr_config,
         )
         _core_asr_capabilities = get_asr_core_capabilities(
             _effective_core_api_provider
         )
+        try:
+            # The sessions' own strict read, so the panel reports what they
+            # do: the plain snapshot above reads an unreadable file as the
+            # defaults, where the slot is off.
+            _asr_config = await asyncio.to_thread(read_asr_config)
+        except Exception:
+            logger.warning('Unable to resolve the speech-recognition slot', exc_info=True)
+            _asr_config = AsrConfigRead(config=None)
+        # Unreadable: unknown (None), never "no slot" -- sessions fail closed then.
+        _asr_slot_known = _asr_config.config is not None
+        _asr_slot = _asr_config.slot
         try:
             # find_spec walks sys.path finders; keep it off the event loop.
             _local_asr_available = await asyncio.to_thread(is_local_asr_available)
@@ -300,6 +329,15 @@ async def get_core_config_api():
             # Whether the optional local ASR dependency is installed. Packaged
             # builds do not ship it, so the settings UI hides the option.
             "localAsrAvailable": _local_asr_available,
+            # The speech-recognition slot, when it overrides the Core's ASR
+            # (on every Core, the free Core included). The microphone panel
+            # shows it instead of the Core route and the local-ASR choice.
+            # None while the core config cannot be read (unknown).
+            "asrSlotActive": (_asr_slot is not None) if _asr_slot_known else None,
+            "asrSlotProvider": _asr_slot.vendor if _asr_slot is not None else None,
+            # "implemented", or why the active slot cannot run yet
+            # ("missing_credentials", "misconfigured"); sessions fail closed.
+            "asrSlotAvailability": _asr_slot.availability.value if _asr_slot is not None else None,
             "assistApi": _assist_api_provider,
             "assistApiKeyQwen": core_cfg.get('assistApiKeyQwen', '') or _fb('qwen'),
             "assistApiKeyQwenIntl": core_cfg.get('assistApiKeyQwenIntl', '') or _fb('qwen_intl'),
@@ -329,6 +367,10 @@ async def get_core_config_api():
             "assistApiKeyRequesty": core_cfg.get('assistApiKeyRequesty', ''),
             "assistApiKeyOpper": core_cfg.get('assistApiKeyOpper', ''),
             "assistApiKeyAtlascloud": core_cfg.get('assistApiKeyAtlascloud', ''),
+            "assistApiKeyStandardcompute": core_cfg.get('assistApiKeyStandardcompute', ''),
+            "assistApiKeyCheaperinference": core_cfg.get('assistApiKeyCheaperinference', ''),
+            "assistApiKeyMartllm": core_cfg.get('assistApiKeyMartllm', ''),
+            "assistApiKeyWorldrouter": core_cfg.get('assistApiKeyWorldrouter', ''),
             # Bailian workspace hosts are not secrets; an invalid stored value reads as unset.
             **{
                 file_field: stored_workspace_host(core_cfg, file_field, legacy_field)
@@ -353,6 +395,14 @@ async def get_core_config_api():
                 for mt in CORE_CONFIG_MODEL_TYPES
                 for suffix in ('Provider', 'Url', 'Id', 'ApiKey')
             },
+            # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
+            **{
+                f'{prefix}ModelApiProtocol': normalize_api_protocol(core_cfg.get(f'{prefix}ModelApiProtocol'))
+                for prefix in API_PROTOCOL_SLOT_PREFIXES
+            },
+            # Old custom slots whose provider the page should ask the user to pick (shown once).
+            "apiProtocolMigrationNotices": normalize_migration_notices(core_cfg.get('apiProtocolMigrationNotices')),
+            "asrModelTransport": core_cfg.get('asrModelTransport', ''),
             "gptsovitsEnabled": core_cfg.get('gptsovitsEnabled'),
             "ttsProvider": core_cfg.get('ttsProvider', ''),
             "ttsVoiceId": core_cfg.get('ttsVoiceId', ''),
@@ -456,6 +506,10 @@ async def update_core_config(request: Request):
             return {"success": False, "error": "无效的数据"}
         # A settings page opened before the upgrade still posts the old tier names.
         migrate_renamed_tier_fields(data)
+        # Not migrate_custom_slot_protocols(data): a posted body carries masked secrets
+        # (the key match it needs cannot be checked) and only the fields the page sent.
+        # The saved file is migrated below (existing_core_cfg / fresh_cfg), and the
+        # page itself always posts every slot's protocol.
         
         enable_custom_api = data.get('enableCustomApi', False)
 
@@ -490,7 +544,25 @@ async def update_core_config(request: Request):
         # Everything below (connectivity targets included) reads the current tier names;
         # a partial update must see a file restored with the old ones the same way.
         migrate_renamed_tier_fields(existing_core_cfg)
+        migrate_custom_slot_protocols(existing_core_cfg)
+        _tts_provider_before_migration = existing_core_cfg.get('ttsModelProvider', _MISSING)
+        _gptsovits_migrated = migrate_legacy_gptsovits_provider(existing_core_cfg) and (
+            existing_core_cfg.get('ttsModelProvider', _MISSING) != _tts_provider_before_migration
+        )
         core_cfg = deepcopy(existing_core_cfg)
+        if _gptsovits_migrated and data.get('gptsovitsEnabled') is False and 'ttsModelProvider' not in data:
+            # This very request turns the old switch off: it wins over the provider the
+            # one-time migration just derived from the same old config. Once the provider
+            # is stored (migrated earlier or picked by the user), it decides alone, as for
+            # any explicit provider since #1830: the old switch no longer turns it off,
+            # and no client in this repository sends that switch any more.
+            # Startup already runs and persists the migration, so a normal save never
+            # gets here: this only covers a config file replaced while the app runs
+            # (or written before the migration existed) and saved by an old client.
+            if _tts_provider_before_migration is _MISSING:
+                core_cfg.pop('ttsModelProvider', None)
+            else:
+                core_cfg['ttsModelProvider'] = _tts_provider_before_migration
 
         def _incoming_provider(field, error_message):
             if field not in data:
@@ -560,10 +632,35 @@ async def update_core_config(request: Request):
                 else {}
             )
 
+            def _asr_slot_reads_key_book_field(field):
+                """Whether the active speech-recognition slot sends ``field``.
+
+                Asks the snapshot's own rule (``asr_slot_key_book_provider``)
+                with this save's values over the stored ones, so the entry
+                kept here is exactly the one the slot will send.
+                """
+                from utils.config_manager import _as_bool
+                from utils.config_manager.core_config import asr_slot_key_book_provider
+
+                custom_api_on = (
+                    data['enableCustomApi'] if 'enableCustomApi' in data
+                    else core_cfg.get('enableCustomApi', False)
+                )
+                # The snapshot's own switch rule, so 2 or "2" counts as on here too.
+                if not _as_bool(custom_api_on):
+                    return False
+                asr_provider = asr_slot_key_book_provider({
+                    'asrModelProvider': data.get('asrModelProvider', core_cfg.get('asrModelProvider')),
+                })
+                return bool(asr_provider) and get_core_config_provider_api_key_field(
+                    asr_provider, api_key_registry,
+                ) == field
+
             # Preserve the old core provider's authoritative key in its Key
             # Book slot before coreApiKey is repointed.  A distinct non-empty
-            # key remains authoritative only when that provider stays selected
-            # as assist; otherwise the old slot is stale and must be replaced.
+            # key remains authoritative while another feature still reads it
+            # (the assist provider, or the speech-recognition slot);
+            # otherwise the old slot is stale and must be replaced.
             if provider_changed and stored_core_api != 'free' and stored_core_api_key:
                 old_provider_field = get_core_config_provider_api_key_field(
                     stored_core_api,
@@ -574,10 +671,14 @@ async def update_core_config(request: Request):
                     if old_provider_field
                     else ''
                 )
+                old_key_still_read_elsewhere = (
+                    effective_assist_api == stored_core_api
+                    or _asr_slot_reads_key_book_field(old_provider_field)
+                )
                 if (
                     old_provider_field
                     and (
-                        effective_assist_api != stored_core_api
+                        not old_key_still_read_elsewhere
                         or not old_provider_key
                     )
                 ):
@@ -808,6 +909,82 @@ async def update_core_config(request: Request):
                 except ValueError as exc:
                     return {"success": False, "error": str(exc)}
 
+        # Speech-recognition slot: reject a selection that could not run (it
+        # would only fail closed at session start), and like the image slot,
+        # never let a retained key follow an endpoint change.
+        _asr_fields = (
+            "asrModelProvider", "asrModelTransport", "asrModelUrl", "asrModelId", "asrModelApiKey"
+        )
+        from utils.config_manager import _as_bool
+
+        # With the master switch off the slot does not run, and the page
+        # hides its card: a half-filled selection must not block turning the
+        # switch off. Whenever the slot will run after this save it is checked,
+        # and the key check below applies either way.
+        asr_slot_can_run = _as_bool(
+            data["enableCustomApi"] if "enableCustomApi" in data
+            else core_cfg.get("enableCustomApi", False)
+        )
+        # Turning the switch on starts a slot saved while it was off, so it is
+        # checked even when this save sends none of the slot's fields.
+        asr_switch_turned_on = asr_slot_can_run and not _as_bool(
+            existing_core_cfg.get("enableCustomApi", False)
+        )
+        if any(field in data for field in _asr_fields) or asr_switch_turned_on:
+            from main_logic.asr_client.slot import (
+                ASR_SLOT_CUSTOM,
+                saved_custom_asr_key_may_go_to,
+                validate_asr_slot_fields,
+            )
+            if any(not isinstance(data[field], str) for field in _asr_fields if field in data):
+                return {"success": False, "error": "Speech-recognition settings must be strings"}
+            asr_candidate = {**core_cfg, **{
+                field: data[field] for field in _asr_fields[:-1] if field in data
+            }}
+            asr_error = validate_asr_slot_fields(
+                asr_candidate.get("asrModelProvider"),
+                asr_candidate.get("asrModelTransport"),
+                asr_candidate.get("asrModelUrl"),
+            ) if asr_slot_can_run else None
+            if asr_error:
+                return {"success": False, "error": asr_error}
+            # The custom key may only go where it was saved, so a retained key
+            # and the stored asrModelUrl always stay one pair. Only the custom
+            # vendor sends asrModelApiKey: a save that stays on custom must
+            # keep the key's address, and a save that leaves custom keeps the
+            # stored address (a named vendor uses its own fixed URL and
+            # follow_core none), so returning to custom later is compared
+            # against the address the key was really saved for.
+            # The rule the snapshot sends by: a hand-edited 0 is a key too.
+            asr_key_retained = bool(custom_asr_slot_key(core_cfg)) and (
+                "asrModelApiKey" not in data
+                or is_core_config_secret_placeholder(data["asrModelApiKey"])
+            )
+            new_asr_vendor = str(asr_candidate.get("asrModelProvider") or "").strip().lower()
+            if (
+                asr_key_retained
+                and new_asr_vendor == ASR_SLOT_CUSTOM
+                # An unchanged address keeps the key where it was, even a
+                # half-filled one saved with the master switch off.
+                # (compared without surrounding blanks: the page trims what it sends)
+                and str(asr_candidate.get("asrModelUrl") or "").strip()
+                != str(core_cfg.get("asrModelUrl") or "").strip()
+                and not saved_custom_asr_key_may_go_to(
+                    core_cfg.get("asrModelUrl"), asr_candidate.get("asrModelUrl"),
+                )
+            ):
+                return {
+                    "success": False,
+                    "error": "Changing speech-recognition endpoint requires replacing or clearing its API key",
+                }
+            if asr_key_retained and new_asr_vendor != ASR_SLOT_CUSTOM:
+                data.pop("asrModelUrl", None)
+            if "asrModelProvider" in data:
+                # One spelling on disk; every reader also compares case-insensitively.
+                data["asrModelProvider"] = data["asrModelProvider"].strip().lower()
+            if "asrModelTransport" in data:
+                core_cfg["asrModelTransport"] = data["asrModelTransport"].strip().lower()
+
         # Custom API configuration: Provider / Url / Id / ApiKey per model type
         for mt in CORE_CONFIG_MODEL_TYPES:
             for suffix in ['Provider', 'Url', 'Id', 'ApiKey']:
@@ -820,6 +997,26 @@ async def update_core_config(request: Request):
                         apply_core_config_secret_update(core_cfg, data, field)
                     else:
                         core_cfg[field] = data[field]
+        for prefix in API_PROTOCOL_SLOT_PREFIXES:
+            field = f'{prefix}ModelApiProtocol'
+            if field in data:
+                # Unknown values are stored as the default, which rewrites nothing.
+                core_cfg[field] = normalize_api_protocol(data[field])
+        if 'apiProtocolMigrationNotices' in data:
+            # The page posts what is left to show (an empty list once the notice was seen).
+            core_cfg['apiProtocolMigrationNotices'] = data['apiProtocolMigrationNotices']
+        if 'apiProtocolMigrationNotices' in core_cfg:
+            # A notice only concerns a slot that is still custom: once the user picked
+            # a provider (e.g. the suggested one) it would be stale if the slot later
+            # went back to custom with another address.
+            notices = [
+                n for n in normalize_migration_notices(core_cfg['apiProtocolMigrationNotices'])
+                if str(core_cfg.get(f"{n['slot']}ModelProvider") or '').strip() == 'custom'
+            ]
+            if notices:
+                core_cfg['apiProtocolMigrationNotices'] = notices
+            else:
+                core_cfg.pop('apiProtocolMigrationNotices', None)
         # ChatGPT (subscription) signs in with OAuth and has an account-specific model
         # catalog: only the slots it declares, an explicit model, its fixed endpoint, no key.
         from utils.api_config_loader import get_config as _get_api_config
@@ -914,6 +1111,8 @@ async def update_core_config(request: Request):
             # Even without changed fields, update_json_config checks the write fence and rejects maintenance-mode writes.
             # Drop the old tier field names, whatever is saved under the new ones below.
             migrate_renamed_tier_fields(fresh_cfg)
+            migrate_custom_slot_protocols(fresh_cfg)
+            migrate_legacy_gptsovits_provider(fresh_cfg)
             for key in removed_fields:
                 fresh_cfg.pop(key, None)
             fresh_cfg.update(deepcopy(changed_fields))
@@ -1039,6 +1238,100 @@ async def update_core_config(request: Request):
             _core_api_save_lock.release()
 
 
+def _tts_mute_failure(error_code: str, error: str, status_code: int = 200) -> JSONResponse:
+    """A failure of ``/tts_mute``: a stable ``error_code`` for the page, ``error`` in English."""
+    return JSONResponse(
+        {"success": False, "error": error, "error_code": error_code},
+        status_code=status_code,
+    )
+
+
+@router.get("/tts_mute")
+async def get_tts_mute():
+    """Whether her voice is muted: the saved "disable TTS" switch (``disableTts``)."""
+    try:
+        from utils.config_manager import get_config_manager
+        # Strict: a file that cannot be read is a failure here, not "not muted".
+        core_config = await asyncio.to_thread(get_config_manager().get_core_config, strict=True)
+        return {"success": True, "muted": bool(core_config.get('DISABLE_TTS', False))}
+    except Exception as e:
+        return _tts_mute_failure("read_failed", str(e))
+
+
+@router.post("/tts_mute")
+async def update_tts_mute(request: Request):
+    """Save whether her voice is muted, without the reset of ``/core_api``.
+
+    Body ``{"muted": bool}``, saved as ``disableTts``: the "disable TTS"
+    switch of the API settings page and the desktop shell. Unlike a save
+    through ``/core_api`` no page is told to reload, no session is ended and
+    nothing is reloaded: each live session follows the switch by itself
+    once it has stayed put for a cooldown, at a turn boundary
+    (``schedule_tts_switch_follow``). Saving the value already saved starts
+    nothing, so it does not put off a change still in its cooldown. Answers
+    with the saved value.
+    """
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        return _tts_mute_failure(
+            "unsupported_content_type", "Content-Type must be application/json", 415
+        )
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return _tts_mute_failure("invalid_json", "invalid JSON", 400)
+    if not isinstance(data, dict):
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
+    validation_error = _validate_local_mutation_request(
+        request,
+        payload=data,
+        error_defaults={"success": False},
+    )
+    if validation_error is not None:
+        return validation_error
+    fields = {key: value for key, value in data.items() if key != "_csrf_token"}
+    if set(fields) != {"muted"} or not isinstance(fields["muted"], bool):
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
+    muted = fields["muted"]
+
+    def _save_muted(fresh_cfg):
+        # The value before, read as get_core_config reads it into DISABLE_TTS.
+        previous = fresh_cfg.get('disableTts', False)
+        was_muted = previous if isinstance(previous, bool) else (
+            isinstance(previous, str) and previous.lower() in ('true', '1', 'yes', 'on')
+        )
+        fresh_cfg['disableTts'] = muted
+        return was_muted, fresh_cfg['disableTts']
+
+    try:
+        from utils.config_manager import get_config_manager
+        config_manager = get_config_manager()
+        # disableTts is one of the fields a /core_api save diffs against its snapshot.
+        async with _core_api_save_lock:
+            was_muted, saved = await config_manager.aupdate_json_config('core_config.json', _save_muted)
+    except MaintenanceModeError:
+        raise
+    except Exception as e:
+        logger.warning("Saving the TTS mute switch failed: %s", e)
+        return _tts_mute_failure("save_failed", str(e))
+
+    if was_muted == saved:
+        # Saved again as it was: the cooldown of the last change is not started over.
+        return {"success": True, "muted": saved}
+    following = 0
+    for lanlan_name, mgr in get_session_manager().items():
+        follow = getattr(mgr, "schedule_tts_switch_follow", None)
+        if follow is None:
+            continue
+        try:
+            follow()
+            following += 1
+        except Exception as e:
+            logger.warning("Session of %s will not follow the TTS mute switch: %s", lanlan_name, e)
+    logger.info("TTS mute switch saved: muted=%s; %d session manager(s) follow it", saved, following)
+    return {"success": True, "muted": saved}
+
+
 @router.get("/api_providers")
 async def get_api_providers_config():
     """Get the API provider config (for frontend use)."""
@@ -1069,9 +1362,12 @@ async def get_api_providers_config():
             tts_providers = []
 
         from utils.image_generation.config import PROVIDERS as image_providers
+        from main_logic.asr_client.slot import asr_slot_ui_metadata
 
         return {
             "image_providers": image_providers,
+            # Speech-recognition slot vendors; the dropdown is built from these.
+            "asr_slot_vendors": asr_slot_ui_metadata(),
             "success": True,
             "core_api_providers": core_providers,
             "assist_api_providers": assist_providers,

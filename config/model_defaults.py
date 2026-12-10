@@ -37,7 +37,7 @@ DEFAULT_AUDIO_API_KEY = ''
 DEFAULT_OPENROUTER_API_KEY = ''
 DEFAULT_MCP_ROUTER_API_KEY = 'Copy from MCP Router if needed'
 DEFAULT_CORE_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
-DEFAULT_CORE_MODEL = "qwen3-omni-flash-realtime"
+DEFAULT_CORE_MODEL = "qwen3.8-omni-flash-realtime"
 DEFAULT_OPENROUTER_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 # Native image-input throttling for screen sharing (seconds)
@@ -90,12 +90,12 @@ DEFAULT_MEMORY_MODEL = "qwen-plus"
 DEFAULT_RECOGNITION_MODEL = 'qwen3.6-flash-2026-04-16'
 DEFAULT_DECISION_MODEL = 'decision-model'
 DEFAULT_DECISION_PROTOCOL = 'systemone'
-DEFAULT_VISION_MODEL = "qwen3-vl-plus-2025-09-23"
-DEFAULT_AGENT_MODEL = "qwen3.5-plus"
+DEFAULT_VISION_MODEL = "qwen3.8-omni-flash"
+DEFAULT_AGENT_MODEL = "qwen3.8-flash"
 
 # Custom-model configuration (optional, currently unused)
-DEFAULT_REALTIME_MODEL = "qwen3-omni-flash-realtime"  # Omnimodal model (voice + text + images), aligned with api_providers.json
-DEFAULT_TTS_MODEL = "qwen3-omni-flash-realtime"   # Realtime-corresponding TTS model (Native TTS), aligned with api_providers.json
+DEFAULT_REALTIME_MODEL = "qwen3.8-omni-flash-realtime"  # Omnimodal model (voice + text + images), aligned with api_providers.json
+DEFAULT_TTS_MODEL = "qwen3.8-omni-flash-realtime"  # Realtime-corresponding TTS model (Native TTS), aligned with api_providers.json
 
 # Hide likely assistant/proactive speech that leaks back through microphone STT.
 # Conservative by design: the runtime only suppresses non-empty voice transcripts

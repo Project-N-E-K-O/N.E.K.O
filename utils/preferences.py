@@ -14,10 +14,12 @@
 
 import asyncio
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Dict, Any, Optional, List
 
@@ -63,6 +65,37 @@ from utils.preferences_audit import (
 _config_manager = get_config_manager()
 
 logger = get_module_logger(__name__)
+
+_preferences_write_generation_lock = threading.Lock()
+_preferences_write_generation: int = 0
+_SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP: ContextVar[bool] = ContextVar(
+    "_suppress_preferences_write_generation_bump",
+    default=False,
+)
+
+
+@contextmanager
+def suppress_preferences_write_generation_bump():
+    """Suppress automatic preferences write-generation bumps for callers managing their own commit barrier."""
+    token = _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.reset(token)
+
+
+def _bump_preferences_write_generation() -> None:
+    global _preferences_write_generation
+    if _SUPPRESS_PREFERENCES_WRITE_GENERATION_BUMP.get():
+        return
+    with _preferences_write_generation_lock:
+        _preferences_write_generation += 1
+
+
+def get_preferences_write_generation() -> int:
+    """Return a monotonic counter incremented after persisted preference writes."""
+    with _preferences_write_generation_lock:
+        return _preferences_write_generation
 
 
 def _get_preferences_read_path() -> str:
@@ -693,7 +726,13 @@ def load_global_conversation_settings_snapshot(
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
-                return _snapshot_from_preferences_data(json.load(f))
+                raw_data = json.load(f)
+            if strict:
+                if not isinstance(raw_data, (list, dict)):
+                    raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
+                if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
+                    raise ValueError("Expected preference entries to be dicts")
+            return _snapshot_from_preferences_data(raw_data)
     except Exception as e:
         if strict:
             raise
@@ -737,22 +776,31 @@ async def aload_global_conversation_settings_snapshot(
     )
 
 
-def load_ui_language_override() -> Optional[str]:
-    """Load the optional UI language override from the raw global settings entry."""
+def load_ui_language_override(*, strict: bool = False) -> Optional[str]:
+    """Load the optional UI language override from the raw global settings entry.
+
+    When ``strict=True``, unreadable or malformed preference files raise instead of
+    silently returning ``None`` (a missing file or missing entry still returns ``None``).
+    """
     try:
         global PREFERENCES_FILE
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+            if strict:
+                if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+                    raise ValueError(f"Expected preferences list of dicts, got {type(data).__name__}")
             if isinstance(data, list):
                 for pref in data:
-                    if pref.get('model_path') == GLOBAL_CONVERSATION_KEY:
+                    if isinstance(pref, dict) and pref.get('model_path') == GLOBAL_CONVERSATION_KEY:
                         value = pref.get('uiLanguage')
                         if isinstance(value, str):
                             value = value.strip()
                             return value or None
     except Exception as e:
+        if strict:
+            raise
         print(f"加载 UI 语言覆盖失败: {e}")
     return None
 
@@ -798,6 +846,7 @@ def save_ui_language_override(language: Optional[str]) -> bool:
             else:
                 data.append(global_pref)
             _save_user_preferences_unlocked(data)
+            _bump_preferences_write_generation()
         return True
     except MaintenanceModeError:
         raise
@@ -811,9 +860,9 @@ async def asave_ui_language_override(language: Optional[str]) -> bool:
     return await asyncio.to_thread(save_ui_language_override, language)
 
 
-async def aload_ui_language_override() -> Optional[str]:
+async def aload_ui_language_override(*, strict: bool = False) -> Optional[str]:
     """Async wrapper for ``load_ui_language_override``."""
-    return await asyncio.to_thread(load_ui_language_override)
+    return await asyncio.to_thread(load_ui_language_override, strict=strict)
 
 
 def load_global_entry_flags() -> Dict[str, Any]:
@@ -882,22 +931,46 @@ async def asave_global_entry_flags(values: Dict[str, Any]) -> bool:
     return await asyncio.to_thread(save_global_entry_flags, values)
 
 
-def is_privacy_mode_enabled() -> bool:
+def is_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Whether the frontend "privacy mode" switch is on.
 
     The internally stored field is ``proactiveVisionEnabled`` (True=allow autonomous
     vision); privacy mode is its inverse. Defaults to False when not yet synced
     (matching the frontend's first-launch behavior: privacy mode off, autonomous
     vision on by default).
+
+    When ``fail_closed=True``, any disk-read or JSON-parse error raises under
+    ``strict=True`` and degrades to ``True`` (privacy mode ON) so untrusted
+    channels never receive ambient desktop cues on unreadable settings.
     """
-    settings = load_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = load_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
-async def ais_privacy_mode_enabled() -> bool:
+async def ais_privacy_mode_enabled(*, fail_closed: bool = False) -> bool:
     """Async version of ``is_privacy_mode_enabled``."""
-    settings = await aload_global_conversation_settings()
-    return not settings.get('proactiveVisionEnabled', True)
+    try:
+        settings = await aload_global_conversation_settings(strict=fail_closed)
+    except Exception:  # noqa: BLE001 - fail-closed guard on corrupt/unreadable preferences
+        if fail_closed:
+            return True
+        return False
+    if not isinstance(settings, dict):
+        return True if fail_closed else False
+    raw = settings.get('proactiveVisionEnabled', True)
+    if not isinstance(raw, bool):
+        return True if fail_closed else not bool(raw)
+    return not raw
 
 
 def _load_preferences_data_for_write_unlocked() -> List[Dict[str, Any]]:
@@ -1027,6 +1100,9 @@ def save_global_conversation_settings_versioned(
                 else:
                     data.append(global_pref)
                 _save_user_preferences_unlocked(data)
+
+            if changed or (audit_origin == "user" and bool(validated)):
+                _bump_preferences_write_generation()
 
             snapshot = _snapshot_from_preferences_data(data) if changed else current
             if changed and any(key.startswith("proactive") for key in validated):

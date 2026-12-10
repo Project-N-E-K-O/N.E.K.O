@@ -20,123 +20,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Five parallel jobs, split by concern so a failing check name points at a
-# category (expand it to see which step is red) instead of one giant title
-# enumerating every sub-check:
+# One job, grouped by concern inside it. These checks used to be five parallel
+# jobs (Ruff / Code safety / Prompts & i18n / API & layering / Core package
+# contracts). Together they do under four minutes of real work, but five jobs
+# meant five runner slots, five checkouts and five trips through the queue per
+# push; with a busy queue a 25-second check waited more than ten minutes for a
+# runner. One job pays that once.
+#
+# Every check step after the setup steps carries `!cancelled()`, so a red check
+# does not hide the ones behind it: the run still reports every failing step,
+# and the step names below are the category labels the old job names were.
 #
 #   Ruff                   → the ruff linter (its own deps: uv + ruff)
-#   Code safety            → runtime hazards in the backend (blocking-in-async,
-#                            banned imports, startup import cost)
 #   Prompts & i18n         → LLM-call discipline + localization/docstring rules
 #   API & layering         → HTTP/route + module-layer architecture rules
 #   Core package contracts → the main_logic/core mixin/facade structural gate
+#   Code safety            → runtime hazards in the backend (blocking-in-async,
+#                            banned imports, startup import cost, and
+#                            requirements.txt drifting from uv.lock)
 #
-# All run in parallel, all block merge, each is independently re-runnable. Only
-# the diff-based steps (i18n-sync, docstring-cjk) need full history; the rest
-# run on a shallow checkout.
+# The diff-based steps (i18n-sync, docstring-cjk, zh-TW, non-ASCII baseline)
+# need full history; the checkout is a blobless full-history clone for all of
+# them.
 # ─────────────────────────────────────────────────────────────────────────────
 
 jobs:
-  ruff:
-    name: Ruff
+  analyze:
+    name: Analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          python-version: '3.11'
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-
-      - name: Install ruff
-        # ruff is the only dev dep we need; a full uv sync pulls heavy native
-        # extensions (playwright, numpy, etc.) unnecessary for static checks.
-        run: uv tool install ruff==0.15.4
-
-      - name: ruff check (incl. ASYNC210/220/221/222/251)
-        run: ruff check .
-
-  code-safety:
-    name: Code safety
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Forbid blocking calls in async def bodies
-        # Custom AST checker, broader than ruff's ASYNC* rules:
-        #   * gaps flake8-async doesn't catch: Thread/Process.join,
-        #     queue.Queue.get, raw socket recv/accept/connect
-        #   * extra blocking stdlib/3p calls: PIL.Image.open,
-        #     pyautogui.screenshot, Fernet encrypt/decrypt, shutil.*,
-        #     json.load, plus bare-import forms (sleep, rmtree, urlopen)
-        #   * depth-1 transitive: a sync helper whose body hits any of the
-        #     above, called directly from async, is also flagged.
-        run: python scripts/check_async_blocking.py
-
-      - name: Forbid loguru / structlog / logbook imports
-        # Logging is unified through utils.logger_config (RobustLoggerConfig).
-        # Re-introducing a third-party logging frontend fragments the surface
-        # (formatter, sinks, file naming, multi-process behaviour) and breaks
-        # plugin/main parity. This check fails the build on any such import.
-        run: python scripts/check_no_loguru.py
-
-      - name: Forbid `tkinter` imports
-        # Architecture rule: frontend/backend are split, ALL GUI operations
-        # belong on the Electron frontend (Node.js renderer/main), not the
-        # Python backend. The backend is a headless HTTP/async service —
-        # it must stay relocatable (remote deployment, headless CI) and
-        # not own a Tcl/Tk event loop. Past incident: PR #1014's Windows
-        # tk screenshot overlay crashed the whole app under Nuitka builds
-        # without `--enable-plugin=tk-inter` (SystemExit from tk.Tk()
-        # escaped the asyncio worker, killed uvicorn). For dialogs use
-        # Electron's `dialog` (or platform-native shell bridges in
-        # storage_location_router.py); for screenshot framing use
-        # Electron's desktopCapturer region path.
-        run: python scripts/check_no_tkinter.py
-
-      - name: Forbid setting a model temperature anywhere in the repository
-        # Project policy: repository code does not set a sampling
-        # temperature (keyword, parameter, request-body key, attribute or
-        # schema field); every provider uses its own default. Required for
-        # o1/o3/gpt-5-thinking/Claude extended-thinking, and avoids
-        # per-call-site temperature drift. Exemptions are listed with their
-        # reasons in the script. See .agent/rules/neko-guide.md.
-        run: python scripts/check_no_temperature.py
-
-      - name: Keep heavy SDKs off the startup import chain (lazy-import contract)
-        # Merged production mode imports the app tree serially before any port
-        # binds, so a module-scope `import openai` (etc.) slows EVERY launch,
-        # silently — reference incident: #1496 cut main_server import to ~0.6s,
-        # openai 2.x types growth quietly ate it back to ~2.1s within 6 weeks.
-        # Banned-at-module-scope list (openai/anthropic/bs4/bilibili_api/
-        # google.genai/translatepy/dashscope/...) lives in the script; the
-        # sanctioned pattern is in-function import + utils/module_warmup.py
-        # background pre-import after ready. `# noqa: STARTUP_LAZY_IMPORT`
-        # opts out with justification.
-        run: python scripts/check_startup_import_lazy.py
-
-  prompts-i18n:
-    name: Prompts & i18n
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          # i18n-sync / docstring-cjk are diff-based and need full history to
-          # diff against the merge-base of origin/main. The other steps don't
-          # care. filter: blob:none keeps the full commit graph but skips the
-          # historical binary assets (hundreds of MB); git show/diff lazily
-          # fetch the few old blobs the checks actually read.
+          # i18n-sync / docstring-cjk / zh-TW / non-ASCII-baseline are
+          # diff-based and need full history to diff against the merge-base of
+          # origin/main. The other steps don't care. filter: blob:none keeps
+          # the full commit graph but skips the historical binary assets
+          # (hundreds of MB); git show/diff lazily fetch the few old blobs the
+          # checks actually read.
           #
           # The checkout@v5 bump also fixes a credential-handling regression the
           # old @v4 tripped against the runner's git 2.54 on the full-history
@@ -145,20 +66,44 @@ jobs:
           filter: blob:none
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
-      - name: Enforce prompt-i18n conventions (inline-EN-only + multilang-in-config)
-        # Two rules in one walker:
+      - name: Install uv
+        id: setup-uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Install ruff
+        id: setup-ruff
+        # ruff is the only dev dep we need; a full uv sync pulls heavy native
+        # extensions (playwright, numpy, etc.) unnecessary for static checks.
+        if: ${{ !cancelled() && steps.setup-uv.outcome == 'success' }}
+        run: uv tool install ruff==0.15.4
+
+      # ── Ruff ───────────────────────────────────────────────────────────────
+      - name: ruff check (incl. ASYNC210/220/221/222/251)
+        if: ${{ !cancelled() && steps.setup-ruff.outcome == 'success' }}
+        run: ruff check .
+
+      # ── Prompts & i18n ─────────────────────────────────────────────────────
+      - name: Enforce prompt-i18n & frontend/backend copy boundaries
+        # Three rules in one tool:
         #   - INLINE_PROMPT_NON_EN: any string at an LLM call site or in a
         #     module-level *PROMPT/*INSTRUCTION/*SYSTEM constant must be
         #     English-bodied (CJK ratio <30%). Embedded short examples in
         #     CJK are allowed under the threshold.
-        #   - I18N_NOT_IN_CONFIG: multi-language dicts (≥2 lang keys, must
-        #     include 'en') belong in config/prompts_*.py, not regular code.
-        # Per-line `# noqa: <CODE>` suppression supported. See PR #974 for
-        # the reference incident that motivated this lint.
+        #   - I18N_NOT_IN_CONFIG: flat and nested multi-language dicts (>=2 lang
+        #     keys, must include 'en') must not live in regular backend code
+        #     (frontend UI copy -> frontend locale bundles + stable keys; only
+        #     LLM prompts / character lines / persisted backend text ->
+        #     config/prompts/prompts_*.py). Legacy nested dicts are ratcheted.
+        #   - PROMPT_UI_COPY: blocks explicit frontend UI symbol names and HTML
+        #     UI snippets inside config/prompts/, and blocks HTTPException detail
+        #     or UI payload keys referencing config.prompts symbols.
+        # Per-node `# noqa: <CODE>` suppression supported. See PR #974 / #4305 / #4395.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_prompt_hygiene.py
 
       - name: Enforce LLM budget/timeout discipline (output budget + timeout + input budget)
@@ -177,6 +122,7 @@ jobs:
         #     OS window title etc., cf. docs/design/llm-prompt-budget.md §6)
         #     opt out with `# noqa: LLM_INPUT_BUDGET`.
         # See docs/design/llm-prompt-budget.md for the full contract.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_llm_budget.py
 
       - name: Verify i18n locale files move in lockstep (PR-only)
@@ -185,7 +131,7 @@ jobs:
         # in the group must change AND every hunk must occupy the same line
         # ranges across all languages. Skipped on direct push to main —
         # there's nothing to diff against.
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           # Indirection instead of inlining ${{ github.base_ref }} into the
           # shell line: with the `pull_request: branches: [main]` trigger the
@@ -205,7 +151,7 @@ jobs:
         # Suppress a single docstring with `# noqa: DOCSTRING_CJK` (e.g.
         # fixtures whose CJK content is itself under test). Skipped on direct
         # push to main — nothing to diff against.
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           # Same zizmor template-injection indirection as the i18n-sync step.
           BASE_REF: ${{ github.base_ref }}
@@ -227,30 +173,13 @@ jobs:
         # (comma-separated lists and a bare `noqa` work too, as in the sibling
         # gates). Skipped on direct push
         # to main — nothing to diff against.
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           # Same zizmor template-injection indirection as the i18n-sync step.
           BASE_REF: ${{ github.base_ref }}
         run: python scripts/check_prompt_zh_tw.py --base "origin/${BASE_REF}"
 
-  api-layering:
-    name: API & layering
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          # The baseline-growth step below diffs scripts/nonascii_asset_baseline.txt
-          # against the merge-base, which a shallow clone cannot reach. Same
-          # blobless full-history trade the prompts-i18n job makes.
-          fetch-depth: 0
-          filter: blob:none
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
+      # ── API & layering ─────────────────────────────────────────────────────
       - name: Forbid trailing-slash route paths on FastAPI decorators (backend)
         # Project convention: every backend HTTP/WebSocket endpoint is
         # declared WITHOUT a trailing slash. Avoids Starlette's absolute-URL
@@ -262,6 +191,7 @@ jobs:
         # (same function carrying both '/foo' and '/foo/'). See
         # .agent/rules/neko-guide.md (§"API URL 末尾不带斜杠") and
         # main_routers/characters_router.py docstring.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_api_trailing_slash.py
 
       - name: Forbid trailing-slash /api/... URL literals (frontend)
@@ -273,6 +203,7 @@ jobs:
         # them; flags only standalone literals ending in '/'. Suppress with
         # // noqa: API_TRAILING_SLASH if calling a third-party API that
         # genuinely requires the slash.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_frontend_api_trailing_slash.py
 
       - name: Enforce top-level module layering (no inversions, no cycles)
@@ -290,6 +221,7 @@ jobs:
         # deps/ are never scanned). Run
         # `python scripts/check_module_layering.py --show-layers` to print
         # the hierarchy. Companion unit test: tests/unit/test_module_layering.py.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_module_layering.py
 
       - name: Forbid relative-up markdown links inside docs/
@@ -299,6 +231,7 @@ jobs:
         # once — this check fails the build before the next attempt lands.
         # Fix is to inline the path as code (`foo/bar.js`) instead of a
         # link, or move the referenced content into docs/.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_docs_no_relative_paths.py
 
       - name: Forbid new non-ASCII filenames in bundled assets
@@ -317,6 +250,7 @@ jobs:
         # that predate the check live in scripts/nonascii_asset_baseline.txt
         # and that list may only shrink. Companion unit test:
         # tests/unit/test_check_no_nonascii_asset_names.py.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_no_nonascii_asset_names.py
 
       - name: Forbid growing the non-ASCII baseline (PR-only)
@@ -327,24 +261,13 @@ jobs:
         # which is what makes "may only shrink" enforceable. `--update-baseline`
         # already refuses to add; this catches the hand-written line too.
         # Skipped on direct push to main — nothing to diff against.
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' && github.event_name == 'pull_request' }}
         env:
           # Same zizmor template-injection indirection as the i18n-sync step.
           BASE_REF: ${{ github.base_ref }}
         run: python scripts/check_no_nonascii_asset_names.py --base "origin/${BASE_REF}"
 
-  core-contracts:
-    name: Core package contracts
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
+      # ── Core package contracts ─────────────────────────────────────────────
       - name: Enforce main_logic/core structural contracts
         # The LLMSessionManager mixin split (#2272) rests on contracts a
         # comment cannot enforce: symbols that tests rebind on the
@@ -356,4 +279,75 @@ jobs:
         # from tests/ by AST on every run, so new patch targets tighten the
         # gate automatically. Not diff-based — cheap full check, runs on
         # push and PR alike.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_core_contracts.py
+
+      # ── Code safety ────────────────────────────────────────────────────────
+      - name: Forbid blocking calls in async def bodies
+        # Custom AST checker, broader than ruff's ASYNC* rules:
+        #   * gaps flake8-async doesn't catch: Thread/Process.join,
+        #     queue.Queue.get, raw socket recv/accept/connect
+        #   * extra blocking stdlib/3p calls: PIL.Image.open,
+        #     pyautogui.screenshot, Fernet encrypt/decrypt, shutil.*,
+        #     json.load, plus bare-import forms (sleep, rmtree, urlopen)
+        #   * depth-1 transitive: a sync helper whose body hits any of the
+        #     above, called directly from async, is also flagged.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_async_blocking.py
+
+      - name: Forbid loguru / structlog / logbook imports
+        # Logging is unified through utils.logger_config (RobustLoggerConfig).
+        # Re-introducing a third-party logging frontend fragments the surface
+        # (formatter, sinks, file naming, multi-process behaviour) and breaks
+        # plugin/main parity. This check fails the build on any such import.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_no_loguru.py
+
+      - name: Forbid `tkinter` imports
+        # Architecture rule: frontend/backend are split, ALL GUI operations
+        # belong on the Electron frontend (Node.js renderer/main), not the
+        # Python backend. The backend is a headless HTTP/async service —
+        # it must stay relocatable (remote deployment, headless CI) and
+        # not own a Tcl/Tk event loop. Past incident: PR #1014's Windows
+        # tk screenshot overlay crashed the whole app under Nuitka builds
+        # without `--enable-plugin=tk-inter` (SystemExit from tk.Tk()
+        # escaped the asyncio worker, killed uvicorn). For dialogs use
+        # Electron's `dialog` (or platform-native shell bridges in
+        # storage_location_router.py); for screenshot framing use
+        # Electron's desktopCapturer region path.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_no_tkinter.py
+
+      - name: Forbid setting a model temperature anywhere in the repository
+        # Project policy: repository code does not set a sampling
+        # temperature (keyword, parameter, request-body key, attribute or
+        # schema field); every provider uses its own default. Required for
+        # o1/o3/gpt-5-thinking/Claude extended-thinking, and avoids
+        # per-call-site temperature drift. Exemptions are listed with their
+        # reasons in the script. See .agent/rules/neko-guide.md.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_no_temperature.py
+
+      - name: Keep heavy SDKs off the startup import chain (lazy-import contract)
+        # Merged production mode imports the app tree serially before any port
+        # binds, so a module-scope `import openai` (etc.) slows EVERY launch,
+        # silently — reference incident: #1496 cut main_server import to ~0.6s,
+        # openai 2.x types growth quietly ate it back to ~2.1s within 6 weeks.
+        # Banned-at-module-scope list (openai/anthropic/bs4/bilibili_api/
+        # google.genai/translatepy/dashscope/...) lives in the script; the
+        # sanctioned pattern is in-function import + utils/module_warmup.py
+        # background pre-import after ready. `# noqa: STARTUP_LAZY_IMPORT`
+        # opts out with justification.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_startup_import_lazy.py
+
+      - name: requirements.txt lists the same packages and versions as uv.lock
+        # requirements.txt is exported from uv.lock for `pip install -r` users;
+        # nothing in CI installs from it, so drift went unnoticed until #4464
+        # (a Dependabot batch, #4344, had edited 50 versions in it without the
+        # matching uv.lock change). Compares (package, version) pairs read from
+        # both files, ignoring environment-marker spelling, which differs
+        # between uv releases. Reads the two files only: no uv, no network.
+        # On failure it prints the export command that fixes it.
+        if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
+        run: python scripts/check_requirements_lock_sync.py

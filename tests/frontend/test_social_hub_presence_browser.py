@@ -342,7 +342,85 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
     def test_dark_menu_keeps_theme_after_leaving_panel(self):
         self.page.evaluate("document.documentElement.dataset.theme='dark'")
         self.open_menu()
-        self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), '#edf5ff')
+        # The hub takes its colours from the shared design tokens (neko-ui.css): in the dark theme the
+        # menu's text colour is the dark value of --nk-ink, even though the menu sits outside the panel.
+        light_ink = self.page.evaluate('''() => {
+            const html = document.documentElement, was = html.dataset.theme;
+            delete html.dataset.theme;
+            const value = getComputedStyle(html).getPropertyValue("--nk-ink").trim();
+            html.dataset.theme = was;
+            return value;
+        }''')
+        dark_ink = self.page.evaluate('getComputedStyle(document.documentElement).getPropertyValue("--nk-ink").trim()')
+        self.assertNotEqual(dark_ink, light_ink)
+        self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), dark_ink)
+
+    def test_power_save_crop_keeps_panel_and_menu_beside_the_button(self):
+        body = {**BODY, 'friends': BODY['friends'][:1], 'recommendations': []}
+        self.complete_refresh(body)
+        button = self.page.locator('#preview-btn-social')
+        button.click()
+        self.page.set_viewport_size({'width': 576, 'height': 740})
+        self.page.evaluate('''() => {
+            Object.defineProperties(screen, {
+                availLeft: {value: 0}, availTop: {value: 0},
+                availWidth: {value: 1700}, availHeight: {value: 1050}
+            });
+            window.__nekoNiriPetPhysicalCrop = {getLayoutState: () => ({
+                enabled: true, offsetX: 840, offsetY: 280,
+                virtualBounds: {x: 0, y: 0, width: 1700, height: 1050}
+            })};
+            Object.assign(document.body.style, {
+                width: '1700px', height: '1050px', transform: 'translate(-840px, -280px)'
+            });
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '950px', top: '430px'});
+            const hiddenButton = document.createElement('button');
+            hiddenButton.id = 'mmd-btn-social';
+            hiddenButton.hidden = true;
+            document.body.prepend(hiddenButton);
+        }''')
+
+        button.click()
+        self.complete_refresh(body)
+        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        self.open_menu()
+        self.assert_options_hit_test()
+
+        # Older host snapshots may only supply the two window origins.
+        self.page.evaluate('''() => {
+            const { virtualBounds } = window.__nekoNiriPetPhysicalCrop.getLayoutState();
+            window.__nekoNiriPetPhysicalCrop = {getState: () => ({
+                enabled: true, virtualBounds, cropBounds: {x: 840, y: 280}
+            })};
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '900px', top: '480px'});
+            window.dispatchEvent(new Event('neko:niri-pet-physical-crop-state-applied'));
+        }''')
+        panel = self.page.locator(PANEL)
+        expect(panel).to_be_in_viewport(ratio=0.9)
+        button_rect = button.bounding_box()
+        self.assertAlmostEqual(panel.bounding_box()['x'] - (button_rect['x'] + button_rect['width']), 14, delta=1)
+        self.assert_options_hit_test()
+
+    def test_unusable_crop_layout_preserves_panel_and_menu_positioning(self):
+        self.complete_refresh()
+        button = self.page.locator('#preview-btn-social')
+        for scenario in ['throws', 'incomplete']:
+            with self.subTest(scenario=scenario):
+                button.click()
+                self.page.evaluate('''scenario => {
+                    window.__nekoNiriPetPhysicalCrop = {getLayoutState() {
+                        if (scenario === 'throws') throw new Error('crop layout unavailable');
+                        return {enabled: true, offsetX: -2400, offsetY: -2000,
+                            virtualBounds: {x: 0, y: 0, width: 0, height: 800}};
+                    }};
+                }''', scenario)
+                button.click()
+                self.complete_refresh()
+                expect(self.page.locator(PANEL)).to_be_focused()
+                expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+                self.open_menu()
+                self.assert_options_hit_test()
+                self.page.keyboard.press('Escape')
 
     def test_standalone_window_menu_uses_root_and_remains_clickable(self):
         for route in self.pending:
@@ -408,7 +486,12 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
     def test_animation_completion_keeps_menu_attached_to_current_anchor(self):
         self.page.emulate_media(reduced_motion='no-preference')
         self.open_menu()
-        self.page.wait_for_timeout(220)
+        # The panel's entrance length comes from the motion tokens: wait for it to end, not a fixed time.
+        self.page.evaluate('''async () => {
+            const panel = document.querySelector('.neko-social-hub-panel');
+            await Promise.all(panel.getAnimations().filter(a => !a.effect.pseudoElement).map(a => a.finished));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }''')
         self.assert_options_hit_test()
         self.assertTrue(self.page.evaluate('''() => {
             const a=document.querySelector('.neko-social-hub-presence-picker').getBoundingClientRect();

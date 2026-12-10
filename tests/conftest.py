@@ -102,6 +102,17 @@ def _compat_asyncio_run(main, *, debug=None, loop_factory=None):
 asyncio.runners.Runner.run = _nested_runner_run
 asyncio.run = _compat_asyncio_run
 
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+try:
+    import anyio._backends._asyncio  # noqa: E402,F401
+except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
+    pass
+
 import os
 import sys
 import threading
@@ -221,6 +232,12 @@ def pytest_configure(config):
 
     if not config.pluginmanager.is_registered(teardown_watchdog):
         config.pluginmanager.register(teardown_watchdog, "neko-teardown-watchdog")
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # A plugin of its own for the same reason as the watchdog above.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
     config.addinivalue_line("markers", "manual: requires human supervision and real API/screen/browser")
     config.addinivalue_line("markers", "unit: unit tests")
     config.addinivalue_line("markers", "frontend: frontend integration tests")
@@ -669,12 +686,6 @@ def clean_user_data_dir(tmp_path_factory):
     # app root unless a test explicitly mocks a blocked storage state.
     from utils.storage_policy import save_storage_policy
 
-    save_storage_policy(
-        None,
-        selected_root=cm.app_docs_dir,
-        anchor_root=cm.anchor_root,
-        selection_source="test",
-    )
     cm.save_root_state(cm.build_default_root_state())
     storage_migration_path = cm.local_state_dir / "storage_migration.json"
     if storage_migration_path.exists():
@@ -687,7 +698,9 @@ def clean_user_data_dir(tmp_path_factory):
     legacy_patcher.start()
     
     try:
-        yield tmp_path
+        with patch.object(cm, "_get_standard_data_directory_candidates", return_value=[tmp_path]):
+            save_storage_policy(cm, selected_root=cm.app_docs_dir, selection_source="test")
+            yield tmp_path
     finally:
         patcher.stop()
         legacy_patcher.stop()

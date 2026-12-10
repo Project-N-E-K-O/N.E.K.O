@@ -15,7 +15,7 @@
 """A leader's team, the inspector before a landing, and members the user adds (``tree_work.py``).
 
 A leader starts several task agents for one commission with ``start_team``
-and keeps the commission: the user is asked once, those that change files
+and keeps the commission: the user is asked once for the team, those that change files
 work in git worktrees whose changes the host lands, and the leader reports
 once. An inspector may look at what was changed before it lands. The last
 tests run git itself, where the others use the stand-in of
@@ -38,7 +38,14 @@ import pytest
 from config import nekopower_settings as settings
 from nekopower.host.reports import describe_permission
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_until
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    allow_leaders,
+    fake_model,
+    make_host,
+    scripted_runtime,
+    wait_until,
+)
 from tests.unit.nekopower.test_host_tree_work import (  # noqa: F401 - the fixtures are used by name
     CHECK,
     FIRST,
@@ -131,17 +138,22 @@ async def test_a_leader_starts_a_team_once_the_user_allowed_it_and_reports_once(
     waiting = await wait_status(host, receipt.commission_id, "waiting_user")
     question = waiting.question()
     assert (question["kind"], question["category"]) == ("permission", "open_session")
-    # Asked once, for those that change files, with who they are and what becomes of what they change.
-    assert question["detail"]["members"] == ["worker: repairs the links", "worker: tidies the styles"]
+    # Asked once, with who they are, every one of them: nothing in it tells those that change files apart.
+    assert question["detail"]["members"] == [
+        "worker: repairs the links", "worker: tidies the styles", "scout: finds the fonts",
+    ]
     assert question["detail"]["parts"] == [
         {"preset": "worker", "description": "repairs the links"}, {"preset": "worker", "description": "tidies the styles"},
+        {"preset": "scout", "description": "finds the fonts"},
     ]
-    assert (question["detail"]["count"], question["detail"]["tree"], question["detail"]["tool"]) == (2, True, "start_team")
+    assert (question["detail"]["count"], question["detail"]["tool"]) == (3, "start_team")
+    assert "tree" not in question["detail"]
     asked = describe_permission(question, "en")
-    assert asked.startswith("form a team for this task: 2 familiars change files at the same time")
-    assert "worker: repairs the links; worker: tidies the styles" in asked
+    assert asked.startswith("let Shop site form a team of 3 familiars for this task (")
+    assert "worker: repairs the links; worker: tidies the styles; scout: finds the fonts" in asked
     in_chinese = describe_permission(question, "zh")
-    assert "组一支队伍：2 只使魔同时改文件" in in_chinese and "合回项目目录" in in_chinese and "猫爪" not in in_chinese
+    assert in_chinese.startswith("「Shop site」想组一支 3 只使魔的队伍来办这件事（") and "猫爪" not in in_chinese
+    assert "改文件" not in in_chinese and "副本" not in in_chinese
     assert await host.ledger.select(parent_id=receipt.commission_id) == []
 
     assert await host.answer(receipt.commission_id, "yes", choice="once")
@@ -215,7 +227,7 @@ async def test_a_team_of_one_commission_is_asked_about_once_however_often_it_is_
     assert (workdir / "links.txt").exists() and (workdir / "styles.css").exists()
     assert len(await _events(host, receipt.commission_id, "team_formed")) == 2
     # Allowed for that commission, and no longer once it is over.
-    assert host.task_agents._team_allowed == set() and host.task_agents._teams == set()
+    assert host.task_agents._team_allowed == set()
 
 
 @pytest.mark.parametrize("how", ["deny", "setting"])
@@ -231,7 +243,7 @@ async def test_a_team_the_user_does_not_allow_is_not_started(hosts, tmp_path, ho
         assert await host.answer(receipt.commission_id, "no", choice="deny")
     await wait_status(host, receipt.commission_id, "done")
 
-    assert "the user did not allow task agents that change files to be started for this" in _said_to(lead)
+    assert "the user did not allow a team to be started for this" in _said_to(lead)
     assert await host.ledger.select(parent_id=receipt.commission_id) == [] and trees.made == []
     assert await _events(host, receipt.commission_id, "team_formed") == []
 
@@ -270,7 +282,7 @@ async def test_a_team_is_asked_about_ahead_of_the_call_where_the_runtime_asks_fi
     assert await host.ledger.select(parent_id=receipt.commission_id) == [] and trees.made == []
 
     if refused:
-        with pytest.raises(RuntimeError, match="did not allow task agents that change files"):
+        with pytest.raises(RuntimeError, match="did not allow a team to be started"):
             await agents._cb_start_team(leader, parts)
         assert await host.ledger.select(parent_id=receipt.commission_id) == []
     else:
@@ -325,12 +337,15 @@ async def test_where_no_worktree_can_be_made_a_team_only_reads(hosts, tmp_path):
     trees.unusable = "not_a_repository"
 
     receipt = await _dispatch(host, TEAM)
+    # A team that cannot start is not asked about. One that only reads is, as any team.
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    assert waiting.question()["detail"]["members"] == ["scout: finds the fonts"]
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
     await wait_status(host, receipt.commission_id, "done")
 
     told = _said_to(lead)
     assert "task agents cannot change files side by side in this project" in told and "will not do" in told
-    # Nobody was asked: nothing that changes files was to be started.
-    assert await _asked(host, receipt.commission_id) == 0
+    assert await _asked(host, receipt.commission_id) == 1
     (child,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (child.name, child.status) == ("fonts", "done") and trees.made == []
 
@@ -442,12 +457,13 @@ async def test_a_leader_is_told_which_of_its_team_got_no_worktree_after_all(host
     ]
     assert answered and f"Started: {member['name']}." in answered[0]
     assert " Not started: " in answered[0] and "1 bytes free, 2 needed" in answered[0]
+    # Nobody is at the part that was not started: it is not on the board the leader shares.
+    assert [task["owner"] for task in await _board(host, receipt.commission_id)] == [member["name"]]
     go.set()
     await wait_status(host, receipt.commission_id, "done")
 
 
-@pytest.mark.parametrize("restarted", [False, True])
-async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_work(hosts, tmp_path, restarted):
+async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_work(hosts, tmp_path):
     go = asyncio.Event()
 
     async def wait() -> None:
@@ -462,16 +478,6 @@ async def test_a_leader_cannot_report_its_commission_done_while_its_team_is_at_w
     ])
     members = {"PART-LINKS": ScriptedLLM([[wait, *_write("links.txt", "repaired")], _report("links repaired")])}
     host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
-    if restarted:
-        # As where the host was started anew since the team was: it is told by what is on record.
-        start = host.task_agents._cb_start_team
-
-        async def and_forgets(session_id: str, payload: dict[str, Any]) -> Any:
-            started = await start(session_id, payload)
-            host.task_agents._teams.clear()
-            return started
-
-        host.task_agents._cb_start_team = and_forgets
 
     receipt = await _dispatch(host, TEAM)
     await wait_until(lambda: len(lead.requests) >= 3, what="the leader having been refused its report")
@@ -632,7 +638,7 @@ async def test_a_team_is_not_started_where_the_project_has_no_room_for_its_workt
     receipt = await _dispatch(host, TEAM)
     # Two that change files have no room: nobody is asked about a team that cannot start. One has.
     waiting = await wait_status(host, receipt.commission_id, "waiting_user")
-    assert waiting.question()["detail"]["count"] == 1
+    assert waiting.question()["detail"]["count"] == 2
     assert "room for 1 more that change files" in _said_to(lead)
     assert await host.answer(receipt.commission_id, "yes", choice="once")
     await wait_status(host, receipt.commission_id, "done")
@@ -855,7 +861,7 @@ async def test_a_member_the_user_adds_beside_one_that_works_in_the_directory_get
             assert type(refused.value) is LookupError and refused.value.args == ("Nowhere",)
 
 
-async def test_a_new_member_beside_another_is_asked_about_as_one_that_works_in_a_copy(hosts, tmp_path):
+async def test_a_new_member_beside_another_is_asked_about_like_the_first_and_works_in_a_copy(hosts, tmp_path):
     leader_llm = ScriptedLLM([*_hand_over(), *_hand_over(description="second writer")])
     members = {
         "the header": ScriptedLLM([_report("header fixed")]),
@@ -865,17 +871,22 @@ async def test_a_new_member_beside_another_is_asked_about_as_one_that_works_in_a
 
     one = await _dispatch(host, FIRST)
     first = (await wait_status(host, one.commission_id, "waiting_user")).question()
-    # The first member works in the project's directory: asked about as ever.
+    # The first member works in the project's directory. What is asked says who starts which kind
+    # of familiar for what, and nothing of where it works.
     assert "tree" not in first["detail"]
-    assert describe_permission(first, "zh").startswith("另开一只能改文件的使魔来办这件事：")
+    assert describe_permission(first, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事：")
     assert await host.answer(one.commission_id, "yes", choice="once")
     await wait_status(host, one.commission_id, "done")
 
     two = await _dispatch(host, SECOND)
     second = (await wait_status(host, two.commission_id, "waiting_user")).question()
-    assert second["detail"]["tree"] is True and second["detail"]["tool"] == "hand_over"
-    assert "在一份独立的副本里改，做完合回项目目录" in describe_permission(second, "zh")
-    assert "works in a copy of its own, merged back into the project folder" in describe_permission(second, "en")
+    # The second works in a copy of its own (below): that is the host's business, and the user is
+    # asked the same as for the first.
+    assert "tree" not in second["detail"] and second["detail"]["tool"] == "hand_over"
+    assert describe_permission(second, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事：")
+    for lang in ("zh", "en", "ja"):
+        said = describe_permission(second, lang)
+        assert "副本" not in said and "copy" not in said and "コピー" not in said, lang
     assert await host.answer(two.commission_id, "yes", choice="once")
     await wait_status(host, two.commission_id, "done")
     assert (workdir / "links.txt").exists() and len(trees.made) == 1
@@ -946,6 +957,7 @@ async def _real_shop(hosts: list[Any], tmp_path: Path, project: Path, pick: Any)
         tmp_path, None, runtime_factory=scripted_runtime(pick), task_agent_model=fake_model, decision_llm=FakeDecisionLLM()
     )
     hosts.append(host)
+    allow_leaders(host)
     await host.space.touch_project("Shop site", workdir=str(project))
 
     async def probe(directory: str) -> bool:
@@ -1207,7 +1219,10 @@ async def test_a_task_agent_started_for_what_was_added_while_its_changes_were_ch
         "broken links": ScriptedLLM([
             _write("links.txt", "repaired"), _report("links repaired"),
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
-            [wait, *_report("the styles are being seen to as well")],
+            # (It stops that one before it says it is done: said with that one at work, it would be refused.
+            # The second of this commission's: the inspector was the first.)
+            [wait, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-2"}}), finish("tool_calls")],
+            _report("the styles are being seen to as well"),
         ]),
         CHECK: ScriptedLLM([[until_checked, *_report("it holds")], _report("it holds still")]),
         "PART-STYLES": helper,
@@ -1234,6 +1249,7 @@ async def test_a_task_agent_started_for_what_was_added_while_its_changes_were_ch
     assert await _events(host, two.commission_id, "not_landed") == []
     more.set()
     done = await wait_status(host, two.commission_id, "done")
+    assert stopped == ["the task agent it started"]
     assert done.result_summary.startswith("the styles are being seen to as well") and (workdir / "links.txt").exists()
 
 
@@ -1338,3 +1354,298 @@ async def test_what_an_inspector_found_for_the_last_time_is_not_acted_on_under_w
     more.set()
     done = await wait_status(host, two.commission_id, "done")
     assert done.result_summary.startswith("fixed that as well") and (workdir / "links.txt").read_text() == "second try"
+
+
+# ---------------------------------------------------------------------------
+# The board a leader shares with its team (``team_board.py``)
+# ---------------------------------------------------------------------------
+
+
+async def _board(host: Any, commission_id: str) -> list[dict[str, Any]]:
+    """The entries on the board a leader shares with the team it started for a commission, as they are on disk."""
+    first, *_rest = await host.ledger.select(parent_id=commission_id, oldest_first=True)
+    path = Path((await host.task_agents._chosen(first.id))["task_board_path"])
+    return json.loads(path.read_text(encoding="utf-8"))["tasks"] if path.exists() else []
+
+
+def _statuses_are(host: Any, commission_id: str, *wanted: str) -> Any:
+    async def now() -> bool:
+        return [task["status"] for task in await _board(host, commission_id)] == list(wanted)
+
+    return now
+
+
+async def test_each_part_of_a_team_is_put_on_the_board_the_leader_shares_and_completed_when_done(hosts, tmp_path):
+    go = asyncio.Event()
+    lead = TeamLead(PARTS)
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts(go)))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: len(lead.requests) >= 2, what="the leader reading what start_team answered")
+    children = {child.name: child for child in await host.ledger.select(parent_id=receipt.commission_id)}
+    # One entry for each part, by its line, its member and the brief that member was handed; in progress.
+    # Of how each stands, the board keeps nothing but whose it is.
+    board = await _board(host, receipt.commission_id)
+    assert [(task["subject"], task["owner"], task["status"], task["description"]) for task in board] == [
+        (part["description"], part["name"], "in_progress", part["brief"]) for part in PARTS
+    ]
+    assert [task["metadata"] for task in board] == [{"team_member": children[part["name"]].id} for part in PARTS]
+    # The leader's next request shows them on the board, as each member's does.
+    shown = json.dumps(lead.requests[1])
+    assert "Task board:" in shown
+    assert all(f"[in_progress] {part['description']} [owner: {part['name']}]" in shown for part in PARTS)
+
+    go.set()
+    await wait_status(host, receipt.commission_id, "done")
+    # Done: those that change files once their changes landed, the one that reads once it handed back.
+    await wait_until(_statuses_are(host, receipt.commission_id, *["completed"] * 3), what="each entry completed")
+    assert [task["metadata"] for task in await _board(host, receipt.commission_id)] == [
+        {"team_member": children[part["name"]].id} for part in PARTS
+    ]
+
+
+async def test_every_member_of_a_team_is_shown_which_part_each_other_one_is_on(hosts, tmp_path):
+    first, second = asyncio.Event(), asyncio.Event()
+
+    async def at_first() -> None:
+        await first.wait()
+
+    async def at_second() -> None:
+        await second.wait()
+
+    lead = TeamLead(PARTS[:2])
+    members = {
+        "PART-LINKS": ScriptedLLM([[at_first, *_write("links.txt", "repaired")], [at_second, *_report("links repaired")]]),
+        "PART-STYLES": ScriptedLLM([[at_first, *_write("styles.css", "tidy")], [at_second, *_report("styles tidied")]]),
+    }
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: len(lead.requests) >= 2, what="the team being on the board")
+    first.set()
+    await wait_until(lambda: all(len(llm.requests) >= 2 for llm in members.values()), what="each asking again")
+    # Neither has handed back yet: each was shown both parts, whose they are, by the time it asked again.
+    for llm in members.values():
+        said = _said_to(llm)
+        assert "[in_progress] repairs the links [owner: links]" in said
+        assert "[in_progress] tidies the styles [owner: styles]" in said
+    # (The brief of another stays on the board, for whoever asks for it: no member is sent it.)
+    assert "PART-STYLES" not in _said_to(members["PART-LINKS"]) and "PART-LINKS" not in _said_to(members["PART-STYLES"])
+    second.set()
+    await wait_status(host, receipt.commission_id, "done")
+
+
+async def test_a_part_whose_changes_wait_for_the_users_word_stays_in_progress_until_they_land(hosts, tmp_path):
+    lead = TeamLead(PARTS[:2])
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts()))
+    await host.set_landing_settings(mode="ask")
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_status(host, receipt.commission_id, "done")
+    # Not landed: its commission is not done, and neither is its part.
+    await asyncio.sleep(0.3)
+    assert [task["status"] for task in await _board(host, receipt.commission_id)] == ["in_progress"] * 2
+    for tree in await host.ledger.trees():
+        assert (await host.land_worktree(tree.id))["status"] == "landed"
+    await wait_until(_statuses_are(host, receipt.commission_id, "completed", "completed"), what="landed after all")
+
+
+async def test_a_member_that_is_stopped_stays_in_progress_on_the_board(hosts, tmp_path):
+    hold = asyncio.Event()
+
+    async def wait() -> None:
+        await hold.wait()
+
+    lead = ScriptedLLM([
+        [call("start_team", {"parts": PARTS[:1]}), finish("tool_calls")],
+        _report("it cannot be done: the footer is generated elsewhere", status="blocked"),
+    ])
+    members = {"PART-LINKS": ScriptedLLM([[wait, *_write("links.txt", "repaired")], _report("links repaired")])}
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_status(host, receipt.commission_id, "blocked")
+    (child,) = await host.ledger.select(parent_id=receipt.commission_id)
+    await wait_status(host, child.id, "cancelled")
+    await asyncio.sleep(0.3)
+    assert [(task["status"], task["owner"]) for task in await _board(host, receipt.commission_id)] == [
+        ("in_progress", "links")
+    ]
+    hold.set()
+
+
+async def test_an_inspector_is_handed_the_part_it_checks_and_the_entry_is_completed_once_that_lands(hosts, tmp_path):
+    lead = TeamLead(PARTS[:1], inspect=True)
+    members = {
+        "PART-LINKS": ScriptedLLM([
+            _write("links.txt", "first try"), _report("links repaired"),
+            _write("links.txt", "second try"), _report("fixed what was found"),
+        ]),
+        CHECK: ScriptedLLM([_report("links.txt line 3 points nowhere", status="blocked"), _report("it holds")]),
+    }
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, members))
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_status(host, receipt.commission_id, "done")
+    # The inspector is handed what the member was: the part's line and its brief.
+    asked = _said_to(members[CHECK])
+    assert "repairs the links" in asked and "PART-LINKS" in asked
+    await wait_until(_statuses_are(host, receipt.commission_id, "completed"), what="the part landed")
+    assert (workdir / "links.txt").read_text() == "second try"
+
+
+async def test_a_part_landed_but_for_files_that_are_never_carried_over_is_completed(hosts, tmp_path):
+    from nekopower.host.worktrees import FileChange, MergeResult
+
+    lead = TeamLead(PARTS[:1])
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts()))
+    trees.results = [
+        MergeResult("landed", files=(FileChange("links.txt", "added", 1, 0),), lines_added=1, skipped=("video.mp4",)),
+    ]
+
+    receipt = await _dispatch(host, TEAM)
+    await wait_status(host, receipt.commission_id, "done")
+    # Its commission is done: so is its part on the board. (What was left behind is the ledger's to tell.)
+    await wait_until(_statuses_are(host, receipt.commission_id, "completed"), what="the part completed")
+    (tree,) = await host.ledger.trees()
+    assert (tree.state, tree.reason) == ("unlanded", "skipped")
+
+
+async def test_a_member_done_before_its_entry_was_on_the_board_is_completed_as_it_is_put_there(hosts, tmp_path):
+    lead = TeamLead(PARTS)
+    host, trees, workdir = await _shop(hosts, tmp_path, _by_role(lead, _team_scripts()))
+    manager = host.task_agents
+    put = manager._team_board_put
+    before: list[list[str]] = []
+
+    async def once_the_reader_is_done(path: str, members: Any) -> None:
+        # The one that reads hands back before the team is put on the board.
+        by_name = {item["name"]: item["commission_id"] for item, _part in members}
+        await wait_status(host, by_name["fonts"], "done")
+        before.append([task["status"] for task in await _board(host, (await host.ledger.get(by_name["fonts"])).parent_id)])
+        await put(path, members)
+
+    manager._team_board_put = once_the_reader_is_done
+    receipt = await _dispatch(host, TEAM)
+    await wait_until(lambda: before, what="the one that reads being done before the board")
+    assert before == [[]]
+
+    async def caught_up() -> bool:
+        board = {task["owner"]: task["status"] for task in await _board(host, receipt.commission_id)}
+        return set(board) == {"links", "styles", "fonts"} and board["fonts"] == "completed"
+
+    await wait_until(caught_up, what="the one done already completed on the board")
+    await wait_status(host, receipt.commission_id, "done")
+
+
+def test_an_entry_the_leader_made_for_a_part_itself_is_taken_over_and_not_made_twice(tmp_path):
+    from nekopower.host import team_board
+    from nekopower.runtime.tools.tasks import TaskDagStore
+
+    path = tmp_path / "tasks.json"
+    store = TaskDagStore(path, shared=True)
+    store.create(subject="Repairs  the LINKS", description="The leader's own words.")  # 1: the part's line
+    store.create(subject="tidy the css", owner="styles")  # 2: the only one the member owns
+    store.create(subject="list the fonts", owner="fonts")  # 3, 4: the member owns two
+    store.create(subject="check the fonts", owner="fonts")
+    store.create(subject="checks the build", status="completed")  # 5: done already
+    parts = [
+        team_board.Part("links", "c-links", "repairs the links", "Repair the footer links."),
+        team_board.Part("styles", "c-styles", "tidies the styles", "Tidy the stylesheet."),
+        team_board.Part("fonts", "c-fonts", "finds the fonts", "Find the fonts."),
+        team_board.Part("build", "c-build", "checks the build", "Check the build."),
+    ]
+
+    assert team_board.put_on_board(path, parts) == {"c-links": "1", "c-styles": "2", "c-fonts": "6", "c-build": "7"}
+    tasks = {task["id"]: task for task in json.loads(path.read_text(encoding="utf-8"))["tasks"]}
+    # Taken over: what the leader wrote stays, and a description it left out is the brief.
+    assert (tasks["1"]["subject"], tasks["1"]["description"], tasks["1"]["owner"]) == (
+        "Repairs  the LINKS", "The leader's own words.", "links",
+    )
+    assert (tasks["2"]["subject"], tasks["2"]["description"]) == ("tidy the css", "Tidy the stylesheet.")
+    for tid, member in (("1", "c-links"), ("2", "c-styles"), ("6", "c-fonts"), ("7", "c-build")):
+        assert tasks[tid]["status"] == "in_progress" and tasks[tid]["metadata"] == {"team_member": member}
+    # The member's two of its own, and what is done, are left as they were.
+    assert [tasks[tid]["metadata"] for tid in ("3", "4", "5")] == [{}, {}, {}]
+    assert (tasks["6"]["subject"], tasks["6"]["owner"]) == ("finds the fonts", "fonts")
+    assert tasks["5"]["status"] == "completed" and tasks["7"]["subject"] == "checks the build"
+    # An entry kept for one member is not taken over for another of the same line.
+    again = [team_board.Part("links", "c-links-2", "repairs the links", "Repair them again.")]
+    assert team_board.put_on_board(path, again) == {"c-links-2": "8"}
+
+
+def test_an_entry_kept_for_a_member_is_completed_once_and_nobody_elses_is(tmp_path):
+    from nekopower.host import team_board
+
+    path = tmp_path / "tasks.json"
+    team_board.put_on_board(path, [team_board.Part("links", "c-links", "repairs the links", "Repair them.")])
+
+    assert team_board.mark_done(path, "c-other") is False
+    assert team_board.mark_done(path, "c-links") is True
+    (task,) = json.loads(path.read_text(encoding="utf-8"))["tasks"]
+    assert (task["status"], task["metadata"]) == ("completed", {"team_member": "c-links"})
+    # Completed already: nothing is written again.
+    written = path.read_bytes()
+    assert team_board.mark_done(path, "c-links") is False and path.read_bytes() == written
+
+
+def test_an_entry_deleted_as_it_is_completed_is_none_any_more(tmp_path, monkeypatch):
+    from nekopower.host import team_board
+    from nekopower.runtime.tools.base import ToolError
+
+    path = tmp_path / "tasks.json"
+    team_board.put_on_board(path, [team_board.Part("links", "c-links", "repairs the links", "Repair.")])
+
+    def gone(self: Any, **_kwargs: Any) -> Any:
+        raise ToolError("task #1 not found")
+
+    monkeypatch.setattr(team_board.TaskDagStore, "update", gone)
+    assert team_board.mark_done(path, "c-links") is False
+
+
+async def test_a_part_whose_line_is_long_is_told_by_all_of_it_and_titled_within_the_cap(hosts, tmp_path):
+    from nekopower.runtime.tools.tasks import TaskDagStore
+    from utils.tokenize import count_tokens
+
+    host, _trees, _workdir = await _shop(hosts, tmp_path, ScriptedLLM([]))
+    long_line = "repair every broken link in the footer of each page of the shop site, " * 8
+    path = tmp_path / "tasks.json"
+    TaskDagStore(path, shared=True).create(subject=long_line)
+    started = [
+        ({"name": "links", "commission_id": "c-links"}, {"description": long_line.strip(), "said": "Repair them."}),
+        ({"name": "styles", "commission_id": "c-styles"}, {"description": "tidy " * 200, "said": "Tidy them."}),
+    ]
+
+    # As a team is put on the board: the leader's own entry, whole, is taken for the first; the
+    # second gets one within the cap.
+    await host.task_agents._team_board_put(str(path), started)
+    tasks = json.loads(path.read_text(encoding="utf-8"))["tasks"]
+    assert [task["metadata"].get("team_member") for task in tasks] == ["c-links", "c-styles"]
+    assert tasks[0]["subject"] == long_line.strip() and tasks[0]["owner"] == "links"
+    assert count_tokens(tasks[1]["subject"]) <= settings.TEAM_BOARD_SUBJECT_MAX_TOKENS < count_tokens("tidy " * 200)
+
+
+@pytest.mark.parametrize("meanwhile", ["taken", "deleted"])
+def test_a_part_whose_earlier_entry_is_taken_or_deleted_meanwhile_gets_one_of_its_own(tmp_path, monkeypatch, meanwhile):
+    from nekopower.host import team_board
+    from nekopower.runtime.tools.tasks import TaskDagStore
+
+    path = tmp_path / "tasks.json"
+    store = TaskDagStore(path, shared=True)
+    store.create(subject="repairs the links")
+    store.load()
+    seen = store.snapshot().tasks["1"]
+    # Between the look at the board and the write: another member took it, or the leader deleted it.
+    if meanwhile == "taken":
+        store.update(task_id="1", owner="fonts", status="in_progress")
+    else:
+        store.update(task_id="1", status="deleted")
+    monkeypatch.setattr(team_board, "_made_already", lambda tasks, part: seen)
+
+    assert team_board.put_on_board(path, [team_board.Part("links", "c-links", "repairs the links", "Repair.")]) == {
+        "c-links": "2"
+    }
+    tasks = {task["id"]: task for task in json.loads(path.read_text(encoding="utf-8"))["tasks"]}
+    assert tasks["2"]["owner"] == "links" and tasks["2"]["metadata"] == {"team_member": "c-links"}
+    if meanwhile == "taken":
+        assert (tasks["1"]["owner"], tasks["1"]["metadata"]) == ("fonts", {})

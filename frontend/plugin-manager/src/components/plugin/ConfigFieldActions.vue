@@ -6,7 +6,6 @@
     <template v-if="inline">
       <el-button
         v-if="canUndo"
-        link
         size="small"
         :title="t('plugins.configUi.undoField')"
         :aria-label="t('plugins.configUi.undoField')"
@@ -15,7 +14,6 @@
       >
       <el-button
         v-if="canRestore"
-        link
         size="small"
         :title="restoreLabel"
         :aria-label="restoreLabel"
@@ -24,7 +22,6 @@
       >
       <el-button
         v-if="canDelete"
-        link
         size="small"
         type="danger"
         @click="emit('command', 'delete')"
@@ -37,7 +34,7 @@
       @command="(command: string) => emit('command', command)"
     >
       <el-button
-        text
+        size="small"
         :icon="MoreFilled"
         :aria-label="t('plugins.configUi.fieldActions', { path })"
       />
@@ -98,7 +95,7 @@ const restoreLabel = computed(() =>
   margin-left: 0;
 }
 .field-actions .el-button {
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
 }
 .more-actions :deep(.el-button) {
   padding: 6px;
@@ -107,7 +104,7 @@ const restoreLabel = computed(() =>
 }
 .more-actions {
   opacity: 0;
-  transition: opacity 120ms;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 .field-actions:hover .more-actions,
 .field-actions:focus-within .more-actions {

@@ -356,22 +356,48 @@ describe('plugin state ownership and registry cache invalidation', () => {
     expectVisibleStatus(store, 'stopped')
   })
 
-  it('a running that loses the race to a newer stop still ends older pending metadata', async () => {
+  it.each(['single', 'full'] as const)('a late %s running response ends older pending metadata without replacing the newer stop', async (scope) => {
     const store = usePluginStore()
     vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'dependencies_pending' })], message: '' })
     await store.fetchPluginSummaries()
-    let resolveRunning!: (value: ReturnType<typeof runtime>) => void
-    vi.mocked(getPluginStatus).mockImplementationOnce(() => new Promise((resolve) => { resolveRunning = resolve }))
-    const running = store.fetchPluginStatus('demo')  // requested first...
+    const late = deferred<PluginStatusData | { plugins: Record<string, PluginStatusData> }>()
+    vi.mocked(getPluginStatus).mockReturnValueOnce(late.promise)
+    const running = store.fetchPluginStatus(scope === 'single' ? 'demo' : undefined)
     vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('stopped'))
-    await store.fetchPluginStatus('demo')  // ...the later stop answers first
+    await store.fetchPluginStatus('demo')
     // The list is read (and its computed cached) before the late running lands.
-    expect(store.pluginSummariesWithStatus.find((item) => item.id === 'demo')?.status).toBe('dependencies_pending')
-    resolveRunning(runtime('running'))
-    await running
+    expectVisibleStatus(store, 'dependencies_pending')
+    late.resolve(scope === 'single' ? runtime('running') : { plugins: { demo: runtime('running') } })
 
+    await expect(running).resolves.toBe('superseded')
     expectVisibleStatus(store, 'stopped')
-    expect(store.pluginSummariesWithStatus.find((item) => item.id === 'demo')?.status).toBe('stopped')
+    expect(store.pluginStatuses.demo).toEqual(runtime('stopped'))
+  })
+
+  it.each(['with', 'without'] as const)('ignores a full status response that arrived after its timeout %s a replacement', async (replacement) => {
+    vi.useFakeTimers()
+    try {
+      const store = usePluginStore()
+      vi.mocked(getPluginSummaries).mockResolvedValueOnce({ plugins: [plugin({ status: 'dependencies_pending' })], message: '' })
+      await store.fetchPluginSummaries()
+      const late = deferred<{ plugins: Record<string, PluginStatusData> }>()
+      vi.mocked(getPluginStatus).mockReturnValueOnce(late.promise)
+      const running = store.fetchPluginStatus()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await vi.advanceTimersByTimeAsync(15000)
+      await expect(running).resolves.toBe('failed')
+
+      if (replacement === 'with') {
+        vi.mocked(getPluginStatus).mockResolvedValueOnce(runtime('stopped'))
+        await store.fetchPluginStatus('demo')
+      }
+      late.resolve({ plugins: { demo: runtime('running') } })
+      await late.promise
+      expectVisibleStatus(store, 'dependencies_pending')
+      expect(store.pluginStatuses.demo).toEqual(replacement === 'with' ? runtime('stopped') : undefined)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('retains readable runtime state after a failed refresh', async () => {

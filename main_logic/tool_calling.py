@@ -201,6 +201,26 @@ class ToolResult:
     # model at all, and empties the list when it cannot -- so anything
     # downstream may treat a non-empty list as "these are going out".
     images: List["ToolImage"] = field(default_factory=list)
+    # Host-only memory ids returned by ``recall_memory`` after render budget
+    # trimming; never serialized into ``output``. ``OmniOfflineClient``
+    # anchors them strictly to persisted tool-result messages in live history.
+    recalled_memory_ids: Tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # Host-only: the result is evidence for the running reply alone. The
+    # offline client replaces it with an expiry receipt when the reply ends,
+    # so it never becomes context of later turns.
+    expires_with_reply: bool = field(default=False, repr=False, compare=False)
+    # Host-only capture ownership; never serialized into the model-facing
+    # output. Keyword-only, so positional construction is unchanged.
+    screen_capture_owner: Any = field(default=None, repr=False, kw_only=True)
+    # Host-only: the result came from the built-in screen reader (e.g.
+    # ``toolkit`` ``screen`` component) and must receive screen-evidence
+    # handling (turn-scoped release receipts, consent rechecks, image budget).
+    screen_evidence: bool = field(default=False, repr=False, kw_only=True)
+    # Host-only: a tool of another source ran under the built-in screen
+    # reader's name. The offline client then keeps it an ordinary result (no
+    # screen receipt, redaction or image budget). Unset means the built-in's
+    # handling, the stricter side, so a result never marked stays covered.
+    not_screen_evidence: bool = field(default=False, repr=False, kw_only=True)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /
@@ -637,7 +657,8 @@ class ToolRegistry:
         return list(self._tools.keys())
 
     def all(self) -> List[ToolDefinition]:
-        return list(self._tools.values())
+        """Return registered tools sorted by name for deterministic wire tool prefixes."""
+        return [self._tools[name] for name in sorted(self._tools.keys())]
 
     def clear(self, *, source: Optional[str] = None) -> int:
         """Remove all tools, or only those with a matching ``metadata.source``.
@@ -732,16 +753,18 @@ class ToolRegistry:
 
         ``dialect`` ∈ {"openai_chat", "openai_realtime", "gemini"}.
         Provider adapters in the clients call this to fill the wire
-        ``tools`` field at session-config time.
+        ``tools`` field at session-config time. Sorted by tool name so
+        registration/re-registration order never churns the cached tool prefix.
         """
         if not self._tools:
             return []
+        ordered = self.all()
         if dialect == "openai_chat":
-            return [t.to_openai_chat() for t in self._tools.values()]
+            return [t.to_openai_chat() for t in ordered]
         if dialect == "openai_realtime":
-            return [t.to_openai_realtime() for t in self._tools.values()]
+            return [t.to_openai_realtime() for t in ordered]
         if dialect == "gemini":
-            return [t.to_gemini_function_declaration() for t in self._tools.values()]
+            return [t.to_gemini_function_declaration() for t in ordered]
         raise ToolRegistryError(f"unknown dialect: {dialect}")
 
     def gemini_tools_config(self) -> List[Any]:
@@ -757,7 +780,7 @@ class ToolRegistry:
             from google.genai import types as genai_types  # noqa: WPS433
         except Exception as e:
             raise ToolRegistryError(f"google-genai SDK unavailable: {e}")
-        decls = [t.to_gemini_function_declaration() for t in self._tools.values()]
+        decls = [t.to_gemini_function_declaration() for t in self.all()]
         return [genai_types.Tool(function_declarations=decls)]
 
 

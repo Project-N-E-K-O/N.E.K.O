@@ -67,6 +67,7 @@ Package layout (split from the former single-file ``nekopower/host/task_agents.p
 the import path ``nekopower.host.task_agents`` is unchanged):
 
 - ``types``: module-level constants, package logger, dataclasses, types, and pure helpers.
+- ``lifecycle``: Commission-in-Manager lifecycle table, symmetric fence helpers (``ActiveSetFence``, ``RefCountFence``), and declarative commission cleanup scopes.
 - ``idle_compact``: idle-session compaction and service-session teardown (``IdleCompactMixin``).
 - ``billing_usage``: model tier selection, free-quota metering, usage accounting, and budget limits (``BillingUsageMixin``).
 - ``callbacks``: permission gating, user questions, reports, lessons, and web search (``CallbacksMixin``).
@@ -139,7 +140,7 @@ from nekopower import TASK_CONTROL_TOOLS  # noqa: F401
 # Rebind/monkeypatch semantics: ``TaskAgentManager`` methods live in
 # ``manager`` and the domain mixin modules, whose globals resolve against
 # their own module dicts. Every test-patched symbol on this facade
-# (_FORK_REMOVE_RETRY_SECONDS, _SERVICE_CLOSE_POLL_SECONDS, _SERVICE_CLOSE_SECONDS, _SERVICE_HANDOVER_SECONDS, _SHUTDOWN_START_WAIT_SECONDS, _begun_in, _lies_in) is therefore read late via ``_task_agents_facade.<attr>``
+# (_FORK_REMOVE_RETRY_SECONDS, _SERVICE_CLOSE_POLL_SECONDS, _SERVICE_CLOSE_SECONDS, _SERVICE_HANDOVER_SECONDS, _SHUTDOWN_START_WAIT_SECONDS, _begun_in, _lies_in, _said_in_one_line) is therefore read late via ``_task_agents_facade.<attr>``
 # in ``manager`` and the mixins. When adding a new facade patch target in
 # tests, route its read points through ``_task_agents_facade`` the same way.
 # That includes ``types`` itself: its helpers call one another by their bare
@@ -177,6 +178,7 @@ from .types import (  # noqa: F401
     _PRESET_ON_RECORD_WITHIN,
     _CLOSING_RETRY_SECONDS,
     _ADDRESSED_KINDS,
+    _NOTE_TARGET_KINDS,
     _LAST_REQUESTS_KEPT,
     _USAGE_REASON,
     _SESSION_ENDED_REASON,
@@ -192,6 +194,8 @@ from .types import (  # noqa: F401
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
+    QuotaCheck,
     _search_queries,
     LessonSink,
     Handover,
@@ -218,6 +222,7 @@ from .types import (  # noqa: F401
     _Handed,
     _Unsaid,
     _Found,
+    _NonHumanNote,
     _shows_work_taken,
     _may_be_a_record,
     _has_second_name,
@@ -231,6 +236,13 @@ from .types import (  # noqa: F401
     default_runtime_factory,
     answer_words,
     build_answers,
+    extract_permission_note,
+    extract_verbatim_also_new_text,
+    is_also_new_grounded,
+    strip_also_new_clause,
+    strip_also_new_clause_with_match,
+    _LINE_ENDS,
+    _said_in_one_line,
     _UsageCut,
 )
 

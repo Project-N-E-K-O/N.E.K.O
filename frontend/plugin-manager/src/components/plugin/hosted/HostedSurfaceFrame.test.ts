@@ -9,6 +9,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Teleport, createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
 import HostedSurfaceFrame from '../HostedSurfaceFrame.vue'
+import {
+  MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES,
+  MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
+  PARSE_DOCUMENT_COLLECT_MS,
+  hostedDocumentParseQueueState,
+} from './hostedDocumentParse'
 import type { PluginUiSurface } from '@/types/api'
 
 const apiMocks = vi.hoisted(() => ({
@@ -20,8 +26,35 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/plugins', () => apiMocks)
 
+const serviceModeMocks = vi.hoisted(() => ({
+  piniaActive: false,
+  startWithReview: vi.fn(async () => true),
+}))
+
+const pluginStatusRef = ref<'stopped' | 'running'>('stopped')
+
+vi.mock('pinia', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    getActivePinia: () => (serviceModeMocks.piniaActive ? {} : undefined),
+  }
+})
+
+vi.mock('@/stores/plugin', () => ({
+  usePluginStore: () => ({
+    getPluginById: () => ({ id: 'study_companion', status: pluginStatusRef.value }),
+  }),
+}))
+
+vi.mock('@/composables/usePluginStartGate', () => ({
+  usePluginStartGate: () => ({
+    startWithReview: serviceModeMocks.startWithReview,
+  }),
+}))
+
 const elementPlusMocks = vi.hoisted(() => ({
-  ElMessage: vi.fn(),
+  ElMessage: Object.assign(vi.fn(), { error: vi.fn() }),
   ElMessageBox: {
     confirm: vi.fn(() => Promise.resolve('confirm')),
     close: vi.fn(),
@@ -34,10 +67,11 @@ vi.mock('element-plus', async (importOriginal) => ({
 }))
 
 const localeRef = ref('zh-CN')
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useI18n: () => ({
     locale: localeRef,
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, unknown>) => (params ? `${key} ${JSON.stringify(params)}` : key),
   }),
 }))
 
@@ -55,6 +89,7 @@ type MountedFrame = {
   postMessage: ReturnType<typeof vi.fn>
   iframe: () => HTMLIFrameElement | null
   parseDocumentDialog: () => HTMLElement | null
+  parseDocumentFileNames: () => string[]
   confirmParseDocument: () => Promise<void>
   cancelParseDocument: () => Promise<void>
   closeParseDocumentDialog: () => Promise<void>
@@ -120,6 +155,11 @@ function deferred<T>() {
     reject = rejectPromise
   })
   return { promise, resolve, reject }
+}
+
+// parseDocument calls are shown in one dialog once the collect window closes.
+async function collectParseDocuments() {
+  await vi.advanceTimersByTimeAsync(PARSE_DOCUMENT_COLLECT_MS)
 }
 
 async function flushPromises() {
@@ -255,24 +295,18 @@ async function mountFrame(initialSurface = makeSurface(), options: { requireIfra
     },
     postMessage,
     iframe: () => container.querySelector('iframe') as HTMLIFrameElement | null,
-    parseDocumentDialog: () => document.querySelector<HTMLElement>('[data-testid="parse-document-confirm-dialog"]'),
+    parseDocumentDialog: () => singleParseDocumentDialog(),
+    parseDocumentFileNames: () => Array.from(
+      singleParseDocumentDialog()?.querySelectorAll<HTMLElement>('[data-testid="parse-document-confirm-files"] li') ?? [],
+    ).map((item) => item.textContent?.trim() ?? ''),
     async confirmParseDocument() {
-      const btn = document.querySelector<HTMLButtonElement>('[data-testid="parse-document-confirm-ok"]')
-      if (!btn) throw new Error('Expected parseDocument confirm button')
-      btn.click()
-      await flushPromises()
+      await clickParseDocumentDialogButton('parse-document-confirm-ok')
     },
     async cancelParseDocument() {
-      const btn = document.querySelector<HTMLButtonElement>('[data-testid="parse-document-confirm-cancel"]')
-      if (!btn) throw new Error('Expected parseDocument cancel button')
-      btn.click()
-      await flushPromises()
+      await clickParseDocumentDialogButton('parse-document-confirm-cancel')
     },
     async closeParseDocumentDialog() {
-      const btn = document.querySelector<HTMLButtonElement>('[data-testid="el-dialog-header-close"]')
-      if (!btn) throw new Error('Expected el-dialog header close button')
-      btn.click()
-      await flushPromises()
+      await clickParseDocumentDialogButton('el-dialog-header-close')
     },
     async setActive(active) {
       state.active = active
@@ -306,6 +340,23 @@ async function mountFrame(initialSurface = makeSurface(), options: { requireIfra
   }
   mountedFrames.push(mounted)
   return mounted
+}
+
+// The confirm dialog is teleported to <body>, so it cannot be scoped to one
+// frame's container. Refuse to guess when more than one dialog is open, so a
+// test that mounts several frames cannot silently click another frame's dialog.
+function singleParseDocumentDialog() {
+  const dialogs = document.querySelectorAll<HTMLElement>('[data-testid="parse-document-confirm-dialog"]')
+  if (dialogs.length > 1) throw new Error(`Expected at most one parseDocument confirm dialog, found ${dialogs.length}`)
+  return dialogs[0] ?? null
+}
+
+async function clickParseDocumentDialogButton(testId: string) {
+  const dialog = singleParseDocumentDialog()
+  const btn = dialog?.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+  if (!btn) throw new Error(`Expected parseDocument dialog button ${testId}`)
+  btn.click()
+  await flushPromises()
 }
 
 function callRequest(options: { userInitiated?: boolean; requestId?: string; timeoutMs?: number } = {}) {
@@ -355,6 +406,17 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       while (mountedFrames.length > 0) mountedFrames.pop()?.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('shows the missing entry placeholder instead of loading an unavailable static surface', async () => {
+    const surface = { ...makeSurface(), kind: 'guide' as const, entry: 'ui/guide.html' }
+    const frame = await mountFrame({ ...surface, available: false }, { requireIframe: false })
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-placeholder"]')?.textContent)
+      .toContain('plugins.ui.surfaceEntryMissing')
+
+    await frame.setSurface(surface)
+    expect(frame.iframe()?.getAttribute('src')).toBe(surface.url)
   })
 
   it('reloads a static iframe on a locale change but not on a title change', async () => {
@@ -411,6 +473,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const staticTokens = staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(staticTokens).toContain('allow-modals')
     expect(staticTokens).toContain('allow-same-origin')
+    expect(staticTokens).not.toContain('allow-downloads')
 
     apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
     apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: { label: 'ready' } })
@@ -418,6 +481,32 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     const hostedTokens = hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/) || []
     expect(hostedTokens).toContain('allow-scripts')
     expect(hostedTokens).not.toContain('allow-same-origin')
+    expect(hostedTokens).not.toContain('allow-downloads')
+  })
+
+  it('allows downloads only on a static panel that declares the capability', async () => {
+    const staticFrame = await mountFrame({ ...makeSurface(), permissions: ['file:download'] })
+    expect(staticFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    apiMocks.getPluginHostedSurfaceSource.mockResolvedValue(hostedSource)
+    apiMocks.getPluginHostedSurfaceContext.mockResolvedValue({ state: {} })
+    const hostedFrame = await mountFrame({ ...makeHostedSurface(), permissions: ['file:download'] })
+    expect(hostedFrame.iframe()?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
+  })
+
+  it('recreates a static document when download permission is granted or revoked', async () => {
+    const surface = makeSurface()
+    const frame = await mountFrame(surface)
+    const initialIframe = frame.iframe()
+    await frame.setSurface({ ...surface, permissions: ['file:download'] })
+    const grantedIframe = frame.iframe()
+    expect(grantedIframe).not.toBe(initialIframe)
+    expect(grantedIframe?.getAttribute('sandbox')?.split(/\s+/)).toContain('allow-downloads')
+
+    await frame.setSurface(surface)
+    const revokedIframe = frame.iframe()
+    expect(revokedIframe).not.toBe(grantedIframe)
+    expect(revokedIframe?.getAttribute('sandbox')?.split(/\s+/)).not.toContain('allow-downloads')
   })
 
   it('rejects mismatched origins on static surface postMessage', async () => {
@@ -724,11 +813,12 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true, timeoutMs: 5000 },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
 
     expect(apiMocks.parseHostedDocument).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'notes.pdf' }),
-      expect.objectContaining({ timeoutMs: 5000, signal: expect.any(AbortSignal) }),
+      expect.objectContaining({ timeoutMs: 5000 - PARSE_DOCUMENT_COLLECT_MS, signal: expect.any(AbortSignal) }),
     )
     expect(frame.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: 'parse-1', ok: true, result: document }),
@@ -747,6 +837,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
 
     expect(apiMocks.parseHostedDocument).toHaveBeenCalledWith(
@@ -768,6 +859,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
 
     expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
     expect(frame.postMessage).toHaveBeenCalledWith(
@@ -783,6 +875,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
 
     frame.dispatchRequest(parseDocumentRequest(pdf))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.postMessage).toHaveBeenLastCalledWith(
       expect.objectContaining({ ok: false, code: 'document_parse_permission_denied' }),
       '*',
@@ -792,6 +885,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     Object.defineProperty(oversized, 'size', { value: 16 * 1024 * 1024 + 1 })
     frame.dispatchRequest(parseDocumentRequest(oversized, { requestId: 'parse-large', userInitiated: true }))
     await flushPromises()
+    await collectParseDocuments()
 
     expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
     expect(frame.postMessage).toHaveBeenLastCalledWith(
@@ -809,6 +903,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
 
     expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
     expect(frame.postMessage).toHaveBeenCalledWith(
@@ -832,6 +927,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
 
     expect(frame.postMessage).toHaveBeenCalledWith(
@@ -857,6 +953,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true, timeoutMs: 100 },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
     await vi.advanceTimersByTimeAsync(100)
     await flushPromises()
@@ -876,6 +973,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'forged-1', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
 
     await frame.cancelParseDocument()
@@ -896,6 +994,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'forged-2', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
 
     await frame.closeParseDocumentDialog()
@@ -912,41 +1011,440 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     )
   })
 
-  it('prevents stacked confirm dialogs on concurrent parseDocument floods', async () => {
-    apiMocks.parseHostedDocument.mockResolvedValue({
+  function dispatchParseBatch(frame: MountedFrame, names: string[], options: { timeoutMs?: number } = {}) {
+    for (const [index, name] of names.entries()) {
+      frame.dispatchRequest(parseDocumentRequest(
+        new File([name], name, { type: 'application/pdf' }),
+        { requestId: `parse-${index + 1}`, userInitiated: true, timeoutMs: options.timeoutMs },
+      ))
+    }
+  }
+
+  function parseResponses(frame: MountedFrame, requestId: string) {
+    return frame.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message?.requestId === requestId)
+  }
+
+  it('merges concurrent parseDocument requests into one confirmation and parses all of them on accept', async () => {
+    apiMocks.parseHostedDocument.mockImplementation(async (file: File) => ({
       ok: true,
-      document: { name: 'first.pdf', sourceType: 'pdf', content: 'ok' },
-    })
+      document: { name: file.name, sourceType: 'pdf', content: 'ok' },
+    }))
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf', 'c.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+
+    expect(document.querySelectorAll('[data-testid="parse-document-confirm-dialog"]')).toHaveLength(1)
+    expect(frame.parseDocumentFileNames()).toEqual(['a.pdf', 'b.pdf', 'c.pdf'])
+    expect(frame.parseDocumentDialog()?.textContent).toContain('3')
+    expect(frame.postMessage).not.toHaveBeenCalled()
+    expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
+
+    await frame.confirmParseDocument()
+
+    expect(frame.parseDocumentDialog()).toBeNull()
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledTimes(3)
+    for (const [index, name] of ['a.pdf', 'b.pdf', 'c.pdf'].entries()) {
+      expect(parseResponses(frame, `parse-${index + 1}`)).toEqual([
+        expect.objectContaining({ ok: true, result: expect.objectContaining({ name }) }),
+      ])
+    }
+
+    // A request after the batch was answered asks again on its own.
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['d'], 'd.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-after-batch', userInitiated: true },
+    ))
+    await flushPromises()
+    await collectParseDocuments()
+    expect(frame.parseDocumentDialog()).not.toBeNull()
+    expect(frame.parseDocumentFileNames()).toEqual([])
+    expect(frame.parseDocumentDialog()?.textContent).toContain('d.pdf')
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects every request of a merged confirmation as a user cancel', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf', 'c.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.cancelParseDocument()
+
+    expect(frame.parseDocumentDialog()).toBeNull()
+    expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
+    for (const requestId of ['parse-1', 'parse-2', 'parse-3']) {
+      expect(parseResponses(frame, requestId)).toEqual([
+        expect.objectContaining({
+          ok: false,
+          error: 'Document parsing was cancelled by the user.',
+          code: 'document_parse_permission_denied',
+        }),
+      ])
+    }
+  })
+
+  it('removes only the cancelled request from a merged confirmation', async () => {
+    apiMocks.parseHostedDocument.mockImplementation(async (file: File) => ({
+      ok: true,
+      document: { name: file.name, sourceType: 'pdf', content: 'ok' },
+    }))
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf', 'c.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-2' })
+    await flushPromises()
+
+    expect(frame.parseDocumentDialog()).not.toBeNull()
+    expect(frame.parseDocumentFileNames()).toEqual(['a.pdf', 'c.pdf'])
+
+    await frame.confirmParseDocument()
+
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledTimes(2)
+    expect(apiMocks.parseHostedDocument.mock.calls.map(([file]) => (file as File).name)).toEqual(['a.pdf', 'c.pdf'])
+    expect(parseResponses(frame, 'parse-1')).toEqual([expect.objectContaining({ ok: true })])
+    expect(parseResponses(frame, 'parse-2')).toEqual([])
+    expect(parseResponses(frame, 'parse-3')).toEqual([expect.objectContaining({ ok: true })])
+  })
+
+  it('closes a merged confirmation once every request in it is cancelled', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-1' })
+    await flushPromises()
+    expect(frame.parseDocumentDialog()).not.toBeNull()
+    expect(frame.parseDocumentDialog()?.textContent).toContain('b.pdf')
+
+    frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-2' })
+    await flushPromises()
+
+    expect(frame.parseDocumentDialog()).toBeNull()
+    expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
+    expect(frame.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('releases every request of a merged confirmation on unmount and surface change', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf', 'c.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.setSurface({ ...makeDocumentSurface(), id: 'secondary' })
+    await flushPromises()
+    expect(frame.parseDocumentDialog()).toBeNull()
+
+    dispatchParseBatch(frame, ['d.pdf', 'e.pdf', 'f.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    expect(frame.parseDocumentFileNames()).toEqual(['d.pdf', 'e.pdf', 'f.pdf'])
+    frame.unmount()
+    await flushPromises()
+
+    expect(frame.parseDocumentDialog()).toBeNull()
+    expect(apiMocks.parseHostedDocument).not.toHaveBeenCalled()
+    expect(frame.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('lists every file of a full batch and reports a busy code beyond the per-surface limit', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE + 1 }, (_, index) => `doc-${index + 1}.pdf`)
+    dispatchParseBatch(frame, names)
+    await flushPromises()
+    await collectParseDocuments()
+
+    expect(frame.parseDocumentFileNames()).toEqual(names.slice(0, MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE))
+    expect(frame.postMessage).toHaveBeenCalledTimes(1)
+    expect(parseResponses(frame, `parse-${MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE + 1}`)).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_busy' }),
+    ])
+
+    await frame.cancelParseDocument()
+    expect(parseResponses(frame, `parse-${MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE}`)).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_permission_denied' }),
+    ])
+  })
+
+  it('does not show the confirmation until the collect window closes', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf'])
+    await flushPromises()
+    expect(frame.parseDocumentDialog()).toBeNull()
+
+    await vi.advanceTimersByTimeAsync(PARSE_DOCUMENT_COLLECT_MS - 1)
+    expect(frame.parseDocumentDialog()).toBeNull()
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-late-in-window', userInitiated: true },
+    ))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(frame.parseDocumentFileNames()).toEqual(['a.pdf', 'b.pdf'])
+  })
+
+  it('rejects a call that arrives after the confirmation is shown and never parses it on accept', async () => {
+    apiMocks.parseHostedDocument.mockImplementation(async (file: File) => ({
+      ok: true,
+      document: { name: file.name, sourceType: 'pdf', content: 'ok' },
+    }))
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['seen.pdf'])
+    await flushPromises()
+    await collectParseDocuments()
+    expect(frame.parseDocumentDialog()?.textContent).toContain('seen.pdf')
+
+    await vi.advanceTimersByTimeAsync(300)
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['x'], 'unseen.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-after-shown', userInitiated: true },
+    ))
+    await flushPromises()
+
+    expect(parseResponses(frame, 'parse-after-shown')).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_busy' }),
+    ])
+    expect(frame.parseDocumentDialog()?.textContent).not.toContain('unseen.pdf')
+    expect(frame.parseDocumentFileNames()).toEqual([])
+
+    await frame.confirmParseDocument()
+
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledTimes(1)
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledWith(expect.objectContaining({ name: 'seen.pdf' }), expect.anything())
+    expect(parseResponses(frame, 'parse-after-shown')).toHaveLength(1)
+  })
+
+  it('rejects a second parseDocument request that reuses an active requestId', async () => {
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf'])
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-1', userInitiated: true },
+    ))
+    await flushPromises()
+    await collectParseDocuments()
+
+    expect(frame.parseDocumentDialog()?.textContent).toContain('a.pdf')
+    expect(frame.parseDocumentFileNames()).toEqual([])
+    expect(parseResponses(frame, 'parse-1')).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_busy' }),
+    ])
+  })
+
+  function deferredParses() {
+    const started: Array<{ name: string; finish: () => void; signal: AbortSignal }> = []
+    apiMocks.parseHostedDocument.mockImplementation((file: File, options: { signal: AbortSignal }) => new Promise((resolve, reject) => {
+      started.push({
+        name: file.name,
+        signal: options.signal,
+        finish: () => resolve({ ok: true, document: { name: file.name, sourceType: 'pdf', content: 'ok' } }),
+      })
+      options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    }))
+    return started
+  }
+
+  it('runs confirmed parses at most a few at a time and starts the next when one finishes', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    dispatchParseBatch(frame, ['a.pdf', 'b.pdf', 'c.pdf', 'd.pdf'], { timeoutMs: 60000 })
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+
+    expect(started.map((item) => item.name)).toEqual(['a.pdf', 'b.pdf'].slice(0, MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES))
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 4 - MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES })
+
+    started[0].finish()
+    await flushPromises()
+    await flushPromises()
+    expect(parseResponses(frame, 'parse-1')).toEqual([expect.objectContaining({ ok: true })])
+    expect(started).toHaveLength(MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES + 1)
+
+    for (let index = 1; index < 4; index += 1) {
+      started[index].finish()
+      await flushPromises()
+      await flushPromises()
+    }
+    for (const requestId of ['parse-1', 'parse-2', 'parse-3', 'parse-4']) {
+      expect(parseResponses(frame, requestId)).toEqual([expect.objectContaining({ ok: true })])
+    }
+    expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+  })
+
+  it('counts queued and running parses toward the per-surface limit', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE }, (_, index) => `doc-${index + 1}.pdf`)
+    dispatchParseBatch(frame, names, { timeoutMs: 60000 })
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+    expect(frame.parseDocumentDialog()).toBeNull()
+
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['x'], 'next.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-next', userInitiated: true },
+    ))
+    await flushPromises()
+    await collectParseDocuments()
+    expect(frame.parseDocumentDialog()).toBeNull()
+    expect(parseResponses(frame, 'parse-next')).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_busy' }),
+    ])
+
+    started[0].finish()
+    await flushPromises()
+    await flushPromises()
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['y'], 'later.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-later', userInitiated: true },
+    ))
+    await flushPromises()
+    await collectParseDocuments()
+    expect(frame.parseDocumentDialog()?.textContent).toContain('later.pdf')
+  })
+
+  it('times out a confirmed parse that is still waiting for a parse slot without uploading it', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES }, (_, index) => `slow-${index + 1}.pdf`)
+    // The running parses outlive the queued one, so it times out while still waiting.
+    dispatchParseBatch(frame, names, { timeoutMs: 60000 })
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['q'], 'queued.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-queued', userInitiated: true, timeoutMs: 5000 },
+    ))
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+    expect(started).toHaveLength(MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES)
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 1 })
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+
+    expect(parseResponses(frame, 'parse-queued')).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_timeout' }),
+    ])
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 0 })
+    for (const [index] of names.entries()) expect(parseResponses(frame, `parse-${index + 1}`)).toEqual([])
+
+    for (const item of [...started]) item.finish()
+    await flushPromises()
+    await flushPromises()
+
+    expect(started.map((item) => item.name)).toEqual(names)
+    for (const [index] of names.entries()) {
+      expect(parseResponses(frame, `parse-${index + 1}`)).toEqual([expect.objectContaining({ ok: true })])
+    }
+    expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+  })
+
+  it('never starts a queued parse that is aborted together with the running ones', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES }, (_, index) => `slow-${index + 1}.pdf`)
+    dispatchParseBatch(frame, [...names, 'queued.pdf'], { timeoutMs: 60000 })
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 1 })
+
+    // Aborting the first running parse hands its slot to the queued one before
+    // the same loop aborts the queued one.
+    await frame.setSurface({ ...makeDocumentSurface(), id: 'secondary' })
+    await flushPromises()
+    await flushPromises()
+
+    expect(started.map((item) => item.name)).toEqual(names)
+    expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+    expect(frame.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('drops a cancelled queued parse without uploading or answering it', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES }, (_, index) => `slow-${index + 1}.pdf`)
+    dispatchParseBatch(frame, [...names, 'queued.pdf'], { timeoutMs: 60000 })
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+
+    const queuedId = `parse-${MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES + 1}`
+    frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: queuedId })
+    await flushPromises()
+    expect(hostedDocumentParseQueueState().waiting).toBe(0)
+
+    for (const item of [...started]) item.finish()
+    await flushPromises()
+    await flushPromises()
+
+    expect(started.map((item) => item.name)).not.toContain('queued.pdf')
+    expect(parseResponses(frame, queuedId)).toEqual([])
+    expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+  })
+
+  it('keeps each merged request on its own deadline', async () => {
+    apiMocks.parseHostedDocument.mockImplementation(async (file: File) => ({
+      ok: true,
+      document: { name: file.name, sourceType: 'pdf', content: 'ok' },
+    }))
     const frame = await mountFrame()
     await frame.setSurface(makeDocumentSurface())
 
     frame.dispatchRequest(parseDocumentRequest(
-      new File(['pdf'], 'first.pdf', { type: 'application/pdf' }),
-      { requestId: 'parse-1', userInitiated: true },
+      new File(['a'], 'a.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-short', userInitiated: true, timeoutMs: 5000 },
     ))
     frame.dispatchRequest(parseDocumentRequest(
-      new File(['pdf'], 'second.pdf', { type: 'application/pdf' }),
-      { requestId: 'parse-2', userInitiated: true },
+      new File(['b'], 'b.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-long', userInitiated: true, timeoutMs: 60000 },
     ))
     await flushPromises()
-
-    expect(document.querySelectorAll('[data-testid="parse-document-confirm-dialog"]')).toHaveLength(1)
-    expect(frame.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestId: 'parse-2',
-        ok: false,
-        code: 'document_parse_permission_denied',
-      }),
-      '*',
-    )
-
+    await collectParseDocuments()
+    await vi.advanceTimersByTimeAsync(10000)
     await frame.confirmParseDocument()
-    expect(frame.parseDocumentDialog()).toBeNull()
+
+    expect(parseResponses(frame, 'parse-short')).toEqual([
+      expect.objectContaining({ ok: false, code: 'document_parse_timeout' }),
+    ])
     expect(apiMocks.parseHostedDocument).toHaveBeenCalledTimes(1)
-    expect(frame.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ requestId: 'parse-1', ok: true }),
-      '*',
+    expect(apiMocks.parseHostedDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'b.pdf' }),
+      expect.objectContaining({ timeoutMs: 50000 - PARSE_DOCUMENT_COLLECT_MS }),
     )
+    expect(parseResponses(frame, 'parse-long')).toEqual([expect.objectContaining({ ok: true })])
   })
 
   it('closes confirm dialog and does not upload if surface changes, unmounts, or request cancels during host confirmation', async () => {
@@ -958,6 +1456,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-surface-change', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
     await frame.setSurface({ ...makeDocumentSurface(), id: 'secondary' })
     await flushPromises()
@@ -972,6 +1471,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-cancel-during-confirm', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
     frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-cancel-during-confirm' })
     await flushPromises()
@@ -986,6 +1486,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-unmount-during-confirm', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
     frame.unmount()
     await flushPromises()
@@ -1004,6 +1505,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-expired-confirm', userInitiated: true, timeoutMs: 30000 },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await vi.advanceTimersByTimeAsync(30000)
     await frame.confirmParseDocument()
 
@@ -1031,12 +1533,13 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-remaining-deadline', userInitiated: true, timeoutMs: 30000 },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await vi.advanceTimersByTimeAsync(10000)
     await frame.confirmParseDocument()
 
     expect(apiMocks.parseHostedDocument).toHaveBeenCalledWith(
       expect.any(File),
-      expect.objectContaining({ timeoutMs: 20000 }),
+      expect.objectContaining({ timeoutMs: 20000 - PARSE_DOCUMENT_COLLECT_MS }),
     )
     expect(frame.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: 'parse-remaining-deadline', ok: true }),
@@ -1053,6 +1556,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-cancelled-gate', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
 
     frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-cancelled-gate' })
@@ -1071,6 +1575,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-after-cancel', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
     await frame.confirmParseDocument()
 
@@ -1108,6 +1613,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-while-locale-open', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     expect(frame.parseDocumentDialog()).not.toBeNull()
 
     frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-while-locale-open' })
@@ -1143,6 +1649,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
         { requestId: 'parse-normal', userInitiated: true },
       ))
       await flushPromises()
+      await collectParseDocuments()
       const normalDialog = frame.parseDocumentDialog()
       expect(normalDialog).not.toBeNull()
       expect(normalDialog?.parentElement).toBe(document.body)
@@ -1168,6 +1675,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
         { requestId: 'parse-fullscreen', userInitiated: true },
       ))
       await flushPromises()
+      await collectParseDocuments()
       const openedInFullscreen = frame.parseDocumentDialog()
       expect(openedInFullscreen).not.toBeNull()
       expect(openedInFullscreen?.parentElement).toBe(displayTarget)
@@ -1208,6 +1716,7 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
     await frame.setSurface({ ...makeDocumentSurface(), id: 'secondary' })
     await flushPromises()
@@ -1230,12 +1739,14 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
       { requestId: 'parse-first', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
     frame.dispatchRequest(parseDocumentRequest(
       new File(['second'], 'second.pdf', { type: 'application/pdf' }),
       { requestId: 'parse-second', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
     await frame.confirmParseDocument()
     frame.dispatchRequest({ type: 'neko-hosted-surface-cancel', requestId: 'parse-first' })
     await flushPromises()
@@ -1734,7 +2245,7 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     await flushPromises()
 
     expect(nekoOpenPath).not.toHaveBeenCalled()
-    expect(lastMessageCall()).toMatchObject({ type: 'error', message: 'plugins.ui.openPathFailed' })
+    expect(lastMessageCall()).toMatchObject({ type: 'error', message: expect.stringContaining('plugins.ui.openPathFailed') })
   })
 
   it('ignores open-path messages from another window', async () => {
@@ -1755,7 +2266,7 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     await flushPromises()
     await flushPromises()
 
-    expect(lastMessageCall()).toMatchObject({ type: 'error', message: 'plugins.ui.openPathFailed' })
+    expect(lastMessageCall()).toMatchObject({ type: 'error', message: expect.stringContaining('plugins.ui.openPathFailed') })
   })
 
   it('tells the user when there is no desktop bridge', async () => {
@@ -1828,7 +2339,7 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
 
     const dialog = actionDialog()
     expect(dialog).not.toBeNull()
-    expect(dialog!.getAttribute('aria-label')).toBe('plugins.ui.actionConfirmTitle')
+    expect(dialog!.getAttribute('aria-label')).toBe('plugins.ui.actionConfirmTitle {"plugin":"study_companion"}')
     expect(dialog!.querySelector('.hosted-surface-frame__confirm-message')?.textContent).toBe('<img src=x onerror=alert(1)>Delete?')
     expect(dialog!.querySelector('img')).toBeNull()
     clickDialogButton('action-confirm-ok')
@@ -1979,6 +2490,7 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
       { requestId: 'parse-while-action', userInitiated: true },
     ))
     await flushPromises()
+    await collectParseDocuments()
 
     expect(frame.postMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2010,5 +2522,141 @@ describe('HostedSurfaceFrame open-path scope and action confirmation', () => {
     await flushPromises()
 
     expect(actionDialog()).toBeNull()
+  })
+})
+
+describe('HostedSurfaceFrame service mode', () => {
+  beforeEach(() => {
+    serviceModeMocks.piniaActive = true
+    pluginStatusRef.value = 'stopped'
+    serviceModeMocks.startWithReview.mockClear()
+  })
+
+  afterEach(() => {
+    serviceModeMocks.piniaActive = false
+    pluginStatusRef.value = 'stopped'
+  })
+
+  it('shows start-plugin placeholder while stopped and mounts iframe once plugin starts running', async () => {
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>service-ready</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-placeholder"]')?.textContent).toContain(
+      'plugins.ui.serviceNotRunningTitle',
+    )
+
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+    expect(serviceModeMocks.startWithReview).toHaveBeenCalledWith('study_companion')
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const mountedIframe = frame.iframe()
+    expect(mountedIframe).not.toBeNull()
+    expect(mountedIframe?.getAttribute('src')).toBe('data:text/html,<html><body>service-ready</body></html>')
+  })
+
+  it('mounts iframe immediately for service mode when plugin is already running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>already-running</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    expect(frame.iframe()?.getAttribute('src')).toBe('data:text/html,<html><body>already-running</body></html>')
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).toBeNull()
+  })
+
+  it('unmounts iframe cleanly on running -> stopped -> running transitions without leaving stale display state', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>lifecycle</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    await frame.setActive(true)
+    const firstIframe = frame.iframe()
+    expect(firstIframe).not.toBeNull()
+    expect(frame.postMessage.mock.calls.some(([msg]) => msg?.type === 'neko-hosted-surface-activated')).toBe(true)
+
+    pluginStatusRef.value = 'stopped'
+    await flushPromises()
+    expect(frame.iframe()).toBeNull()
+    expect(frame.container.querySelector('[data-testid="surface-start-plugin"]')).not.toBeNull()
+
+    frame.postMessage.mockClear()
+    await frame.setActivationRevision(2)
+    expect(frame.postMessage).not.toHaveBeenCalled()
+
+    pluginStatusRef.value = 'running'
+    await flushPromises()
+    const remountedIframe = frame.iframe()
+    expect(remountedIframe).not.toBeNull()
+    expect(remountedIframe).not.toBe(firstIframe)
+  })
+
+  it('preserves the service iframe across refreshContext while running', async () => {
+    pluginStatusRef.value = 'running'
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>keep-state</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: true })
+    const initialIframe = frame.iframe()
+    expect(initialIframe).not.toBeNull()
+
+    await frame.refreshContext()
+    await flushPromises()
+    const reloadedIframe = frame.iframe()
+    expect(reloadedIframe).not.toBeNull()
+    expect(reloadedIframe).toBe(initialIframe)
+  })
+
+  it('handles startWithReview rejection gracefully and notifies the user', async () => {
+    serviceModeMocks.startWithReview.mockRejectedValueOnce(new Error('start blocked'))
+    elementPlusMocks.ElMessage.error.mockReset()
+
+    const surface: PluginUiSurface = {
+      id: 'service_panel',
+      kind: 'panel',
+      mode: 'service',
+      title: 'Web Service Panel',
+      available: true,
+      url: 'data:text/html,<html><body>err</body></html>',
+    } as PluginUiSurface
+
+    const frame = await mountFrame(surface, { requireIframe: false })
+    const startBtn = frame.container.querySelector<HTMLButtonElement>('[data-testid="surface-start-plugin"]')
+    expect(startBtn).not.toBeNull()
+    startBtn!.click()
+    await flushPromises()
+
+    expect(elementPlusMocks.ElMessage.error).toHaveBeenCalled()
+    expect(frame.iframe()).toBeNull()
   })
 })

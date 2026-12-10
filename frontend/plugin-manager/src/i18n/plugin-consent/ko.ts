@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: '이 플러그인의 현재 설치 출처를 확인할 수 없어, 부여한 권한을 보호하기 위해 교체를 중단했습니다. 플러그인은 변경되지 않았습니다. 플러그인을 제거한 뒤 다시 설치하면 복구됩니다.',
     readFailed: '지금은 플러그인 권한 기록을 읽을 수 없습니다. 아무것도 변경되지 않았습니다. 잠시 후 다시 시도하세요.',
-    corrupt: '플러그인 권한 기록 파일(plugin_permissions.json)이 손상되어 읽을 수 없으므로 작업을 중단했습니다. N.E.K.O 설정 폴더에서 이 파일을 옮긴 뒤 N.E.K.O를 다시 시작하세요. 플러그인이 권한을 다시 요청할 수 있습니다.',
+    corrupt: '플러그인 상태 파일(plugin_host_state.json 또는 가져온 이전 상태 파일)이 손상되어 읽을 수 없으므로 작업을 중단했습니다. 서버 로그를 확인하고, 손상된 파일을 복구하거나 지원팀에 문의하기 전에 먼저 백업하세요.',
+    corruptFile: '플러그인 상태 파일({file})이 손상되어 읽을 수 없으므로 작업을 중단했습니다. 서버 로그를 확인하고, {file}을(를) 복구하거나 지원팀에 문의하기 전에 먼저 백업하세요.',
     unsupportedVersion: '플러그인 권한 기록이 더 새로운 버전의 N.E.K.O로 저장되어 이 버전에서는 읽을 수 없으므로 작업을 중단했습니다. N.E.K.O를 최신 버전으로 업데이트한 뒤 다시 시도하세요.',
-    writeFailed: '플러그인 권한 기록을 저장할 수 없습니다. 아무것도 변경되지 않았습니다. 디스크 여유 공간과 N.E.K.O 설정 폴더의 쓰기 권한을 확인한 뒤 다시 시도하세요.',
+    writeFailed: '플러그인 권한 기록을 저장할 수 없습니다. 아무것도 변경되지 않았습니다. 디스크 여유 공간과 N.E.K.O 데이터 폴더의 쓰기 권한을 확인한 뒤 다시 시도하세요.',
   },
   warnings: {
     budget_exceeded: '분석이 작업 한도에 도달했습니다.',
@@ -41,9 +42,7 @@ const messages: PluginConsentMessages = {
     retry: "다시 시도",
     stop: "플러그인 중지",
     declaredHeader: "플러그인이 선언한 것",
-    declaredHint: "플러그인이 plugin.toml에 직접 쓴 내용, 스위치는 이쪽",
     scannedHeader: "정적 스캔으로 발견한 것",
-    collapsedByDefault: "기본 접힘",
     expandAll: "모두 펼치기",
     collapseAll: "모두 접기",
     tiers: {
@@ -52,10 +51,10 @@ const messages: PluginConsentMessages = {
       low: "저위험",
     },
     tierCount: "{n}개",
-    tierAlways: "항상 펼침",
     tierFolded: "{names} 등 {n}개",
     listSeparator: ", ",
     safe: "자체 설정, 저장 공간, 데이터 폴더도 사용할 수 있으며, 이는 사용자의 허락이 필요 없습니다.",
+    noPermission: "이 플러그인은 추가 권한이 필요 없습니다.",
     level: {
       require: "필수",
       ask: "선택",
@@ -64,14 +63,15 @@ const messages: PluginConsentMessages = {
     legacyAny: "이전 승인 유지",
     recordOnly: "기록만 함, 차단 안 함",
     notEnforcedNotTracked: "차단도 기록도 할 수 없음",
-    partialBlock: "일부 읽기 방식은 아직 막을 수 없음",
+    partialBlock: "일부 사용 방식은 아직 막을 수 없음",
     pluginSays: "플러그인 설명: 「{reason}」",
     noReason: "플러그인이 이유를 적지 않았습니다",
     hosts: "{hosts}에 연결(플러그인 자체 신고)",
     notDeclared: "플러그인이 선언하지 않음",
     manifestUnavailableCell: "지금은 선언을 읽을 수 없음",
     undeclaredWarning: "플러그인이 왜 필요한지 설명하지 않았습니다",
-    scanSummary: "발견 · 파일 {files}개, {sites}곳",
+    scanSummary: "파일 {files}개, {sites}곳",
+    foundByScan: "스캔으로 발견",
     scanPossible: " (사용 가능성)",
     scanNone: "스캔에서 발견되지 않음(들여다볼 수 없는 코드 안에 있을 수 있음)",
     scanPending: "스캔 진행 중",
@@ -114,7 +114,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "플러그인 출처가 바뀌었습니다. 새 출처에서 시작하면 이전 결정이 초기화됩니다.",
     },
     blindSpots: {
-      none: "스캔으로 들여다볼 수 없는 파일이 없습니다",
       title: "스캔으로 들여다볼 수 없는 파일 {n}개",
       subtitle: "파일별 요약: 이곳에서 어떤 권한을 쓰는지 스캔으로 판단할 수 없습니다",
       types: {
@@ -127,11 +126,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "개발자 정보",
-      subtitle: "기본 접힘",
       name: "표시 이름",
       id: "권한 id",
       declaration: "선언",
       state: "상태",
+      scan: "스캔",
       scanFound: "—(스캔으로 발견)",
       manifestNone: "이 항목들은 스캔으로 추정한 것이며, 플러그인 자체 선언은 없습니다",
       analyzer: "분석기 {version}",
@@ -162,6 +161,9 @@ const messages: PluginConsentMessages = {
       intro: "아래 권한이 필요합니다. 항목별로 결정해 주세요. 나중에 「권한」 탭에서 언제든 바꿀 수 있습니다.",
       later: "사용할 때 「처리 대기」에서 결정하도록 요청합니다: {names}",
       notStart: "시작 안 함",
+    },
+    inferred: {
+      intro: "이 플러그인에는 사용할 수 있는 권한 선언이 없습니다. 스캔 결과 아래의 고위험 권한을 사용하는 것으로 추정됩니다. 항목별로 결정해 주세요. 나중에 「권한」 탭에서 언제든 바꿀 수 있습니다.",
     },
     upgrade: {
       title: "「{name}」에 아직 결정하지 않은 권한이 있습니다",
@@ -222,6 +224,7 @@ const messages: PluginConsentMessages = {
       empty: "아직 기록이 없습니다",
       emptySince: "{date} 이후 기록이 없습니다",
       emptyFiltered: "원래 차단될 기록이 없습니다",
+      times: "최소 {n}회",
       footer: "기록에는 내용 원문을 전혀 저장하지 않습니다",
       origin: {
         chat_tool: "AI가 답장할 때 호출함",

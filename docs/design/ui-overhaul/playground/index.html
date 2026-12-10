@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>晴窗与星辉 · 体验页</title>
+<!--
+  在浏览器里体验设计语言的页面，也是改写别的界面时照着做的模板。
+  直接双击打开（file://）就能用：不起后端、不连网络、不读写真实设置。
+  要展示的东西全部来自 static/ 下的样式库和脚本；样式库改了，这里跟着变。
+  规范：../00-design-language.md
+  有哪几套配色从登记表读（static/theme-manager.js 的 window.nekoTheme.palettes），顶栏那一排是脚本生成的：
+  登记的有晴窗（日间）、星辉（夜间）和未启用的黑金（夜间）。
+-->
+<script src="../../../../static/theme-manager.js"></script>
+<link rel="stylesheet" href="../../../../static/css/neko-ui.css">
+<link rel="stylesheet" href="../../../../static/css/neko-avatar-menu.css">
+<link rel="stylesheet" href="../../../../static/css/neko-avatar-menu-app.css">
+<link rel="stylesheet" href="playground.css">
+</head>
+<body class="pg">
+
+<header class="pg-top">
+  <h1>晴窗与星辉 · 体验页</h1>
+  <span class="pg-seg" id="pg-theme" role="group" aria-label="主题">
+  </span>
+  <label class="pg-check"><input type="checkbox" id="pg-slow"> 慢放（四分之一速）</label>
+  <span class="pg-chip" id="pg-reduced"></span>
+  <nav>
+    <a href="#things">四样东西</a>
+    <a href="#controls">控件</a>
+    <a href="#panels">面板</a>
+    <a href="#motion">动效台</a>
+  </nav>
+</header>
+
+<div class="pg-layout">
+  <main class="pg-main">
+
+    <section class="pg-sec" id="things">
+      <h2>一、四样东西</h2>
+      <p class="pg-lead">写任何新界面，先分清每一块是哪一样：玻璃、点亮、暖的记号（肉垫）、星。每样旁边是它用的变量和现在的值，切主题、在右边调数值时会跟着变。</p>
+      <div class="pg-things" id="pg-things"></div>
+    </section>
+
+    <section class="pg-sec" id="controls">
+      <h2>二、控件</h2>
+      <p class="pg-lead">组件库 <code>NekoUI</code> 的全部工厂各摆一遍，同一套控件分别放在晴空和冰晶上。名字下面的小字是建它用的工厂。都可以点。</p>
+      <div class="pg-two" id="pg-controls"></div>
+    </section>
+
+    <section class="pg-sec" id="panels">
+      <h2>三、面板</h2>
+      <p class="pg-lead">她身边的圆钮和快捷面板、完整的设置窗口。这里的设置都存在这张页面的内存里，随便点，不会改到真的设置。</p>
+
+      <h3 class="pg-sub">她身边：圆钮一列和快捷面板</h3>
+      <div class="pg-bar">
+        <span>垫在下面的「桌面」：</span>
+        <span class="pg-seg" id="pg-desk-pick" role="group" aria-label="桌面底色">
+          <button type="button" data-desk="">跟着主题</button>
+          <button type="button" data-desk="light">浅色</button>
+          <button type="button" data-desk="dark">深色</button>
+        </span>
+        <span class="pg-note">圆钮点一下亮、再点一下灭；最下面那颗小的是锁（「保持」的样子）。真页面里圆钮和面板的位置、开合是别的脚本管的，这里固定摆开。</span>
+      </div>
+      <div class="pg-desk" id="pg-side-desk"><div class="pg-side" id="pg-side"></div></div>
+
+      <h3 class="pg-sub">设置窗口</h3>
+      <div class="pg-bar">
+        <span>设置的值从哪来：</span>
+        <span class="pg-seg" id="pg-source" role="group" aria-label="来源">
+          <button type="button" data-source="shell">有壳（桌面端：多出桌面、快捷键、关于）</button>
+          <button type="button" data-source="memory">没壳（浏览器里的样子）</button>
+        </span>
+        <button type="button" class="pg-btn" id="pg-reopen">重新打开</button>
+        <span class="pg-note">按 Esc 或点窗口外面会把它关掉，和真的一样。</span>
+      </div>
+      <div class="pg-desk"><div class="pg-stage" id="pg-settings-stage"></div></div>
+    </section>
+
+    <section class="pg-sec" id="motion">
+      <h2>四、动效台</h2>
+      <p class="pg-lead">四个现成的动画，各自可以反复播。右边的调节面板改的是同一批变量，改完再播一次就能看到差别；顶栏的「慢放」能把所有动画放慢看清楚。晴窗和星辉是两种性格，切主题再看一遍。</p>
+      <div class="pg-fx" id="pg-fx"></div>
+    </section>
+
+  </main>
+
+  <aside class="pg-tune" id="pg-tune" aria-label="调节面板"></aside>
+</div>
+
+<div class="pg-toast" id="pg-toast" role="status"></div>
+
+<script src="../../../../static/avatar/avatar-ui-icons.js"></script>
+<script src="../../../../static/neko-ui.js"></script>
+<script src="../../../../static/app/app-settings-store.js"></script>
+<script src="../../../../static/app/app-settings-desktop-keys.js"></script>
+<!-- 假的桌面壳：只在测试、截图和这张体验页里用，值都在内存里 -->
+<script src="../../../../tests/frontend/settings_fake_shell.js"></script>
+<script src="playground-env.js"></script>
+<script src="../../../../static/avatar/avatar-ui-menu.js"></script>
+<script src="../../../../static/avatar/avatar-ui-menu-app.js"></script>
+<script src="../../../../static/avatar/avatar-ui-menu-hotkeys.js"></script>
+<script src="playground.js"></script>
+</body>
+</html>

@@ -17,26 +17,26 @@
         <header>
           <h2>{{ hive.name }}</h2>
           <p class="muted">
-            {{ hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
+            {{ hive.key === 'channels' ? t('power.roles.advice.messenger') : hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
             <template v-if="!hive.loose && hive.doneToday"> · {{ t('power.home.doneToday', { count: hive.doneToday }) }}</template>
           </p>
         </header>
         <div class="members">
           <template v-for="card in hive.members" :key="card.id">
             <FamiliarCard
-              :card="card" :class="{ sub: hive.led && !card.leader }" answers
+              :card="card" :profession="originalProfession(card, costumes)" :success-cue="successCues[card.id]" :class="{ sub: hive.led && !card.leader }" answers
               :busy="card.commission ? busyOf(card.commission) : ''" :error="lost[card.id] || (card.commission ? failedOf(card.commission) : '')"
               @open="open(hive, $event)" @answer="answerCard(card, $event)"
             />
             <!-- Whether another is to do what waits for this one, busy with something else: drawn beside it, not there yet. -->
             <BesideAsk
               v-for="item in besidesOf(hive, card.id)" :key="item.id"
-              :item="item" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
+              :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
             />
           </template>
           <BesideAsk
             v-for="item in besidesOf(hive, null)" :key="item.id"
-            :item="item" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
+            :item="item" :profession="sourceProfession(item.beside, costumes)" :busy="busyOf(item)" :error="failedOf(item)" @answer="answer(item, $event)"
           />
         </div>
       </article>
@@ -57,11 +57,16 @@ import type { BesideAsk as Beside } from '../colony/useBesideAsks'
 import { describeConsoleError } from '../powerFormat'
 import BesideAsk from './BesideAsk.vue'
 import FamiliarCard from './FamiliarCard.vue'
+import { costumesOf, originalProfession, sourceProfession } from '../colony/figure/familiarIdentity'
+import { useTimeline } from '../colony/useTimeline'
+import { useDeliveryCues } from '../colony/useDeliveryCues'
 
 // `led`: the project has a leader, and the others of it are drawn as under it. In a project with none, none is.
 type Hive = { key: string; name: string; loose: boolean; led: boolean; workdir: string | null; doneToday: number; members: BoardCard[] }
 
 const { t, te } = useI18n()
+const timeline = useTimeline(() => null, failure => describeConsoleError(failure, t, te))
+const successCues = useDeliveryCues(timeline.entries, () => timeline.initialized.value && !timeline.loading.value, () => timeline.historicalThrough.value)
 const router = useRouter()
 const board = ref<Board | null>(null)
 const loaded = ref(false)
@@ -132,8 +137,21 @@ const hives = computed<Hive[]>(() => {
   if (now.loose?.length) {
     made.push({ key: 'loose', name: t('power.home.loose'), loose: true, led: false, workdir: null, doneToday: 0, members: now.loose })
   }
+  const channelCards = (now.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id))
+  if (channelCards.length) {
+    made.push({
+      key: 'channels',
+      name: t('power.home.presets.messenger'),
+      loose: true,
+      led: false,
+      workdir: null,
+      doneToday: 0,
+      members: channelCards,
+    })
+  }
   return made
 })
+const costumes = computed(() => costumesOf(board.value))
 const tally = computed(() => {
   const all = hives.value.flatMap(hive => hive.members)
   return {
@@ -199,15 +217,15 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.board { display: flex; flex-direction: column; gap: 14px; min-height: 240px; }
-.tally { display: flex; gap: 18px; color: var(--el-text-color-secondary); font-size: 13px; padding: 0 4px; }
-.tally .loud { color: var(--el-color-warning); font-weight: 600; }
-.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--el-border-color); border-radius: 16px; color: var(--el-text-color-regular); }
-.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--el-color-warning); color: var(--el-color-warning); }
-.hives { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; align-items: start; }
-.hive { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: 16px; padding: 16px; min-width: 0; }
-.hive h2 { margin: 0 0 2px; font-size: 16px; overflow-wrap: anywhere; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.members { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.board { display: flex; flex-direction: column; gap: var(--nk-s-4); min-height: 240px; }
+.tally { display: flex; gap: 18px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); font-variant-numeric: tabular-nums; padding: 0 4px; }
+.tally .loud { color: var(--nk-warn); font-weight: 500; }
+.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
+.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--nk-card-edge); border-left: 3px solid var(--nk-warn); background: var(--nk-card); color: var(--nk-warn); }
+.hives { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--nk-s-4); align-items: start; }
+.hive { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: var(--nk-s-4); min-width: 0; }
+.hive h2 { margin: 0 0 2px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); overflow-wrap: anywhere; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.members { display: flex; flex-direction: column; gap: var(--nk-s-2); margin-top: var(--nk-s-3); }
 .members .sub { margin-left: 22px; width: calc(100% - 22px); }
 </style>

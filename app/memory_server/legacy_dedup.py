@@ -48,13 +48,18 @@ def _decode(row):
 
 
 def _read_archive(name):
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
     try:
-        value = json.loads(Path(runtime.fact_store._facts_archive_path(name)).read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return []
-    if not isinstance(value, list):
-        raise ValueError('facts_archive is not a list')
-    return value
+        return read_fact_archive_sync(
+            str(_directory(name)),
+            strict=True,
+            identity_fn=_fact_scoped_identity,
+            legacy_path=runtime.fact_store._facts_archive_path(name),
+        )
+    except RuntimeError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def _read_archive_and_cold(name):
@@ -128,13 +133,15 @@ async def _arbitrate(name, batch, rows):
     from config.prompts.prompts_memory import get_fact_dedup_prompt
     from memory.fact_dedup import _detect_fact_dedup_prompt_language
     from utils.language_utils import get_global_language_full
-    # Quoted, as the retired-assertion review does: a fact with a line break or a
-    # " | existing:" of its own cannot shift where one pair ends.
-    lines = '\n'.join(f"[{index}] candidate: {json.dumps(rows[pair['candidate']]['text'], ensure_ascii=False)}"
-                      f" | existing: {json.dumps(rows[pair['existing']]['text'], ensure_ascii=False)} | {pair['evidence']}"
+    from utils.prompt_fence import fenced_json_string, render_prompt_template
+    # Quoted, as the retired-assertion review does: a fact with a line break of any
+    # kind or a " | existing:" of its own cannot shift where one pair ends.
+    lines = '\n'.join(f"[{index}] candidate: {fenced_json_string(rows[pair['candidate']]['text'])}"
+                      f" | existing: {fenced_json_string(rows[pair['existing']]['text'])} | {pair['evidence']}"
                       for index, pair in enumerate(batch))
     language = _detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full())
-    prompt = get_fact_dedup_prompt(language).replace('{PAIRS}', lines).replace('{COUNT}', str(len(batch)))
+    # One pass, as memory/fact_dedup.py renders it: a fact quoting "{COUNT}" stays as written.
+    prompt = render_prompt_template(get_fact_dedup_prompt(language), {'PAIRS': lines, 'COUNT': str(len(batch))})
     from utils.tokenize import acount_tokens
     if await acount_tokens(prompt) > PROMPT_TOKEN_BUDGET:
         if len(batch) == 1:
@@ -215,13 +222,27 @@ async def _archive_folded(name, folded, fingerprints, stamp):
                         # and leaves the searchable archive for cold storage.
                         demoted.append(row)
                 if demoted:
+                    from memory.archive_shards import rewrite_fact_archive_sync
+
                     # Cold storage first: a crash in between leaves both copies, read as cold.
                     cold_store.append(str(_directory(name)), [
                         {**row, 'arbitration_archived_at': stamp, 'arbitration_reason': legacy_dedup.ARCHIVE_REASON,
                          'superseded_by': remaining[row['id']]} for row in demoted], identity=_fact_scoped_identity)
-                    leaving = {id(row) for row in demoted}
-                    atomic_write_json(archive_path, [row for row in archive if id(row) not in leaving],
-                                      indent=2, ensure_ascii=False)
+                    demoted_identities = {_fact_scoped_identity(row) for row in demoted}
+
+                    def _drop_demoted(rows):
+                        kept = [
+                            row for row in rows
+                            if not (isinstance(row, dict) and _fact_scoped_identity(row) in demoted_identities)
+                        ]
+                        return kept, len(kept) != len(rows)
+
+                    rewrite_fact_archive_sync(
+                        str(_directory(name)),
+                        _drop_demoted,
+                        strict=True,
+                        legacy_path=archive_path,
+                    )
 
     from memory.recent import _await_recent_mutation_to_completion
     async with store._get_persist_alock(name):

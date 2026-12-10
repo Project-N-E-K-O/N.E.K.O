@@ -384,51 +384,65 @@ def test_floating_mic_popup_keeps_speaker_volume_without_microphone_devices():
     assert "listBody.appendChild(noMicItem);" in render
 
 
-def test_floating_mic_popup_exposes_screen_share_start_and_stop_action():
+def test_floating_mic_popup_screen_row_only_picks_a_source():
     source = _read(APP_AUDIO_CAPTURE_PATH)
-    toggle_factory = _js_function_block(source, "createScreenShareToggleButton")
-
-    assert "button.dataset.nekoScreenShareAction = 'toggle';" in toggle_factory
-    assert "window.startScreenSharing" in toggle_factory
-    assert "window.stopScreenSharing" in toggle_factory
-    assert "window.t('voiceControl.stopShare')" in toggle_factory
+    # The browser panel's share button starts / stops sharing through this.
+    toggle = _js_function_block(source, "toggleScreenSharingFromPanel")
+    assert "window.startScreenSharing" in toggle
+    assert "window.stopScreenSharing" in toggle
     voice_guard = "if (!window.isRecording) {"
     start_call = "await window.startScreenSharing();"
-    assert voice_guard in toggle_factory
-    assert "window.t('app.screenShareRequiresVoice')" in toggle_factory
-    assert toggle_factory.index(voice_guard) < toggle_factory.index(start_call)
+    assert voice_guard in toggle
+    assert "window.t('app.screenShareRequiresVoice')" in toggle
+    assert toggle.index(voice_guard) < toggle.index(start_call)
+    assert "isScreenShareActive()" in toggle
 
-    # Activation animation: a blue wave fills from the knob, followed by sparkles.
-    assert "neko-share-toggle-wave" in toggle_factory
-    assert "createShareSparkleLayer()" in toggle_factory
-    assert "isScreenShareActive()" in toggle_factory
-    cleanup = "pruneShareToggleButtons();"
-    register = "shareToggleButtonRegistry.push(button);"
-    assert cleanup in toggle_factory
-    assert toggle_factory.index(cleanup) < toggle_factory.index(register)
-    assert "button.setAttribute('aria-label', accessibleLabel);" in toggle_factory
-    assert "button.setAttribute('aria-busy', 'true');" in toggle_factory
-
-    # All three entry points share the same noninteractive action-row; row switches and panel buttons are siblings.
+    # All three entry points share the same noninteractive action-row.
     render_start = source.index("window.renderFloatingMicList = async function")
     render_end = source.index("function updateMicListSelection()", render_start)
     render = source[render_start:render_end]
     screen_row = "leftColumn.insertBefore(screenActionRow, firstContent);"
     mic_row = "leftColumn.insertBefore(micActionRow, firstContent);"
-    voice_row = "leftColumn.insertBefore(asrActionRow, firstContent);"
-    assert screen_row in render and mic_row in render and voice_row in render
+    speaker_row = "leftColumn.insertBefore(speakerActionRow, firstContent);"
+    assert screen_row in render and mic_row in render and speaker_row in render
     assert render.index(screen_row) < render.index(mic_row)
-    assert render.index(mic_row) < render.index(voice_row)
-    assert "createScreenShareToggleButton({ mini: true })" in render
-    assert "var screenActionRow = createMainActionRow(" in render
+    assert render.index(mic_row) < render.index(speaker_row)
+    # The voice recognition row left the panel; it lives in the settings window.
+    assert "asrActionRow" not in render
+    assert "var screenActionRow = createMainActionRow(screenActionButton);" in render
     assert "var micActionRow = createMainActionRow(" in render
-    assert "var asrActionRow = createMainActionRow(" in render
+    assert "var speakerActionRow = createMainActionRow(" in render
     assert "screenActionButton.replaceChild(" not in render
-    assert "asrActionButton.replaceChild(" not in render
-    assert "leftColumn.insertBefore(shareToggleButton, firstContent);" not in render
-    assert "document.createElement('button')" in toggle_factory
-    assert "button.type = 'button';" in toggle_factory
-    assert "button.addEventListener('keydown'" not in toggle_factory
+    assert "speakerActionButton.replaceChild(" not in render
+    # No share switch in the panel any more, and nothing left over from it.
+    for retired in (
+        "createScreenShareToggleButton",
+        "nekoScreenShareAction",
+        "neko-share-toggle",
+        "neko-share-active-change",
+        "syncShareToggleButtons",
+    ):
+        assert retired not in source
+    # The browser panel's button calls the shared start / stop path directly.
+    assert "toggleScreenSharingFromPanel()" in render
+
+
+def test_screen_row_summary_watches_the_screen_button_class():
+    source = _read(APP_AUDIO_CAPTURE_PATH)
+    render_start = source.index("window.renderFloatingMicList = async function")
+    render_end = source.index("function updateMicListSelection()", render_start)
+    render = source[render_start:render_end]
+    # Sharing state is the hidden #screenButton's .active class; the row's
+    # summary and the browser panel's share button follow it through an
+    # observer that the panel disposes.
+    assert "screenShareStateObserver = new MutationObserver(refreshScreenShareState);" in render
+    refresh = _js_function_block(render, "refreshScreenShareState")
+    assert "refreshScreenSummary();" in refresh
+    assert "refreshBrowserShareButtonLabel();" in refresh
+    assert "attributeFilter: ['class']" in render
+    assert "screenShareStateObserver.disconnect();" in render
+    for name in ("refreshScreenSummary", "refreshBrowserShareButtonLabel"):
+        assert "setInterval" not in _js_function_block(render, name)
 
 
 def test_screen_share_start_is_single_flight_across_ui_entry_points():
@@ -560,6 +574,8 @@ const S = {{
   screenCaptureStreamLastUsed: 123,
   screenCaptureStreamIdleTimer: idleTimer,
 }};
+let scopeNotices = 0;
+const notifyScreenScopeChanged = () => {{ scopeNotices += 1; }};
 {remember_stream}
 {discard_start}
 
@@ -578,6 +594,8 @@ assert.strictEqual(S.screenCaptureStream, null);
 assert.strictEqual(S.screenCaptureStreamLastUsed, null);
 assert.strictEqual(S.screenCaptureStreamIdleTimer, null);
 assert.strictEqual(attempt.acquiredStream, null);
+// The cancelled pick was the cached stream: the backend hears the scope changed.
+assert.strictEqual(scopeNotices, 1);
 
 const proactiveTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const proactiveStream = {{
@@ -596,6 +614,7 @@ assert.strictEqual(discardCancelledScreenSharingStart(racedAttempt), true);
 assert.strictEqual(lateTrack.stopCalls, 1);
 assert.strictEqual(S.screenCaptureStream, proactiveStream, 'a concurrent proactive stream must be preserved');
 assert.strictEqual(proactiveTrack.stopCalls, 0);
+assert.strictEqual(scopeNotices, 1, 'a pick never cached changes no scope');
 
 const cachedTrack = {{ stopCalls: 0, stop() {{ this.stopCalls += 1; }} }};
 const cachedStream = {{
@@ -729,12 +748,12 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
     assert "const isActiveOrPending = isActive || isStartPending;" in toggle
     assert "detail: { active: !isActiveOrPending }" in toggle
 
-    inner_toggle = _js_function_block(audio_capture_source, "handleToggleClick")
+    inner_toggle = _js_function_block(audio_capture_source, "toggleScreenSharingFromPanel")
     assert inner_toggle.index("if (startPending") < inner_toggle.index(
-        "if (button._nekoShareBusy) return;"
+        "if (panelShareBusy) return;"
     )
-    assert "if (button._nekoShareCancelBusy) return;" in inner_toggle
-    assert "finishShareToggleOperation(cancelGeneration);" in inner_toggle
+    assert "if (panelShareCancelBusy) return;" in inner_toggle
+    assert "if (panelShareGeneration === cancelGeneration) {" in inner_toggle
     assert "await window.stopScreenSharing();" in inner_toggle
     assert "取消待处理启动失败" in inner_toggle
 
@@ -774,61 +793,6 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
     assert first_post_capture_guard < commit_stream
 
 
-def test_screen_share_toggle_has_blue_wave_and_four_point_sparkles():
-    source = _read(APP_AUDIO_CAPTURE_PATH)
-    styles = _js_function_block(source, "injectShareToggleStyles")
-
-    # The fill is clipped from the resting knob centre and settles on a blue background.
-    assert ".neko-share-toggle-btn .neko-share-toggle-wave" in styles
-    assert "clip-path:circle(0 at var(--neko-share-wave-x) 50%)" in styles
-    assert "clip-path:circle(var(--neko-share-wave-radius) at var(--neko-share-wave-x) 50%)" in styles
-    assert "#61ccff" in styles and "#44b7fe" in styles and "#269fe8" in styles
-    assert "#8a5ce8" not in source
-    assert "neko-share-toggle-goal" not in source
-    assert "neko-share-toggle-fill" not in source
-    assert "image-rendering:pixelated" not in source
-
-    # Stars start only after the wave completes and are removed after one pass.
-    fx = _js_function_block(source, "createShareWaveFx")
-    assert "SHARE_WAVE_FILL_MS" in fx
-    assert "setTimeout(startSparkles, SHARE_WAVE_FILL_MS)" in fx
-    assert "is-sparkling" in fx
-    assert "prefersReducedMotion" in fx
-    assert "setInterval" not in fx
-    sparkle_factory = _js_function_block(source, "createShareSparkleLayer")
-    assert "http://www.w3.org/2000/svg" in sparkle_factory
-    assert "M12 1.5C13.6 7.9" in sparkle_factory
-    assert "#00aeef" in sparkle_factory
-    assert "rgba(255,255,255,0.96)" in sparkle_factory
-
-    # The real toggle uses the wave/sparkle layers; stopping never replays activation.
-    toggle_factory = _js_function_block(source, "createScreenShareToggleButton")
-    assert "document.createElement('canvas')" not in toggle_factory
-    assert "neko-share-toggle-wave" in toggle_factory
-    assert "neko-share-toggle-knob" in toggle_factory
-    assert "waveFx.activate" in toggle_factory
-    assert "waveFx.deactivate" in toggle_factory
-    assert ".replay(" not in toggle_factory
-
-    # Full and inline variants keep matching knob positions and wave origins.
-    assert ".neko-share-toggle-btn.is-active .neko-share-toggle-knob{left:calc(100% - 36px);}" in styles
-    assert ".neko-share-toggle-btn.neko-share-toggle-mini" in styles
-    assert ".neko-share-toggle-mini.is-active .neko-share-toggle-knob{left:calc(100% - 21px);}" in styles
-    assert "--neko-share-wave-x:20px" in styles
-    assert "--neko-share-wave-x:12px" in styles
-    assert "--neko-share-wave-radius:148%" in styles
-    assert "--neko-share-wave-radius:116%" in styles
-    assert "prefers-reduced-motion:reduce" in styles
-
-    prune = _js_function_block(source, "pruneShareToggleButtons")
-    assert "btn._nekoShareFxCleanup()" in prune
-
-    # State remains sourced from the hidden #screenButton .active class.
-    assert "isScreenShareActive" in source
-    assert "MutationObserver" in source
-    assert "syncShareToggleButtons" in source
-
-
 def test_mic_main_action_matches_settings_chevron_and_hover_expands():
     source = _read(APP_AUDIO_CAPTURE_PATH)
     action_button = _js_function_block(source, "createMainActionButton")
@@ -863,9 +827,9 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
     assert "deferEnumeration: deferEnumeration" in screen_subwindow
     assert "retryOnFailure: true" in screen_subwindow
     assert "var micActionButton = createMainActionButton(\n                null," in source
-    assert "asrActionButton = createMainActionButton(\n                null," in source
-    assert "'voice-recognition'" in source
-    assert "openVoiceRecognitionSubwindow" in source
+    assert "var speakerActionButton = createMainActionButton(\n                null," in source
+    assert "'speaker-device'" in source
+    assert "openSpeakerDeviceSubwindow" in source
     subwindow = _js_function_block(source, "createMicSubwindow")
     assert "if (iconText) {" in subwindow
     assert "titleWrap.appendChild(icon);" in subwindow
@@ -877,12 +841,12 @@ def test_mic_main_action_matches_settings_chevron_and_hover_expands():
         "window.t ? window.t('buttons.screenShare') : 'Screen Share',\n"
         "                    null,"
     ) in source
-    voice_subwindow = _js_function_block(
-        source, "openVoiceRecognitionSubwindow"
+    # The remaining light panels are built by the same shared helper.
+    speaker_subwindow = _js_function_block(
+        source, "openSpeakerDeviceSubwindow"
     )
-    assert "createMicSubwindow(" in voice_subwindow
-    assert "panel._nekoMicSubwindowBody" in voice_subwindow
-    assert "panel.classList.add('neko-mic-voice-subwindow')" in voice_subwindow
+    assert "createMicSubwindow(" in speaker_subwindow
+    assert "panel._nekoMicSubwindowBody" in speaker_subwindow
 
 
 def test_mic_device_subwindow_retries_permission_when_device_cache_is_empty():

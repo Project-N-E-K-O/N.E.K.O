@@ -368,8 +368,8 @@
                 if (!opened) {
                     return false;
                 }
-                const screenShareToggle = popup.querySelector('[data-neko-screen-share-action="toggle"]');
-                if (!screenShareToggle && typeof window.renderFloatingMicList === 'function') {
+                const screenShareRow = popup.querySelector('[data-neko-mic-main-action-row="screen"]');
+                if (!screenShareRow && typeof window.renderFloatingMicList === 'function') {
                     await window.renderFloatingMicList(popup);
                 }
                 return true;

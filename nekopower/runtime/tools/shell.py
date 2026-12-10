@@ -31,7 +31,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config.native_runtime import env_for_user_programs
 from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.tools import procs
 from nekopower.runtime.tools.base import (
@@ -218,6 +217,11 @@ def render_promoted(job: Job, output: str, timeout_ms: int) -> str:
     command_output = COMMAND_OUTPUT.get()
     if command_output is not None:
         command_output.status = marker
+    from nekopower.runtime.tools.jobs import detect_interactive_stall
+
+    stall_warning = detect_interactive_stall(job)
+    if stall_warning:
+        return f"{body}{marker}\n{stall_warning}"
     return body + marker
 
 
@@ -274,6 +278,11 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         )
         workdir = resolve_workdir(args.get("workdir"))
         background = args.get("run_in_background") is True
+        duplicate = (
+            registry.find_duplicate_background(kind, command, str(workdir))
+            if background
+            else None
+        )
         registry.ensure_capacity()
         if call.cancelled():
             raise ToolAborted
@@ -291,9 +300,9 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             process = await procs.spawn(
                 shell_argv(kind, command),
                 cwd=str(workdir),
-                # The user's command, not a backend process: it does not get the
-                # single BLAS thread the backend defaults itself to.
-                env={**env_for_user_programs(), **ENV_OVERRIDES},
+                # The user's command, not a backend process: drop injected BLAS
+                # defaults and scrub internal N.E.K.O. control secrets.
+                env={**procs.env_for_task_agent_subprocess(), **ENV_OVERRIDES},
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -308,7 +317,7 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             await registry.wait(job, KILL_SETTLE_SECONDS, _detached(call))
             registry.remove(job)
 
-        job = registry.start(kind, command, process, foreground=not background)
+        job = registry.start(kind, command, process, foreground=not background, workdir=str(workdir))
         if call.cancelled():
             # The run was aborted while the process was being created. The abort
             # stopped the jobs it could see; this one did not exist yet.
@@ -320,7 +329,13 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         if background:
             if output is not None:
                 output.retained = True
-            return f"started background job {job.id}"
+            launched = f"started background job {job.id}"
+            if duplicate is not None:
+                launched += (
+                    f"\n[Warning: an identical background {kind} command is already running as {duplicate.id}; "
+                    "if this duplicate was unintentional, inspect it with job_output or stop one with job_kill.]"
+                )
+            return launched
 
         progress = _ProgressFeed(job, call)
         outcome = await registry.wait(job, timeout_ms / 1000, call, on_tick=progress.tick)

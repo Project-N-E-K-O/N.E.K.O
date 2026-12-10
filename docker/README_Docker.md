@@ -5,7 +5,7 @@
 ### 远程首次连接与社区账户
 
 远程网页/Windows Electron 首次输入实例 key，之后复用连接会话。默认允许明文 HTTP（`http://宿主地址:48911`、`DISABLE_SSL=1`、SSH 隧道），配对页会提示 key 与会话未加密；条件允许时优先 HTTPS（`https://宿主地址:48912`）。设置 `NEKO_REQUIRE_HTTPS=1` 可拒绝明文远程配对与凭证。浏览器只在 HTTPS 或 `localhost` 下允许麦克风，`http://IP` 访问时语音输入不可用。
-管理员运行 docker compose exec --user neko -w /app neko-main uv run python -m utils.instance_access
+管理员运行 docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access
 配置HTTPS public origin即声明外层TLS网关：80端口关闭或仅HTTPS重定向，不可转发同Host明文请求，私有HTTP upstream不能暴露；Host相等不代表请求已加密。
 取得持久化凭证；服务不在日志打印。多服务共享存储或设置同一 NEKO_INSTANCE_ACCESS_KEY。
 外置 nginx/NAS 鉴权可叠加。匿名账户查询/API/WS 拒绝，授权后账户响应不含 Linux 路径或社区令牌。
@@ -89,7 +89,6 @@ bash docker/nginx/test-render.sh
 |---------|------|--------|
 | `NEKO_MAIN_SERVER_PORT` | 主服务器端口 | `48911` |
 | `NEKO_MEMORY_SERVER_PORT` | 记忆服务器端口 | `48912` |
-| `NEKO_MONITOR_SERVER_PORT` | 监控服务器端口 | `48913` |
 | `NEKO_TOOL_SERVER_PORT` | 工具服务器端口 | `48915` |
 
 ### 方式二：配置文件（高级用户）
@@ -465,7 +464,6 @@ NEKO_ASSIST_API=qwen        # 辅助 API: qwen|openai|glm|step|silicon
 ```bash
 NEKO_MAIN_SERVER_PORT=48911
 NEKO_MEMORY_SERVER_PORT=48912
-NEKO_MONITOR_SERVER_PORT=48913
 NEKO_TOOL_SERVER_PORT=48915
 ```
 

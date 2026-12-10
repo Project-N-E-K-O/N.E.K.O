@@ -71,36 +71,39 @@ model until the plugin reloads or the tool is registered again. How to
 do that safely is in the "What Happens When main_server Restarts" section near
 the end of this page.
 
-The rest of this document explains the underlying HTTP contract and
-when you might need to reach for it directly.
+The rest of this document explains the underlying HTTP contract that the
+plugin server uses on your behalf.
+
+See [Writing for the character](./character-dialogue.md) for optional acknowledgments on foreground tools and for returning actual outcomes.
 
 ## Architecture
 
 There are two integration layers, stacked:
 
-### Layer 1 — Raw HTTP (universal)
+### Layer 1 — Plugin server to main_server over HTTP (internal)
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- The plugin **registers tools via HTTP** to main_server's
-  `LLMSessionManager.tool_registry`.
+- The plugin server **registers tools via HTTP** to main_server's
+  `LLMSessionManager.tool_registry`, sending its per-launch registration
+  credential.
 - When the LLM triggers a tool call, main_server **POSTs to the
-  plugin's `callback_url`**.
-- The plugin returns a JSON result, which main_server feeds back to the
-  LLM to continue generation.
+  `callback_url`**, a route on the plugin server.
+- The plugin server hands the call to the plugin over IPC and returns its
+  JSON result, which main_server feeds back to the LLM to continue
+  generation.
 
 This layer is documented in detail in the rest of this page. It is the
-host's internal contract: plugin code should not use it. Use it directly
-only from host-side code or an integration that runs outside the plugin
-process (for example, an external service registering tools from a
-non-NekoPluginBase context).
+host's internal contract: only the plugin server calls these endpoints,
+and other callers receive HTTP `403`. To give the model a tool, ship it
+as a plugin and use layer 2.
 
 ### Layer 2 — `@llm_tool` SDK helper (recommended for plugins)
 
@@ -129,14 +132,22 @@ same IPC trigger machinery used by regular `@plugin_entry`s.
 
 ## Registration Endpoints
 
+::: warning Plugin server only
+`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host`
+accept only requests from the plugin server, which sends its per-launch
+credential in the `X-Neko-Tool-Registration-Token` header. Other callers
+receive HTTP `403`. Plugins register tools with `@llm_tool` or
+`self.register_llm_tool(...)`. `GET /api/tools` needs no tool registration credential.
+:::
+
 ::: warning Not for plugin code
 A plugin process must not call `main_server` (or any other N.E.K.O
 server on localhost) directly, and must not start its own HTTP server to
 receive callbacks: ports and addresses differ per installation and per dev
 instance, these endpoints are internal and can change, and they bypass the
 SDK's permission checks. In a plugin, use `@llm_tool` or
-`self.register_llm_tool(...)`. The endpoints below are documented for
-host-side and external integrations.
+`self.register_llm_tool(...)`. The endpoints below document the plugin
+server's internal contract.
 :::
 
 All endpoints are mounted on `MAIN_SERVER_PORT` (default `48911`) and
@@ -171,7 +182,7 @@ loopback without forwarding headers).
     },
     "required": ["city"]
   },
-  "callback_url": "http://127.0.0.1:<plugin_port>/tool_invoke",
+  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
   "role": null,
   "source": "my_plugin",
   "timeout_seconds": 30
@@ -274,95 +285,7 @@ or pick another one.
 
 The `callback_url` may be any path on a loopback address. With
 `@llm_tool` the plugin server provides this route for you
-(`/api/llm-tools/callback/{plugin_id}/{tool_name}`); only an external
-integration that registers over raw HTTP needs its own server to receive
-it.
-
-## Full Lifecycle Pattern (raw HTTP, external integrations)
-
-This pattern is for an integration that runs outside a plugin process.
-The retry loop is part of this example: `@llm_tool` gives plugins
-registration, callback routing, and cleanup, but registers only once and
-does not retry.
-
-```python
-import asyncio
-import logging
-import os
-import httpx
-
-# Direct loopback without X-Forwarded-*/X-Real-IP/Forwarded headers; when NEKO_REQUIRE_HTTPS
-# is enabled, connect over HTTPS (plain http:// is accepted only under NEKO_BEHIND_PROXY
-# with outer TLS, a private unexposed upstream, and Host matching https:// NEKO_INSTANCE_PUBLIC_ORIGIN)
-MAIN_SERVER = "http://127.0.0.1:48911"
-MY_PORT = 9876
-TOOL_NAME = "get_weather"
-# Required only when NEKO_BEHIND_PROXY or NEKO_ACTIVITY_TRACKER_REMOTE is enabled
-INSTANCE_KEY = os.environ.get("NEKO_INSTANCE_ACCESS_KEY", "")
-
-async def register_with_retry():
-    """Call on plugin startup: register the tool once main_server is up,
-    retrying until accepted or rejected for missing/invalid credentials."""
-    payload = {
-        "name": TOOL_NAME,
-        "description": "Look up the weather in a given city",
-        "parameters": {
-            "type": "object",
-            "properties": {"city": {"type": "string"}},
-            "required": ["city"],
-        },
-        "callback_url": f"http://127.0.0.1:{MY_PORT}/tool_invoke",
-        "role": None,
-        "source": "my_plugin",
-        "timeout_seconds": 30,
-    }
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    async with httpx.AsyncClient(trust_env=False) as client:
-        while True:
-            try:
-                r = await client.post(f"{MAIN_SERVER}/api/tools/register",
-                                       json=payload, headers=headers, timeout=5)
-                if r.status_code in (401, 403):
-                    logging.error("Tool registration rejected with HTTP %s: %s", r.status_code, r.text)
-                    return
-                if r.is_success and r.json().get("ok"):
-                    return
-            except (httpx.ConnectError, httpx.TimeoutException):
-                pass  # main_server isn't up yet, try again later
-            await asyncio.sleep(2)
-
-async def unregister_on_shutdown() -> bool:
-    """Call before exit: unregister so the LLM doesn't hit a dead callback_url."""
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            r = await client.post(f"{MAIN_SERVER}/api/tools/unregister",
-                                  json={"name": TOOL_NAME, "role": None},
-                                  headers=headers)
-            if r.status_code in (401, 403):
-                logging.error("Tool unregistration rejected with HTTP %s: %s", r.status_code, r.text)
-                return False
-            if not r.is_success:
-                logging.error("Tool unregistration failed with HTTP %s: %s", r.status_code, r.text)
-                return False
-            data = r.json()
-            failed_roles = data.get("failed_roles") or []
-            if failed_roles:
-                logging.error("Tool unregistration failed for roles: %s", failed_roles)
-                return False
-            return True
-    except Exception:
-        return False  # main_server is down too — nothing we can do
-```
-
-Do not wire this into a `NekoPluginBase` plugin. Lifecycle methods run
-only when decorated with `@lifecycle(id=...)` (a plain `on_start` /
-`on_shutdown` method is never called); `startup` runs in its own
-`asyncio.run`, so a task created there with `asyncio.create_task` is
-cancelled as soon as `startup` returns; and a plugin process must not
-call `main_server` or host its own HTTP server (see the warning under
-Registration Endpoints). In a plugin, `@llm_tool` covers registration,
-callback routing, and cleanup.
+(`/api/llm-tools/callback/{plugin_id}/{tool_name}`).
 
 ## What Happens When main_server Restarts
 
@@ -391,18 +314,14 @@ later. If none matches yet (no character loaded, or the `role` character
 is not available), nothing is recorded and the tool does not appear later
 by itself: recover once the character is available.
 
-A raw HTTP integration running outside the plugin process must handle
-this itself:
-
-- **Integration outlives main_server** (more common): the external
-  process needs to detect the heartbeat / connection drop and
-  **re-register** when main_server comes back up. The simplest approach
-  is a background task in that process that periodically
-  `GET /api/tools?role=...` to verify the tool is still there, and
-  re-registers if not.
-- **Integration lifetime tied to main_server**: if the external process
-  runs `register_with_retry` when it starts and is restarted together
-  with main_server, registration happens naturally.
+main_server and the plugin server must hold the same tool registration
+credential. `uv run python launcher.py`, merged mode and Docker start the
+two together, so main_server restarts only together with the plugin
+server. If you run them as separate commands, restart both of them with a
+new pair of credential files (see CONTRIBUTING): a main_server restarted on
+its own holds a different credential, and the running plugin server's
+registrations receive HTTP `403` until it is restarted too. Reloading
+plugins does not change that.
 
 ## Switching Nekos
 
@@ -565,7 +484,9 @@ returns what `main_server` answered:
 | `cleanup` | `None`, or the unregister result of the cleanup after a failed register (below). | — |
 
 `error` codes: `rejected` (register: no role accepted, e.g. the name is
-owned by another source), `plugin_stopped` (register: the plugin was
+owned by another source), `in_development` (register: the plugin belongs to
+a workbench project in development, whose tools are not offered to the main
+dialogue; nothing was sent and `cleanup` is `None`), `plugin_stopped` (register: the plugin was
 stopped while the register was in flight; whatever `main_server` may have
 stored is withdrawn by its registration id on a best-effort basis, and if
 that fails it may remain until the plugin's next cleanup), `partial_failure` (unregister: some roles

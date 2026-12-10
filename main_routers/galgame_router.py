@@ -337,6 +337,7 @@ async def generate_galgame_options(request: Request):
             max_completion_tokens=GALGAME_OPTION_MAX_TOKENS,
             timeout=GALGAME_OPTION_TIMEOUT_SECONDS,
             provider_type=model_config.get('provider_type'),
+            api_protocol=model_config.get('api_protocol'),
         )
         async with llm:
             result = await asyncio.wait_for(

@@ -311,12 +311,23 @@
     }
 
     function buildStorageLocationCloseButton(onClick) {
-        var closeButton = createElement('button', 'storage-location-close', '×');
+        var closeButton = createElement('button', 'storage-location-close nk-winbtn nk-winbtn--close');
         closeButton.type = 'button';
         closeButton.setAttribute('aria-label', translate('common.close', '关闭'));
         closeButton.setAttribute('title', translate('common.close', '关闭'));
+        closeButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
         closeButton.addEventListener('click', onClick || requestHostWindowClose);
         return closeButton;
+    }
+
+    function buildTitleHeading(text) {
+        var row = createElement('div', 'storage-location-title-row');
+        var star = createElement('span', 'nk-star nk-star--mark nk-star--idle');
+        star.setAttribute('aria-hidden', 'true');
+        var heading = createElement('h2', 'storage-location-title', text);
+        row.appendChild(star);
+        row.appendChild(heading);
+        return { row: row, heading: heading };
     }
 
     function pathEquals(left, right) {
@@ -392,6 +403,16 @@
                 return translate('storage.pickFolderUnavailable', '当前系统目录选择器不可用，请手动输入路径。');
             case 'insufficient_space':
                 return translate('storage.blockingInsufficientSpace', '目标卷剩余空间不足，无法安全迁移。');
+            // Model migration uses stable codes; raw filesystem errors and
+            // internal ownership details never become page copy.
+            case 'model_workshop_busy':
+                return translate('storage.modelWorkshopBusy', '模型操作仍在进行，请等待完成后再迁移存储位置。');
+            case 'model_workshop_pending':
+                return translate('storage.modelWorkshopPending', '请先在当前存储位置处理未完成的模型安装，再重试迁移。');
+            case 'model_workshop_state_unreadable':
+                return translate('storage.modelWorkshopUnavailable', '无法确认模型安装状态，请检查当前存储位置并重启 N.E.K.O. 后重试。');
+            case 'model_workshop_root_conflict':
+                return translate('storage.modelWorkshopRootConflict', '所选位置会混用不同目录的模型和安装记录，请选择空文件夹。');
             case 'recovery_source_unavailable':
                 return translate('storage.recoverySourceUnavailable', '原始数据路径当前不可用。请先重连原路径，或显式切回推荐默认路径继续当前会话。');
             case 'restart_not_required':
@@ -1183,12 +1204,12 @@
     function buildCompletionNoticeCard() {
         if (state.completionCard) return state.completionCard;
 
-        var card = createElement('section', 'storage-location-completion-card');
+        var card = createElement('section', 'storage-location-completion-card nk nk-glass--sky nk-shell-enter');
         card.hidden = true;
         card.appendChild(buildStorageLocationCloseButton(dismissCompletionNotice));
 
         var title = createElement('h3', 'storage-location-panel-title', translate('storage.completionTitle', '存储迁移已完成'));
-        var pathList = createElement('div', 'storage-location-path-list storage-location-completion-path-list');
+        var pathList = createElement('div', 'storage-location-path-list storage-location-completion-path-list nk-card');
 
         var targetItem = buildInfoPathRow(translate('storage.targetLabel', '当前生效路径'), 'completionTarget', 'storage-location-completion-path-item');
         var retainedItem = buildInfoPathRow(translate('storage.retainedRoot', '旧数据目录'), 'completionRetained', 'storage-location-completion-path-item');
@@ -1211,13 +1232,14 @@
         skippedNote.hidden = true;
 
         var actions = createElement('div', 'storage-location-actions storage-location-completion-actions');
-        var cleanupButton = createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.cleanupRetainedRoot', '清理旧数据'));
+        var cleanupButton = createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary nk-btn--sm', translate('storage.cleanupRetainedRoot', '清理旧数据'));
         cleanupButton.type = 'button';
         cleanupButton.addEventListener('click', cleanupRetainedSourceRoot);
         actions.appendChild(cleanupButton);
 
-        var deferButton = createElement('button', 'storage-location-btn storage-location-completion-later', translate('storage.deferRetainedRootCleanup', '暂时不处理'));
+        var deferButton = createElement('button', 'storage-location-btn storage-location-completion-later nk-btn nk-btn--ghost nk-btn--sm', translate('storage.deferRetainedRootCleanup', '暂时不处理'));
         deferButton.type = 'button';
+        deferButton.setAttribute('data-nk-ghost-exit', 'true');
         deferButton.addEventListener('click', deferCompletionNoticeForSession);
         actions.appendChild(deferButton);
 
@@ -1888,7 +1910,7 @@
         var shell = createElement('div', 'storage-location-shell storage-location-shell--selection');
 
         var hero = createElement('div', 'storage-location-hero');
-        hero.appendChild(createElement('h2', 'storage-location-title', translate('storage.selectionTitle', '存储位置选择')));
+        hero.appendChild(buildTitleHeading(translate('storage.selectionTitle', '存储位置选择')).row);
         shell.appendChild(hero);
 
         var banner = createElement('div', 'storage-location-banner');
@@ -1898,7 +1920,7 @@
 
         var grid = createElement('div', 'storage-location-grid');
 
-        var pathsPanel = createElement('section', 'storage-location-panel storage-location-selection-panel');
+        var pathsPanel = createElement('section', 'storage-location-panel storage-location-selection-panel nk-card');
         var pathList = createElement('div', 'storage-location-path-list');
 
         pathList.appendChild(buildInfoPathRow(
@@ -1930,7 +1952,7 @@
         inputRow.appendChild(customInput);
 
         var pickFolderButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-btn--compact', translate('storage.pickFolder', '选择文件夹'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-btn--compact nk-btn nk-btn--secondary nk-btn--sm', translate('storage.pickFolder', '选择文件夹'))
         );
         pickFolderButton.type = 'button';
         pickFolderButton.addEventListener('click', pickOtherDirectory);
@@ -1945,7 +1967,7 @@
         var actions = createElement('div', 'storage-location-actions storage-location-selection-actions');
 
         var recommendedButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.useRecommended', '使用推荐路径'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('storage.useRecommended', '使用推荐路径'))
         );
         recommendedButton.type = 'button';
         recommendedButton.addEventListener('click', continueWithRecommendedPath);
@@ -1953,14 +1975,14 @@
         actions.appendChild(recommendedButton);
 
         var currentButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('storage.useCurrent', '保持当前路径'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('storage.useCurrent', '保持当前路径'))
         );
         currentButton.type = 'button';
         currentButton.addEventListener('click', continueWithCurrentPath);
         actions.appendChild(currentButton);
 
         var useOtherButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('storage.previewOther', '提交该位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('storage.previewOther', '提交该位置'))
         );
         useOtherButton.type = 'button';
         useOtherButton.addEventListener('click', useOtherPath);
@@ -1975,7 +1997,7 @@
         state.selectionStatus = selectionStatus;
         shell.appendChild(selectionStatus);
 
-        var previewPanel = createElement('section', 'storage-location-panel storage-location-preview-panel');
+        var previewPanel = createElement('section', 'storage-location-panel storage-location-preview-panel nk-card');
         previewPanel.hidden = true;
         state.previewPanel = previewPanel;
         var previewText = createElement('p', 'storage-location-note storage-location-preview-note');
@@ -2007,14 +2029,14 @@
 
         var previewActions = createElement('div', 'storage-location-restart-actions');
         var backButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary', translate('common.back', '返回重新选择'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary nk-btn nk-btn--secondary', translate('common.back', '返回重新选择'))
         );
         backButton.type = 'button';
         backButton.addEventListener('click', backToSelection);
         previewActions.appendChild(backButton);
 
         var confirmRestartButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary', translate('storage.confirmRestart', '确认并重启'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('storage.confirmRestart', '确认并重启'))
         );
         confirmRestartButton.type = 'button';
         confirmRestartButton.addEventListener('click', requestRestart);
@@ -2034,7 +2056,7 @@
         view.hidden = true;
 
         var shell = createElement('div', 'storage-location-shell storage-location-shell--intro');
-        var card = createElement('section', 'storage-location-intro-card');
+        var card = createElement('section', 'storage-location-intro-card nk-glass--sky');
         var artwork = createElement('div', 'storage-location-intro-art');
         var image = document.createElement('img');
         image.className = 'storage-location-intro-image';
@@ -2047,7 +2069,7 @@
         var content = createElement('div', 'storage-location-intro-content');
         var introText = createElement(
             'p',
-            'storage-location-intro-text',
+            'storage-location-intro-text nk-voice',
             translate(
                 'storage.selectionIntroBody',
                 '喵呜～人类注意啦！为了让你的角色、记忆和设定更安全，我们把数据搬到更稳的专属小窝啦！再也不怕目录乱跑、权限捣乱弄丢数据咯～你可以继续用原来的窝，也可以给她们选个新的小窝哦！'
@@ -2057,14 +2079,14 @@
 
         var actions = createElement('div', 'storage-location-actions storage-location-intro-actions');
         var useDedicatedButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--primary storage-location-intro-button storage-location-intro-button--primary', translate('storage.selectionIntroPickNew', '推荐存储位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--primary storage-location-intro-button storage-location-intro-button--primary nk-btn nk-btn--primary', translate('storage.selectionIntroPickNew', '推荐存储位置'))
         );
         useDedicatedButton.type = 'button';
         useDedicatedButton.addEventListener('click', continueWithCurrentPath);
         actions.appendChild(useDedicatedButton);
 
         var chooseOtherButton = registerActionButton(
-            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-intro-button storage-location-intro-button--secondary', translate('storage.selectionIntroUseCurrent', '其他位置'))
+            createElement('button', 'storage-location-btn storage-location-btn--secondary storage-location-intro-button storage-location-intro-button--secondary nk-btn nk-btn--secondary', translate('storage.selectionIntroUseCurrent', '其他位置'))
         );
         chooseOtherButton.type = 'button';
         chooseOtherButton.addEventListener('click', continueFromSelectionIntro);
@@ -2085,11 +2107,12 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        var loadingTitle = createElement('h2', 'storage-location-title', translate('storage.loadingTitle', '正在确认存储布局状态'));
+        var loadingHeading = buildTitleHeading(translate('storage.loadingTitle', '正在确认存储布局状态'));
+        var loadingTitle = loadingHeading.heading;
         var loadingSubtitle = createElement('p', 'storage-location-subtitle', translate('storage.loadingSubtitle', '主业务界面会在存储状态确认完成后再继续加载。'));
         state.loadingTitle = loadingTitle;
         state.loadingSubtitle = loadingSubtitle;
-        hero.appendChild(loadingTitle);
+        hero.appendChild(loadingHeading.row);
         hero.appendChild(loadingSubtitle);
         shell.appendChild(hero);
         shell.appendChild(createElement('div', 'storage-location-loader'));
@@ -2105,9 +2128,10 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        var maintenanceTitle = createElement('h2', 'storage-location-title', translate('storage.maintenanceTitle', '正在优化存储布局...'));
+        var maintenanceHeading = buildTitleHeading(translate('storage.maintenanceTitle', '正在优化存储布局...'));
+        var maintenanceTitle = maintenanceHeading.heading;
         var maintenanceSubtitle = createElement('p', 'storage-location-subtitle', translate('storage.maintenanceWaitingSubtitle', '正在关闭，数据会在关闭后迁移并自动重启。'));
-        var maintenanceProgress = createElement('section', 'storage-location-progress');
+        var maintenanceProgress = createElement('section', 'storage-location-progress nk-card');
         var progressMeta = createElement('div', 'storage-location-progress-meta');
         var progressLabel = createElement('div', 'storage-location-progress-label', translate('storage.progressWaitingShutdown', '正在关闭'));
         var progressValue = createElement('div', 'storage-location-progress-value', '14%');
@@ -2149,7 +2173,7 @@
         state.maintenanceProgressValue = progressValue;
         state.maintenanceProgressSteps = maintenanceStepItems;
 
-        hero.appendChild(maintenanceTitle);
+        hero.appendChild(maintenanceHeading.row);
         hero.appendChild(maintenanceSubtitle);
         shell.appendChild(hero);
         shell.appendChild(maintenanceProgress);
@@ -2165,14 +2189,14 @@
 
         var shell = createElement('div', 'storage-location-shell');
         var hero = createElement('div', 'storage-location-hero');
-        hero.appendChild(createElement('h2', 'storage-location-title', translate('storage.errorTitle', '暂时无法读取存储位置引导信息')));
+        hero.appendChild(buildTitleHeading(translate('storage.errorTitle', '暂时无法读取存储位置引导信息')).row);
         var errorText = createElement('p', 'storage-location-error-text');
         state.errorText = errorText;
         hero.appendChild(errorText);
         shell.appendChild(hero);
 
         var actions = createElement('div', 'storage-location-error-actions');
-        var retryButton = createElement('button', 'storage-location-btn storage-location-btn--primary', translate('common.retry', '重试'));
+        var retryButton = createElement('button', 'storage-location-btn storage-location-btn--primary nk-btn nk-btn--primary', translate('common.retry', '重试'));
         retryButton.type = 'button';
         retryButton.addEventListener('click', function () {
             beginSentinelFlow();
@@ -2192,7 +2216,7 @@
         overlay.id = 'storage-location-overlay';
         overlay.hidden = true;
 
-        var modal = createElement('div', 'storage-location-modal');
+        var modal = createElement('div', 'storage-location-modal nk nk-glass--ice nk-shell-enter nk-surface-enter');
         modal.setAttribute('role', 'dialog');
         modal.setAttribute('aria-modal', 'true');
         modal.setAttribute('aria-label', translate('storage.dialogLabel', '存储位置选择'));

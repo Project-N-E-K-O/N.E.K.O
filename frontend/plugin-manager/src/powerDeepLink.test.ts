@@ -1,0 +1,191 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Router } from 'vue-router'
+import { initPowerDeepLinkBridge, resolvePowerDeepLinkLocation } from './powerDeepLink'
+
+describe('powerDeepLink', () => {
+  const originalLocation = window.location
+
+  beforeEach(() => {
+    window.history.replaceState({}, '', '/ui/?yui_opener_origin=http%3A%2F%2F127.0.0.1%3A48911')
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    Object.defineProperty(window, 'opener', { configurable: true, value: null })
+    if (window.location !== originalLocation) {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+    }
+  })
+
+  it('validates commission and familiar deep links without tab collisions', () => {
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: 'c_8f3a12',
+      tab: 'diff',
+    })).toEqual({
+      path: '/familiars/commissions/c_8f3a12',
+      query: { tab: 'diff' },
+    })
+
+    // overview is default tab and omitted from query
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: 'c_8f3a12',
+      tab: 'overview',
+    })).toEqual({
+      path: '/familiars/commissions/c_8f3a12',
+      query: {},
+    })
+
+    // familiar route only allows FamiliarSpace tabs, ignoring commission-only tabs like diff
+    expect(resolvePowerDeepLinkLocation({
+      page: 'familiar',
+      project: 'my-web-app',
+      familiar: 'sess_01',
+      tab: 'diff',
+    })).toEqual({
+      path: '/familiars/space',
+      query: { project: 'my-web-app', familiar: 'sess_01' },
+    })
+
+    expect(resolvePowerDeepLinkLocation({
+      page: 'familiar',
+      project: 'my-web-app',
+      familiar: 'sess_01',
+      tab: 'activity',
+    })).toEqual({
+      path: '/familiars/space',
+      query: { project: 'my-web-app', familiar: 'sess_01', tab: 'activity' },
+    })
+
+    // rejects path traversal and dot segments in commission and project
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: '../etc/passwd',
+    })).toEqual({ path: '/familiars/commissions' })
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: '.',
+    })).toEqual({ path: '/familiars/commissions' })
+    expect(resolvePowerDeepLinkLocation({
+      page: 'commission',
+      commission: '..',
+    })).toEqual({ path: '/familiars/commissions' })
+
+    expect(resolvePowerDeepLinkLocation({
+      page: 'familiar',
+      project: '../secret',
+      familiar: 'sess_01',
+    })).toEqual({
+      path: '/familiars/space',
+      query: { familiar: 'sess_01' },
+    })
+  })
+
+  it('announces readiness to opener and navigates only on verified opener + origin messages', () => {
+    const postMessage = vi.fn()
+    const fakeOpener = { closed: false, postMessage } as unknown as Window
+    Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
+
+    const push = vi.fn().mockResolvedValue(undefined)
+    const router = { push } as unknown as Router
+    const teardown = initPowerDeepLinkBridge(router)
+
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://127.0.0.1:48911',
+    )
+
+    // Wrong source is ignored
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://127.0.0.1:48911',
+      source: window,
+      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c1', tab: 'plan' } },
+    }))
+    expect(push).not.toHaveBeenCalled()
+
+    // Wrong origin is ignored
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://evil.example',
+      source: fakeOpener,
+      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c1', tab: 'plan' } },
+    }))
+    expect(push).not.toHaveBeenCalled()
+
+    // Valid source + origin switches Vue Router in place
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://127.0.0.1:48911',
+      source: fakeOpener,
+      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_42', tab: 'plan' } },
+    }))
+    expect(push).toHaveBeenCalledWith({
+      path: '/familiars/commissions/c_42',
+      query: { tab: 'plan' },
+    })
+
+    teardown()
+  })
+
+  it('trusts IPv6 loopback [::1] opener origin from yui_opener_origin', () => {
+    window.history.replaceState({}, '', '/ui/?yui_opener_origin=http%3A%2F%2F%5B%3A%3A1%5D%3A48911')
+    const postMessage = vi.fn()
+    const fakeOpener = { closed: false, postMessage } as unknown as Window
+    Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
+
+    const push = vi.fn().mockResolvedValue(undefined)
+    const router = { push } as unknown as Router
+    const teardown = initPowerDeepLinkBridge(router)
+
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://[::1]:48911',
+    )
+
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'http://[::1]:48911',
+      source: fakeOpener,
+      data: { type: 'neko:navigate_power', ref: { page: 'commission', commission: 'c_v6', tab: 'trace' } },
+    }))
+    expect(push).toHaveBeenCalledWith({
+      path: '/familiars/commissions/c_v6',
+      query: { tab: 'trace' },
+    })
+    teardown()
+  })
+
+  it('announces unloading to trusted opener on pagehide and cleans up listeners on teardown', () => {
+    const postMessage = vi.fn()
+    const fakeOpener = { closed: false, postMessage } as unknown as Window
+    Object.defineProperty(window, 'opener', { configurable: true, value: fakeOpener })
+
+    const router = { push: vi.fn().mockResolvedValue(undefined) } as unknown as Router
+    const teardown = initPowerDeepLinkBridge(router)
+
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://127.0.0.1:48911',
+    )
+
+    window.dispatchEvent(new Event('pagehide'))
+    expect(postMessage).toHaveBeenCalledTimes(2)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_unloading' },
+      'http://127.0.0.1:48911',
+    )
+
+    const bfcacheRestore = new Event('pageshow')
+    Object.defineProperty(bfcacheRestore, 'persisted', { value: true })
+    window.dispatchEvent(bfcacheRestore)
+    expect(postMessage).toHaveBeenCalledTimes(3)
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { type: 'neko:power_dashboard_ready' },
+      'http://127.0.0.1:48911',
+    )
+
+    teardown()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(postMessage).toHaveBeenCalledTimes(3)
+  })
+})

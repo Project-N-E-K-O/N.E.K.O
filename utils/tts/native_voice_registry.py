@@ -31,7 +31,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlparse
+
+from utils.free_route import is_free_mainland_route, is_free_overseas_route
 
 if TYPE_CHECKING:
     from utils.config_manager import ConfigManager
@@ -253,51 +254,26 @@ def get_native_voice_catalog_for_ui(
     return provider.voice_catalog_for_ui()
 
 
-def _is_free_lanlan_domain_route(
-    core_api_type: str | None,
-    realtime_base_url: str | None,
-    domain: str,
-) -> bool:
-    raw_url = str(realtime_base_url or "").strip()
-    parsed = urlparse(raw_url if "://" in raw_url else f"//{raw_url}")
-    hostname = (parsed.hostname or "").lower()
-    return bool(
-        str(core_api_type or "").lower() == "free"
-        and (hostname == domain or hostname.endswith(f".{domain}"))
-    )
-
-
 def is_free_lanlan_app_route(
     core_api_type: str | None,
     realtime_base_url: str | None,
 ) -> bool:
-    """Whether this is the overseas free route hosted on lanlan.app.
+    """Whether this is the free service (by its type) on its overseas route.
 
-    The overseas free upstream is lanlan.app's Gemini proxy; available voices are the
+    The overseas free upstream is a Gemini proxy; available voices are the
     full Gemini set + the branded yui, so the "effective native voice provider" of
     this route is not the StepFun-based 'free' but 'free_intl' (see
-    _effective_native_provider_key). Host checks are centralized here instead of
-    leaking into cross-cutting files.
+    _effective_native_provider_key). Which route is read by utils.free_route.
     """
-
-    return _is_free_lanlan_domain_route(
-        core_api_type,
-        realtime_base_url,
-        "lanlan.app",
-    )
+    return is_free_overseas_route(str(core_api_type or "").lower() == "free", realtime_base_url)
 
 
 def is_free_lanlan_tech_route(
     core_api_type: str | None,
     realtime_base_url: str | None,
 ) -> bool:
-    """Whether this is the domestic StepFun-compatible free route."""
-
-    return _is_free_lanlan_domain_route(
-        core_api_type,
-        realtime_base_url,
-        "lanlan.tech",
-    )
+    """Whether this is the free service (by its type) on its mainland, StepFun-compatible route."""
+    return is_free_mainland_route(str(core_api_type or "").lower() == "free", realtime_base_url)
 
 
 def _effective_native_provider_key(
@@ -458,6 +434,7 @@ _BUILTIN_PROVIDER_MODULES: tuple[str, ...] = (
     "utils.tts.providers.gemini",
     "utils.tts.providers.stepfun",
     "utils.tts.providers.grok",
+    "utils.tts.providers.openai",
 )
 
 

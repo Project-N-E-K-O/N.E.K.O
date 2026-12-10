@@ -94,8 +94,14 @@ export const usePluginStore = defineStore('plugin', () => {
   // 防止请求堆积：正在进行的请求
   let pendingFetchStatus: Promise<PluginStatusRefreshResult> | null = null
   let latestStatusRefresh = { ticket: 0, applied: false }
+  type SummaryRefreshState =
+    | { seq: number; status: 'pending'; promise: Promise<void> }
+    | { seq: number; status: 'applied' }
+    | { seq: number; status: 'failed'; error: unknown }
+
   let pendingFetchSummaries: Promise<void> | null = null
   let pendingFetchSummariesLocale: string | null = null
+  let latestSummariesRefresh: SummaryRefreshState = { seq: 0, status: 'applied' }
   const pendingFetchDetails = new Map<string, Promise<void>>()
   let pendingPluginListRegistrySync: Promise<RegistrySyncResult> | null = null
   const pluginListRegistrySynced = ref(false)
@@ -190,6 +196,18 @@ export const usePluginStore = defineStore('plugin', () => {
 
   const pluginSummariesWithStatus = computed(() => pluginSummaries.value.map(withDisplayState))
 
+  async function settleSupersededSummary(seq: number, selfPromise: Promise<void>): Promise<void> {
+    const latest = latestSummariesRefresh
+    if (latest.seq <= seq) return
+    if (latest.status === 'pending' && latest.promise !== selfPromise) {
+      await latest.promise
+      return
+    }
+    if (latest.status === 'failed') {
+      throw latest.error ?? new Error('Plugin summaries refresh failed')
+    }
+  }
+
   async function fetchPluginSummaries(force = false, options: RegistrySyncOptions = {}) {
     const requestLocale = getLocale()
     if (!force && pendingFetchSummaries && pendingFetchSummariesLocale === requestLocale) {
@@ -199,32 +217,53 @@ export const usePluginStore = defineStore('plugin', () => {
     const statusTicket = ++statusReadSequence
     const savesBefore = autoStartSaveSeq
     pendingFetchSummariesLocale = requestLocale
-    pendingFetchSummaries = (async () => {
+    let settled = false
+    let request!: Promise<void>
+    request = (async () => {
+      let superseded = false
       try {
         const response = await getPluginSummaries(requestLocale, options.preserveMessagesOn404
           ? { preserveMessagesOn404: true }
           : undefined)
-        if (seq !== fetchSummariesSeq) return
-        const nextSummaries = (response.plugins || []).map((plugin) => {
-          const saved = confirmedAutoStart.get(plugin.id)
-          return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
-        })
-        // Removal also fences reads issued while this summary was in flight.
-        // Live plugins still use the original read ticket below.
-        prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
-        nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
-        pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
-        pluginSummarySnapshotLoaded.value = true
-        pluginSummaryFetchedAt.value = Date.now()
-        pluginSummaryFetchedLocale.value = requestLocale
+        if (seq !== fetchSummariesSeq) {
+          superseded = true
+        } else {
+          const nextSummaries = (response.plugins || []).map((plugin) => {
+            const saved = confirmedAutoStart.get(plugin.id)
+            return saved && saved.seq > savesBefore ? withConfirmedAutoStart(plugin, saved.value) : plugin
+          })
+          // Removal also fences reads issued while this summary was in flight.
+          // Live plugins still use the original read ticket below.
+          prunePluginCaches(new Set(nextSummaries.map(plugin => plugin.id)), ++statusReadSequence)
+          nextSummaries.forEach(plugin => recordMetadataStatus(plugin, statusTicket))
+          pluginSummaries.value = reconcilePluginSnapshot(pluginSummaries.value, nextSummaries)
+          pluginSummarySnapshotLoaded.value = true
+          pluginSummaryFetchedAt.value = Date.now()
+          pluginSummaryFetchedLocale.value = requestLocale
+          latestSummariesRefresh = { seq, status: 'applied' }
+        }
+      } catch (err) {
+        if (seq === fetchSummariesSeq) {
+          latestSummariesRefresh = { seq, status: 'failed', error: err }
+          throw err
+        }
+        superseded = true
       } finally {
+        settled = true
         if (seq === fetchSummariesSeq) {
           pendingFetchSummaries = null
           pendingFetchSummariesLocale = null
         }
       }
+      if (superseded) {
+        await settleSupersededSummary(seq, request)
+      }
     })()
-    return pendingFetchSummaries
+    if (!settled && seq === fetchSummariesSeq) {
+      pendingFetchSummaries = request
+      latestSummariesRefresh = { seq, status: 'pending', promise: request }
+    }
+    return request
   }
 
   async function ensurePluginSummaries(maxAgeMs = PLUGIN_SNAPSHOT_MAX_AGE) {
@@ -372,15 +411,31 @@ export const usePluginStore = defineStore('plugin', () => {
       ...Object.keys(pluginDetails.value), ...pendingFetchDetails.keys(),
     ])
     // Reads started before this reconciliation describe the previous install.
-    fetchSummariesSeq += 1
+    const syncSeq = ++fetchSummariesSeq
     pendingFetchSummaries = null
     pendingFetchSummariesLocale = null
     for (const id of loadedDetailIds) {
       invalidateDetail(id)
     }
     let summariesUpdated = false
+    const syncTask = refreshRegistrySummaries(options)
+    const syncCompletion = syncTask.then(
+      () => undefined,
+      (err) => {
+        if (fetchSummariesSeq === syncSeq) {
+          latestSummariesRefresh = { seq: syncSeq, status: 'failed', error: err }
+        }
+        throw err
+      },
+    )
+    // Prevent unhandled rejection on the derived promise when no superseded
+    // caller awaits it; callers that do await syncCompletion still observe errors.
+    syncCompletion.catch(() => {})
+    if (fetchSummariesSeq === syncSeq) {
+      latestSummariesRefresh = { seq: syncSeq, status: 'pending', promise: syncCompletion }
+    }
     try {
-      const result = await refreshRegistrySummaries(options)
+      const result = await syncTask
       summariesUpdated = true
       return result
     } finally {
@@ -477,9 +532,11 @@ export const usePluginStore = defineStore('plugin', () => {
     // 设置超时自动清理（仅对全量请求）
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     let finishTimeout: ((result: PluginStatusRefreshResult) => void) | null = null
+    let expired = false
     const seq = !pluginId ? ++fetchStatusSeq : 0
     if (!pluginId) {
       timeoutId = setTimeout(() => {
+        expired = true
         const superseded = seq !== fetchStatusSeq
         if (seq === fetchStatusSeq && pendingFetchStatus) {
           console.warn('[Plugin Store] fetchPluginStatus timeout, clearing pending request')
@@ -495,8 +552,7 @@ export const usePluginStore = defineStore('plugin', () => {
     const doFetch = async (): Promise<PluginStatusRefreshResult> => {
       try {
         const response = await getPluginStatus(pluginId)
-        // 忽略过期响应（仅对全量请求）
-        if (!pluginId && seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+        if (expired) return supersededStatusResult(statusTicket)
         if (pluginId) {
           // Before the staleness check: a running that lost the race to a newer
           // stop still ends older pending metadata (it only records a ticket).
@@ -507,11 +563,15 @@ export const usePluginStore = defineStore('plugin', () => {
             pluginStatuses.value = { ...pluginStatuses.value, [pluginId]: response as PluginStatusData }
           }
         } else {
-          const statuses = response as { plugins: Record<string, PluginStatusData> }
-          const incoming = statuses.plugins || {}
+          const incoming = (response as { plugins: Record<string, PluginStatusData> }).plugins || {}
+          // Record running observations even when a newer status request owns the snapshot.
+          for (const [id, status] of Object.entries(incoming)) {
+            noteRuntimeStatus(id, status, statusTicket)
+          }
+          if (seq !== fetchStatusSeq) return supersededStatusResult(statusTicket)
+
           const next = { ...pluginStatuses.value }
           for (const id of new Set([...Object.keys(next), ...Object.keys(incoming)])) {
-            noteRuntimeStatus(id, incoming[id], statusTicket)  // as above: before the staleness check
             if (statusTicket < (runtimeStatusTickets.get(id) ?? 0)) continue
             if (reportedStatus(incoming[id])) {
               runtimeStatusTickets.set(id, statusTicket)
@@ -719,6 +779,7 @@ export const usePluginStore = defineStore('plugin', () => {
     getPluginById,
     pluginListRegistrySynced,
     registryRevision,
+    pluginSummarySnapshotLoaded,
     pluginStatusSnapshotLoaded,
     // 操作
     fetchPluginSummaries,

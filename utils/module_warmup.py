@@ -78,11 +78,6 @@ MAIN_SERVER_WARMUP: tuple[str, ...] = (
     "pyncm_async",
     "bs4",
     "bilibili_api",
-    # Compiling 21 banned-topic templates (four with ~51KB regex source each) took
-    # 294-298ms. Previously at config/prompts/prompts_directives module scope, this occupied
-    # memory_server's eager import chain before port binding. After making it lazy,
-    # warm it here so first directive extraction need not wait.
-    "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
 )
 
 # Encoder-only warmup shared by memory_server and main_server on a dedicated daemon
@@ -98,7 +93,7 @@ TOKENIZER_WARMUP: tuple[str, ...] = (
 MEMORY_SERVER_WARMUP: tuple[str, ...] = TOKENIZER_WARMUP
 
 # Entry -> name of the gate deciding whether the current configuration needs it.
-# Entries absent here are always warmed: openai, the directive patterns, and
+# Entries absent here are always warmed: openai, and
 # pyncm_async / bs4, which chat song requests (/api/music/search and
 # /api/music/play/netease) import on the event loop whatever the proactive
 # settings say, and no switch turns that off.
@@ -292,7 +287,7 @@ def _needs_anthropic(cfg: WarmupConfig) -> bool:
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
 
     return any(
-        _is_anthropic_endpoint(slot.get("base_url"), slot.get("provider_type"))
+        _is_anthropic_endpoint(provider_type=slot.get("provider_type"), dialect=slot.get("api_protocol"))
         for slot in cfg.llm_slot_configs
     )
 
@@ -309,7 +304,9 @@ def _needs_gemini(cfg: WarmupConfig) -> bool:
     from utils.genai_route import is_native_genai_route
 
     return any(
-        is_native_genai_route(str(slot.get("model") or ""), str(slot.get("base_url") or ""))
+        is_native_genai_route(
+            str(slot.get("model") or ""), str(slot.get("base_url") or ""), dialect=slot.get("api_protocol"),
+        )
         for slot in cfg.llm_slot_configs
     )
 

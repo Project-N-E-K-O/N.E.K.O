@@ -1,32 +1,38 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createApp, nextTick } from 'vue'
 import { getByRole, queryByRole } from '@testing-library/dom'
 import { createPinia, setActivePinia } from 'pinia'
 import Sidebar from './Sidebar.vue'
-import { usePluginStore } from '@/stores/plugin'
+import { acquireSidebarGuideReveal } from '@/composables/useSidebarRuntimeState'
+import { pendingPluginUpdates } from './pluginUpdateSignal'
 
 /**
- * 侧栏的适配器子项是进适配器界面页（`adapter/:id/ui`）的唯一入口，所以它的 `to` 必须
- * 把插件 id 编码后再放进路径段：`#` 不编码会被 URL 解析器当成片段、`?` 当成查询、
- * `/` 直接让 `:id` 匹配不上，点下去就是空白页（详情页那条路早就编码过了）。
+ * The sidebar has the four entries (familiars, plugins, knowledge, settings) and the developer
+ * center below them. Which one is lit follows the page's entry (consoleNav.ts); the main program's
+ * guide moves its cursor onto the plugins entry by `data-yui-guide-id="sidebar-plugins"`.
  */
 
 vi.mock('@/i18n', () => ({
   getLocale: () => 'en-US',
   i18n: { global: { t: (key: string) => key, locale: { value: 'en-US' } } },
 }))
-const routeState = vi.hoisted(() => ({ path: '/' }))
-vi.mock('vue-router', () => ({ useRoute: () => routeState }))
+const route = vi.hoisted(() => ({ name: 'Home' as string, path: '/', query: {} as Record<string, string>, meta: { section: 'familiars' } as Record<string, unknown> }))
+const push = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+const getPluginSummaries = vi.hoisted(() => vi.fn(async () => ({ plugins: [], message: '' })))
+vi.mock('@/api/plugins', () => ({
+  getPlugins: vi.fn(), getPlugin: vi.fn(), getPluginSummaries, getPluginStatus: vi.fn(),
+  startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(),
+  refreshPluginsRegistry: vi.fn(), setPluginAutoStart: vi.fn(),
+}))
+const flash = vi.hoisted(() => vi.fn())
+vi.mock('@/motion/nkFlash', () => ({ nkFlash: flash }))
 
-/** 取某个标签对应那项路由链接的 `to`。 */
-function linkTo(container: HTMLElement, label: string): string | null {
-  const wrapper = Array.from(container.querySelectorAll<HTMLElement>('[data-to]')).find((element) =>
-    element.textContent?.includes(label),
-  )
-  return wrapper?.getAttribute('data-to') ?? null
+const goTo = (name: string, path: string, section: string, query: Record<string, string> = {}) => {
+  Object.assign(route, { name, path, query, meta: { section } })
 }
 
 async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () => void }> {
@@ -34,33 +40,8 @@ async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () 
   document.body.appendChild(container)
   const pinia = createPinia()
   setActivePinia(pinia)
-  const store = usePluginStore()
-  store.pluginSummaries = [
-    { id: 'adapter#demo', name: '哈希适配器', type: 'adapter', status: 'running', version: '1.0.0' },
-    { id: 'adapter?demo/next', name: '特殊适配器', type: 'adapter', status: 'running', version: '1.0.0' },
-    { id: 'adapter_demo', name: '普通适配器', type: 'adapter', status: 'running', version: '1.0.0' },
-    { id: 'study_companion', name: '普通插件', type: 'plugin', status: 'running', version: '1.0.0' },
-  ] as never
-
   const app = createApp(Sidebar)
   app.use(pinia)
-  app.config.globalProperties.$t = (key: string) => key
-  // router-link 的 `to` 不进 DOM（组件用了 custom + v-slot），所以换成把 to 暴露出来的桩。
-  app.component(
-    'router-link',
-    defineComponent({
-      props: { to: { type: [String, Object], required: true }, custom: Boolean },
-      setup(props, { slots }) {
-        return () =>
-          h(
-            'div',
-            { 'data-to': String(props.to) },
-            slots.default?.({ isActive: false, isExactActive: false, navigate: () => {} }),
-          )
-      },
-    }),
-  )
-  app.component('el-icon', defineComponent({ setup(_props, { slots }) { return () => h('span', slots.default?.()) } }))
   app.mount(container)
   for (let index = 0; index < 3; index += 1) {
     await Promise.resolve()
@@ -72,24 +53,125 @@ async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () 
 describe('Sidebar navigation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    routeState.path = '/'
+    goTo('Home', '/', 'familiars')
+    push.mockReset().mockImplementation(async (to: string) => {
+      // The pages the entries lead to, as the router would land on them.
+      const [path, query] = to.split('?')
+      const tab = new URLSearchParams(query ?? '').get('tab')
+      if (path === '/') goTo('Home', '/', 'familiars')
+      else if (path === '/plugins') goTo('PluginList', '/plugins', 'plugins')
+      else if (path === '/knowledge') goTo('KnowledgeManager', '/knowledge', 'knowledge')
+      else if (path === '/dev') goTo('DevCenter', '/dev', 'developer')
+      else if (path === '/familiars/runtime') goTo('FamiliarRuntime', path, 'settings', tab ? { tab } : {})
+    })
+    flash.mockReset()
     const saved = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
     })
   })
 
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); pendingPluginUpdates.value = 0 })
 
-  it('桌面侧栏可收起并恢复偏好，图标入口仍有名称', async () => {
+  it('has the four entries in order and the developer center apart below them', async () => {
+    const mounted = await mountSidebar()
+    const entries = [...mounted.container.querySelectorAll<HTMLElement>('.sidebar-nav .nav-item')].map((item) => item.dataset.section)
+    expect(entries).toEqual(['familiars', 'plugins', 'knowledge', 'settings'])
+    const foot = mounted.container.querySelector('.sidebar-foot')!
+    expect(getByRole(foot as HTMLElement, 'button', { name: 'nav.developer' }).dataset.section).toBe('developer')
+    // No customizing and no "More": four entries need neither.
+    expect(mounted.container.textContent).not.toContain('nav.customizeSidebar')
+    expect(mounted.container.textContent).not.toContain('nav.moreGroup')
+    mounted.unmount()
+  })
+
+  it('reads the plugins once at start: the plugins’ head counts them and the developer center lists the adapters', async () => {
+    getPluginSummaries.mockClear()
+    const mounted = await mountSidebar()
+    expect(getPluginSummaries).toHaveBeenCalledTimes(1)
+    mounted.unmount()
+  })
+
+  it('keeps the plugins entry where the main program’s guide looks for it', async () => {
+    const mounted = await mountSidebar()
+    const plugins = getByRole(mounted.container, 'button', { name: 'nav.pluginsSection' })
+    expect(plugins.getAttribute('data-yui-guide-id')).toBe('sidebar-plugins')
+    expect(mounted.container.querySelectorAll('[data-yui-guide-id]')).toHaveLength(1)
+    mounted.unmount()
+  })
+
+  it('lights the entry of the page shown, the pages opened from it included', async () => {
+    const cases: Array<[string, string, string, Record<string, string>, string]> = [
+      ['Home', '/', 'familiars', {}, 'nav.familiars'],
+      ['Commissions', '/familiars/commissions', 'familiars', {}, 'nav.familiars'],
+      ['CommissionDetail', '/familiars/commissions/c1', 'familiars', {}, 'nav.familiars'],
+      ['FamiliarRuntime', '/familiars/runtime', 'settings', { tab: 'cron' }, 'nav.familiars'],
+      ['PluginDetail', '/plugins/demo', 'plugins', {}, 'nav.pluginsSection'],
+      ['PrivacyOverview', '/plugins/_privacy', 'plugins', {}, 'nav.pluginsSection'],
+      ['FamiliarRuntime', '/familiars/runtime', 'settings', { tab: 'permissions' }, 'nav.settings'],
+      ['McpTools', '/familiars/mcp', 'settings', {}, 'nav.settings'],
+      ['Runs', '/runs', 'developer', {}, 'nav.developer'],
+      ['FamiliarRuntime', '/familiars/runtime', 'settings', {}, 'nav.developer'],
+      ['ModelApi', '/model-api', 'developer', {}, 'nav.developer'],
+    ]
+    for (const [name, path, section, query, lit] of cases) {
+      goTo(name, path, section, query)
+      const mounted = await mountSidebar()
+      const current = [...mounted.container.querySelectorAll('[aria-current="page"]')]
+      expect(current.map((item) => item.getAttribute('aria-label')), `${path} ${JSON.stringify(query)}`).toEqual([lit])
+      mounted.unmount()
+    }
+  })
+
+  it('leads to an entry’s first tab and lights it, without leaving a tab of the entry that is shown', async () => {
+    const mounted = await mountSidebar()
+    getByRole(mounted.container, 'button', { name: 'nav.settings' }).click()
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/familiars/runtime?tab=builtin'))
+    await vi.waitFor(() => expect(flash).toHaveBeenCalledTimes(1))
+    expect(flash.mock.calls[0][0].getAttribute('aria-label')).toBe('nav.settings')
+
+    // Already on one of the settings' tabs: nothing happens.
+    goTo('McpTools', '/familiars/mcp', 'settings')
+    push.mockClear()
+    getByRole(mounted.container, 'button', { name: 'nav.settings' }).click()
+    await nextTick()
+    expect(push).not.toHaveBeenCalled()
+
+    // From a plugin's own page, the plugins entry leads back to the list (no second lighting).
+    goTo('PluginDetail', '/plugins/demo', 'plugins')
+    flash.mockClear()
+    getByRole(mounted.container, 'button', { name: 'nav.pluginsSection' }).click()
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/plugins'))
+    await nextTick()
+    expect(flash).not.toHaveBeenCalled()
+
+    getByRole(mounted.container, 'button', { name: 'nav.developer' }).click()
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/dev'))
+    mounted.unmount()
+  })
+
+  it('does not light an entry the navigation never reached', async () => {
+    push.mockImplementation(async () => new Error('aborted'))
+    const mounted = await mountSidebar()
+    getByRole(mounted.container, 'button', { name: 'nav.knowledge' }).click()
+    await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/knowledge'))
+    await nextTick()
+    expect(flash).not.toHaveBeenCalled()
+    mounted.unmount()
+  })
+
+  it('collapses to an icon rail on the desktop and remembers it; the icons still have names', async () => {
     let mounted = await mountSidebar()
     const toggle = getByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' })
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     toggle.click()
     await nextTick()
     expect(getByRole(mounted.container, 'button', { name: 'nav.expandSidebar' }).getAttribute('aria-expanded')).toBe('false')
-    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('title')).toBe('nav.plugins')
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
+    expect(getByRole(mounted.container, 'button', { name: 'nav.pluginsSection' }).getAttribute('title')).toBe('nav.pluginsSection')
+    expect(getByRole(mounted.container, 'button', { name: 'nav.developer' }).getAttribute('title')).toBe('nav.developer')
     mounted.unmount()
 
     mounted = await mountSidebar()
@@ -97,23 +179,20 @@ describe('Sidebar navigation', () => {
     mounted.unmount()
   })
 
-  it('适配器分组可独立收起，隐藏的入口不在可访问树中', async () => {
+  it('shows the names while a guide points at the entries, then goes back to the rail', async () => {
     const mounted = await mountSidebar()
-    const toggle = getByRole(mounted.container, 'button', { name: 'nav.adapters' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    getByRole(mounted.container, 'button', { name: '哈希适配器' }).focus()
-    toggle.click()
+    getByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' }).click()
     await nextTick()
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(queryByRole(mounted.container, 'button', { name: '哈希适配器' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
-    toggle.click()
+    const release = acquireSidebarGuideReveal()
     await nextTick()
-    expect(getByRole(mounted.container, 'button', { name: '哈希适配器' })).toBeTruthy()
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(false)
+    release()
+    await nextTick()
+    expect(mounted.container.querySelector('.sidebar')!.classList.contains('sidebar--collapsed')).toBe(true)
     mounted.unmount()
   })
 
-  it('窄屏自动使用图标导航，返回桌面保留原展开偏好并安置焦点', async () => {
+  it('uses the icon rail in a narrow window, keeps the desktop choice and moves focus off the handle', async () => {
     const media = new EventTarget() as MediaQueryList
     Object.defineProperty(media, 'matches', { value: false, writable: true })
     vi.spyOn(window, 'matchMedia').mockReturnValue(media)
@@ -124,8 +203,8 @@ describe('Sidebar navigation', () => {
     await nextTick()
     expect(queryByRole(mounted.container, 'button', { name: 'nav.expandSidebar' })).toBeNull()
     expect(queryByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' })).toBeNull()
-    expect(getByRole(mounted.container, 'button', { name: 'power.nav.home' }).getAttribute('title')).toBe('power.nav.home')
-    expect(document.activeElement).toBe(getByRole(mounted.container, 'button', { name: 'power.nav.home' }))
+    expect(getByRole(mounted.container, 'button', { name: 'nav.familiars' }).getAttribute('title')).toBe('nav.familiars')
+    expect(document.activeElement).toBe(getByRole(mounted.container, 'button', { name: 'nav.familiars' }))
     Object.assign(media, { matches: false })
     media.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
     await nextTick()
@@ -133,7 +212,7 @@ describe('Sidebar navigation', () => {
     mounted.unmount()
   })
 
-  it('存储被拒绝时仍可展开收起和访问原导航', async () => {
+  it('still collapses and expands when storage is refused', async () => {
     vi.stubGlobal('localStorage', {
       getItem: () => { throw new DOMException('Access denied', 'SecurityError') },
       setItem: () => { throw new DOMException('Access denied', 'SecurityError') },
@@ -148,75 +227,22 @@ describe('Sidebar navigation', () => {
     mounted.unmount()
   })
 
-  it('保留主入口顺序与路径，折叠后详情页仍标记插件管理为当前页', async () => {
-    routeState.path = '/plugins/demo'
+  it('puts a small dot on the plugins entry while updates wait, and says so to a screen reader', async () => {
     const mounted = await mountSidebar()
-    expect(Array.from(mounted.container.querySelectorAll('[data-to]')).slice(0, 13).map((element) => element.getAttribute('data-to'))).toEqual([
-      '/', '/familiars/space', '/familiars/commissions', '/familiars/runtime', '/familiars/mcp',
-      '/plugins', '/plugins/_overview', '/plugins/_privacy', '/plugins/_forge', '/knowledge', '/model-api', '/runs', '/logs/_server',
-    ])
-    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBe('page')
-    getByRole(mounted.container, 'button', { name: 'nav.collapseSidebar' }).click()
+    const plugins = () => mounted.container.querySelector<HTMLElement>('.nav-item[data-section="plugins"]')!
+    expect(plugins().querySelector('[data-testid="nav-updates-dot"]')).toBeNull()
+    expect(plugins().getAttribute('aria-label')).toBe('nav.pluginsSection')
+
+    pendingPluginUpdates.value = 2
     await nextTick()
-    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('data-yui-guide-id')).toBe('sidebar-plugins')
-    mounted.unmount()
-  })
+    expect(plugins().querySelector('[data-testid="nav-updates-dot"]')).not.toBeNull()
+    expect(plugins().getAttribute('aria-label')).toBe('nav.pluginsSection · console.pluginsHaveUpdates')
+    expect(mounted.container.querySelectorAll('[data-testid="nav-updates-dot"]')).toHaveLength(1)
 
-  it('插件下面的子项是当前页时，「插件管理」本身不标成当前页', async () => {
-    routeState.path = '/plugins/_overview'
-    const mounted = await mountSidebar()
-    expect(getByRole(mounted.container, 'button', { name: 'power.nav.overview' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(mounted.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBeNull()
-    expect(getByRole(mounted.container, 'button', { name: 'authoring.title' }).getAttribute('aria-current')).toBeNull()
-    expect(getByRole(mounted.container, 'button', { name: 'power.nav.overview' }).getAttribute('data-yui-guide-id')).toBe('sidebar-dashboard')
-    mounted.unmount()
-
-    routeState.path = '/plugins/_privacy'
-    const privacy = await mountSidebar()
-    expect(getByRole(privacy.container, 'button', { name: 'nav.privacy' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(privacy.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBeNull()
-    privacy.unmount()
-
-    // 插件自己的 id 可以以下划线开头：它的详情页仍算在「插件管理」下面。
-    routeState.path = '/plugins/_demo'
-    const detail = await mountSidebar()
-    expect(getByRole(detail.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(detail.container, 'button', { name: 'power.nav.overview' }).getAttribute('aria-current')).toBeNull()
-    detail.unmount()
-
-    // 首页只在根路径上是当前页；使魔空间不因为别的 /familiars 路径被标上。
-    routeState.path = '/familiars/runtime'
-    const other = await mountSidebar()
-    expect(getByRole(other.container, 'button', { name: 'power.nav.runtime' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(other.container, 'button', { name: 'power.nav.space' }).getAttribute('aria-current')).toBeNull()
-    expect(getByRole(other.container, 'button', { name: 'power.nav.home' }).getAttribute('aria-current')).toBeNull()
-    other.unmount()
-
-    // 「委托」「MCP 工具」各是自己的页面：不把上面那一项也标成当前页。
-    routeState.path = '/familiars/mcp'
-    const mcp = await mountSidebar()
-    expect(getByRole(mcp.container, 'button', { name: 'power.nav.mcp' }).getAttribute('aria-current')).toBe('page')
-    expect(getByRole(mcp.container, 'button', { name: 'power.nav.runtime' }).getAttribute('aria-current')).toBeNull()
-    expect(getByRole(mcp.container, 'button', { name: 'power.nav.commissions' }).getAttribute('aria-current')).toBeNull()
-    mcp.unmount()
-  })
-
-  it('适配器子项的 id 编码后再进路径段，普通 id 不受影响', async () => {
-    const mounted = await mountSidebar()
-
-    expect(linkTo(mounted.container, '哈希适配器'), '带 # 的 id 没编码，点下去会被当成 URL 片段').toBe(
-      '/adapter/adapter%23demo/ui',
-    )
-    expect(linkTo(mounted.container, '普通适配器')).toBe('/adapter/adapter_demo/ui')
-    expect(linkTo(mounted.container, '特殊适配器')).toBe('/adapter/adapter%3Fdemo%2Fnext/ui')
-    mounted.unmount()
-  })
-
-  it('非 adapter 类型的插件不进适配器分组', async () => {
-    const mounted = await mountSidebar()
-
-    expect(linkTo(mounted.container, '普通插件')).toBeNull()
+    pendingPluginUpdates.value = 0
+    await nextTick()
+    expect(plugins().querySelector('[data-testid="nav-updates-dot"]')).toBeNull()
     mounted.unmount()
   })
 })
+

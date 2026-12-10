@@ -1,5 +1,7 @@
 # Public Knowledge
 
+> **Status: current contract.** Describes the knowledge subsystem on `main`; the module ownership table was checked against the code on 2026-12-03.
+
 Public knowledge is reference material the user imports as packs: meme explanations, setting notes, encyclopedia-style entries, dialogue or writing examples. It is not memory. Nothing in it is about the user or a character, and nothing the user says is ever written into it.
 
 ## Principle: data isolation, process co-location
@@ -57,7 +59,10 @@ to that owner; they do not clone its registry, model, locks, queues or snapshots
 
 | Module | Responsibility | Ownership boundary |
 | --- | --- | --- |
-| `services/knowledge/service.py` | Startup/recovery, source/import/export admission, removal, policy writes, registry/SQLite commit and rollback, management reads | Owns the shared write lock, registry and vector publication, model state, worker pools, query embedding admission, query leases and background task lifetimes |
+| `services/knowledge/service.py` — `KnowledgeService` | Construction, start/stop, startup recovery and reconciliation, job persistence, the shared lock helper and registry record updates; composes the three mixins below | Owns the shared write lock, registry and vector publication, model state, worker pools, query embedding admission, query leases and background task lifetimes |
+| `services/knowledge/_service_packs.py` — `_KnowledgePacksMixin` | Pack policy switches, pack/subscription/source removal, source preview/commit/restore, export and import entry methods | Methods of `KnowledgeService`; state stays on the service instance |
+| `services/knowledge/_service_jobs.py` — `_KnowledgeJobsMixin` | Import/export admission, staging, the job loop and job lifecycle (cancel, discard, retry), commit/rollback checks, subscription state | Methods of `KnowledgeService`; state stays on the service instance |
+| `services/knowledge/_service_vectors.py` — `_KnowledgeVectorsMixin` | Vector snapshot publication and refresh, replanning, query/turn-context entry points, query leases, entry/pack listings and status | Methods of `KnowledgeService`; state stays on the service instance |
 | `services/knowledge/querying.py` — `QueryEngine` | Tool lookup/sample and passive turn context, candidate filtering, fusion and rendering | Uses the service's query lease and current snapshots; thresholds and query budgets live here |
 | `services/knowledge/indexing.py` — `VectorIndexer` | Background batches and duty pauses, retained archive seeds and vector refresh orchestration | Scheduling constants live here; the service publishes matrix/key pairs, registers the single refresh task, validates model compatibility and coordinates transactional replanning/capacity |
 | `services/knowledge/exports.py` — `ExportManager` | Export format and frozen job identity, snapshot validation, publication, download and explicit export deletion | Submits jobs to runtime-owned admission/queueing; publication keeps the original cancellation gate, persistence and reference accounting |
@@ -65,7 +70,9 @@ to that owner; they do not clone its registry, model, locks, queues or snapshots
 | `services/knowledge/pack_files.py` | Bounded canonical-pack reads, file identity and verified history copies | Callers retain path selection, locking and retention decisions |
 | `services/knowledge/importing/commit_policy.py` | Pure construction of the next pack registry record, including disclosure defaults and retained user choices | Receives the checked pack/job, previous record and time; performs no IO, admission or publication |
 
-Import, source removal and startup recovery deliberately remain together where
+Since PR #4218 the `KnowledgeService` methods are spread over `service.py` and
+the three `_service_*.py` mixin modules; this was a file split with no behavior
+change, and the mixins are not separate objects. Import, source removal and startup recovery deliberately remain together where
 they coordinate one registry/SQLite transaction. Splitting these writes into
 independent managers would obscure arrival ordering, shared capacity and rollback.
 The query thread lease and detached writer tracking also stay with the runtime
@@ -79,7 +86,7 @@ is not evaluated before simpler limits pass. The record policy receives
 writes, SQLite replacement, registry persistence, the cancellation gate and
 rollback remain visible together in the commit orchestrator.
 
-Queries capture the matrix and calibration key as one non-yielding pair through
+Queries capture the matrix and its generation as one non-yielding pair through
 the runtime, then apply the existing resource compatibility check. They request
 embedding work only after candidate eligibility; the runtime owns the bounded
 task set and result/discard callbacks, including embeddings that outlive a query
@@ -154,7 +161,12 @@ A schema-v1 pack is UTF-8 JSON with exactly `schema_version`, `pack_id`, `materi
 
 Schema-v1 JSON remains the canonical text format. The current product archive is
 a v2 ZIP with declared model/resource identity and reusable vectors; incompatible
-vectors fall back to local indexing. Source import, history, export and sharing
+vectors fall back to local indexing. Packaged vectors use vector processing
+version v2: cards embedded behind the model's `Document: ` prefix, under the
+prefixed model id memory uses (searches and the calibration probes use
+`Query: `). Version-1 packages (no prefixes, the model id without its marker)
+still install: their text is used and their vectors are recomputed locally.
+Exports carry v2 only. Source import, history, export and sharing
 contracts are specified in [the unified knowledge design](/design/personal-knowledge-base-and-pack-sharing).
 
 Limits: 10 MiB per pack file, 5,000 entries and 10,000 chunks per pack, 20,000 entries, 20,000 chunks and 64 MiB of pack files in total.
@@ -169,7 +181,7 @@ global switch defaults to on.
 
 - **Import** validates the pack, checks capacity and stages it; a single job runner then writes the raw file, replaces the pack's rows in one transaction and updates the registry, in an order that a crash at any point converges on startup. Vectors of unchanged chunks are carried over when a pack is updated.
 - **Indexing** embeds pending chunks of packs with local vectors enabled, in small batches (4 chunks), and only while the `EmbeddingService` is ready. After each batch, including one whose chunks all failed, it pauses at least three times as long as the batch took (`INDEX_TARGET_DUTY` = 25%), so background indexing is busy at most a quarter of the time; inference itself may use several threads while it runs. The measured time is wall-clock (waiting for the shared model, a laptop sleeping mid-batch), so the pause is capped at 30 seconds. New vectors become searchable when the snapshot is reloaded: once the backlog drains, and during a long backfill at least every `VECTOR_REFRESH_SECONDS` (60 s), since an indexing round ends when that reload is due. It never asks the service to load; until it is ready (or if it is disabled on this hardware) knowledge stays BM25-only.
-- **Retrieval** fuses an exact title / alias / recognition match, BM25 over CJK bigrams and Latin words, and cosine similarity, with reciprocal-rank fusion. Each signal must clear its own bar (token coverage for BM25, a similarity floor for vectors), so an unrelated question returns nothing. Every query has a time budget; when query embedding is too slow, the lookup proceeds on BM25.
+- **Retrieval** fuses an exact title / alias / recognition match, BM25 over CJK bigrams and Latin words, and cosine similarity, with reciprocal-rank fusion. Each signal must clear its own bar (token coverage for BM25, a similarity floor for vectors), so an unrelated question returns nothing. Every query has a time budget; when query embedding is too slow, the lookup proceeds on BM25. Cards are embedded as packs ship them, with no input prefix; what searches them (the user's message, a tool query and the calibration probes) takes the model's `Query: ` form (`embed_query` / `embed_queries` of the knowledge adapter), so a short line and the same line with a final full stop score alike. The probes always share the message's form: the bars are only valid in the space the message is scored in.
 
 ## Model-facing output
 
@@ -201,9 +213,9 @@ The subscription's lifecycle after that belongs to the Memory Server, which owns
 Before a text reply (typed, or transcribed by the independent ASR), Main asks the Memory Server for material related to what the user just said and shows it to that reply's requests. Realtime voice, greetings, proactive turns, agent callbacks, games and visits do not run it; there the model has only its tools.
 
 - **Interface** (`main_logic/core/turn_context.py`, `main_logic/turn_context.py`): every provider starts as soon as the turn's words are known and is collected right before the reply is sent, under one shared budget (`TURN_CONTEXT_BUDGET_SECONDS`, 1 s) counted from the start. A provider not back by then is dropped. A turn superseded meanwhile (a newer message rotated the speech id, the session changed, the voice route left Core) drops what came back.
-- **Knowledge and corpus** (`POST /internal/knowledge/turn_context`, `services/knowledge/passive.py`): only packs whose own switch is on take part, under the global switch. Per material type, at most two cards, each within 400 tokens: a card the message names (title, alias or recognition phrase; names under two CJK characters or three letters only as the whole message); a top keyword candidate whose cosine clears the dual bar; or the single best vector match, above a higher bar and leading the next match. A keyword match alone never qualifies. The service keeps no session state: Main sends the cards the session still carries as `exclude_card_ids`.
-- **Memories** (`POST /internal/memory/{name}/turn_context`, `memory/turn_context.py`): the pool is what the system prompt does not already hold (facts minus those written this session, archived facts, reflections and persona entries the render leaves out of its budget), private scope only. At most two: a shared rare term, keywords and meaning agreeing, or up to two clear vector leaders; without vectors, a very high keyword bar. Switched by the conversation setting `autoMemoryRecallEnabled` (on by default).
-- **Calibration** (`utils/semantic_calibration.py`): vector bars are never fixed cosines, since the embedding model and its width change with the machine. Small-talk probe sentences (`TURN_CONTEXT_CALIBRATION_PROBES`) are embedded once per model; a bar sits a margin above what small talk scores against the material, never below the matching tool's own threshold. Until the calibration exists, only name, rare-term and keyword evidence applies.
+- **Knowledge and corpus** (`POST /internal/knowledge/turn_context`, `services/knowledge/passive.py`): only packs whose own switch is on take part, under the global switch. Per material type, at most two cards, each within 400 tokens: a card the message names (title, alias or recognition phrase; names under two CJK characters or three letters only as the whole message); a top keyword candidate of its pack whose cosine clears the pack's dual bar; a card that shares at least two rare passages with the message (three consecutive CJK characters or a word of at least four letters, held by at most two enabled cards of that material type, never a fragment of the small-talk probes) and whose cosine reaches its pack's small-talk median; or the single best vector match of its pack, above a higher bar and leading the pack's next match. A keyword match alone never qualifies. Keyword order, vector leaders and bars are all taken pack by pack, so one pack's many close cards never push another pack's card out. The service keeps no session state: Main sends the cards the session still carries as `exclude_card_ids`.
+- **Memories** (`POST /internal/memory/{name}/turn_context`, `memory/turn_context.py`): the pool is what the system prompt does not already hold (facts minus those written this session, archived facts, reflections and persona entries the render leaves out of its budget), private scope only. At most two: a shared rare term (whose memory also reaches the small-talk median below, or shares a second rare term without vectors), keywords and meaning agreeing, or up to two clear vector leaders; without vectors, a very high keyword bar. Switched by the conversation setting `autoMemoryRecallEnabled` (on by default).
+- **Calibration** (`utils/semantic_calibration.py`): vector bars are never fixed cosines, since the embedding model and its width change with the machine. Small-talk probe sentences (`TURN_CONTEXT_CALIBRATION_PROBES`) are embedded once per model; a bar sits a margin above what small talk scores against the material, never below the matching tool's own threshold. Knowledge and corpus are measured one pack at a time (`Calibration.backgrounds`): small talk scores far higher against a pack of colloquial lines than against a manual, and bars shared by every enabled pack kept the manual's cards out. A pack's background is computed in the background, one pack after another, and kept for as long as the model, its resources and that pack's rows in the vector snapshot stay the same, so a snapshot reload while another pack is being indexed costs nothing. The exceptions are the memory rare-term route and the knowledge rare-passage route: the shared text is already the evidence, so the bar is only the median of the probes' best cosines against the pool or pack (still never below the tool's threshold). Until the calibration exists, only name, rare-term and keyword evidence applies to memories, and only names to a pack.
 - **Where it goes** (`main_logic/omni_offline_client/_turn_context.py`): two user-role messages after the user's message, never in history, memory, chat records or the plugin bus. The turn block (corpus, memories) rides that turn's requests only. The knowledge block stays beside the history, spliced back after its user message in every later request of the session, so the request prefix grows turn by turn and prompt caches keep hitting; it is kept only once the provider answered its turn, goes when the session is renewed or its message leaves the history, and the oldest is dropped past `TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS`. A card still carried is not sent again.
 - **Safety**: every card and memory line goes through `utils/prompt_fence.py` (chat markup stripped to a fixed point, `=` runs shortened) before Main wraps it in paired frames.
 

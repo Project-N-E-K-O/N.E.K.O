@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/zh-TW'
 import marketFeedbackMessages from '../market-feedback/zh-TW'
 import authoringMessages from '../authoring/zh-TW'
 import powerMessages from '../power/zh-TW'
+import pythonPackageMessages from '../python-packages/zh-TW'
 
 /**
  * 繁體中文語言包
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: '暫無資料',
     unknown: '未知',
     nA: 'N/A',
-    chooseTheme: '選擇主題',
-    lightModeNeko: '淺色模式（N.E.K.O）',
-    lightModePaper: '淺色模式（宣紙）',
-    darkModeNeko: '深色模式（N.E.K.O）',
-    darkModeGraphite: '深色模式（石墨）',
+    switchToLight: '切換到晴窗',
+    switchToDark: '切換到星輝',
     logoutConfirmTitle: '提示',
     disconnected: '伺服器已斷開連線',
     languageAuto: '自動'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: '收合側邊欄',
     expandSidebar: '展開側邊欄',
-    dashboard: '儀表板',
+    familiars: '使魔',
+    pluginsSection: '外掛',
+    settings: '設定',
+    developer: '開發者中心',
     plugins: '外掛管理',
     privacy: '隱私',
-    metrics: '效能指標',
-    logs: '日誌',
     runs: '執行記錄',
     serverLogs: '伺服器日誌',
-    adapters: '適配器',
     adapterUI: '適配器介面',
-    packageManager: '包管理',
+    packageManager: '外掛打包',
     market: '外掛市集',
     knowledge: "知識庫",
+  },
+  console: {
+    now: '現在',
+    rules: '守則與經驗',
+    installed: '已安裝',
+    marketTab: '市集',
+    privacyTab: '權限總覽',
+    powerOn: '開著',
+    powerOff: '關著',
+    familiarsStatus: '它們替你辦事，拿不準的會來問你',
+    familiarsStatusOff: '喵能力關著，大家都在睡覺',
+    pluginsStatus: '已安裝 {count} 個，{running} 個執行中',
+    pluginsStatusFailed: '已安裝 {count} 個，{running} 個執行中，{failed} 個出錯停下了',
+    pluginsHaveUpdates: '有外掛可以更新',
+    knowledgeStatus: '她聊天時能翻的資料',
+    settingsStatus: '使魔和外掛怎麼做事',
+    developerStatus: '面向外掛開發與問題診斷',
   },
   knowledge: {
     title: "知識庫",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: '開啟後，文字聊天（含語音轉文字）聊到這個包裡的內容時，會自動參考它，不用模型自己去查。',
     remove: '移除',
     removeConfirm: '確定移除資料包 {name} 嗎？其中 {count} 筆詞條將被刪除。',
+    removeBrokenConfirm: '確定移除暫不可用的資料包 {name} 嗎？其中保留的詞條將從知識庫移除，原始文件和版本歷史仍會保留。',
     removed: '已移除 {name}',
     brokenTag: '暫時無法使用',
     brokenHint: '資料包暫時無法使用，請檢查原始檔案和知識庫容量後重新匯入。',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "向量已就緒，可以匯出",
     exportAutoVersionHint: "版本由系統自動管理，無需填寫。",
     exportHistoryTitle: "已匯出的資料包",
+    retainedExportsHint: "匯出檔案會獨立保留。即使原知識包已移除，仍可在這裡下載、發佈至市集或刪除匯出。",
     exportEmpty: "匯出完成後，可在此下載或發布到市場。",
     exportCompleted: "已匯出",
     exportTime: "匯出時間",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "{name} 匯出失敗：{reason}",
     exportCancelled: "{name} 的匯出已取消",
     publishMarket: "發布到市場",
+    loginToMarket: "登入市場帳號",
     publishDisclosure: "發布後，此成品包的所有內文與向量可供其他使用者取得，不包含原始附件與歷史版本。請確認你有權分享這些內容。",
     publishTitle: "標題",
     publishDescription: "說明",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "知識包超過容量限制。",
       package_unsupported_format: "尚不支援此知識包格式。",
       package_embedding_identity_mismatch: "包內向量不符合要求的模型規格。",
+      package_unsupported_embedding_spec: "這個知識包的向量所用的模型規格不受支援或無效；如果它來自較新版本的應用程式，請先更新應用程式。",
       market_auth_required: "請先登入市場帳號。",
       market_not_connected: "請先連線市場再發布。",
       market_publication_not_confirmed: "發布前請確認公開範圍。",
@@ -530,7 +550,28 @@ export default {
     updateAll: '全部更新',
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
-    manualRequired: '請至外掛市集頁面更新此外掛',
+    manualRequired: '請至「市集」分頁更新此外掛',
+    bundleUpgradeUnavailable: '外掛市集目前僅支援單一外掛套件就地升級。',
+    previewTitle: '升級預覽',
+    previewVersions: '版本 {from} → {to}',
+    previewPermission: {
+      added: '新增權限宣告：{permission}',
+      removed: '移除權限宣告：{permission}',
+      changed: '權限宣告的使用條件有變更：{permission}',
+    },
+    previewPermissionsUnchanged: '權限項目與使用條件沒有變更。',
+    previewPermissionsUnknown: '無法完整比較權限宣告。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未宣告的權限只能選「僅在我使用時」。',
+      anytime_available: '未宣告的權限可選擇「任何時候」授權。',
+    },
+    previewLockChanged: '相依套件鎖定檔案已變更。升級後首次啟動可能需要安裝相依套件。',
+    previewPythonMismatch: '新版本需要 Python {required}，本機 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '無法檢查相依性鎖定檔中的 Python 版本需求。',
+    previewConfirm: '確認升級',
+    previewUnavailable: '目前無法預覽這次升級，可至「市集」分頁查看。',
+    previewExpired: '升級預覽已過期，請重新發起更新。',
+    previewConfirmFailed: '無法確認這次升級，請檢查工作狀態後重試。',
   },
   settings: {
     channel: '更新通道',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: '暫無效能資料',
     failedToLoadServerInfo: '無法載入伺服器資訊',
     startTutorial: '教程引導',
-    tutorialHint: '第一次使用外掛管理器？點這裡讓我帶你快速認識一下。'
+    tutorialHint: '第一次使用外掛管理器？點這裡讓我帶你快速認識一下。',
+    serviceOnline: '服務運作正常',
+    serviceOffline: '服務未連線',
+    topConsumers: '資源佔用排行',
+    noActiveMetrics: '暫無執行指標資料',
+    attentionTitle: '運作狀態與快捷入口',
+    allRunningWell: '全部已啟用外掛運作平穩',
+    crashedAlert: '{count} 個外掛異常停止，點擊前往查看',
+    quickOpenPlugins: '管理外掛',
+    quickOpenPrivacy: '檢查權限與隱私',
+    quickOpenLogs: '檢視伺服器日誌'
   },
   mirrorSource: {
     title: '鏡像來源',
-    description: '選擇外掛市集的外掛套件與外掛工具（uv、Python）從 GitHub Release 下載、以及外掛相依套件存取 PyPI 索引時使用的連線方式。',
+    description: '選擇外掛市集、外掛工具與相依套件下載時使用的連線方式',
     close: '關閉鏡像來源',
     sourceMode: '下載來源',
     direct: 'GitHub 直連',
@@ -583,15 +634,16 @@ export default {
     auto: '自動選源與並行下載',
     specified: '指定鏡像',
     source: '鏡像來源',
-    autoPending: '安裝時依實際外掛套件選擇線路；下載中會調整。',
+    autoPending: '安裝時依實際外掛套件選路，下載中自動調整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 鏡像（外掛相依套件）',
+    pypiAuto: '自動（測速後選最快的）',
     resetHistory: '下次安裝重新選源',
-    resetSuccess: '已清除短期記錄，下次安裝將重新選源。',
-    resetFailed: '無法清除短期下載記錄。',
-    notice: '僅代理 github.com 的 Release 下載連結；外掛套件仍依 Market 提供的 SHA-256 驗證，uv 依應用程式內建的固定 SHA-256 驗證，Python 由 uv 依其自帶的 SHA-256 驗證。',
-    preferenceNotice: '設定僅影響後續任務；下載進度顯示實際線路。',
-    saveFailed: '無法儲存下載設定，請重試。',
+    resetSuccess: '已清除短期記錄，下次安裝將重新選源',
+    resetFailed: '無法清除短期下載記錄',
+    notice: '僅代理 github.com 的 Release 下載連結，所有外掛套件與工具仍依 SHA-256 驗證',
+    preferenceNotice: '設定僅影響後續任務，下載進度中會顯示實際線路',
+    saveFailed: '無法儲存下載設定，請重試',
     actualSources: '實際線路：{sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: '單排',
     layoutDouble: '雙排',
     layoutCompact: '緊湊',
-    openPackageManager: '包管理',
+    openPackageManager: '外掛打包',
+    closePackageManager: '關閉外掛打包',
     openMirrorSource: '鏡像來源',
-    packageManagerOpened: '包管理已展開',
-    packageManagerSyncHint: '目前的篩選與多選結果會直接同步到右側包管理面板。',
+    packageManagerOpened: '外掛打包已展開',
+    packageManagerSyncHint: '目前的篩選與多選結果會直接同步到右側外掛打包面板',
     multiSelect: '多選',
     exitMultiSelect: '退出多選',
     moreActions: '更多',
@@ -824,6 +877,8 @@ export default {
       openLogs: '查看日誌',
       loadError: '載入外掛介面失敗',
       noUI: '該外掛沒有自訂介面',
+      serviceNotRunningTitle: '外掛服務尚未啟動',
+      serviceNotRunningDescription: '請先啟動此外掛以開啟其本機 Web 服務並載入此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即將支援',
       markdownPending: 'Markdown 教程渲染即將支援',
       autoPending: '自動生成面板即將支援',
@@ -837,6 +892,7 @@ export default {
       controlError: '外掛介面控制項錯誤',
       hostedRuntimePending: '前端容器已識別到該 Surface。TSX/Markdown/Auto 渲染器會在後續階段接入。',
       parseDocumentConfirm: '是否允許外掛「{plugin}」解析文件「{file}」？',
+      parseDocumentConfirmBatch: '是否允許外掛「{plugin}」解析以下 {count} 份文件？',
       actionConfirmTitle: '確認外掛「{plugin}」的操作',
       actionConfirmDefault: '要執行這個操作嗎？',
       actionConfirmTimeout: '確認已逾時，操作未執行。',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: '只有桌面應用程式裡才能開啟本機檔案。',
       openPathFailed: '無法開啟該路徑：{message}',
       unsafeTargetBlocked: '目標位址不安全，已攔截'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。',
+      renderFailed: '外掛介面算繪失敗',
+      rerender: '重新算繪',
+      copyError: '複製錯誤',
+      openLogs: '檢視日誌'
+    },
+    argsJson: '參數 (JSON)',
+    invalidJsonArgs: '參數不是有效的 JSON 格式',
+    loadFailed: '載入外掛失敗'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: '包管理執行記錄',
+      title: '外掛打包執行記錄',
       subtitle: '保留最近 {count} 條執行結果'
     },
-    empty: '執行包管理操作後，這裡會顯示記錄',
+    empty: '執行外掛打包操作後，這裡會顯示記錄',
     viewDetail: '查看詳情',
     detail: {
       title: '結果詳情',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: '外掛打包',
+    history: '執行記錄',
+    summarySelected: '已選',
+    summaryBuildable: '可構建',
+    summaryTargets: '目標',
+    tabBuild: '構建',
+    tabInspect: '檢查校驗',
+    tabInstall: '安裝',
+    tabAnalyze: '整合包分析',
+    buildMode: '構建模式',
+    modeSelected: '已選外掛',
+    modeSingle: '單個外掛',
+    modeBundle: '整合包',
+    modeAll: '全部外掛',
+    plugin: '外掛',
+    selectPlugin: '選擇外掛',
+    bundleId: '整合包 ID',
+    bundleIdPlaceholder: '預設依外掛 ID 自動產生',
+    bundleName: '整合包名稱',
+    bundleNamePlaceholder: '預設自動產生',
+    bundleDesc: '整合包描述',
+    optional: '可選',
+    bundleVersion: '整合包版本',
+    bundleVersionPlaceholder: '預設 0.1.0',
+    advancedOptions: '進階選項',
+    outputDir: '輸出目錄',
+    outputDirPlaceholder: '預設使用應用程式外掛包目錄',
+    keepTempDir: '保留打包暫存目錄',
+    keepTempDirHint: '排查打包內容時開啟，預設打包後自動清理',
+    buildTargetHint: '將處理 {count} 個外掛',
+    runBuild: '執行構建',
+    packagePathOrName: '包路徑或輸出目錄中的包名',
+    packageExample: '例如 qq_auto_reply.neko-plugin',
+    inspectPackage: '檢查包',
+    verifyPackage: '校驗包',
+    packagePath: '包路徑',
+    pluginsDir: '外掛目錄',
+    pluginsDirPlaceholder: '預設寫入文件中的使用者外掛目錄',
+    runInstall: '執行安裝',
+    pluginList: '外掛列表',
+    selectMultiplePlugins: '選擇多個外掛',
+    currentSdkVersion: '目前 SDK 版本',
+    sdkExample: '例如 0.1.0',
+    runAnalyze: '執行分析',
+    localPackages: '本地包',
+    filterPackages: '篩選本地包',
+    filterAll: '全部',
+    filterPlugin: '外掛包',
+    filterBundle: '整合包',
+    dirLabel: '目錄',
+    emptyArchives: '沒有符合的本地包',
+    actionInspect: '檢查',
+    actionVerify: '校驗',
+    actionInstall: '安裝'
+  },
   metrics: {
     title: '效能指標',
     pluginMetrics: '外掛效能指標',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: '記憶體占比',
     pendingRequests: '待處理請求',
     totalExecutions: '總執行次數',
-    noData: '暫無資料'
+    noData: '暫無資料',
+    memoryMb: '記憶體使用 (MB)',
+    updatedAt: '更新時間'
   },
   logs: {
     title: '日誌',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: '喵能力',
     titleSuffix: 'N.E.K.O 喵能力'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: '這裡可以看到 SDK 版本、外掛數量和更新時間，用來確認目前外掛服務是否正常。'
       },
       plugins: {
-        title: '外掛列表入口',
-        body: '要啟動、停止、配置外掛，或者查看單個外掛日誌，就從左側的外掛管理進入。'
+        title: '外掛',
+        body: '要啟動、停止、設定外掛，或者查看單一外掛的日誌，就從左側的「外掛」進入。'
       },
       pluginWorkbench: {
-        title: '外掛管理工作台',
-        body: '這裡集中展示外掛和適配器，是日常管理外掛的主要頁面。'
+        title: '已安裝的外掛',
+        body: '每個外掛一張卡片：開關決定用不用它，點卡片看詳情。'
       },
       pluginFilters: {
         title: '篩選和搜尋',
-        body: '可以按名稱、狀態、類型或進階規則篩選外掛，外掛很多時會特別好用。'
-      },
-      pluginLayout: {
-        title: '視圖佈局',
-        body: '這裡可以切換列表、單排、雙排和緊湊佈局，按你的螢幕空間調整顯示方式。'
+        body: '按名稱搜尋外掛，旁邊還能按狀態篩選，外掛很多時會特別好用。'
       },
       pluginContextMenu: {
-        title: '右鍵操作',
-        body: '對外掛右鍵可以快速開啟詳情、配置、日誌，也能執行啟停、重載等常用操作。'
+        title: '更多操作',
+        body: '卡片上的「更多」（或在卡片上按右鍵）可以開啟詳情、設定、日誌，也能啟動、停止、重新載入。'
       },
       packageManager: {
-        title: '包管理側欄',
-        body: '包管理會復用目前篩選和選擇結果，用來構建、檢查、校驗或安裝外掛包。'
+        title: '打包',
+        body: '在這裡選好外掛，用來建置、檢查、驗證或安裝外掛套件。'
       },
       packageOperations: {
-        title: '包管理操作區',
+        title: '外掛打包操作區',
         body: '這裡可以選擇構建模式、檢查外掛包、安裝或分析整合包；本指南不會自動執行危險操作。'
       },
       pluginDetail: {

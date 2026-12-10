@@ -7,7 +7,9 @@ trigger: always_on
 ## 基本规则
 
 - 使用 i18n 支持国际化，目前支持 en.json、ja.json、ko.json、zh-CN.json、zh-TW.json、ru.json、es.json、pt.json 八种。每次改 i18n 字符串时必须同步更新全部 8 个 locale 文件，只改部分会被打回。
-- **后端 Python 多语言字符串一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 的语言映射，都必须放在 `config/prompts/prompts_*` 下。`scripts/check_prompt_hygiene.py` 只抓平铺结构，但规范是"加新语言时一次扫 `config/` 即可补全"——嵌套 dict 即使 lint 没抓也算技术债，需自觉搬迁。新增后端模块若有翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
+- **前后端多语言归属边界（不要把前端 UI 文案塞进后端）**：
+  - **前端界面展示文案一律放前端 locale 包**（主前端 `static/locales/*.json`，插件管理页 `frontend/plugin-manager/src/i18n/locales/*.ts` 及按模块拆分的 `frontend/plugin-manager/src/i18n/<module>/*.ts`）：按钮标签、表单参数名/分组名、卡片标题与提示、HUD / Toast 通知、API 面向用户的错误与校验文案等，后端只返回稳定结构化标识（如 `error_code` / `key` / `choice` / `reason`）+ 插值参数（以及必要时的单语英文 fallback），禁止在后端维护多语言 UI 字典或靠请求头做服务端 UI 翻译。落地范式与反例见 `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`。
+  - **后端 Python 多语言字符串仅用于 LLM prompt / 角色口吻台词 / 后端持久化文本 / 无前端 SPA 承载的独立回调页，且一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]` / `dict[str, tuple/list[...]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 等语言码的映射，都不得散落在普通业务代码里（`scripts/check_prompt_hygiene.py` 的 `I18N_NOT_IN_CONFIG` 会同时拦截新增的平铺与嵌套多语言字典，`PROMPT_UI_COPY` 会拦截往 `config/prompts/` 塞前端 UI 文案或在路由里直接把 `config.prompts` 塞进 `HTTPException` / UI 提示载荷）。新增后端模块若有上述后端侧翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
 - 使用 `uv run` 来运行本项目的任何 Python 程序（pytest、脚本等），不要直接用系统 Python。原因：pyproject.toml 限制了 Python 版本（3.11），uv 会自动选择合适版本并管理虚拟环境。
 - 任何涉及用户隐私（原始对话）的 log 只能用 `print` 输出，不得使用 `logger`。
 - 翻译 system prompt 时，即使出于其他原因也应当保留 `======以上为`，这是一个水印。
@@ -71,6 +73,13 @@ CI 守门：
 聊天 UI 只有一份实现：`/frontend/react-neko-chat/` 构建出 `neko-chat-window.iife.js`。`index.html` 和 `chat.html` 都挂载同一个 React 组件到 `#react-chat-window-root`，区别仅在于 index.html 里是可收起的浮层，chat.html 里是全屏铺满。
 
 旧的 `#chat-container`（纯 DOM 聊天）已弃用，CSS 强制隐藏。`app-chat-adapter.js` 拦截所有遗留的 `appendMessage()` 调用并统一路由到 React 侧。修改聊天 UI/逻辑时去 `/frontend/react-neko-chat/` 改，不要碰 `#chat-container` 的旧代码。
+
+## 前端 UI 改造：晴窗与星辉设计语言
+
+- 改动或新建任何前端页面、独立窗口或弹窗前，先读权威设计规范 `docs/design/ui-overhaul/00-design-language.md` 与执行清单 `.agent/skills/ui-system-refactor/SKILL.md`（细节以这两份文档为准，不在此重复展开）。
+- 严格复用 `static/css/neko-ui.css` 与 `static/neko-ui.js` 的现成控件和 `--nk-*` 变量，五种 `.nk-btn` 分工以规范 §4.2 为准，不手写孤立按钮或硬编码色值。
+- 改完必须在浏览器里实际走完关键交互路径（日夜双主题、关键状态与窄屏）并跑齐对应自检（`design-lint.cjs`、`palette-check.cjs` 及独立页本地合同测试），不要只看代码或只拍首屏静图交差。
+- **总纲不能顺手改**：要改 `00-design-language.md`，在 PR 描述里写明改了哪几节和理由，等项目负责人看过后由他打 `design-language-approved` 标签（CI 检查 `.github/workflows/design-language-guard.yml` 在那之前一直红；它只对目标分支是 `main` 的 PR 运行）。代理不许自己建或者打这个标签。流程见 `docs/contributing/ui-changes.md`，踩过的坑和怎么评审见 `.agent/skills/ui-system-refactor/references/`。
 
 ## 架构：跨模块 prompt 不能写死特定游戏 / 功能
 
@@ -165,6 +174,7 @@ NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用�
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
 | `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
+| `ui-system-refactor` | 新建或重做任何前端页面、独立窗口或弹窗（晴窗与星辉视觉语言、反平铺信息架构、提交前自检），评审界面 PR，或者要改设计总纲（界面 PR 踩过的坑、怎么评审、改总纲要批准） |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |
 | `llm-providers-and-prompts` | 改厂商参数、接入新的 provider 或网关、写或翻译提示词、改反套话改写 |

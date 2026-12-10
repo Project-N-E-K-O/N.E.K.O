@@ -84,6 +84,7 @@ export const KNOWLEDGE_FAILURE_REASONS = [
   'package_capacity_exceeded',
   'package_unsupported_format',
   'package_embedding_identity_mismatch',
+  'package_unsupported_embedding_spec',
   'market_auth_required',
   'market_not_connected',
   'market_publication_not_confirmed',
@@ -128,6 +129,8 @@ export type KnowledgeMaterialType = 'knowledge' | 'corpus'
 export type KnowledgeServiceState = 'ready' | 'starting' | 'unavailable'
 export type KnowledgeEmbeddingState = 'ready' | 'loading' | 'disabled' | 'unavailable'
 export type KnowledgeVectorState =
+  // Retained index rows of a broken pack are not pending vector work.
+  | 'unavailable'
   | 'none'
   | 'complete'
   | 'building'

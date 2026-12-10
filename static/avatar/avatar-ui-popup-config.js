@@ -11,10 +11,13 @@
 // AVATAR_POPUP_ANIMATION_DURATION_MS 已在 avatar-ui-popup.js 中声明
 
 // 设置弹窗打开时把各 checkbox 与全局状态对齐（防止 app.js 侧改动后弹窗显示过期状态）
-// Live2D / VRM 共用同一实现，仅 prefix 不同
+// Live2D / VRM / MMD 共用同一实现，仅 prefix 不同
 function createSettingsPopupShowSync(prefix) {
-    return function(popup, buttonId) {
-        if (buttonId !== 'settings') return;
+    let lastPopup = null;
+    let lastContext = null;
+
+    const syncSettingsPopup = (popup, context) => {
+        if (!popup) return;
         // 守卫打在原始全局值上（反转在守卫之后做）：全局尚未初始化时保持
         // checkbox 创建期的默认态，避免 undefined 被反转成 true 强写
         const syncCheckbox = (cb, rawValue, inverted) => {
@@ -31,19 +34,29 @@ function createSettingsPopupShowSync(prefix) {
         syncCheckbox(document.querySelector(`#${prefix}-visit-enabled`), window.visitEnabled);
         syncCheckbox(document.querySelector(`#${prefix}-visit-voice`), window.visitVoiceEnabled);
         syncCheckbox(popup.querySelector(`#${prefix}-proactive-chat`), window.proactiveChatEnabled);
-        // proactive-vision 走 inverted（"隐私模式" UI 显示），与 avatar-ui-popup.js 对齐
-        syncCheckbox(popup.querySelector(`#${prefix}-proactive-vision`), window.proactiveVisionEnabled, true);
+        // proactive-vision：旧菜单里是反着显示的「隐私模式」，快捷面板里是正着显示的「看屏幕」。
+        // 建开关时把是否取反记在了 checkbox 上（data-neko-inverted），这里按它对齐。
+        const visionCheckbox = popup.querySelector(`#${prefix}-proactive-vision`);
+        syncCheckbox(visionCheckbox, window.proactiveVisionEnabled,
+            !(visionCheckbox && visionCheckbox.dataset && visionCheckbox.dataset.nekoInverted === 'false'));
         // Same reading as the mask module: only an explicit false is off.
         syncCheckbox(popup.querySelector(`#${prefix}-capture-self-ui-mask`),
             typeof window.captureSelfUiMaskEnabled === 'undefined' ? undefined : window.captureSelfUiMaskEnabled !== false);
         // Same source as the checkbox at creation: each avatar type's own
         // getMouseTrackingState (MMD reads its cursorFollow, not the global).
-        const mouseTracking = this && typeof this._getMouseTrackingState === 'function'
-            ? this._getMouseTrackingState()
+        const mouseTracking = context && typeof context._getMouseTrackingState === 'function'
+            ? context._getMouseTrackingState()
             : window.mouseTrackingEnabled;
         // The switch lives in the animation settings side panel, which is
         // appended to document.body, not to the popup.
         syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking);
+        const contextPrompt = document.querySelector(`#${prefix}-activity-context-prompt`);
+        if (contextPrompt && typeof window.activityContextPromptEnabled !== 'undefined') {
+            contextPrompt.checked = window.activityContextPromptEnabled !== false;
+            if (typeof window.updateChatModeStyle === 'function') {
+                requestAnimationFrame(() => window.updateChatModeStyle(contextPrompt));
+            }
+        }
         if (window.CHAT_MODE_CONFIG) {
             window.CHAT_MODE_CONFIG.forEach(config => {
                 const cb = document.querySelector(`#${prefix}-proactive-${config.mode}-chat`);
@@ -55,6 +68,35 @@ function createSettingsPopupShowSync(prefix) {
                 }
             });
         }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const handlers = createSettingsPopupShowSync._hydratedSyncHandlers
+            || (createSettingsPopupShowSync._hydratedSyncHandlers = Object.create(null));
+        const previousHandler = handlers[prefix];
+        if (previousHandler && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('neko:conversation-settings-hydrated', previousHandler);
+        }
+        const hydratedHandler = () => {
+            const popup = (lastPopup && lastPopup.isConnected !== false)
+                ? lastPopup
+                : (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+                    ? document.getElementById(`${prefix}-popup-settings`)
+                    : null);
+            if (!popup || !popup.style || popup.style.display !== 'flex' || popup._hideTimeoutId) {
+                return;
+            }
+            syncSettingsPopup(popup, lastContext);
+        };
+        handlers[prefix] = hydratedHandler;
+        window.addEventListener('neko:conversation-settings-hydrated', hydratedHandler);
+    }
+
+    return function(popup, buttonId) {
+        if (buttonId !== 'settings') return;
+        lastPopup = popup;
+        lastContext = this;
+        syncSettingsPopup(popup, this);
     };
 }
 

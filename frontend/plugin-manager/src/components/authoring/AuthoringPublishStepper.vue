@@ -18,7 +18,7 @@
           @click="emit('select', step.id)"
         >
           <span class="authoring-stepper__marker" aria-hidden="true">
-            <el-icon v-if="step.state === 'done'"><Check /></el-icon>
+            <i v-if="step.state === 'done'" class="authoring-stepper__paw" />
             <el-icon v-else-if="step.state === 'failed'"><CircleClose /></el-icon>
             <el-icon v-else-if="step.state === 'waiting'"><Clock /></el-icon>
             <el-icon v-else-if="step.state === 'unknown'"><QuestionFilled /></el-icon>
@@ -39,7 +39,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { Check, CircleClose, Clock, QuestionFilled } from '@element-plus/icons-vue'
+import { CircleClose, Clock, QuestionFilled } from '@element-plus/icons-vue'
 import type { PublishPageId, PublishStep, PublishStepState } from '@/components/authoring/publishFlow'
 
 /** The publish pages as one row of page tabs; a click asks the page to show that page. */
@@ -62,116 +62,221 @@ const { t } = useI18n()
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm) 0;
-  border-bottom: 1px solid var(--surface-border);
+  gap: var(--nk-s-3);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
 }
+
 .authoring-stepper__list {
-  display: flex;
-  flex: 1 1 520px;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  flex: 1 1 560px;
   min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
-  gap: var(--spacing-xs);
+  gap: var(--nk-s-1);
 }
+
 .authoring-stepper__item {
-  flex: 1 1 0;
+  position: relative;
   min-width: 0;
 }
+
+/* Subtle horizontal track linking step circles */
+.authoring-stepper__item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 21px;
+  left: calc(50% + 18px);
+  right: calc(-50% + 18px - var(--nk-s-1));
+  height: 1px;
+  background: var(--nk-line);
+  pointer-events: none;
+}
+
 .authoring-stepper__node {
+  position: relative;
+  z-index: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: var(--spacing-xs);
+  gap: 6px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 7px 6px 8px;
   border: 1px solid transparent;
-  border-radius: var(--radius-control);
+  border-radius: var(--nk-r-ctl);
   background: transparent;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
   font: inherit;
-  text-align: left;
+  text-align: center;
   cursor: pointer;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
 }
+
 .authoring-stepper__node:hover {
-  background: var(--surface-inset);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
 }
+
 .authoring-stepper__node:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
+
 /* The step to act on next: a dashed outline. */
 .authoring-stepper__node--current {
-  border-color: var(--el-color-primary);
+  border-color: var(--nk-primary);
   border-style: dashed;
 }
-/* The page shown: solid, filled. */
+
+/* The page shown: solid, soft primary highlight. */
 .authoring-stepper__node--selected {
-  border-color: var(--el-color-primary);
+  border-color: var(--nk-primary);
   border-style: solid;
-  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
-  color: var(--el-color-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
 }
+
 .authoring-stepper__marker {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 1.5px solid currentColor;
+  width: 28px;
+  height: 28px;
+  border: var(--nk-stroke) solid currentColor;
   border-radius: 50%;
-  font-size: 12px;
-  font-weight: 600;
+  background: var(--nk-surface);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
-.authoring-stepper__node--done .authoring-stepper__marker {
-  border-color: var(--el-color-success);
-  background: var(--el-color-success);
-  color: #fff;
+
+.authoring-stepper__paw {
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 15px;
 }
-.authoring-stepper__node--failed .authoring-stepper__marker {
-  border-color: var(--el-color-danger);
-  color: var(--el-color-danger);
+
+.authoring-stepper__paw::before,
+.authoring-stepper__paw::after {
+  content: '';
+  position: absolute;
+  inset: 0;
 }
-.authoring-stepper__node--todo .authoring-stepper__marker {
-  border-color: var(--el-color-warning);
-  color: var(--el-color-warning-dark-2, var(--el-color-warning));
+
+.authoring-stepper__paw::before {
+  background: var(--nk-on-lit-mark-shadow, transparent);
+  mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
 }
-.authoring-stepper__node--waiting .authoring-stepper__marker {
-  border-color: var(--el-color-info);
+
+.authoring-stepper__paw::after {
+  background: var(--nk-on-lit-mark);
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+.authoring-stepper__node--done .authoring-stepper__marker,
+.authoring-stepper__node--selected .authoring-stepper__marker {
+  border-color: transparent;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-glow);
+}
+
+.authoring-stepper__node--failed:not(.authoring-stepper__node--selected) .authoring-stepper__marker {
+  border-color: var(--nk-danger);
+  color: var(--nk-danger);
+}
+
+.authoring-stepper__node--todo:not(.authoring-stepper__node--selected) .authoring-stepper__marker {
+  border-color: var(--nk-warn);
+  color: var(--nk-warn);
+}
+
+.authoring-stepper__node--waiting:not(.authoring-stepper__node--selected) .authoring-stepper__marker {
+  border-color: var(--nk-edge);
   border-style: dashed;
-  color: var(--el-color-info);
+  color: var(--nk-ink-2);
 }
-.authoring-stepper__node--unknown .authoring-stepper__marker {
-  border-color: var(--el-border-color-darker, var(--el-color-info));
-  color: var(--el-text-color-secondary);
+
+.authoring-stepper__node--unknown:not(.authoring-stepper__node--selected) .authoring-stepper__marker {
+  border-color: var(--nk-edge);
+  color: var(--nk-ink-3);
 }
+
 .authoring-stepper__text {
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
   min-width: 0;
 }
+
 .authoring-stepper__title {
+  max-width: 100%;
   overflow: hidden;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  line-height: 1.35;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
 .authoring-stepper__state {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  max-width: 100%;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  font-size: var(--nk-fs-2xs, 11px);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
 .authoring-stepper__actions {
   display: flex;
   margin-left: auto;
+  flex-shrink: 0;
 }
-@container authoring (max-width: 760px) {
+
+@container authoring (max-width: 780px) {
   .authoring-stepper__text {
     display: none;
   }
+
   .authoring-stepper__node {
-    justify-content: center;
+    padding: 6px 4px;
+  }
+
+  .authoring-stepper__item:not(:last-child)::after {
+    top: 20px;
+  }
+}
+
+@media (max-width: 780px) {
+  .authoring-stepper__text {
+    display: none;
+  }
+
+  .authoring-stepper__node {
+    padding: 6px 4px;
+  }
+
+  .authoring-stepper__item:not(:last-child)::after {
+    top: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .authoring-stepper__node {
+    transition: none;
   }
 }
 </style>

@@ -2428,8 +2428,8 @@ async def test_overflow_abort_prefix_lands_before_ingress_accepts_another_frame(
 
 async def test_voice_control_status_reaches_the_lease_holding_socket():
     # Codex P2. send_status targets the manager's CURRENT socket, and
-    # sync_message_queue feeds the monitor process on a separate port that no
-    # app window connects to -- there is no fan-out. So when a recorder is
+    # sync_message_queue feeds cross_server (memory ingest / turn checks)
+    # rather than app WebSocket connections -- there is no fan-out. So when a recorder is
     # superseded by a newer chat window, mic control-plane notices (lifecycle
     # BLOCKED, blocked-route notices, lease resync) reached only the window
     # holding no microphone, and the teardown never ran where the hardware was.
@@ -3176,6 +3176,40 @@ async def test_silence_timeout_does_not_stop_a_replacement_recorder():
     mgr.end_session.assert_awaited_once()
 
 
+async def test_free_silence_timeout_skips_the_display_when_replaced_during_the_toast():
+    # The free-service toast awaits before the display's auto_close_mic; a
+    # session installed meanwhile must not have its microphone stopped by it.
+    old_recorder, chat = _fake_socket_pair()
+    new_recorder, _unused = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", old_recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.end_session = AsyncMock()
+    timed_out_session = SimpleNamespace(_api_type="free", _model_lower="", model="")
+    mgr.session = timed_out_session
+    display_sent = []
+    chat.send_json = AsyncMock(side_effect=lambda payload: display_sent.append(payload))
+
+    async def _replace_session_during_toast(_status: str) -> None:
+        mgr.session = object()
+        mgr._begin_voice_input_connection("socket-b")
+        mgr._set_voice_input_websocket("socket-b", new_recorder)
+
+    mgr.send_status = _replace_session_during_toast
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=timed_out_session)
+
+    assert display_sent == []
+    assert new_recorder.sent == []
+    assert old_recorder.sent == []
+    mgr.end_session.assert_awaited_once()
+
+
 async def test_silence_timeout_skips_when_only_the_lease_moved():
     # The test above moves session AND lease together, so session_still_current
     # is already false and the lease half of the guard is never exercised.
@@ -3282,6 +3316,59 @@ async def test_silence_timeout_still_reaches_the_recorder_when_nothing_moved():
 
     assert [json.loads(x)["type"] for x in recorder.sent] == ["auto_close_mic"]
     mgr.end_session.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("api_type", "model", "reason"), [
+    ("free", "free-model", "free_api_silence_timeout"),
+    ("FREE", "", "free_api_silence_timeout"),
+    ("qwen", "qwen3.8-omni-flash-realtime", "silence_timeout"),
+    # The model name never makes a session the free service (it used to).
+    ("local", "free-model", "silence_timeout"),
+    ("openai", "gpt-realtime-free", "silence_timeout"),
+])
+async def test_silence_timeout_reason_follows_the_session_type(api_type, model, reason):
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = SimpleNamespace(_api_type=api_type, _model_lower=model.lower(), model=model)
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == [reason]
+
+
+async def test_silence_timeout_reason_matches_the_realtime_client_free_inference():
+    # The realtime client still reads an empty type with a free model on the
+    # lanlan route as the free service and times out on its 90 s budget; the
+    # notice must name that same cause.
+    client = OmniRealtimeClient(
+        base_url="wss://www.lanlan.tech/core", api_key="k", model="free-model", api_type="",
+    )
+    assert client._enable_silence_timeout
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = client
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == ["free_api_silence_timeout"]
 
 
 async def test_unreadable_settings_fail_closed_instead_of_selecting_native():

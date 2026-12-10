@@ -22,7 +22,17 @@ last use and the last one not refused (time, outcome, origin), the first use
 seen, plus since when uses are covered and, per plugin, when entries were last
 lost. It is read before the audit files and saved from time to time
 (``start_summary_saver``) and at shutdown. A missing or unreadable summary
-leaves the audit files as the only source, as before.
+leaves the audit files as the only source, as before. A run whose audit
+files could not all be read also notes its start in ``usage_gap.json``
+(``GAP_FILE``), apart from the summary, so the gap is kept when the summary
+cannot be read or written in that run. It is not removed: a newer gap
+replaces it. A gap older than 30 days no longer affects the 30-day checks,
+though ``history_since`` / ``last_use_since`` still start no earlier than it
+(as for a gap kept in the summary). A gap file that cannot be read (after a
+short retry while Windows reports it busy), or is not a gap file, counts as a
+gap of its own, as an audit file that cannot be read does; one that is not a
+gap file is also copied aside (``usage_gap.json.bad``) and left in place
+until this run's gap replaces it.
 
 Lost entries (``note_loss``): what the plugin process could not send or the
 host did not take (``system_use_lost``). An entry the host's audit file
@@ -80,6 +90,9 @@ SUMMARY_FILE = "usage_summary.json"
 SUMMARY_SCHEMA = 1
 SUMMARY_SAVE_SECONDS = 60.0
 _SUMMARY_MAX_BYTES = 8 * 1024 * 1024
+# The last read gap only ({"gap_at": ...}), kept apart from the summary.
+GAP_FILE = "usage_gap.json"
+_GAP_MAX_BYTES = 4096
 # Flags shown in the audit list (fixed vocabulary; others are dropped).
 AUDIT_FLAGS = frozenset({
     "unattributed", "plugin_thread", "loopback", "possible_laundering", "consent_unavailable",
@@ -149,6 +162,7 @@ class Use:
             "outcome": self.outcome,
             "origin_kind": self.origin_kind,
             "target": self.target,
+            "count": self.count,
         }
 
     def last_used(self) -> dict:
@@ -458,12 +472,13 @@ class UsageIndex:
             if self._seeded:
                 return
             self._ensure_summary()
+            complete = self._load_gap_marker()
             try:
                 paths = self._files()
             except Exception as exc:
                 logger.warning("permission usage: audit files unavailable: error={}", type(exc).__name__)
                 paths = None
-            complete = paths is not None
+            complete = paths is not None and complete
             for path in paths or ():
                 complete = self._seed_file(path) and complete
             if not complete:
@@ -471,6 +486,10 @@ class UsageIndex:
                     if self._gap_at is None or self._created > self._gap_at:
                         self._gap_at = self._created
                         self._dirty = True
+                    gap = self._gap_at
+                # Also in a file of its own: the summary may not be
+                # readable (then never written over) or writable now.
+                self._save_gap_marker(gap)
                 # Saved now, before a rotation waiting on this read goes on
                 # (it may delete the unread file): a crash right after must
                 # not leave the old summary vouching for the gap.
@@ -491,6 +510,72 @@ class UsageIndex:
             if self._summary_state is None:
                 self._summary_state = self._load_summary()
             return self._summary_state
+
+    def _gap_path(self) -> str:
+        return os.path.join(self._audit_directory()[0], GAP_FILE)
+
+    def _load_gap_marker(self) -> bool:
+        """Merge the gap file into ``gap_at``. False when it exists but could
+        not be read now or is not a gap file: the gap it may hold is unknown,
+        so the run counts as one with an unread audit file (a file that is
+        not a gap file is also copied aside). Logged by error type. Never
+        raises."""
+        try:
+            from utils.file_utils import read_bytes_with_busy_retry
+
+            path = self._gap_path()
+            # Retried briefly while Windows reports the file busy (e.g. a
+            # scanner holding it for a moment); not when this runs on an
+            # event loop (a query there): then it counts as a gap at once.
+            raw = read_bytes_with_busy_retry(path, _GAP_MAX_BYTES + 1)
+        except FileNotFoundError:
+            return True
+        except Exception as exc:
+            logger.warning("permission usage: gap file not read: error={}", type(exc).__name__)
+            return False
+        try:
+            if len(raw) > _GAP_MAX_BYTES:
+                raise ValueError("gap file too large")
+            document = json.loads(raw.decode("utf-8"))
+            gap = _parse_time(document.get("gap_at")) if isinstance(document, dict) else None
+            if gap is None:
+                raise ValueError("unknown gap file format")
+        except Exception as exc:
+            logger.warning("permission usage: gap file not usable, copied aside: error={}", type(exc).__name__)
+            try:
+                # Copied, not moved: the file stays until this run's gap
+                # replaces it (see ensure_seeded), so a stop in between
+                # still finds a gap file it cannot use, i.e. a gap.
+                # Only what was read (bounded): kept for a look, never read back.
+                with open(path + ".bad", "wb") as stream:
+                    stream.write(raw)
+            except Exception:
+                pass  # the copy is only for a look; the gap is counted either way
+            return False
+        # Saved while the clock was ahead: taken as now (see _merge_summary),
+        # and written back as now, or each later start would move the gap
+        # up to its own "now" again.
+        now = self._now()
+        ahead = gap > now
+        gap = min(gap, now)
+        with self._lock:
+            if self._gap_at is None or gap > self._gap_at:
+                self._gap_at = gap
+                self._dirty = True
+        if ahead:
+            self._save_gap_marker(gap)
+        return True
+
+    def _save_gap_marker(self, gap: datetime) -> None:
+        """Write the gap file. Never raises."""
+        try:
+            from utils.file_utils import atomic_write_json
+
+            path = self._gap_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            atomic_write_json(path, {"gap_at": gap.isoformat()}, indent=None)
+        except Exception as exc:
+            logger.warning("permission usage: gap file not saved: error={}", type(exc).__name__)
 
     def _warn_unreadable(self, message: str) -> None:
         # Retried on every save: said once per reason, not every minute.

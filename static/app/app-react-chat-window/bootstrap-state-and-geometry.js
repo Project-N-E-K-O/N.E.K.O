@@ -74,8 +74,10 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     installChatFontPresetSync();
     I.GALGAME_HISTORY_LIMIT = 6;
     I.EVENT_PREFIX = 'react-chat-window:';
-    I.CHAT_MINIMIZED_BALL_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png';
-    I.CHAT_MINIMIZED_BALL_ICON_SRCSET = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png 1x, /static/assets/neko-idle/chat-minimized-yarn-ball-232.png 2x';
+    // The web minimized ball draws its body from the tail-less drawing (128px covers 3x) and its tail as a
+    // vector (minimized-yarn-ball.js), so the tail can swing and be tugged like the one the bar folds into.
+    I.CHAT_MINIMIZED_BALL_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png';
+    I.CHAT_MINIMIZED_BALL_ICON_SRCSET = '';
     I.CHAT_MINIMIZED_BALL_PLAYGROUND_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-playground.png';
     // Frozen legacy `full` keeps its era's minimized orb — the glowing "breathing
     // light" ball (old icon + box-shadow pulse from full-chat-minimize.css) —
@@ -493,6 +495,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM = 18;
     I.COMPACT_SURFACE_ELECTRON_DEFAULT_BOTTOM_GAP = 320;
     I.COMPACT_SURFACE_DEFAULT_HEIGHT = 64;
+    I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT = 58;
     I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO = 0.72;
     var COMPACT_SURFACE_POSITION_STORAGE_KEY = 'neko.reactChatWindow.compactSurfacePosition';
     I.mobileUserHeight = 0; // 用户手动设置的手机端高度（0 = 自动）
@@ -509,6 +512,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     var compactSurfaceManualDragReleaseUntil = 0;
     I.compactInteractionGeometrySnapshot = '';
     I.compactSurfaceAnchorLocked = false;
+    I.compactSurfaceBottom = null;
     I.noteCompactSurfaceManualDragRelease = function noteCompactSurfaceManualDragRelease() {
         compactSurfaceManualDragReleaseUntil = Date.now() + 1400;
         I.compactSurfaceAnchorLocked = true;
@@ -808,7 +812,8 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
 
     I.getCompactSurfaceMetrics = function getCompactSurfaceMetrics() {
         var shell = I.getShell();
-        var rect = I.getCompactSurfaceBaseRect() || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
+        var baseRect = I.getCompactSurfaceBaseRect();
+        var rect = baseRect || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
         var mobileWidthBounds = I.isMobileWidth() ? I.getCompactSurfaceMobileWidthBounds() : null;
         var defaultWidth = I.isMobileWidth()
             ? mobileWidthBounds.maxWidth
@@ -836,7 +841,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         var height = rect && rect.height > 0 ? rect.height : I.COMPACT_SURFACE_DEFAULT_HEIGHT;
         return {
             width: width,
-            height: height
+            height: height,
+            // True only when the height comes from the mounted compact composer, not a fallback.
+            heightMeasured: !!(baseRect && baseRect.height > 0)
         };
     }
 
@@ -878,6 +885,23 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             var left = Number(parsed && parsed.left);
             var top = Number(parsed && parsed.top);
             if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+            var savedHeight = Number(parsed.height);
+            // Before the composer mounts the height is a placeholder, so keep the saved top
+            // until a real measurement is available.
+            if (metrics.heightMeasured === true) {
+                if (Number.isFinite(savedHeight) && savedHeight > 0) {
+                    top += savedHeight - metrics.height;
+                } else {
+                    // Legacy records store only the top edge of an unknown height. Keep that top
+                    // on the first measured restore, then hold its bottom so a growing composer
+                    // extends upward. The next save records the measured height.
+                    var legacyKey = left + ':' + top;
+                    if (!I.compactSurfaceLegacyBottom || I.compactSurfaceLegacyBottom.key !== legacyKey) {
+                        I.compactSurfaceLegacyBottom = { key: legacyKey, bottom: top + metrics.height };
+                    }
+                    top = I.compactSurfaceLegacyBottom.bottom - metrics.height;
+                }
+            }
             return I.clampCompactSurfacePosition(left, top, metrics);
         } catch (_) {
             return null;
@@ -901,11 +925,12 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         }
     }
 
-    function saveCompactSurfacePosition(left, top, width) {
+    function saveCompactSurfacePosition(left, top, width, height) {
         try {
             var payload = {
                 left: Math.round(left),
-                top: Math.round(top)
+                top: Math.round(top),
+                height: Math.round(height)
             };
             if (Number.isFinite(Number(width)) && Number(width) > 0) {
                 payload.width = Math.round(Number(width));
@@ -1278,6 +1303,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             rect.height
         ].join(':');
         I.compactSurfaceAnchorLocked = true;
+        if (!options?.preserveBottom || !Number.isFinite(I.compactSurfaceBottom)) {
+            I.compactSurfaceBottom = rect.top + rect.height;
+        }
         shell.style.setProperty('--compact-surface-left', rect.left + 'px');
         shell.style.setProperty('--compact-surface-top', rect.top + 'px');
         shell.style.setProperty('--compact-surface-width', rect.width + 'px');
@@ -1299,7 +1327,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
         shell.style.transform = 'none';
         if (options && options.persist && !I.isElectronChatWindow()) {
-            saveCompactSurfacePosition(rect.left, rect.top, rect.width);
+            saveCompactSurfacePosition(rect.left, I.compactSurfaceBottom - rect.height, rect.width, rect.height);
         }
         I.dispatchCompactSurfaceLayoutChange(rect);
         I.syncCompactInteractionGeometry();

@@ -41,7 +41,9 @@ from utils import community_session as _community_session
 SessionProvider = Callable[[], Awaitable[dict]]
 _HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 _COMMUNITY_ORIGIN = "https://community.project-neko.cn"
-_BUILTIN_SERVICE_URL = "https://sync.nekotech.cn"
+_BUILTIN_SERVICE_URL = "https://sync.project-neko.cn"
+# This verified pair stays fixed even if a later release chooses another default.
+_OFFICIAL_DOMAIN_MOVE = ("https://sync.nekotech.cn", "https://sync.project-neko.cn")
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 _LOCAL_CA_ENV = "NEKO_CHAT_SYNC_LOCAL_CA_FILE"
 _RECENT_FALLBACK_SECONDS = 30
@@ -121,6 +123,12 @@ def _service_url(value: object) -> str:
     return value.rstrip("/")
 
 
+def long_term_storage_origin(service_url: str) -> str:
+    """Keep the original on-disk identity for snapshots and inboxes across the official domain move."""
+    old_url, new_url = _OFFICIAL_DOMAIN_MOVE
+    return old_url if service_url == new_url else service_url
+
+
 def _is_loopback_service(value: str) -> bool:
     """Limit explicit local-CA testing to localhost or literal loopback IPs."""
     host = urlsplit(_service_url(value)).hostname
@@ -195,6 +203,7 @@ class DesktopSyncState:
                 );
             """)
             conn.execute("INSERT OR IGNORE INTO sync_settings VALUES (1, ?, NULL)", (uuid4().hex,))
+            conn.execute("UPDATE sync_settings SET service_url=?2 WHERE service_url=?1", _OFFICIAL_DOMAIN_MOVE)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -1638,7 +1647,7 @@ class DesktopChatSyncRuntime:
                 raise ValueError('chat_sync_character_not_found')
             epoch = await asyncio.to_thread(self.writer.epoch)
             settings = await asyncio.to_thread(self._service_settings)
-            grant = {**binding, 'service_url': settings['service_url']}
+            grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
             domain = ChatDomain(binding['owner_id'], uid)
             local = await asyncio.to_thread(self.long_term_memory.adapter.read_local, grant, epoch)
             dirty = bool(local and local['pending'])

@@ -25,6 +25,7 @@ import hashlib
 import http.server
 import io
 import json
+import re
 import shutil
 import threading
 import time
@@ -47,8 +48,9 @@ from plugin.server.application.install_source.scanner import (
     PluginDirectoryScanner,
 )
 from plugin.server.application.install_source.models import SourceDetailMarket
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    transaction as replacement_transaction,
 )
 from plugin.neko_plugin_cli.public import build_plugin
 
@@ -433,6 +435,29 @@ def bridge_e2e_env(
         market_bridge_module._clear_account_summary_cache()
         loop.run_until_complete(client.aclose())
         set_global_manager(None)
+
+
+def _code_catalog(bridge_e2e_env: dict[str, Any]) -> PluginCodeCatalog:
+    return PluginCodeCatalog(
+        user_exec_root=bridge_e2e_env["user_root"],
+        builtin_root=bridge_e2e_env["builtin_root"],
+        host_state_store=bridge_e2e_env["manager"].host_state_store,
+    )
+
+
+def _active_plugin_dir(bridge_e2e_env: dict[str, Any], plugin_id: str) -> Path:
+    active = _code_catalog(bridge_e2e_env).resolve_active_dir(
+        plugin_id, include_projects=False,
+    )
+    assert active is not None, f"active plugin dir missing for {plugin_id}"
+    return active
+
+
+def _assert_generation_dir(user_root: Path, active_dir: Path, plugin_id: str) -> None:
+    rel = active_dir.resolve().relative_to(user_root.resolve()).as_posix()
+    assert re.fullmatch(rf"\.g/[0-9a-f]{{8}}/{re.escape(plugin_id)}", rel), (
+        f"expected .g/<8hex>/{plugin_id} layout, got {rel!r}"
+    )
 
 
 # ─── Tests ────────────────────────────────────────────────────────────
@@ -1076,18 +1101,23 @@ async def test_install_happy_path_writes_v2_lock_entry(
         assert final_status is not None, "task did not reach terminal state"
         assert final_status["status"] == "completed", final_status
 
-    # ─── Assert: v2 lock entry written with the bytes we shipped ────────
-    assert lock_path.exists(), "lock file not written"
-    lock_doc = json.loads(lock_path.read_bytes())
-    assert lock_doc["schema_version"] == 2
+    # ─── Assert: HostStateStore entry written with the bytes we shipped ─
+    host_state_path: Path = bridge_e2e_env["manager"].host_state_store.path
+    assert host_state_path.exists(), "host state file not written"
+    assert not lock_path.exists(), "legacy plugins.lock.json should not be written"
+    from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
 
-    market_entries = [
-        e for e in lock_doc["entries"]
-        if e["channel"] == "market" and not e.get("removed", False)
-    ]
-    assert len(market_entries) == 1, market_entries
-    entry = market_entries[0]
-    detail = entry["source_detail"]
+    state_doc = json.loads(host_state_path.read_bytes())
+    assert state_doc["schema_version"] == 1
+    install_entry = get_install_record_in_doc(state_doc, plugin_id)
+    assert isinstance(install_entry, dict), state_doc["installs"]
+    assert install_entry["channel"] == "market"
+    assert install_entry["root_id"] == "user"
+    assert re.fullmatch(
+        rf"\.g/[0-9a-f]{{8}}/{re.escape(plugin_id)}",
+        install_entry["rel_code_path"],
+    ), install_entry["rel_code_path"]
+    detail = install_entry["source_detail"]
 
     # All four v2 fields must be populated by the bytes that actually
     # landed on disk — sha256 from re-hashing, payload_hash from unpack
@@ -1101,8 +1131,10 @@ async def test_install_happy_path_writes_v2_lock_entry(
     assert detail["published_at"] == "2026-05-16T08:00:00.000000Z"
     assert detail["previous_version"] is None  # fresh install
 
-    # ─── Assert: directory was actually unpacked ────────────────────────
-    unpacked_dir = user_root / plugin_id
+    # ─── Assert: directory was actually unpacked into .g/<8hex>/<id> ───
+    unpacked_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, unpacked_dir, plugin_id)
+    assert unpacked_dir.resolve() == (user_root / install_entry["rel_code_path"]).resolve()
     assert unpacked_dir.is_dir(), f"unpacked dir missing: {unpacked_dir}"
     plugin_toml = unpacked_dir / "plugin.toml"
     assert plugin_toml.is_file()
@@ -1245,7 +1277,9 @@ async def test_built_market_package_install_surfaces_in_plugin_list(
 
     assert final_status is not None, "task did not reach terminal state"
     assert final_status["status"] == "completed", final_status
-    installed_toml = user_root / plugin_id / "plugin.toml"
+    installed_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, installed_dir, plugin_id)
+    installed_toml = installed_dir / "plugin.toml"
     assert installed_toml.is_file()
     manager: InstallSourceManager = bridge_e2e_env["manager"]
     [entry] = [entry for entry in manager.snapshot().entries if entry.plugin_id == plugin_id]
@@ -4595,19 +4629,29 @@ async def test_install_identity_mismatch_warns_but_succeeds(
     assert declared_slug in warning_blob
     assert actual_plugin_id in warning_blob
 
-    # The lock entry records the actual unpacked plugin id, not the
+    # The HostStateStore entry records the actual unpacked plugin id, not the
     # declared slug — Option C does not let Market falsify identity.
-    doc = json.loads(lock_path.read_bytes())
-    market_entries = [
-        e for e in doc["entries"]
-        if e["channel"] == "market" and not e.get("removed", False)
-    ]
-    [entry] = [e for e in market_entries if e["plugin_id"] == actual_plugin_id]
+    host_state_path: Path = bridge_e2e_env["manager"].host_state_store.path
+    assert host_state_path.exists(), "host state file not written"
+    assert not lock_path.exists(), "legacy plugins.lock.json should not be written"
+    from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
+
+    state_doc = json.loads(host_state_path.read_bytes())
+    install_entry = get_install_record_in_doc(state_doc, actual_plugin_id)
+    assert isinstance(install_entry, dict), state_doc["installs"]
+    assert get_install_record_in_doc(state_doc, declared_slug) is None
+    assert declared_slug not in state_doc["plugins"]
+    assert install_entry["channel"] == "market"
     # ``expected_plugin_toml_id`` is informational and must NOT be persisted
     # into source_detail (would muddy the v2 schema).
-    assert "expected_plugin_toml_id" not in entry["source_detail"]
-    # Directory exists with the actual id, not the declared slug.
-    assert (user_root / actual_plugin_id).is_dir()
+    assert "expected_plugin_toml_id" not in install_entry["source_detail"]
+    # Directory exists in .g/<8hex>/<actual_plugin_id>, not the declared slug.
+    active_dir = _active_plugin_dir(bridge_e2e_env, actual_plugin_id)
+    _assert_generation_dir(user_root, active_dir, actual_plugin_id)
+    assert active_dir.is_dir()
+    assert _code_catalog(bridge_e2e_env).resolve_active_dir(
+        declared_slug, include_projects=False,
+    ) is None
     assert not (user_root / declared_slug).exists()
 
 
@@ -4779,8 +4823,10 @@ async def test_upgrade_happy_path_replaces_lock_entry(
     )
     assert v2_entry.updated_at >= v1_entry.updated_at
 
-    # Step 4 — directory now contains v2 plugin.toml content.
-    plugin_toml = user_root / plugin_id / "plugin.toml"
+    # Step 4 — active generation directory now contains v2 plugin.toml content.
+    active_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, active_dir, plugin_id)
+    plugin_toml = active_dir / "plugin.toml"
     assert "2.0.0" in plugin_toml.read_text(encoding="utf-8")
 
 
@@ -4840,9 +4886,9 @@ async def test_upgrade_lifecycle_uses_installed_plugin_id_not_market_id(
     async def fake_start(target: str) -> None:
         calls.append(("start", target))
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", fake_is_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", fake_stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fake_start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", fake_is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", fake_stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fake_start)
 
     with _serve_bytes(
         filename=f"{plugin_id}-2.0.0.neko-plugin", content=v2_zip,
@@ -5023,10 +5069,15 @@ async def test_upgrade_rejects_plugin_identity_mismatch_before_replacement(
     assert isinstance(restored_entry.source_detail, SourceDetailMarket)
     assert restored_entry.source_detail.version == "1.0.0"
     assert restored_entry.installed_at == v1_installed_at
-    assert (user_root / plugin_id / "plugin.toml").is_file()
-    assert "1.0.0" in (user_root / plugin_id / "plugin.toml").read_text(
+    active_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, active_dir, plugin_id)
+    assert (active_dir / "plugin.toml").is_file()
+    assert "1.0.0" in (active_dir / "plugin.toml").read_text(
         encoding="utf-8",
     )
+    assert _code_catalog(bridge_e2e_env).resolve_active_dir(
+        intruder_id, include_projects=False,
+    ) is None
     assert not (user_root / intruder_id).exists()
 
 
@@ -5111,7 +5162,13 @@ async def test_failed_market_install_cleans_promoted_profile_dir(
     assert final_status is not None
     assert final_status["status"] == "failed", final_status
     assert "plugin identity mismatch" in final_status["error"]
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    active_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, active_dir, plugin_id)
+    assert (active_dir / "plugin.toml").is_file()
+    assert "1.0.0" in (active_dir / "plugin.toml").read_text(encoding="utf-8")
+    assert _code_catalog(bridge_e2e_env).resolve_active_dir(
+        intruder_id, include_projects=False,
+    ) is None
     assert not (user_root / intruder_id).exists()
     assert not (profiles_root / intruder_id).exists()
 
@@ -5363,10 +5420,10 @@ async def test_upgrade_rollback_on_download_failure(
     assert isinstance(restored_entry.source_detail, SourceDetailMarket)
     assert restored_entry.source_detail.version == "1.0.0"
     assert restored_entry.installed_at == v1_installed_at
-    # Directory was never moved because replacement starts after download.
-    assert (user_root / plugin_id / "plugin.toml").is_file()
-    # No backup leak (best-effort cleanup runs in async task; we don't
-    # strictly assert absence here because the cleanup is fire-and-forget,
-    # but the live directory must be the original one, not a stub).
-    plugin_toml_text = (user_root / plugin_id / "plugin.toml").read_text(encoding="utf-8")
+    # Active generation directory was never switched because replacement starts after download.
+    active_dir = _active_plugin_dir(bridge_e2e_env, plugin_id)
+    _assert_generation_dir(user_root, active_dir, plugin_id)
+    assert (active_dir / "plugin.toml").is_file()
+    # The live generation directory must still be the original v1.0.0 release.
+    plugin_toml_text = (active_dir / "plugin.toml").read_text(encoding="utf-8")
     assert "1.0.0" in plugin_toml_text

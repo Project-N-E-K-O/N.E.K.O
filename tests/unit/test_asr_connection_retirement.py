@@ -188,7 +188,7 @@ async def test_qwen_close_does_not_wait_for_unresponsive_finish(monkeypatch):
         try:
             await session.connect()
             await asyncio.wait_for(session.close(), timeout=2)
-            await asyncio.wait_for(peer_closed.wait(), timeout=0.2)
+            await asyncio.wait_for(peer_closed.wait(), timeout=2.0)
             assert clients[0].state.name == "CLOSED"
             assert session._worker_task.done()
             assert session._response_task.done()

@@ -57,6 +57,28 @@ _OUTDATED = "outdated"
 
 _SUPERSEDED_BY = "superseded_by"
 
+# Front-matter flag written when an entry is explicitly retired via ``forget``
+# or ``supersedes`` so ordinary submissions cannot auto-revive it while console
+# confirmation can still explicitly restore it.
+ENTRY_RETIRED_KEY = "retired"
+
+# Front-matter fields recorded when an active entry took effect via verified
+# ``host_calls`` audit evidence rather than local file evidence (Decision 2A).
+ENTRY_EVIDENCE_KIND_KEY = "evidence_kind"
+EVIDENCE_KIND_CALL_AUDIT = "call_audit"
+CALL_VERIFIED_AT_KEY = "call_verified_at"
+CALL_VERIFIED_TS_KEY = "call_verified_ts"
+CALL_EVIDENCE_KEY = "call_evidence"
+CALL_AUDIT_TTL_OUTDATED = "call_audit_ttl_expired"
+
+# Front-matter note written when consolidation flags an entry as potentially
+# newer than and contradicting AGENTS.md so the user can verify which is current.
+_RULE_CONFLICT = "rule_conflict"
+
+# Reserved read-only handle denoting authoritative user rules (AGENTS.md)
+# in consolidation operations.
+_RULES_HANDLE = "rules"
+
 _NOTES_FILE_VERSION = 1
 
 PROJECT_ACTIVE = "active"
@@ -144,6 +166,28 @@ class Entry:
     # For one that tidying found out of date: why. Empty for any other,
     # one that expired because its files are gone among them.
     outdated: str = ""
+    # For one that tidying flagged as potentially contradicting AGENTS.md so
+    # the user can verify which is current. Empty for any other.
+    rule_conflict: str = ""
+    # Read-activity metrics recorded by host read interception (usage.json).
+    reads: int = 0
+    last_read_at: float = 0.0
+    # True when a pending entry was filed under external untrusted taint and
+    # must stay isolated from title-based auto-promotion until explicitly verified.
+    tainted: bool = False
+    # True when an expired entry was explicitly retired via ``forget`` or
+    # ``supersedes`` rather than auto-expiring due to missing evidence files.
+    retired: bool = False
+    # Stray topic slug when the entry lives under ``strays/<topic>/``; None otherwise.
+    topic: str | None = None
+    # ``"call_audit"`` when activated via ``host_calls`` evidence without files; empty otherwise.
+    evidence_kind: str = ""
+    # YYYY-MM-DD when call-audit evidence was last corroborated.
+    call_verified_at: str = ""
+    # Unix timestamp (seconds) when the qualifying host call completed; None for legacy entries.
+    call_verified_ts: float | None = None
+    # Metadata-only call audit tag ``<kind>:<target>@<YYYY-MM-DD>`` (never raw command/URL args).
+    call_evidence: str = ""
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -156,6 +200,28 @@ class Entry:
 
 # Who may have written what a project is for; see ``Project.description_by``.
 DESCRIPTION_AUTHORS: tuple[str, ...] = ("creator", "review", "user")
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectPRDelivery:
+    remote: str
+    base_branch: str | None
+
+    @classmethod
+    def parse(cls, value: Any) -> ProjectPRDelivery | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("bad_pr_delivery")
+        remote = value.get("remote", "origin")
+        base = value.get("base_branch")
+        if not isinstance(remote, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", remote.strip()):
+            raise ValueError("bad_pr_delivery")
+        if base is not None and (
+            not isinstance(base, str) or len(base) > 255 or any(ch.isspace() for ch in base.strip())
+        ):
+            raise ValueError("bad_pr_delivery")
+        return cls(remote.strip(), (base.strip() or None) if base is not None else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +254,11 @@ class Project:
     # A summary written to archive it at a time it could not be moved:
     # ``{"for": the last_commission_at it was written at, "summary", "line"}``.
     pending_archive: dict[str, Any] | None = None
+    # Read-only paths of earlier ad-hoc working directories from stray commissions
+    # promoted into this project (never moved on disk to avoid open-handle issues).
+    prior_workdirs: tuple[str, ...] = ()
+    pr_delivery: ProjectPRDelivery | None = None
+    invalid_pr_delivery: Any = None
 
     def kept_summary(self) -> tuple[str, str] | None:
         """Return the summary and the one line kept from a try to archive it that failed, while they hold.
@@ -204,7 +275,12 @@ class Project:
         return summary, line if isinstance(line, str) else ""
 
     def to_json(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("invalid_pr_delivery")
+        data["prior_workdirs"] = list(self.prior_workdirs)
+        if self.pr_delivery is None:
+            data.pop("pr_delivery")
+        return data
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +378,19 @@ class _Known:
     gone: tuple[str, ...] = ()
     # Files kept with it for reference only (``Entry.noted``).
     noted: tuple[str, ...] = ()
+    # Verified ``host_calls`` audit reference ``<kind>:<target>@<YYYY-MM-DD>``
+    # (Decision 2A: non-tainted completed host call, excluding keyboard_mouse).
+    call_evidence: str = ""
+    # YYYY-MM-DD of the verified call-audit corroboration.
+    call_verified_at: str = ""
+    # Unix timestamp (seconds) of the verified call completion for exact TTL checks.
+    call_verified_ts: float | None = None
+    # True when this filing actively vouches for activation/corroboration via call-audit
+    # (prevents downgrading already-active multi-witness/permanent entries to call_audit).
+    call_vouched: bool = False
+    # True when activation/corroboration rests on independent sightings rather
+    # than call-audit, so any stale call-audit TTL markers on the target must be dropped.
+    clear_call_audit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +415,18 @@ class _Note:
     # the task agent, with a file from the review, it is still the files
     # of one project.
     files_vouch: bool = True
+    # When True (untrusted external taint), the note must stay pending, never
+    # mutate an existing active entry, and never earn sighting credit toward
+    # automatic activation.
+    force_pending: bool = False
+    # True whenever the originating commission/session ingested untrusted
+    # external content, even when initial local file evidence allowed a
+    # project-level submission; write-time checks re-verify local evidence
+    # under the lock and downgrade to pending if none remain valid.
+    external_tainted: bool = False
+    # Target entry ids or titles this verified correction is superseding: those
+    # active host-made entries must not absorb the replacement via title merge.
+    supersedes_lookups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +454,9 @@ class _Taken:
     # Of the files the note named, the ones that spoke for it in the
     # end: found, and not found gone or untold of by any later look.
     spoke: tuple[str, ...] = ()
+    # True when the note was held specifically due to external untrusted taint
+    # (including when local evidence vanished before write-time verification).
+    tainted_held: bool = False
 
 # What became of an entry that was filed: a new file, added to one, or there already.
 _CREATED, _ADDED, _THERE = "created", "added", "there"
@@ -570,6 +674,11 @@ class Layer:
     made: frozenset[str]
     marks: dict[str, str]
     said: dict[str, str]
+    # Authoritative user rules (AGENTS.md) visible to this layer and their mark.
+    rules: str = ""
+    rules_mark: str = ""
+    # Read-activity statistics for entries in this layer (entry_id -> record).
+    usage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass

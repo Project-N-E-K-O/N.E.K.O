@@ -701,6 +701,17 @@
 
     // ======================== Screenshot helpers ========================
 
+    function ensureScreenshotsList() {
+        if (S.dom.screenshotsList) return S.dom.screenshotsList;
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            var fallback = document.createElement('div');
+            fallback.id = 'screenshots-list';
+            S.dom.screenshotsList = fallback;
+            return fallback;
+        }
+        return null;
+    }
+
     /**
      * Add a screenshot thumbnail to the pending list.
      * @param {string} dataUrl - image data URL
@@ -709,7 +720,7 @@
         options = options || {};
         S.screenshotCounter++;
 
-        const screenshotsList = S.dom.screenshotsList;
+        const screenshotsList = ensureScreenshotsList();
         const screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
 
         // Create screenshot item container
@@ -762,21 +773,121 @@
         item.appendChild(indexLabel);
 
         // Add to list
-        screenshotsList.appendChild(item);
+        if (screenshotsList) {
+            screenshotsList.appendChild(item);
+        }
 
         // Update count and show container
         mod.updateScreenshotCount();
-        screenshotThumbnailContainer.classList.add('show');
+        if (screenshotThumbnailContainer) {
+            screenshotThumbnailContainer.classList.add('show');
+        }
         mod.syncPendingComposerAttachments();
 
         // Auto-scroll to latest screenshot
-        setTimeout(function () {
-            screenshotsList.scrollLeft = screenshotsList.scrollWidth;
-        }, 100);
+        if (screenshotsList) {
+            setTimeout(function () {
+                screenshotsList.scrollLeft = screenshotsList.scrollWidth;
+            }, 100);
+        }
         return item;
     };
     // Backward compat
     window.addScreenshotToList = mod.addScreenshotToList;
+
+    /**
+     * Persist a captured screenshot to the local Pictures folder.
+     * Failures are non-fatal: the screenshot stays in the pending list.
+     * @param {string} dataUrl
+     * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
+     */
+    var screenshotSaveAvailable = null;
+    var screenshotSaveProbeSeq = 0;
+
+    mod.resetScreenshotSaveAvailability = function resetScreenshotSaveAvailability() {
+        screenshotSaveProbeSeq += 1;
+        screenshotSaveAvailable = null;
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-screenshot-local-save-changed', mod.resetScreenshotSaveAvailability);
+        window.addEventListener('storage', function (event) {
+            if (event && event.key === 'nekoScreenshotLocalSaveSync') {
+                mod.resetScreenshotSaveAvailability();
+            }
+        });
+    }
+
+    mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string') {
+            return Promise.resolve({ status: 'failed', reason: 'invalid payload' });
+        }
+        // Ask once per page whether this client may write to the server's
+        // Pictures folder, so remote clients never upload an unsent capture.
+        var probeSeq = screenshotSaveProbeSeq;
+        var availability = screenshotSaveAvailable === null
+            ? fetch('/api/screenshot/available', { credentials: 'same-origin', cache: 'no-store' })
+                .then(function (response) {
+                    return response.json().catch(function () { return null; });
+                })
+                .then(function (parsed) {
+                    var usable = !!(parsed && parsed.available && parsed.enabled);
+                    // Keep only the positive result; re-probe after the user
+                    // enables the setting instead of caching "off" forever.
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = usable ? true : null;
+                    }
+                    return usable;
+                })
+                .catch(function () {
+                    if (probeSeq === screenshotSaveProbeSeq) {
+                        screenshotSaveAvailable = null;
+                    }
+                    return false;
+                })
+            : Promise.resolve(screenshotSaveAvailable);
+        return availability.then(function (available) {
+            if (!available || probeSeq !== screenshotSaveProbeSeq) {
+                return {
+                    status: 'unavailable',
+                    reason: probeSeq !== screenshotSaveProbeSeq ? 'stale_probe' : 'remote_client'
+                };
+            }
+            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+            return fetch('/api/screenshot/save', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ data: dataUrl }),
+                signal: controller ? controller.signal : undefined
+            }).then(function (response) {
+                return response.json().catch(function () { return null; }).then(function (parsed) {
+                    if (response.ok && parsed && parsed.success) {
+                        console.info('[screenshot] saved locally', parsed.path || '');
+                        return { status: 'saved', path: parsed.path || '' };
+                    }
+                    var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
+                    if (response.status === 403) {
+                        // The probe passed but the write was rejected (for
+                        // example the setting was turned off or a proxy
+                        // rewrote the peer): re-probe on the next capture.
+                        screenshotSaveAvailable = null;
+                        return { status: 'unavailable', reason: reason };
+                    }
+                    console.warn('[screenshot] local save failed', reason);
+                    return { status: 'failed', reason: reason };
+                });
+            }).catch(function (error) {
+                console.warn('[screenshot] local save failed', error);
+                return {
+                    status: 'failed',
+                    reason: error && error.message ? error.message : String(error)
+                };
+            }).finally(function () {
+                if (timer) clearTimeout(timer);
+            });
+        });
+    };
 
     // 按钮截图与多窗口/F4 代理回传共用同一条入列路径，保证都在裁剪完成后才压缩，
     // 也避免独立 Chat 把全分辨率 data URL 长期留在附件列表中。
@@ -785,12 +896,24 @@
         var avatarPos = result.dataUrl === result.originalDataUrl ? result.avatarPos : null;
         var compactDataUrl = await mod.compressScreenshotDataUrlTo720p(result.dataUrl);
         mod.addScreenshotToList(compactDataUrl, avatarPos, { source: 'screenshot' });
+        var message = window.t
+            ? window.t('app.screenshotAdded')
+            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001';
         if (typeof window.showStatusToast === 'function') {
-            window.showStatusToast(
-                window.t ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
-                3000
-            );
+            window.showStatusToast(message, 3000);
         }
+        // The local save is best-effort and runs after this path returns, so
+        // it never delays the button re-enable or the "click send" hint. The
+        // same toast is updated once the save resolves.
+        mod.saveScreenshotToDisk(result.dataUrl).then(function (save) {
+            if (!save || save.status === 'unavailable') return;
+            var suffix = save.status === 'saved'
+                ? (window.t ? window.t('app.screenshotSavedShort') : 'Saved locally (cleaned while the app runs)')
+                : (window.t ? window.t('app.screenshotSaveFailedShort') : 'Local save failed');
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(message + ' \u00B7 ' + suffix, 4000);
+            }
+        });
         return true;
     };
 
@@ -984,12 +1107,14 @@
     function refreshPendingComposerAttachmentList() {
         var screenshotsList = S.dom.screenshotsList;
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
-        if (!screenshotsList || !screenshotThumbnailContainer) return;
+        if (!screenshotsList) return;
         mod.updateScreenshotCount();
-        if (getActiveScreenshotItems().length > 0) {
-            screenshotThumbnailContainer.classList.add('show');
-        } else {
-            screenshotThumbnailContainer.classList.remove('show');
+        if (screenshotThumbnailContainer) {
+            if (getActiveScreenshotItems().length > 0) {
+                screenshotThumbnailContainer.classList.add('show');
+            } else {
+                screenshotThumbnailContainer.classList.remove('show');
+            }
         }
         mod.syncPendingComposerAttachments();
     }
@@ -2470,9 +2595,9 @@
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
-        var screenshotsList      = S.dom.screenshotsList      = document.getElementById('screenshots-list');
+        S.dom.screenshotsList = document.getElementById('screenshots-list') || ensureScreenshotsList();
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
-        var screenshotCountEl    = S.dom.screenshotCount      = document.getElementById('screenshot-count');
+        S.dom.screenshotCount = document.getElementById('screenshot-count');
         var clearAllScreenshots  = S.dom.clearAllScreenshots   = document.getElementById('clear-all-screenshots');
         var textInputComposing = false;
         var lastTextCompositionEndAt = 0;
@@ -2635,7 +2760,7 @@
 
             // Hide text input area (desktop only) + React composer + IPC
             var textInputArea = document.getElementById('text-input-area');
-            if (!U.isMobile()) {
+            if (!U.isMobile() && textInputArea) {
                 textInputArea.classList.add('hidden');
             }
             if (!U.isMobile() && typeof window.syncVoiceChatComposerHidden === 'function') {
@@ -3076,10 +3201,12 @@
                 stopButton.disabled = true;
                 resetSessionButton.disabled = preserveGoodbyeUi ? true : false;
                 returnSessionButton.disabled = preserveGoodbyeUi ? false : returnSessionButton.disabled;
-                if (preserveGoodbyeUi) {
-                    textInputArea.classList.add('hidden');
-                } else {
-                    textInputArea.classList.remove('hidden');
+                if (textInputArea) {
+                    if (preserveGoodbyeUi) {
+                        textInputArea.classList.add('hidden');
+                    } else {
+                        textInputArea.classList.remove('hidden');
+                    }
                 }
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(preserveGoodbyeUi);
@@ -3183,8 +3310,8 @@
             screenButton.classList.remove('active');
 
             // Clear all screenshots
-            screenshotsList.innerHTML = '';
-            screenshotThumbnailContainer.classList.remove('show');
+            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
             mod.updateScreenshotCount();
             mod.syncPendingComposerAttachments();
             S.screenshotCounter = 0;
@@ -3200,15 +3327,15 @@
 
                 var textInputArea = document.getElementById('text-input-area');
                 S.voiceChatActive = false;
-                textInputArea.classList.remove('hidden');
+                if (textInputArea) textInputArea.classList.remove('hidden');
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(false);
                 }
 
                 micButton.disabled = false;
-                textSendButton.disabled = false;
-                textInputBox.disabled = false;
-                screenshotButton.disabled = false;
+                if (textSendButton) textSendButton.disabled = false;
+                if (textInputBox) textInputBox.disabled = false;
+                if (screenshotButton) screenshotButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
 
                 muteButton.disabled = true;
@@ -3223,15 +3350,15 @@
                 console.log('[App] \u6267\u884C\u201C\u8BF7\u5979\u79BB\u5F00\u201D\u6A21\u5F0F\u903B\u8F91');
 
                 var textInputArea = document.getElementById('text-input-area');
-                textInputArea.classList.add('hidden');
+                if (textInputArea) textInputArea.classList.add('hidden');
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(true);
                 }
 
                 micButton.disabled = true;
-                textSendButton.disabled = true;
-                textInputBox.disabled = true;
-                screenshotButton.disabled = true;
+                if (textSendButton) textSendButton.disabled = true;
+                if (textInputBox) textInputBox.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
                 muteButton.disabled = true;
                 screenButton.disabled = true;
                 stopButton.disabled = true;
@@ -3388,9 +3515,9 @@
 
                 // Enable basic input buttons
                 micButton.disabled = false;
-                textSendButton.disabled = false;
-                textInputBox.disabled = false;
-                screenshotButton.disabled = false;
+                if (textSendButton) textSendButton.disabled = false;
+                if (textInputBox) textInputBox.disabled = false;
+                if (screenshotButton) screenshotButton.disabled = false;
                 resetSessionButton.disabled = false;
                 refreshHomeTutorialLockedControls(false);
 
@@ -3550,6 +3677,12 @@
             }
             var isReactWindowSource = options.source === 'react-chat-window';
             var messageSource = typeof options.source === 'string' ? options.source.trim() : '';
+            // While music is audible: observe the avatar's listening pose before this
+            // reply starts and retires it. Resolves to null at once otherwise.
+            var listeningContext = text && options.visitLine !== true
+                && ['', 'react-chat-window', 'legacy-text-button'].indexOf(messageSource) !== -1
+                && window.nekoListeningContext
+                ? await window.nekoListeningContext.capture(requestId) : null;
             var reactOptimisticMessageId = '';
             var reactOptimisticMessageAppended = null;
             var sentUserContent = false;
@@ -3624,9 +3757,9 @@
             var startedTextSessionHere = false;
             if (!S.isTextSessionActive) {
                 startedTextSessionHere = true;
-                textSendButton.disabled = true;
-                textInputBox.disabled = true;
-                screenshotButton.disabled = true;
+                if (textSendButton) textSendButton.disabled = true;
+                if (textInputBox) textInputBox.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
                 resetSessionButton.disabled = false;
 
                 var composerStartOwner = null;
@@ -3689,9 +3822,9 @@
                             S.isTextSessionActive = true;
                             await window.showCurrentModel();
 
-                            textSendButton.disabled = false;
-                            textInputBox.disabled = false;
-                            screenshotButton.disabled = false;
+                            if (textSendButton) textSendButton.disabled = false;
+                            if (textInputBox) textInputBox.disabled = false;
+                            if (screenshotButton) screenshotButton.disabled = false;
                             refreshHomeTutorialLockedControls(false);
 
                             window.showStatusToast(window.t ? window.t('app.textChattingShort') : '\u6B63\u5728\u6587\u672C\u804A\u5929\u4E2D', 2000);
@@ -3737,9 +3870,9 @@
                         window.releaseSessionStart(composerStartOwner);
                     }
 
-                    textSendButton.disabled = false;
-                    textInputBox.disabled = false;
-                    screenshotButton.disabled = false;
+                    if (textSendButton) textSendButton.disabled = false;
+                    if (textInputBox) textInputBox.disabled = false;
+                    if (screenshotButton) screenshotButton.disabled = false;
                     refreshHomeTutorialLockedControls(false);
 
                     updateReactOptimisticMessageStatus('failed');
@@ -3836,8 +3969,8 @@
                             }
 
                             // Clear screenshot list
-                            screenshotsList.innerHTML = '';
-                            screenshotThumbnailContainer.classList.remove('show');
+                            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
                             mod.updateScreenshotCount();
                             mod.syncPendingComposerAttachments();
                         }
@@ -3893,6 +4026,11 @@
                         if (memoryText) {
                             textMessage.memory_text = memoryText;
                         }
+                        var currentListeningContext = window.nekoListeningContext
+                            ? window.nekoListeningContext.forMessage(listeningContext) : null;
+                        if (currentListeningContext) {
+                            textMessage.listening_context = currentListeningContext;
+                        }
                         if (messageSource) {
                             textMessage.source = messageSource;
                         }
@@ -3902,7 +4040,7 @@
                         }
                         S.socket.send(JSON.stringify(textMessage));
 
-                        if (!options.preserveInputValue) {
+                        if (!options.preserveInputValue && textInputBox) {
                             textInputBox.value = '';
                         }
                         if (shouldAppendLegacyUserMessage()) {
@@ -4052,7 +4190,9 @@
                         && requestChatAutoCollapseAfterAcceptedEnter(deferredOptions, deferredOptions.requestId)) {
                     deferredOptions.autoCollapseAfterEnterRequested = true;
                 }
-                textInputBox.value = '';
+                if (textInputBox) {
+                    textInputBox.value = '';
+                }
                 textInputComposing = false;
                 lastTextCompositionEndAt = 0;
                 if (deferredOptions.awaitDeferredSend === true) {
@@ -4171,36 +4311,44 @@
         // ----------------------------------------------------------------
         // Text send button click
         // ----------------------------------------------------------------
-        textSendButton.addEventListener('click', async function () {
-            await sendTextPayload(textInputBox.value, { source: 'legacy-text-button' });
-        });
+        if (textSendButton) {
+            textSendButton.addEventListener('click', async function () {
+                await sendTextPayload(textInputBox ? textInputBox.value : '', { source: 'legacy-text-button' });
+            });
+        }
 
-        // 中文输入法候选确认时，Enter 也会参与组合输入流程；这里单独跟踪，避免误发消息。
-        textInputBox.addEventListener('compositionstart', function () {
-            textInputComposing = true;
-        });
+        if (textInputBox) {
+            // 中文输入法候选确认时，Enter 也会参与组合输入流程；这里单独跟踪，避免误发消息。
+            textInputBox.addEventListener('compositionstart', function () {
+                textInputComposing = true;
+            });
 
-        textInputBox.addEventListener('compositionend', function () {
-            textInputComposing = false;
-            lastTextCompositionEndAt = Date.now();
-        });
+            textInputBox.addEventListener('compositionend', function () {
+                textInputComposing = false;
+                lastTextCompositionEndAt = Date.now();
+            });
 
-        // ----------------------------------------------------------------
-        // Enter key sends text (Shift+Enter for newline)
-        // ----------------------------------------------------------------
-        textInputBox.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                var isImeEnter = e.isComposing || e.keyCode === 229 || textInputComposing;
-                var justEndedComposition = lastTextCompositionEndAt > 0 && (Date.now() - lastTextCompositionEndAt) < 80;
+            // ----------------------------------------------------------------
+            // Enter key sends text (Shift+Enter for newline)
+            // ----------------------------------------------------------------
+            textInputBox.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    var isImeEnter = e.isComposing || e.keyCode === 229 || textInputComposing;
+                    var justEndedComposition = lastTextCompositionEndAt > 0 && (Date.now() - lastTextCompositionEndAt) < 80;
 
-                if (isImeEnter || justEndedComposition) {
-                    return;
+                    if (isImeEnter || justEndedComposition) {
+                        return;
+                    }
+
+                    e.preventDefault();
+                    if (textSendButton) {
+                        textSendButton.click();
+                    } else {
+                        sendTextPayload(textInputBox.value, { source: 'legacy-text-button' });
+                    }
                 }
-
-                e.preventDefault();
-                textSendButton.click();
-            }
-        });
+            });
+        }
 
         // 手动截图链路在捕获/裁剪阶段一律保留原始分辨率，不再实时压缩，让裁剪在全分辨率上
         // 进行、保住细节；720p / 0.8 JPEG 的压缩在裁剪结束、入待发送列表前统一做
@@ -4867,7 +5015,7 @@
                 return false;
             }
             try {
-                screenshotButton.disabled = true;
+                if (screenshotButton) screenshotButton.disabled = true;
                 window.showStatusToast(window.t ? window.t('app.capturing') : '\u6B63\u5728\u622A\u56FE...', 2000);
 
                 var result = await mod.captureScreenshotDataUrl();
@@ -4921,7 +5069,7 @@
             } finally {
                 if (isHomeTutorialInteractionLocked()) {
                     refreshHomeTutorialLockedElement(screenshotButton, false);
-                } else {
+                } else if (screenshotButton) {
                     screenshotButton.disabled = false;
                 }
             }
@@ -4930,7 +5078,9 @@
         // ----------------------------------------------------------------
         // Screenshot button click
         // ----------------------------------------------------------------
-        screenshotButton.addEventListener('click', mod.captureScreenshotToPendingList);
+        if (screenshotButton) {
+            screenshotButton.addEventListener('click', mod.captureScreenshotToPendingList);
+        }
         // F4 由 PC 主进程直接触发 React Chat 的截图入口。页面 URL 已加载并不代表
         // app-buttons 已完成初始化；显式标记能力就绪，避免首轮 F4 误回退到旧的 Pet 路径。
         window.__NEKO_SCREENSHOT_CAPTURE_READY__ = true;
@@ -4939,20 +5089,22 @@
         // ----------------------------------------------------------------
         // Clear all screenshots button
         // ----------------------------------------------------------------
-        clearAllScreenshots.addEventListener('click', async function () {
-            if (getActiveScreenshotItems().length === 0) return;
+        if (clearAllScreenshots) {
+            clearAllScreenshots.addEventListener('click', async function () {
+                if (getActiveScreenshotItems().length === 0) return;
 
-            if (await window.showConfirm(
-                window.t ? window.t('dialogs.clearScreenshotsConfirm') : '\u786E\u5B9A\u8981\u6E05\u7A7A\u6240\u6709\u5F85\u53D1\u9001\u7684\u622A\u56FE\u5417\uFF1F',
-                window.t ? window.t('dialogs.clearScreenshots') : '\u6E05\u7A7A\u622A\u56FE',
-                { danger: true }
-            )) {
-                screenshotsList.innerHTML = '';
-                screenshotThumbnailContainer.classList.remove('show');
-                mod.updateScreenshotCount();
-                mod.syncPendingComposerAttachments();
-            }
-        });
+                if (await window.showConfirm(
+                    window.t ? window.t('dialogs.clearScreenshotsConfirm') : '\u786E\u5B9A\u8981\u6E05\u7A7A\u6240\u6709\u5F85\u53D1\u9001\u7684\u622A\u56FE\u5417\uFF1F',
+                    window.t ? window.t('dialogs.clearScreenshots') : '\u6E05\u7A7A\u622A\u56FE',
+                    { danger: true }
+                )) {
+                    if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                    if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
+                    mod.updateScreenshotCount();
+                    mod.syncPendingComposerAttachments();
+                }
+            });
+        }
 
         ensureReactChatWindowHostCallbacks();
 

@@ -1,12 +1,12 @@
 <template>
-  <section class="mirror-source-panel" data-yui-guide-id="github-mirror-source-panel">
+  <section class="mirror-source-panel nk-card" data-yui-guide-id="github-mirror-source-panel">
     <header class="mirror-source-panel__header">
-      <div>
+      <div class="mirror-source-panel__copy">
         <div class="mirror-source-panel__title">
           <el-icon><Connection /></el-icon>
-          <span>{{ t('mirrorSource.title') }}</span>
+          <span class="nk-capbox">{{ t('mirrorSource.title') }}</span>
         </div>
-        <p>{{ t('mirrorSource.description') }}</p>
+        <p class="mirror-source-panel__desc">{{ t('mirrorSource.description') }}</p>
       </div>
       <el-button text circle :aria-label="t('mirrorSource.close')" @click="$emit('close')">
         <el-icon><Close /></el-icon>
@@ -14,7 +14,7 @@
     </header>
 
     <div class="mirror-source-panel__content">
-      <el-form label-position="top">
+      <el-form label-position="top" class="mirror-source-panel__form">
         <el-form-item :label="t('mirrorSource.sourceMode')">
           <el-select :model-value="mode" @update:model-value="setModeFromSelect">
             <el-option :label="t('mirrorSource.modeDirect')" value="direct" />
@@ -41,6 +41,7 @@
 
           <el-form-item :label="t('mirrorSource.pypiSource')">
             <el-select :model-value="specifiedPypiSourceId" @update:model-value="setSpecifiedPypiSourceFromSelect">
+              <el-option :label="t('mirrorSource.pypiAuto')" :value="pypiAutoSourceId" />
               <el-option
                 v-for="item in pypiSources"
                 :key="item.id"
@@ -53,8 +54,6 @@
 
         <el-button
           v-if="mode === 'auto'"
-          type="primary"
-          plain
           :loading="resetting"
           @click="resetHistory"
         >
@@ -64,11 +63,10 @@
 
       <el-alert v-if="saveFailed" type="error" :closable="false" :title="t('mirrorSource.saveFailed')" />
 
-      <el-alert type="info" :closable="false" show-icon>
-        <template #title>
-          {{ t('mirrorSource.notice') }} {{ t('mirrorSource.preferenceNotice') }}
-        </template>
-      </el-alert>
+      <div class="mirror-source-panel__notes">
+        <p>{{ t('mirrorSource.notice') }}</p>
+        <p>{{ t('mirrorSource.preferenceNotice') }}</p>
+      </div>
     </div>
   </section>
 </template>
@@ -89,6 +87,7 @@ const {
   specifiedPypiSourceId,
   sources,
   pypiSources,
+  pypiAutoSourceId,
   saveFailed,
   setMode,
   setSpecifiedSourceId,
@@ -110,6 +109,10 @@ function setSpecifiedSourceFromSelect(value: string | number | boolean | undefin
 }
 
 function setSpecifiedPypiSourceFromSelect(value: string | number | boolean | undefined) {
+  if (value === pypiAutoSourceId) {
+    setSpecifiedPypiSourceId(pypiAutoSourceId)
+    return
+  }
   const source = pypiSources.find((item) => item.id === value)
   if (source) setSpecifiedPypiSourceId(source.id)
 }
@@ -134,11 +137,80 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.mirror-source-panel { padding: 18px; border: 1px solid var(--surface-border); border-radius: var(--radius-card, 16px); background: var(--surface-card); box-shadow: var(--surface-shadow); }
-.mirror-source-panel__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--surface-border); }
-.mirror-source-panel__title { display: flex; align-items: center; gap: 8px; color: var(--el-text-color-primary); font-size: 18px; font-weight: 650; }
-.mirror-source-panel__title .el-icon { color: var(--el-color-primary); }
-.mirror-source-panel__header p { max-width: 410px; margin: 7px 0 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.55; }
-.mirror-source-panel__content { padding-top: 20px; }
-.mirror-source-panel :deep(.el-select) { width: 100%; }
+.mirror-source-panel {
+  padding: var(--nk-s-5);
+  border: 0;
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+}
+
+.mirror-source-panel__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  padding-bottom: var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.mirror-source-panel__copy {
+  min-width: 0;
+}
+
+.mirror-source-panel__title {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+.mirror-source-panel__title .el-icon {
+  color: var(--nk-primary-ink);
+}
+
+.mirror-source-panel__desc {
+  max-width: 410px;
+  margin: 6px 0 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.5;
+}
+
+.mirror-source-panel__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-4);
+  padding-top: var(--nk-s-4);
+}
+
+.mirror-source-panel__form :deep(.el-form-item__label) {
+  color: var(--nk-ink-2);
+  font-weight: 500;
+  font-size: var(--nk-fs-sm);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.mirror-source-panel :deep(.el-select) {
+  width: 100%;
+}
+
+.mirror-source-panel__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.mirror-source-panel__notes p {
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  line-height: 1.5;
+}
 </style>

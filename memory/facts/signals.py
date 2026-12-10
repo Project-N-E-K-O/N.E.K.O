@@ -32,6 +32,22 @@ from ._shared import (
     safe_importance,
 )
 
+
+def _prompt_clock(messages: list, conversation_at: datetime | None) -> datetime | None:
+    """The clock the pinned section resolves ``event_when`` offsets against.
+
+    The extraction prompt states the latest timed message as "now"
+    (``conversation_present``), so the pinned section uses that same time.
+    The caller's ``conversation_at`` is often a later row the prompt never
+    shows (the window's last row is usually the character's reply), and on
+    either side of midnight a day apart; it is only the fallback for messages
+    with no known time.
+    """
+    from memory.long_term_sync import conversation_present
+
+    return conversation_present(messages) or conversation_at
+
+
 class SignalsMixin:
     async def _aload_signal_targets(
         self, lanlan_name: str,
@@ -276,10 +292,16 @@ class SignalsMixin:
             locale_text,
             ui_language=_facts_facade.get_global_language_full(),
         )
-        prompt = _facts_facade.get_signal_detection_prompt(prompt_lang) \
-            .replace('{NEW_FACTS}', new_facts_text) \
-            .replace('{EXISTING_OBSERVATIONS}', obs_text) \
-            .replace('{LANLAN_NAME}', lanlan_name)
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
+        prompt = render_prompt_template(
+            _facts_facade.get_signal_detection_prompt(prompt_lang),
+            {
+                'NEW_FACTS': fence_safe(new_facts_text),
+                'EXISTING_OBSERVATIONS': fence_safe(obs_text),
+                'LANLAN_NAME': lanlan_name,
+            },
+        )
 
         # Phase D: enable thinking for Stage-2 signal detection:
         # judge new_fact × existing_observation relations and select target_id.
@@ -315,7 +337,13 @@ class SignalsMixin:
         # or hallucinated fact IDs absent from this prompt become valid sources
         # for evidence-counter updates.
         new_fact_ids = {f['id'] for f in new_facts if f.get('id')}
+        sole_fact_id = (
+            next(iter(new_fact_ids))
+            if len(new_facts) == 1 and len(new_fact_ids) == 1
+            else None
+        )
         validated: list[dict] = []
+        seen_signals: set[tuple[object, str, str]] = set()
         # One Stage-2 call may return N signals for the same reflection with inconsistent
         # target_type: model guesses naming conventions ("persona.relationship"
         # versus "persona" versus "persona.relationship.prom"), copying visible prefixes.
@@ -331,7 +359,16 @@ class SignalsMixin:
             if signal not in ('reinforces', 'negates'):
                 continue
             sid = s.get('source_fact_id')
-            if sid is not None and sid not in new_fact_ids:
+            if sid is None or sid == '':
+                if sole_fact_id is not None:
+                    sid = sole_fact_id
+                else:
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: Stage-2 返回缺少 source_fact_id 的信号"
+                        f"（本批 {len(new_fact_ids)} 条事实无法唯一定位），丢弃"
+                    )
+                    continue
+            elif sid not in new_fact_ids:
                 _facts_facade.logger.warning(
                     f"[FactStore] {lanlan_name}: Stage-2 返回 source_fact_id="
                     f"{sid!r} 不在本批 new_facts 里，丢弃"
@@ -351,6 +388,10 @@ class SignalsMixin:
                         f"target_id={tid}，丢弃"
                     )
                     continue
+            dedup_key = (sid, candidate_full, signal)
+            if dedup_key in seen_signals:
+                continue
+            seen_signals.add(dedup_key)
             obs = id_to_obs[candidate_full]
             if obs['target_type'] != ttype:
                 # LLM target_type differs from actual → correct to actual.
@@ -363,7 +404,7 @@ class SignalsMixin:
                     target_type_fixes.get((key_ttype, obs['target_type']), 0) + 1
                 )
             validated.append({
-                'source_fact_id': s.get('source_fact_id'),
+                'source_fact_id': sid,
                 'target_type': obs['target_type'],
                 'target_id': obs['raw_id'],
                 'target_full_id': candidate_full,
@@ -371,6 +412,25 @@ class SignalsMixin:
                 'signal': signal,
                 'reason': s.get('reason', ''),
             })
+        # Drop self-contradictory pairs where the same (source_fact_id, target_full_id)
+        # emitted both reinforces and negates within one response.
+        signals_by_pair: dict[tuple[object, str], set[str]] = {}
+        for item in validated:
+            signals_by_pair.setdefault(
+                (item['source_fact_id'], item['target_full_id']), set(),
+            ).add(item['signal'])
+        contradictory_pairs = {
+            pair for pair, kinds in signals_by_pair.items() if len(kinds) > 1
+        }
+        if contradictory_pairs:
+            _facts_facade.logger.warning(
+                f"[FactStore] {lanlan_name}: Stage-2 对 {len(contradictory_pairs)} 组"
+                f"同一 (source_fact, target) 同时输出 reinforces 与 negates，丢弃矛盾信号"
+            )
+            validated = [
+                item for item in validated
+                if (item['source_fact_id'], item['target_full_id']) not in contradictory_pairs
+            ]
         if target_type_fixes:
             summary = ", ".join(
                 f"{src!r}→{dst}×{n}" if n > 1 else f"{src!r}→{dst}"
@@ -425,7 +485,10 @@ class SignalsMixin:
         - dispatch failure (caller side) → the caller doesn't call amark;
           retried next round
         """
-        extracted = await self._allm_extract_facts(lanlan_name, messages)
+        conversation_at = _prompt_clock(messages, conversation_at)
+        extracted = await self._allm_extract_facts(
+            lanlan_name, messages, treat_malformed_as_failure=True,
+        )
         if extracted is None:
             # Stage-1 terminal failure — caller MUST NOT advance cursor
             # (§3.4.3: Stage-1 failure → abort whole operation; retry next idle trigger.)
@@ -509,6 +572,16 @@ class SignalsMixin:
             )
             if stray_ids:
                 await self.amark_signal_processed(lanlan_name, stray_ids)
+        # Defense in depth: dequeue pre-existing weak clues (importance < 5)
+        # without invoking the Stage-2 thinking LLM. Re-verify importance < 5
+        # under the persist lock so a concurrent dedup promotion to >= 5 cannot
+        # have its reopened signal_processed=False overwritten back to True.
+        weak_clues = [f for f in unprocessed if safe_importance(f, 5) < 5]
+        if weak_clues:
+            unprocessed = [f for f in unprocessed if safe_importance(f, 5) >= 5]
+            weak_ids = [f['id'] for f in weak_clues if f.get('id')]
+            if weak_ids:
+                await self._amark_weak_clues_signal_processed(lanlan_name, weak_ids)
         if not unprocessed:
             return [], []
 
@@ -605,6 +678,7 @@ class SignalsMixin:
         ``conversation_at``: when the turn took place, for the pinned-fact
         section (a turn replayed after a restart is older than now).
         """  # noqa: DOCSTRING_CJK
+        conversation_at = _prompt_clock(messages, conversation_at)
         memory_subject = coerce_subject(subject)
         expected_subject_generation = (
             self._subject_forget_generation(lanlan_name, memory_subject)

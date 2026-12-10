@@ -33,6 +33,20 @@ from typing import TypeVar
 
 _T = TypeVar("_T")
 
+
+def _query_form(embedder: Any) -> tuple[Callable[[str], Any], Callable[[list[str]], Any]]:
+    """The entries a message and the probes are embedded with, always as a pair.
+
+    The query form (``embed_query`` / ``embed_queries``) only when the
+    embedder offers both; otherwise both take the card form (``embed`` /
+    ``embed_batch``), so a message is never scored against bars measured
+    in the other form.
+    """
+    one, many = getattr(embedder, "embed_query", None), getattr(embedder, "embed_queries", None)
+    if callable(one) and callable(many):
+        return one, many
+    return embedder.embed, embedder.embed_batch
+
 class _KnowledgeVectorsMixin:
     def _embedding_state(self) -> str:
         if self.embedder is None:
@@ -51,7 +65,7 @@ class _KnowledgeVectorsMixin:
             return None
 
     def _vector_snapshot(self) -> tuple[VectorSnapshot | None, tuple[int, str] | None]:
-        """Capture a matrix and its calibration key without yielding between them."""
+        """Capture a matrix and the generation it was loaded for, without yielding between them."""
         return self._vectors, self._vectors_built_for
 
     def _vector_refresh_key(self) -> tuple[int, str] | None:
@@ -85,6 +99,11 @@ class _KnowledgeVectorsMixin:
         if self._vectors_dirty:
             self._vectors_dirty = False
             self._vector_generation += 1
+
+    def _invalidate_archive_seeds(self, *archive_sha256s: str) -> None:
+        """Forget successful seeds for rewritten index rows under the write lock."""
+        if any(archive_sha256s):
+            self._seeded_artifacts = {key for key in self._seeded_artifacts if key[0] not in archive_sha256s}
 
     def _start_vector_refresh(
         self, key: tuple[int, str], rebuild: Callable[[], Coroutine[Any, Any, bool]],
@@ -134,7 +153,7 @@ class _KnowledgeVectorsMixin:
                 # A waiter may observe changed capacity after taking the lock.
                 # Cache refusals against this check, never the caller's old key.
                 refusal_keys = {pack_id: self._replan_key(pack_id, specification) for pack_id in targets}
-                planned = []
+                prepared = []
                 for pack_id in targets:
                     record = self._registry.packs.get(pack_id)
                     if record is None:
@@ -143,22 +162,44 @@ class _KnowledgeVectorsMixin:
                     if pack_sha256(raw) != record.pack_sha256:
                         raise KnowledgePackError("pack_file_mismatch")
                     pack = decode_pack_bytes(raw)
-                    try:
-                        chunks = count_pack_chunks(pack, fit=fit)
-                    except ValueError as exc:
-                        if str(exc) == "embedding_input_too_large":
-                            raise _ReplanInputRefusal(refusal_keys) from exc
+                    options = self._rebuild_options(record, "replan") if record.archive_sha256 else {}
+                    options["fit"] = fit
+                    prepared.append((pack, record, options))
+
+                def plan(use_archive: bool):
+                    planned = []
+                    for pack, record, recovered in prepared:
+                        options = recovered if use_archive else {"fit": fit}
+                        try:
+                            chunks = count_pack_chunks(pack, **options)
+                        except ValueError as exc:
+                            if str(exc) == "embedding_input_too_large":
+                                raise _ReplanInputRefusal(refusal_keys) from exc
+                            raise
+                        if chunks > _svc.MAX_CHUNKS_PER_PACK:
+                            raise _ReplanLimitRefusal("too_many_chunks", refusal_keys)
+                        planned.append((pack, record, chunks, options))
+                    changed = {record.pack_id: chunks for _pack, record, chunks, _options in planned}
+                    if sum(changed.get(key, record.chunks) for key, record in self._registry.packs.items()) > _svc.MAX_TOTAL_CHUNKS:
+                        raise _ReplanLimitRefusal("capacity_chunks", refusal_keys)
+                    return planned
+
+                try:
+                    # Keep verified inputs of fitting entries instead of
+                    # invalidating their vectors when another entry is long.
+                    planned = plan(use_archive=True)
+                except _ReplanLimitRefusal:
+                    if not any(options.get("seed_vectors") for _pack, _record, options in prepared):
                         raise
-                    if chunks > _svc.MAX_CHUNKS_PER_PACK:
-                        raise _ReplanLimitRefusal("too_many_chunks", refusal_keys)
-                    planned.append((pack, record, chunks))
-                changed = {record.pack_id: chunks for _pack, record, chunks in planned}
-                if sum(changed.get(key, record.chunks) for key, record in self._registry.packs.items()) > _svc.MAX_TOTAL_CHUNKS:
-                    raise _ReplanLimitRefusal("capacity_chunks", refusal_keys)
+                    # A finer archive layout can consume more rows. Retain
+                    # the old local fallback when reuse exceeds a live budget.
+                    # Unlike startup recovery, backfill must never drop fit:
+                    # that would restore the over-long inputs that triggered it.
+                    planned = plan(use_archive=False)
                 registry = self._registry
-                for pack, record, chunks in planned:
+                for pack, record, chunks, options in planned:
                     self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
-                                             disabled_keys=record.disabled_titles, fit=fit)
+                                             disabled_keys=record.disabled_titles, **options)
                     self._pending_chunk_reconcile = True
                     registry = registry.with_pack(replace(record, chunks=chunks))
                 _svc.save_registry(self.root, registry)
@@ -212,12 +253,17 @@ class _KnowledgeVectorsMixin:
         return record.pack_sha256, self._store._spec_hash(specification), others
 
     def _reconcile_chunk_counts_blocking(self) -> None:
-        """Repair a failed replan flush under the existing mutation lock."""
+        """Repair index rows and counts after a failed mutation, under the write lock."""
         from . import service as _svc
         if not self._pending_chunk_reconcile:
             return
-        counts = self._store.chunk_stats(None)
         registry = self._registry
+        # A failed first import can leave committed index rows without a
+        # registry entry if its rollback also failed. Retry that removal before
+        # allowing the next import to rely on the registered footprint.
+        for pack_id in self._store.pack_versions().keys() - registry.packs.keys():
+            self._store.delete_pack(pack_id)
+        counts = self._store.chunk_stats(None)
         for pack_id, record in registry.packs.items():
             chunks = counts.get(pack_id, {}).get("total", 0)
             if pack_id in self._broken_packs:
@@ -241,6 +287,9 @@ class _KnowledgeVectorsMixin:
             pack_id
             for pack_id in pack_ids
             if (record := registry.packs.get(pack_id)) is not None
+            # Retained rows of a refused rebuild are repair inputs, even when
+            # their version still matches. Management must not expose them.
+            and pack_id not in self._broken_packs
             and (current := self._registry.packs.get(pack_id)) is not None and (management or current.enabled)
             and indexed.get(pack_id) == record.pack_sha256
         }
@@ -286,11 +335,14 @@ class _KnowledgeVectorsMixin:
         """
         if len(self._query_embeddings) >= limit:
             return None
+        if self.embedder is None:
+            return None
+        embed_one, embed_many = _query_form(self.embedder)
         if probe_model_id is not None:
-            if self.embedder is None:
-                return None
-            self._calibration.ensure_probes(probe_model_id, self.embedder.embed_batch)
-        task = asyncio.create_task(getattr(self.embedder, "embed_query", self.embedder.embed)(text))
+            # The probes take the message's form: the bars measured with them
+            # only hold for vectors of that form.
+            self._calibration.ensure_probes(probe_model_id, embed_many)
+        task = asyncio.create_task(embed_one(text))
         task.add_done_callback(_consume)
         self._query_embeddings.add(task)
         task.add_done_callback(self._query_embeddings.discard)
@@ -448,10 +500,15 @@ class _KnowledgeVectorsMixin:
         # No await separates capturing this pair from projecting its active
         # rows. Later publications cannot lend a newer counter to older policy.
         registry, counter = self._registry_snapshot
+        broken = frozenset(self._broken_packs)
         packs: list[dict[str, Any]] = []
         for record in sorted(registry.packs.values(), key=lambda item: item.pack_id):
-            entries, disabled = counts.get(record.pack_id, (0, 0))
-            chunk = stats.get(record.pack_id, {"total": 0, "ready": 0, "failed": 0})
+            unavailable = record.pack_id in broken
+            # Keep raw rows and registry reservations for repair/capacity, but
+            # never report them as usable content or pending vector progress.
+            entries, disabled = (0, 0) if unavailable else counts.get(record.pack_id, (0, 0))
+            chunk = {"total": 0, "ready": 0, "failed": 0} if unavailable else stats.get(
+                record.pack_id, {"total": 0, "ready": 0, "failed": 0})
             packs.append(
                 {
                     "pack_id": record.pack_id,
@@ -481,18 +538,18 @@ class _KnowledgeVectorsMixin:
                     # different revision; only the healthy active revision is ready.
                     "export_ready": (bool(chunk.get("export_ready", 0))
                                      and indexed_versions.get(record.pack_id) == record.pack_sha256
-                                     and record.pack_id not in self._broken_packs),
-                    "vector_state": self._vector_state(
+                                     and not unavailable),
+                    "vector_state": "unavailable" if unavailable else self._vector_state(
                         record, chunk, embedding_state, indexing=registry.enabled
                     ),
-                    "broken": record.pack_id in self._broken_packs,
+                    "broken": unavailable,
                     "subscription": record.subscription.to_json() if record.subscription else None,
                     "installed_at": record.installed_at,
                     "updated_at": record.updated_at,
                 }
             )
         for retained in await self._thread(self._sources.retained_packs):
-            if retained["pack_id"] in self._registry.packs:
+            if retained["pack_id"] in registry.packs:
                 continue
             packs.append({"pack_id": retained["pack_id"], "source": {"name": retained["name"], "homepage": "", "license": ""},
                           "declared_material_type": "knowledge", "material_type_override": None, "effective_material_type": "knowledge",
@@ -538,7 +595,7 @@ class _KnowledgeVectorsMixin:
         by_type = {kind: [p for p in packs if p["effective_material_type"] == kind] for kind in MATERIAL_TYPES}
         # Packs with local vectors off are keyword-only and never get more
         # vectors; counting them would keep the overview below 100% forever.
-        vector_packs = [p for p in packs if p["local_embedding"]]
+        vector_packs = [p for p in packs if p["local_embedding"] and not p["broken"]]
         chunks_total = sum(p["chunks_total"] for p in vector_packs)
         chunks_ready = sum(p["chunks_ready"] for p in vector_packs)
         base.update(
@@ -554,7 +611,9 @@ class _KnowledgeVectorsMixin:
                 "chunks_ready": chunks_ready,
                 "chunks_failed": sum(p["chunks_failed"] for p in vector_packs),
                 "indexed_percent": round(chunks_ready * 100 / chunks_total, 1) if chunks_total else 0.0,
-                "broken_packs": list(self._broken_packs),
+                # Retained-source loading can yield to a repair; flags and
+                # counts must describe the same captured pack projection.
+                "broken_packs": [p["pack_id"] for p in packs if p["broken"]],
                 # The largest packs only: this is an overview, not a pack list.
                 "sources": [
                     {"pack_id": p["pack_id"], "name": p["source"]["name"], "entries": p["entries"]}

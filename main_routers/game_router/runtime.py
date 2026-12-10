@@ -202,7 +202,6 @@ from config.prompts.prompts_soccer import (
     get_soccer_system_prompt,  # noqa: F401  (re-export: paired with the badminton one below)
 )
 from config.prompts.prompts_badminton import (
-    get_badminton_quick_lines_fallback,
     get_badminton_quick_lines_prompt,
     get_badminton_quick_lines_user_prompt,
     get_badminton_system_prompt,  # noqa: F401  (re-export: tests address it as ``runtime.get_badminton_system_prompt``)
@@ -281,7 +280,6 @@ from ._runtime_chat import (
     _build_game_recent_history_messages,
     _reset_game_session_text_history_for_turn,
     _normalize_quick_lines,
-    _get_badminton_quick_lines_fallback,
     _SDK_LIFECYCLE_STATE_FIELDS,
     _public_route_state,
     _sdk_bounded_json_copy,
@@ -1221,7 +1219,6 @@ async def game_quick_lines(game_type: str, request: Request):
     if game_type != "soccer" and not _is_badminton_game_type(game_type):
         return {"ok": False, "error": f"暂不支持 {game_type} 的快路径文案生成", "lines": {}}
 
-    fallback_language = None
     session_id = ""
     requested_name = ""
     try:
@@ -1236,7 +1233,6 @@ async def game_quick_lines(game_type: str, request: Request):
         # Resolve full codes consistently so soccer and badminton preserve regional variants such as zh-TW.
         language = _resolve_game_prompt_locale(requested_name, data=data)
         char_info = _get_character_info(requested_name)
-        fallback_language = language
         cache_key = ""
         if _is_badminton_game_type(game_type):
             cache_lanlan = _normalize_short_text(
@@ -1288,6 +1284,7 @@ async def game_quick_lines(game_type: str, request: Request):
             char_info['base_url'],
             char_info['api_key'],
             provider_type=char_info.get('provider_type'),
+            api_protocol=char_info.get('api_protocol'),
             max_completion_tokens=800,
             timeout=20,
         )
@@ -1346,13 +1343,6 @@ async def game_quick_lines(game_type: str, request: Request):
             message="游戏快路径台词生成失败",
             details={"error_type": type(e).__name__, "error": str(e)},
         )
-        if _is_badminton_game_type(game_type):
-            return {
-                "ok": True,
-                "error": str(e),
-                "lines": _get_badminton_quick_lines_fallback(fallback_language),
-                "fallback": True,
-            }
         return {"ok": False, "error": str(e), "lines": {}}
 
 

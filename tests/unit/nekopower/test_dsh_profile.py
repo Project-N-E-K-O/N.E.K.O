@@ -202,7 +202,7 @@ def test_the_sandbox_is_off_and_every_call_the_host_rules_on_is_asked_about() ->
         "unasked": list(profile.UNASKED_TOOLS),
         "unaskedPrefixes": ["mcp__host__"],
         # The one tool of the host's that may have to wait for the user is asked about all the same.
-        "asked": ["mcp__host__web_search", "mcp__host__hand_over", "mcp__host__start_team"],
+        "asked": ["mcp__host__web_search", "mcp__host__hand_over", "mcp__host__start_team", "mcp__host__more_tools"],
         **({"deviceViewUrl": "http://127.0.0.1:5000/model/v1/device-tools"} if nekopower_settings.FIRST_TURN_DEVICE_TOOLS else {}),
     }
     # The tools the built-in runtime's gate has a category for are asked about, each of them.
@@ -406,6 +406,16 @@ def test_the_settings_fit_together() -> None:
         assert re.fullmatch(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{60}", str(wheel["path"]))
         assert 50_000_000 < int(wheel["size"]) < 200_000_000
     assert all(host.startswith("https://") for host in settings.DSH_DOWNLOAD_HOSTS)
+
+
+def test_a_raise_of_the_places_of_task_agents_still_leaves_a_dsh_slot_free() -> None:
+    from config import nekopower_settings as settings
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    # As for the default: a closing session still holds its slot while the next one starts.
+    spec = LIMIT_REGISTRY["task_agent_max_concurrent"]
+    assert spec.max_bonus is not None
+    assert spec.default + spec.max_bonus < settings.DSH_SESSION_SLOTS
 
 
 def test_the_host_looks_for_the_note_under_the_name_the_driver_writes_it() -> None:

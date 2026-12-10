@@ -29,6 +29,8 @@
     I.NEKO_MODEL_FORM_PREPARE_TIMEOUT_MS = 3000;
     I.modelReturnEnterSequence = 0;
 
+    // [ARCHIVED / ALPHA] 完整「节能模式」形态切换兼容钩子：完整节能模式因新版本 UI 大变动已归档并移除入口，
+    // 桌面端默认关闭（仅在 alpha flag 启用时开启；「节能探身」不跳过转场动画）；此处兼容代码暂保留不清理。
     I.shouldAnimateModelCatTransition = function shouldAnimateModelCatTransition() {
         const bridge = window.nekoPetPowerSave;
         try {
@@ -91,6 +93,7 @@
             try {
                 resolve({ reason });
             } catch (_) {}
+            window.dispatchEvent(new CustomEvent('neko:model-transition-end'));
         }
     }
 
@@ -945,6 +948,7 @@
     I.releaseNekoModelCatTransition = function releaseNekoModelCatTransition(token) {
         if (I.nekoModelCatTransitionActive && I.nekoModelCatTransitionActive.token === token) {
             I.nekoModelCatTransitionActive = null;
+            window.dispatchEvent(new CustomEvent('neko:model-transition-end'));
         }
     }
 

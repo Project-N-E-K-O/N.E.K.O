@@ -215,6 +215,8 @@ def test_standalone_hub_page_uses_the_same_production_assets():
     assert "/static/theme-manager.js" in page
     assert 'data-i18n="visit.socialHub.windowTitle"' in page
     assert "/static/social-hub.js" in page
+    # The shared motion helpers (spinner fade, content swap) come from the style library's script.
+    assert page.index("/static/neko-ui.js") < page.index("/static/social-hub.js")
     assert "tr('visit.socialHub.windowTitle'" in source
     assert "window.addEventListener('localechange'" in source
     assert "(window.i18n && window.i18n.language)" in source
@@ -222,7 +224,10 @@ def test_standalone_hub_page_uses_the_same_production_assets():
 
 def test_hub_styles_include_dark_responsive_and_reduced_motion_states():
     source = (ROOT / "static" / "css" / "social-hub.css").read_text(encoding="utf-8")
-    assert '[data-theme="dark"] .neko-social-hub-panel' in source
+    # Night colours come from theme variables re-bound on the panel, so the
+    # dark block sets variables instead of restyling the panel selector.
+    assert '[data-theme="dark"] {' in source
+    assert ".neko-social-hub-panel,\n.neko-social-hub-presence-menu {\n  /*" in source
     assert "@media (max-width: 520px)" in source
     assert "@media (prefers-reduced-motion: reduce)" in source
 
@@ -347,7 +352,9 @@ def test_social_hub_renders_three_followable_recommendations_without_auto_rotati
     assert "width: min(360px, calc(100vw - 24px))" in styles
     assert "max-height: min(620px, calc(100vh - 24px))" in styles
     assert "panel.offsetWidth || 360" in source
-    assert "scrollbar-gutter: stable" in styles
+    # The friend list scrolls under the library's floating scrollbar, which takes no width:
+    # a reserved gutter would only leave an empty strip.
+    assert "scrollbar-gutter" not in styles
     assert "background: rgba(226, 244, 255, 0.42)" not in styles
     assert "[data-theme=\"dark\"] .neko-social-hub-recommendations" not in styles
     assert "tr('visit.socialHub.recommendedUsers', '你可能感兴趣的人')" in source

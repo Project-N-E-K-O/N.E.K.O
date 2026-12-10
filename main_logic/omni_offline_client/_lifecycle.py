@@ -15,6 +15,7 @@
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import inspect
 import time
@@ -32,13 +33,32 @@ from main_logic.proactive_delivery import (
 )
 from main_logic.session_state import session_reply_in_progress
 from utils.llm_client import (
+    CACHE_EPHEMERAL_KEY,
     peek_dialog_slop_lang,
     reset_dialog_slop_lang,
     set_dialog_slop_lang,
 )
 from utils.slop_filter import resolve_dialog_slop_lang
 
+from ._shared import (
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
+    _is_safety_violation_signal,
+)
 from ._media import _FRAME_SOURCE_PROACTIVE
+
+# Callers that already record anti-repeat themselves using published-chunk text
+# (currently ``trigger_greeting``) set this task-local flag around
+# ``prompt_ephemeral`` so proactive ephemeral replies do not double-record.
+_ephemeral_anti_repeat_handled_by_caller: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("_ephemeral_anti_repeat_handled_by_caller", default=False)
+)
+# Task-local list populated by ``handle_text_data`` with chunks that actually
+# crossed the publish boundary, so proactive ephemeral replies only stage text
+# the user actually received into the anti-repeat corpus.
+_ephemeral_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
+    contextvars.ContextVar("_ephemeral_published_text_chunks", default=None)
+)
 from ._shared import (
     _chat_route_config,
     _note_legacy_vision,
@@ -551,8 +571,10 @@ class _LifecycleMixin:
             return
 
         if self._conversation_history and isinstance(self._conversation_history[0], SystemMessage):
+            old = self._conversation_history[0]
             self._conversation_history[0] = SystemMessage(
-                content=self._conversation_history[0].content + text
+                content=old.content + text,
+                metadata=dict(getattr(old, "metadata", None) or {}),
             )
         else:
             # Defensive: should never happen — connect() always sets [0].
@@ -582,6 +604,34 @@ class _LifecycleMixin:
         """
         if instructions and instructions.strip():
             self._conversation_history.append(HumanMessage(content=instructions))
+
+    async def _emit_ephemeral_policy_violation(
+        self,
+        *,
+        partial: bool,
+        finish_reason: Any,
+        block_reason: Any = None,
+        error_type: Optional[str] = None,
+        prompt_tokens: Optional[int] = None,
+    ) -> None:
+        """Emit structured upstream safety-filter status for user-visible ephemeral replies."""
+        if not self.on_status_message:
+            return
+        cleaned_finish = _clean_safety_reason_token(finish_reason)
+        details: dict[str, Any] = {
+            "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+            "model": getattr(self, "model", None),
+        }
+        if error_type is not None:
+            details["error_type"] = error_type
+        else:
+            cleaned_block = _clean_safety_reason_token(block_reason)
+            details["block_reason"] = (
+                cleaned_block if cleaned_block is not None else block_reason
+            )
+            details["prompt_tokens"] = prompt_tokens
+        code = "API_POLICY_VIOLATION_PARTIAL" if partial else "API_POLICY_VIOLATION"
+        await self.on_status_message(json.dumps({"code": code, "details": details}))
 
     @_tracked_reply_call
     @_with_dialog_slop
@@ -649,10 +699,14 @@ class _LifecycleMixin:
         if self._declines_over_another_reply(completion_mode):
             return False
 
-        # A regular visible response stages anti-repeat memory immediately
-        # before terminal callbacks. That commit boundary cannot gain an await,
-        # so perform the first disk-backed load before generation starts.
-        if completion_mode == "response" and persist_response:
+        # Visible replies (regular responses and proactive ephemeral turns not
+        # handled by the caller) stage anti-repeat memory synchronously before
+        # terminal callbacks. That commit boundary cannot gain an await, so
+        # perform the first disk-backed load before generation starts.
+        if persist_response and (
+            completion_mode == "response"
+            or not _ephemeral_anti_repeat_handled_by_caller.get()
+        ):
             try:
                 from memory.anti_repeat import get_anti_repeat_corpus
                 await get_anti_repeat_corpus().apreload(self.lanlan_name)
@@ -848,7 +902,10 @@ class _LifecycleMixin:
                 logger.info(
                     f"prompt_ephemeral: attaching {len(_budget_images)} proactive image(s)"
                 )
-                _ephemeral_msg = HumanMessage(content=_ephemeral_content)
+                _ephemeral_msg = HumanMessage(
+                    content=_ephemeral_content,
+                    metadata={CACHE_EPHEMERAL_KEY: True},
+                )
                 # Only **store**, never publish. Store post-ladder bytes, not caller originals:
                 # normalization reencodes almost every turn, and buses must show what models actually saw.
                 # Publish below on first chunk arrival, matching stream_text.
@@ -859,9 +916,15 @@ class _LifecycleMixin:
             else:
                 # The ladder always preserves the final image, so reaching here means callers supplied empty
                 # strings only. Fall back to text, never send multimodal shells containing text blocks alone.
-                _ephemeral_msg = HumanMessage(content=instruction)
+                _ephemeral_msg = HumanMessage(
+                    content=instruction,
+                    metadata={CACHE_EPHEMERAL_KEY: True},
+                )
         else:
-            _ephemeral_msg = HumanMessage(content=instruction)
+            _ephemeral_msg = HumanMessage(
+                content=instruction,
+                metadata={CACHE_EPHEMERAL_KEY: True},
+            )
         # The tool loop runs on history itself, as stream_text's does: this
         # turn's tool rounds are saved where they ran, so the next request
         # still sees which calls really happened. The instruction is not: it
@@ -944,6 +1007,8 @@ class _LifecycleMixin:
             else "response"
         )
         response_generation = self._begin_response_generation(_completion_kind, reply_owner)
+        # This reply's context tools; their results expire in the finally below.
+        _turn_context_tools = self._open_context_tool_turn(response_generation)
         if persist_response:
             # Its rounds go to shared history ahead of its reply, which is
             # what a cancelled reply placed later must stop before
@@ -985,6 +1050,7 @@ class _LifecycleMixin:
                 assistant_message_total += flush_text
                 if self.on_text_delta:
                     await _emit_observed_text(flush_text, is_first_chunk)
+                    delivered_delta_chunks.append(flush_text)
                 is_first_chunk = False
                 emitted_any = True
                 # Replies shorter than prefix-buffer thresholds entirely use this path without entering chunk handling;
@@ -995,10 +1061,12 @@ class _LifecycleMixin:
         task_cancelled = False
         observation_failed = False
         observation_completed = False
+        pending_policy_violation: Optional[dict[str, Any]] = None
         prefix_buffer = ""
         prefix_checked = True
         is_first_chunk = True
         emitted_any = False
+        delivered_delta_chunks: list[str] = []
 
         try:
             await self._run_displaced_followup()
@@ -1012,6 +1080,7 @@ class _LifecycleMixin:
                 prefix_buffer = ""
                 prefix_checked = not bool(self._prefix_buffer_size)
                 emitted_any = False  # Whether this attempt already emitted frontend text.
+                delivered_delta_chunks = []
 
                 # close() alone sets self.llm to None. If it occurs during retry sleep after
                 # APIConnectionError (mode switch / disconnection / session circuit breaking),
@@ -1024,6 +1093,11 @@ class _LifecycleMixin:
                     or not self._response_generation_is_active(response_generation)
                 ):
                     break
+
+                # Only clear shared reason diagnostics once this generation is still active
+                # (no await between active check and reset).
+                self._last_finish_reason = None
+                self._last_block_reason = None
 
                 try:
                     # Proactive dialogue also uses tool-aware streaming: agent-injected stage
@@ -1129,6 +1203,7 @@ class _LifecycleMixin:
                             assistant_message_total += emit_content
                             if self.on_text_delta:
                                 await _emit_observed_text(emit_content, is_first_chunk)
+                                delivered_delta_chunks.append(emit_content)
                             is_first_chunk = False
                             emitted_any = True
                             # This turn actually spoke; show suspended image-reduction notices now.
@@ -1140,6 +1215,15 @@ class _LifecycleMixin:
 
                     observation_completed = self._response_generation_is_active(response_generation)
                     observation_failed = False
+                    if (
+                        not assistant_message_total
+                        and _is_safety_violation_signal(
+                            getattr(self, "_last_finish_reason", None),
+                            getattr(self, "_last_block_reason", None),
+                        )
+                    ):
+                        observation_failed = True
+                        break
                     break  # Stream ended normally; leave retry loop.
 
                 except _llm_retry_error_types() as e:
@@ -1163,6 +1247,22 @@ class _LifecycleMixin:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                         assistant_message = ""
                         assistant_message_total = ""
+                        break
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                        logger.warning(f"prompt_ephemeral: 检测到安全策略拦截，终止重试: {e}")
+                        if (
+                            completion_mode == "response"
+                            and self.on_status_message
+                            and self._response_generation_is_active(response_generation)
+                        ):
+                            pending_policy_violation = {
+                                "partial": bool(emitted_any or assistant_message_total),
+                                "finish_reason": safety_code,
+                                "error_type": error_type,
+                            }
+                        if not emitted_any:
+                            assistant_message = ""
+                            assistant_message_total = ""
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
                         logger.warning(f"prompt_ephemeral: 检测到配额错误，上报前端: {e}")
@@ -1216,6 +1316,21 @@ class _LifecycleMixin:
                     await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                 assistant_message = ""
                 assistant_message_total = ""
+            elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                logger.warning(f"prompt_ephemeral: 检测到安全策略拦截: {e}")
+                if (
+                    completion_mode == "response"
+                    and self.on_status_message
+                    and self._response_generation_is_active(response_generation)
+                ):
+                    pending_policy_violation = {
+                        "partial": bool(assistant_message_total),
+                        "finish_reason": safety_code,
+                        "error_type": type(e).__name__,
+                    }
+                if not assistant_message_total:
+                    assistant_message = ""
+                    assistant_message_total = ""
             else:
                 # Fallback: silently swallow non-API programming/data errors, truncating text
                 # against HTML error-page floods. Mirror the APIConnectionError-style branch above:
@@ -1239,6 +1354,7 @@ class _LifecycleMixin:
             response_cancelled = not self._response_generation_is_active(response_generation)
             interrupter_owned = self._take_interrupter_ownership(response_generation)
             self._release_tool_image_slots(_turn_tool_image_slots)
+            self._close_context_tool_turn(_turn_context_tools)
             self._finish_response_generation(response_generation)
             if not _turn_tool_rounds:
                 # Nothing of this turn can mark a boundary.
@@ -1289,6 +1405,22 @@ class _LifecycleMixin:
                     logger.exception(
                         "prompt_ephemeral on_committed_text callback failed"
                     )
+            if (
+                pending_policy_violation is None
+                and completion_mode == "response"
+                and not response_cancelled
+                and not task_cancelled
+                and self.on_status_message
+            ):
+                finish_reason = getattr(self, "_last_finish_reason", None)
+                block_reason = getattr(self, "_last_block_reason", None)
+                if _is_safety_violation_signal(finish_reason, block_reason):
+                    pending_policy_violation = {
+                        "partial": bool(content_committed),
+                        "finish_reason": finish_reason,
+                        "block_reason": block_reason,
+                        "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
+                    }
             if (content_committed or tool_round_kept) and on_committed:
                 try:
                     on_committed()
@@ -1330,14 +1462,45 @@ class _LifecycleMixin:
             # on_response_done's TTS finalization / turn end / request-ID cleanup.
             # Opposing requirements can coexist only after splitting.
             staged_anti_repeat = None
-            if completion_mode == "response" and content_committed and persist_response:
+            anti_repeat_text = ""
+            if persist_response:
+                if completion_mode == "response":
+                    if content_committed:
+                        anti_repeat_text = committed_text
+                elif not _ephemeral_anti_repeat_handled_by_caller.get():
+                    published_chunks = _ephemeral_published_text_chunks.get()
+                    if published_chunks is not None:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(published_chunks)
+                        ).strip()
+                    elif self.on_text_delta:
+                        anti_repeat_text = _strip_nonverbal_directives(
+                            "".join(delivered_delta_chunks)
+                        ).strip()
+                    elif content_committed and not response_cancelled and not interrupter_owned:
+                        anti_repeat_text = committed_text
+            if anti_repeat_text:
                 try:
                     from memory.anti_repeat import get_anti_repeat_corpus
                     staged_anti_repeat = get_anti_repeat_corpus().stage_output(
-                        self.lanlan_name, committed_text, is_proactive=False,
+                        self.lanlan_name,
+                        anti_repeat_text,
+                        is_proactive=(completion_mode != "response"),
                     )
                 except Exception as _exc:  # pragma: no cover
                     logger.debug("[AntiRepeat] stage reply skipped: %s", _exc)
+
+            def _flush_staged_anti_repeat() -> None:
+                if staged_anti_repeat is None:
+                    return
+                try:
+                    from memory.anti_repeat import get_anti_repeat_corpus
+                    get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
+                except Exception as _exc:  # pragma: no cover
+                    logger.debug(
+                        "[AntiRepeat] flush reply skipped: %s", _exc,
+                    )
+
             # Everything above is synchronous commit-point bookkeeping.  Keep it
             # before the first cleanup await so cancellation cannot make visible
             # text disappear from callbacks/history while still reaching the user.
@@ -1349,67 +1512,78 @@ class _LifecycleMixin:
             # completion: mark it only for that window and always take the
             # mark back, even if the await raises. A turn taken over mid-reply
             # never marks, so its take reports it as taken over too.
-            if not interrupter_owned:
-                self._mark_completion_pending(
-                    response_generation,
-                    _completion_kind,
-                    finished=not response_cancelled,
-                    owner=reply_owner,
-                )
             try:
-                await self._notify_reasoning_done(_reasoning_owner_seq)
+                if not interrupter_owned:
+                    self._mark_completion_pending(
+                        response_generation,
+                        _completion_kind,
+                        finished=not response_cancelled,
+                        owner=reply_owner,
+                    )
+                try:
+                    await self._notify_reasoning_done(_reasoning_owner_seq)
+                    if (
+                        pending_policy_violation is not None
+                        and not interrupter_owned
+                        and not response_cancelled
+                        and not task_cancelled
+                        and getattr(self, "_completion_pending_generation", None)
+                        == response_generation
+                    ):
+                        try:
+                            await self._emit_ephemeral_policy_violation(
+                                **pending_policy_violation
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception(
+                                "prompt_ephemeral policy violation notification failed"
+                            )
+                finally:
+                    completion_taken_over = not self._take_completion(response_generation)
+                # The callback below is skipped exactly when someone else took the
+                # close over: an interrupter (cancel_response mid-reply, or a claim
+                # during the cleanup await) or a user reply that displaced this
+                # one; that owner closes the turn. A close() cancels without
+                # taking anything over, so the callback still runs, as on main.
+                #
+                # The return value says what happened to the reply, not whether the
+                # callback ran: a reply that was fully delivered stays True even if
+                # its completion was skipped. Only a cancellation mid-reply makes a
+                # response-mode turn report False. Callers that hand state to the
+                # completion (the avatar path's turn meta) check it themselves.
+                # Error paths fall through to here too, their text dropped: a tool
+                # round that already ran still makes the turn count as delivered.
+                reported_committed = (content_committed or tool_round_kept) and not (
+                    completion_mode == "response" and response_cancelled
+                )
+                if task_cancelled or response_cancelled:
+                    observation_reason = "unknown"
+                elif observation_failed:
+                    observation_reason = "failed"
+                elif observation_completed:
+                    observation_reason = "completed"
+                else:
+                    observation_reason = "unknown"
+                if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
+                    if reply_owner.observation_close_reason == "unknown":
+                        reply_owner.observation_close_reason = observation_reason
+                if completion_mode == "response":
+                    done_callback = response_done_callback or self.on_response_done
+                    if not completion_taken_over and done_callback:
+                        await done_callback()
+                else:
+                    proactive_done_cb = getattr(self, "on_proactive_done", None)
+                    if not completion_taken_over and proactive_done_cb:
+                        await proactive_done_cb(content_committed)
+                    elif not completion_taken_over and self.on_response_done:
+                        await self.on_response_done()
             finally:
-                completion_taken_over = not self._take_completion(response_generation)
-            # The callback below is skipped exactly when someone else took the
-            # close over: an interrupter (cancel_response mid-reply, or a claim
-            # during the cleanup await) or a user reply that displaced this
-            # one; that owner closes the turn. A close() cancels without
-            # taking anything over, so the callback still runs, as on main.
-            #
-            # The return value says what happened to the reply, not whether the
-            # callback ran: a reply that was fully delivered stays True even if
-            # its completion was skipped. Only a cancellation mid-reply makes a
-            # response-mode turn report False. Callers that hand state to the
-            # completion (the avatar path's turn meta) check it themselves.
-            # Error paths fall through to here too, their text dropped: a tool
-            # round that already ran still makes the turn count as delivered.
-            reported_committed = (content_committed or tool_round_kept) and not (
-                completion_mode == "response" and response_cancelled
-            )
-            if task_cancelled or response_cancelled:
-                observation_reason = "unknown"
-            elif observation_failed:
-                observation_reason = "failed"
-            elif observation_completed:
-                observation_reason = "completed"
-            else:
-                observation_reason = "unknown"
-            if reply_owner is not None and hasattr(reply_owner, "observation_close_reason"):
-                if reply_owner.observation_close_reason == "unknown":
-                    reply_owner.observation_close_reason = observation_reason
-            if completion_mode == "response":
-                done_callback = response_done_callback or self.on_response_done
-                if not completion_taken_over and done_callback:
-                    await done_callback()
-                # Record normal replies only (completion_mode == "response"). Proactive paths already
-                # record through core.finish_proactive_delivery; doing so again duplicates writes.
-                # Same reason/fix as core.finish_proactive_delivery: detach without awaiting. Callers use
-                # return reported_committed below to determine whether this turn committed;
-                # a cancellation point before it would classify sent replies as unsent.
-                if staged_anti_repeat is not None:
-                    try:
-                        from memory.anti_repeat import get_anti_repeat_corpus
-                        get_anti_repeat_corpus().flush_staged_detached(staged_anti_repeat)
-                    except Exception as _exc:  # pragma: no cover
-                        logger.debug(
-                            "[AntiRepeat] flush reply skipped: %s", _exc,
-                        )
-            else:
-                proactive_done_cb = getattr(self, "on_proactive_done", None)
-                if not completion_taken_over and proactive_done_cb:
-                    await proactive_done_cb(content_committed)
-                elif not completion_taken_over and self.on_response_done:
-                    await self.on_response_done()
+                # Always schedule the detached flush when in-memory staging
+                # already succeeded, even if the cleanup await or completion
+                # callback raises or is cancelled (never awaits, preserves original exception).
+                _flush_staged_anti_repeat()
             # Conversation bus's second record: actual spoken text. Unlike instructions, which ask whether
             # providers received it at first chunk, this asks whether she **spoke**
             # through commitment. Streaming alone is insufficient: non-language-only or discarded

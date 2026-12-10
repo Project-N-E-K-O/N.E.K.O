@@ -64,6 +64,10 @@ class TestKeybookSaveLoad:
         'assistApiKeyRequesty': 'ASSIST_API_KEY_REQUESTY',
         'assistApiKeyOpper': 'ASSIST_API_KEY_OPPER',
         'assistApiKeyAtlascloud': 'ASSIST_API_KEY_ATLASCLOUD',
+        'assistApiKeyStandardcompute': 'ASSIST_API_KEY_STANDARDCOMPUTE',
+        'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
+        'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
+        'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     }
 
     @pytest.mark.unit
@@ -111,6 +115,10 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_REQUESTY',
                        'ASSIST_API_KEY_OPPER',
                        'ASSIST_API_KEY_ATLASCLOUD',
+                       'ASSIST_API_KEY_STANDARDCOMPUTE',
+                       'ASSIST_API_KEY_CHEAPERINFERENCE',
+                       'ASSIST_API_KEY_MARTLLM',
+                       'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
                        'ASSIST_API_KEY_MIMO']:
@@ -293,10 +301,10 @@ class TestRequestyResolution:
         )
         assert cfg['AGENT_MODEL_API_KEY'] == requesty_key
         for task, model in {
-            'conversation': 'google/gemini-2.5-flash',
-            'summary': 'google/gemini-2.5-flash',
-            'emotion': 'google/gemini-2.5-flash-lite',
-            'vision': 'google/gemini-2.5-flash',
+            'conversation': 'google/gemini-3.5-flash-lite',
+            'summary': 'google/gemini-3.5-flash-lite',
+            'emotion': 'google/gemini-3.5-flash-lite',
+            'vision': 'google/gemini-3.5-flash-lite',
             'agent': 'google/gemini-3.8-flash',
         }.items():
             resolved = config_manager.get_model_api_config(task)
@@ -470,7 +478,7 @@ class TestAtlasCloudResolution:
         for task, model in {
             'conversation': 'google/gemini-3.1-flash-lite',
             'summary': 'deepseek-ai/deepseek-v4-flash',
-            'emotion': 'google/gemini-2.5-flash-lite',
+            'emotion': 'google/gemini-3.5-flash-lite',
             'vision': 'google/gemini-3.1-flash-lite',
             'agent': 'google/gemini-3-flash-preview',
         }.items():
@@ -481,12 +489,147 @@ class TestAtlasCloudResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestStandardComputeResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('sc_key', ['', 'sk-sc-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, sc_key,
+    ):
+        """Resolve each Standard Compute task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'standardcompute',
+            'assistApiKeyStandardcompute': sc_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_STANDARDCOMPUTE'] == sc_key
+        assert cfg['OPENROUTER_API_KEY'] == sc_key
+        assert cfg['AGENT_MODEL_API_KEY'] == sc_key
+        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == sc_key, task
+            assert resolved['base_url'] == 'https://api.stdcmpt.com/v1', task
+            assert resolved['model'] == 'StandardCompute', task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
+class TestCheaperInferenceResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('ci_key', ['', 'apikey-cheaperinference-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, ci_key,
+    ):
+        """Resolve each Cheaper Inference task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'cheaperinference',
+            'assistApiKeyCheaperinference': ci_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_CHEAPERINFERENCE'] == ci_key
+        assert cfg['OPENROUTER_API_KEY'] == ci_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == ci_key
+        for task, model in {
+            'conversation': 'gpt-5.6-luna',
+            'memory': 'gpt-5.6-luna',
+            'recognition': 'gpt-5.6-luna',
+            'decision': 'gpt-5.6-luna',
+            'vision': 'gpt-5.6-luna',
+            'agent': 'gpt-5.6-terra',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == ci_key, task
+            assert resolved['base_url'] == 'https://api.cheaperinference.com/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
+class TestMartLLMResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('martllm_key', ['', 'sk-martllm-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, martllm_key,
+    ):
+        """Resolve each MartLLM task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'martllm',
+            'assistApiKeyMartllm': martllm_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_MARTLLM'] == martllm_key
+        assert cfg['OPENROUTER_API_KEY'] == martllm_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == martllm_key
+        for task, model in {
+            'conversation': 'google/gemini-3.1-flash-lite',
+            'memory': 'deepseek/deepseek-v4-flash',
+            'recognition': 'google/gemini-3.5-flash-lite',
+            'decision': 'deepseek/deepseek-v4-flash',
+            'vision': 'google/gemini-3.1-flash-lite',
+            'agent': 'google/gemini-3-flash-preview',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == martllm_key, task
+            assert resolved['base_url'] == 'https://api.martllm.com/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
+class TestWorldRouterResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('wr_key', ['', 'sk-worldrouter-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, wr_key,
+    ):
+        """Resolve each WorldRouter task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'worldrouter',
+            'assistApiKeyWorldrouter': wr_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_WORLDROUTER'] == wr_key
+        assert cfg['OPENROUTER_API_KEY'] == wr_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == wr_key
+        for task, model in {
+            'conversation': 'claude-sonnet-4-6:value-lite',
+            'memory': 'deepseek-v4-flash',
+            'recognition': 'deepseek-v4-flash',
+            'decision': 'deepseek-v4-flash',
+            'vision': 'claude-sonnet-4-6:value-lite',
+            'agent': 'claude-sonnet-4-6:value-lite',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == wr_key, task
+            assert resolved['base_url'] == 'https://inference-api.worldrouter.ai/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
 class TestAssistOnlyKeyIsolation:
     """coreApiKey always belongs to another vendor when the assist provider is assist-only."""
 
     @pytest.mark.unit
     def test_catalog_has_assist_only_providers(self):
-        assert {'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud'} <= set(_ASSIST_ONLY_PROVIDERS)
+        assert {
+            'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
+            'martllm', 'worldrouter',
+        } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
     @pytest.mark.unit
@@ -1123,6 +1266,10 @@ class TestProviderExclusion:
             'requesty',
             'opper',
             'atlascloud',
+            'standardcompute',
+            'cheaperinference',
+            'martllm',
+            'worldrouter',
             'elevenlabs',
             'qwen_intl',
             'minimax_intl',
@@ -1828,16 +1975,16 @@ class TestVllmOmniRawKeyPassthrough:
         assert cfg.get('ttsVoiceId') == '', \
             f"None 应兜底为空串，实际={cfg.get('ttsVoiceId')!r}"
         # Verify the actual downstream consumer does not raise AttributeError.
-        from main_logic.core import LLMSessionManager
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is False
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
+        assert is_vllm_omni_tts_enabled(cfg) is False
 
     @pytest.mark.unit
     def test_snapshot_drives_is_vllm_omni_tts_enabled(self, config_manager):
         """End-to-end: when core_config.json has ttsModelProvider=vllm_omni and
         enableCustomApi=True, the snapshot returned by get_core_config() must
-        make _is_vllm_omni_tts_enabled return True. This is the core contract
+        make is_vllm_omni_tts_enabled return True. This is the core contract
         from codex review #3403710558."""
-        from main_logic.core import LLMSessionManager
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
         _write_core_config(config_manager, {
             'coreApi': 'gemini',
             'assistApi': 'gemini',
@@ -1846,13 +1993,13 @@ class TestVllmOmniRawKeyPassthrough:
             'ttsVoiceId': 'Puck',
         })
         cfg = config_manager.get_core_config()
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is True, \
-            "snapshot 透传 ttsModelProvider 后，_is_vllm_omni_tts_enabled 应返回 True"
+        assert is_vllm_omni_tts_enabled(cfg) is True, \
+            "snapshot 透传 ttsModelProvider 后，is_vllm_omni_tts_enabled 应返回 True"
 
     @pytest.mark.unit
     def test_snapshot_disabled_when_custom_api_off(self, config_manager):
         """When enableCustomApi is off, ttsModelProvider=vllm_omni still stays disabled."""
-        from main_logic.core import LLMSessionManager
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
         _write_core_config(config_manager, {
             'coreApi': 'gemini',
             'assistApi': 'gemini',
@@ -1861,7 +2008,7 @@ class TestVllmOmniRawKeyPassthrough:
             'ttsVoiceId': 'Puck',
         })
         cfg = config_manager.get_core_config()
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is False
+        assert is_vllm_omni_tts_enabled(cfg) is False
 
     @pytest.mark.unit
     def test_vllm_omni_selection_uses_strict_boolean_parsing(self):
@@ -2846,10 +2993,6 @@ class TestGptsovitsEnabledSaveMigration:
             },
         )
         assert direct_summary['is_custom'] is False
-
-
-if __name__ == '__main__':
-    pytest.main([__file__, '-v'])
 
 
 @pytest.mark.unit

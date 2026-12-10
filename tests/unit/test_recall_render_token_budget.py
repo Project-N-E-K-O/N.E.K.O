@@ -764,10 +764,14 @@ def test_the_entry_point_has_no_runtime_switch():
 _QUERY_MEMORY_ROUTE_DEFINITION = "app/memory_server/routes.py"
 _KNOWN_RECALL_CLIENTS = {
     "main_logic/core/tool_calling.py",
+    "main_logic/proactive_chat/side_answer.py",
     "plugin/server/application/messages/memory_query_service.py",
 }
 _STRUCTURED_RECALL_CLIENTS = {
     "plugin/server/application/memory/__init__.py",
+    # L6 structured HTTP MemoryBridge for NekoPower Messenger; returns structured JSON to
+    # nekopower/host/memory_bridge.py::format_memory_results which enforces DIALOGUE_MEMORY_RECALL_MAX_TOKENS.
+    "app/agent_server/nekopower_mount.py",
 }
 
 

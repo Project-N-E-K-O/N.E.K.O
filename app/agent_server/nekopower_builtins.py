@@ -34,6 +34,14 @@ Nothing else calls the tools: they are not channels the task brain routes to.
 
 from typing import Any, Dict, Optional
 
+from nekopower.builtin.browser.fallback import (
+    close_fallback_browser,
+    ensure_fallback_endpoint,
+    fallback_configured,
+    fallback_control_port,
+    kill_fallback_browser_sync,
+)
+from nekopower.builtin.devices import BrowserDeviceProvider
 from nekopower.builtin.provider import BuiltinToolProvider
 from nekopower.host.capabilities import (
     BUILTIN_GROUP_BROWSER,
@@ -110,7 +118,6 @@ def _own_ports() -> set[int]:
         COMMENTER_SERVER_PORT,
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,
     )
@@ -118,7 +125,6 @@ def _own_ports() -> set[int]:
     ports = {
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         COMMENTER_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,
@@ -132,11 +138,24 @@ def _own_ports() -> set[int]:
             ports.add(port)
     except Exception as exc:
         logger.debug("[Builtin] the gateway's port is not known: %s", exc)
+    fallback_port = fallback_control_port()
+    if isinstance(fallback_port, int):
+        ports.add(fallback_port)
     return ports
 
 
 # One per process; the browser it starts and the keys it holds are this process's.
-provider = BuiltinToolProvider(state=_state, on_browser_window=_on_browser_window, own_ports=_own_ports)
+provider = BuiltinToolProvider(
+    state=_state,
+    browser_provider=BrowserDeviceProvider(
+        fallback_endpoint=ensure_fallback_endpoint,
+        fallback_available=fallback_configured,
+        fallback_closer=close_fallback_browser,
+        fallback_killer=kill_fallback_browser_sync,
+    ),
+    on_browser_window=_on_browser_window,
+    own_ports=_own_ports,
+)
 
 
 def occupants(group: str) -> list[str]:

@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
+import locale from '@/i18n/locales/en-US'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import type { BoardAsk, BoardCard } from '@/api/console'
 import AskBox from './AskBox.vue'
-import { SETTLE_MS, answerBody, askQuestions, askShape, describeAnswerError, rememberAsks, saysSomething } from './ask'
+import { SETTLE_MS, answerBody, askFacts, askLines, askQuestions, askShape, askSummary, askWhole, describeAnswerError, rememberAsks, saysSomething } from './ask'
 import AskBubble from './colony/AskBubble.vue'
 import ColonyTerritory from './colony/ColonyTerritory.vue'
 import type { ColonyMember } from './colony/ColonyTerritory.vue'
@@ -22,13 +23,16 @@ vi.mock('@/api/console', () => api)
 
 let cleanup: Array<() => void> = []
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
-async function mount(component: Component, props: Record<string, unknown> = {}) {
+async function mount(component: Component, props: Record<string, unknown> = {}, extraPowerMessages?: Record<string, unknown>) {
   const container = document.createElement('div')
   document.body.append(container)
   const state = reactive({ props })
   const app = createApp({ render: () => h(component, state.props) })
   app.use(ElementPlus)
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words } } }))
+  const mergedPower = extraPowerMessages
+    ? { ...words, ask: { ...words.ask, ...(extraPowerMessages.ask as Record<string, unknown> | undefined) } }
+    : words
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: mergedPower, common: locale.common } } }))
   app.mount(container)
   cleanup.push(() => { app.unmount(); container.remove() })
   await flush()
@@ -389,6 +393,49 @@ describe('where the cards are shown', () => {
     id: 's1', name: 'Tabby', avatar: 'worker', leader: false, parent: null, look: 'waiting_user', said: '', hidden: false, ...over,
   })
 
+  it.each(['pointerup', 'pointercancel'])('keeps the same reply component and draft across %s', async release => {
+    const { container } = await mount(ColonyTerritory, {
+      territory: { key: 'project:drag-draft', name: 'drag-draft', loose: false,
+        members: [member({ ask: confirmation, commission: 'c1' })] },
+      hostPositions: { s1: { x: 0.5, y: 0.8 } },
+    })
+    await press(container.querySelector('[data-testid="ask-label"]'))
+    await vi.dynamicImportSettled(); await flush()
+    await press(container.querySelector('[data-testid="bubble-say"]'))
+    const input = container.querySelector<HTMLInputElement>('[data-testid="bubble-reply"]')!
+    typeInto(input, 'Keep this draft'); await flush()
+    const cat = container.querySelector('[data-cat="s1"]')!
+    cat.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 7, bubbles: true }))
+    await flush()
+    expect(container.querySelector('[data-testid="bubble-reply"]')).toBe(input)
+    expect((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.display).toBe('none')
+    cat.dispatchEvent(new PointerEvent(release, { pointerId: 7, bubbles: true }))
+    await flush()
+    expect(container.querySelector('[data-testid="bubble-reply"]')).toBe(input)
+    expect(input.value).toBe('Keep this draft')
+    expect((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.display).not.toBe('none')
+  })
+
+  it('leaves composing and consumed Escape events to the input method or nested control', async () => {
+    const close = vi.fn()
+    const { container } = await mount(AskBubble, { ask: confirmation, name: 'Tabby', busy: '', error: '', collapsible: true, onClose: close })
+    await press(container.querySelector('[data-testid="bubble-say"]'))
+    const input = container.querySelector('[data-testid="bubble-reply"]')!
+    typeInto(input, 'Unsubmitted reply')
+    for (const variant of ['composing', 'legacy', 'prevented']) {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: variant === 'composing' })
+      if (variant === 'legacy') Object.defineProperty(event, 'keyCode', { value: 229 })
+      if (variant === 'prevented') event.preventDefault()
+      input.dispatchEvent(event)
+      await flush()
+      expect(close).not.toHaveBeenCalled()
+      expect((input as HTMLInputElement).value).toBe('Unsubmitted reply')
+    }
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('puts what a familiar asks above its head, beside its button and not in it', async () => {
     const given: unknown[] = []
     const opened: string[] = []
@@ -402,6 +449,7 @@ describe('where the cards are shown', () => {
           member({ id: 's3', name: 'Ash', look: 'working', said: 'half way', ask: permission(), commission: 'c3' }),
         ],
       },
+      hostPositions: { s1: { x: 0.5, y: 0.82 }, s2: { x: 0.8, y: 0.3 }, s3: { x: 0.2, y: 0.3 } },
       answering: { c1: '' }, failed: {},
       onAnswer: (id: string, answer: unknown) => given.push([id, answer]),
       onAsk: (id: string) => opened.push(id),
@@ -416,88 +464,94 @@ describe('where the cards are shown', () => {
     // One at work asks nothing, whatever its card still carries.
     expect(container.querySelector('[data-ask-of="s3"]')).toBeNull()
     expect(container.querySelector('[data-cat="s3"] .bubble')?.textContent).toBe('half way')
+    expect(card!.querySelector('[data-ask-bubble]')).toBeNull()
+    await press(card!.querySelector('[data-testid="ask-label"]'))
+    await vi.dynamicImportSettled()
+    await flush()
     await press(card!.querySelector('[data-choice="deny"]'))
     await press(card!.querySelector('[data-testid="bubble-more"]'))
     expect(given).toEqual([['s1', { choice: 'deny' }]])
     expect(opened).toEqual(['s1'])
   })
 
-  it('folds the cards into labels when several wait at once, and puts one near the top below its familiar', async () => {
-    const members = ['s1', 's2', 's3'].map((id, index) => member({ id, name: id, ask: permission({ id: `q${index}` }), commission: `c${index}` }))
-    const { container, state } = await mount(ColonyTerritory, { territory: { key: 'project:blog', name: 'blog', loose: false, members } })
-    await flush()
-    // Three cards would cover one another: each is a label, opened by pressing it, one at a time.
-    expect(container.querySelectorAll('[data-ask-bubble]').length).toBe(0)
-    expect(container.querySelectorAll('[data-testid="ask-label"]').length).toBe(3)
-    await press(container.querySelector('[data-ask-of="s2"] [data-testid="ask-label"]'))
-    // The card is loaded when the first one is shown.
+  it('keeps questions folded even with one or two waiters, opens one explicitly, and restores label focus on close', async () => {
+    const members = ['s1', 's2'].map((id, index) => member({ id, name: id, ask: permission({ id: 'q' + index }), commission: 'c' + index }))
+    const { container, state } = await mount(ColonyTerritory, {
+      territory: { key: 'project:labels', name: 'labels', loose: false, members },
+      hostPositions: { s1: { x: 0.5, y: 0.85 }, s2: { x: 0.5, y: 0.18 } },
+    })
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    const label = (id: string) => container.querySelector('[data-ask-of="' + id + '"] [data-testid="ask-label"]')
+    await press(label('s1'))
     await vi.dynamicImportSettled()
     await flush()
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(1)
+    await press(label('s2'))
+    expect(container.querySelector('[data-ask-of="s1"] [data-ask-bubble]')).toBeNull()
     expect(container.querySelector('[data-ask-of="s2"] [data-ask-bubble]')).toBeTruthy()
-    await press(container.querySelector('[data-ask-of="s3"] [data-testid="ask-label"]'))
-    expect([...container.querySelectorAll('[data-ask-bubble]')].map(card => card.closest('[data-ask-of]')?.getAttribute('data-ask-of'))).toEqual(['s3'])
-    // Two fit: both are shown.
-    state.props = { territory: { key: 'project:blog', name: 'blog', loose: false, members: members.slice(0, 2) } }
+    await press(container.querySelector('[data-testid="bubble-close"]'))
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    expect(document.activeElement).toBe(label('s2'))
+    await press(label('s1'))
+    container.querySelector('[data-ask-bubble]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flush()
-    expect(container.querySelectorAll('[data-ask-bubble]').length).toBe(2)
-    expect(container.querySelectorAll('[data-testid="ask-label"]').length).toBe(0)
-    // Where the familiar stands decides on which side of it the card is.
-    // Near the top (within what a card takes up, 150 pixels) it goes below; the two here stand apart in height.
-    const height = parseFloat((container.querySelector('[data-territory]') as HTMLElement).style.height)
-    const sides = [...container.querySelectorAll('[data-ask-of]')].map(spot =>
-      [(parseFloat((spot as HTMLElement).style.top) / 100) * height < 150, spot.querySelector('[data-ask-bubble]')!.classList.contains('below')])
-    expect(sides.every(([high, under]) => high === under)).toBe(true)
-    expect(new Set(sides.map(([, under]) => under)).size).toBeGreaterThanOrEqual(1)
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    state.props = { ...state.props, territory: { key: 'project:labels', name: 'labels', loose: false, members: members.slice(0, 1) } }
+    await flush()
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-testid="ask-label"]')).toHaveLength(1)
   })
 
-  it('moves the card of one that stands at the edge inwards, its pointer staying above the familiar', async () => {
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({ 'project:edge': { s1: { x: 0.02, y: 0.6 }, s2: { x: 0.5, y: 0.6 } } }))
-    const members = [member({ ask: permission(), commission: 'c1' }), member({ id: 's2', name: 'Soot', ask: permission({ id: 'q2' }), commission: 'c2' })]
-    const { container } = await mount(ColonyTerritory, { territory: { key: 'project:edge', name: 'edge', loose: false, members } })
-    await vi.dynamicImportSettled()
-    await flush()
-    const width = parseFloat((container.querySelector('[data-territory]') as HTMLElement).style.width)
-    const shift = (id: string) => parseFloat((container.querySelector(`[data-ask-of="${id}"] [data-ask-bubble]`) as HTMLElement).style.getPropertyValue('--shift'))
-    const middle = (id: string) => (parseFloat((container.querySelector(`[data-ask-of="${id}"]`) as HTMLElement).style.left) / 100) * width
-    // 216 wide, its middle near the left edge: moved right until its left edge is at the territory's.
-    expect(middle('s1')).toBeLessThan(108)
-    expect(shift('s1')).toBe(Math.round(108 - middle('s1')))
-    expect(shift('s2')).toBe(0)
-    localStorage.removeItem('neko-power-colony-spots')
+  it('opens the existing whole-question flow on explicit request when the complete card is too tall', async () => {
+    const more: string[] = []
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.hasAttribute('data-ask-bubble') ? 500 : 20 })
+    try {
+      const members = [member({ ask: permission(), commission: 'c1' })]
+      const { container } = await mount(ColonyTerritory, {
+        territory: { key: 'project:crowded', name: 'crowded', loose: false, members },
+        onAsk: (id: string) => more.push(id),
+      })
+      expect(more).toEqual([])
+      await press(container.querySelector('[data-testid="ask-label"]'))
+      await vi.dynamicImportSettled()
+      await flush()
+      expect(more).toEqual(['s1'])
+      expect(container.querySelector('[data-ask-bubble]')).toBeNull()
+    } finally { height.mockRestore() }
   })
 
-  it('goes by how wide the territory is drawn where the page gives it less room than it asks for', async () => {
-    // What tells of the territory's size: kept here, to be told of a narrower page.
-    const told: Array<() => void> = []
-    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { told.push(callback) } observe() {} disconnect() {} })
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({ 'project:wide': { s1: { x: 0.2, y: 0.6 } } }))
-    // Seven of them: the territory asks for far more room than a card is wide.
-    const members = [member({ ask: permission(), commission: 'c1' }), ...['a', 'b', 'c', 'd', 'e', 'f'].map(id => member({ id, name: id, look: 'idle' }))]
-    const { container } = await mount(ColonyTerritory, { territory: { key: 'project:wide', name: 'wide', loose: false, members } })
+  it('keeps a crowded question reachable through its own territory fallback button', async () => {
+    const more: string[] = []
+    const members = [member({ id: 'top', look: 'idle' }), member({ ask: permission(), commission: 'c1' }), member({ id: 'bottom', look: 'idle' })]
+    const { container } = await mount(ColonyTerritory, {
+      territory: { key: 'project:column', name: 'column', loose: false, members },
+      hostPositions: { top: { x: 0.5, y: 0.3 }, s1: { x: 0.5, y: 0.5 }, bottom: { x: 0.5, y: 0.7 } },
+      onAsk: (id: string) => more.push(id),
+    })
+    const entrance = container.querySelector<HTMLButtonElement>('[data-ask-fallback="s1"]')!
+    expect(entrance).toBeTruthy()
+    expect(entrance.closest('[data-territory]')).toBeTruthy()
+    entrance.focus()
+    expect(document.activeElement).toBe(entrance)
+    expect(more).toEqual([])
+    await press(entrance)
+    expect(more).toEqual(['s1'])
+    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
+  })
+
+  it('folds a replacement question instead of reopening it under an old click', async () => {
+    const one = member({ ask: permission(), commission: 'c1' })
+    const { container, state } = await mount(ColonyTerritory, {
+      territory: { key: 'project:fresh', name: 'fresh', loose: false, members: [one] },
+      hostPositions: { s1: { x: 0.5, y: 0.8 } },
+    })
+    await press(container.querySelector('[data-testid="ask-label"]'))
     await vi.dynamicImportSettled()
     await flush()
-    const territory = container.querySelector('[data-territory]') as HTMLElement
-    const shift = () => parseFloat((container.querySelector('[data-ask-of="s1"] [data-ask-bubble]') as HTMLElement).style.getPropertyValue('--shift'))
-    const left = parseFloat((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.left) / 100
-    // With all the room it asks for, a card a fifth of the way in fits where it is.
-    expect(left * parseFloat(territory.style.width)).toBeGreaterThan(108)
-    expect(shift()).toBe(0)
-    // The page is narrower: it is drawn 390 wide, and the card would reach out of it on the left.
-    Object.defineProperty(territory, 'clientWidth', { configurable: true, value: 390 })
-    told.forEach(tell => tell())
+    expect(container.querySelector('[data-ask-bubble]')).toBeTruthy()
+    state.props = { ...state.props, territory: { key: 'project:fresh', name: 'fresh', loose: false, members: [{ ...one, ask: permission({ id: 'q-new' }) }] } }
     await flush()
-    expect(shift()).toBe(Math.round(108 - left * 390))
-    expect(shift()).toBeGreaterThan(0)
-    const drawnWidth = () => (container.querySelector('[data-ask-of="s1"] [data-ask-bubble]') as HTMLElement).style.width
-    expect(drawnWidth()).toBe('216px')
-    // Narrower than the card itself: the card is made as narrow, and put in its middle.
-    Object.defineProperty(territory, 'clientWidth', { configurable: true, value: 200 })
-    told.forEach(tell => tell())
-    await flush()
-    expect(shift()).toBe(Math.round(100 - left * 200))
-    expect(drawnWidth()).toBe('200px')
-    localStorage.removeItem('neko-power-colony-spots')
-    vi.unstubAllGlobals()
+    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
   })
 
   it('tells whoever shows the questions that a sentence was not taken, where it asks to be told', async () => {
@@ -543,5 +597,153 @@ describe('where the cards are shown', () => {
     // Where the card is one of a list to choose from, it only opens.
     const plain = await mount(FamiliarCard, { card })
     expect(plain.container.querySelector('[data-testid="familiar-ask"]')).toBeNull()
+  })
+})
+
+describe('structured Plan Approval localization, stable value submission, and wording-based permission compatibility', () => {
+  const planApprovalAsk = (over: Partial<BoardAsk> = {}): BoardAsk => ({
+    id: 'q-plan-1',
+    kind: 'questions',
+    plan_approval: true,
+    plan_title: 'Refactor auth',
+    plan_steps: 3,
+    plan_path: 'plans/auth.md',
+    plan_text: '# Plan\n1. Split module\n2. Wire API\n3. Verify',
+    header: 'Plan Approval',
+    header_key: 'agent.ask.planApproval.header',
+    question: 'Plan Approval: Refactor auth (3 steps)',
+    question_key: 'agent.ask.planApproval.titleWithSteps',
+    question_params: { title: 'Refactor auth', steps: 3 },
+    questions: [{
+      id: 'plan_decision',
+      header: 'Plan Approval',
+      header_key: 'agent.ask.planApproval.header',
+      question: 'Plan Approval: Refactor auth (3 steps)',
+      question_key: 'agent.ask.planApproval.titleWithSteps',
+      question_params: { title: 'Refactor auth', steps: 3 },
+      options: [
+        {
+          value: 'approve_keep',
+          label: 'Approve and keep context (Recommended)',
+          label_key: 'agent.ask.planApproval.approveKeepLabel',
+          description: 'Lift the write lock and keep context.',
+          description_key: 'agent.ask.planApproval.approveKeepDesc',
+          role: 'approve',
+        },
+        {
+          value: 'approve_clear',
+          label: 'Approve and clear exploration context',
+          label_key: 'agent.ask.planApproval.approveClearLabel',
+          description: 'Lift the write lock and clear exploration history.',
+          description_key: 'agent.ask.planApproval.approveClearDesc',
+          role: 'approve',
+        },
+        {
+          value: 'revise',
+          label: 'Request revisions',
+          label_key: 'agent.ask.planApproval.reviseLabel',
+          description: 'Keep plan mode active to revise.',
+          description_key: 'agent.ask.planApproval.reviseDesc',
+          role: 'revise',
+        },
+      ],
+    }],
+    ...over,
+  })
+
+  const planLocale = {
+    ask: {
+      planApproval: {
+        header: '方案审批',
+        titleWithSteps: '方案审批：{title}（共 {steps} 步）',
+        titleOnly: '方案审批：{title}',
+        stepsOnly: '方案审批（共 {steps} 步）',
+        fallbackQuestion: '请审核方案：{path}',
+        approveKeepLabel: '批准并保留上下文（推荐）',
+        approveKeepDesc: '解除写锁并沿用当前上下文。',
+        approveClearLabel: '批准并清空上下文',
+        approveClearDesc: '解除写锁并清空探索上下文。',
+        reviseLabel: '要求修改',
+        reviseDesc: '先修改方案。',
+      },
+    },
+  }
+
+  it('maps agent.ask.planApproval.* to power.ask.planApproval.* in AskBox and AskBubble and submits stable option.value', async () => {
+    const answers: unknown[] = []
+    const { container } = await mount(
+      AskBox,
+      { ask: planApprovalAsk(), busy: '', onAnswer: (given: unknown) => answers.push(given) },
+      planLocale,
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('方案审批')
+    expect(container.querySelector('[data-testid="familiar-asked"]')?.textContent).toBe('方案审批：Refactor auth（共 3 步）')
+    const keepBtn = container.querySelector('[data-option="approve_keep"]') as HTMLButtonElement
+    expect(keepBtn).toBeTruthy()
+    expect(keepBtn.textContent).toContain('批准并保留上下文（推荐）')
+    expect(keepBtn.textContent).toContain('解除写锁并沿用当前上下文。')
+    await press(keepBtn)
+    // Submits stable value `approve_keep`, NOT the localized Chinese label!
+    expect(answers).toEqual([{ selected: { 0: ['approve_keep'] }, text: '' }])
+
+    // AskBubble summary also renders localized planApproval text.
+    const bubble = await mount(
+      AskBubble,
+      { ask: planApprovalAsk(), name: 'Planner', busy: '', error: '' },
+      planLocale,
+    )
+    expect(bubble.container.querySelector('[data-testid="bubble-asked"]')?.textContent).toBe('方案审批：Refactor auth（共 3 步）')
+    expect(bubble.container.querySelector('[data-option]')).toBeNull()
+  })
+
+  it('falls back cleanly to English payload copy when power.ask.planApproval keys are absent and keeps value=revise clickable without plan_text', async () => {
+    const answers: unknown[] = []
+    const noRoleNoPlan = planApprovalAsk({
+      plan_text: '',
+      questions: [{
+        ...(planApprovalAsk().questions![0] as Record<string, unknown>),
+        options: ((planApprovalAsk().questions![0] as { options: Array<Record<string, unknown>> }).options)
+          .map(option => { const copy = { ...option }; delete copy.role; return copy }),
+      }],
+    })
+    const { container } = await mount(
+      AskBox,
+      { ask: noRoleNoPlan, busy: '', onAnswer: (given: unknown) => answers.push(given) },
+      { ask: { planApproval: undefined } },
+    )
+    expect(container.querySelector('strong')?.textContent).toBe('Plan Approval')
+    expect(container.querySelector('[data-testid="familiar-asked"]')?.textContent).toBe('Plan Approval: Refactor auth (3 steps)')
+    expect((container.querySelector('[data-option="approve_keep"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((container.querySelector('[data-option="approve_clear"]') as HTMLButtonElement).disabled).toBe(true)
+    const reviseBtn = container.querySelector('[data-option="revise"]') as HTMLButtonElement
+    expect(reviseBtn.disabled).toBe(false)
+    await press(reviseBtn)
+    expect(answers).toEqual([{ selected: { 0: ['revise'] }, text: '' }])
+  })
+
+  it('remains 100% compatible with structured page_question() permissions (wording/subject*, no lines)', async () => {
+    const structuredPerm: BoardAsk = {
+      id: 'q-perm-new',
+      kind: 'permission',
+      category: 'run_command',
+      options: ['always', 'session', 'once', 'deny'],
+      wording: 'run_command',
+      subject: 'pytest -q',
+      subject_cut: false,
+      line: 'run the command pytest -q',
+      line_cut: false,
+      detail: { command: 'pytest -q', cwd: 'D:/repo', tool: 'bash' },
+    }
+    const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words } } })
+    const tr = (key: string, named?: Record<string, unknown>) => (named ? i18n.global.t(key, named) : i18n.global.t(key))
+    const exists = (key: string) => i18n.global.te(key)
+    expect(askWhole(structuredPerm)).toEqual({ kind: 'command', text: 'pytest -q' })
+    expect(askLines(structuredPerm, tr, exists)[0]).toContain('bash')
+    expect(askSummary(structuredPerm, tr, exists)).toContain('pytest -q')
+    expect(askFacts(structuredPerm, tr, exists).some(f => f.name === 'cwd' && f.value === 'D:/repo')).toBe(true)
+
+    const { container } = await mount(AskBox, { ask: structuredPerm, busy: '' })
+    expect(container.querySelector('[data-testid="ask-whole"]')?.textContent).toBe('pytest -q')
+    expect(container.querySelector('[data-choice="once"]')).toBeTruthy()
   })
 })

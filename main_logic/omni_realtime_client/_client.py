@@ -110,7 +110,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
         on_audio_delta: Optional[Callable[[bytes], Awaitable[None]]] = None,
         on_audio_done: Optional[Callable[[], Awaitable[None]]] = None,
-        on_new_message: Optional[Callable[[], Awaitable[None]]] = None,
+        on_new_message: Optional[Callable[[], Awaitable[Any]]] = None,
         on_sid_rotate: Optional[Callable[[], Awaitable[None]]] = None,
         on_input_transcript: Optional[Callable[[str], Awaitable[bool | None]]] = None,
         on_input_transcript_with_route: Optional[Callable[..., Awaitable[bool | None]]] = None,
@@ -145,6 +145,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
             base_url=base_url,
             livestream_mode=bool(livestream_mode),
         )
+        # Kept for the silence-timeout notice, so it names the cause this client
+        # timed out on (see _enable_silence_timeout below).
+        self._effective_api_type = _effective_api_type
         self._realtime_dialect = resolve_realtime_dialect(
             _effective_api_type,
             self.model,
@@ -539,6 +542,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self._gemini_session = None  # Live session from SDK
         self._gemini_context_manager = None  # For proper cleanup
         self._gemini_current_transcript = ""  # Current response transcript for Gemini
+        self._gemini_turn_emitted_output = False
         self._gemini_user_transcript = ""  # Accumulated user input transcript
         self._gemini_user_transcript_after_interrupt = False
 
@@ -547,7 +551,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # the wire-format snapshots are rebuilt from it on each connect/
         # update_session so callers can mutate the list at any time.
         self.on_tool_call: Optional[OnToolCallCallback] = on_tool_call
-        self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
+        self.set_tools(tool_definitions)
         # Provider behaviour matrix:
         #   gpt   → flat schema, response.done has output[].type=function_call
         #   glm   → flat schema, response.function_call_arguments.done event
@@ -596,6 +600,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # signal_user_activity_end) could content-match a lingering — already
         # succeeded — proactive handler and wrongly re-enqueue its cb.
         self._proactive_inject_awaiting_outcome = False
+        # Host speech id of the latest proactive inject (main_logic/core/tool_calling.py).
+        self._proactive_inject_turn_id: str | None = None
         self._proactive_inject_outcome_token: Optional[str] = None
         self._gemini_proactive_outcome: Optional[tuple] = None
         # The task currently parked inside Gemini's proactive SDK send. A new

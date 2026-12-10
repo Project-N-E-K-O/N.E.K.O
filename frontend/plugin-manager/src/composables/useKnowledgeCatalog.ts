@@ -30,38 +30,50 @@ export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAft
   const selectedEntry = ref<KnowledgeEntryDetail | null>(null)
   const entriesGate = createLatestRequestGate()
   const entryGate = createLatestRequestGate()
+  let pendingOffset: number | undefined
+  let firstPagePending = false
   let disposed = false
 
-  async function loadEntries(reset = false) {
-    if (reset) offset.value = 0
+  function loadEntries(reset = false) {
+    // Keep the reset target until its first page is loaded successfully.
+    if (reset) firstPagePending = true
+    return loadPage(pendingOffset ?? offset.value)
+  }
+
+  async function loadPage(pageOffset: number) {
+    const requestedOffset = firstPagePending ? 0 : pageOffset
     const requestId = entriesGate.begin()
+    pendingOffset = requestedOffset
     entriesLoading.value = true
     try {
       const response = await knowledgeApi.entries({
         query: query.value.trim(),
         pack_id: packFilter.value || '',
         limit: PAGE_SIZE,
-        offset: offset.value,
+        offset: requestedOffset,
       })
       if (disposed || !entriesGate.isLatest(requestId)) return
+      firstPagePending = false
+      offset.value = requestedOffset
       entries.value = response.items ?? []
       hasMore.value = Boolean(response.has_more)
       totalEntries.value = typeof response.total === 'number' ? response.total : null
     } catch (error) {
       if (!disposed && entriesGate.isLatest(requestId)) reportLoadFailure(error)
     } finally {
-      if (entriesGate.isLatest(requestId)) entriesLoading.value = false
+      if (entriesGate.isLatest(requestId)) {
+        pendingOffset = undefined
+        entriesLoading.value = false
+      }
     }
   }
 
   function previousPage() {
-    offset.value = Math.max(0, offset.value - PAGE_SIZE)
-    void loadEntries()
+    void loadPage(Math.max(0, offset.value - PAGE_SIZE))
   }
 
   function nextPage() {
-    offset.value += PAGE_SIZE
-    void loadEntries()
+    void loadPage(offset.value + PAGE_SIZE)
   }
 
   async function openEntry(row: KnowledgeEntry) {

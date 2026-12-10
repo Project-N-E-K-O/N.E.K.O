@@ -897,10 +897,12 @@ test('app interpage sends external chat pet reports through the command bus', ()
         '    function applyYuiGuideChatCursor',
         1
     )[0];
-    const standaloneChatBlock = source.split('    if (isStandaloneChatPage()) {')[1].split(
-        '    // =====================================================================\n    // postMessage listeners',
-        1
-    )[0];
+    const listenersSource = fs.readFileSync(
+        path.join(repoRoot, 'static', 'app', 'app-interpage', 'listeners-and-api.js'), 'utf8'
+    );
+    const standaloneInit = /^    if \(I\.isStandaloneChatPage\(\)\) \{/m.exec(listenersSource);
+    assert.ok(standaloneInit, 'standalone chat must initialize its listeners');
+    const standaloneChatBlock = getBalancedBlockFrom(listenersSource, standaloneInit.index).replace(/\bI\./g, '');
 
     assert.match(source, /function getYuiGuideBridgeCommandBus\(\) \{/);
     assert.match(source, /window\.YuiGuideCommon[\s\S]*createTutorialBridgeCommandBus/);
@@ -948,6 +950,10 @@ test('app interpage routes non-guide broadcasts through a shared interpage sende
         "    document.addEventListener('pointerdown'",
         1
     )[0];
+    const voiceChatPayloadHelperBlock = source.split('    function postVoiceChatComposerHiddenPayload(payload) {')[1].split(
+        '    function requestVoiceChatComposerHiddenState(',
+        1
+    )[0];
     const voiceChatBlock = source.split('    function syncVoiceChatComposerHidden(hidden) {')[1].split(
         '    // =====================================================================',
         1
@@ -960,21 +966,32 @@ test('app interpage routes non-guide broadcasts through a shared interpage sende
         '    function relayYuiGuideMessageToNative',
         1
     )[0];
-    const compactStateForwardBlock = source.split("    yuiGuideInterpageResources.addEventListener(window, 'neko:idle-chat-minimized-state', function (evt) {")[1].split(
-        "    if (isStandaloneChatPage()) {",
+    const compactStateForwardBlock = source.split('    function relayIdleChatMinimizedState(evt) {')[1].split(
+        '    if (isStandaloneChatPage()) {',
         1
     )[0];
 
     assert.match(senderBlock, /nekoBroadcastChannel\.postMessage\(message\)/);
     assert.match(senderBlock, /window\.opener\.postMessage\(message,\s*window\.location\.origin\)/);
     assert.match(idleActivityBlock, /postInterpageMessage\(payload,\s*\{ openerFallback: true \}\);/);
-    assert.match(voiceChatBlock, /postInterpageMessage\(\{/);
+    assert.match(voiceChatPayloadHelperBlock, /postInterpageMessage\(payload\)/);
+    assert.doesNotMatch(voiceChatPayloadHelperBlock, /nekoBroadcastChannel\.postMessage/);
+    assert.match(voiceChatBlock, /postVoiceChatComposerHiddenPayload\(\{/);
     assert.doesNotMatch(voiceChatBlock, /nekoBroadcastChannel\.postMessage/);
     assert.match(handoffForwardBlock, /postInterpageMessage\(\{/);
     assert.doesNotMatch(handoffForwardBlock, /window\.addEventListener\('neko:yui-guide:handoff-sent'/);
-    assert.match(icebreakerBlock, /postInterpageMessage\(message\);/);
-    assert.doesNotMatch(icebreakerBlock, /nekoBroadcastChannel\.postMessage/);
-    assert.match(compactStateForwardBlock, /postInterpageMessage\(Object\.assign\(\{/);
+    // Icebreaker bridge fans out across BroadcastChannel, storage, and Electron IPC
+    // independently so delivery survives unavailable BroadcastChannel or isolated windows.
+    assert.match(icebreakerBlock, /nekoBroadcastChannel\.postMessage\(message\)/);
+    assert.match(icebreakerBlock, /localStorage\.setItem\(ICEBREAKER_BRIDGE_STORAGE_KEY,\s*JSON\.stringify\(message\)\)/);
+    assert.match(icebreakerBlock, /window\.nekoElectronIcebreakerBridge[\s\S]*electronBridge\.send\(message\)/);
+    assert.match(compactStateForwardBlock, /var payload = Object\.assign\(\{[\s\S]*action:\s*'idle_chat_minimized_state'/);
+    assert.match(compactStateForwardBlock, /postInterpageMessage\(payload\)/);
+    assert.doesNotMatch(compactStateForwardBlock, /nekoBroadcastChannel\.postMessage/);
+    assert.match(
+        compactStateForwardBlock,
+        /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:idle-chat-minimized-state',\s*relayIdleChatMinimizedState\)/
+    );
 });
 
 test('app interpage routes Yui guide timers and local listeners through scoped resources', () => {
@@ -995,10 +1012,22 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
         '    function queueIcebreakerBridgeAction(action) {',
         1
     )[0];
-    const relayStorageBlock = source.split(
+    const storageBridgeBlock = source.split(
+        '    function handleYuiGuideRelayedWindowMessage(event) {'
+    )[1].split(
+        '    Object.assign(window.appInterpage, mod || {});',
+        1
+    )[0];
+    const cursorRelayListenerBlock = source.split(
         "    yuiGuideInterpageResources.addEventListener(window, 'neko:tutorial-overlay-relay'"
     )[1].split(
-        '    try {\n        if (typeof BroadcastChannel',
+        '    function clearYuiGuidePcOverlayBridgeState(',
+        1
+    )[0];
+    const relayListenerBlock = source.split(
+        "    if (nekoBroadcastChannel && typeof handleNekoBroadcastMessage === 'function') {"
+    )[1].split(
+        '    function cleanupAppInterpageTransientResources() {',
         1
     )[0];
     const clearSpotlightBlock = source.split('    function clearYuiGuideChatSpotlightTracking() {')[1].split(
@@ -1049,9 +1078,19 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
     assert.match(icebreakerFlushBlock, /_icebreakerBridgeFlushTimer = yuiGuideInterpageResources\.setTimeout\(/);
     assert.match(icebreakerFlushBlock, /yuiGuideInterpageResources\.clearTimeout\(_icebreakerBridgeFlushTimer\)/);
     assert.doesNotMatch(icebreakerFlushBlock, /_icebreakerBridgeFlushTimer = setTimeout\(/);
-    assert.match(relayStorageBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'message'/);
-    assert.match(relayStorageBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
-    assert.doesNotMatch(relayStorageBlock, /window\.addEventListener\('storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
+    assert.match(
+        relayListenerBlock,
+        /yuiGuideInterpageResources\.addEventListener\(\s*window,\s*'neko:tutorial-overlay-relay',\s*handleYuiGuideRelayedCustomEvent\s*\)/
+    );
+    assert.match(
+        relayListenerBlock,
+        /yuiGuideInterpageResources\.addEventListener\(\s*window,\s*'message',\s*handleYuiGuideRelayedWindowMessage\s*\)/
+    );
+    assert.doesNotMatch(relayListenerBlock, /window\.addEventListener\(/);
+    assert.match(cursorRelayListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'message'/);
+    assert.doesNotMatch(cursorRelayListenerBlock, /window\.addEventListener\('message'/);
+    assert.match(storageBridgeBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
+    assert.doesNotMatch(storageBridgeBlock, /window\.addEventListener\('storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.clearInterval\(yuiGuideChatSpotlightTimer\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.destroy\(\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources = createAppInterpageScopedResources\(\);/);
@@ -1073,10 +1112,11 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'chat-avatar-preview-updated'/);
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:idle-chat-minimized-state'/);
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:compact-surface-layout-change'/);
-    assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:icebreaker-choice-selected'/);
-    assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:icebreaker-free-text-submitted'/);
-    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\('chat-avatar-preview-updated'/);
-    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\('neko:icebreaker-choice-selected'/);
+    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\(/);
+    assert.match(source, /function postIcebreakerChoiceSelected\(payload\) \{\s*postIcebreakerBridgeEvent\('icebreaker_choice_selected'/);
+    assert.match(source, /function postIcebreakerFreeTextSubmitted\(payload\) \{\s*postIcebreakerBridgeEvent\('icebreaker_free_text_submitted'/);
+    assert.doesNotMatch(source, /window\.addEventListener\('neko:icebreaker-choice-selected'/);
+    assert.doesNotMatch(source, /window\.addEventListener\('neko:icebreaker-free-text-submitted'/);
 });
 
 test('full tutorial pages load common helpers before the director', () => {
@@ -1502,16 +1542,28 @@ test('externalized chat spotlight ownership stops home overlay spotlight trackin
 
 test('new user icebreaker clears and locks choice prompt while advancing branches', () => {
     const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
-    const handleChoiceBlock = source.split('    function handleChoice(detail) {')[1].split(
-        '\n    function handleFreeText',
-        1
-    )[0];
+    const advanceWithChoiceStart = source.indexOf('    function advanceWithChoice(session, option, choice, label, choiceNodeId) {');
+    assert.notEqual(advanceWithChoiceStart, -1, 'expected advanceWithChoice definition');
+    const advanceWithChoiceBlock = getBalancedBlockFrom(source, advanceWithChoiceStart);
+    const handleChoiceStart = source.indexOf('    function handleChoice(detail) {');
+    assert.notEqual(handleChoiceStart, -1, 'expected handleChoice definition');
+    const handleChoiceBlock = getBalancedBlockFrom(source, handleChoiceStart);
 
-    assert.match(handleChoiceBlock, /if \(session\.choiceInFlight\) return;/);
+    assert.match(handleChoiceBlock, /if \(session\.choiceInFlight \|\| session\.freeTextInFlight\) return;/);
     assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*clearChoicePrompt\(\);/);
-    assert.match(handleChoiceBlock, /appendChatMessage\('user'[\s\S]*\)\.then\(function \(\) \{[\s\S]*return deliverNode\(option\.next\);/);
-    assert.match(handleChoiceBlock, /\}\)\.then\(function \(\) \{\s*session\.choiceInFlight = false;/);
-    assert.match(handleChoiceBlock, /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;[\s\S]*setChoicePrompt\(node,\s*session\.localeData\);/);
+    assert.match(
+        handleChoiceBlock,
+        /appendChatMessage\('user'[\s\S]*\)\.then\(function \(message\) \{[\s\S]*return advanceWithChoice\(session,\s*option,\s*choice,\s*label,\s*choiceNodeId\);/
+    );
+    assert.match(advanceWithChoiceBlock, /if \(option\.next\) return deliverNode\(option\.next\);/);
+    assert.match(
+        handleChoiceBlock,
+        /\}\)\.then\(function \(result\) \{[\s\S]*if \(activeSession === session\) \{\s*session\.choiceInFlight = false;/
+    );
+    assert.match(
+        handleChoiceBlock,
+        /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;\s*setChoicePrompt\(node,\s*session\.localeData\);/
+    );
 });
 
 test('new user icebreaker exports state used by greeting gating', () => {
@@ -1957,7 +2009,7 @@ test('director routes cursor anchor persistence through CursorAnchorStore', () =
         '        getPreviousAvatarFloatingSceneCursorAnchor',
         1
     )[0];
-    const playScenePreamble = orchestratorSource.split('        async playScene(scene, day, index, total) {')[1].split(
+    const playScenePreamble = orchestratorSource.split('        async playScene(scene, day, index, total, roundContext = {}) {')[1].split(
         '            director.clearSceneTimers();',
         1
     )[0];
@@ -1983,7 +2035,7 @@ test('director delegates avatar floating scene operations through OperationRegis
         1
     )[0];
     const operationEntryBlock = source.split(
-        '        async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise) {'
+        '        async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext) {'
     )[1].split(
         '        closeChatToolPopover() {',
         1
@@ -1997,7 +2049,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.doesNotMatch(source, /    class OperationRegistry \{/);
     assert.doesNotMatch(source, /runAvatarFloatingSceneOperationLegacy/);
     assert.match(constructorBlock, /this\.operationRegistry = new OperationRegistry\(this,\s*\{\s*registry: this\.targetGeometryRegistry,\s*pluginDashboardWindowName: PLUGIN_DASHBOARD_WINDOW_NAME,\s*resolveGuideLocale: resolveGuideLocale\s*\}\);/);
-    assert.match(operationEntryBlock, /return this\.operationRegistry\.run\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\);/);
+    assert.match(operationEntryBlock, /return this\.operationRegistry\.run\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise,\s*operationContext\);/);
     assert.match(operationRegistryBlock, /class OperationRegistry/);
     assert.match(operationRegistryBlock, /resolveTargetEntry\(targetKey\) \{/);
     assert.match(operationRegistryBlock, /resolveTarget\(targetKey,\s*fallbackTarget\) \{/);
@@ -2013,7 +2065,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-open-management-panel-flow'/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-dashboard-handoff-flow'/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-sidepanel-flow'/);
-    assert.match(operationRegistryBlock, /this\.registerOperation\('rotate-galgame-tool-into-center'/);
+    assert.doesNotMatch(operationRegistryBlock, /rotate-galgame-tool-into-center/);
     assert.match(operationRegistryBlock, /this\.registerOperation\(\(context\) => \([\s\S]*context\.operation\.indexOf\('show-agent-sidepanel:'\) === 0[\s\S]*context\.scene\.activateSecondaryAction === true/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('cleanup',\s*\(context\) => this\.runCleanup\(context\.scene\)\);/);
     assert.match(operationRegistryBlock, /this\.registerOperation\(\(context\) => \([\s\S]*!context\.operation[\s\S]*context\.operation === 'show-task-hud'[\s\S]*context\.operation\.indexOf\('show-settings-sidepanel:'\) === 0/);
@@ -2036,12 +2088,13 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /captureDay1TakeoverAgentSwitches/);
     assert.match(operationRegistryBlock, /async runCleanup\(scene\) \{/);
     assert.match(operationRegistryBlock, /sceneId === 'day1_takeover_return_control'/);
-    assert.match(operationRegistryBlock, /return await this\.director\.restoreDay1TakeoverAgentSwitches\('day1-return-control'\);/);
+    assert.match(operationRegistryBlock, /sceneId === 'day1_takeover_return_control' \? 'day1-return-control' : ''/);
+    assert.match(operationRegistryBlock, /const restored = await this\.director\.restoreDay1TakeoverAgentSwitches\(day1RestoreReason\);[\s\S]*return restored;/);
     assert.match(operationRegistryBlock, /async runDay6PluginOpenAgentPanelFlow\(scene\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginOpenManagementPanelFlow\(scene\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginDashboardHandoffFlow\(scene,\s*narrationStartedAt\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginSidePanelFlow\(scene,\s*narrationStartedAt\) \{/);
-    assert.match(operationRegistryBlock, /async runDay3GalgameWheelDragScene\(scene,\s*primaryTarget\) \{/);
+    assert.doesNotMatch(operationRegistryBlock, /runDay3GalgameWheelDragScene/);
     assert.match(operationRegistryBlock, /async runShowAgentSidePanelAction\(scene,\s*operation\) \{/);
     assert.match(operationRegistryBlock, /async runPreparedNoopOperation\(scene,\s*operation\) \{/);
     assert.match(operationRegistryBlock, /async runSettingsPeekPanic\(scene,\s*primaryTarget,\s*narrationStartedAt\) \{/);
@@ -2064,24 +2117,17 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /return true;\s*\}\s*\}\s*return \{/);
 });
 
-test('day2 Galgame guide drag follows the compact tool wheel arc and holds the target after day swap', () => {
+test('day2 Galgame guide moves straight to the drawer tool and holds the target after day swap', () => {
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const overlaySource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/overlay.js'), 'utf8');
     const day2GuideSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day2-screen-voice-guide.js'), 'utf8');
     const appInterpageSource = readJsParts(path.join(repoRoot, 'static', 'app/app-interpage'));
     const sceneOrchestratorSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/core/scene-orchestrator.js'), 'utf8');
+    const takeoverSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/core/interaction-takeover.js'), 'utf8');
     const operationRegistrySource = fs.readFileSync(
         path.join(repoRoot, 'static', 'tutorial/core/operation-registry.js'),
         'utf8'
     );
-    const block = source.split('        async runDay3GalgameWheelDragScene(scene, primaryTarget) {')[1].split(
-        '        async resolveDay3GalgameWheelSlotTarget',
-        1
-    )[0];
-    const localDragBlock = block.split('            const movePromise = this.cursor.moveCursorAlongPoints(arcPoints, {')[1].split(
-        '            }).then((moved) => {',
-        1
-    )[0];
     const pcOverlayMoveBlock = overlaySource.split('        moveCursorTo(x, y, options) {')[1].split(
         '        clickCursor(durationMs) {',
         1
@@ -2094,10 +2140,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         '        createAvatarFloatingUnionTarget',
         1
     )[0];
-    const externalizedArcBlock = appInterpageSource.split('    function applyYuiGuideChatCursorArc(kind, options) {')[1].split(
-        '    function clearYuiGuideChatSpotlightTracking()',
-        1
-    )[0];
     const externalizedSetCursorBlock = appInterpageSource.split("            case 'yui_guide_set_chat_cursor': {")[1].split(
         "            case 'yui_guide_chat_cursor_anchor':",
         1
@@ -2106,8 +2148,12 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         '    function applyYuiGuideChatCursorDrag(kind, options) {',
         1
     )[0];
-    const externalizedBranchBlock = sceneOrchestratorSource.split('            } else if (externalizedSceneTargetKind) {')[1].split(
-        '            } else {',
+    const prepareBlock = source.split('        async prepareAvatarFloatingScene(scene, options) {')[1].split(
+        '        async runDay6PluginOpenAgentPanelFlow(scene) {',
+        1
+    )[0];
+    const day2EntryBlock = day2GuideSource.split("id: 'day2_galgame_entry'")[1].split(
+        "id: 'day2_galgame_choices'",
         1
     )[0];
     const day2ChoicesBlock = day2GuideSource.split("id: 'day2_galgame_choices'")[1].split(
@@ -2115,44 +2161,32 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         1
     )[0];
 
-    assert.doesNotMatch(block, /const dragDeltaY = -100;/);
-    assert.doesNotMatch(block, /deltaY: dragDeltaY/);
-    assert.match(block, /const dragArcFraction = 1 \/ 5;/);
-    assert.match(block, /buildDay3GalgameWheelArcPoints/);
-    assert.match(block, /const dragRotateDirection = -1;/);
-    assert.match(block, /arcExternalizedChatCursor\('galgame'/);
-    assert.match(block, /effect:\s*'click'/);
-    assert.match(block, /effectDurationMs: dragSettleWaitMs/);
-    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'click'/);
-    assert.match(block, /durationMs:\s*0/);
+    // 没有轮盘可转：拖动演出、按槽位找目标、画弧的光标命令和轮盘圆心全都不在了
+    assert.doesNotMatch(source, /runDay3GalgameWheelDragScene|resolveDay3GalgameWheelSlotTarget|rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
+    assert.doesNotMatch(source, /compact-input-tool-fan|--compact-tool-wheel-center|data-compact-tool-wheel-slot/);
+    assert.doesNotMatch(takeoverSource, /arcExternalizedChatCursor|yui_guide_arc_chat_cursor/);
+    assert.doesNotMatch(appInterpageSource, /yui_guide_arc_chat_cursor|applyYuiGuideChatCursorArc|buildYuiGuideChatCursorArcMotion|getYuiGuideCompactToolWheelCenterPoint|yuiGuideChatCursorArcRequestToken/);
+    assert.doesNotMatch(sceneOrchestratorSource, /rotate-galgame-tool-into-center|shouldSkipExternalizedSceneCursor/);
+    assert.doesNotMatch(day2GuideSource, /day2_tool_wheel_rotation|toolWheelRotation|rotate-galgame-tool-into-center/);
+    // 「选项模式」在抽屉里：光标从道具直接挪过去，场景准备时先把抽屉打开
+    assert.match(day2EntryBlock, /target:\s*'chat-galgame'/);
+    assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
+    assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
+    assert.doesNotMatch(day2EntryBlock, /operation:/);
+    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolFanOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
+
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
     assert.doesNotMatch(appInterpageSource, /function isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(appInterpageSource, /function cancelYuiGuideChatCursorArcForCommand/);
     assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-tool-popover-compact'\)/);
     assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-avatar-tool-quickbar'\)/);
+    assert.doesNotMatch(appInterpageSource, /compact-input-tool-item-history/);
     assert.match(appInterpageSource, /function getYuiGuideChatCursorTarget\(kind, options\) \{[\s\S]*normalizedOptions\.targetIndex/);
     assert.match(appInterpageSource, /targets\[Math\.min\(targetIndex, targets\.length - 1\)\]/);
     assert.match(appInterpageSource, /function ensureYuiGuideChatCursorElement\(\) \{[\s\S]*yui-guide-chat-cursor/);
     assert.match(externalizedApplyCursorBlock, /return moveYuiGuideChatCursor\(kind, getYuiGuideChatCursorTargetPoint\(kind, normalizedOptions\), normalizedOptions\)/);
     assert.doesNotMatch(appInterpageSource, /kind === 'avatar-tools'\) \{[\s\S]*getYuiGuideChatVisibleElement\('#react-chat-window-root \.composer-emoji-btn'\)/);
-    assert.match(appInterpageSource, /function getYuiGuideCompactToolWheelCenterPoint\(\) \{[\s\S]*--compact-tool-wheel-center-x[\s\S]*--compact-tool-wheel-center-y/);
-    assert.match(appInterpageSource, /function buildYuiGuideChatCursorArcMotion\(kind, options\) \{[\s\S]*kind === 'galgame'[\s\S]*getYuiGuideCompactToolWheelCenterPoint\(\)[\s\S]*Math\.hypot/);
-    assert.match(appInterpageSource, /var totalAngle = direction \* Math\.PI \* 2 \* fraction;/);
-    assert.match(externalizedArcBlock, /yuiGuideChatCursorRequestToken = yuiGuideChatCursorRequestToken \+ 1;/);
-    assert.match(externalizedArcBlock, /var cursorRequestToken = yuiGuideChatCursorRequestToken;/);
-    assert.match(externalizedArcBlock, /var arcRequestToken = \+\+yuiGuideChatCursorArcRequestToken;/);
-    assert.match(externalizedArcBlock, /var motion = buildYuiGuideChatCursorArcMotion\(kind, options \|\| \{\}\);/);
-    assert.match(externalizedArcBlock, /moveYuiGuideChatCursor\(kind, motion\.start/);
-    assert.match(externalizedArcBlock, /durationMs:\s*0/);
-    assert.match(externalizedArcBlock, /var segmentDuration = Math\.max\(0, Math\.round\(duration \/ motion\.points\.length\)\);/);
-    assert.match(externalizedArcBlock, /motion\.points\.forEach\(function \(point, index\) \{/);
-    assert.match(externalizedArcBlock, /moveYuiGuideChatCursor\(kind, point/);
-    assert.doesNotMatch(externalizedArcBlock, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(externalizedArcBlock, /arcRequestToken !== yuiGuideChatCursorArcRequestToken[\s\S]*cursorRequestToken !== yuiGuideChatCursorRequestToken/);
-    assert.match(externalizedArcBlock, /window\.setTimeout\(function \(\) \{[\s\S]*rememberYuiGuideChatCursorScreenPoint\(finalScreenPoint/);
-    assert.doesNotMatch(appInterpageSource, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(block, /moveCursorAlongPoints\(arcPoints/);
     assert.match(
         pcOverlayMoveBlock,
         /const forcePcOverlayCursorOnly = normalizedOptions\.forcePcOverlay === true[\s\S]*typeof this\.overlayRenderer\.pcOverlayBridge\.moveCursorOnlyTo === 'function';/
@@ -2177,10 +2211,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         clearExternalizedGuideTargetBlock,
         /this\.setHomePcCursorOutputSuppressedForExternalizedChat\(false\);/
     );
-    assert.equal(
-        [...block.matchAll(/rotateCompactToolWheelForGuide\(dragRotateDirection,\s*1,\s*rotateReason\)/g)].length,
-        2
-    );
     assert.match(day2ChoicesBlock, /target:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorAction:\s*'hold'/);
@@ -2190,7 +2220,7 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(appInterpageSource, /freezePoint:\s*message\.freezePoint === true/);
     assert.match(appInterpageSource, /freezePoint:\s*event\.data\.freezePoint === true/);
     assert.match(appInterpageSource, /var freezePoint = normalizedOptions\.freezePoint === true;/);
-    assert.match(externalizedApplyCursorBlock, /if \(freezePoint\) \{[\s\S]*yuiGuideChatCursorRequestToken \+= 1;[\s\S]*if \(kind === 'galgame'\) \{[\s\S]*yuiGuideChatCursorArcRequestToken \+= 1;/);
+    assert.match(externalizedApplyCursorBlock, /if \(freezePoint\) \{\s*yuiGuideChatCursorRequestToken \+= 1;\s*\} else \{/);
     assert.match(appInterpageSource, /yuiGuideChatCursorFrozenScreenPoints\[freezeKey\]/);
     assert.match(appInterpageSource, /if \(expandedForCursor && cursorOptions\.freezePoint !== true\)/);
     assert.match(sceneOrchestratorSource, /externalizedSceneCursorKind[\s\S]*scene\.cursorAction !== 'hold'[\s\S]*setExternalizedChatCursorEffect/);
@@ -2218,6 +2248,8 @@ test('day2 avatar tool props cleanup waits for the real narration promise after 
     assert.match(sceneOrchestratorSource, /director\.runAvatarFloatingSceneOperation\(\s*scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\s*\)/);
     assert.match(sceneOrchestratorSource, /playback\.narrationStartedAt,\s*playback\.narrationPromise/);
     assert.match(avatarToolsBlock, /await waitForNarrationPromise\(\);/);
+    // 道具页收起后等工具页滑回、「选项模式」那一格停稳，下一幕的光标才去读它的位置
+    assert.match(avatarToolsBlock, /setChatAvatarToolMenuOpen\(false[\s\S]*await director\.waitForStableElementRect\(galgameTarget, 900\);/);
     assert.doesNotMatch(avatarToolsBlock, /getAvatarFloatingNarrationDurationMs/);
     assert.doesNotMatch(avatarToolsBlock, /durationMs - elapsedMs/);
     assert.match(avatarToolsPropsBlock, /afterSceneDelayMs:\s*0/);
@@ -2889,7 +2921,7 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
         'external chat cleanup should forget the ended run before clearing through the bridge'
     );
     assert.match(externalCleanupBlock, /yuiGuideChatCursorRequestToken \+= 1;/);
-    assert.match(externalCleanupBlock, /yuiGuideCompactToolWheelRotateRetryToken \+= 1;/);
+    assert.doesNotMatch(appInterpageSource, /yuiGuideCompactToolWheelRotateRetryToken|yuiGuideChatCursorArcRequestToken/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatSpotlight\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatCursor\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
@@ -2936,7 +2968,7 @@ test('external chat ignores stale guide commands after lifecycle ended', () => {
         '    yuiGuideInterpageResources.addEventListener(window, ',
         1
     )[0];
-    const broadcastStaleGuardBlock = appInterpageSource.split('nekoBroadcastChannel.onmessage = async function (event) {')[1].split(
+    const broadcastStaleGuardBlock = appInterpageSource.split('handleNekoBroadcastMessage = async function (event) {')[1].split(
         '                switch (event.data.action) {',
         1
     )[0];
@@ -2994,6 +3026,7 @@ test('external chat ignores stale guide commands after lifecycle ended', () => {
     assert.match(cursorRelayBlock, /if \(yuiGuidePcOverlayLifecycleClosed\) \{/);
     assert.match(cursorRelayBlock, /if \(isYuiGuidePcOverlayRunEnded\(message\.tutorialRunId\)\) \{/);
     assert.match(cursorRelayBlock, /if \(!isYuiGuideMessageForCurrentLifecycle\(message\)\) \{/);
+    assert.match(appInterpageSource, /nekoBroadcastChannel\.onmessage = handleNekoBroadcastMessage;/);
     assert.match(broadcastStaleGuardBlock, /isYuiGuideLifecycleScopedAction\(message\.action\)/);
     assert.match(broadcastStaleGuardBlock, /yuiGuidePcOverlayLifecycleClosed[\s\S]*isYuiGuideLifecycleScopedAction\(message\.action\)[\s\S]*return;/);
     assert.match(broadcastStaleGuardBlock, /if \(!isYuiGuideMessageForCurrentLifecycle\(message\)\) \{\s*return;/);
@@ -3083,17 +3116,23 @@ test('PC overlay bridges rotate stale run ids and replay current state', () => {
 
     assert.match(externalBridgeBlock, /window\.localStorage\.removeItem\('yuiGuidePcOverlayRunId'\)/);
     assert.match(appInterpageSource, /function getExistingYuiGuidePcOverlayRunId\(\) \{/);
-    assert.match(externalBridgeBlock, /function handleYuiGuidePcOverlayStaleResult\(result, patch, attemptedRunId, retried, attemptedLifecycleEpoch\)/);
+    assert.match(
+        externalBridgeBlock,
+        /function handleYuiGuidePcOverlayStaleResult\(\s*result,\s*patch,\s*attemptedRunId,\s*retried,\s*attemptedLifecycleEpoch,\s*attemptedSequence\s*\)/
+    );
     assert.match(externalBridgeBlock, /var isStaleResponse = !!\(result && result\.stale === true\);/);
     assert.match(externalBridgeBlock, /var attemptedCurrentRun = !!\(attemptedRunId && attemptedRunId === yuiGuidePcOverlayRunIdOverride\);/);
     assert.match(externalBridgeBlock, /var attemptedChatOwnedRun = isYuiGuideChatOwnedPcOverlayRunId\(attemptedRunId\);/);
     assert.match(externalBridgeBlock, /var storedCanonicalRunId = readStoredYuiGuidePcOverlayRunId\(\);/);
     assert.match(externalBridgeBlock, /var attemptedCanonicalRun = !!\(/);
-    assert.match(externalBridgeBlock, /if \(attemptedCanonicalRun\) \{[\s\S]*if \(syncYuiGuidePcOverlayRunIdFromStorage\(\)\) \{[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\);[\s\S]*return;[\s\S]*\}\s*\} else if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/);
+    assert.match(
+        externalBridgeBlock,
+        /if \(attemptedCanonicalRun\) \{[\s\S]*if \(syncYuiGuidePcOverlayRunIdFromStorage\(\)\) \{[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\);[\s\S]*return;[\s\S]*\}\s*\} else if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/
+    );
     assert.match(appInterpageSource, /function isYuiGuideChatOwnedPcOverlayRunId\(runId\) \{/);
     assert.doesNotMatch(externalBridgeBlock, /if \(attemptedCanonicalRun\) \{[\s\S]*syncYuiGuidePcOverlayRunIdFromStorage\(\);[\s\S]*return;[\s\S]*\}\s*if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/);
-    assert.match(externalBridgeBlock, /syncYuiGuidePcOverlayRunIdFromStorage\(\)[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\)/);
-    assert.match(externalBridgeBlock, /sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\)/);
+    assert.match(externalBridgeBlock, /syncYuiGuidePcOverlayRunIdFromStorage\(\)[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\)/);
+    assert.match(externalBridgeBlock, /resetYuiGuidePcOverlayRunForRetry\(\);[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\)/);
     assert.match(externalBridgeBlock, /function resolveYuiGuidePcOverlayRunIdForSend\(requestedRunId, allowCreateRun\)/);
     assert.match(externalBridgeBlock, /function sendYuiGuidePcOverlayPatch\(patch, retried, options\)/);
     assert.match(externalBridgeBlock, /resolveYuiGuidePcOverlayRunIdForSend\(/);
@@ -3104,21 +3143,21 @@ test('PC overlay bridges rotate stale run ids and replay current state', () => {
     assert.match(mainBridgeBlock, /const rotateRunId = \(\) => \{/);
     assert.match(mainBridgeBlock, /const adoptRunId = \(nextRunId\) => \{/);
     assert.match(mainBridgeBlock, /const syncRunIdFromStorage = \(\) => adoptRunId\(readStoredRunId\(\)\);/);
-    assert.match(mainBridgeBlock, /const handleStaleResult = \(result, patch, force, retried, attemptedRunId\) => \{/);
+    assert.match(mainBridgeBlock, /const handleStaleResult = \(result, patch, force, retried, attemptedRunId, attemptedSequence\) => \{/);
     assert.match(mainBridgeBlock, /result\.stale !== true/);
-    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*send\(patch, force, true\)/);
-    assert.match(mainBridgeBlock, /send\(patch, force, true\)/);
+    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*send\(patch, force, retryCount \+ 1\)/);
+    assert.match(mainBridgeBlock, /rotateRunId\(\);[\s\S]*send\(patch, force, retryCount \+ 1\)/);
     assert.match(mainBridgeBlock, /const send = \(patch, force, retried\) => \{/);
     assert.match(mainBridgeBlock, /const send = \(patch, force, retried\) => \{[\s\S]*syncRunIdFromStorage\(\);[\s\S]*completeStateStore\.applyPatch/);
     assert.match(mainBridgeBlock, /result && result\.stale === true/);
-    assert.match(mainBridgeBlock, /const handleCursorOnlyStaleResult = \(result, cursor, retried, attemptedRunId\) => \{/);
-    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*sendCursorOnly\(cursor, true\)/);
-    assert.match(mainBridgeBlock, /sendCursorOnly\(cursor, true\)/);
+    assert.match(mainBridgeBlock, /const handleCursorOnlyStaleResult = \(result, cursor, retried, attemptedRunId, attemptedSequence\) => \{/);
+    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*sendCursorOnly\(cursor, retryCount \+ 1\)/);
+    assert.match(mainBridgeBlock, /rotateRunId\(\);[\s\S]*sendCursorOnly\(cursor, retryCount \+ 1\)/);
     assert.match(mainBridgeBlock, /const sendCursorOnly = \(cursor, retried\) => \{/);
     assert.match(mainBridgeBlock, /const sendCursorOnly = \(cursor, retried\) => \{[\s\S]*syncRunIdFromStorage\(\);[\s\S]*completeStateStore\.applyPatch\(\{ cursor: cursor \}\)/);
     assert.match(mainBridgeBlock, /const payload = completeStateStore\.applyPatch\(\{ cursor: cursor \}\);/);
     assert.doesNotMatch(mainBridgeBlock, /const payload = \{ cursor: cursor \};/);
-    assert.match(mainBridgeBlock, /handleCursorOnlyStaleResult\(result, cursor, retried === true, updateRunId\)/);
+    assert.match(mainBridgeBlock, /handleCursorOnlyStaleResult\(result, cursor, retryCount, updateRunId, updateSequence\)/);
 });
 
 test('director wraps the legacy ghost cursor with GhostCursorController facade', () => {
@@ -3196,15 +3235,7 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         1
     )[0];
     const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
-        '        rotateCompactToolWheelForGuide',
-        1
-    )[0];
-    const rotateBlock = source.split('        rotateCompactToolWheelForGuide(direction, stepCount, reason) {')[1].split(
-        '        setCompactToolWheelIndexForGuide',
-        1
-    )[0];
-    const wheelIndexBlock = source.split('        setCompactToolWheelIndexForGuide(index, reason) {')[1].split(
-        '        setCompactHistoryOpen',
+        '        setCompactHistoryOpen(open, reason) {',
         1
     )[0];
     const historyBlock = source.split('        setCompactHistoryOpen(open, reason) {')[1].split(
@@ -3233,10 +3264,9 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    assert.match(rotateBlock, /this\.chatWindowAdapter\.rotateCompactToolWheel\(\s*normalizedDirection,\s*normalizedStepCount,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(rotateBlock, /window\.reactChatWindowHost/);
-    assert.match(wheelIndexBlock, /this\.chatWindowAdapter\.setCompactToolWheelIndex\(\s*normalizedIndex,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(wheelIndexBlock, /window\.reactChatWindowHost/);
+    // 工具抽屉没有槽位、不能转：导演不再转轮盘，开关抽屉只走 setCompactToolFanOpen
+    assert.doesNotMatch(source, /rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
+    assert.doesNotMatch(toolFanBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);
@@ -3468,4 +3498,32 @@ test('day6 chat cursor handoff clears external ownership without hiding the PC c
     assert.match(directorClearBlock, /this\.overlay\.syncCursorPosition\(currentCursorPoint\.x, currentCursorPoint\.y, true\)/);
     assert.match(chatCursorMessageBlock, /preservePcOverlayCursor:\s*message\.preservePcOverlayCursor === true/);
     assert.match(chatCursorClearBlock, /isYuiGuidePcCursorOnlyMode\(\) && normalizedOptions\.preservePcOverlayCursor !== true/);
+});
+
+test('day2 props page close only waits for the tools page when it is really sliding back', async () => {
+    // 道具页收起以后：工具页在动才等「选项模式」停稳；已经停稳、或关了动效（没有在跑的过渡）就直接往下走
+    const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
+    for (const moving of [false, true]) {
+        const waited = [];
+        const page = { getAnimations: () => (moving ? [{ playState: 'running' }] : []) };
+        const galgame = { closest: () => page };
+        const avatarButton = { click() {} };
+        const director = {
+            isHomeChatExternalized: () => false,
+            resolveAvatarFloatingSelector: key => (key === 'chat-galgame' ? galgame : (key === 'chat-avatar-tools' ? avatarButton : null)),
+            getVisibleChatAvatarToolMenuPopover: () => true,
+            setChatAvatarToolMenuOpen: () => {},
+            waitForAvatarToolMenuTargets: async () => [1, 2, 3],
+            keepAvatarToolButtonHighlightedAfterMenuOpen: () => {},
+            waitForSceneDelay: async () => {},
+            waitForStableElementRect: async (element, timeoutMs) => {
+                waited.push(timeoutMs);
+                return element;
+            },
+        };
+        const registry = new OperationRegistry(director);
+        const ok = await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        assert.strictEqual(ok, true);
+        assert.deepStrictEqual(waited, moving ? [900] : []);
+    }
 });

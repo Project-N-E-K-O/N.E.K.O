@@ -17,6 +17,10 @@ type AvatarToolQuickbarProps = {
   getToolVariant: (toolId: AvatarToolId) => AvatarToolVariantId;
   onToolClick: (tool: AvatarToolItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
   onEditClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  // compact 聊天条的工具抽屉里：每颗道具下面带名字（和工具那一排一个样子）
+  showLabels?: boolean;
+  // compact 聊天条的工具抽屉里：按钮带上命中区域标记（桌面端靠宿主上报的矩形决定哪里能点），给的是区域 id 的前缀
+  hitRegionIdPrefix?: string;
 };
 
 function getToolLabel(tool: AvatarToolItem): string {
@@ -31,7 +35,14 @@ export default function AvatarToolQuickbar({
   getToolVariant,
   onToolClick,
   onEditClick,
+  showLabels = false,
+  hitRegionIdPrefix,
 }: AvatarToolQuickbarProps) {
+  const hitRegion = (id: string) => (hitRegionIdPrefix && !disabled ? {
+    'data-compact-hit-region': 'true',
+    'data-compact-hit-region-id': `${hitRegionIdPrefix}:${id}`,
+    'data-compact-hit-region-kind': 'input-tool',
+  } : {});
   const availableById = new Map(availableTools.map(tool => [tool.id, tool]));
   const activeTools = activeToolIds
     .map(toolId => availableById.get(toolId))
@@ -62,6 +73,7 @@ export default function AvatarToolQuickbar({
               aria-pressed={activeAvatarToolId === tool.id}
               data-neko-tooltip={label}
               disabled={disabled}
+              {...hitRegion(tool.id)}
               onClick={(event) => onToolClick(tool, event)}
             >
               <img
@@ -73,6 +85,7 @@ export default function AvatarToolQuickbar({
                 alt=""
                 aria-hidden="true"
               />
+              {showLabels ? <span className="avatar-tool-quickbar-label" aria-hidden="true">{label}</span> : null}
             </button>
           );
         }) : (
@@ -87,6 +100,7 @@ export default function AvatarToolQuickbar({
         aria-label={i18n('chat.avatarToolEdit', 'Edit quick tools')}
         data-neko-tooltip={i18n('chat.avatarToolEdit', 'Edit quick tools')}
         disabled={disabled}
+        {...hitRegion('edit')}
         onClick={onEditClick}
       >
         <img
@@ -95,6 +109,11 @@ export default function AvatarToolQuickbar({
           alt=""
           aria-hidden="true"
         />
+        {showLabels ? (
+          <span className="avatar-tool-quickbar-label" aria-hidden="true">
+            {i18n('chat.avatarToolEdit', 'Edit quick tools')}
+          </span>
+        ) : null}
       </button>
     </div>
   );

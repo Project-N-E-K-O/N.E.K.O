@@ -16,7 +16,11 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import MessageList from './MessageList';
-import MiniGameInvitePrompt from './MiniGameInvitePrompt';
+import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './MiniGameInvitePrompt';
+import {
+  useMiniGameInviteResolutionRecorder,
+  useMiniGameInviteResolutions,
+} from './miniGameInviteResolutions';
 import CompactExportHistoryPanel, {
   COMPACT_EXPORT_SELECTION_LIMIT,
   isCompactExportMessageSelectable,
@@ -25,6 +29,7 @@ import CompactExportHistoryPanel, {
 } from './CompactExportHistoryPanel';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import { useFocusGlow } from './useFocusGlow';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
@@ -43,10 +48,7 @@ import {
 } from './avatarTools';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
-import {
-  playCompactToolWheelDetentSound,
-  useCompactToolWheelAudioPreload,
-} from './compactToolWheelAudio';
+import { playCompactToolWheelDetentSound } from './compactToolWheelAudio';
 import {
   createCompactToolWheelForwardedClick,
   resolveCompactToolWheelPointerHit,
@@ -499,7 +501,6 @@ export default function FullChatSurface({
   _rollbackKey,
   _avatarToolDeactivationKey,
 }: ChatWindowProps) {
-  useCompactToolWheelAudioPreload();
   const localAvatarToolCatalog = useLocalAvatarToolCatalog();
   const toolIconItems = localAvatarToolCatalog.registry.items;
 
@@ -703,6 +704,9 @@ export default function FullChatSurface({
   const compactChoiceInteractionsAllowed = !composerHidden && !catLocalTextOnly;
   const choicePromptHasOptions = compactChoiceInteractionsAllowed
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  const activeInvitePrompt = choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt : null;
+  const inviteResolutions = useMiniGameInviteResolutions();
+  const recordInviteResolution = useMiniGameInviteResolutionRecorder(activeInvitePrompt ? activeInvitePrompt.sessionId || '' : null);
   const galgameOptionsVisible =
     compactChoiceInteractionsAllowed && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
@@ -2348,7 +2352,7 @@ export default function FullChatSurface({
 
   const translateButtonNode = (
     <button
-      className={`composer-tool-btn composer-translate-btn${translateEnabled ? ' is-active' : ''}`}
+      className={`composer-tool-btn composer-tool-btn--translate composer-translate-btn${translateEnabled ? ' is-active' : ''}`}
       type="button"
       aria-label={resolvedTranslateAriaLabel}
       aria-pressed={translateEnabled}
@@ -2356,26 +2360,26 @@ export default function FullChatSurface({
       disabled={composerInteractionsDisabled}
       onClick={() => onTranslateToggle?.()}
     >
-      <img src="/static/icons/translate_icon.png" alt="" aria-hidden="true" />
+      <NekoIcon name="translate" className="composer-tool-icon" />
     </button>
   );
 
   const jukeboxButtonNode = (
     <button
-      className="composer-tool-btn"
+      className="composer-tool-btn composer-tool-btn--music"
       type="button"
       aria-label={jukeboxButtonAriaLabel}
       data-neko-tooltip={jukeboxButtonLabel}
       disabled={composerInteractionsDisabled}
       onClick={() => onJukeboxClick?.()}
     >
-      <img src="/static/icons/jukebox_icon.png" alt="" aria-hidden="true" />
+      <NekoIcon name="music" className="composer-tool-icon" />
     </button>
   );
 
   const galgameToggleButtonNode = (
     <button
-      className={`composer-tool-btn composer-galgame-btn${galgameModeEnabled ? ' is-active' : ''}`}
+      className={`composer-tool-btn composer-tool-btn--choices composer-galgame-btn${galgameModeEnabled ? ' is-active' : ''}`}
       type="button"
       aria-label={resolvedGalgameAriaLabel}
       aria-pressed={galgameModeEnabled}
@@ -2383,14 +2387,14 @@ export default function FullChatSurface({
       disabled={composerInteractionsDisabled}
       onClick={() => onGalgameModeToggle?.()}
     >
-      <span className="composer-galgame-btn-glyph" aria-hidden="true">G</span>
+      <NekoIcon name="choices" className="composer-tool-icon" />
     </button>
   );
 
   const emojiToolMenuNode = (
     <div className="composer-tool-menu" ref={toolMenuRef}>
       <button
-        className={`composer-tool-btn composer-emoji-btn${toolMenuOpen || activeToolItem ? ' is-active' : ''}`}
+        className={`composer-tool-btn composer-tool-btn--props composer-emoji-btn${toolMenuOpen || activeToolItem ? ' is-active' : ''}`}
         type="button"
         aria-label={selectedEmojiButtonAriaLabel}
         data-neko-tooltip={selectedEmojiButtonAriaLabel}
@@ -2405,14 +2409,20 @@ export default function FullChatSurface({
           setToolMenuOpen(open => !open);
         }}
       >
-        <img
-          src={activeToolMenuVisual?.imagePath || '/static/icons/emoji_icon.png'}
-          style={activeToolItem ? {
-            transform: `translate(${activeToolMenuVisual?.offsetX ?? 0}px, ${activeToolMenuVisual?.offsetY ?? 0}px) scale(${activeToolItem.menuIconScale ?? 1})`,
-          } : undefined}
-          alt=""
-          aria-hidden="true"
-        />
+        {activeToolItem && activeToolMenuVisual?.imagePath ? (
+          // 选中了某个道具：钮上显示道具本身的图（不是图标）
+          <img
+            className="composer-tool-btn-image"
+            src={activeToolMenuVisual.imagePath}
+            style={{
+              transform: `translate(${activeToolMenuVisual.offsetX ?? 0}px, ${activeToolMenuVisual.offsetY ?? 0}px) scale(${activeToolItem.menuIconScale ?? 1})`,
+            }}
+            alt=""
+            aria-hidden="true"
+          />
+        ) : (
+          <NekoIcon name="props" className="composer-tool-icon" />
+        )}
       </button>
       {activeToolItem ? (
         <button
@@ -3111,6 +3121,15 @@ export default function FullChatSurface({
     ? (typeof document !== 'undefined' ? createPortal(choiceLayerNode, document.body) : choiceLayerNode)
     : null;
 
+  // Answered invitations whose prompt the host has cleared; each one stays as a
+  // one-line trace right after the message the card followed.
+  const visibleInviteResolutions = inviteResolutions.filter(item => item.sessionId !== activeInvitePrompt?.sessionId);
+  const inviteResolutionsByAnchor = new Map<string, typeof visibleInviteResolutions>();
+  for (const item of visibleInviteResolutions) {
+    const bucket = inviteResolutionsByAnchor.get(item.anchorMessageId) || [];
+    bucket.push(item);
+    inviteResolutionsByAnchor.set(item.anchorMessageId, bucket);
+  }
   const messageListNode = (
     <MessageList
       messages={messages}
@@ -3118,18 +3137,26 @@ export default function FullChatSurface({
       failedStatusLabel={failedStatusLabel}
       thinking={focusThinking}
       onAction={onMessageAction}
-      footerKey={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt.sessionId || 'mini-game-invite' : undefined}
-      footer={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? (
-        <MiniGameInvitePrompt key={choicePrompt.sessionId} prompt={choicePrompt} presentation="card"
-          disabled={composerInteractionsDisabled} onSelect={(option) => {
-            if (submittingRef.current) return;
-            submittingRef.current = true;
-            try {
-              onChoiceSelect?.(option, 'mini_game_invite');
-            } finally {
-              requestAnimationFrame(() => { submittingRef.current = false; });
-            }
-          }} />
+      renderAfterMessage={inviteResolutionsByAnchor.size > 0 ? (message) => (
+        inviteResolutionsByAnchor.get(message.id)?.map(item => (
+          <MiniGameInviteResolutionRow key={`invite-resolution-${item.sessionId}`} resolution={item} />
+        ))
+      ) : undefined}
+      footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : undefined}
+      footer={activeInvitePrompt ? (
+        <MiniGameInviteRow key={activeInvitePrompt.sessionId}>
+          <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
+            disabled={composerInteractionsDisabled} onSelect={(option) => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              try {
+                recordInviteResolution({ prompt: activeInvitePrompt, option, messages, settled: false });
+                onChoiceSelect?.(option, 'mini_game_invite');
+              } finally {
+                requestAnimationFrame(() => { submittingRef.current = false; });
+              }
+            }} />
+        </MiniGameInviteRow>
       ) : null}
     />
   );
@@ -3497,25 +3524,25 @@ export default function FullChatSurface({
               >
                 {!catLocalTextOnly ? <div className="composer-bottom-tools" aria-label={composerToolsAriaLabel}>
                   <button
-                    className="composer-tool-btn"
+                    className="composer-tool-btn composer-tool-btn--image"
                     type="button"
                     aria-label={resolvedImportImageAriaLabel}
                     data-neko-tooltip={importImageButtonLabel}
                     disabled={composerInteractionsDisabled}
                     onClick={() => onComposerImportImage?.()}
                   >
-                    <img src="/static/icons/import_image_icon.png" alt="" aria-hidden="true" />
+                    <NekoIcon name="image-add" className="composer-tool-icon" />
                   </button>
                   <span className="composer-tool-divider" aria-hidden="true">|</span>
                   <button
-                    className="composer-tool-btn"
+                    className="composer-tool-btn composer-tool-btn--screenshot"
                     type="button"
                     aria-label={resolvedScreenshotAriaLabel}
                     data-neko-tooltip={screenshotButtonLabel}
                     disabled={composerInteractionsDisabled}
                     onClick={() => onComposerScreenshot?.()}
                   >
-                    <img src="/static/icons/screenshot_new_icon.png" alt="" aria-hidden="true" />
+                    <NekoIcon name="screenshot" className="composer-tool-icon" />
                   </button>
                   {/* 杩欐潯鍒嗛殧绗﹀湪 expanded / compact 涓ゆ€佷笅閮藉父椹诲悓涓€浣嶇疆锛?                      閬垮厤鍒囨崲鏃跺垎闅旂闂儊锛岃鍔ㄧ敾杩囨浮鏇撮『婊?*/}
                   <span className="composer-tool-divider" aria-hidden="true">|</span>
@@ -3554,18 +3581,7 @@ export default function FullChatSurface({
                         disabled={composerInteractionsDisabled}
                         onClick={() => setOverflowMenuOpen(open => !open)}
                       >
-                        <svg
-                          width="20"
-                          height="20"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                          aria-hidden="true"
-                          focusable="false"
-                        >
-                          <circle cx="6" cy="12" r="2" />
-                          <circle cx="12" cy="12" r="2" />
-                          <circle cx="18" cy="12" r="2" />
-                        </svg>
+                        <NekoIcon name="more" className="composer-tool-icon" />
                       </button>
                       {overflowMenuOpen ? (
                         <div
@@ -3586,7 +3602,8 @@ export default function FullChatSurface({
                   {audioMessageControl}
                   {!audioMessageActive ? (
                     <button className="send-button-circle" type="submit" aria-label={sendButtonLabel} disabled={!canSubmit}>
-                      <img src="/static/icons/send_new_icon.png" alt="" aria-hidden="true" />
+                      {/* 肉垫：样式库的 --nk-paw-mask 画在 ::before 上，钮里不放图片 */}
+                      <span className="send-button-paw" aria-hidden="true" />
                     </button>
                   ) : null}
                 </div>

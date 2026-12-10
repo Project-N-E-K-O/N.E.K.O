@@ -391,6 +391,7 @@ class SystemAuditor:
         *,
         plugin_dir: os.PathLike | str,
         exempt_dirs: Iterable[os.PathLike | str] = (),
+        read_exempt_dirs: Iterable[os.PathLike | str] = (),
         project_root: os.PathLike | str | None = None,
         permissions: Any = None,
         sender: Callable[[dict], None] | None = None,
@@ -406,10 +407,15 @@ class SystemAuditor:
             except Exception:
                 pass  # an unusable directory exempts nothing
         self._exempt_dirs = tuple(sorted(exempt))
-        # The interpreter's directories are exempt for reading only: a plugin
-        # writing into site-packages (or next to a frozen launcher) is recorded.
+        # The interpreter's directories and external .v/<vendor_key>/ are exempt
+        # for reading only: a plugin writing into site-packages or shared vendor
+        # directories is still recorded.
         read_exempt = set()
-        for path in (*interpreter_directories(), *system_read_paths()):
+        for path in (
+            *interpreter_directories(),
+            *system_read_paths(),
+            *(os.fspath(directory) for directory in read_exempt_dirs),
+        ):
             try:
                 read_exempt |= _forms(path)
             except Exception:
@@ -729,7 +735,10 @@ class SystemAuditor:
     def _frame_kind(self, frame) -> int:
         code = frame.f_code
         filename = code.co_filename
-        if code.co_name == "socketpair" and frame.f_globals.get("__name__") == "socket":
+        if (
+            code.co_name in ("socketpair", "_fallback_socketpair")
+            and frame.f_globals.get("__name__") == "socket"
+        ):
             return _HOST  # asyncio's self-pipe on Windows connects over loopback
         # Only real files are cached: every exec()/eval() shares "<string>".
         cacheable = not filename.startswith("<") or filename.startswith("<frozen ")
@@ -1044,7 +1053,8 @@ def install(auditor: SystemAuditor) -> SystemAuditor:
 
 
 def _dispatch(event: str, args: tuple) -> None:
-    if event not in _HANDLED_EVENTS:
+    handled = _HANDLED_EVENTS
+    if not handled or event not in handled:
         return
     auditor = _installed
     if auditor is not None:

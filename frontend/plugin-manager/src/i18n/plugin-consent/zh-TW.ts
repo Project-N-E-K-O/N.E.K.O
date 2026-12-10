@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: '無法確認此外掛目前的安裝來源，為保護你已授予的權限，本次替換已停止，外掛保持原樣。解除安裝此外掛後重新安裝即可恢復。',
     readFailed: '暫時無法讀取外掛權限記錄，沒有做任何變更。請稍後再試。',
-    corrupt: '外掛權限記錄檔（plugin_permissions.json）已損壞，無法讀取，操作已停止。請將此檔案從 N.E.K.O 設定資料夾移走後重新啟動 N.E.K.O，外掛可能會重新詢問權限。',
+    corrupt: '外掛狀態檔（plugin_host_state.json 或匯入的舊版狀態檔）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復損壞檔案或聯繫支援前先做好備份。',
+    corruptFile: '外掛狀態檔（{file}）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復 {file} 或聯繫支援前先做好備份。',
     unsupportedVersion: '外掛權限記錄由較新版本的 N.E.K.O 儲存，目前版本無法讀取，操作已停止。請將 N.E.K.O 更新到最新版本後再試。',
-    writeFailed: '無法儲存外掛權限記錄，沒有做任何變更。請檢查磁碟空間和 N.E.K.O 設定資料夾的寫入權限後再試。',
+    writeFailed: '無法儲存外掛權限記錄，沒有做任何變更。請檢查磁碟空間和 N.E.K.O 資料目錄的寫入權限後再試。',
   },
   warnings: {
     budget_exceeded: '分析已達到工作預算。',
@@ -41,9 +42,7 @@ const messages: PluginConsentMessages = {
     retry: "重試",
     stop: "停止外掛",
     declaredHeader: "外掛聲明的",
-    declaredHint: "外掛自己在 plugin.toml 裡寫的，開關在這邊",
     scannedHeader: "靜態掃描發現的",
-    collapsedByDefault: "預設收起",
     expandAll: "全部展開",
     collapseAll: "全部收起",
     tiers: {
@@ -52,10 +51,10 @@ const messages: PluginConsentMessages = {
       low: "低風險",
     },
     tierCount: "{n} 項",
-    tierAlways: "始終展開",
     tierFolded: "{names} 等 {n} 項",
     listSeparator: "、",
     safe: "它還可以使用自己的設定、儲存空間和資料目錄，這些不需要你授權。",
+    noPermission: "這個外掛不需要額外權限。",
     level: {
       require: "必須",
       ask: "可選",
@@ -64,14 +63,15 @@ const messages: PluginConsentMessages = {
     legacyAny: "沿用舊批准",
     recordOnly: "只記錄，不攔下",
     notEnforcedNotTracked: "無法攔下也無法記錄",
-    partialBlock: "部分讀取方式暫時攔不住",
+    partialBlock: "部分使用方式暫時攔不住",
     pluginSays: "外掛說：「{reason}」",
     noReason: "外掛沒寫理由",
     hosts: "會連線 {hosts}（外掛自報）",
     notDeclared: "外掛沒有聲明",
     manifestUnavailableCell: "聲明暫時讀不到",
     undeclaredWarning: "外掛沒說明為什麼要用",
-    scanSummary: "掃到 · {files} 個檔案 {sites} 處",
+    scanSummary: "{files} 個檔案 {sites} 處",
+    foundByScan: "掃描發現",
     scanPossible: "（可能用到）",
     scanNone: "掃描沒發現（可能藏在看不透的程式碼裡）",
     scanPending: "掃描還在進行",
@@ -114,7 +114,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "外掛的來源變了，之前的決定會在它從新來源啟動後清空。",
     },
     blindSpots: {
-      none: "沒有掃描看不透的檔案",
       title: "{n} 個檔案掃描看不透",
       subtitle: "依檔案彙總，這些地方用了什麼權限掃描判斷不了",
       types: {
@@ -127,11 +126,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "開發者詳情",
-      subtitle: "預設摺疊",
       name: "介面名稱",
       id: "權限 id",
       declaration: "聲明",
       state: "狀態",
+      scan: "掃描",
       scanFound: "—（掃描發現）",
       manifestNone: "這些是掃描推斷的，外掛沒有自己聲明",
       analyzer: "分析器 {version}",
@@ -162,6 +161,9 @@ const messages: PluginConsentMessages = {
       intro: "它需要下面這些權限，請逐項決定。之後隨時可以在「權限」頁修改。",
       later: "等它用到時，會在「待你處理」裡請你決定：{names}",
       notStart: "不啟動",
+    },
+    inferred: {
+      intro: "這個外掛沒有可用的權限宣告。掃描推測它會用到下面這些高危險權限，請逐項決定。之後隨時可以在「權限」頁修改。",
     },
     upgrade: {
       title: "「{name}」還有權限沒決定",
@@ -222,6 +224,7 @@ const messages: PluginConsentMessages = {
       empty: "還沒有紀錄",
       emptySince: "自 {date} 起沒有紀錄",
       emptyFiltered: "沒有本會攔下的紀錄",
+      times: "至少 {n} 次",
       footer: "紀錄不保存任何內容原文",
       origin: {
         chat_tool: "AI 回覆你時呼叫了它",

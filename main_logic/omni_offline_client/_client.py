@@ -102,6 +102,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         vision_api_key: str = "",   # Independent vision-model API key
         provider_type: str | None = None,
         vision_provider_type: str | None = None,
+        # Interface protocol of each slot (config.providers.API_PROTOCOLS); None
+        # for the vision route means "same as the conversation route".
+        api_protocol: str | None = None,
+        vision_api_protocol: str | None = None,
         voice: str = "",  # Unused for text mode but kept for compatibility
         turn_detection_mode = None,  # Unused for text mode
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
@@ -122,13 +126,18 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         on_tool_call: Optional[OnToolCallCallback] = None,
         tool_definitions: Optional[List[ToolDefinition]] = None,
         max_tool_iterations: int = 3,
+        screen_tool_iterations: Optional[int] = None,
         enable_long_response_summary: bool = False,
         user_language_provider: Optional[Callable[[], Optional[str]]] = None,
         image_choice: Any = None,
+        explicit_cache: bool = True,
+        cache_conversation: bool = True,
     ):
         # Use base_url directly without conversion
         self.base_url = base_url
         self._user_language_provider = user_language_provider
+        self._explicit_cache = bool(explicit_cache)
+        self._cache_conversation = bool(cache_conversation)
         self.api_key = api_key if api_key and api_key != '' else None
         self.model = model
         self.vision_model = vision_model  # Store vision model for temporary switching
@@ -154,6 +163,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             self.vision_api_key = vision_api_key or None
         self.provider_type = provider_type
         self.vision_provider_type = vision_provider_type or provider_type
+        self.api_protocol = api_protocol or ''
+        self.vision_api_protocol = (
+            self.api_protocol if vision_api_protocol is None else (vision_api_protocol or '')
+        )
         self._model_switch_lock = asyncio.Lock()
         self._multimodal_submit_lock = asyncio.Lock()
         self.on_text_delta = on_text_delta
@@ -234,6 +247,9 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
             timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
             keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=self.provider_type,
+            api_protocol=self.api_protocol,
+            explicit_cache=self._explicit_cache,
+            cache_conversation=self._cache_conversation,
         )
 
         # ── Tool calling state ────────────────────────────────────────
@@ -252,7 +268,13 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         self.on_tool_round_start: Optional[Callable[[], Awaitable[None]]] = None
         self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
         self.max_tool_iterations = max(1, int(max_tool_iterations))
-        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+        # A reply that captured the screen may go on to a window, a crop and a
+        # re-check; only such a reply gets these extra rounds.
+        self.screen_tool_iterations = max(
+            self.max_tool_iterations,
+            int(screen_tool_iterations or 0),
+        )
+        self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
         self._genai_client = None  # initialized lazily inside _stream_text_genai
         self._genai_tools_unsupported = False  # set True if genai path falls back at runtime
         # Set True after an OpenAI-compatible endpoint explicitly rejects tools (e.g. Ollama llava returns
@@ -292,6 +314,11 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # Knowledge blocks the session's requests carry beside the history
         # (``_turn_context``); never saved in it.
         self._resident_turn_context = []
+        # Passive memory cooldowns and active recall exclusions tied to history
+        # anchors (``_turn_context``); never persisted.
+        self._memory_turn_context = []
+        self._recalled_memory_context = []
+        self._turn_context_settled_turns = 0
         self._stream_task = None
         self._pending_images = []  # Store pending images to send with next text
         # Separate staging for plugin-read images. Sharing _pending_images would make any eviction policy hurt users:

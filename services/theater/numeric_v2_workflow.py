@@ -29,7 +29,6 @@ from .numeric_v2_actor_output import (
 )
 from .numeric_v2_action_projection import (
     normalize_player_action_projection,
-    performed_player_handoff,
     project_player_action_result,
 )
 from .numeric_v2_cast import NumericV2CastProjection
@@ -75,6 +74,7 @@ from .numeric_v2_evaluator import (
     _scene_delivery_plan,
     _verified_body_issues,
     _FIXED_ORIGINAL_CAUSE_RULE,
+    _PLAYER_AUTHORITY_RULE,
     _parse_output as _parse_evaluation_output,
     _committed_completion_evidence,
     _committed_player_route_evidence,
@@ -189,6 +189,7 @@ from ._numeric_v2_workflow_recovery import (
     _authored_offer_visible,
     _authored_offer_is_canonical_content,
     _cited_dialogue_recovery,
+    _cited_player_authority_crop,
     _unmarked_authored_offer,
     _silent_choice_input,
     _pending_silent_receipt,
@@ -278,8 +279,11 @@ async def execute_numeric_v2_turn(
                     # Cancellation, stale revisions, identity and storage failures still propagate.
                     outcome = runtime.prepare_turn(current, turn, (), condition_narrations_enabled=False,
                                                    hold_current_scene=True)
-                    blocked = runtime.engine.blocked_player_handoffs(current.session, turn.message,
-                        input_source=turn.input_source)
+                    blocked = runtime.engine.blocked_player_handoffs(
+                        current.session,
+                        authorized_handoff_keys=tuple(diagnostics.get("authorized_player_handoffs") or ()),
+                        ledger_events=current.ledger_events,
+                    )
                     item = next((names[0] for names in blocked.values() if names), "")
                     performance = safe_pause_performance(outcome.session.dialogue_policy, pending_handoff_item=item)
                     outcome, performance = runtime.engine.finalize_transition_offer_state(

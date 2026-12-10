@@ -14,6 +14,7 @@ VOICE_CLONE_API_PROVIDERS_RESPONSE = {
         "elevenlabs": {"config_field": "assistApiKeyElevenlabs", "restricted": True},
         "mimo": {"config_field": "assistApiKeyMimo", "restricted": False},
         "doubao_tts": {"config_field": "assistApiKeyDoubaoTts", "restricted": False},
+        "glm": {"config_field": "assistApiKeyGlm", "restricted": False},
     },
     "tts_providers": [
         {
@@ -46,6 +47,7 @@ VOICE_CLONE_API_PROVIDERS_RESPONSE = {
             "capabilities": ["clone", "design", "preset"],
             "voice_design": {},
         },
+        {"key": "glm_tts", "aliases": [], "capabilities": ["clone"]},
         {"key": "vllm_omni", "aliases": [], "capabilities": ["clone", "preset"]},
     ],
 }
@@ -171,12 +173,14 @@ def test_saved_design_voice_preview_uses_runtime_endpoint(mock_page: Page, runni
         )
         mock_page.add_init_script(
             """window.__playedVoicePreviews = [];
-            window.Audio = class {
-                constructor(src) { this.src = src; }
-                play() {
-                    window.__playedVoicePreviews.push(this.src);
+            window.Audio = function (src) {
+                // Keep the browser's event and cleanup APIs without loading the mocked audio bytes.
+                const audio = document.createElement('audio');
+                audio.play = () => {
+                    window.__playedVoicePreviews.push(src);
                     return Promise.resolve();
-                }
+                };
+                return audio;
             };"""
         )
         mock_page.route(
@@ -873,60 +877,48 @@ def test_voice_design_cosyvoice_enforces_metadata_prompt_max_before_submit(mock_
 
 
 @pytest.mark.frontend
-def test_voice_clone_provider_dropdown_defaults_to_mainland_when_region_indeterminate(mock_page: Page, running_server: str):
-    """When the region is not explicitly identified as overseas, the cloning page shows only providers available domestically."""
-    route_voice_clone_region_dependencies(
-        mock_page,
-        {
-            "success": False,
-            "steam_language": None,
-            "i18n_language": None,
-            "ip_country": None,
-            "is_mainland_china": False,
-        },
-    )
+@pytest.mark.parametrize(
+    "steam_language_payload, steam_language_status",
+    [
+        pytest.param(
+            {
+                "success": False,
+                "steam_language": None,
+                "i18n_language": None,
+                "ip_country": None,
+                "is_mainland_china": False,
+            },
+            200,
+            id="region_indeterminate",
+        ),
+        pytest.param({"success": False, "error": "region unavailable"}, 503, id="region_request_fails"),
+    ],
+)
+def test_voice_clone_provider_dropdown_defaults_to_mainland(
+    mock_page: Page, running_server: str, steam_language_payload: dict, steam_language_status: int
+):
+    """Show only domestic providers when the region is unknown or the request fails."""
+    route_voice_clone_region_dependencies(mock_page, steam_language_payload, steam_language_status)
+    expected_providers = ["cosyvoice", "minimax", "mimo", "doubao_tts", "glm_tts", "vllm_omni"]
 
     mock_page.goto(f"{running_server}/voice_clone")
-    mock_page.wait_for_load_state("domcontentloaded")
     mock_page.wait_for_function(
-        """() => {
+        """(expectedProviders) => {
             const select = document.querySelector('#voiceProvider');
             if (!select) return false;
             const visibleValues = Array.from(select.options)
-                .filter(option => !option.hidden && option.style.display !== 'none')
+                .filter(option => !option.disabled && !option.hidden && option.style.display !== 'none')
                 .map(option => option.value);
-            return visibleValues.join(',') === 'cosyvoice,minimax,mimo,doubao_tts,vllm_omni';
-        }"""
+            return visibleValues.join(',') === expectedProviders.join(',');
+        }""",
+        arg=expected_providers,
     )
 
     mock_page.locator("#voiceProvider-dropdown-trigger").click()
     values = mock_page.locator("#voiceProvider-menu .api-provider-dropdown-option").evaluate_all(
         "(nodes) => nodes.map(node => node.dataset.value)"
     )
-    assert values == ["cosyvoice", "minimax", "mimo", "doubao_tts", "vllm_omni"]
-
-
-@pytest.mark.frontend
-def test_voice_clone_provider_dropdown_defaults_to_mainland_when_region_request_fails(mock_page: Page, running_server: str):
-    """If the region request fails, the cloning page hides restricted providers by default."""
-    route_voice_clone_region_dependencies(
-        mock_page,
-        {"success": False, "error": "region unavailable"},
-        steam_language_status=503,
-    )
-
-    mock_page.goto(f"{running_server}/voice_clone")
-    mock_page.wait_for_load_state("domcontentloaded")
-    mock_page.wait_for_function(
-        """() => {
-            const select = document.querySelector('#voiceProvider');
-            if (!select) return false;
-            const visibleValues = Array.from(select.options)
-                .filter(option => !option.hidden && option.style.display !== 'none')
-                .map(option => option.value);
-            return visibleValues.join(',') === 'cosyvoice,minimax,mimo,doubao_tts,vllm_omni';
-        }"""
-    )
+    assert values == expected_providers
 
 
 @pytest.mark.frontend

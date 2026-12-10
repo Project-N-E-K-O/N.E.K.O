@@ -49,7 +49,7 @@
 |-------|------------|---------|--------|------|
 | 核心 API Key | `coreApiKey` | `NEKO_CORE_API_KEY` | `""` | 核心（实时语音）API 的密钥；`coreApi` 为 `free` 时自动使用内置的 `free-access`，不用填 |
 | 核心 API 提供商 | `coreApi` | `NEKO_CORE_API` | `"qwen"` | 实时语音模型的提供商。可选：`free`、`qwen`、`qwen_intl`、`openai`、`step`、`gemini`、`glm`、`grok`（`config/api_providers.json` 中 `core_api_providers` 的键） |
-| 辅助 API 提供商 | `assistApi` | `NEKO_ASSIST_API` | `"qwen"` | 对话、摘要、纠错、情感、视觉、Agent 等模型默认使用的提供商。可选：`free`、`qwen`、`qwen_intl`、`openai`、`glm`、`step`、`silicon`、`gemini`、`kimi`、`kimi_code`、`deepseek`、`doubao`、`minimax`、`minimax_intl`、`mimo`、`claude`、`grok`、`openrouter`、`orcarouter`、`requesty`、`opper`、`atlascloud`（`assist_api_providers` 的键，不含只提供 TTS 的 `vllm_omni`） |
+| 辅助 API 提供商 | `assistApi` | `NEKO_ASSIST_API` | `"qwen"` | 对话、摘要、纠错、情感、视觉、Agent 等模型默认使用的提供商。可选：`free`、`qwen`、`qwen_intl`、`openai`、`glm`、`step`、`silicon`、`gemini`、`kimi`、`kimi_code`、`deepseek`、`doubao`、`minimax`、`minimax_intl`、`mimo`、`claude`、`grok`、`openrouter`、`orcarouter`、`requesty`、`opper`、`atlascloud`、`standardcompute`、`cheaperinference`、`martllm`、`worldrouter`（`assist_api_providers` 的键，不含只提供 TTS 的 `vllm_omni`） |
 
 - `assistApi` 没写或为空时，`coreApi` 为 `free` 则取 `free`，否则取 `qwen`；填了未知值会回退到 `qwen`。entrypoint 生成的文件总会写 `assistApi`（没设 `NEKO_ASSIST_API` 时写 `"qwen"`），所以用环境变量选免费版时要同时设 `NEKO_ASSIST_API=free`，否则辅助 API 是 `qwen`，需要为它提供阿里云百炼的 Key（`free-access` 不会被拿来回退）。
 - 小游戏模型默认分别跟随对话、摘要模型；自定义音色 TTS 没有单独配置、也没有 Qwen（含国际版）Key 时，同样回退到辅助 API。
@@ -68,11 +68,11 @@
 | 硅基流动 API Key | `assistApiKeySilicon` | `NEKO_ASSIST_API_KEY_SILICON` | `""` |
 | Grok（xAI）API Key | `assistApiKeyGrok` | `NEKO_ASSIST_API_KEY_GROK` | `""` |
 | 豆包（火山方舟）API Key | `assistApiKeyDoubao` | `NEKO_ASSIST_API_KEY_DOUBAO` | `""` |
-| 其余提供商的 Key | `assistApiKeyQwenIntl`、`assistApiKeyDeepseek`、`assistApiKeyGemini`、`assistApiKeyKimi`、`assistApiKeyKimiCode`、`assistApiKeyMinimax`、`assistApiKeyMinimaxIntl`、`assistApiKeyMimo`、`assistApiKeyMimoTokenPlan`、`assistApiKeyElevenlabs`、`assistApiKeyClaude`、`assistApiKeyOpenrouter`、`assistApiKeyOrcarouter`、`assistApiKeyRequesty`、`assistApiKeyOpper`、`assistApiKeyAtlascloud`、`assistApiKeyDoubaoTts`、`assistApiKeyQwenTokenPlan` | -（在 Web UI 里设置或直接编辑文件） | `""` |
+| 其余提供商的 Key | `assistApiKeyQwenIntl`、`assistApiKeyDeepseek`、`assistApiKeyGemini`、`assistApiKeyKimi`、`assistApiKeyKimiCode`、`assistApiKeyMinimax`、`assistApiKeyMinimaxIntl`、`assistApiKeyMimo`、`assistApiKeyMimoTokenPlan`、`assistApiKeyElevenlabs`、`assistApiKeyClaude`、`assistApiKeyOpenrouter`、`assistApiKeyOrcarouter`、`assistApiKeyRequesty`、`assistApiKeyOpper`、`assistApiKeyAtlascloud`、`assistApiKeyStandardcompute`、`assistApiKeyCheaperinference`、`assistApiKeyMartllm`、`assistApiKeyWorldrouter`、`assistApiKeyDoubaoTts`、`assistApiKeyQwenTokenPlan` | -（在 Web UI 里设置或直接编辑文件） | `""` |
 
-- 百炼 API Host（业务空间专属域名）：`assistWorkspaceHostQwen`（`qwen`）、`assistWorkspaceHostQwenIntl`（`qwen_intl`），默认 `""`，在 Web UI 辅助 API 区填写。决策模型 `decision-model-preview` 的原生接口只挂在 `{业务空间 ID}.{地域}.maas.aliyuncs.com` 这类专属域名上（百炼控制台「业务空间管理」页的「API Host」列），目前只有 `cn-beijing` 和 `ap-southeast-1` 两个地域提供；不填或地域不提供时，决策槽位改用该服务商的普通聊天模型。值可以是完整的 API Host（地域取自 Host），也可以只写业务空间 ID（地域随 API Key 所在的聊天端点）；业务空间 ID 和地域都只能是单个域名标签（字母、数字和 `-`，最长 63 个字符），保存时非法值会被拒绝，手改文件写入的非法值在读取时按未填写处理。旧版本保存的 `assistWorkspaceIdQwen` / `assistWorkspaceIdQwenIntl` 在新字段为空时仍会读取，下次保存时改写成新字段。
+- 百炼 API Host（业务空间专属域名）：`assistWorkspaceHostQwen`（`qwen`）、`assistWorkspaceHostQwenIntl`（`qwen_intl`），默认 `""`，在 Web UI 辅助 API 区填写。决策模型 `decision-model` 的原生接口只挂在 `{业务空间 ID}.{地域}.maas.aliyuncs.com` 这类专属域名上（百炼控制台「业务空间管理」页的「API Host」列），目前只有 `cn-beijing` 和 `ap-southeast-1` 两个地域提供；不填或地域不提供时，决策槽位改用该服务商的普通聊天模型。值可以是完整的 API Host（地域取自 Host），也可以只写业务空间 ID（地域随 API Key 所在的聊天端点）；业务空间 ID 和地域都只能是单个域名标签（字母、数字和 `-`，最长 63 个字符），保存时非法值会被拒绝，手改文件写入的非法值在读取时按未填写处理。旧版本保存的 `assistWorkspaceIdQwen` / `assistWorkspaceIdQwenIntl` 在新字段为空时仍会读取，下次保存时改写成新字段。
 - 提供商和字段的对应关系见 `config/api_providers.json` 的 `api_key_registry`；`assistApiKeyMimoTokenPlan` 是 `useMimoTokenPlan` 为 true 时 MiMo 改用的 Key。
-- 当前 `coreApi` / `assistApi` 对应的 Key 字段留空时，运行时改用 `coreApiKey`（值为 `free-access` 时不回退）；其他提供商的 Key 字段不回退。**只做辅助的提供商**（不在 `core_api_providers` 里的键：`silicon`、`kimi`、`kimi_code`、`deepseek`、`doubao`、`minimax`、`minimax_intl`、`mimo`、`claude`、`openrouter`、`orcarouter`、`requesty`、`opper`、`atlascloud`）不可能是 `coreApi`，`coreApiKey` 必然是别家的 Key，所以它们的 Key 字段即使被选为 `assistApi` 也不回退。ElevenLabs、豆包 TTS 这两个字段同样始终不回退。
+- 当前 `coreApi` / `assistApi` 对应的 Key 字段留空时，运行时改用 `coreApiKey`（值为 `free-access` 时不回退）；其他提供商的 Key 字段不回退。**只做辅助的提供商**（不在 `core_api_providers` 里的键：`silicon`、`kimi`、`kimi_code`、`deepseek`、`doubao`、`minimax`、`minimax_intl`、`mimo`、`claude`、`openrouter`、`orcarouter`、`requesty`、`opper`、`atlascloud`、`standardcompute`、`cheaperinference`、`martllm`、`worldrouter`）不可能是 `coreApi`，`coreApiKey` 必然是别家的 Key，所以它们的 Key 字段即使被选为 `assistApi` 也不回退。ElevenLabs、豆包 TTS 这两个字段同样始终不回退。
 - 只做辅助的提供商，文本和 Agent 请求只使用各自的专用字段（如 `assistApiKeyDeepseek`、`assistApiKeyRequesty`），不会借用主服务商的 `coreApiKey`。Docker 仅设置 `NEKO_CORE_API_KEY` 和 `NEKO_ASSIST_API=<只做辅助的提供商>` 不足以使用它们；除上表 entrypoint 支持的几个环境变量外，请在 Web UI 的密钥簿中填写对应 Key，或在持久化的 `core_config.json` 中设置该字段。它们的文本 Key 也不会写入 CosyVoice 使用的 `AUDIO_API_KEY`，音频凭据保留原有默认值和核心 Key 回退逻辑。
 - `mcpToken`（`NEKO_MCP_TOKEN`）：entrypoint 仍会写入这个字段，配置接口也仍会保存它，但当前代码只是把它转存成 `get_core_config()` 返回值里的 `MCP_ROUTER_API_KEY`，没有任何地方读取，填不填都不影响运行。
 
@@ -84,20 +84,9 @@
 |-------|---------|---------|--------|------|
 | 主服务器端口 | `MAIN_SERVER_PORT` | `NEKO_MAIN_SERVER_PORT` | `48911` | 主服务（Web UI 与 API） |
 | 记忆服务器端口 | `MEMORY_SERVER_PORT` | `NEKO_MEMORY_SERVER_PORT` | `48912` | 记忆服务 |
-| 监控服务器端口 | `MONITOR_SERVER_PORT` | `NEKO_MONITOR_SERVER_PORT` | `48913` | `app/monitor.py` 的同步服务，主服务通过 WebSocket 连它的 `/sync/<角色名>` 推送同步消息；Docker 入口不启动它 |
 | 评论服务器端口 | `COMMENTER_SERVER_PORT` | `NEKO_COMMENTER_SERVER_PORT` | `48914` | 弹幕同步通道的目标端口。主服务启动同步连接时关掉了这条通道，仓库里也没有监听这个端口的服务，目前没用到 |
 | 工具服务器端口 | `TOOL_SERVER_PORT` | `NEKO_TOOL_SERVER_PORT` | `48915` | Agent 服务 |
 | 用户插件服务器端口 | `USER_PLUGIN_SERVER_PORT` | `NEKO_USER_PLUGIN_SERVER_PORT` | `48916` | 用户插件服务，跑在 Agent 服务进程里 |
-
-**可选 Monitor 服务的监听与认证**（定义在 `config/network.py`，读取方式同上：`NEKO_<常量名>` 优先，兼容裸名）：
-
-| 配置项 | 代码常量 | 环境变量 | 默认值 | 说明 |
-|-------|---------|---------|--------|------|
-| Monitor 监听地址 | `MONITOR_HOST` | `NEKO_MONITOR_HOST` | `0.0.0.0` | IPv6 带不带方括号均可；主服务直接连这个地址，通配地址换成同协议族的回环地址 |
-| Monitor 完整权限 token | `MONITOR_TOKEN` | `NEKO_MONITOR_TOKEN` | 空 | 为空时不认证（兼容旧行为）；设置后除静态资源外所有路由都要认证，包括主服务写入的 `/sync*`，主服务会自动携带 |
-| Monitor 只读 token | `MONITOR_VIEWER_TOKEN` | `NEKO_MONITOR_VIEWER_TOKEN` | 空 | 仅在设置了 `NEKO_MONITOR_TOKEN` 时生效；只能看 viewer，不能写 `/sync*`，分享 viewer 链接请用它 |
-
-浏览器首次访问、cookie 会话和反向代理的细节见 `docs/zh-CN/config/environment-vars.md`。
 
 > **Docker 中**：`docker/entrypoint.sh` 只启动记忆、主服务、Agent 三个进程，对外由 Nginx 提供访问。容器内 `NGINX_PORT` 默认 80，`NGINX_SSL_PORT` 默认 443；官方 compose 把宿主机 48911 映射到 80、48912 映射到 443。
 >
@@ -112,7 +101,7 @@
 
 各用途用哪个模型，由当前选中提供商的 profile 决定：`coreApi` 决定实时语音模型（`get_core_config()` 快照里的 `CORE_MODEL`），`assistApi` 决定对话、记忆整理、情感、视觉和 Agent 模型（`CONVERSATION_MODEL`、`MEMORY_MODEL`、`RECOGNITION_MODEL`、`VISION_MODEL`、`AGENT_MODEL`）。各提供商的 profile 来自 `config/api_providers.json`，来源和回退规则见第 5 节。
 
-- `config/model_defaults.py` 的 `DEFAULT_*` 常量是快照的初始值，会被选中提供商 profile 里的同名项覆盖；内置 profile 都带有上面这些模型项。`assistApi` 填了未知值时会先回退到 `qwen` 再覆盖，`coreApi` 没有这层回退：它不是 `core_api_providers` 的键时（例如拼错），`CORE_URL` / `CORE_MODEL` 会停在默认值（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`、`qwen3-omni-flash-realtime`）。
+- `config/model_defaults.py` 的 `DEFAULT_*` 常量是快照的初始值，会被选中提供商 profile 里的同名项覆盖；内置 profile 都带有上面这些模型项。`assistApi` 填了未知值时会先回退到 `qwen` 再覆盖，`coreApi` 没有这层回退：它不是 `core_api_providers` 的键时（例如拼错），`CORE_URL` / `CORE_MODEL` 会停在默认值（`wss://dashscope.aliyuncs.com/api-ws/v1/realtime`、`qwen3.8-omni-flash-realtime`）。
 - 没有能单独指定某个模型的环境变量。要给某个用途换模型或提供商，用第 7 节的自定义模型配置。
 
 > 历史上的 `ROUTER_MODEL` / `SEMANTIC_MODEL` / `RERANKER_MODEL` /
@@ -144,7 +133,7 @@ json 里的字段名是小写（如 `openrouter_url`、`agent_model`），对应
 
 #### 辅助 API 提供商
 
-`assistApi` 的取值为 `assist_api_providers` 的键：free、qwen、qwen_intl、openai、glm、step、silicon、gemini、kimi、kimi_code、deepseek、doubao、minimax、minimax_intl、mimo、claude、grok、openrouter、orcarouter、requesty、opper、atlascloud。另有 `vllm_omni` 只供 TTS 使用，不出现在辅助 API 下拉框里，它的模型槽位全部为空。
+`assistApi` 的取值为 `assist_api_providers` 的键：free、qwen、qwen_intl、openai、glm、step、silicon、gemini、kimi、kimi_code、deepseek、doubao、minimax、minimax_intl、mimo、claude、grok、openrouter、orcarouter、requesty、opper、atlascloud、standardcompute、cheaperinference、martllm、worldrouter。另有 `vllm_omni` 只供 TTS 使用，不出现在辅助 API 下拉框里，它的模型槽位全部为空。
 
 每个提供商有一个接口地址 `OPENROUTER_URL` 和 5 个模型槽位：
 - `CONVERSATION_MODEL` - 文本对话模型
@@ -192,8 +181,8 @@ json 里的字段名是小写（如 `openrouter_url`、`agent_model`），对应
 | kimi_code | kimi-for-coding | https://api.kimi.com/coding |
 | deepseek | deepseek-flash | https://api.deepseek.com/v1 |
 | doubao | doubao-seed-2-0-lite-260428 | https://ark.cn-beijing.volces.com/api/v3 |
-| minimax | MiniMax-M3 | https://api.minimaxi.com/v1 |
-| minimax_intl | MiniMax-M3 | https://api.minimax.io/v1 |
+| minimax | MiniMax-M3.1-Flash | https://api.minimaxi.com/v1 |
+| minimax_intl | MiniMax-M3.1-Flash | https://api.minimax.io/v1 |
 | mimo | mimo-v2.6-flash | https://api.xiaomimimo.com/v1 |
 | claude | claude-sonnet-5-5 | https://api.anthropic.com/v1 |
 | grok | grok-4.3 | https://api.x.ai/v1 |
@@ -202,6 +191,10 @@ json 里的字段名是小写（如 `openrouter_url`、`agent_model`），对应
 | requesty | google/gemini-3.8-flash | https://router.requesty.ai/v1 |
 | opper | gpt-5.4-mini | https://api.opper.ai/v3/compat |
 | atlascloud | google/gemini-3-flash-preview | https://api.atlascloud.ai/v1 |
+| standardcompute | StandardCompute | https://api.stdcmpt.com/v1 |
+| cheaperinference | gpt-5.6-terra | https://api.cheaperinference.com/v1 |
+| martllm | google/gemini-3-flash-preview | https://api.martllm.com/v1 |
+| worldrouter | claude-sonnet-4-6:value-lite | https://inference-api.worldrouter.ai/v1 |
 
 #### 自定义 Agent 模型
 

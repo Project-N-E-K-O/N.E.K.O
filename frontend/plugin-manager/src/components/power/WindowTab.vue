@@ -20,7 +20,7 @@
           <small>{{ t('power.runtime.window.contextHint') }} {{ t('power.runtime.window.default', { value: window.default.toLocaleString() }) }}</small>
         </div>
         <el-input-number v-model="form.context" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.default)" data-testid="window-context" />
-        <el-button link :disabled="form.context === null" @click="form.context = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+        <el-button size="small" :disabled="form.context === null" @click="form.context = null">{{ t('power.runtime.window.useDefault') }}</el-button>
       </div>
 
       <div class="row">
@@ -29,7 +29,7 @@
           <small>{{ t('power.runtime.window.compactAtHint') }}</small>
         </div>
         <el-input-number v-model="form.compactAt" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.compact_at)" data-testid="window-compact-at" />
-        <el-button link :disabled="form.compactAt === null" @click="form.compactAt = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+        <el-button size="small" :disabled="form.compactAt === null" @click="form.compactAt = null">{{ t('power.runtime.window.useDefault') }}</el-button>
       </div>
 
       <div class="row">
@@ -49,7 +49,7 @@
         <el-select v-model="form.idleUnit" class="unit" :disabled="!form.idleOn" :aria-label="t('power.runtime.window.idleAfter')">
           <el-option v-for="unit in units" :key="unit" :value="unit" :label="t(`power.runtime.window.units.${unit}`)" />
         </el-select>
-        <el-button link :disabled="form.idleAmount === null || !form.idleOn" @click="form.idleAmount = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+        <el-button size="small" :disabled="form.idleAmount === null || !form.idleOn" @click="form.idleAmount = null">{{ t('power.runtime.window.useDefault') }}</el-button>
       </div>
 
       <div class="actions">
@@ -157,14 +157,14 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-.panel h2 { margin: 0 0 6px; font-size: 16px; }
-.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
-.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 0; border-top: 1px solid var(--el-border-color-lighter); }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+.panel h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
+.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 0; border-top: 1px solid var(--nk-card-edge); }
 .label { flex: 1 1 320px; min-width: 0; line-height: 1.5; }
-.label small { display: block; color: var(--el-text-color-secondary); line-height: 1.6; margin-top: 2px; }
+.label small { display: block; color: var(--nk-ink-2); line-height: 1.6; margin-top: 2px; }
 .unit { width: 110px; }
 .row.off .label { opacity: 0.6; }
-.actions { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
+.actions { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--nk-card-edge); }
 .block { margin: 12px 0; }
 </style>

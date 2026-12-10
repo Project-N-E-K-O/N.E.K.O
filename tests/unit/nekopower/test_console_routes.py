@@ -214,7 +214,8 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     rows = {row["category"]: row for row in seen["categories"]}
     assert list(rows) == [
         "workdir_files", "outside_read", "outside_write", "run_command",
-        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "github_pr", "other", "open_session", "open_beside",
+        "plugin_run",
     ]
     assert all(row["mode"] == "auto" for row in rows.values()) and seen["unreadable"] is False
     assert rows["run_command"]["auto"] == "first_ask" and rows["workdir_files"]["auto"] == "allow"
@@ -222,6 +223,8 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     assert rows["open_session"]["auto"] == "first_ask"
     # Another one beside a busy one, for something else (a category of its own): likewise.
     assert rows["open_beside"]["auto"] == "first_ask"
+    # Starting or reloading a plugin a familiar writes: asked about first, and set here.
+    assert rows["plugin_run"]["auto"] == "first_ask"
     # The tools of dsh plugins: confirmed at install, not asked for.
     assert rows["other"]["auto"] == "allow"
     assert seen["modes"] == ["auto", "first_ask", "always_ask", "allow", "deny"]
@@ -1284,3 +1287,166 @@ async def test_where_a_project_works_is_not_changed_while_its_record_cannot_be_r
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "space_refused"
     assert (await host.ledger.get_session(session.id)).workdir == str(old)
     assert (host.paths.space().project_dir("ledger-tool") / "project.json").read_text(encoding="utf-8") == "{ not json"
+
+
+async def test_stray_topics_are_discoverable_and_editable_via_console_without_polluting_projects(console):
+    """Stray topics are enumerated via /console/space/stray-topics while /space/projects stays named-only."""
+    from nekopower.host.paths import DEFAULT_PROJECT, stray_scope
+
+    client, host, _ = console
+    assert (await client.get("/console/space/stray-topics", headers=HEADERS)).json() == {"success": True, "topics": []}
+
+    c_gen, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="General tip",
+        dispatch_text="general tip",
+        user_text="tip",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    c_py, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="Python tip",
+        dispatch_text="python tip",
+        user_text="py",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    await host.space.submit(
+        c_gen,
+        {"title": "General tip", "content": "Keep notes short.", "kind": "lesson", "confidence": "observed"},
+    )
+    await host.space.submit(
+        c_py,
+        {
+            "title": "Use uv run",
+            "content": "Run pytest via uv run.",
+            "kind": "lesson",
+            "confidence": "observed",
+            "topic": "python",
+        },
+    )
+    await host.space.write_review(DEFAULT_PROJECT, c_gen, "General review notes.", entries=("_daily/general-tip",))
+    await host.space.write_review(stray_scope("python"), c_py, "Python review notes.", entries=("stray:python/use-uv-run",))
+
+    # Named projects list remains empty so project management flows are unaffected.
+    assert (await client.get("/console/space/projects", headers=HEADERS)).json() == {"success": True, "projects": []}
+
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert topics_resp["success"] is True
+    topics = topics_resp["topics"]
+    assert [item["scope"] for item in topics] == ["stray:_general", "stray:python"]
+    assert all(item["entries"] == 1 and item["reviews"] == 1 for item in topics)
+
+    # Full console inspect/confirm/edit/delete/review lifecycle works for both _general and named topics.
+    for scope_name, entry_id in (("stray:_general", "general-tip"), (stray_scope("python"), "use-uv-run")):
+        listed = (await client.get("/console/space/entries", headers=HEADERS, params={"project": scope_name})).json()
+        assert [e["id"] for e in listed["entries"]] == [entry_id]
+
+        confirmed = await client.post(
+            f"/console/space/entries/{entry_id}/confirm", headers=HEADERS, json={"project": scope_name}
+        )
+        assert confirmed.status_code == 200 and confirmed.json()["entry"]["status"] == "active"
+
+        edited = await client.patch(
+            f"/console/space/entries/{entry_id}",
+            headers=HEADERS,
+            json={"project": scope_name, "content": f"Updated content for {scope_name}."},
+        )
+        assert edited.status_code == 200 and edited.json()["entry"]["content"].startswith("Updated content")
+
+        reviews = (await client.get("/console/space/reviews", headers=HEADERS, params={"project": scope_name})).json()
+        assert len(reviews["reviews"]) == 1
+
+        # Stray topics do not allow writing AGENTS.md rules.
+        rules_refused = await client.put(
+            "/console/space/rules", headers=HEADERS, json={"project": scope_name, "text": "forbidden"}
+        )
+        assert rules_refused.status_code == 400 and rules_refused.json()["detail"]["code"] == "space_refused"
+
+        # Creating a new user-authored note in an existing stray topic succeeds.
+        created = await client.post(
+            "/console/space/entries",
+            headers=HEADERS,
+            json={"project": scope_name, "title": "Added from console", "content": f"Manual note for {scope_name}."},
+        )
+        assert created.status_code == 200 and created.json()["entry"]["id"] == "added-from-console"
+
+        deleted = await client.delete(
+            f"/console/space/entries/{entry_id}", headers=HEADERS, params={"project": scope_name}
+        )
+        assert deleted.status_code == 200 and deleted.json() == {"success": True}
+
+    # Legacy _daily alias is also refused for AGENTS.md rules writes.
+    daily_rules_refused = await client.put(
+        "/console/space/rules", headers=HEADERS, json={"project": "_daily", "text": "forbidden"}
+    )
+    assert daily_rules_refused.status_code == 400 and daily_rules_refused.json()["detail"]["code"] == "space_refused"
+
+    # A stray topic with 0 remaining entries and 0 reviews but a removed-title history in notes.json
+    # must still list cleanly without raising (regression for _notes vs _read_notes).
+    await host.space.delete_entry("added-from-console", stray_scope("python"))
+    await host.space.delete_review(c_py.id)
+    after_empty = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert after_empty["success"] is True
+    py_row = next((item for item in after_empty["topics"] if item["scope"] == "stray:python"), None)
+    assert py_row is not None and py_row["entries"] == 0 and py_row["reviews"] == 0
+
+    # Nonexistent stray topic is still rejected with 404 no_project; unsafe slug fails 400 bad_name.
+    missing_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:does-not-exist", "title": "Nope", "content": "Should not create dir."},
+    )
+    assert missing_stray.status_code == 404 and missing_stray.json()["detail"]["code"] == "no_project"
+    bad_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:../escape", "title": "Nope", "content": "Unsafe."},
+    )
+    assert bad_stray.status_code == 400 and bad_stray.json()["detail"]["code"] == "bad_name"
+
+
+async def test_default_stray_scope_allows_creating_entries_before_strays_general_exists(console):
+    """Upgraded installs with only legacy projects/_daily can still create entries in _daily / stray:_general."""
+    from nekopower.host.paths import DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC
+
+    client, host, _ = console
+    space_paths = host.space._paths()
+    legacy_daily_dir = space_paths.projects_dir() / DEFAULT_PROJECT
+    legacy_daily_dir.mkdir(parents=True, exist_ok=True)
+    stray_general_dir = space_paths.stray_dir(DEFAULT_STRAY_TOPIC)
+    assert not stray_general_dir.exists()
+
+    # Creating an entry via legacy `_daily` alias initializes `strays/_general` on demand.
+    via_daily = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": DEFAULT_PROJECT, "title": "Legacy default note", "content": "Created after upgrade."},
+    )
+    assert via_daily.status_code == 200 and via_daily.json()["entry"]["id"] == "legacy-default-note"
+    assert (stray_general_dir / "memory" / "legacy-default-note.md").is_file()
+
+    # Creating another entry via canonical `stray:_general` also succeeds and lists under stray-topics.
+    via_canonical = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:_general", "title": "Canonical general note", "content": "Also stored in _general."},
+    )
+    assert via_canonical.status_code == 200 and via_canonical.json()["entry"]["id"] == "canonical-general-note"
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert [item["scope"] for item in topics_resp["topics"]] == ["stray:_general"]
+    assert topics_resp["topics"][0]["entries"] == 2
+
+    # Nonexistent named stray topics still fail with 404 no_project; unsafe status scope fails 400 bad_name.
+    missing_named = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:missing-topic", "title": "Nope", "content": "Rejected."},
+    )
+    assert missing_named.status_code == 404 and missing_named.json()["detail"]["code"] == "no_project"
+    bad_status = await client.get("/console/space/status", headers=HEADERS, params={"project": "stray:../escape"})
+    assert bad_status.status_code == 400 and bad_status.json()["detail"]["code"] == "bad_name"
+

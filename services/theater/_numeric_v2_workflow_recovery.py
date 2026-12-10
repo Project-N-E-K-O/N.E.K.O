@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 import re
 from typing import Mapping
-from .numeric_v2_action_projection import normalize_player_action_projection, performed_player_handoff
+from .numeric_v2_action_projection import normalize_player_action_projection
 from .numeric_v2_cast import NumericV2CastProjection
 from .numeric_v2_context import (
     current_scene_records,
@@ -370,6 +370,96 @@ def _cited_dialogue_recovery(candidate, findings, *, author_rules, dialogue_poli
     return recovered
 
 
+def _action_spans(text: str) -> list[tuple[int, int]]:
+    """Return (opener, closer) indexes of properly matched parentheses, nested ones included.
+
+    A closer that does not match the innermost open parenthesis (e.g. a full-width
+    opener closed by an ASCII one) discards every pending opener, so no span is
+    built across a mismatch.
+    """
+    pairs = {"（": "）", "(": ")"}
+    closers = frozenset(pairs.values())
+    spans: list[tuple[int, int]] = []
+    stack: list[tuple[int, str]] = []
+    for index, char in enumerate(text):
+        if char in pairs:
+            stack.append((index, pairs[char]))
+        elif char in closers:
+            if stack and stack[-1][1] == char:
+                spans.append((stack.pop()[0], index))
+            else:
+                stack.clear()
+    return spans
+
+
+def _cited_player_authority_crop(candidate, findings, *, rules, dialogue_policy):
+    """Drop only the uniquely cited passages behind the remaining findings; a fresh audit must still pass.
+
+    The rewrite budget is already spent when this runs. Without it a single
+    overreaching clause (e.g. "you pick up the box and walk to the door", or
+    "we have already set off") discards the whole reply and the player only sees the safe pause.
+    Nothing is added; facts, suggestions and offers from the rejected draft are dropped.
+    """
+    if not findings or candidate.get("segments") or candidate.get("fixed_narrations"):
+        return None
+    fields = {key: candidate.get(key) for key in ("performance", "scene_narration")
+              if isinstance(candidate.get(key), str)}
+    cuts = []
+    rules = set(rules)
+    if not rules or not rules <= {finding.get("rule") for finding in findings}:
+        return None   # every remaining problem must be located by a citation
+    for finding in findings:
+        quote = finding.get("quote")
+        if finding.get("rule") not in rules:
+            continue
+        if not isinstance(quote, str) or not quote.strip():
+            return None
+        quote = quote.strip()
+        hits = [key for key, text in fields.items() if text.count(quote) == 1]
+        if len(hits) != 1 or sum(text.count(quote) for text in fields.values()) != 1:
+            return None
+        cuts.append((hits[0], quote))
+    cuts_of: dict[str, list[tuple[int, int]]] = {}
+    for key, quote in cuts:
+        text = fields[key]
+        start = text.find(quote)
+        if start < 0:
+            return None
+        end = start + len(quote)
+        # An action quote may omit its parentheses or cite only part of the action:
+        # take the whole bracketed action (matched pair), so no "(you) ..." stub is left.
+        # The innermost matched pair around the quote is the cited action; a quote
+        # that is itself a whole bracketed action is that pair, not the outer one.
+        enclosing = [(opener, closer) for opener, closer in _action_spans(text)
+                     if opener <= start and end <= closer + 1]
+        if enclosing:
+            opener, closer = min(enclosing, key=lambda span: span[1] - span[0])
+            start, end = opener, closer + 1
+        cuts_of.setdefault(key, []).append((start, end))
+    for key, spans in cuts_of.items():
+        text = fields[key]
+        merged: list[list[int]] = []
+        # Overlapping or touching citations of one sentence are one passage: the audit
+        # flagged the whole stretch, and removing them one at a time would make the later
+        # quotes unfindable in the shortened text.
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        for start, end in reversed(merged):
+            text = text[:start] + text[end:]
+        fields[key] = text.strip()
+    recovered = {**candidate, **fields, "suggested_inputs": [], "fact_candidates": [], "transition_offered": False}
+    for key in ("_published_transition_offer", "_transition_offer_provided", "transition_offer_presented"):
+        recovered.pop(key, None)
+    if not recovered.get("scene_narration"):
+        recovered.pop("scene_narration", None)
+    if not valid_mixed_performance_policy(recovered, dialogue_policy):
+        return None
+    return recovered
+
+
 def _unmarked_authored_offer(
     runtime: NumericV2Runtime, current: NumericV2StoredSession,
 ) -> str:
@@ -651,6 +741,10 @@ def _can_combine_ordinary_turn(runtime: NumericV2Runtime, current: NumericV2Stor
                                          include_withdrawn=True) is not None):
         return False
     source = runtime.engine.nodes[current.session.current_node_id]
+    if runtime.engine.pending_player_handoffs(current.session):
+        # Guarded player-handoff scenes must run the Evaluator before drafting
+        # so structured handoff authorization settles prior to Actor generation.
+        return False
     scene_prefix = f"scene:{source['id']}:"
     pending = _wf._pending_completion_facts(runtime.engine, current.session)
     if runtime.engine.node_has_completion_advance(source):
@@ -659,7 +753,6 @@ def _can_combine_ordinary_turn(runtime: NumericV2Runtime, current: NumericV2Stor
         if (requirement is None or requirement.get("equals") is not True
                 or not options.get("review_contract") or len(routes) != 1
                 or not turn.message.strip() or is_explicit_transition_deferral(turn.message)
-                or _wf.project_player_action_result(turn.message).get("player_left_current_scene")
                 or required_pending(source, current.session, condition_triggers_enabled=False)
                 or len(pending) != 1 or pending[0]["key"] != requirement["key"]
                 or pending[0]["value"] is not True):
@@ -862,15 +955,17 @@ async def _generate_actor_turn_with_output_retry(
             raise _wf.NumericV2ActorError("numeric_v2_actor_timeout")
         try:
             retry_kwargs = dict(kwargs)
+            outcome = kwargs.get("outcome")
+            ledger_event = getattr(outcome, "ledger_event", {})
+            route_changed = (
+                isinstance(ledger_event, Mapping)
+                and str(ledger_event.get("from_node_id") or "")
+                != str(ledger_event.get("to_node_id") or "")
+            )
+            if blocked_player_handoffs:
+                retry_kwargs["blocked_player_handoffs"] = blocked_player_handoffs
             if attempt:
                 # Retry carries rewrite requirements corresponding to current rejection.
-                outcome = kwargs.get("outcome")
-                ledger_event = getattr(outcome, "ledger_event", {})
-                route_changed = (
-                    isinstance(ledger_event, Mapping)
-                    and str(ledger_event.get("from_node_id") or "")
-                    != str(ledger_event.get("to_node_id") or "")
-                )
                 output_retry_hint = _wf._output_retry_hint(
                     last_error_code=last_error_code,
                     retry_number=attempt,
@@ -886,11 +981,6 @@ async def _generate_actor_turn_with_output_retry(
             _wf.trace_event("actor.attempt", attempt=attempt + 1, retry_hint=retry_kwargs.get("retry_hint", ""))
             generated = await actor.generate_turn(**retry_kwargs)
             _wf.trace_event("actor.candidate", attempt=attempt + 1, performance=generated)
-            if blocked_player_handoffs:
-                text = "\n".join(block["text"] for block in _wf.performance_content_blocks(generated)
-                                 if block["type"] != "dialogue")
-                if any(performed_player_handoff(text, names) for names in blocked_player_handoffs.values()):
-                    raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
             return generated
         except _wf.NumericV2ActorOutputError as exc:
             repetition_guard = str(getattr(exc, "repetition_guard", "") or "").strip()

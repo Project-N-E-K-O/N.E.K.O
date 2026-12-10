@@ -199,6 +199,7 @@ async def _call_drawing_guess_plan_model(
     system_prompt: str,
     user_prompt: str,
     provider_type: str | None = None,
+    api_protocol: str | None = None,
     call_type: str = "drawing_guess_drawing_plan",
 ) -> str | None:
     from . import drawing_guess as _dg
@@ -217,6 +218,7 @@ async def _call_drawing_guess_plan_model(
         max_completion_tokens=4000,
         timeout=_dg.DRAWING_PLAN_MODEL_TIMEOUT_SECONDS,
         provider_type=provider_type,
+        api_protocol=api_protocol,
     )
     async with llm:
         result = await _dg.asyncio.wait_for(
@@ -296,6 +298,7 @@ async def _run_drawing_plan_attempts(
             system_prompt=system_prompt,
             user_prompt=json.dumps(payload, ensure_ascii=False),
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             call_type="drawing_guess_drawing_revision" if revision else "drawing_guess_drawing_plan",
         )
 
@@ -415,11 +418,20 @@ def _drawing_guess_character_profile_section(character_profile_prompt: str) -> s
     return _dg.build_drawing_guess_character_profile_section(profile)
 
 
+# Line separators json.dumps leaves raw with ensure_ascii=False, as JSON escapes.
+_JSON_RAW_LINE_BREAK_ESCAPES = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
 def _drawing_guess_context_payload(payload: dict[str, Any]) -> str:
     from . import drawing_guess as _dg
+    from utils.prompt_fence import fence_safe
+    # The payload carries the player's and live audience's words. Raw line
+    # separators are written as escapes first: the escaper would otherwise
+    # turn them into line breaks inside a JSON string.
+    serialized = json.dumps(payload, ensure_ascii=False).translate(_JSON_RAW_LINE_BREAK_ESCAPES)
     return (
         f"{_dg.DRAWING_GUESS_CONTEXT_BEGIN}\n"
-        f"{json.dumps(payload, ensure_ascii=False)}\n"
+        f"{fence_safe(serialized)}\n"
         f"{_dg.DRAWING_GUESS_CONTEXT_END}"
     )
 
@@ -487,7 +499,7 @@ def _build_drawing_guess_chat_prompts(
             "one_line_only": True,
         },
     }
-    return system_prompt, json.dumps(user_payload, ensure_ascii=False)
+    return system_prompt, _dg._drawing_guess_context_payload(user_payload)
 
 
 async def _generate_persona_chat_line(
@@ -524,7 +536,10 @@ async def _generate_persona_chat_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=220,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS,
         )
         async with llm:
@@ -617,7 +632,7 @@ def _build_drawing_guess_game_line_prompts(
         user_payload["live_audience_messages"] = live_audience_messages
         user_payload["output"]["reply_to_live_audience_only"] = True
         user_payload["output"]["do_not_score_player_turn"] = True
-    return system_prompt, json.dumps(user_payload, ensure_ascii=False)
+    return system_prompt, _dg._drawing_guess_context_payload(user_payload)
 
 
 def _empty_live_lines(*, busy: bool = False) -> dict[str, Any]:
@@ -637,11 +652,13 @@ def _render_live_audience_messages(
     from . import _get_character_info
 
     char_info = _get_character_info(lanlan_name)
+    # The game-line system prompt already controls how to answer the live audience.
     return _build_callback_instruction(
         callbacks,
         lang=locale,
         lanlan_name=str(char_info.get("lanlan_name") or lanlan_name or ""),
         master_name=str(char_info.get("master_name") or "player"),
+        include_plugin_guidance=False,
     )
 
 
@@ -716,7 +733,10 @@ async def _generate_persona_game_line(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
-            max_completion_tokens=180,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
+            # Room for models that always think (the cap covers reasoning + answer);
+            # the line's length is bounded by _sanitize_persona_line.
+            max_completion_tokens=400,
             timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS,
         )
         async with llm:
@@ -940,6 +960,7 @@ async def _classify_game_input_intent(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             max_completion_tokens=160,
             timeout=_dg.INPUT_INTENT_TIMEOUT_SECONDS,
         )
@@ -1171,6 +1192,7 @@ async def _generate_text_context_guess(
             str(char_info.get("base_url") or "") or None,
             str(char_info.get("api_key") or "") or None,
             provider_type=str(char_info.get("provider_type") or "") or None,
+            api_protocol=str(char_info.get("api_protocol") or "") or None,
             max_completion_tokens=360,
             timeout=_dg.TEXT_GUESS_TIMEOUT_SECONDS,
         )

@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any
 
 from main_logic.asr_client import (
+    AsrConfigRead,
     _attach_partial_callback,
     _create_asr_session_from_selection,
     _resolve_asr_selection,
@@ -1052,6 +1053,7 @@ class IndependentAsrRuntime:
         user_language: str | None = None,
         provider_preference: str | None = None,
         speaker_shadow_factory: SpeakerShadowFactory | None = None,
+        asr_config: AsrConfigRead | None = None,
     ) -> AsrStartResult:
         """Resolve and start one independent-ASR route.
 
@@ -1060,7 +1062,9 @@ class IndependentAsrRuntime:
         back to automatic detection when it is unknown or unsupported.
         ``provider_preference`` is the persisted independent-ASR provider
         choice; the resolver honors it only for user-selectable providers on
-        Core routes that allow independent ASR.
+        Core routes that allow independent ASR. ``asr_config`` is the core
+        config read the caller already decided on (whether the slot
+        overrides the Core); the resolver reuses it instead of reading again.
         """
 
         self._ensure_asr_runtime_state()
@@ -1116,6 +1120,8 @@ class IndependentAsrRuntime:
             if preference and preference != "auto"
             else {}
         )
+        if asr_config is not None:
+            resolver_kwargs["asr_config"] = asr_config
 
         try:
             # The resolver reads core config synchronously from disk; keep

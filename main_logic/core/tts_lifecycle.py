@@ -2,9 +2,20 @@
 
 import asyncio
 
+from main_logic.omni_offline_client import OmniOfflineClient
+
+from ._shared import logger
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 
-from .tts_records import MAX_LIVE_TTS_RUNTIMES, TtsCapacityError, TtsRuntimeRecord, tts_output_runtime
+from .tts_records import (
+    MAX_LIVE_TTS_RUNTIMES,
+    TTS_SWITCH_COOLDOWN_SECONDS,
+    TTS_SWITCH_POLL_SECONDS,
+    TTS_SWITCH_SETTLE_SECONDS,
+    TtsCapacityError,
+    TtsRuntimeRecord,
+    tts_output_runtime,
+)
 
 
 class TtsLifecycleMixin:
@@ -172,3 +183,138 @@ class TtsLifecycleMixin:
             check = getattr(self, "_check_start_operation", None)
             if check:
                 check()
+
+    def schedule_tts_switch_follow(self, *, cooldown=None, settle=None, poll=None):
+        """Have the live session follow the saved "disable TTS" switch, with no reset.
+
+        For a switch saved without the full reset of ``/api/config/core_api``
+        (``/api/config/tts_mute``). Every call starts the cooldown again. Once
+        the switch has stayed put that long and the session has been between
+        turns for ``settle`` seconds, the TTS worker is rebuilt from the saved
+        config (the silent worker while disabled), and a text session's summary
+        of over-long replies, which only exists to be spoken, follows too. If
+        the worker already matches (switched back within the cooldown), nothing
+        is rebuilt. The conversation session is kept: nothing it was connected
+        with depends on the switch, so neither the page nor a voice call is
+        interrupted. With no session up nothing is done; the next start reads
+        the saved switch.
+
+        One follower task per manager, shared by later calls; ``settle`` and
+        ``poll`` apply to the follower this call starts. Returns that task.
+        """
+        cooldown = TTS_SWITCH_COOLDOWN_SECONDS if cooldown is None else float(cooldown)
+        loop = asyncio.get_running_loop()
+        self._tts_switch_requests = getattr(self, "_tts_switch_requests", 0) + 1
+        self._tts_switch_quiet_until = loop.time() + max(0.0, cooldown)
+        task = getattr(self, "_tts_switch_follow_task", None)
+        if task is None or task.done():
+            task = asyncio.create_task(self._follow_tts_switch(
+                settle=TTS_SWITCH_SETTLE_SECONDS if settle is None else float(settle),
+                poll=TTS_SWITCH_POLL_SECONDS if poll is None else float(poll),
+                retry_after=cooldown,
+            ))
+            self._tts_switch_follow_task = task
+        return task
+
+    async def _follow_tts_switch(self, *, settle, poll, retry_after):
+        loop = asyncio.get_running_loop()
+        idle_since = None
+        failed = False
+        while True:
+            try:
+                now = loop.time()
+                quiet_left = self._tts_switch_quiet_until - now
+                if quiet_left > 0:
+                    idle_since = None
+                    await asyncio.sleep(quiet_left)
+                    continue
+                if self.session is None or not self.is_active:
+                    if not self.is_starting:
+                        return
+                    idle_since = None
+                elif not self._tts_switch_turn_boundary():
+                    idle_since = None
+                elif idle_since is None:
+                    idle_since = now
+                elif now - idle_since >= settle:
+                    requests = self._tts_switch_requests
+                    # Strict: a file that cannot be read must not pass for "not disabled".
+                    core_config = await asyncio.to_thread(self._config_manager.get_core_config, strict=True)
+                    disabled = bool(core_config.get('DISABLE_TTS', False))
+                    # Rechecked after that await; nothing is awaited from here to the
+                    # retirement. A request saved meanwhile starts its own cooldown.
+                    if (self._tts_switch_requests == requests
+                            and self.session is not None and self.is_active
+                            and self._tts_switch_turn_boundary()):
+                        await self._apply_tts_switch_to_live_session(disabled)
+                        if self._tts_switch_requests == requests:
+                            return
+                    idle_since = None
+                await asyncio.sleep(poll)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("[%s] TTS switch not followed in the live session", getattr(self, "lanlan_name", ""))
+                if failed:
+                    return
+                # Once more after a cooldown: saving the same value again would
+                # start no follower (the route schedules only on a change).
+                failed = True
+                idle_since = None
+                self._tts_switch_quiet_until = max(
+                    self._tts_switch_quiet_until, loop.time() + max(0.0, retry_after)
+                )
+
+    def _tts_switch_turn_boundary(self) -> bool:
+        """Nothing is being said or about to be: no reply, no audio queued or playing, no start or swap."""
+        if self.is_starting:
+            return False
+        swap = getattr(self, "final_swap_task", None)
+        if getattr(self, "is_hot_swap_imminent", False) or (swap is not None and not swap.done()):
+            return False
+        # A pending session being prepared is built from the config read when its
+        # preparation began; once it exists, the switch is applied to it too.
+        preparing = getattr(self, "background_preparation_task", None)
+        if preparing is not None and not preparing.done():
+            return False
+        if getattr(self, "tts_pending_chunks", None):
+            return False
+        request_queue = getattr(self, "tts_request_queue", None)
+        if request_queue is not None and not request_queue.empty():
+            return False
+        return self._can_release_proactive()
+
+    async def _apply_tts_switch_to_live_session(self, disabled: bool) -> bool:
+        """Make the live session match ``disabled``; whether the TTS worker was rebuilt."""
+        # As the sessions are built (``external_tts_enabled``): a summary of an
+        # over-long reply is made only to be spoken.
+        for session, use_tts in (
+            (self.session, getattr(self, "use_tts", False)),
+            (getattr(self, "pending_session", None), getattr(self, "pending_use_tts", None)),
+        ):
+            if isinstance(session, OmniOfflineClient):
+                session.enable_long_response_summary = bool(use_tts) and not disabled
+        if getattr(self, "_pending_tts_disabled", None) is not None:
+            self._pending_tts_disabled = disabled
+        retired = rebuilt = False
+        runtime = self._snapshot_tts_runtime()
+        if (getattr(self, "use_tts", False)
+                and runtime is not None
+                and self._tts_runtime_is_current(runtime)
+                and runtime.thread.is_alive()
+                and (getattr(self, "_tts_runtime_key", None) == ("disabled",)) != disabled):
+            # As a session start does for a worker built from other settings
+            # (_start_session_start_tts_if_needed). No live worker: the next
+            # turn starts one from the saved config anyway.
+            self._retire_tts_runtime(runtime)
+            retired = True
+            await self.ensure_tts_pipeline_alive()
+            # A worker that cannot run beside the old one is started later by the
+            # capacity recovery, once the old one has exited.
+            replacement = self._snapshot_tts_runtime()
+            rebuilt = replacement is not None and replacement is not runtime
+        logger.info(
+            "[%s] TTS switch followed in the live session: disabled=%s worker_retired=%s worker_rebuilt=%s",
+            getattr(self, "lanlan_name", ""), disabled, retired, rebuilt,
+        )
+        return rebuilt

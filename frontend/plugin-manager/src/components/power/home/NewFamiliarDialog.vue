@@ -50,7 +50,7 @@
     </el-form>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="familiar-error" />
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
+      <el-button text @click="emit('update:modelValue', false)">{{ t('common.cancel') }}</el-button>
       <el-button type="primary" :loading="making" data-testid="familiar-make" @click="make">{{ t('power.home.make') }}</el-button>
     </template>
   </el-dialog>
@@ -82,7 +82,7 @@ let turn = 0
 
 /** The kinds that can be chosen. Until the list is read (or when it cannot be), the one every familiar can be. */
 const presets = computed<Array<Pick<FamiliarTemplate, 'name' | 'label'>>>(() => {
-  const valid = templates.value.filter(item => item.valid)
+  const valid = templates.value.filter(item => item.valid && item.name !== 'messenger')
   return valid.length ? valid : [{ name: 'general', label: '' }]
 })
 

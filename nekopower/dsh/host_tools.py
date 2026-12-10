@@ -34,12 +34,15 @@ What differs from the built-in runtime, and why:
   a minute and cannot be told otherwise, and a person answers when they
   answer. A question is a ``waiting`` report here; the host hands the answer
   to the session as its next work.
-* ``wait_agent`` hands over what arrived as its result. dsh takes no text in
-  the middle of a turn, so what a subagent's result or the user would add
-  waits for the turn to end; a session that waits for it gets it at once.
-  It waits for less than dsh's minute at a time.
-* Every other call that takes longer than dsh allows is given up and
-  reported as failed.
+* The goal tools are not among those reached through ``more_tools``: dsh
+  has goal tools of its own.
+* A call that takes longer than dsh allows is given up and reported as
+  failed.
+
+No tool waits for a subagent, here as in the built-in runtime: dsh takes no
+text in the middle of a turn, so what a subagent hands back waits for the
+turn to end and is the session's next work, and a session that only waits
+ends its turn.
 
 Transport as in the host's gateway: HTTP POST with JSON answers,
 ``initialize``, ``ping``, ``tools/list`` and ``tools/call``.
@@ -49,17 +52,16 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import json
 import logging
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from nekopower.runtime.host import HostBridge
 from nekopower.runtime.loop.tools import AgentTool
-from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolCallInfo, ToolContext, ToolError, define_tool
+from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext, ToolError
 
 logger = logging.getLogger(__name__)
 
@@ -67,41 +69,6 @@ SERVER_NAME = "nekopower-host-tools"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 # Left out on dsh; see the module docstring.
 NOT_OFFERED = frozenset({"ask_user_question"})
-WAIT_TOOL = "wait_agent"
-
-# Returns the texts that arrived for a session, waiting up to so many seconds
-# for the first; an empty list when none came. What it returns counts as
-# handed to the session.
-TakeInput = Callable[[float], Awaitable[list[str]]]
-
-# Whom to tell whether the answer to the request under way reached dsh: set
-# by whoever serves the request (``LocalEndpoint``), added to by a call that
-# hands dsh something it must not lose (``wait_agent``'s texts). Each is
-# called once the answer is written, with True, or with False where it did
-# not get there. Calls run in tasks of their own, which see the same list.
-ON_ANSWERED: contextvars.ContextVar[list[Callable[[bool], None]] | None] = contextvars.ContextVar(
-    "nekopower_dsh_on_answered", default=None
-)
-
-
-class Answered(list):  # type: ignore[type-arg]
-    """Those to tell whether an answer reached dsh (``ON_ANSWERED``); one that joins late is told at once.
-
-    The work of a call may go on after dsh gave the call up (it is not
-    cut off in the middle of what it writes), and hand something over
-    then: whoever serves the request has told the others by that time.
-    ``outcome`` is what they were told; with it set, one that is added is
-    told the same on the spot, and is not left waiting for word that was
-    given already.
-    """
-
-    outcome: bool | None = None
-
-    def append(self, tell: Callable[[bool], None]) -> None:
-        if self.outcome is None:
-            super().append(tell)
-        else:
-            tell(self.outcome)
 
 
 class _Cancelled:
@@ -201,19 +168,12 @@ class HostTools:
         session_dir: str,
         top_level: bool,
         disabled: tuple[str, ...],
-        take_input: TakeInput,
         emit_report: Callable[[dict[str, Any]], None],
     ) -> list[str]:
         """Build a session's tools and return their names, as the built-in runtime names them."""
-        from nekopower.runtime.host import offers_subagents
         from nekopower.runtime.protocol import RuntimeLimits
         from nekopower.runtime.tools import tool_schemas
-        from nekopower.runtime.tools.host_tools import (
-            WAIT_AGENT_DEFAULT_MS,
-            WAIT_AGENT_MAX_MS,
-            WAIT_AGENT_MIN_MS,
-            build_host_tools,
-        )
+        from nekopower.runtime.tools.host_tools import build_host_tools
         from nekopower.runtime.tools.web import build_web_tools
 
         schemas = tool_schemas()
@@ -226,7 +186,7 @@ class HostTools:
             limits=RuntimeLimits(),
             supports_images=False,
             platform=sys.platform,
-            # Only ``wait_agent`` reads it, and that tool is replaced below.
+            # None of the tools built here reads it.
             inbox=SessionInbox(),
             jobs=None,  # type: ignore[arg-type]  # the tools built here use none of the three
             todos=None,  # type: ignore[arg-type]
@@ -244,26 +204,11 @@ class HostTools:
 
         web = [managed_tool(tool, context.host, session_id, context.workdir, spill=context.spill)
                for tool in build_web_tools(context, schemas)]
-        built = [*build_host_tools(context, schemas), *web]
+        hidden = NOT_OFFERED | set(disabled)
+        # (What is reached through ``more_tools`` is left out by the same names, there.)
+        built = [*build_host_tools(context, schemas, disabled=hidden), *web]
         tools = {tool.name: tool for tool in built}
 
-        if offers_subagents(self._host.capabilities):
-
-            async def wait_agent(args: dict[str, Any], call: ToolCallInfo) -> str:
-                from config.nekopower_settings import DSH_HOST_TOOL_SECONDS
-
-                del call
-                timeout_ms = int(args.get("timeout_ms", WAIT_AGENT_DEFAULT_MS))
-                if not WAIT_AGENT_MIN_MS <= timeout_ms <= WAIT_AGENT_MAX_MS:
-                    raise ToolError(f"timeout_ms must be from {WAIT_AGENT_MIN_MS} through {WAIT_AGENT_MAX_MS}")
-                # Inside the time dsh gives a call; a longer wait is asked for again.
-                arrived = await take_input(min(timeout_ms / 1000, DSH_HOST_TOOL_SECONDS - 5.0))
-                state = json.dumps({"timedOut": not arrived}, separators=(",", ":"))
-                return "\n\n".join([state, *arrived])
-
-            tools[WAIT_TOOL] = define_tool(schemas[WAIT_TOOL], wait_agent)
-
-        hidden = NOT_OFFERED | set(disabled)
         offer.tools = {name: tool for name, tool in sorted(tools.items()) if name not in hidden}
         self._offers[session_id] = offer
         return list(offer.tools)
@@ -374,11 +319,6 @@ class HostTools:
         elif method == "tools/call":
             name = params.get("name")
             arguments = params.get("arguments")
-            if is_notification and name == WAIT_TOOL:
-                # Asked for with no id: no answer goes back, so what the wait
-                # handed over would go nowhere. Not carried out: the texts
-                # stay for a wait that can be answered.
-                return None
             result = await self.call(
                 session_id,
                 str(name or ""),

@@ -33,26 +33,6 @@
   }
  },
  {
-  "name": "create_goal",
-  "description": "Create a persisted goal that keeps this session working across automatic continuation rounds. Use it when the direct human request is a long-running objective, even if the user did not say \"goal\"; not for single-turn work.",
-  "parameters": {
-   "type": "object",
-   "properties": {
-    "objective": {
-     "type": "string",
-     "description": "The concrete completion objective inferred from the direct human request."
-    },
-    "max_goal_rounds": {
-     "type": "number",
-     "description": "Optional positive safe-integer limit on automatic continuation rounds."
-    }
-   },
-   "required": [
-    "objective"
-   ]
-  }
- },
- {
   "name": "edit",
   "description": "Perform exact string replacements in an existing UTF-8 text file.\nUsage:\n- You MUST `read` the file at least once in this conversation before editing (edits fail if a previously read file changed on disk since your last read).\n- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and `new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS if `old_string` is missing or matches multiple places — either add minimal surrounding context for uniqueness or set `replace_all: true` (useful for renaming across the file).\n- ALWAYS prefer editing existing files over creating new ones; avoid adding emojis unless requested.",
   "parameters": {
@@ -80,14 +60,6 @@
     "old_string",
     "new_string"
    ]
-  }
- },
- {
-  "name": "get_goal",
-  "description": "Read the current session goal, including the id and revision that update_goal requires.",
-  "parameters": {
-   "type": "object",
-   "properties": {}
   }
  },
  {
@@ -212,6 +184,57 @@
   }
  },
  {
+  "name": "monitor",
+  "description": "Start a streaming line-oriented background monitor command whose stdout/stderr lines are batched (200ms) and pushed to you automatically as monitor notices — use this instead of polling with `sleep` or repeated `job_output` calls when watching logs, dev servers, build stages, or external state changes. Silence is NOT success: make sure your filter emits both success milestones and failure/error lines, and inspect the exit notice when the process stops. High-volume output is rate-limited and automatically stopped after 30s of sustained congestion, so filter tightly (e.g. `grep --line-buffered` or `Select-String`). Stop a running monitor with `job_kill`.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "description": {
+     "type": "string",
+     "description": "Short active-voice description of what this monitor watches (shown in UI)."
+    },
+    "command": {
+     "type": "string",
+     "description": "Shell command whose matching stdout/stderr lines trigger monitor events."
+    },
+    "timeout_ms": {
+     "type": "integer",
+     "description": "Optional timeout in milliseconds (1000..3600000; default 300000). Ignored when persistent is true unless explicitly set."
+    },
+    "persistent": {
+     "type": "boolean",
+     "description": "When true, disable the default timeout and keep watching until the process exits or you call job_kill. An explicit timeout_ms or 30s of sustained congestion still stops the monitor (monitor stop does not mean the monitored process exited cleanly on its own)."
+    },
+    "workdir": {
+     "type": "string",
+     "description": "Working directory for the monitor command; defaults to session workdir."
+    }
+   },
+   "required": [
+    "description",
+    "command"
+   ]
+  }
+ },
+ {
+  "name": "more_tools",
+  "description": "Tools needed only now and then, by group. Call with `group` alone to read what its tools take, then with `tool` (a tool's name) and `arguments`.\n- goal: a goal that keeps this session working over several rounds until an objective is met (create_goal, get_goal, update_goal).\n- tasks: persistent task DAG (task_create, task_update, task_list, task_get).",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "group": {
+     "type": "string"
+    },
+    "tool": {
+     "type": "string"
+    },
+    "arguments": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ {
   "name": "read",
   "description": "Read a UTF-8 text file or extract text from a PDF file. Prefer this over shell commands for inspecting files.\nUsage:\n- Reads up to 2000 lines / 50 KB per call starting from line `offset` (1-based). When you already know which section you need, read only that slice via `offset` and `limit` — if a file was truncated or read in part, do not make claims about unseen sections without reading them.\n- Results are returned with line numbers. It cannot read directories (use `glob` or shell for directory listings); for images (PNG/JPEG/WebP/GIF), use `read_image`.\n- For PDFs (`.pdf`), provide `pages` (e.g. `\"1-5\"`, max 10 pages per request).\n- Do NOT re-read a file you just edited or wrote solely to verify — `edit` and `write` error if a change fails and file state in context is current.",
   "parameters": {
@@ -264,6 +287,10 @@
          "in_progress",
          "completed"
         ]
+       },
+       "active_form": {
+        "type": "string",
+        "description": "Label shown while in_progress."
        }
       },
       "required": [
@@ -275,51 +302,6 @@
    },
    "required": [
     "todos"
-   ]
-  }
- },
- {
-  "name": "update_goal",
-  "description": "Update the current goal.",
-  "parameters": {
-   "type": "object",
-   "properties": {
-    "goal_id": {
-     "type": "string",
-     "description": "Exact id returned by get_goal."
-    },
-    "revision": {
-     "type": "number",
-     "description": "Exact positive revision returned by get_goal."
-    },
-    "action": {
-     "type": "string",
-     "description": "edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.",
-     "enum": [
-      "edit",
-      "pause",
-      "resume",
-      "complete",
-      "blocked"
-     ]
-    },
-    "objective": {
-     "type": "string",
-     "description": "Replacement objective; valid only with action edit."
-    },
-    "max_goal_rounds": {
-     "type": "number",
-     "description": "Replacement cap; valid only with action edit."
-    },
-    "blocked_reason": {
-     "type": "string",
-     "description": "Required only with action blocked: the concrete condition that persisted across rounds and blocks progress."
-    }
-   },
-   "required": [
-    "goal_id",
-    "revision",
-    "action"
    ]
   }
  },

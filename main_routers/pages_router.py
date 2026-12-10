@@ -35,6 +35,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from .local_access import is_direct_loopback_request
 from .shared_state import get_templates
 from .visit_router.local_guard import require_visit_enabled
 
@@ -62,6 +63,14 @@ _CAT_RESOURCE_ASSET_PATHS = tuple(sorted(
 ))
 _YUI_GUIDE_DIRECTOR_JS_PATHS = tuple(sorted(
     (_PROJECT_ROOT / "static/tutorial/yui-guide/director").glob("*.js")
+))
+# The theater curtain's staging stack is loaded on demand by static/theater/curtain/loader.js
+# with the page's static_asset_version, so its files never appear literally in a template:
+# fold them in here.
+_THEATER_CURTAIN_ASSET_PATHS = tuple(sorted(
+    path
+    for pattern in ("**/*.js", "**/*.css", "**/*.json")
+    for path in (_PROJECT_ROOT / "static/theater/curtain").glob(pattern)
 ))
 _STATIC_ASSET_VERSION_TEMPLATE_PATTERN = re.compile(
     r"/static/([^\"'\s?]+)\?v=\{\{\s*static_asset_version\b"
@@ -93,6 +102,8 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/css/index.css",
     _PROJECT_ROOT / "static/css/window_controls.css",
     _PROJECT_ROOT / "static/js/window_controls.js",
+    _PROJECT_ROOT / "static/js/theme-packages.js",
+    _PROJECT_ROOT / "static/js/theme-packages-settings.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day1-home-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day2-screen-voice-guide.js",
     _PROJECT_ROOT / "static/tutorial/yui-guide/days/day3-interaction-guide.js",
@@ -181,6 +192,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/vrm/motion/player.js",
     *_TUTORIAL_RUNTIME_ASSET_PATHS,
+    *_THEATER_CURTAIN_ASSET_PATHS,
     *_TEMPLATE_STATIC_ASSET_VERSION_PATHS,
 )
 _STATIC_ASSET_CACHE_TTL = 30.0
@@ -188,8 +200,11 @@ _static_asset_version_cache: tuple[float, str] = (0.0, "0")
 _REACT_CHAT_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.css",
     _PROJECT_ROOT / "static/react/neko-chat/neko-chat-window.iife.js",
+    _PROJECT_ROOT / "static/css/minimized-chat-message.css",
+    _PROJECT_ROOT / "static/css/chat-yarn-ball.css",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
     _PROJECT_ROOT / "static/app/app-chat-adapter.js",
+    _PROJECT_ROOT / "static/app/app-reply-tail.js",
     _PROJECT_ROOT / "static/app/app-buttons.js",
     _PROJECT_ROOT / "static/app/app-theater-runtime.js",
     _PROJECT_ROOT / "static/assets/neko-idle/thought-items/cat1-chat-angry.gif",
@@ -222,13 +237,12 @@ def _static_assets_ctx() -> dict:
     global _static_asset_version_cache
     now = time.monotonic()
     cached_at, cached_version = _static_asset_version_cache
-    if now - cached_at < _STATIC_ASSET_CACHE_TTL:
-        return {"static_asset_version": cached_version}
+    if now - cached_at >= _STATIC_ASSET_CACHE_TTL:
+        latest_mtime = _latest_asset_mtime(_YUI_GUIDE_ASSET_VERSION_PATHS)
+        cached_version = f"{APP_VERSION}-{latest_mtime or 0}"
+        _static_asset_version_cache = (now, cached_version)
 
-    latest_mtime = _latest_asset_mtime(_YUI_GUIDE_ASSET_VERSION_PATHS)
-    version = f"{APP_VERSION}-{latest_mtime or 0}"
-    _static_asset_version_cache = (now, version)
-    return {"static_asset_version": version}
+    return {"static_asset_version": cached_version}
 
 
 def _latest_asset_mtime(paths) -> int:
@@ -283,6 +297,10 @@ def _render_model_manager(request: Request):
     templates = get_templates()
     return templates.TemplateResponse(request, "templates/model_manager.html", {
         "request": request,
+        # Enable the manual importer only where its API's direct-local policy
+        # applies. Both manager URLs share this context; remote managers retain
+        # their existing controls without exposing an unusable local importer.
+        "model_workshop_enabled": is_direct_loopback_request(request),
         **_vrm_defaults_ctx(),
         **_static_assets_ctx(),
     })
@@ -416,6 +434,35 @@ async def api_key_settings(request: Request):
         "request": request,
         **_static_assets_ctx(),
     })
+
+
+# Marker header the desktop shell checks before loading the settings page
+# (lanlan_frd src/main/settings-web-bridge.js, SETTINGS_WEB_PAGE_HEADER/MARKER).
+SETTINGS_WINDOW_PAGE_HEADER = "X-Neko-Page"
+SETTINGS_WINDOW_PAGE_MARKER = "settings-window"
+
+
+@router.get("/settings_window", response_class=HTMLResponse)
+async def settings_window_page(request: Request):
+    """Standalone settings window.
+
+    The desktop shell's settings window loads this page and hands it a bridge
+    (window.nekoDesktopSettings) through an isolated preload; the shell checks
+    that every request comes from this exact path on the backend origin it
+    opened. In a plain browser there is no bridge and the page returns to "/".
+
+    The response carries ``X-Neko-Page: settings-window``. Before loading, the
+    shell sends one GET and loads the page only on a 200 with that header:
+    a backend without this route answers the same path through the
+    ``/{lanlan_name}`` fallback with a 200 main page, so the status code alone
+    cannot tell them apart. This route must stay registered before that
+    fallback.
+    """
+    templates = get_templates()
+    return templates.TemplateResponse(request, "templates/settings_window.html", {
+        "request": request,
+        **_static_assets_ctx(),
+    }, headers={SETTINGS_WINDOW_PAGE_HEADER: SETTINGS_WINDOW_PAGE_MARKER})
 
 
 @router.get("/voice_identity", response_class=HTMLResponse)
@@ -563,7 +610,12 @@ async def get_web_chat_compact_page(request: Request):
 async def get_subtitle_page(request: Request):
     """Standalone subtitle window page."""
     templates = get_templates()
-    return templates.TemplateResponse(request, "templates/subtitle.html", {"request": request})
+    # 字幕窗同样加载主题工坊的加载器，必须拿到 ?v= 指纹：缺了版本号时加载器读不到
+    # 样式表哈希，会每 15s 重新下一遍 158KB 的 CSS（字幕窗常驻，代价最明显）。
+    return templates.TemplateResponse(request, "templates/subtitle.html", {
+        "request": request,
+        **_static_assets_ctx(),
+    })
 
 
 @router.get("/agenthud", response_class=HTMLResponse)
@@ -622,7 +674,11 @@ async def get_jukebox_manager_page(request: Request):
 async def get_toast_page(request: Request):
     """Standalone toast notification window page (loaded by Electron)."""
     templates = get_templates()
-    return templates.TemplateResponse(request, "templates/toast.html", {"request": request})
+    # 同上：toast 窗是常驻窗口，缺 ?v= 指纹会让加载器反复整包下载 CSS。
+    return templates.TemplateResponse(request, "templates/toast.html", {
+        "request": request,
+        **_static_assets_ctx(),
+    })
 
 
 

@@ -7,7 +7,7 @@ import { ElMessage } from 'element-plus'
 import { API_BASE_URL, API_TIMEOUT } from './constants'
 import { useConnectionStore } from '@/stores/connection'
 import { i18n, messageKeyReady } from '@/i18n'
-import { permissionErrorKey } from './pluginPermissionErrors'
+import { permissionErrorKey, readPermissionErrorFile } from './pluginPermissionErrors'
 
 let lastNetworkErrorShownAt = 0
 
@@ -178,19 +178,32 @@ function requestPath(url: unknown): string {
 
 /**
  * Mirrors the plugin server routes that always require the token
- * (PluginMutationGuardedRoute / require_plugin_mutation_access): lifecycle
- * actions, plugin-cli package build/import (including legacy aliases) and
- * one plugin permission decision (allow / refuse / back to undecided).
+ * (PluginMutationGuardedRoute / require_plugin_mutation_access /
+ * require_plugin_token_mutation_access): lifecycle actions and reloads,
+ * plugin-cli package build/import (including legacy aliases), one plugin
+ * permission decision (allow / refuse / back to undecided), a consent
+ * decision (approve / deny / revoke), plugin project routes that set the
+ * development state (create, register, in-development), and the project
+ * Python package writes (save requirements, start / cancel a task).
  * Without a token the server rejects these, so a failed bootstrap stops them
  * before the request (and any package body) is sent.
  */
 const PERMISSION_DECISION_PATH = /^\/plugin-permissions\/plugins\/[^/]+\/permissions\/[^/]+$/
+const CONSENT_DECISION_PATH = /^\/plugin-consent\/plugins\/[^/]+$/
+const PROJECT_DEVELOPMENT_PATH = /^\/plugin-projects\/[^/]+\/in-development$/
+const PROJECT_PACKAGE_REQUIREMENTS_PATH = /^\/plugin-projects\/[^/]+\/python-packages\/requirements$/
+const PROJECT_PACKAGE_TASK_PATH = /^\/plugin-projects\/[^/]+\/python-packages\/tasks(?:\/[^/]+\/cancel)?$/
 
 function requiresCsrfToken(config: Pick<AxiosRequestConfig, 'method' | 'url'>): boolean {
   if (!isMutationMethod(config.method)) return false
   const path = requestPath(config.url)
   const method = config.method?.toLowerCase()
   if (PERMISSION_DECISION_PATH.test(path)) return method === 'put' || method === 'delete'
+  if (CONSENT_DECISION_PATH.test(path)) return method === 'post' || method === 'delete'
+  if (PROJECT_DEVELOPMENT_PATH.test(path)) return method === 'put'
+  if (PROJECT_PACKAGE_REQUIREMENTS_PATH.test(path)) return method === 'put'
+  if (PROJECT_PACKAGE_TASK_PATH.test(path)) return method === 'post'
+  if (path === '/plugin-projects/create' || path === '/plugin-projects/register') return method === 'post'
   if (method === 'delete') return /^\/plugin\/[^/]+$/.test(path) || path === '/plugin-cli/upload'
   return /^\/plugin\/[^/]+\/(?:start|stop|refresh|reload)$/.test(path)
     || (method === 'put' && /^\/plugin\/[^/]+\/auto-start$/.test(path))
@@ -419,6 +432,7 @@ service.interceptors.response.use(
 
     let message = i18n.global.t('messages.requestFailed')
     let permissionMessageKey: string | null = null
+    let permissionMessageParams: Record<string, string> | undefined
     let confirmedDisconnected = false
 
     // A failed token bootstrap (404 from a proxy without the route, 403,
@@ -472,12 +486,31 @@ service.interceptors.response.use(
         case 503:
           message = formatHttpError(error) || i18n.global.t('messages.serviceUnavailable')
           break
-        default:
-          message = formatHttpError(error) || i18n.global.t('messages.requestFailedWithStatus', { status })
+        default: {
+          if (readErrorCode(error) === 'PLUGIN_NOT_RUNNING') {
+            const localized = i18n.global.t('plugins.hostedUi.pluginNotRunning')
+            message = (localized && localized !== 'plugins.hostedUi.pluginNotRunning')
+              ? localized
+              : formatHttpError(error) || localized
+          } else {
+            message = formatHttpError(error) || i18n.global.t('messages.requestFailedWithStatus', { status })
+          }
+          break
+        }
       }
       // Permission-store failures (e.g. on uninstall) get a message that says what to do.
       const permissionKey = permissionErrorKey(readErrorCode(error))
-      if (permissionKey) permissionMessageKey = permissionKey
+      if (permissionKey) {
+        const sourceFile = permissionKey === 'pluginConsent.errors.corrupt'
+          ? readPermissionErrorFile(error)
+          : null
+        if (sourceFile) {
+          permissionMessageKey = 'pluginConsent.errors.corruptFile'
+          permissionMessageParams = { file: sourceFile }
+        } else {
+          permissionMessageKey = permissionKey
+        }
+      }
     } else if (error.request && isRequestTimeout(error)) {
       // Axios 超时只说明当前请求未按时完成，不能据此标记服务器断连。
       const timeoutMessageKey = (error.config as ErrorDisplayRequestConfig | undefined)
@@ -524,7 +557,12 @@ service.interceptors.response.use(
 
     if (!suppressErrorMessage) {
       // Waited for only here, where it is shown: its words load on demand.
-      if (permissionMessageKey) message = i18n.global.t(await messageKeyReady(permissionMessageKey))
+      if (permissionMessageKey) {
+        const readyKey = await messageKeyReady(permissionMessageKey)
+        message = permissionMessageParams
+          ? i18n.global.t(readyKey, permissionMessageParams)
+          : i18n.global.t(readyKey)
+      }
       ElMessage.error(message)
     }
     return Promise.reject(error)

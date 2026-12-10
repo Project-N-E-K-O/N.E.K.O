@@ -29,6 +29,7 @@ from typing import Any
 from nekopower.host.ledger import ENDED_STATUSES, PROJECT_KINDS, Commission, Session, new_session_id
 from nekopower.host.permissions import CHOICES, DENIED_BY_USER, OPEN_BESIDE, PermissionAsk
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from .lifecycle import RefCountFence
 from .types import (
     logger,
     _FORK_REMOVE_RETRIES,
@@ -40,6 +41,7 @@ from .types import (
     _Handed,
     _Unsaid,
     _Found,
+    _NonHumanNote,
     _in_builtin,
 )
 
@@ -459,6 +461,8 @@ class ForksBesideMixin:
             kept = await self._ledger.get_session(main) or kept
         except Exception:  # noqa: BLE001 - looked at as it was read before
             logger.warning("reading a session again after it was copied failed", exc_info=True)
+        # The places read anew before one is taken below, with nothing awaited between.
+        await self._read_limit()
         if not may() or not self._still_side_question(commission_id):
             await self._discard_copy(copy)
             return
@@ -475,16 +479,11 @@ class ForksBesideMixin:
         # Until it is on record with the copy, or back in the queue, nothing
         # else starts in the session itself: one queued behind it would
         # otherwise go first, should it come back.
-        self._handing_back_to[main] = self._handing_back_to.get(main, 0) + 1
         on_record = False
         try:
-            on_record = await self._put_on_record_with_copy(commission_id, copy, main, holder)
+            with RefCountFence(self._handing_back_to).hold(main):
+                on_record = await self._put_on_record_with_copy(commission_id, copy, main, holder)
         finally:
-            left = self._handing_back_to[main] - 1
-            if left:
-                self._handing_back_to[main] = left
-            else:
-                del self._handing_back_to[main]
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())
         if on_record:
@@ -790,15 +789,10 @@ class ForksBesideMixin:
         # started in the session itself (``_session_free_for``): the session
         # may come free meanwhile, and one handed over after this one would
         # be worked on first. Other sessions go on as ever.
-        self._handing_back_to[main] = self._handing_back_to.get(main, 0) + 1
         try:
-            await self._back_in_session(session, commission_id, copy_id, main)
+            with RefCountFence(self._handing_back_to).hold(main):
+                await self._back_in_session(session, commission_id, copy_id, main)
         finally:
-            left = self._handing_back_to[main] - 1
-            if left:
-                self._handing_back_to[main] = left
-            else:
-                del self._handing_back_to[main]
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())
 
@@ -887,13 +881,16 @@ class ForksBesideMixin:
             page = await self._looked(
                 lambda: self._ledger.events(commission_id, after=after), what="for what was said to a copy"
             )
-            told.extend(
-                str(event.payload.get("text") or "")
-                for event in page
-                if event.type in ("told", "answered")
-                and str(event.payload.get("text") or "").strip()
-                and (before is None or event.seq < before)
-            )
+            for event in page:
+                if (
+                    event.type in ("told", "answered")
+                    and (raw_text := str(event.payload.get("text") or "")).strip()
+                    and (before is None or event.seq < before)
+                ):
+                    if event.type == "told" and event.payload.get("human") is False:
+                        told.append(_NonHumanNote(raw_text))
+                    else:
+                        told.append(raw_text)
             if len(page) < 500 or (before is not None and page[-1].seq >= before):
                 return told
             after = page[-1].seq
@@ -1163,6 +1160,8 @@ class ForksBesideMixin:
                 raise
             except Exception:  # noqa: BLE001 - it is the member's all the same, and is looked at again as it starts
                 logger.warning("noting where the member made for commission %s works failed", commission_id, exc_info=True)
+            # The places read anew before one is taken in ``finally``, where nothing is awaited.
+            await self._read_limit()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it waits for the member as it would have
@@ -1285,7 +1284,8 @@ class ForksBesideMixin:
                                 "queued",
                                 reason="what was asked was taken back" if asking.withdrawn else "the user answered",
                                 only_from=("waiting_user",),
-                                session_id=asking.main,
+                                # (None for one that waits for no session yet: ``_ask_for_leader``.)
+                                session_id=asking.main or None,
                             ),
                             what="to put a commission the user was asked about back among the queued",
                         )
@@ -1331,7 +1331,7 @@ class ForksBesideMixin:
         which would go first. Nothing is awaited here.
         """
         for commission_id, asking in self._asking_beside.items():
-            if asking.held or self._held_by.get(asking.main) is not None:
+            if asking.stays or asking.held or self._held_by.get(asking.main) is not None:
                 continue
             asking.held = True
             self._handing_back_to[asking.main] = self._handing_back_to.get(asking.main, 0) + 1
@@ -1339,7 +1339,14 @@ class ForksBesideMixin:
 
     # -- copying a session ------------------------------------------------
 
-    async def fork_session(self, source_session_id: str, *, name: str | None = None, upto: str | None = None) -> Session:
+    async def fork_session(
+        self,
+        source_session_id: str,
+        *,
+        name: str | None = None,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
+    ) -> Session:
         """Make a session from another by copying what was said in it, and return it. Raises ``ForkRefused``.
 
         The new session (kind ``fork``) holds the other's conversation up
@@ -1374,7 +1381,12 @@ class ForksBesideMixin:
         self._copying_from[source_session_id] = self._copying_from.get(source_session_id, 0) + 1
         registering: asyncio.Task[Session] | None = None
         try:
-            registering = await self._fork(source_session_id, name=name, upto=upto)
+            registering = await self._fork(
+                source_session_id,
+                name=name,
+                upto=upto,
+                pending_tool_call_id=pending_tool_call_id,
+            )
         finally:
             if registering is None:
                 # Not written, or no longer waited for.
@@ -1394,7 +1406,14 @@ class ForksBesideMixin:
         else:
             del self._copying_from[source_session_id]
 
-    async def _fork(self, source_session_id: str, *, name: str | None, upto: str | None) -> "asyncio.Task[Session]":
+    async def _fork(
+        self,
+        source_session_id: str,
+        *,
+        name: str | None,
+        upto: str | None,
+        pending_tool_call_id: str | None = None,
+    ) -> "asyncio.Task[Session]":
         """Have the runtime write the copy ``fork_session`` returns; returns the task that puts it on record.
 
         The session it is made from is held by the caller until this
@@ -1433,6 +1452,7 @@ class ForksBesideMixin:
                 source_session_id=source.id,
                 source_dir=str(source_dir),
                 upto=upto,
+                pending_tool_call_id=pending_tool_call_id,
             )
             event = await asyncio.wait_for(answer, TASK_AGENT_FORK_SECONDS)
         except asyncio.TimeoutError:
@@ -1460,13 +1480,19 @@ class ForksBesideMixin:
         # A task that shutting down waits for and does not cancel: cut
         # off before the ledger got to it, the copy would be on the disk
         # and on no record, with nothing left that knows of it.
-        registering = asyncio.ensure_future(
-            self._put_fork_on_record(
-                source, session_id, target_dir, name=name, forked_at=str(event.get("upto") or "") or None
+        self._registering_forks.add(session_id)
+        try:
+            registering = asyncio.ensure_future(
+                self._put_fork_on_record(
+                    source, session_id, target_dir, name=name, forked_at=str(event.get("upto") or "") or None
+                )
             )
-        )
+        except BaseException:
+            self._registering_forks.discard(session_id)
+            raise
         self._fork_records.add(registering)
         registering.add_done_callback(self._fork_records.discard)
+        registering.add_done_callback(lambda _done: self._registering_forks.discard(session_id))
         # What it fails with is read here, should whoever asked have left.
         registering.add_done_callback(lambda done: done.cancelled() or done.exception())
         return registering

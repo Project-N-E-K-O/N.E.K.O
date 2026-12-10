@@ -546,7 +546,7 @@ def test_host_branch_reasoning_keeps_json_output_and_does_not_change_other_polic
 
     monkeypatch.setattr(llm_client, 'create_chat_llm', create)
     model = NekoWorkshopModel({
-        'model': model_name, 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'model': model_name, 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'api_protocol': 'qwen',
         'api_key': 'fixture-key', 'max_input_tokens': count_tokens(json.dumps(_with_workshop_watermark(messages), ensure_ascii=False)),
     })
     result = model(messages, max_tokens=output_tokens, max_retries=1,

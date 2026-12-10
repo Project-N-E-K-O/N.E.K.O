@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
+import { pythonPackagesSnapshot, pythonRequirement } from '@/test/fixtures/pythonPackages'
+import pythonPackagesEnUs from '@/i18n/python-packages/en-US'
+import pythonPackagesZhCn from '@/i18n/python-packages/zh-CN'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, markRaw, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import PluginAuthoring from './PluginAuthoring.vue'
 import authoringEnUs from '@/i18n/authoring/en-US'
 import authoringZhCn from '@/i18n/authoring/zh-CN'
@@ -21,6 +24,7 @@ import type {
 } from '@/api/pluginProjects'
 import { RELEASE_WORKFLOW_PATH } from '@/api/pluginProjects'
 
+const pythonPackageMessages = { 'en-US': pythonPackagesEnUs, 'zh-CN': pythonPackagesZhCn }
 const authoringMessages = { 'en-US': authoringEnUs, 'zh-CN': authoringZhCn, 'zh-TW': authoringZhTw, ja: authoringJa, ko: authoringKo, ru: authoringRu, es: authoringEs, pt: authoringPt }
 
 const api = vi.hoisted(() => ({
@@ -30,15 +34,19 @@ const api = vi.hoisted(() => ({
   createPluginProjectRepo: vi.fn(),
   registerPluginProject: vi.fn(),
   removePluginProject: vi.fn(),
+  getProjectPythonPackages: vi.fn(),
+  saveProjectPythonRequirements: vi.fn(),
   pickProjectDirectory: vi.fn(),
   openProjectDirectory: vi.fn(),
   updatePluginProjectMetadata: vi.fn(),
+  setPluginProjectDevelopment: vi.fn(),
   precheckPluginProject: vi.fn(),
   getPluginProjectPublishStatus: vi.fn(),
   getPluginProjectPublishTask: vi.fn(),
   startPluginProjectPublish: vi.fn(),
   cancelPluginProjectPublishTask: vi.fn(),
   getPluginToolchain: vi.fn(),
+  preparePluginToolEnvironment: vi.fn(),
   buildPluginCli: vi.fn(),
   downloadPluginPackage: vi.fn(),
   fetchMarketPluginVersions: vi.fn(),
@@ -65,14 +73,23 @@ vi.mock('@/api/pluginProjects', async (importOriginal) => ({
   pickProjectDirectory: api.pickProjectDirectory,
   openProjectDirectory: api.openProjectDirectory,
   updatePluginProjectMetadata: api.updatePluginProjectMetadata,
+  setPluginProjectDevelopment: api.setPluginProjectDevelopment,
   precheckPluginProject: api.precheckPluginProject,
   getPluginProjectPublishStatus: api.getPluginProjectPublishStatus,
   getPluginProjectPublishTask: api.getPluginProjectPublishTask,
   startPluginProjectPublish: api.startPluginProjectPublish,
   cancelPluginProjectPublishTask: api.cancelPluginProjectPublishTask,
   getPluginToolchain: api.getPluginToolchain,
+  preparePluginToolEnvironment: api.preparePluginToolEnvironment,
+}))
+vi.mock('@/api/projectPythonPackages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/projectPythonPackages')>()),
+  getProjectPythonPackages: api.getProjectPythonPackages,
+  saveProjectPythonRequirements: api.saveProjectPythonRequirements,
 }))
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
+  onBeforeRouteUpdate: vi.fn(),
   useRoute: () => api.route,
   useRouter: () => ({ push: api.push }),
 }))
@@ -144,6 +161,10 @@ const listed: AuthoringProject = {
   loaded: true,
   running: false,
   problem: null,
+  familiar_project: null,
+  familiar_workdir: null,
+  binding: null,
+  in_development: false,
 }
 /** A project whose local and remote state passes every publish gate, without a release. */
 function publishStatus(overrides: {
@@ -245,9 +266,23 @@ const readyToolchain = (overrides: Partial<Toolchain> = {}): Toolchain => ({
   git: { installed: true, version: '2.55.0', user_name: 'Dev', user_email: 'dev@example.com' },
   uv: { installed: true, version: '0.12.18' },
   gh: { installed: true, version: '2.101.0', authenticated: true, login: 'octocat' },
-  source_checkout: true,
+  tool_environment: 'source',
+  tool_environment_error: null,
+  tool_environment_error_code: null,
+  tool_progress: null,
+  tools: {
+    state: 'source', packaged: false, uv_version: '0.13.6', python: '/usr/bin/python3', uv: '/usr/bin/uv',
+    progress: null, error_code: null, error_detail: null,
+  },
   ...overrides,
 })
+const preparing = {
+  state: 'preparing' as const,
+  error: null,
+  error_code: null,
+  tool_progress: null,
+  tools: readyToolchain().tools,
+}
 const NativeMutationObserver = globalThis.MutationObserver
 let cleanup: (() => void) | undefined
 
@@ -267,6 +302,7 @@ async function mount() {
   app.use(ElementPlus)
   const messages = {
     'en-US': {
+      pythonPackages: pythonPackageMessages['en-US'],
       plugins: { typePlugin: 'Plugin', typeAdapter: 'Adapter' },
       common: {
         cancel: 'Cancel',
@@ -275,10 +311,13 @@ async function mount() {
         loading: 'Loading',
         edit: 'Edit',
         save: 'Save',
+        refresh: 'Refresh',
+        confirm: 'Confirm',
       },
       status: { running: 'Running', stopped: 'Stopped' },
     },
     'zh-CN': {
+      pythonPackages: pythonPackageMessages['zh-CN'],
       plugins: { typePlugin: '插件', typeAdapter: '适配器' },
       common: { cancel: '取消', close: '关闭', edit: '编辑', save: '保存' },
       status: { running: '运行中', stopped: '已停止' },
@@ -332,7 +371,7 @@ async function openTab(container: HTMLElement, index: number) {
 }
 
 async function openPublish(container: HTMLElement) {
-  await openTab(container, 1)
+  await openTab(container, 2)
   return container.querySelector('.authoring-publish')!
 }
 
@@ -386,10 +425,17 @@ beforeEach(() => {
   market.listMarketZones.mockResolvedValue([{ id: 'game', name: 'Game' }])
 })
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   cleanup?.()
   cleanup = undefined
+  // The workbench reports results through ElMessage toasts, which live outside the
+  // app with a 3s auto-close timer. Clearing document.body only detaches them; close
+  // them while happy-dom is still up and wait until they are removed (which clears the
+  // timer), so the timer cannot run the leave transition after teardown and fail the
+  // run with an unhandled `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -490,7 +536,7 @@ describe('authoring workbench backed by the server project list', () => {
     api.listPluginProjects.mockResolvedValue([listed])
     const container = await mount()
     const tabs = [...container.querySelectorAll('.authoring-tabs > .el-tabs__header [role="tab"]')]
-    expect(tabs.map((tab) => tab.textContent)).toEqual([en.tabOverview, en.publishTab])
+    expect(tabs.map((tab) => tab.textContent)).toEqual([en.tabOverview, pythonPackageMessages['en-US'].tab, en.publishTab])
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
     const header = container.querySelector('.authoring-header')!
     expect(header.textContent).toContain(listed.name)
@@ -501,6 +547,153 @@ describe('authoring workbench backed by the server project list', () => {
     expect(panel.textContent).toContain(listed.source_dir)
     expect(panel.textContent).toContain(listed.entry)
     expect(api.listPluginProjects).toHaveBeenCalledOnce()
+  })
+
+  it('marks a familiar project on its card and opens it in the familiar space', async () => {
+    api.listPluginProjects.mockResolvedValue([
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'valid', in_development: true },
+      { ...listed, project_id: 'p2', source_dir: 'G:/By/hand' },
+    ])
+    const container = await mount()
+    const [familiar, byHand] = [...container.querySelectorAll('.authoring-project-card')]
+    expect(familiar!.textContent).toContain(en.familiarAuthored)
+    expect(familiar!.textContent).toContain(en.inDevelopment)
+    expect(familiar!.textContent).not.toContain(en.bindingInvalid)
+    expect(byHand!.textContent).not.toContain(en.familiarAuthored)
+    expect(byHand!.textContent).not.toContain(en.inDevelopment)
+    ;(familiar!.querySelector('[data-testid="authoring-familiar-tag"]') as HTMLElement).click()
+    await flush()
+    // The tag opens the familiar project, not the workbench project under it.
+    expect(api.push).toHaveBeenCalledTimes(1)
+    expect(api.push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'weather' } })
+  })
+
+  it('says when the folder no longer matches its familiar project', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([
+      { ...listed, familiar_project: 'weather', familiar_workdir: 'C:/dev/weather', binding: 'invalid' },
+    ])
+    const container = await mount()
+    const alert = container.querySelector('[data-testid="authoring-binding-invalid"]')
+    expect(alert!.textContent).toContain(en.bindingInvalidHint.replace('{project}', 'weather'))
+    const row = container.querySelector('.authoring-details-panel')!
+    expect(row.textContent).toContain('weather')
+    expect(row.textContent).toContain(en.bindingInvalid)
+    ;(row.querySelector('[data-testid="authoring-familiar-tag"]') as HTMLElement).click()
+    await flush()
+    expect(api.push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'weather' } })
+  })
+
+  it('turns the development state on and shows the reloaded project', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    const container = await mount()
+    expect(container.querySelector('[data-testid="authoring-binding-invalid"]')).toBeNull()
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    expect(toggle.classList.contains('is-checked')).toBe(false)
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(toggle.classList.contains('is-checked')).toBe(true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
+  })
+
+  it('keeps the saved state and warns when the plugin did not come back after switching', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: false,
+    })
+    const container = await mount()
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    expect(toggle.classList.contains('is-checked')).toBe(true)
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', false)
+    expect(toggle.classList.contains('is-checked')).toBe(false)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
+  it('picks the notice from whether the plugin runs now, not from the listed state', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    // Started elsewhere after the list was read.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
+  })
+
+  it('says saved when the state was already switched elsewhere', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Switched on elsewhere after the list was read: nothing changes, nothing reloads.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.saved)
+    expect(document.body.textContent).not.toContain(en.inDevelopmentReloaded)
+  })
+
+  it('reports a stopped plugin even when the state read before looked unchanged', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Read as already on, switched off elsewhere before the PUT, which turns it
+    // on again and leaves the plugin stopped.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
+  it('reports a failed reload of a plugin started after the list was read', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
   })
 
   it('reads the publish status only when its tab opens and lists the steps', async () => {
@@ -606,15 +799,15 @@ describe('authoring workbench backed by the server project list', () => {
     expect(api.startPluginProjectPublish).not.toHaveBeenCalled()
   })
 
-  it('reads a listed version from the Market after the server forgot the task', async () => {
+  it.each(['0.2.0', 'v0.2.0'])('reads a listed Market version %s after the server forgot the task', async version => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([listed])
     api.getPluginProjectPublishStatus.mockResolvedValue(
       publishStatus({ remote: { release: { state: 'published', missing_assets: [], workflow: 'success' as const, ready: true } } })
     )
     api.fetchMarketPluginVersions.mockResolvedValue([
-      { id: 3, plugin_id: 7, version: 'v0.1.0' },
-      { id: 4, plugin_id: 7, version: 'v0.2.0' },
+      { id: 3, plugin_id: 7, version: '0.1.0' },
+      { id: 4, plugin_id: 7, version },
     ])
     approvedSubmission()
     const container = await mount()
@@ -952,7 +1145,7 @@ describe('authoring workbench backed by the server project list', () => {
       readyToolchain({
         uv: { installed: false, version: null },
         gh: { installed: true, version: '2.101.0', authenticated: false, login: null },
-        source_checkout: false,
+        tool_environment: 'ready',
       })
     )
     const container = await mount()
@@ -988,6 +1181,179 @@ describe('authoring workbench backed by the server project list', () => {
     await settle()
     expect(page('toolchain').style.display).not.toBe('none')
     expect(api.startPluginProjectPublish).not.toHaveBeenCalled()
+  })
+
+  it('tells the precheck that a package without tool resources cannot be prepared', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain.mockResolvedValue(
+      readyToolchain({ tool_environment: 'unavailable', tool_environment_error_code: 'resources_unavailable' })
+    )
+    const container = await mount()
+    await openPublish(container)
+    const verify = page('verify')
+    expect(verify.textContent).toContain(en.toolEnvironmentUnavailable)
+    expect(verify.textContent).not.toContain(en.toolEnvironmentNotReady)
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(0)
+  })
+
+  it('offers to prepare the plugin tools, then polls until the environment is ready', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(en.toolEnvironmentMissing)
+    await click(en.toolEnvironmentPrepare)
+    expect(api.preparePluginToolEnvironment).toHaveBeenCalled()
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(0)
+  })
+
+  it('keeps polling after a failed toolchain read instead of trusting the stale state', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.toolEnvironmentPrepare)
+    await new Promise((resolve) => setTimeout(resolve, 4_300))
+    await settle()
+    expect(api.getPluginToolchain.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 10_000)
+
+  it('shows the phase of the shared tool layer while preparing, and a localized failure', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({
+        tool_environment: 'preparing',
+        tool_progress: { phase: 'downloading_uv', downloaded_bytes: 5 * 1024 * 1024, total_bytes: 20 * 1024 * 1024 },
+      }))
+      .mockResolvedValue(readyToolchain({
+        tool_environment: 'failed',
+        tool_environment_error: 'GET https://pypi.org/... failed',
+        tool_environment_error_code: 'download_failed',
+      }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(`${en.toolDownloadingUv} (5.0 / 20.0 MB)`)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentFailed.replace('{error}', en.toolErrorDownloadFailed))
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(1)
+  })
+
+  it('ignores a toolchain read that answers after a newer one', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let answerStale: (value: Toolchain) => void = () => {}
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockReturnValueOnce(new Promise<Toolchain>((resolve) => { answerStale = resolve }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.publishRefresh) // this read stays pending
+    await click(en.publishRefresh) // a newer read answers ready
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    answerStale(readyToolchain({ tool_environment: 'missing' }))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    expect(tools.textContent).not.toContain(en.toolEnvironmentMissing)
+  })
+
+  it('keeps polling when a poll read is overtaken by a newer read that fails', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let answerPoll: (value: Toolchain) => void = () => {}
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockReturnValueOnce(new Promise<Toolchain>((resolve) => { answerPoll = resolve }))
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.toolEnvironmentPrepare)
+    await new Promise((resolve) => setTimeout(resolve, 2_300)) // the poll read is pending
+    await click(en.publishRefresh) // a newer read, which fails
+    await settle()
+    answerPoll(readyToolchain({ tool_environment: 'preparing' })) // dropped: overtaken
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentMissing)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 10_000)
+
+  it('does not count an overtaken poll failure toward the polling limit', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let failPoll: (error: Error) => void = () => {}
+    const unavailable = new Error('temporarily unavailable')
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' }))
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockReturnValueOnce(new Promise<Toolchain>((_, reject) => { failPoll = reject })) // poll 5
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' })) // Refresh
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    // Four failed polls, and the fifth one is the pending read: 1 load + 5 polls.
+    await vi.waitFor(() => expect(api.getPluginToolchain).toHaveBeenCalledTimes(6), { timeout: 14_000, interval: 20 })
+    await click(en.publishRefresh)
+    expect(api.getPluginToolchain).toHaveBeenCalledTimes(7)
+    await settle()
+    failPoll(unavailable) // overtaken by Refresh: not a fifth failure
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 25_000)
+
+  it('polls the toolchain when it loads while the environment is preparing', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(en.toolEnvironmentPreparing)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(api.getPluginToolchain.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
   })
 
   it('lists uncommitted files and recent commits on the repository page', async () => {
@@ -1719,6 +2085,32 @@ describe('authoring workbench backed by the server project list', () => {
     await settle()
     expect(api.removePluginProject).toHaveBeenCalledWith('p1')
     expect(api.push).toHaveBeenCalledWith({ path: '/workbench' })
+  })
+
+  it('keeps unsaved dependency changes when the removal discard prompt is canceled', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getProjectPythonPackages.mockResolvedValue(pythonPackagesSnapshot({
+      requirements: [pythonRequirement('demo', {
+        requirement: 'demo>=1', specifier: '>=1', installed_version: '1.2.0',
+      })],
+      installed: [],
+      dependency_graph: { roots: [], other_roots: [], nodes: [] },
+    }))
+    const container = await mount()
+    await openTab(container, 1)
+    await click(pythonPackageMessages['en-US'].pin)
+    await click(en.removeProject)
+    await settle()
+    expect(messageBox()?.textContent).toContain(pythonPackageMessages['en-US'].discard)
+    await click('Cancel', { last: true })
+    await settle()
+    expect(api.removePluginProject).not.toHaveBeenCalled()
+    expect(api.saveProjectPythonRequirements).not.toHaveBeenCalled()
+    expect(container.querySelector('.python-package-declaration code')?.textContent).toBe(
+      'demo==1.2.0'
+    )
+    expect(api.push).not.toHaveBeenCalled()
   })
 
   it('keeps the project when removal is cancelled', async () => {

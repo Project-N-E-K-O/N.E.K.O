@@ -23,9 +23,11 @@ the HUD uses.
 """
 
 import math
+import sqlite3
 import threading
 from collections import OrderedDict
 
+from fastapi import Request
 from utils.shutdown_steps import ShutdownCancellationBudget, run_shutdown_step
 
 from .api_console import build_console_router
@@ -497,6 +499,7 @@ def _resolve_session_language(session_language: Optional[str]) -> str:
 # again when its acknowledgement was slow; the check must not run twice.
 _TURN_CHECKS_REMEMBERED = 256
 _turn_checks_seen: "OrderedDict[str, None]" = OrderedDict()
+_turn_check_fallbacks_seen: "OrderedDict[str, None]" = OrderedDict()
 
 
 async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
@@ -523,6 +526,18 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
     external_intent = event.get("external_intent")
     if isinstance(external_intent, bool) or not isinstance(external_intent, (int, float)):
         external_intent = None
+    raw_write_gen = event.get("settings_write_generation")
+    settings_write_generation = (
+        raw_write_gen
+        if isinstance(raw_write_gen, int) and not isinstance(raw_write_gen, bool)
+        else None
+    )
+    raw_turn_serial = event.get("user_turn_serial")
+    user_turn_serial = (
+        raw_turn_serial
+        if isinstance(raw_turn_serial, int) and not isinstance(raw_turn_serial, bool)
+        else None
+    )
     try:
         host = await ready_host()
         result = await host.check_turn(
@@ -533,13 +548,77 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             source_message_ref=event.get("source_message_ref"),
             lang=_resolve_session_language(event.get("language")),
             external_intent=external_intent,
+            event_id=event_id or None,
+            settings_write_generation=settings_write_generation,
+            user_turn_serial=user_turn_serial,
+            builtin_toolkit=event.get("builtin_toolkit") is not False,
         )
         logger.info(
-            "[TurnCheck] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
-            lanlan_name, result.verdict, result.skipped or "-", result.action or "-", result.model_calls,
+            "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",
+            lanlan_name,
+            result.verdict,
+            getattr(result, "scope", "") or "-",
+            result.skipped or "-",
+            result.action or "-",
+            result.model_calls,
         )
     except Exception as e:
         logger.warning("[TurnCheck] failed (exc_type=%s)", type(e).__name__)
+
+
+async def _handle_turn_check_external_fallback(event: Dict[str, Any]) -> None:
+    """Finish a one-way external turn-check fallback bounced back from main_server."""
+    lanlan_name = event.get("lanlan_name")
+    event_id = str(event.get("event_id") or "")
+    if event_id:
+        _create_tracked_task(_emit_main_event("turn_check_ack", lanlan_name, event_id=event_id))
+        if event_id in _turn_check_fallbacks_seen:
+            return
+        _turn_check_fallbacks_seen[event_id] = None
+        while len(_turn_check_fallbacks_seen) > _TURN_CHECKS_REMEMBERED:
+            _turn_check_fallbacks_seen.popitem(last=False)
+    if not nekopower_on() or not lanlan_name:
+        return
+    verdict = str(event.get("verdict") or "").strip()
+    user_text = event.get("user_text")
+    task = event.get("task")
+    if verdict not in ("unable", "promised", "claimed_done") or not isinstance(user_text, str):
+        return
+    raw_gen = event.get("dispatch_generation")
+    try:
+        dispatch_generation = int(raw_gen) if raw_gen is not None else None
+    except (TypeError, ValueError):
+        dispatch_generation = None
+    raw_created = event.get("created_at")
+    try:
+        created_at = float(raw_created) if raw_created is not None else None
+    except (TypeError, ValueError):
+        created_at = None
+    try:
+        host = await ready_host()
+        result = await host.complete_external_turn_check(
+            lanlan_name=str(lanlan_name),
+            verdict=verdict,
+            task=task if isinstance(task, str) else "",
+            user_text=user_text,
+            reply_text=event.get("reply_text") if isinstance(event.get("reply_text"), str) else "",
+            conversation_id=event.get("conversation_id"),
+            source_message_ref=event.get("source_message_ref"),
+            lang=_resolve_session_language(event.get("language")),
+            dispatch_generation=dispatch_generation,
+            looked_up_status=bool(event.get("looked_up_status")),
+            created_at=created_at,
+        )
+        logger.info(
+            "[TurnCheckFallback] lanlan=%s verdict=%s skipped=%s action=%s model_calls=%d",
+            lanlan_name,
+            result.verdict,
+            result.skipped or "-",
+            result.action or "-",
+            result.model_calls,
+        )
+    except Exception as e:
+        logger.warning("[TurnCheckFallback] failed (exc_type=%s)", type(e).__name__)
 
 
 async def _on_session_event(event: Dict[str, Any]) -> None:
@@ -573,6 +652,9 @@ async def _on_session_event(event: Dict[str, Any]) -> None:
         return
     if event_type == "turn_check_request":
         _create_tracked_task(_handle_turn_check_request(event))
+        return
+    if event_type == "turn_check_external_fallback":
+        _create_tracked_task(_handle_turn_check_external_fallback(event))
 
 
 async def _settle_region() -> None:
@@ -677,10 +759,16 @@ async def startup():
     try:
         _quota_notify_loop = asyncio.get_running_loop()
 
-        def _notify_agent_quota_exceeded(used: int, limit: int) -> None:
+        def _notify_agent_quota_exceeded(used: int, limit: int, reason: str = "requests") -> None:
             try:
                 asyncio.run_coroutine_threadsafe(
-                    _emit_main_event("agent_quota_exceeded", None, used=used, limit=limit),
+                    _emit_main_event(
+                        "agent_quota_exceeded",
+                        None,
+                        used=used,
+                        limit=limit,
+                        reason=reason,
+                    ),
                     _quota_notify_loop,
                 )
             except Exception as e:
@@ -969,6 +1057,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         return _disabled_receipt(lang)
     user_text = (payload or {}).get("user_text")
     conversation_id = (payload or {}).get("conversation_id")
+    input_mode = (payload or {}).get("input_mode")
     host = await ready_host()
     receipt = await host.dispatch(
         text,
@@ -978,6 +1067,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         source_message_ref=payload.get("source_message_ref"),
         lang=lang,
         source="dispatch",
+        input_mode=input_mode if isinstance(input_mode, str) else "",
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",
@@ -1000,11 +1090,17 @@ async def nekopower_query(payload: Dict[str, Any]):
     if not isinstance(lanlan_name, str) or not lanlan_name:
         raise HTTPException(400, "lanlan_name required")
     text = (payload or {}).get("text")
+    task_id = (payload or {}).get("id")
     lang = _resolve_session_language((payload or {}).get("language"))
     if not nekopower_on():
         return {"success": True, "text": _disabled_receipt(lang)["text"], "can_do": False}
     host = await ready_host()
-    answer = await host.query(text if isinstance(text, str) else "", lanlan_name=lanlan_name, lang=lang)
+    answer = await host.query(
+        text if isinstance(text, str) else "",
+        lanlan_name=lanlan_name,
+        lang=lang,
+        commission_id=task_id if isinstance(task_id, str) else "",
+    )
     return {"success": True, "text": answer.text, "can_do": answer.can_do}
 
 
@@ -1023,6 +1119,399 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     host = await ready_host()
     lines = await host.brief(lanlan_name=lanlan_name, lang=_resolve_session_language(language))
     return {"success": True, "lines": lines}
+
+
+def _dialogue_fallback(reason: str, *, session_id: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "ok": False,
+        "fallback": True,
+        "text": "",
+        "tool_used": False,
+        "tools_called": [],
+        "session_id": session_id,
+        "reason": reason,
+    }
+
+
+async def _run_dialogue_quota_check(
+    checker: Any,
+    commission_id: str,
+    *,
+    notify_if_exceeded: bool,
+) -> bool:
+    """Invoke ``_check_task_agent_quota`` forwarding ``notify_if_exceeded`` when supported."""
+    import inspect
+
+    try:
+        params = inspect.signature(checker).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "notify_if_exceeded" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    ):
+        return bool(await checker(commission_id, notify_if_exceeded=notify_if_exceeded))
+    return bool(await checker(commission_id))
+
+
+async def _probe_dialogue_model_caps(
+    *,
+    lanlan_name: str,
+    channel_kind: str,
+    session_key: str,
+) -> Dict[str, Any]:
+    """Probe Messenger model readiness/image/billing status without lazily building NekoPowerHost."""
+    from nekopower.host.channel import probe_cold_dialogue_capabilities
+
+    host = peek_host()
+    if host is not None:
+        return await host.dialogue_capabilities(
+            lanlan_name=lanlan_name,
+            channel_kind=channel_kind,
+            session_key=session_key,
+        )
+    return await probe_cold_dialogue_capabilities(
+        lanlan_name=lanlan_name,
+        channel_kind=channel_kind,
+        session_key=session_key,
+    )
+
+
+@app.get("/nekopower/dialogue/capabilities")
+async def nekopower_dialogue_capabilities(
+    lanlan_name: str = "",
+    session_key: str = "main",
+    channel_kind: str = "main",
+):
+    """Return read-only readiness and image-input capability for the Messenger task agent.
+
+    Never constructs ``NekoPowerHost`` lazily. Checks readiness and free-tier
+    quota against the resolved Messenger model (honoring paid preset/session
+    model-slot overrides even when the global Agent model is free or unready).
+    """
+    from app import agent_server as _agent_server_facade
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    if not nekopower_on():
+        return {"ready": False, "supports_images": False, "reason": "nekopower_disabled"}
+
+    clean_name = str(lanlan_name or "").strip()
+    clean_key = str(session_key or "main").strip() or "main"
+    clean_channel = str(channel_kind or "main").strip() or "main"
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
+    try:
+        caps = await _probe_dialogue_model_caps(
+            lanlan_name=clean_name,
+            channel_kind=clean_channel,
+            session_key=clean_key,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed on capability lookup error
+        return {"ready": False, "supports_images": False, "reason": "runtime_error"}
+
+    custom_slot = bool(caps.get("custom_slot"))
+    if not caps.get("ready"):
+        return {
+            "ready": False,
+            "supports_images": False,
+            "reason": str(caps.get("reason") or "agent_api_not_ready"),
+        }
+    if not gate_ready and not custom_slot:
+        return {"ready": False, "supports_images": False, "reason": "agent_api_not_ready"}
+
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
+    if needs_free_quota:
+        try:
+            quota_ok = await _run_dialogue_quota_check(
+                _check_task_agent_quota, "dialogue:proactive", notify_if_exceeded=False
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail closed when quota cannot be checked
+            quota_ok = False
+        if not quota_ok:
+            return {"ready": False, "supports_images": False, "reason": "quota_exhausted"}
+
+    return {
+        "ready": True,
+        "supports_images": bool(caps.get("supports_images")),
+        "reason": "",
+    }
+
+
+@app.post("/nekopower/dialogue/proactive_turn")
+async def nekopower_dialogue_proactive_turn(payload: Dict[str, Any]):
+    """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for proactive chat.
+
+    Pre-checks NekoPower enabled state, resolved Messenger model readiness, and
+    free daily quota (when the resolved Messenger model uses free-tier access)
+    before constructing the host or invoking any model. Any unavailability, quota
+    exhaustion, timeout, or runtime failure returns HTTP 200 with ``fallback=True``
+    so ``main_logic/proactive_chat`` degrades seamlessly to legacy single-shot Phase 2.
+    """
+    from app import agent_server as _agent_server_facade
+    from config import nekopower_settings as np_settings
+
+    from .nekopower_mount import _check_task_agent_quota
+
+    handler_started = time.monotonic()
+
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = body.get("lanlan_name")
+    prompt_text = body.get("prompt_text")
+    if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+        raise HTTPException(400, "lanlan_name required")
+    if not isinstance(prompt_text, str) or not prompt_text.strip():
+        raise HTTPException(400, "prompt_text required")
+
+    if not nekopower_on():
+        return _dialogue_fallback("nekopower_disabled")
+
+    raw_timeout = body.get("timeout_seconds", np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    try:
+        parsed_timeout = (
+            float(raw_timeout)
+            if not isinstance(raw_timeout, bool)
+            else float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+        )
+    except (TypeError, ValueError, OverflowError):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    if not math.isfinite(parsed_timeout):
+        parsed_timeout = float(np_settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS)
+    total_budget = max(
+        float(np_settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+        min(parsed_timeout, float(np_settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS)),
+    )
+    deadline = handler_started + total_budget
+
+    clean_name = lanlan_name.strip()
+    session_key = body.get("session_key")
+    channel_kind = body.get("channel_kind")
+    clean_key = session_key.strip() if isinstance(session_key, str) and session_key.strip() else "main"
+    clean_channel = channel_kind.strip() if isinstance(channel_kind, str) and channel_kind.strip() else "main"
+
+    gate = _agent_server_facade._check_agent_api_gate()
+    gate_ready = isinstance(gate, dict) and bool(gate.get("ready"))
+    gate_is_free = isinstance(gate, dict) and bool(gate.get("is_free_version"))
+
+    remaining_for_probe = deadline - time.monotonic()
+    if remaining_for_probe <= 0:
+        return _dialogue_fallback("timeout")
+    try:
+        caps = await asyncio.wait_for(
+            _probe_dialogue_model_caps(
+                lanlan_name=clean_name,
+                channel_kind=clean_channel,
+                session_key=clean_key,
+            ),
+            timeout=max(0.05, remaining_for_probe),
+        )
+    except asyncio.TimeoutError:
+        return _dialogue_fallback("timeout")
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed without building NekoPowerHost on capability lookup error
+        return _dialogue_fallback("runtime_error")
+
+    custom_slot = bool(caps.get("custom_slot"))
+    if not caps.get("ready"):
+        return _dialogue_fallback(str(caps.get("reason") or "agent_api_not_ready"))
+    if not gate_ready and not custom_slot:
+        return _dialogue_fallback("agent_api_not_ready")
+
+    needs_free_quota = bool(caps.get("free")) if custom_slot else bool(caps.get("free") or gate_is_free)
+    if needs_free_quota:
+        remaining_for_quota = deadline - time.monotonic()
+        if remaining_for_quota <= 0:
+            return _dialogue_fallback("timeout")
+        try:
+            quota_ok = await asyncio.wait_for(
+                _run_dialogue_quota_check(
+                    _check_task_agent_quota, "dialogue:proactive", notify_if_exceeded=True
+                ),
+                timeout=max(0.05, remaining_for_quota),
+            )
+        except asyncio.TimeoutError:
+            return _dialogue_fallback("timeout")
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail safe to legacy fallback on quota check error
+            quota_ok = False
+        if not quota_ok:
+            return _dialogue_fallback("quota_exhausted")
+
+    system_context = body.get("system_context")
+    images = body.get("images")
+    memory_scope = body.get("memory_scope")
+    subjects = body.get("subjects")
+    context_tier = body.get("context_tier")
+    max_output_tokens = body.get("max_output_tokens", np_settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS)
+    max_requests = body.get("max_requests", np_settings.DIALOGUE_TURN_MAX_REQUESTS)
+    lang = _resolve_session_language(body.get("language"))
+
+    try:
+        remaining_for_host = deadline - time.monotonic()
+        if remaining_for_host <= 0:
+            return _dialogue_fallback("timeout")
+        try:
+            host = await asyncio.wait_for(ready_host(), timeout=max(0.05, remaining_for_host))
+        except asyncio.TimeoutError:
+            return _dialogue_fallback("timeout")
+        remaining_for_turn = deadline - time.monotonic()
+        if remaining_for_turn <= 0:
+            return _dialogue_fallback("timeout")
+        # Let ChannelService enforce its own turn deadline without an outer wait_for so
+        # timeout cleanup drains queued model_capability events and preserves session metadata.
+        result = await host.run_dialogue_turn(
+            lanlan_name=clean_name,
+            prompt_text=prompt_text.strip(),
+            session_key=clean_key,
+            channel_kind=clean_channel,
+            system_context=system_context if isinstance(system_context, str) else "",
+            images=images if isinstance(images, list) else (),
+            timeout_seconds=remaining_for_turn,
+            memory_scope=memory_scope if isinstance(memory_scope, str) and memory_scope.strip() else "main",
+            subjects=subjects if isinstance(subjects, list) else (),
+            context_tier=context_tier.strip() if isinstance(context_tier, str) and context_tier.strip() else "screen",
+            language=lang,
+            max_output_tokens=max_output_tokens,
+            max_requests=max_requests,
+        )
+        return result.to_dict()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - never break proactive chat; fall back cleanly
+        logger.warning(
+            "[NekoPower] dialogue proactive_turn failed: lanlan=%s exc_type=%s",
+            clean_name,
+            type(exc).__name__,
+        )
+        return _dialogue_fallback("runtime_error")
+
+
+@app.post("/nekopower/system_resume")
+async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
+    """Notify schedulers and external HTTP pool that the OS just resumed from sleep/lock.
+
+    Never builds the host lazily if it is not yet initialized; detaches the
+    shared external HTTP pool so subsequent outbound calls open fresh sockets.
+    """
+    from utils.http.external_client import areset_external_http_client
+
+    raw_buf = (payload or {}).get("buffer_seconds") if isinstance(payload, dict) else None
+    buffer_seconds: Optional[float] = None
+    if raw_buf is not None:
+        if isinstance(raw_buf, bool) or not isinstance(raw_buf, (int, float)):
+            raise HTTPException(400, "buffer_seconds must be a number")
+        buffer_seconds = max(0.0, min(float(raw_buf), 600.0))
+
+    host = peek_host()
+    if host is not None:
+        info = await host.notify_system_resume(buffer_seconds=buffer_seconds)
+        return {"success": True, "host_active": True, **info}
+    await areset_external_http_client()
+    return {"success": True, "host_active": False}
+
+
+def _refuse_browser_internal_request(request: Request) -> None:
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        raise HTTPException(403, "untrusted_origin")
+
+
+async def _peek_owner_inbox_readonly(lanlan_name: str, *, limit: int) -> List[Dict[str, Any]]:
+    """Read pending ``for_owner`` notes straight from the ledger file without building a host."""
+    from nekopower.host import mount
+
+    def work() -> List[Dict[str, Any]]:
+        path = mount.ledger_path()
+        if not path.exists():
+            return []
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, lanlan_name, source_kind, source_channel, source_label, body, "
+                "created_at, expires_at, view_count, max_views "
+                "FROM owner_inbox_messages "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
+                "ORDER BY id ASC LIMIT ?",
+                (lanlan_name, time.time(), limit),
+            ).fetchall()
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+        return [
+            {
+                "id": int(r["id"]),
+                "lanlan_name": str(r["lanlan_name"]),
+                "source_kind": str(r["source_kind"]),
+                "source_channel": str(r["source_channel"]),
+                "source_label": str(r["source_label"]),
+                "body": str(r["body"]),
+                "created_at": float(r["created_at"]),
+                "expires_at": float(r["expires_at"]),
+                "view_count": int(r["view_count"]),
+                "max_views": int(r["max_views"]),
+            }
+            for r in rows
+        ]
+
+    try:
+        return await asyncio.to_thread(work)
+    except Exception as exc:  # noqa: BLE001 - a peek must never fail the proactive turn
+        logger.warning("[Agent] read-only owner inbox peek failed (exc_type=%s)", type(exc).__name__)
+        return []
+
+
+@app.post("/internal/messenger/owner_inbox/peek")
+async def internal_messenger_owner_inbox_peek(request: Request, payload: Dict[str, Any]):
+    """Peek pending ``for_owner`` inbox notes for ``proactive_turn`` without building an idle host."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    if not lanlan_name:
+        raise HTTPException(400, "lanlan_name required")
+    raw_limit = body.get("limit", 5)
+    try:
+        limit = max(1, min(int(raw_limit), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "items": []}
+        if not await ledger_exists():
+            return {"ok": True, "items": []}
+        items = await _peek_owner_inbox_readonly(lanlan_name, limit=limit)
+        return {"ok": True, "items": items}
+    items = await host.ledger.peek_owner_inbox(lanlan_name, limit=limit)
+    return {"ok": True, "items": items}
+
+
+@app.post("/internal/messenger/owner_inbox/ack")
+async def internal_messenger_owner_inbox_ack(request: Request, payload: Dict[str, Any]):
+    """Acknowledge/dequeue surfaced ``for_owner`` notes ONLY after a non-[PASS] proactive delivery."""
+    _refuse_browser_internal_request(request)
+    body = payload if isinstance(payload, dict) else {}
+    lanlan_name = str(body.get("lanlan_name") or "").strip()
+    raw_ids = body.get("item_ids")
+    if not lanlan_name or not isinstance(raw_ids, list):
+        raise HTTPException(400, "lanlan_name and item_ids required")
+    host = peek_host()
+    if host is None:
+        if not nekopower_on():
+            return {"ok": True, "acked": 0}
+        if not await ledger_exists():
+            return {"ok": True, "acked": 0}
+        host = await ready_host()
+    acked = await host.ledger.ack_owner_inbox(lanlan_name, raw_ids)
+    return {"ok": True, "acked": acked}
 
 
 # ---------------------------------------------------------------------------
@@ -1109,6 +1598,10 @@ async def _console_read_browser() -> Dict[str, Any]:
 
 async def _console_write_browser(payload: Dict[str, Any]) -> Dict[str, Any]:
     return await set_browser_settings(payload)
+
+
+async def _console_close_browser() -> Dict[str, Any]:
+    return await close_visible_browser_route()
 
 
 # What the console pages read and change of the task agents; the plugin
@@ -1221,6 +1714,7 @@ _browser_settings_lock = threading.Lock()
 
 def _browser_settings_view() -> Dict[str, Any]:
     """Return the browser settings with the browsers found on this computer. Blocking (file checks)."""
+    from nekopower.builtin.browser.fallback import fallback_configured
     from nekopower.builtin.browser.launcher import find_browsers
     from nekopower.builtin.browser.settings import MODES, BrowserSettingsStore
 
@@ -1232,6 +1726,8 @@ def _browser_settings_view() -> Dict[str, Any]:
             {"kind": install.kind, "name": install.name, "executable": install.executable}
             for install in find_browsers()
         ],
+        "status": builtin_provider.browser_status(),
+        "fallback_available": fallback_configured(),
     }
 
 
@@ -1239,6 +1735,13 @@ def _browser_settings_view() -> Dict[str, Any]:
 async def get_browser_settings():
     """Return which browser the browser tools use and how; for the settings page of the console."""
     return await asyncio.to_thread(_browser_settings_view)
+
+
+@app.post("/builtin/browser/close")
+async def close_visible_browser_route():
+    """Close the N.E.K.O.-owned visible browser window manually, or detach if in attach mode."""
+    result = await builtin_provider.close_visible_browser()
+    return {"success": True, **result}
 
 
 @app.post("/builtin/browser/settings")
@@ -1286,7 +1789,7 @@ async def set_browser_settings(payload: Dict[str, Any]):
         raise HTTPException(400, str(exc))
     # A browser named in the settings may be one the search does not find,
     # or the one it found may have been set aside: looked for afresh.
-    from .capabilities import _browser_availability, _forget_browser_search
+    from .capabilities import _browser_tracks_availability, _forget_browser_search
 
     _forget_browser_search()
     if executable_changed:
@@ -1301,11 +1804,13 @@ async def set_browser_settings(payload: Dict[str, Any]):
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.
-    # In a worker thread: it reads the configuration from the disk.
+    # In a worker thread: it reads the configuration from the disk once for both tracks.
     started = _capability_ticket_now()
-    browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
+    (browser_ready, browser_reason), (headless_ready, headless_reason) = await asyncio.to_thread(
+        _browser_tracks_availability
+    )
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
-    _set_capability("headless_browser", browser_ready, browser_reason, started=started)
+    _set_capability("headless_browser", headless_ready, headless_reason, started=started)
     _bump_state_revision()
     await _emit_agent_status_update()
     return {"success": True, **view}
@@ -1348,4 +1853,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
+    close_browser=_console_close_browser,
 ))

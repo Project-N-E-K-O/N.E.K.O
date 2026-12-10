@@ -860,9 +860,8 @@ function getLive2DPeekEdgeFlushShift(bounds, viewport, anchor) {
 
 function getLive2DPeekPlacement(model, bounds, manager = null, anchor = null) {
     if (!model || !bounds || !anchor) return null;
-    const viewport = anchor.workArea || getLive2DPeekTriggerViewport(
-        getLive2DPeekViewport(bounds, manager)
-    );
+    const fullViewport = getLive2DPeekViewport(bounds, manager);
+    const viewport = anchor.workArea || getLive2DPeekTriggerViewport(fullViewport);
     if (!viewport) return null;
     const { edge, side, verticalEdge } = anchor;
 
@@ -1048,10 +1047,12 @@ function getLive2DPeekPlacement(model, bounds, manager = null, anchor = null) {
         model.rotation = baseRotation;
         if (model.scale) model.scale.x = baseScaleX;
     }
-    const visibleBounds = getLive2DPeekViewportIntersection(targetBounds, viewport);
-    if (!visibleBounds) return null;
+    // 画布会绘制任务栏区域内的模型，省算力裁剪需要覆盖这部分。
+    const workAreaBounds = getLive2DPeekViewportIntersection(targetBounds, viewport);
+    const visibleBounds = getLive2DPeekViewportIntersection(targetBounds, fullViewport);
+    if (!workAreaBounds || !visibleBounds) return null;
     const edgeAnchorRatio = clampLive2DPeekCoordinate(
-        visibleBounds.centerY / viewport.height,
+        workAreaBounds.centerY / viewport.height,
         0,
         1
     );
@@ -1063,8 +1064,8 @@ function getLive2DPeekPlacement(model, bounds, manager = null, anchor = null) {
         )
         : null;
     const hiddenOffsetX = side === 'left'
-        ? viewport.left - targetBounds.right - LIVE2D_PEEK_HIDDEN_MARGIN_PX
-        : viewport.right - targetBounds.left + LIVE2D_PEEK_HIDDEN_MARGIN_PX;
+        ? fullViewport.left - targetBounds.right - LIVE2D_PEEK_HIDDEN_MARGIN_PX
+        : fullViewport.right - targetBounds.left + LIVE2D_PEEK_HIDDEN_MARGIN_PX;
 
     return {
         edge,
@@ -1530,8 +1531,8 @@ function getLive2DPeekHostStageApi() {
 }
 
 // 给宿主看的探身落点。有这个方法就表示页面支持分段进探身；没有探身时返回 null。
-// visibleBounds 是探出后模型露在屏内的范围（页面坐标）。探出、缩回动画只沿水平方向滑动，
-// 全程落在这个范围往屏内方向再加 revealOvershootPx 之内，宿主按它留窗口即可。
+// visibleBounds 覆盖从画布边缘到探出落点的范围（页面坐标）。探出、缩回只沿水平方向滑动，
+// 宿主按这个范围往屏内方向再加 revealOvershootPx 留窗口。
 // staged 表示这次落点由宿主接过分段；pending 表示还在等宿主回话（模型在屏外）。
 // 注意 prepare 收到的那一份是进入分段之前取的：staged、pending 都是 false，phase 还不是 hidden；
 // 宿主接下之后再调这个方法才是分段中的值。
@@ -1539,6 +1540,9 @@ Live2DManager.prototype.getLive2DPeekHostStageInfo = function () {
     const state = this._live2DPeekState;
     const visibleBounds = state && state.visibleBounds;
     if (!state || !state.active || !state.model || state.model.destroyed || !visibleBounds) return null;
+    const viewport = getLive2DPeekViewport(visibleBounds, this);
+    const left = state.side === 'left' ? viewport.left : visibleBounds.left;
+    const right = state.side === 'right' ? viewport.right : visibleBounds.right;
     return {
         edge: state.edge,
         side: state.side,
@@ -1546,11 +1550,11 @@ Live2DManager.prototype.getLive2DPeekHostStageInfo = function () {
         staged: state.hostStaged === true,
         pending: state.hostStagePending === true,
         visibleBounds: {
-            left: visibleBounds.left,
+            left,
             top: visibleBounds.top,
-            right: visibleBounds.right,
+            right,
             bottom: visibleBounds.bottom,
-            width: visibleBounds.width,
+            width: right - left,
             height: visibleBounds.height
         },
         revealOvershootPx: Math.ceil(
@@ -2236,6 +2240,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
     let dragHintLastPointer = null;
     let dragHintApproachShown = false;
     let hasMoved = false;
+    let galDragBlocked = false;   // this gesture was held still by a theater curtain show
     let edgePeekStartedDrag = false;
     let edgePeekDragCleared = false;
     const CLICK_THRESHOLD_DISTANCE = 10; // 移动距离阈值（像素）
@@ -2386,6 +2391,7 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
         dragHintLastPointer = dragHintStartPointer;
         dragHintApproachShown = false;
         hasMoved = false;
+        galDragBlocked = false;
         this._touchSetPointerSeq = (this._touchSetPointerSeq || 0) + 1;
         this._lastTouchPointer = { x: clickStartX, y: clickStartY, time: clickStartTime, seq: this._touchSetPointerSeq };
         this._lastTouchHitAreas = [];
@@ -2457,6 +2463,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
 
             // 长按但没有发生真实移动，不得被当作拖拽结算或重新触发 Peek。
             if (!hasMoved) return;
+            // Theater curtain show: the drag was blocked (staging owns her position); nothing to settle or save,
+            // even if the show ended before the button was released. A drag that moved before the
+            // curtain came up and was never blocked settles and saves as usual.
+            if (galDragBlocked) return;
 
             const settlementOptions = {
                 startScreenPoint: dragHintStartPointer
@@ -2514,6 +2524,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                 }
             }
             if (!hasMoved) return;
+            // Theater curtain show: her position follows the staging; a tap still plays her touch motion.
+            // Once blocked, the rest of this gesture stays blocked even if the show ends first.
+            if (galDragBlocked) return;
+            if (document.body && document.body.classList.contains('neko-gal-curtain-on')) { galDragBlocked = true; return; }
             // The physical-crop host owns coordinate writes, but the local interaction still
             // commits the drag generation above when the shared pointer crosses the threshold.
             if (isLive2DHostModelDragActive()) return;

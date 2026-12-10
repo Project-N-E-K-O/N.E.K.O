@@ -4,6 +4,13 @@ import { buildUiKitBundle } from './uiKitBundle'
 import { bundleHostedTsxSource } from './hostedTsxModule.mjs'
 import type { HostedTsxDependency } from './hostedTsxModule.mjs'
 
+export type HostedTsxErrorLabels = {
+  renderFailed?: string
+  rerender?: string
+  copyError?: string
+  openLogs?: string
+}
+
 type BuildHostedTsxDocumentOptions = {
   source: string
   dependencies?: HostedTsxDependency[]
@@ -11,6 +18,14 @@ type BuildHostedTsxDocumentOptions = {
   surface: PluginUiSurface
   context?: PluginUiContext | null
   locale: string
+  errorLabels?: HostedTsxErrorLabels
+}
+
+const DEFAULT_HOSTED_ERROR_LABELS: Required<HostedTsxErrorLabels> = {
+  renderFailed: 'Plugin UI failed to render',
+  rerender: 'Re-render',
+  copyError: 'Copy error',
+  openLogs: 'View logs',
 }
 
 function escapeScriptContent(value: string) {
@@ -91,6 +106,12 @@ function buildPayload(options: BuildHostedTsxDocumentOptions) {
 export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
   const compiled = compileHostedTsx(options.source, options.dependencies, options.surface.entry || 'entry.tsx')
   const payload = escapeJsonForInlineScript(JSON.stringify(buildPayload(options)))
+  const errorLabels = escapeJsonForInlineScript(JSON.stringify({
+    renderFailed: options.errorLabels?.renderFailed || DEFAULT_HOSTED_ERROR_LABELS.renderFailed,
+    rerender: options.errorLabels?.rerender || DEFAULT_HOSTED_ERROR_LABELS.rerender,
+    copyError: options.errorLabels?.copyError || DEFAULT_HOSTED_ERROR_LABELS.copyError,
+    openLogs: options.errorLabels?.openLogs || DEFAULT_HOSTED_ERROR_LABELS.openLogs,
+  }))
   const locale = escapeHtmlAttribute(options.locale)
   const uiKit = buildUiKitBundle()
 
@@ -106,6 +127,7 @@ export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
   <script>
     let __NEKO_PAYLOAD = ${payload};
     window.__NEKO_PAYLOAD = __NEKO_PAYLOAD;
+    const __NEKO_HOSTED_ERROR_LABELS = ${errorLabels};
 ${escapeScriptContent(uiKit.runtime)}
     const __requiredUiKitApis = ['h', 'render', 'useLocalState'];
     if (!window.NekoUiKit || __requiredUiKitApis.some((name) => typeof window.NekoUiKit[name] !== 'function')) {
@@ -198,12 +220,12 @@ ${escapeScriptContent(uiKit.runtime)}
       } catch (_) {}
       const root = document.getElementById('root');
       if (root) window.NekoUiKit.render(window.NekoUiKit.h('div', { className: 'neko-error', role: 'alert' },
-          window.NekoUiKit.h('strong', null, '插件界面渲染失败'),
+          window.NekoUiKit.h('strong', null, __NEKO_HOSTED_ERROR_LABELS.renderFailed),
           window.NekoUiKit.h('pre', null, message),
           window.NekoUiKit.h('div', { className: 'neko-error-actions' },
-            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => window.__NekoRenderHostedSurface && window.__NekoRenderHostedSurface() }, '重新渲染'),
-            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => navigator.clipboard && navigator.clipboard.writeText(message).catch(() => {}) }, '复制错误'),
-            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => parent.postMessage({ type: 'neko-hosted-surface-open-logs', payload: meta }, __hostedTargetOrigin()) }, '查看日志')
+            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => window.__NekoRenderHostedSurface && window.__NekoRenderHostedSurface() }, __NEKO_HOSTED_ERROR_LABELS.rerender),
+            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => navigator.clipboard && navigator.clipboard.writeText(message).catch(() => {}) }, __NEKO_HOSTED_ERROR_LABELS.copyError),
+            window.NekoUiKit.h('button', { className: 'neko-button', type: 'button', onClick: () => parent.postMessage({ type: 'neko-hosted-surface-open-logs', payload: meta }, __hostedTargetOrigin()) }, __NEKO_HOSTED_ERROR_LABELS.openLogs)
           ),
           window.NekoUiKit.h('div', { className: 'neko-error-meta' }, JSON.stringify(meta))
         ), root);

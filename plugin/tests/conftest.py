@@ -45,6 +45,17 @@ from tests.xdist_crash_guard import (  # noqa: E402
 
 import asyncio.events as _events
 import os
+
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+try:
+    import anyio._backends._asyncio  # noqa: F401
+except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
+    pass
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -58,6 +69,16 @@ from plugin.server.routes.health import router as health_router
 from plugin.server.routes.metrics import router as metrics_router
 from plugin.server.routes.runs import router as runs_router
 
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # Registered as a plugin object: the pytest_runtest_* names in this conftest are taken
+    # by the guards imported above, and a second hook of the same name would replace them.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -99,26 +120,17 @@ def _isolate_plugin_runtime_root(
 
 
 @pytest.fixture(autouse=True)
-def _isolate_runtime_overrides(monkeypatch: pytest.MonkeyPatch):
-    """Redirect plugin runtime override persistence to an in-memory dict for tests.
+def _isolate_runtime_overrides():
+    """Reset cached plugin runtime overrides around each test.
 
-    Without this, lifecycle tests could write to the real user's
-    ``plugin_runtime_overrides.json`` and persist test state on the developer's
-    machine.
+    ``_isolate_plugin_runtime_root`` already points ``NEKO_STORAGE_SELECTED_ROOT``
+    at ``tmp_path``, so ``HostStateStore`` persistence is isolated per test.
     """
     from plugin.server.infrastructure import runtime_overrides as _ro
 
-    fake_store: dict[str, bool] = {}
-
-    monkeypatch.setattr(_ro, "_load_from_disk", lambda: dict(fake_store))
-    monkeypatch.setattr(
-        _ro,
-        "_save_to_disk",
-        lambda overrides: fake_store.clear() or fake_store.update(overrides),
-    )
     _ro.reset_cache_for_testing()
     try:
-        yield fake_store
+        yield
     finally:
         _ro.reset_cache_for_testing()
 
@@ -126,33 +138,29 @@ def _isolate_runtime_overrides(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def isolated_plugin_consent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Real consent, permission and report stores, isolated in a temporary directory."""
-    import json
     from plugin.server.infrastructure import plugin_consent
     from plugin.server.application.plugins import (
         capability_analysis_service,
         consent_service,
+        permission_service,
     )
     from plugin.server.infrastructure.capability_reports import CapabilityReportStore
-
-    class Manager:
-        def get_runtime_config_path(self, name):
-            return tmp_path / "consent" / name
-        def save_json_config(self, name, data):
-            path = self.get_runtime_config_path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data), encoding="utf-8")
-
-    store = plugin_consent.PluginConsentStore(Manager())
-    monkeypatch.setattr(plugin_consent, "consent_store", store)
-    monkeypatch.setattr(consent_service, "consent_store", store)
-    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_FILENAME,
+        HostStateStore,
+    )
     from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore
 
+    host_store = HostStateStore(path=tmp_path / "consent" / HOST_STATE_FILENAME)
+    store = plugin_consent.PluginConsentStore(host_state_store=host_store)
+    monkeypatch.setattr(plugin_consent, "consent_store", store)
+    monkeypatch.setattr(consent_service, "consent_store", store)
     monkeypatch.setattr(
         permission_service,
         "permission_store",
         PluginPermissionStore(
-            Manager(), source_resolver=permission_service.current_source
+            host_state_store=host_store,
+            source_resolver=permission_service.current_source,
         ),
     )
     runner = capability_analysis_service.CapabilityAnalysisService(
@@ -257,3 +265,26 @@ async def plugin_async_client(plugin_test_app: FastAPI) -> AsyncIterator[AsyncCl
     transport = ASGITransport(app=plugin_test_app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
+
+
+@pytest.fixture(scope="session")
+def pinned_ruff() -> None:
+    """Skip a test that runs the Market CI's pinned ruff when it cannot run here.
+
+    Probed once per session: uvx needs network to fetch the pinned version the
+    first time, and without it retries until the timeout.
+    """
+    import shutil
+    import subprocess
+
+    from plugin.neko_plugin_cli.core.lint import RUFF_LINT_SPEC
+
+    command = ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "--version"]
+    try:
+        available = shutil.which("uvx") is not None and (
+            subprocess.run(command, capture_output=True, text=True, timeout=60, check=False).returncode == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        available = False
+    if not available:
+        pytest.skip(f"ruff {RUFF_LINT_SPEC.version} cannot be run through uvx here")

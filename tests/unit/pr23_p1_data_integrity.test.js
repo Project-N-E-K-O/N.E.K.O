@@ -821,6 +821,8 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     let shouldFailAudioClear = false;
     let shouldFailModelLoad = false;
     let hangForever = false;
+    let hangInModelLoad = false;
+    let onHangModelLoadEntered = null;
 
     const appState = {
         isSwitchingCatgirl: false,
@@ -866,6 +868,10 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
             getCurrentModel: () => null,
             loadModel: async () => {
                 if (shouldFailModelLoad) throw new Error('model file missing');
+                if (hangInModelLoad) {
+                    if (onHangModelLoadEntered) onHangModelLoadEntered();
+                    return new Promise(() => {});
+                }
                 return {};
             },
             pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
@@ -911,6 +917,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
         location: { pathname: '/' },
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
+        Event,
         CustomEvent: class { constructor(type, o = {}) { this.type = type; this.detail = o.detail; } },
         console,
         setTimeout(fn, ms) {
@@ -927,7 +934,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     const code = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
     vm.runInContext(code, ctx);
 
-    // Case 1: failure in clearAudioQueue before connectWebSocket
+    // Case 1: failure in clearAudioQueue before connectWebSocket -> rolls back to CatA
     shouldFailAudioClear = true;
     await win.handleCatgirlSwitch('CatB', 'CatA');
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
@@ -938,17 +945,8 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(win._geminiTurnFullText, 'partial reply');
     assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
 
-    // Case 2: failure in loadModel AFTER connectWebSocket
+    // Case 2: 45s watchdog timeout BEFORE connectWebSocket -> rolls back to CatA
     shouldFailAudioClear = false;
-    shouldFailModelLoad = true;
-    await win.handleCatgirlSwitch('CatB', 'CatA');
-    assert.equal(win.lanlan_config.lanlan_name, 'CatA');
-    assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
-    assert.equal(chatContainer.children.length, 1);
-    assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
-
-    // Case 3: 45s watchdog timeout rollback
-    shouldFailModelLoad = false;
     hangForever = true;
     void win.handleCatgirlSwitch('CatB', 'CatA');
     await new Promise(r => setTimeout(r, 10));
@@ -960,10 +958,46 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(chatContainer.children.length, 1);
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
 
-    // Case 4: successful switch commits with cleared chat UI (without manual flag reset)
+    // Case 3: failure in loadModel AFTER connectWebSocket -> rolls forward to CatB and marks recovery
     hangForever = false;
-    await win.handleCatgirlSwitch('CatB', 'CatA');
+    shouldFailModelLoad = true;
+    const postWsResult = await win.handleCatgirlSwitch('CatB', 'CatA');
+    assert.equal(postWsResult, false, 'incomplete model load must still return false');
+    assert.equal(win.lanlan_config.lanlan_name, 'CatB', 'must stay on CatB to match switched WebSocket');
+    assert.equal(doc.title, 'CatB Terminal - Project N.E.K.O.');
+    assert.equal(chatContainer.children.length, 0, 'must not restore CatA bubbles onto CatB session');
+    assert.equal(reactMessages.length, 0);
+    assert.equal(win.appCharacter.needsCurrentCharacterRecovery('CatB'), true);
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), true);
+
+    // Case 3b: 45s watchdog timeout AFTER connectWebSocket (hung loadModel) -> rolls forward to CatB
+    // Start cleanly from CatA with NO prior CatB recovery flag so this distinguishes roll-forward from rollback.
+    shouldFailModelLoad = false;
+    const resetToCatA = await win.handleCatgirlSwitch('CatA', 'CatB');
+    assert.equal(resetToCatA, true);
+    assert.equal(win.lanlan_config.lanlan_name, 'CatA');
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), false);
+
+    hangInModelLoad = true;
+    watchdogCallback = null;
+    const loadEntered = new Promise(resolve => { onHangModelLoadEntered = resolve; });
+    const hungSwitchPromise = win.handleCatgirlSwitch('CatB', 'CatA');
+    await loadEntered;
+    assert.equal(typeof watchdogCallback, 'function');
+    assert.equal(win.lanlan_config.lanlan_name, 'CatB', 'CatB socket and name active while loadModel hangs');
+    watchdogCallback();
+    assert.equal(await hungSwitchPromise, false, 'watchdog roll-forward must settle returned promise to false');
+    assert.equal(appState.isSwitchingCatgirl, false, 'watchdog must clear isSwitchingCatgirl itself');
     assert.equal(win.lanlan_config.lanlan_name, 'CatB');
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), true, 'watchdog must freshly set recovery flag on CatB');
+
+    // Case 4: retry same target CatB recovers model and clears recovery flag
+    hangInModelLoad = false;
+    onHangModelLoadEntered = null;
+    const retryResult = await win.handleCatgirlSwitch('CatB', 'CatB');
+    assert.equal(retryResult, true);
+    assert.equal(win.lanlan_config.lanlan_name, 'CatB');
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), false);
     assert.equal(reactMessages.length, 0);
     assert.equal(chatContainer.children.length, 0);
 });
@@ -1168,7 +1202,20 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         currentTurnGeminiAttachments: ['old-att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
-        clearAudioQueue: async () => {},
+        clearAudioQueue: async () => {
+            // Simulate post-clear activity arriving BEFORE connectWebSocket replaces the socket,
+            // then aborting pre-connection so rollback restores CatA's state without split-brain.
+            const postClearDom = doc.createElement('div');
+            postClearDom.textContent = 'PostClear Legacy';
+            chatContainer.appendChild(postClearDom);
+            win.reactChatWindowHost.appendMessage({
+                id: 'post-clear-m1',
+                role: 'assistant',
+                blocks: [{ type: 'text', text: 'post-clear greeting' }],
+            });
+            win._geminiTurnFullText = 'post-clear live turn';
+            throw new Error('audio clear failed before socket switch');
+        },
         connectWebSocket() {
             newSocket = { readyState: 1, close() {} };
             appState.socket = newSocket;
@@ -1228,16 +1275,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
             };
         }
         if (String(url).startsWith('/api/characters/current_live2d_model')) {
-            // Simulate post-clear activity occurring while async model load is in flight before throwing
-            const postClearDom = doc.createElement('div');
-            postClearDom.textContent = 'PostClear Legacy';
-            chatContainer.appendChild(postClearDom);
-            win.reactChatWindowHost.appendMessage({
-                id: 'post-clear-m1',
-                role: 'assistant',
-                blocks: [{ type: 'text', text: 'post-clear greeting' }],
-            });
-            win._geminiTurnFullText = 'post-clear live turn';
             return {
                 ok: true,
                 json: async () => ({
@@ -1258,6 +1295,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         navigator: win.navigator,
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
+        Event,
         CustomEvent: class { constructor(type, o = {}) { this.type = type; this.detail = o.detail; } },
         Element: class {},
         console,
@@ -1293,7 +1331,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
 
     await win.handleCatgirlSwitch('CatB', 'CatA');
 
-    // Rollback occurred after connectWebSocket failed at loadModel
+    // Rollback occurred before connectWebSocket (clearAudioQueue threw)
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.deepEqual(
         Array.from(chatContainer.children, n => n.textContent),
@@ -1314,7 +1352,7 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     activeRevealTimers[activeRevealTimers.length - 1].fn();
     assert.ok(reactParts.getRevealedChoicePrompt(), '#9a: firing re-armed timer reveals restored choicePrompt');
     assert.equal(win._geminiTurnFullText, 'post-clear live turn', '#9b: active post-clear turn text must NOT be clobbered by old partial');
-    assert.equal(appState.socket, newSocket, '#9b: newSocket remained active while oldSocket retired');
+    assert.equal(appState.socket, oldSocket, '#9b: pre-connection rollback restores oldSocket');
 });
 
 test('PR3976 #10: stale personality GET vs click-clear DELETE sequence guard keeps latest state', async () => {

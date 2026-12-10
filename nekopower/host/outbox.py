@@ -28,6 +28,10 @@ Kinds of rows the host writes:
 * ``question``    - a commission waits for the user to answer or approve.
 * ``correction``  - the second round overturned the receipt she was given.
 * ``receipt``     - a first round that took longer than its budget concluded.
+* ``self_settings_turn_check`` - a settings-scoped turn check handed off to
+  ``main_server`` (dropped if older than ``SELF_SETTINGS_TURN_CHECK_TTL_SECONDS``).
+* ``builtin_turn_check`` - a "builtin" turn-check verdict handed back to
+  ``main_server`` (dropped if older than ``TOOLKIT_TURN_CHECK_TTL_SECONDS``).
 
 Without a ``send`` callable nothing is sent and rows stay in the table; the
 callable is attached when the host is connected to the main dialogue.
@@ -41,6 +45,15 @@ import time
 from collections.abc import Awaitable, Callable
 
 from nekopower.host.ledger import Ledger, OutboxItem
+
+# Turn-check handoffs: good only for a short while, dropped once delivered.
+_TURN_CHECK_HANDOFF_KINDS = frozenset({"self_settings_turn_check", "builtin_turn_check"})
+
+
+def _turn_check_ttl(kind: str) -> float:
+    from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TOOLKIT_TURN_CHECK_TTL_SECONDS
+
+    return float(TOOLKIT_TURN_CHECK_TTL_SECONDS if kind == "builtin_turn_check" else SELF_SETTINGS_TURN_CHECK_TTL_SECONDS)
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +105,26 @@ class OutboxSender:
         if self._task is None or self._task.done():
             self._task = asyncio.ensure_future(self._run())
 
+    @staticmethod
+    def _turn_check_created_at(item: OutboxItem) -> float:
+        raw_created = (item.payload or {}).get("created_at")
+        try:
+            return float(raw_created) if raw_created is not None else float(item.created_at)
+        except (TypeError, ValueError):
+            return float(item.created_at)
+
+    async def _prune_expired_turn_checks(self) -> int:
+        """Drop any expired turn-check handoff rows regardless of ``next_attempt_at``."""
+        now = self._clock()
+        dropped = 0
+        for item in await self._ledger.outbox_pending(due_by=None, limit=500):
+            if item.kind not in _TURN_CHECK_HANDOFF_KINDS:
+                continue
+            if now - self._turn_check_created_at(item) > _turn_check_ttl(item.kind):
+                await self._ledger.outbox_drop(item.id)
+                dropped += 1
+        return dropped
+
     async def flush(self) -> int:
         """Try every row that is due now, once. Returns how many were delivered."""
         send = self._send
@@ -113,6 +146,12 @@ class OutboxSender:
                     # nothing removed it: out of date, and dropped here.
                     await self._ledger.outbox_drop(item.id)
                     continue
+            if item.kind in _TURN_CHECK_HANDOFF_KINDS:
+                created_at = self._turn_check_created_at(item)
+                if self._clock() - created_at > _turn_check_ttl(item.kind):
+                    # Drop expired turn-check handoffs (including after a cold restart).
+                    await self._ledger.outbox_drop(item.id)
+                    continue
             try:
                 accepted = bool(await send(item))
                 error = "" if accepted else "not accepted"
@@ -122,19 +161,39 @@ class OutboxSender:
                 accepted = False
                 error = f"{type(exc).__name__}: {exc}"
             if accepted:
-                await self._ledger.outbox_mark_sent(item.id)
+                if item.kind in _TURN_CHECK_HANDOFF_KINDS:
+                    # Drop immediately after delivery (and prune expired or unretryable rows
+                    # on startup/failure) so raw user_text/reply_text never persist beyond TTL in SQLite.
+                    await self._ledger.outbox_drop(item.id)
+                else:
+                    await self._ledger.outbox_mark_sent(item.id)
                 delivered += 1
             else:
                 attempts = item.attempts + 1
-                await self._ledger.outbox_mark_failed(item.id, error, self._clock() + retry_delay(attempts))
+                next_attempt = self._clock() + retry_delay(attempts)
+                if item.kind in _TURN_CHECK_HANDOFF_KINDS:
+                    if next_attempt - self._turn_check_created_at(item) > _turn_check_ttl(item.kind):
+                        await self._ledger.outbox_drop(item.id)
+                        logger.info(
+                            "turn-check handoff %s dropped after failed attempt %d (next retry exceeds TTL): %s",
+                            item.id,
+                            attempts,
+                            error,
+                        )
+                        continue
+                await self._ledger.outbox_mark_failed(item.id, error, next_attempt)
                 logger.info("report %s not delivered (attempt %d): %s", item.id, attempts, error)
         return delivered
 
     async def _run(self) -> None:
+        pruned_startup = False
         failures = 0
         while not self._closed and self._send is not None:
             self._wake.clear()
             try:
+                if not pruned_startup:
+                    await self._prune_expired_turn_checks()
+                    pruned_startup = True
                 await self.flush()
                 # Over every unsent row, not only one batch of them.
                 due = await self._ledger.outbox_next_due()

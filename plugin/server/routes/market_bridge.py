@@ -63,6 +63,7 @@ from plugin.server.infrastructure.package_sources import (
     read_preferences,
     reset_transfer_history,
     save_preferences,
+    saved_pypi_choice,
     validate_preferences,
     warmup_urls,
 )
@@ -82,11 +83,10 @@ from plugin.server.application.plugins.permission_service import (
     bind_entry_permission_source,
 )
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    ReplacePluginResult,
+    InstallTransactionError,
+    InstallTransactionResult,
     is_manual_takeover_entry,
     manual_takeover_snapshot_sha256,
-    replace_plugin,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
@@ -96,6 +96,8 @@ from plugin.settings import (
     NEKO_AUTH_CLIENT_ID,
     NEKO_AUTH_URL,
 )
+
+from ._market_upgrade_preview import MarketUpgradePreview
 
 router = APIRouter(prefix="/market", tags=["market-bridge"])
 logger = get_logger("server.routes.market_bridge")
@@ -430,6 +432,10 @@ class MarketInstallResponse(BaseModel):
     message: str = ""
 
 
+class MarketUpgradePreviewRequest(MarketInstallRequest):
+    expected_current_version: str
+
+
 class MarketOverrideConfirmationResponse(BaseModel):
     plugin_id: str
     current_version: str
@@ -467,6 +473,7 @@ class MarketTaskStatus(BaseModel):
     install_source_warning: str | None = None
     rollback: dict[str, Any] | None = None
     cancel_requested: bool = False
+    upgrade_preview: MarketUpgradePreview | None = None
 
 
 class MarketInstalledPlugin(BaseModel):
@@ -961,17 +968,22 @@ class MarketDownloadPreferences(BaseModel):
 
 
 @router.get("/download-preferences")
-async def market_download_preferences(token: str = Query(...)) -> dict[str, Any]:
-    _verify_token(token)
+async def market_download_preferences(
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    _verify_request_token(token, authorization)
     preferences, configured = await asyncio.to_thread(load_preferences)
     return {**dataclasses.asdict(preferences), "configured": configured}
 
 
 @router.put("/download-preferences")
 async def update_market_download_preferences(
-    payload: MarketDownloadPreferences, token: str = Query(...),
+    payload: MarketDownloadPreferences,
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    _verify_token(token)
+    _verify_request_token(token, authorization)
     async with _DOWNLOAD_PREFERENCES_LOCK:
         # A first write (initialize_only) writes nothing over an unreadable
         # file, which still counts as configured, so it needs no refusal.
@@ -989,11 +1001,16 @@ async def update_market_download_preferences(
                 ) from exc
         else:
             preferences, configured = await asyncio.to_thread(load_preferences)
+        pypi_source_id = payload.specified_pypi_source_id
+        if payload.initialize_only and pypi_source_id is not None and await asyncio.to_thread(saved_pypi_choice):
+            # A browser's copy seeds only a server without a PyPI choice of
+            # its own: a damaged file can still hold a valid one, kept here.
+            pypi_source_id = None
         if not (payload.initialize_only and configured):
             preferences = DownloadPreferences(
                 mode=payload.mode, specified_source_id=payload.specified_source_id,
                 specified_pypi_source_id=(
-                    payload.specified_pypi_source_id or preferences.specified_pypi_source_id
+                    pypi_source_id or preferences.specified_pypi_source_id
                 ),
             )
             await asyncio.to_thread(save_preferences, preferences)
@@ -1001,8 +1018,11 @@ async def update_market_download_preferences(
 
 
 @router.post("/download-history/reset")
-async def reset_market_download_history(token: str = Query(...)) -> dict[str, bool]:
-    _verify_token(token)
+async def reset_market_download_history(
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, bool]:
+    _verify_request_token(token, authorization)
     await reset_transfer_history()
     return {"ok": True}
 
@@ -1013,11 +1033,12 @@ async def reset_market_download_history(token: str = Query(...)) -> dict[str, bo
 )
 async def market_override_confirmation(
     payload: MarketInstallRequest,
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> MarketOverrideConfirmationResponse:
     """Issue confirmation evidence before a builtin override is dispatched."""
 
-    _verify_token(token)
+    _verify_request_token(token, authorization)
     return await _build_market_override_confirmation(payload)
 
 
@@ -1027,18 +1048,20 @@ async def market_override_confirmation(
 )
 async def market_manual_takeover_confirmation(
     payload: MarketInstallRequest,
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> MarketManualTakeoverConfirmationResponse:
     """Issue confirmation evidence before Market replaces a manual plugin."""
 
-    _verify_token(token)
+    _verify_request_token(token, authorization)
     return await _build_market_manual_takeover_confirmation(payload)
 
 
 @router.post("/install", response_model=MarketInstallResponse)
 async def market_install(
     payload: MarketInstallRequest,
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ):
     """Trigger plugin installation from Market.
 
@@ -1049,7 +1072,29 @@ async def market_install(
     For upgrade/reinstall, the bridge coordinates stop, rename old directory, unpack,
     record, and start, reversing rollback steps on failure.
     """
-    _verify_token(token)
+    _verify_request_token(token, authorization)
+    return await _queue_market_install(payload)
+
+
+@router.post("/upgrade-preview", response_model=MarketInstallResponse)
+async def market_upgrade_preview(
+    payload: MarketUpgradePreviewRequest,
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> MarketInstallResponse:
+    """Prepare a single Market upgrade and wait for an explicit confirmation."""
+    _verify_request_token(token, authorization)
+    if payload.mode != "upgrade":
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_mode", "message": "An upgrade preview requires mode=upgrade"},
+        )
+    return await _queue_market_install(payload, expected_current_version=payload.expected_current_version)
+
+
+async def _queue_market_install(
+    payload: MarketInstallRequest, *, expected_current_version: str | None = None,
+) -> MarketInstallResponse:
     request_error = _market_release_request_error(payload)
     if request_error is not None:
         raise HTTPException(
@@ -1097,6 +1142,7 @@ async def market_install(
     # Replacement requires one exact active user candidate. A manual
     # candidate is accepted only with confirmation bound to its current
     # ownership and replaceable content snapshot.
+    preview_fingerprint = None
     if payload.mode in ("upgrade", "reinstall"):
         mgr = get_install_source_manager()
         expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
@@ -1114,7 +1160,7 @@ async def market_install(
             )
         if is_manual_takeover_entry(entry):
             supplied_token = (payload.confirmation_token or "").strip()
-            if not supplied_token:
+            if expected_current_version is not None or not supplied_token:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -1147,6 +1193,14 @@ async def market_install(
                     "message": "only Market or confirmed manual plugins can be replaced",
                 },
             )
+        if expected_current_version is not None:
+            recorded_version = getattr(entry.source_detail, "version", "")
+            if recorded_version != expected_current_version or not recorded_version.strip():
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},
+                )
+            preview_fingerprint = _market_entry_fingerprint(entry)
 
     _cleanup_tasks()
     task_id = secrets.token_urlsafe(16)
@@ -1166,6 +1220,8 @@ async def market_install(
         "rollback": None,
         "cancel_requested": False,
     }
+    if preview_fingerprint is not None:
+        _tasks[task_id]["_upgrade_base_fingerprint"] = preview_fingerprint
 
     # Run installation asynchronously.
     _task_workers[task_id] = asyncio.create_task(
@@ -1183,10 +1239,11 @@ async def market_install(
 @router.get("/tasks/{task_id}", response_model=MarketTaskStatus)
 async def market_task_status(
     task_id: str,
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ):
     """Query install-task progress."""
-    _verify_token(token)
+    _verify_request_token(token, authorization)
     _cleanup_tasks()
 
     task = _tasks.get(task_id)
@@ -1196,10 +1253,41 @@ async def market_task_status(
     return MarketTaskStatus(**task)
 
 
+@router.post("/tasks/{task_id}/confirm-upgrade", response_model=MarketTaskStatus)
+async def confirm_market_upgrade(
+    task_id: str,
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
+) -> MarketTaskStatus:
+    """Approve the exact archive and installed snapshot held by the task."""
+    _verify_request_token(token, authorization)
+    _cleanup_tasks()
+    task = _tasks.get(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Upgrade task not found")
+    confirmation = task.get("_upgrade_decision")
+    if task.get("status") != "awaiting_confirmation" or confirmation is None or task.get("cancel_requested"):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "plugin_upgrade_plan_changed", "message": "The upgrade preview is no longer pending"},
+        )
+    if asyncio.get_running_loop().time() >= task["_upgrade_deadline"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "plugin_upgrade_preview_expired", "message": "The upgrade preview expired"},
+        )
+    _set_task_stage(
+        task, status="verifying", stage="verify", progress=0.7, message="Checking the confirmed upgrade",
+    )
+    confirmation.set()
+    return MarketTaskStatus(**task)
+
+
 @router.post("/tasks/{task_id}/cancel", response_model=MarketTaskStatus)
 async def cancel_market_install_task(
     task_id: str,
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ):
     """Request cancellation before the task begins writing plugin files.
 
@@ -1208,7 +1296,7 @@ async def cancel_market_install_task(
     shared replacement transaction that owns stop/backup/deploy/restart —
     cancelling is rejected so no half-written plugin is left behind.
     """
-    _verify_token(token)
+    _verify_request_token(token, authorization)
     _cleanup_tasks()
 
     task = _tasks.get(task_id)
@@ -1221,12 +1309,15 @@ async def cancel_market_install_task(
 
     task["cancel_requested"] = True
     task["message"] = "正在取消安装..."
+    if confirmation := task.get("_upgrade_decision"):
+        confirmation.set()
     return MarketTaskStatus(**task)
 
 
 @router.get("/installed", response_model=MarketInstalledResponse)
 async def market_installed(
-    token: str = Query(..., description="Bridge token"),
+    token: Annotated[str | None, Query(description="Bridge token")] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ):
     """List locally installed plugins.
 
@@ -1234,7 +1325,7 @@ async def market_installed(
     latest_install_source, exposing version/channel/sha256/payload_hash without
     extra requests for upgrade/yank decisions.
     """
-    _verify_token(token)
+    _verify_request_token(token, authorization)
 
     try:
         # Fetch the complete lock index once.
@@ -1260,41 +1351,79 @@ async def market_installed(
             str,
             dict[str, list[tuple[Path, str, LockEntry | None]]],
         ] = {}
+        from plugin.server.application.plugins.code_catalog import (
+            PluginCodeCatalog,
+            is_symlink_or_reparse_point,
+        )
+        from plugin.server.infrastructure.host_state_store import HostStateStore
+
         path_policy = PluginCliPathPolicy.from_settings()
+        host_store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        catalog = PluginCodeCatalog(
+            user_exec_root=path_policy.user_plugins_root,
+            builtin_root=path_policy.builtin_plugins_root,
+            host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
+        )
+        seen_plugin_dirs: set[Path] = set()
+
+        def _record_discovered_dir(root_kind: str, plugin_dir: Path) -> None:
+            resolved_dir = plugin_dir.resolve(strict=False)
+            if resolved_dir in seen_plugin_dirs:
+                return
+            manifest = resolved_dir / "plugin.toml"
+            if (
+                not manifest.is_file()
+                or is_symlink_or_reparse_point(plugin_dir)
+                or is_symlink_or_reparse_point(manifest)
+            ):
+                return
+            seen_plugin_dirs.add(resolved_dir)
+            manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
+            plugin_id = manifest_plugin_id or resolved_dir.name
+            entry: LockEntry | None = None
+            if mgr is not None:
+                try:
+                    root_id, directory_name = classify_plugin_path(
+                        resolved_dir,
+                        builtin_root=mgr.builtin_root,
+                        user_root=mgr.user_root,
+                    )
+                    entry = entries_by_dir.get((root_id, directory_name))
+                except (InstallSourceError, ValueError):
+                    entry = None
+            if entry is None:
+                pid_entry = entries_by_pid.get(plugin_id)
+                if (
+                    pid_entry is not None
+                    and Path(pid_entry.directory_name).name == resolved_dir.name
+                    and (
+                        pid_entry.directory_name == resolved_dir.name
+                        or (
+                            root_kind == "user"
+                            and (path_policy.user_plugins_root / pid_entry.directory_name).resolve(strict=False)
+                            == resolved_dir
+                        )
+                    )
+                ):
+                    entry = pid_entry
+
+            discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
+                (resolved_dir, version, entry)
+            )
+
         for root in _plugin_config_roots():
             if not root.is_dir():
                 continue
             root_kind = "builtin" if root.resolve() == path_policy.builtin_plugins_root.resolve() else "user"
-            for manifest in sorted(root.glob("*/plugin.toml")):
-                if not manifest.is_file():
-                    continue
-                plugin_dir = manifest.parent
-                if plugin_dir.name.startswith("."):
-                    continue
-                manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
-                plugin_id = manifest_plugin_id or plugin_dir.name
-                entry: LockEntry | None = None
-                if mgr is not None:
-                    try:
-                        root_id, directory_name = classify_plugin_path(
-                            plugin_dir,
-                            builtin_root=mgr.builtin_root,
-                            user_root=mgr.user_root,
-                        )
-                        entry = entries_by_dir.get((root_id, directory_name))
-                    except (InstallSourceError, ValueError):
-                        entry = None
-                if entry is None:
-                    pid_entry = entries_by_pid.get(plugin_id)
-                    if (
-                        pid_entry is not None
-                        and pid_entry.directory_name == plugin_dir.name
-                    ):
-                        entry = pid_entry
-
-                discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
-                    (plugin_dir, version, entry)
-                )
+            if root_kind == "user":
+                for item in catalog.list_active_user_plugin_dirs():
+                    _record_discovered_dir("user", item.path)
+            else:
+                for manifest in sorted(root.glob("*/plugin.toml")):
+                    plugin_dir = manifest.parent
+                    if plugin_dir.name.startswith("."):
+                        continue
+                    _record_discovered_dir("builtin", plugin_dir)
 
         installed_by_pid: dict[str, MarketInstalledPlugin] = {}
         for plugin_id, sources in discovered.items():
@@ -1872,6 +2001,17 @@ async def market_oauth_logout(
     if token_data:
         await _revoke_oauth_token_best_effort(token_data)
     return MarketOAuthLogoutResponse(message="已退出 Auth 登录")
+
+
+def _verify_request_token(
+    token: str | None,
+    authorization: str | None,
+) -> None:
+    """Preserve single-arg _verify_token calls when no Authorization header is sent."""
+    if authorization is not None:
+        _verify_token(token, authorization=authorization)
+    else:
+        _verify_token(token)
 
 
 _download_count_tasks: set[asyncio.Task[None]] = set()

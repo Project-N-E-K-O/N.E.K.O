@@ -112,21 +112,11 @@ def test_independent_asr_provider_copy_resolves_via_provider_names():
     assert "window.t('microphone.independentAsrActive', { providerKey: asrProvider || 'unknown' })" in ready_branch
     assert "window.t('microphone.independentAsrProviderUnavailable', { providerKey: asrProvider || 'unknown' })" in source
 
-    # The shared popover now owns the summary. It resolves the registry key to a
-    # display name, renders that value through the locale template, and refreshes
-    # from the toggle handler so the visible route never lags the user's choice.
-    summary_block = capture_source.split(
-        "function updateVoiceRecognitionUi() {", 1
-    )[1].split("function onVoiceLifecycleChanged()", 1)[0]
-    assert "'microphone.independentAsrSummary'" in summary_block
-    assert "{ provider: provider }" in summary_block
-    assert "'microphone.voiceRecognitionDisabled'" in summary_block
-    assert "provider: S.independentAsrProvider" not in summary_block
-
-    change_handler = capture_source.split(
-        "var asrToggle = createVoiceSettingToggle(", 1
-    )[1].split("var voicePanelId", 1)[0]
-    assert "updateVoiceRecognitionUi();" in change_handler
+    # The voice panel's recognition row (and its provider summary) was removed;
+    # the toggle lives in the settings window now. Nothing in
+    # the capture module may still render the raw registry key as a provider name.
+    assert "updateVoiceRecognitionUi" not in capture_source
+    assert "provider: S.independentAsrProvider" not in capture_source
 
 
 def test_provider_names_cover_asr_registry_keys_in_all_locales():
@@ -269,8 +259,8 @@ def test_failure_paths_keep_status_provided_asr_provider():
 def test_status_fanout_comment_states_the_real_delivery_contract():
     # An earlier round shipped a comment claiming status "fans out to every
     # window". It does not: send_status targets the manager's current socket,
-    # and sync_message_queue feeds the monitor process on a port no app window
-    # connects to. The fix routes mic control-plane codes to the lease holder
+    # and sync_message_queue feeds cross_server (memory ingest / turn checks)
+    # rather than app WebSocket connections. The fix routes mic control-plane codes to the lease holder
     # instead, and the comment must say so or the next reader repeats the
     # mistake.
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")

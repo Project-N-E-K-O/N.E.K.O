@@ -189,19 +189,28 @@ def _encode_for_storage(raw: bytes) -> bytes:
 
 def _is_allowed_snapshot_relpath(relpath: str) -> bool:
     """Validate a posix relative path stored in ``meta.json['files']``."""
+    from memory.archive_shards import is_fact_archive_relative
+
     if not isinstance(relpath, str) or not relpath or "\\" in relpath or relpath.startswith("/"):
         return False
     if relpath in _SNAPSHOT_FILES:
+        return True
+    if is_fact_archive_relative(relpath):
         return True
     return cold_store.is_managed_relative(relpath)
 
 
 def _collect_managed_relpaths(char_dir: Path) -> list[str]:
-    """Return all currently existing managed flat files and cold archive shard files."""
+    """Return all currently existing managed flat files and archive shard files."""
+    from memory.archive_shards import fact_archive_shard_relatives, is_fact_archive_relative
+
     relpaths: list[str] = []
     for fname in _SNAPSHOT_FILES:
         if (char_dir / fname).is_file():
             relpaths.append(fname)
+    for rel in sorted(fact_archive_shard_relatives(str(char_dir))):
+        if is_fact_archive_relative(rel) and (char_dir / rel).is_file():
+            relpaths.append(rel)
     for rel in sorted(cold_store.shard_relatives(str(char_dir))):
         if cold_store.is_managed_relative(rel) and (char_dir / rel).is_file():
             relpaths.append(rel)
@@ -944,7 +953,12 @@ def _rebuild_fact_index_sync(character_name: str, char_dir: Path, fact_store) ->
     if time_indexed is None or not callable(getattr(time_indexed, "rebuild_fact_index", None)):
         return
     raw = _read_json_safe(char_dir / "facts.json", [])
-    archived = _read_json_safe(char_dir / "facts_archive.json", [])
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    archived = read_fact_archive_sync(
+        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+    )
     time_indexed.rebuild_fact_index(
         character_name,
         [*(raw if isinstance(raw, list) else []), *(archived if isinstance(archived, list) else [])],
@@ -1464,8 +1478,14 @@ async def arestore_snapshot(
                         _read_json_safe, resolved_dir / character_name / "facts.json", [],
                     )
                     restored_facts = raw if isinstance(raw, list) else []
+                    from memory.archive_shards import read_fact_archive_sync
+                    from memory.facts._shared import _fact_scoped_identity
+
                     archived_raw = await asyncio.to_thread(
-                        _read_json_safe, resolved_dir / character_name / "facts_archive.json", [],
+                        read_fact_archive_sync,
+                        str(resolved_dir / character_name),
+                        strict=False,
+                        identity_fn=_fact_scoped_identity,
                     )
                     restored_archive = archived_raw if isinstance(archived_raw, list) else []
                     await time_indexed.arebuild_fact_index(

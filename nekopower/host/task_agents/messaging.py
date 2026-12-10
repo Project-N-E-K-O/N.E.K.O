@@ -34,7 +34,7 @@ from nekopower.host.ledger import (
     SessionRow,
     WakeRequest,
 )
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME
+from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision
 from nekopower.host.runtimes import RUNTIME_DSH
 from .types import (
@@ -45,6 +45,7 @@ from .types import (
     _ASK_NOT_ASKED_REASON,
     _CLOSING_RETRY_SECONDS,
     _ADDRESSED_KINDS,
+    _NOTE_TARGET_KINDS,
     _SESSION_ENDED_REASON,
     _NO_PLACE_REASON,
     _STILL_WORKING,
@@ -306,6 +307,8 @@ class MessagingMixin:
             return
         # Taken, so it is not refused any more.
         _not_refused(session, number)
+        # And its session starts again: what waits for it is filed for without a pause.
+        self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
             # The text that tells it of a change of its preset is in its conversation: it knows
             # itself as that preset from here on, whatever becomes of the run that took it.
@@ -430,6 +433,14 @@ class MessagingMixin:
         if not took:
             # It took no note: nobody waits to hear of it.
             return
+        if not said.strip() and as_told is None:
+            # It ended with a report and no words after it, in a worktree: what it reported is
+            # kept while what it changed is landed (``_dones``), and is not on the commission
+            # yet. That is what the turn ended on, and what whoever waits to hear of it is told.
+            landing = self._dones.get(commission_id)
+            if landing is not None:
+                said = self._summary(landing.text)
+
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text
             # that is said to be taken after it. The commission is not
@@ -826,12 +837,126 @@ class MessagingMixin:
             # Only a note has a commission filed for it.
             await self._ledger.wakes_void(ids, COMMISSION_OVER_REASON)
             return Handover("dropped")
-        if target.kind not in _ADDRESSED_KINDS or target.status == "cleared":
+        if target.kind not in _NOTE_TARGET_KINDS or target.status == "cleared":
             reason = (
-                "its session's record was removed" if target.kind in _ADDRESSED_KINDS else "its session is a helper's"
+                "its session's record was removed" if target.kind in _NOTE_TARGET_KINDS else "its session is a helper's"
             )
             await self._ledger.wakes_void(ids, reason)
+            delivered_cache: dict[int, str] | None = getattr(self, "_delivered_dialogue_wakes", None)
+            if delivered_cache:
+                for wid in ids:
+                    delivered_cache.pop(wid, None)
             return Handover("dropped")
+
+        if target.kind == "dialogue":
+            # Deliver cross-session notes to a 1:1 Messenger dialogue session via one bounded
+            # silent turn (no coding commission created, no task HUD card).
+            delivered_wakes: dict[int, str] | None = getattr(self, "_delivered_dialogue_wakes", None)
+            if delivered_wakes is None:
+                delivered_wakes = {}
+                self._delivered_dialogue_wakes = delivered_wakes
+
+            async def _complete_dialogue_wakes(done_ids: list[int]) -> bool:
+                try:
+                    await self._ledger.wakes_complete_dialogue(done_ids, session_id=target.id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - hold and retry ledger completion without re-delivering
+                    logger.warning(
+                        "marking delivered dialogue note wakes complete for session %s failed",
+                        target.id,
+                        exc_info=True,
+                    )
+                    return False
+                for wid in done_ids:
+                    delivered_wakes.pop(wid, None)
+                return True
+
+            # Complete any wakes whose notes were already delivered in an earlier attempt
+            # where ``wakes_complete_dialogue`` failed or was cancelled — never re-deliver them.
+            already_delivered_ids = [
+                wake.id for wake in wakes if delivered_wakes.get(wake.id) == target.id
+            ]
+            if already_delivered_ids:
+                if not await _complete_dialogue_wakes(already_delivered_ids):
+                    return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            already_delivered_set = set(already_delivered_ids)
+            remaining_wakes = [wake for wake in wakes if wake.id not in already_delivered_set]
+            if not remaining_wakes:
+                return Handover("handed")
+            remaining_ids = [wake.id for wake in remaining_wakes]
+            remaining_notes = [
+                messages[wake.id]
+                for wake in remaining_wakes
+                if wake.id in messages and messages[wake.id].kind == "note"
+            ]
+            if not remaining_notes:
+                await self._ledger.wakes_void(remaining_ids, COMMISSION_OVER_REASON)
+                return Handover("dropped")
+
+            deliver = getattr(self, "_deliver_dialogue_note", None)
+            if not callable(deliver):
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            if still_wanted is not None and not still_wanted():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            if not self._is_switched_on():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            from config.nekopower_settings import DIALOGUE_PROMPT_TEXT_MAX_TOKENS
+            from utils.tokenize import acount_tokens
+
+            framed_parts: list[str] = []
+            batch_ids: list[int] = []
+            batch_notes: list[Any] = []
+            used_tokens = 0
+            for wake in remaining_wakes:
+                note = messages.get(wake.id)
+                if note is None or note.kind != "note":
+                    continue
+                part = await self._framed_note(note, target.lanlan_name, answerable=False)
+                part_tokens = await acount_tokens(part) if part else 0
+                sep_tokens = 2 if framed_parts else 0
+                if batch_ids and (used_tokens + sep_tokens + part_tokens) > DIALOGUE_PROMPT_TEXT_MAX_TOKENS:
+                    # Leave remaining notes pending for the next wake pass instead of truncating them away.
+                    break
+                batch_ids.append(wake.id)
+                batch_notes.append(note)
+                if part:
+                    framed_parts.append(part)
+                    used_tokens += sep_tokens + part_tokens
+            if not batch_ids:
+                await self._ledger.wakes_void(remaining_ids, COMMISSION_OVER_REASON)
+                return Handover("dropped")
+            framed_body = "\n\n".join(framed_parts)
+            # Re-check stop/switch state right before delivery (no await between here and deliver).
+            if (still_wanted is not None and not still_wanted()) or not self._is_switched_on():
+                return Handover("held", WAKE_HELD_RETRY_SECONDS)
+            try:
+                outcome = await deliver(target, framed_body, batch_notes)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - hold and retry with backoff on transient dialogue delivery error
+                logger.warning("delivering cross-session note to dialogue session %s failed", target.id, exc_info=True)
+                outcome = "transient:exception"
+            if outcome is True or outcome == "delivered":
+                for wid in batch_ids:
+                    delivered_wakes[wid] = target.id
+                while len(delivered_wakes) > 1024:
+                    delivered_wakes.pop(next(iter(delivered_wakes)), None)
+                if not await _complete_dialogue_wakes(batch_ids):
+                    return Handover("held", WAKE_HELD_RETRY_SECONDS)
+                if len(batch_ids) < len(remaining_wakes):
+                    # Schedule an immediate follow-up wake pass for notes deferred by the
+                    # token budget so SessionWakes.flush() never exits with due notes stranded.
+                    waker = getattr(self, "_waker", None)
+                    if waker is not None and callable(getattr(waker, "kick", None)):
+                        waker.kick()
+                    return Handover("held", 0.05)
+                return Handover("handed")
+            if isinstance(outcome, str) and outcome.startswith("permanent:"):
+                reason = outcome.partition(":")[2] or "dialogue_target_unavailable"
+                await self._ledger.wakes_void(batch_ids, reason)
+                return Handover("dropped")
+            return Handover("held", WAKE_HELD_RETRY_SECONDS)
 
         def stopped() -> bool:
             return still_wanted is not None and not still_wanted()
@@ -839,6 +964,11 @@ class MessagingMixin:
         if stopped():
             # A stop of everything is dropping these this moment.
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed a moment ago, and what it was to bring waits again: not filed
+            # anew at once (``_start_failed``). Before a request is counted for it.
+            return Handover("held", wait)
         counted_for = self._session_mark(target.id)
         held = await self._may_start(target.id, mark=counted_for, session=target)
         if held is not None:
@@ -878,6 +1008,12 @@ class MessagingMixin:
             # Switched off while this waited: nothing is filed now. (The
             # request counted for the session stays counted, for then.)
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed while this waited (a commission of the user's, say): nothing
+            # is filed now. (The request counted for the session stays counted, for then. One
+            # that fails while the write below is under way is not seen here.)
+            return Handover("held", wait)
         # Filed and given its notes together, or not at all: a commission
         # without its notes would wait for nobody, and the notes would have
         # another one filed for them.
@@ -1119,6 +1255,28 @@ class MessagingMixin:
             # reading there has forbidden this too.
             raise RuntimeError(DENIED_BY_SETTINGS)
         target = await self._session_named(str(payload.get("session") or ""))
+        if target.kind == "dialogue":
+            raise RuntimeError("read_session cannot read private dialogue sessions")
+        if target.kind == "fork":
+            # Walk forked_from ancestors so dialogue transcripts cannot be read through a
+            # fork copy (fail closed if a fork's ancestor chain is missing or cyclic).
+            cursor = target
+            visited: set[str] = {cursor.id}
+            for _ in range(16):
+                parent_sid = str(getattr(cursor, "forked_from", "") or "").strip()
+                if not parent_sid:
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                if parent_sid in visited:
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                visited.add(parent_sid)
+                ancestor = await self._ledger.get_session(parent_sid)
+                if ancestor is None or ancestor.kind == "dialogue":
+                    raise RuntimeError("read_session cannot read private dialogue sessions")
+                if ancestor.kind != "fork":
+                    break
+                cursor = ancestor
+            else:
+                raise RuntimeError("read_session cannot read private dialogue sessions")
         if action is not None:
             action.require()
             action.record.scope_ref = target.id
@@ -1151,7 +1309,28 @@ class MessagingMixin:
                     lines.append(f"Review: {review.content.strip()}")
                 blocks.append("\n".join(lines))
             body = truncate_to_tokens("\n\n".join(blocks), settings.SESSION_RESULTS_MAX_TOKENS)
-            return {"text": await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")}
+            text = await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")
+
+            def worked_in() -> str:
+                # Where its files are, where there is such a directory: none of one whose
+                # directory is gone.
+                workdir = self._workdir_of(target, self._session_dir_of(target))
+                return str(workdir) if workdir.is_dir() else ""
+
+            where = ""
+            if blocks:
+                # (Not of a session nothing was worked on in: there is nothing of its to open.)
+                try:
+                    where = await asyncio.to_thread(worked_in)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the results are told all the same, without where its files are
+                    logger.warning("finding where session %s worked failed; its results are told without it", target.id, exc_info=True)
+            if where and _task_agents_facade._said_in_one_line(where):
+                # In the host's own words, after the frame: what came of a commission names
+                # its files without saying where they lie.
+                text += "\n" + words.RECORD_RESULTS_WHERE.format(workdir=where)
+            return {"text": text}
 
         def place() -> Any:
             # Where what was said is, and whether the built-in runtime keeps it there.
@@ -1195,6 +1374,24 @@ class MessagingMixin:
         )
         return {"text": await framed(of, stretch.text) + "\n" + tail}
 
+    async def _governed_count_limit(self, limit_key: str, default: int) -> int:
+        """Return the effective global value of a registered count limit, at least 1.
+
+        Reads ``default`` plus the active temporary ``limit_bonuses`` from
+        governance. Without governance, or when reading it fails, ``default``
+        holds: a governance fault never blocks what ran before limits could
+        be raised. With governance, the base is the default the limit was
+        registered with (``LIMIT_REGISTRY``), not ``default``.
+        """
+        governance = getattr(self, "_governance", None)
+        if governance is None or not callable(getattr(governance, "effective_limit", None)):
+            return max(1, int(default))
+        try:
+            return max(1, int(await governance.effective_limit(limit_key, scope_key="global")))
+        except Exception:  # noqa: BLE001 - fall back to the static default
+            logger.debug("reading the effective %s failed; using the default", limit_key, exc_info=True)
+            return max(1, int(default))
+
     async def _cb_session_send(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any]:
@@ -1211,7 +1408,38 @@ class MessagingMixin:
         available, _reason = await self.available(await self._ledger.get_session(caller.session_id))
         if not available:
             raise RuntimeError(refusals["switched_off"])
-        target = await self._session_named(str(payload.get("to") or ""))
+        raw_to = str(payload.get("to") or "").strip()
+        if raw_to.lower() == "main":
+            from config.prompts.prompts_messenger import detect_sensitive_note_line
+
+            if action is not None:
+                action.require()
+                action.record.scope_ref = "main"
+            body = str(payload.get("message") or "").strip()
+            if not body:
+                raise RuntimeError("message to main must not be empty")
+            tokens = await acount_tokens(body)
+            if tokens > settings.SESSION_MESSAGE_MAX_TOKENS:
+                raise RuntimeError(refusals["too_long"].format(tokens=tokens, limit=settings.SESSION_MESSAGE_MAX_TOKENS))
+            depth = int(caller.chain_depth or 0) + 1
+            if depth > settings.SESSION_MESSAGE_MAX_DEPTH:
+                raise RuntimeError(refusals["too_deep"])
+            secret_hit = detect_sensitive_note_line(body)
+            if secret_hit is not None:
+                raise RuntimeError(f"message to main rejected by L0 safety filter ({secret_hit})")
+            caller_sess = await self._ledger.get_session(caller.session_id) if caller.session_id else None
+            label = caller_sess.name if caller_sess is not None else (caller.title or caller.id)
+            if action is not None:
+                action.require()
+            await self._ledger.enqueue_owner_inbox(
+                caller.lanlan_name,
+                body,
+                source_kind="session_note",
+                source_channel=str(caller.session_id or caller.id),
+                source_label=label,
+            )
+            return {"message": "Queued note for the main session's next proactive turn."}
+        target = await self._session_named(raw_to)
         # What is written is worked on in the other session, by its own model.
         available, _reason = await self.available(target)
         if not available:
@@ -1223,11 +1451,25 @@ class MessagingMixin:
             raise RuntimeError(refusals["self"])
         if target.kind == "fork":
             raise RuntimeError(refusals["fork"].format(name=target.name))
-        if target.kind not in _ADDRESSED_KINDS:
+        if target.kind not in _NOTE_TARGET_KINDS:
             raise RuntimeError(refusals["child"].format(name=target.name))
+        if target.kind == "dialogue":
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted_dlg = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted_dlg:
+                raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
+            if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
+                raise RuntimeError("message_session to dialogue requires matching character")
+            if bool(payload.get("notify_when_done")):
+                raise RuntimeError("message_session to dialogue does not support notify_when_done")
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
@@ -1238,6 +1480,9 @@ class MessagingMixin:
         depth = int(caller.chain_depth or 0) + 1
         if depth > settings.SESSION_MESSAGE_MAX_DEPTH:
             raise RuntimeError(refusals["too_deep"])
+        # Read before the look at ``stopping`` below, which must have nothing
+        # awaited between it and the write.
+        per_hour = await self._governed_count_limit("session_messages_per_hour", settings.SESSION_MESSAGES_PER_HOUR)
         notify = bool(payload.get("notify_when_done"))
         if getattr(self._waker, "stopping", False):
             # Everything is being stopped, the caller with it. What it writes
@@ -1249,6 +1494,8 @@ class MessagingMixin:
             raise RuntimeError(refusals["over"])
         if action is not None:
             action.require()
+        if target.kind == "dialogue" and self._is_externally_tainted(caller):
+            raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
         message, refusal, wait = await self._ledger.message_add(
             from_session=str(caller.session_id),
             from_commission=caller.id,
@@ -1259,18 +1506,22 @@ class MessagingMixin:
             notice_after=settings.SESSION_NOTICE_WAIT_SECONDS,
             limits=MessageLimits(
                 target_interval=settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS,
-                per_hour=settings.SESSION_MESSAGES_PER_HOUR,
+                per_hour=per_hour,
                 queue_max=settings.SESSION_MESSAGE_QUEUE_MAX,
                 dedup_seconds=settings.SESSION_MESSAGE_DEDUP_SECONDS,
             ),
+            forbid_tainted_sender=(target.kind == "dialogue"),
+            require_target=True,
         )
         if message is None:
+            if refusal == "tainted":
+                raise RuntimeError("message_session to dialogue is forbidden for T2 or externally tainted sessions")
             raise RuntimeError(
                 refusals[refusal].format(
                     name=target.name,
                     wait=math.ceil(wait),
                     interval=round(settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS),
-                    limit=settings.SESSION_MESSAGES_PER_HOUR,
+                    limit=per_hour,
                 )
             )
         # (Whoever hands notes over is told by the ledger that one was
@@ -1323,6 +1574,230 @@ class MessagingMixin:
             said += words.WAKE_SET_CAPPED.format(days=round(settings.WAKE_MAX_DELAY_SECONDS / 86400))
         return {"message": said}
 
+    async def _cb_session_cron(
+        self,
+        session_id: str,
+        payload: dict[str, Any],
+        action: _SessionAction | None = None,
+        *,
+        ahead: bool = False,
+    ) -> dict[str, Any]:
+        """List, create, update, or delete persisted scheduled cron jobs on behalf of a task agent."""
+        from config.nekopower_settings import (
+            CRON_MAX_JOBS,
+            CRON_PROMPT_MAX_TOKENS,
+            GATEWAY_CLEARED_CALL_SECONDS,
+        )
+        from nekopower.host.cron import CronExpressionError, DELIVERIES, validate_schedule
+        from nekopower.host.paths import DEFAULT_PROJECT
+        from nekopower.host.permissions import CRON_SCHEDULE, DENIED_BY_USER
+        from nekopower.runtime.tools.host_tools import normalize_cron_tool_args
+        from utils.tokenize import atruncate_to_tokens
+
+        caller = await self._caller(session_id)
+        if action is not None:
+            action.require()
+            action.record.scope_ref = caller.session_id
+        if caller.parent_id is not None:
+            raise RuntimeError("only top-level sessions may manage scheduled cron tasks")
+        if self._cron is None:
+            raise RuntimeError("scheduled cron tasks are not available in this host")
+
+        try:
+            payload = normalize_cron_tool_args(payload)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from None
+        op = payload["action"]
+
+        if op == "list":
+            jobs = await self._cron.list_jobs(lanlan_name=caller.lanlan_name or None)
+            if action is not None:
+                action.require()
+            if not jobs:
+                return {"message": "No scheduled cron tasks are configured."}
+            lines = []
+            for job in jobs:
+                state = "enabled" if job.enabled else "disabled"
+                kind = "recurring" if job.recurring else "one-shot"
+                proj = f", project={job.project}" if job.project else ""
+                nxt = f", next={_clock_time(job.next_run_at)}" if job.next_run_at else ""
+                lines.append(
+                    f"- {job.id}: {job.name} [{state}, {kind}, schedule={job.schedule!r}, delivery={job.delivery}{proj}{nxt}]"
+                )
+            return {"message": "\n".join(lines)}
+
+        summary = ""
+        changes: dict[str, Any] = {}
+        target_job_id = str(payload.get("job_id") or "").strip()
+
+        if op == "create":
+            name = " ".join(str(payload.get("name") or "").split())[:120]
+            schedule = str(payload.get("schedule") or "").strip()
+            prompt = str(payload.get("prompt") or "").strip()
+            recurring = payload.get("recurring", True)
+            if not isinstance(recurring, bool):
+                raise RuntimeError("recurring must be a boolean")
+            if not name or not schedule or not prompt:
+                raise RuntimeError("create requires non-empty name, schedule, and prompt")
+            if await atruncate_to_tokens(prompt, CRON_PROMPT_MAX_TOKENS) != prompt:
+                raise RuntimeError(
+                    f"prompt exceeds the {CRON_PROMPT_MAX_TOKENS}-token limit; shorten it before scheduling"
+                )
+            delivery = str(payload.get("delivery") or "passive").strip()
+            if delivery not in DELIVERIES:
+                raise RuntimeError(f"delivery must be one of: {', '.join(DELIVERIES)}")
+            try:
+                clean_schedule = validate_schedule(schedule, recurring=recurring)
+            except CronExpressionError as exc:
+                raise RuntimeError(f"invalid schedule: {exc}") from None
+            if await self._ledger.cron_count() >= CRON_MAX_JOBS:
+                raise RuntimeError(f"cannot create more than {CRON_MAX_JOBS} scheduled tasks")
+            if "project" in payload:
+                raw_project = str(payload.get("project") or "").strip()
+                project = raw_project if raw_project and raw_project != DEFAULT_PROJECT else None
+            else:
+                project = caller.project if caller.project and caller.project != DEFAULT_PROJECT else None
+            changes = {
+                "name": name,
+                "schedule": clean_schedule,
+                "prompt": prompt,
+                "lanlan_name": caller.lanlan_name,
+                "recurring": recurring,
+                "project": project,
+                "delivery": delivery,
+                "enabled": bool(payload.get("enabled", True)),
+                "catch_up": bool(payload.get("catch_up", True)),
+                "no_expiry": bool(payload.get("no_expiry", False)),
+            }
+            summary = f'create "{name}" ({clean_schedule})'
+        else:
+            if not target_job_id:
+                raise RuntimeError(f"{op} requires job_id")
+            existing = await self._cron.get_job(target_job_id)
+            if existing is None or (caller.lanlan_name and existing.lanlan_name and existing.lanlan_name != caller.lanlan_name):
+                raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+            if op == "update":
+                next_recurring = existing.recurring
+                if "recurring" in payload:
+                    if not isinstance(payload["recurring"], bool):
+                        raise RuntimeError("recurring must be a boolean")
+                    next_recurring = payload["recurring"]
+                    changes["recurring"] = next_recurring
+                if "name" in payload:
+                    clean_name = " ".join(str(payload["name"] or "").split())[:120]
+                    if not clean_name:
+                        raise RuntimeError("name must be non-empty")
+                    changes["name"] = clean_name
+                if "prompt" in payload:
+                    clean_prompt = str(payload["prompt"] or "").strip()
+                    if not clean_prompt:
+                        raise RuntimeError("prompt must be non-empty")
+                    if await atruncate_to_tokens(clean_prompt, CRON_PROMPT_MAX_TOKENS) != clean_prompt:
+                        raise RuntimeError(
+                            f"prompt exceeds the {CRON_PROMPT_MAX_TOKENS}-token limit; shorten it before scheduling"
+                        )
+                    changes["prompt"] = clean_prompt
+                if "schedule" in payload:
+                    sched = str(payload["schedule"] or "").strip()
+                    try:
+                        changes["schedule"] = validate_schedule(sched, recurring=next_recurring)
+                    except CronExpressionError as exc:
+                        raise RuntimeError(f"invalid schedule: {exc}") from None
+                elif "recurring" in payload:
+                    try:
+                        validate_schedule(existing.schedule, recurring=next_recurring)
+                    except CronExpressionError as exc:
+                        raise RuntimeError(f"existing schedule is incompatible with recurring={next_recurring}: {exc}") from None
+                if "delivery" in payload:
+                    delivery = str(payload["delivery"] or "").strip()
+                    if delivery not in DELIVERIES:
+                        raise RuntimeError(f"delivery must be one of: {', '.join(DELIVERIES)}")
+                    changes["delivery"] = delivery
+                if "project" in payload:
+                    raw_project = str(payload.get("project") or "").strip()
+                    changes["project"] = raw_project if raw_project and raw_project != DEFAULT_PROJECT else None
+                for flag in ("enabled", "catch_up", "no_expiry"):
+                    if flag in payload:
+                        if not isinstance(payload[flag], bool):
+                            raise RuntimeError(f"{flag} must be a boolean")
+                        changes[flag] = payload[flag]
+                if not changes:
+                    raise RuntimeError("update requires at least one field to change")
+                summary = f'update "{existing.name}" ({target_job_id})'
+            else:
+                summary = f'delete "{existing.name}" ({target_job_id})'
+
+        # Show every security-relevant field before approval (prompt, target project, schedule,
+        # delivery, flags) and canonically bind them to the pre-clearance ruling so overlapping
+        # or altered calls can never reuse an earlier approval.
+        spec_lines = [f"action: {op}"]
+        if op == "create":
+            spec_lines.extend([
+                f"name: {changes['name']}",
+                f"schedule: {changes['schedule']} (recurring={changes['recurring']})",
+                f"project: {changes['project'] or DEFAULT_PROJECT}",
+                f"delivery: {changes['delivery']}",
+                f"flags: enabled={changes['enabled']}, catch_up={changes['catch_up']}, no_expiry={changes['no_expiry']}",
+                f"prompt: {changes['prompt']}",
+            ])
+        elif op == "update":
+            spec_lines.append(f'job: {target_job_id} ("{existing.name}")')
+            for key in sorted(changes):
+                spec_lines.append(f"{key}: {changes[key]!r}")
+        else:
+            spec_lines.append(f'job: {target_job_id} ("{existing.name}")')
+
+        detail = {"tool": "cron", "title": summary, "command": "\n".join(spec_lines)}
+        existing_fp = (
+            (
+                existing.prompt,
+                existing.schedule,
+                existing.recurring,
+                existing.project,
+                existing.delivery,
+            )
+            if op == "update" and existing is not None
+            else None
+        )
+        ruling_key = (op, target_job_id, existing_fp, tuple(sorted(changes.items())))
+        ruled = self._cron_rulings.pop(caller.id, None) if not ahead else None
+        if ruled is not None and ruled[0] == ruling_key and asyncio.get_running_loop().time() <= ruled[2]:
+            decision = ruled[1]
+        else:
+            decision = await self._permissions.ask_each_time(caller.id, CRON_SCHEDULE, detail=detail)
+            if ahead:
+                if caller.id in self._sessions:
+                    until = asyncio.get_running_loop().time() + GATEWAY_CLEARED_CALL_SECONDS
+                    self._cron_rulings[caller.id] = (ruling_key, decision, until)
+                return {"message": ""}
+        if not decision.allow:
+            raise RuntimeError(decision.reason or DENIED_BY_USER)
+        if action is not None:
+            action.require()
+
+        if op == "create":
+            try:
+                job = await self._cron.create_job(**changes)
+            except (CronExpressionError, ValueError) as exc:
+                raise RuntimeError(f"failed to create scheduled task: {exc}") from None
+            nxt = f", next run at {_clock_time(job.next_run_at)}" if job.next_run_at else ""
+            return {"message": f'Created scheduled task "{job.name}" (id={job.id}, schedule={job.schedule!r}{nxt}).'}
+        if op == "update":
+            update_kwargs = dict(changes)
+            try:
+                updated = await self._cron.update_job(target_job_id, **update_kwargs)
+            except (CronExpressionError, ValueError) as exc:
+                raise RuntimeError(f"failed to update scheduled task: {exc}") from None
+            if updated is None:
+                raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+            nxt = f", next run at {_clock_time(updated.next_run_at)}" if updated.next_run_at else ""
+            state = "enabled" if updated.enabled else "disabled"
+            return {"message": f'Updated scheduled task "{updated.name}" (id={updated.id}, {state}, schedule={updated.schedule!r}{nxt}).'}
+        deleted = await self._cron.delete_job(target_job_id)
+        if not deleted:
+            raise RuntimeError(f"no scheduled task found with id {target_job_id!r}")
+        return {"message": f"Deleted scheduled task {target_job_id}."}
+
     async def _cb_session_ask(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any]:
@@ -1360,7 +1835,78 @@ class MessagingMixin:
         available, _reason = await self.available(await self._ledger.get_session(caller.session_id))
         if not available:
             raise RuntimeError(refusals["switched_off"])
-        target = await self._session_named(str(payload.get("session") or ""))
+        raw_target = str(payload.get("session") or "").strip()
+        if raw_target.lower() == "main":
+            # Direction Matrix (§4.2 B — non-raisable hard boundary):
+            # Only T0/T1 untainted sessions may ask the main session via body-side side_answer.
+            # T2 or externally tainted sessions are ALWAYS hard-denied.
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted:
+                raise RuntimeError("ask_session to main is forbidden for T2 or externally tainted sessions")
+            if action is not None:
+                action.require()
+                action.record.scope_ref = "main"
+            question = str(payload.get("question") or "").strip()
+            if not question:
+                raise RuntimeError("question for main session must not be empty")
+            tokens = await acount_tokens(question)
+            if tokens > settings.SESSION_MESSAGE_MAX_TOKENS:
+                raise RuntimeError(refusals["too_long"].format(tokens=tokens, limit=settings.SESSION_MESSAGE_MAX_TOKENS))
+            if self._memory_bridge is None:
+                raise RuntimeError("main session side-answer bridge is unavailable")
+            max_per_hour = int(settings.MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR)
+            if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                try:
+                    max_per_hour = max(
+                        1,
+                        int(await self._governance.effective_limit("side_answer_max_per_hour", scope_key="global")),
+                    )
+                except Exception:  # noqa: BLE001 - fall back to static default
+                    pass
+            msg_id, refusal, wait = await self._ledger.side_answer_record_and_check(
+                from_session=str(caller.session_id or caller.id),
+                from_commission=caller.id,
+                question=question,
+                max_per_hour=max_per_hour,
+            )
+            if msg_id is None:
+                raise RuntimeError(
+                    f"main session side-answer rate limit reached ({max_per_hour}/h); retry in {math.ceil(wait)}s"
+                )
+            caller_sess = await self._ledger.get_session(caller.session_id) if caller.session_id else None
+            caller_label = caller_sess.name if caller_sess is not None else (caller.title or caller.id)
+            res = await self._memory_bridge.ask_main_side_answer(
+                caller.lanlan_name,
+                question=question,
+                caller_label=caller_label,
+                language=caller.lang,
+            )
+            if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                raise RuntimeError(f"main session side-answer unavailable ({reason})")
+            # Re-verify live taint and grant authorization right before releasing the main
+            # session's answer: concurrent external tool returns or permission revocations
+            # during the side-answer await must block delivery.
+            tainted_now = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if tainted_now:
+                if action is not None:
+                    action.record.status, action.record.reason = "denied", "tainted_before_delivery"
+                raise RuntimeError("ask_session to main is forbidden for T2 or externally tainted sessions")
+            if action is not None:
+                action.require()
+            import secrets
+
+            nonce = secrets.token_hex(8)
+            intro = words.SESSION_RECORD_FRAME.format(
+                name="main",
+                whose=words.SESSION_WHOSE.format(lanlan_name=caller.lanlan_name),
+                what="side-answer",
+                nonce=nonce,
+            )
+            return {"message": words.frame(intro, str(res["answer"]).strip(), nonce)}
+
+        target = await self._session_named(raw_target)
         # A copy of the other session answers, by that session's model.
         available, _reason = await self.available(target)
         if not available:
@@ -1370,18 +1916,45 @@ class MessagingMixin:
             action.record.scope_ref = target.id
         if target.id == caller.session_id:
             raise RuntimeError(refusals["self"])
-        if target.kind not in _ADDRESSED_KINDS:
+        if target.kind not in _NOTE_TARGET_KINDS:
             raise RuntimeError(refusals["child"].format(name=target.name))
+        if target.kind == "dialogue":
+            origin_tier = str(getattr(caller, "origin_trust_tier", "T0") or "T0")
+            tainted_dlg = self._is_externally_tainted(caller) or await self._ledger.commission_is_space_tainted(caller.id)
+            if origin_tier not in ("T0", "T1") or tainted_dlg:
+                raise RuntimeError("ask_session to dialogue is forbidden for T2 or externally tainted sessions")
+            if str(target.lanlan_name or "").strip() != str(caller.lanlan_name or "").strip():
+                raise RuntimeError("ask_session to dialogue requires matching character")
+            binding = await self._ledger.get_channel_binding_by_session(target.id)
+            if binding is None:
+                raise RuntimeError(
+                    "ask_session cannot target unbound or rotated-out dialogue sessions"
+                )
+            if binding.channel_kind.startswith("ext_") and binding.channel_kind.endswith("_dm"):
+                raise RuntimeError(
+                    "ask_session cannot target external DM sessions directly; use ask_participant_dm with consent"
+                )
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
         if target.runtime == RUNTIME_DSH:
             raise RuntimeError(refusals["dsh"].format(name=target.name))
-        if not await self._ledger.select(session_id=target.id, statuses=_STILL_WORKING, limit=1):
+        # Dialogue sessions run short bounded turns and stay closed on disk between turns:
+        # allow ForkCommand against closed dialogue sessions without requiring an active commission.
+        if target.kind != "dialogue" and not await self._ledger.select(
+            session_id=target.id, statuses=_STILL_WORKING, limit=1
+        ):
             raise RuntimeError(refusals["not_at_work"].format(name=target.name))
+        # The places read anew before they are looked at (``_read_limit``).
+        await self._read_limit()
         if self._closed or len(self._sessions) >= self.limit:
             # The copy would find no place to answer in: neither copied nor
             # counted. (A place taken while it is copied fails the question
@@ -1411,6 +1984,14 @@ class MessagingMixin:
             # removed. One that was not asked does not count against what
             # may be asked. Returns why it was not asked, as whoever asked
             # is told; nothing where it was handed over.
+            asks_per_hour = await self._governed_count_limit("session_asks_per_hour", settings.SESSION_ASKS_PER_HOUR)
+            # The ceiling of the copy is the one in force when it is asked, read here
+            # before the copy is made (which may take a minute).
+            copy_requests = (
+                None
+                if target.kind == "dialogue"
+                else await self._governed_count_limit("session_ask_max_requests", settings.SESSION_ASK_MAX_REQUESTS)
+            )
             if action is not None:
                 action.require()
             asked, refusal, wait = await self._ledger.ask_add(
@@ -1418,10 +1999,10 @@ class MessagingMixin:
                 from_commission=caller.id,
                 to_session=target.id,
                 body=question,
-                asks_per_hour=settings.SESSION_ASKS_PER_HOUR,
+                asks_per_hour=asks_per_hour,
             )
             if asked is None:
-                return refusals[refusal].format(name=target.name, wait=math.ceil(wait), limit=settings.SESSION_ASKS_PER_HOUR)
+                return refusals[refusal].format(name=target.name, wait=math.ceil(wait), limit=asks_per_hour)
 
             async def not_asked() -> None:
                 # Counted against nothing: it was not asked.
@@ -1439,6 +2020,44 @@ class MessagingMixin:
                     await not_asked()
                     return refusals["no_copy"].format(name=target.name, reason=str(exc))
                 copies.append(copy)
+                if target.kind == "dialogue":
+                    live_binding = await self._ledger.get_channel_binding_by_session(target.id)
+                    if live_binding is None or (
+                        live_binding.channel_kind.startswith("ext_")
+                        and live_binding.channel_kind.endswith("_dm")
+                    ):
+                        await not_asked()
+                        copies.remove(copy)
+                        await self._discard_copy(copy)
+                        return "ask_session cannot target unbound or rotated-out dialogue sessions"
+                ask_max_requests: int | None = None
+                if target.kind == "dialogue":
+                    dialogue_req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+                    if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                        from nekopower.host.channel_adapter import _channel_storage_key
+
+                        binding = await self._ledger.get_channel_binding_by_session(target.id)
+                        scope_key = (
+                            _channel_storage_key(
+                                binding.lanlan_name, binding.channel_kind, binding.session_key
+                            )
+                            if binding is not None
+                            else "global"
+                        )
+                        try:
+                            dialogue_req_cap = max(
+                                1,
+                                int(
+                                    await self._governance.effective_limit(
+                                        "dialogue_ask_max_requests", scope_key=scope_key
+                                    )
+                                ),
+                            )
+                        except Exception:  # noqa: BLE001 - fall back to static default
+                            pass
+                    ask_max_requests = dialogue_req_cap
+                elif copy_requests is not None:
+                    ask_max_requests = max(1, int(copy_requests))
                 async with self._naming_members:
                     # Read and filed with no other member of a team named
                     # between: one started at once would read the names
@@ -1465,12 +2084,18 @@ class MessagingMixin:
                         session_id=copy.id,
                         conversation_id=caller.conversation_id,
                         lang=caller.lang,
+                        ask_max_requests=ask_max_requests,
                     )
                 filed.append(child)
+                if ask_max_requests is not None:
+                    # Mirrored in memory for fast reads while persisted on the
+                    # commission row so a host restart still honours the cap.
+                    self._ask_dialogue_fork_max_requests[child.id] = ask_max_requests
                 # As for a task agent it starts (``_cb_subagent_start``):
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)
                 if current is None or current.status not in ("working", "waiting_user"):
+                    self._ask_dialogue_fork_max_requests.pop(child.id, None)
                     await self._ledger.transition(child.id, "cancelled", reason="its parent was stopped")
                     await self._discard_copy(copy)
                     await not_asked()
@@ -1491,6 +2116,7 @@ class MessagingMixin:
                 # ``submit`` as well (``_fail``, the way it is told of a
                 # question that fails later on), in the same words.
                 ended = await self._ledger.get(child.id)
+                self._ask_dialogue_fork_max_requests.pop(child.id, None)
                 await self._discard_copy(copy)
                 await not_asked()
                 why = ended.status_reason if ended is not None else ""
@@ -1498,6 +2124,8 @@ class MessagingMixin:
                     return refusals["no_place"].format(name=target.name)
                 return refusals["not_started"].format(name=target.name, reason=why)
             except BaseException:
+                for failed_child in filed:
+                    self._ask_dialogue_fork_max_requests.pop(failed_child.id, None)
                 if filed:
                     try:
                         # Ended the way any of its task agents ends: the one
@@ -1564,14 +2192,20 @@ class MessagingMixin:
                 logger.warning("the copy %s made for a question could not be removed; it is removed with old sessions", copy.id)
         finally:
             self.release_files(copy.id)
+            self._prune_idle_session_state(copy.id)
 
-    async def _asked_name(self, commission: Commission) -> str:
-        """Return the name of the session a copy answers for (``_cb_session_ask``)."""
+    async def _asked_source(self, commission: Commission) -> tuple[str, bool]:
+        """Return ``(name, from_dialogue)`` for the source session a copy answers for."""
         copy = await self._ledger.get_session(commission.session_id) if commission.session_id else None
         source = await self._ledger.get_session(copy.forked_from) if copy is not None and copy.forked_from else None
         if source is not None:
-            return source.name
-        return copy.name if copy is not None else commission.name or commission.id
+            return source.name, source.kind == "dialogue"
+        return (copy.name if copy is not None else commission.name or commission.id), False
+
+    async def _asked_name(self, commission: Commission) -> str:
+        """Return the name of the session a copy answers for (``_cb_session_ask``)."""
+        name, _from_dialogue = await self._asked_source(commission)
+        return name
 
     async def _rule_on_other_session(
         self, commission_id: str, path: str, *, writes: bool, names_only: bool = False, inside: bool = False
@@ -1623,7 +2257,25 @@ class MessagingMixin:
         from nekopower.runtime.snapshot import SYSTEM_FILE
 
         own = self._session_of.get(commission_id)
+        caller_comm: Commission | None = None
+        if own is None:
+            caller_comm = await self._ledger.get(commission_id)
+            own = caller_comm.session_id if caller_comm is not None and caller_comm.session_id else commission_id
         places = [item for item in await self._ledger.session_places() if item[0] != own]
+        caller_workdir: Path | None = None
+        if writes:
+            if caller_comm is None:
+                caller_comm = await self._ledger.get(commission_id)
+            if caller_comm is not None and caller_comm.workdir:
+                caller_workdir = Path(caller_comm.workdir)
+            else:
+                sess_key = own or (
+                    caller_comm.session_id if caller_comm is not None and caller_comm.session_id else commission_id
+                )
+                caller_sess = await self._ledger.get_session(sess_key)
+                if caller_sess is not None and caller_sess.workdir:
+                    caller_workdir = Path(caller_sess.workdir)
+        ad_hoc_root = self._paths.ad_hoc_tasks_root() if getattr(self, "_paths", None) is not None else None
         if not writes:
             # What another task agent changed in its git worktree is read as
             # what it left in any working directory. (Writes there are ruled
@@ -1631,10 +2283,11 @@ class MessagingMixin:
             places.extend(await self._tree_places(but=own))
         if not places:
             return None
-        kept_files = (TRANSCRIPT_NAME, SYSTEM_FILE, DSH_SESSION_NAME)
+        kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
 
-        def look() -> tuple[bool, bool, bool, bool, bool]:
+        def look() -> tuple[bool, bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,
+            # whether it is in another session's host-allocated ad-hoc task directory,
             # whether it is in another session's working directory,
             # whether it is one of the files a session keeps of itself,
             # whether it is a directory with such files somewhere in it,
@@ -1642,6 +2295,21 @@ class MessagingMixin:
             # file somewhere in it.
             target = Path(path)
             in_own = any(session_dir and is_inside(target, Path(session_dir)) for _id, _workdir, session_dir in places)
+            in_own_work = False
+            if writes and ad_hoc_root is not None:
+                ad_hoc_root_real = os.path.normcase(os.path.realpath(ad_hoc_root))
+                for _id, workdir, _session_dir in places:
+                    if not workdir:
+                        continue
+                    work_path = Path(workdir)
+                    if (
+                        is_inside(work_path, ad_hoc_root)
+                        and os.path.normcase(os.path.realpath(work_path)) != ad_hoc_root_real
+                        and is_inside(target, work_path)
+                        and (caller_workdir is None or not is_inside(caller_workdir, work_path))
+                    ):
+                        in_own_work = True
+                        break
             in_work = any(workdir and is_inside(target, Path(workdir)) for _id, workdir, _session_dir in places)
             record = False
             # A file with a second name (a hard link) may be a record under
@@ -1711,11 +2379,11 @@ class MessagingMixin:
                         name = os.path.normcase(os.path.basename(real))
                         apart.setdefault(name, set()).add((kept.st_dev, kept.st_ino))
                     aliased = _task_agents_facade._lies_in(target, twice, apart, SESSION_RECORD_ALIAS_SCAN_ENTRIES)
-            return in_own, in_work, record, holds, aliased
+            return in_own, in_own_work, in_work, record, holds, aliased
 
-        in_own, in_work, record, holds, aliased = await asyncio.to_thread(look)
+        in_own, in_own_work, in_work, record, holds, aliased = await asyncio.to_thread(look)
         if writes:
-            if in_own:
+            if in_own or in_own_work:
                 return {"allow": False, "reason": SESSION_WRITE_REFUSED}
             return {"allow": False, "reason": SESSION_RECORD_WRITE_REFUSED} if record else None
         if inside or (not in_own and not in_work):

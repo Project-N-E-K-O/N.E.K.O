@@ -61,7 +61,6 @@ AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/live2d_parameter_editor.html",
     PROJECT_ROOT / "templates/model_manager.html",
     PROJECT_ROOT / "templates/soccer_demo.html",
-    PROJECT_ROOT / "templates/viewer.html",
 )
 
 
@@ -782,6 +781,14 @@ def test_playground_preserves_physics_and_dragging_across_idle_tiers(page: Page)
     assert page.evaluate("session.released && !session.active && session.frame === 0 && session.bodies.size === 0 && session.pointerHandlers.length === 0")
 
 
+def _settle_playground_cat_with_clock(page: Page, max_steps: int = 80) -> None:
+    for _ in range(max_steps):
+        if page.evaluate("catBody.grounded && session.frame === 0"):
+            return
+        page.clock.run_for(200)
+    assert page.evaluate("catBody.grounded && session.frame === 0")
+
+
 @pytest.mark.parametrize(
     "initial_tier,pending_tier,active_tier",
     (("cat1", "cat2", "cat3"), ("cat2", "cat3", "cat1"), ("cat3", "cat1", "cat2")),
@@ -803,6 +810,8 @@ def test_playground_keeps_held_pointer_and_released_motion_across_idle_tiers(
     for part_name in AVATAR_UI_BUTTON_PART_NAMES:
         page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / part_name))
     page.add_script_tag(path=str(BACKENDS[0][2]))
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1"))
     page.evaluate("""() => {
         window.testTier = 'cat1';
         window.nekoAutoGoodbye = { getState: () => ({ visualTier: testTier }) };
@@ -817,12 +826,12 @@ def test_playground_keeps_held_pointer_and_released_motion_across_idle_tiers(
         window.catBody = session.bodies.get('cat');
         window.token = session.token;
     }""")
-    page.wait_for_function("catBody.grounded && session.frame === 0")
+    _settle_playground_cat_with_clock(page)
     page.evaluate("""tier => {
         window.testTier = tier;
         _applyNekoIdleReturnPresentation(cat, tier);
     }""", initial_tier)
-    page.wait_for_function("catBody.grounded && session.frame === 0")
+    _settle_playground_cat_with_clock(page)
 
     rect = page.locator("#live2d-btn-return").bounding_box()
     assert rect is not None
@@ -858,7 +867,9 @@ def test_playground_keeps_held_pointer_and_released_motion_across_idle_tiers(
     art = page.locator(".neko-idle-return-art")
     assert art.get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{pending_tier}.webp")
 
-    page.mouse.move(pointer_x + 60, pointer_y - 120, steps=4)
+    for step in range(1, 5):
+        page.clock.fast_forward(16)
+        page.mouse.move(pointer_x + 60 * step / 4, pointer_y - 120 * step / 4)
     assert page.evaluate("session.draggingBodyId === 'cat' && catBody.dragging")
     page.evaluate("""tier => {
         window.activeMotion = {x: catBody.x, y: catBody.y, vx: catBody.vx, vy: catBody.vy};
@@ -893,9 +904,10 @@ def test_playground_keeps_held_pointer_and_released_motion_across_idle_tiers(
         return session.active && !session.released && session.token === token
             && cat.__nekoIdleCat1PlaygroundDropState === session
             && session.bodies.get('cat') === catBody
+            && velocity.vx !== 0 && velocity.vy !== 0
             && catBody.vx === velocity.vx && catBody.vy === velocity.vy;
     }""", initial_tier)
-    page.wait_for_function("catBody.grounded && session.frame === 0")
+    _settle_playground_cat_with_clock(page)
     assert art.get_attribute("src").split("?", 1)[0].endswith(f"cat-idle-{initial_tier}.webp")
     assert page.evaluate("""() => session.active && !session.released && session.token === token
         && session.bodies.get('cat') === catBody
@@ -987,12 +999,14 @@ def test_playground_reentry_is_idempotent_and_disabling_restores_current_tier(
     playground_lifecycle_page: Page, tier: str
 ):
     page = playground_lifecycle_page
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1"))
     page.evaluate("setNekoIdleCatAudioEnabled(true)")
     assert page.evaluate("enterPlayground()") is True
     page.evaluate("window.nekoIdleCat1Playground.setGravityCatEnabled(true)")
-    page.wait_for_function("catBody.grounded && session.frame === 0")
+    _settle_playground_cat_with_clock(page)
     page.evaluate("changeTestTier", tier)
-    page.wait_for_function("catBody.grounded && session.frame === 0")
+    _settle_playground_cat_with_clock(page)
     assert page.evaluate("""() => {
         const token = session.token, bodies = session.bodies, handlers = session.pointerHandlers;
         const started = _startNekoIdleCat1PlaygroundDrop(cat, {}, {catOnly: true});
@@ -1020,7 +1034,8 @@ def test_playground_reentry_is_idempotent_and_disabling_restores_current_tier(
     assert result["tier"] == tier
     assert result["ambient"] is (tier == "cat1")
     assert result["sleepTier"] == ("none" if tier == "cat1" else tier)
-    page.wait_for_function("idle => art.getAttribute('src') === idle", arg=result["idle"], timeout=3000)
+    page.clock.run_for(page.evaluate("_NEKO_IDLE_RETURN_TRANSITION_MS"))
+    assert page.evaluate("idle => art.getAttribute('src') === idle", result["idle"])
     assert page.evaluate("lifecycleEvents") == [True, False]
 
 

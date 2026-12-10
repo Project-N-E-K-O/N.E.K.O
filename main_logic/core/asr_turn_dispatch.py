@@ -248,12 +248,13 @@ async def _prepare_core_voice_turn(
         )
 
     prepare = getattr(session_ref, "prepare_external_voice_turn", None)
-    arbiter = getattr(session_ref, "_response_arbiter", None)
+    bind_pause_guard = getattr(session_ref, "bind_external_turn_pause_guard", None)
+    clear_pause_guard = getattr(session_ref, "clear_external_turn_pause_guard", None)
     runtime = getattr(self, "_asr_runtime", None)
     capture_identity = getattr(runtime, "_capture_runtime_identity", None)
     identity = capture_identity(ingress_token=token.ingress, turn_token=token) if callable(capture_identity) else None
     pause_owner_alive = None
-    if arbiter is not None and not getattr(session_ref, "_is_gemini", False):
+    if callable(bind_pause_guard):
         def pause_owner_alive(owner):
             lifecycle = getattr(runtime, "_asr_lifecycle", None)
             return bool(
@@ -269,7 +270,8 @@ async def _prepare_core_voice_turn(
             )
 
         pause_owner_alive.pause_owner = external_turn_id
-        arbiter.pause_owner_alive = pause_owner_alive
+        if not bind_pause_guard(pause_owner_alive):
+            pause_owner_alive = None
     preparation_succeeded = False
     try:
         if callable(prepare):
@@ -344,10 +346,10 @@ async def _prepare_core_voice_turn(
     finally:
         if (
             not preparation_succeeded
-            and arbiter is not None
-            and getattr(arbiter, "pause_owner_alive", None) is pause_owner_alive
+            and pause_owner_alive is not None
+            and callable(clear_pause_guard)
         ):
-            arbiter.pause_owner_alive = None
+            clear_pause_guard(pause_owner_alive)
         if (
             not preparation_succeeded
             and self._core_asr_preview_turn_id == external_turn_id

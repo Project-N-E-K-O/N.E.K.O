@@ -34,11 +34,11 @@ from utils.file_utils import atomic_write_json, read_json
 from utils.logger_config import get_module_logger
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
-    compute_anchor_root,
     normalize_runtime_root,
     paths_equal,
     get_storage_policy_path,
     load_storage_policy,
+    resolve_anchor_root,
     save_storage_policy,
 )
 from .path_rewrite import WORKSHOP_CONFIG_PATH_FIELDS, rebase_runtime_bound_workshop_config_paths
@@ -69,11 +69,23 @@ ACTIVE_STORAGE_MIGRATION_STATUSES = frozenset(
     }
 )
 
-_PLUGIN_INSTALLATION_ENTRIES = (".neko-plugin-installations/plugins", "plugins.lock.json")
-_PLUGIN_SCOPED_LOCK_NAME = re.compile(r"plugins\.[0-9a-f]{16}\.lock\.json")
+_PLUGIN_EXEC_ENTRY = ".neko-plugin-installations/plugins"
+_PLUGIN_HOST_STATE_ENTRY = "plugin_host_state.json"
+_PLUGIN_STATE_ENTRIES = (_PLUGIN_HOST_STATE_ENTRY, "plugins.lock.json")
+_PLUGIN_INSTALLATION_ENTRIES = (_PLUGIN_EXEC_ENTRY, *_PLUGIN_STATE_ENTRIES)
+_MODEL_WORKSHOP_ENTRIES = ("model_workshop", "live2d", "vrm", "mmd")
+_PLUGIN_SCOPED_LOCK_NAME = re.compile(
+    r"(?:plugin_host_state\.[0-9a-f]{16}\.json|plugins\.[0-9a-f]{16}\.lock\.json)"
+)
 _PLUGIN_AUTOSTART_ENTRIES = (
     "config/plugin_runtime_overrides.json",
     "config/plugin_autostart_pending.json",
+)
+_PLUGIN_SECURITY_ENTRIES = (
+    "config/plugin_permissions.json",
+    "config/plugin_consents.json",
+    "config/plugin_consents.imported.json",
+    "config/plugin_permission_switch.json",
 )
 
 MIGRATED_RUNTIME_ENTRY_NAMES = (
@@ -111,11 +123,19 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/landing.json",
     "nekopower/storage.json",
     "nekopower/browser.json",
+    "nekopower/colony_layout.json",
     # What task agents keep for later commissions: rules, indexes, entries,
     # reviews, archived projects. Plain text the host alone writes, kept in
     # a directory of its own, apart from the session directories, so that it
     # can move as a whole (``nekopower.host.paths.SpacePaths``).
     "nekopower/task_agent_space",
+    # Not ``plugin_dev`` (``utils.config_manager.get_plugin_dev_directory``), where
+    # familiars write plugins: like the task agents' directories its sources
+    # may hold links (virtual environments, ``node_modules``), and the
+    # workbench records them by absolute path, so a moved copy would not be
+    # the one registered. It stays in the old root; see
+    # ``DELIBERATELY_UNMIGRATED`` in
+    # ``tests/unit/test_storage_runtime_entry_contract.py``.
     "plugins",
     # What plugins publish for other plugins to read, one directory per
     # publishing plugin (``PluginBase.shared_path``). User data like the
@@ -123,9 +143,17 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "plugin_shared",
     # Installed code and its source records live outside the plugin state tree.
     *_PLUGIN_INSTALLATION_ENTRIES,
+    # Screenshots saved by the web UI (utils/screenshot_store.py). They live
+    # beside the Live2D tree, so a storage move carries them into the new root
+    # where the seven-day cleanup watches them; any retained copy in the old
+    # root is deleted wholesale by the storage page cleanup flow.
+    "Pictures",
     "live2d",
     "vrm",
     "mmd",
+    # Logical installation records must move with the model resources, while
+    # all servers are stopped. The writer lock cannot be copied while owned.
+    "model_workshop",
     "workshop",
     "theater",
     "character_cards",
@@ -136,10 +164,18 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "pngtuber",
     "emote_templates",
     "watch_together",
+    # Theme Studio: the palette, the user's theme library, uploaded chat
+    # backgrounds and the time-of-day schedule. User data, moved as a whole.
+    "theme_studio",
     # Downloaded models (RapidOCR runtimes, memory embedding models): moved
     # so they keep working at the new root without downloading them again.
     "runtimes",
     "embedding_models",
+    # Self-settings audit and rollback ledger (WAL-mode SQLite). Its write-ahead
+    # log is paired via ``_COMPANION_ENTRIES`` so a log is never copied onto a
+    # target's own ledger or left behind while its database moves.
+    "self_settings_ledger.db",
+    "self_settings_ledger.db-wal",
     # Mini-game scores. ``state`` itself never moves: at the anchor root it
     # holds the storage policy and this checkpoint. An entry below a top-level
     # directory is written with forward slashes and handled as one unit; the
@@ -171,7 +207,10 @@ V1_MIGRATED_RUNTIME_ENTRY_NAMES = (
 # beside a database from the other root it would corrupt that database. So
 # the log is copied only together with its database; where the target keeps
 # its own database, its own log (or none) stays with it.
-_COMPANION_ENTRIES = {"nekopower/ledger.db-wal": "nekopower/ledger.db"}
+_COMPANION_ENTRIES = {
+    "nekopower/ledger.db-wal": "nekopower/ledger.db",
+    "self_settings_ledger.db-wal": "self_settings_ledger.db",
+}
 
 # Completed migrations may already have different plugin approvals and code
 # at the target. Only move installed code as part of a full storage migration.
@@ -185,6 +224,9 @@ _V1_CATCH_UP_ENTRIES = tuple(
     name for name in MIGRATED_RUNTIME_ENTRY_NAMES
     if name not in V1_MIGRATED_RUNTIME_ENTRY_NAMES
     and name not in _PLUGIN_INSTALLATION_ENTRIES
+    # v1 already moved model directories; an independent catch-up could attach
+    # the retained root's records to another root's models.
+    and name != "model_workshop"
     and name not in _COMPANION_ENTRIES
     and name not in _COMPANION_ENTRIES.values()
 )
@@ -194,25 +236,39 @@ def _is_migrated_runtime_entry(name: str) -> bool:
     return name in MIGRATED_RUNTIME_ENTRY_NAMES or _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
 
 
+def _is_host_state_entry(name: str) -> bool:
+    return name == _PLUGIN_HOST_STATE_ENTRY or (
+        name.startswith("plugin_host_state.")
+        and _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
+    )
+
+
 def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
-    """List fixed migration entries and the root's execution-scoped install records."""
+    """List fixed migration entries and the root's execution-scoped host-state and lock records."""
     try:
         with os.scandir(root) as entries:
-            scoped_locks = sorted(entry.name for entry in entries if _PLUGIN_SCOPED_LOCK_NAME.fullmatch(entry.name))
+            scoped_records = sorted(
+                entry.name for entry in entries if _PLUGIN_SCOPED_LOCK_NAME.fullmatch(entry.name)
+            )
     except (FileNotFoundError, NotADirectoryError):
-        scoped_locks = []
-    return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_locks)
+        scoped_records = []
+    return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_records)
 
-# Top-level runtime directories the app recreates by itself. They are not
+# Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
+    # One-time archive of legacy plugin control-plane JSON files moved aside
+    # after importing into plugin_host_state.json.
+    ".migrated-v1-archive",
     # Scratch space of character edits and of config_manager's own data
     # migration; its ledger names paths under this root's memory only.
     ".rollback_tmp",
     ".mig-staging",
+    # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
+    "self_settings_ledger.db-shm",
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -330,6 +386,45 @@ def _has_private_cleanup_leftover(root: Path) -> bool:
         # Not listable right now: a leftover may still hide there, and the
         # cleanup is what reports that and stays pending.
         return True
+
+
+def is_companion_runtime_entry(entry_name: str) -> bool:
+    """Whether ``entry_name`` is a companion file (such as a WAL) paired with an owner entry."""
+    return entry_name in _COMPANION_ENTRIES
+
+
+def owner_has_nonempty_companion(root: Path, entry_name: str) -> bool:
+    """Whether ``entry_name`` owns a companion entry that is present and non-empty under ``root``.
+
+    Fails closed (returns ``True``) if a companion's parent is a link/junction,
+    an unrecovered private-cleanup leftover for the companion sits in ``root``,
+    or the companion's state cannot be read, so retained-root cleanup never
+    deletes an owner while its companion may still hold uncheckpointed data.
+    """
+    companions = [
+        companion_entry
+        for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
+        if owner_entry == entry_name
+    ]
+    if not companions:
+        return False
+    companion_set = set(companions)
+    try:
+        for child in root.iterdir():
+            if private_cleanup_entry_name(child.name) in companion_set and not _is_empty_file(child):
+                return True
+    except OSError:
+        return True
+    for companion_entry in companions:
+        try:
+            if _has_linked_parent(root, companion_entry):
+                return True
+            companion_path = root / companion_entry
+            if _entry_exists(companion_path) and not _is_empty_file(companion_path):
+                return True
+        except (StorageMigrationError, OSError):
+            return True
+    return False
 
 
 def is_retained_root_cleanup_available(
@@ -1715,18 +1810,199 @@ def _iter_existing_runtime_entries(
     ]
 
 
-def _plugin_autostart_settings_match(source_root: Path, target_root: Path) -> bool:
+def _is_strict_schema_version(value: Any, expected: int = 1) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+_LEGAL_HOST_STATE_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
+
+
+def _parse_host_state_autostart_settings(
+    host_state_path: Path,
+) -> dict[str, dict[str, bool | None]] | None:
+    if classify_entry_no_follow(host_state_path) != "file":
+        return None
+    try:
+        payload = read_json(host_state_path)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not _is_strict_schema_version(payload.get("schema_version"), 1):
+        return None
+    if not isinstance(payload.get("installs"), dict):
+        return None
+    plugins = payload.get("plugins")
+    if not isinstance(plugins, dict):
+        return None
+    normalized: dict[str, dict[str, bool | None]] = {}
+    for plugin_id, record in plugins.items():
+        if not isinstance(plugin_id, str) or not plugin_id or not isinstance(record, dict):
+            return None
+        runtime = record.get("runtime")
+        if not isinstance(runtime, dict):
+            return None
+        enabled = runtime.get("enabled")
+        auto_start = runtime.get("auto_start")
+        if enabled is not None and not isinstance(enabled, bool):
+            return None
+        if auto_start is not None and not isinstance(auto_start, bool):
+            return None
+        gate = runtime.get("autostart_gate")
+        if not isinstance(gate, str) or gate not in _LEGAL_HOST_STATE_AUTOSTART_GATES:
+            return None
+        is_pending = gate == "pending"
+        if enabled is None and auto_start is None and not is_pending:
+            continue
+        normalized[plugin_id] = {
+            "enabled": enabled,
+            "auto_start": auto_start,
+            "autostart_approved": not is_pending,
+        }
+    return normalized
+
+
+def _read_plugin_autostart_settings(
+    root: Path,
+    *,
+    host_state_entries: Collection[str] | None = None,
+) -> dict[str, dict[str, bool | None]] | None:
+    """Read normalized ``{plugin_id: {enabled, auto_start, autostart_approved}}`` for ``root``.
+
+    Prefers ``plugin_host_state*.json`` entries when present and falls back to legacy
+    ``config/plugin_runtime_overrides.json`` + ``config/plugin_autostart_pending.json``
+    when absent. Returns ``None`` (fail-closed) on any symlinked parent/file,
+    unreadable/malformed schema, or disagreement across multiple host state files.
+    """
+    candidate_entries = (
+        tuple(dict.fromkeys(host_state_entries))
+        if host_state_entries
+        else (_PLUGIN_HOST_STATE_ENTRY,)
+    )
+    parsed_host_states: list[dict[str, dict[str, bool | None]]] = []
+    for entry_name in candidate_entries:
+        if _has_linked_parent(root, entry_name):
+            return None
+        host_state_path = root / entry_name
+        try:
+            has_host_state = _entry_exists(host_state_path)
+        except StorageMigrationError:
+            return None
+        if not has_host_state:
+            continue
+        parsed = _parse_host_state_autostart_settings(host_state_path)
+        if parsed is None:
+            return None
+        parsed_host_states.append(parsed)
+    if parsed_host_states:
+        first = parsed_host_states[0]
+        if any(other != first for other in parsed_host_states[1:]):
+            return None
+        return first
+
+    overrides_entry, pending_entry = _PLUGIN_AUTOSTART_ENTRIES
     for name in _PLUGIN_AUTOSTART_ENTRIES:
-        if _has_linked_parent(source_root, name) or _has_linked_parent(target_root, name):
-            return False
-        source = source_root / name
-        target = target_root / name
-        if _entry_exists(source):
-            if not _entry_exists(target) or _snapshot_path(source) != _snapshot_path(target):
-                return False
-        elif _entry_exists(target):
-            return False
-    return True
+        if _has_linked_parent(root, name):
+            return None
+
+    overrides: dict[str, dict[str, bool | None]] = {}
+    overrides_path = root / overrides_entry
+    try:
+        has_overrides = _entry_exists(overrides_path)
+    except StorageMigrationError:
+        return None
+    if has_overrides:
+        if classify_entry_no_follow(overrides_path) != "file":
+            return None
+        try:
+            raw_overrides = read_json(overrides_path)
+        except Exception:
+            return None
+        if not isinstance(raw_overrides, dict):
+            return None
+        if "schema_version" in raw_overrides and not _is_strict_schema_version(
+            raw_overrides["schema_version"], 1
+        ):
+            return None
+        for plugin_id, value in raw_overrides.items():
+            if plugin_id == "schema_version":
+                continue
+            if not isinstance(plugin_id, str) or not plugin_id:
+                return None
+            if isinstance(value, bool):
+                overrides[plugin_id] = {"enabled": value, "auto_start": None}
+            elif isinstance(value, dict):
+                if not value or set(value.keys()) - {"enabled", "auto_start"}:
+                    return None
+                enabled = value.get("enabled")
+                auto_start = value.get("auto_start")
+                if "enabled" in value and not isinstance(enabled, bool):
+                    return None
+                if "auto_start" in value and not isinstance(auto_start, bool):
+                    return None
+                overrides[plugin_id] = {"enabled": enabled, "auto_start": auto_start}
+            else:
+                return None
+
+    pending: set[str] = set()
+    pending_path = root / pending_entry
+    try:
+        has_pending = _entry_exists(pending_path)
+    except StorageMigrationError:
+        return None
+    if has_pending:
+        if classify_entry_no_follow(pending_path) != "file":
+            return None
+        try:
+            raw_pending = read_json(pending_path)
+        except Exception:
+            return None
+        if not isinstance(raw_pending, dict):
+            return None
+        if "schema_version" in raw_pending and not _is_strict_schema_version(
+            raw_pending["schema_version"], 1
+        ):
+            return None
+        if not isinstance(raw_pending.get("pending"), list):
+            return None
+        for item in raw_pending["pending"]:
+            if not isinstance(item, str) or not item.strip():
+                return None
+            pending.add(item.strip())
+
+    normalized = {}
+    for plugin_id in set(overrides) | pending:
+        entry = overrides.get(plugin_id, {})
+        normalized[plugin_id] = {
+            "enabled": entry.get("enabled"),
+            "auto_start": entry.get("auto_start"),
+            "autostart_approved": plugin_id not in pending,
+        }
+    return normalized
+
+
+def _plugin_autostart_settings_match(
+    source_root: Path,
+    target_root: Path,
+    *,
+    host_state_entries: Collection[str] = (),
+) -> bool:
+    source_settings = _read_plugin_autostart_settings(
+        source_root,
+        host_state_entries=host_state_entries or None,
+    )
+    target_candidates = (
+        tuple(dict.fromkeys(host_state_entries))
+        if host_state_entries
+        else None
+    )
+    target_settings = _read_plugin_autostart_settings(
+        target_root,
+        host_state_entries=target_candidates,
+    )
+    if source_settings is None or target_settings is None:
+        return False
+    return source_settings == target_settings
 
 
 def _is_ignorable_content_name(name: str) -> bool:
@@ -1763,23 +2039,29 @@ def _published_copy_has_files_source_lost(published: Path, source: Path) -> bool
     return False
 
 
-def _tree_has_user_file(path: Path) -> bool:
+def _tree_has_user_file(
+    path: Path, *, allowed_dot_dirs: frozenset[str] = frozenset()
+) -> bool:
     """Whether a directory holds a user file anywhere below it.
 
     Empty subdirectories (an interrupted download, scaffolding) do not count;
-    a link does, and so does a tree that cannot be read.
+    a link does, and so does a tree that cannot be read. ``allowed_dot_dirs``
+    whitelists specific top-level dot-directories directly under ``path``
+    (such as Tier-3 ``.g``/``.v`` under ``.neko-plugin-installations/plugins``).
     """
 
     def _raise(error: OSError) -> None:
         raise error
 
+    root_path = Path(path)
     try:
-        for dirpath, dirnames, filenames in os.walk(path, onerror=_raise):
+        for dirpath, dirnames, filenames in os.walk(root_path, onerror=_raise):
             if any(not _is_ignorable_content_name(name) for name in filenames):
                 return True
+            at_root = Path(dirpath) == root_path
             kept: list[str] = []
             for name in dirnames:
-                if _is_ignorable_content_name(name):
+                if _is_ignorable_content_name(name) and not (at_root and name in allowed_dot_dirs):
                     continue
                 if os.path.islink(os.path.join(dirpath, name)):
                     return True
@@ -1805,6 +2087,12 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
                 return True
         except OSError:
             return True
+        if entry_name == "model_workshop":
+            from utils.model_workshop_storage import model_workshop_has_user_content
+
+            if model_workshop_has_user_content(entry):
+                return True
+            continue
         # As in the cloud-save probe, a dot-named transaction entry directly
         # under the entry (an interrupted update's backup) may be the only
         # copy of something, so it counts.
@@ -1815,7 +2103,10 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
                     return True
             except OSError:
                 return True
-        if _tree_has_user_file(entry):
+        allowed_dot_dirs = (
+            frozenset({".g", ".v"}) if entry_name == _PLUGIN_EXEC_ENTRY else frozenset()
+        )
+        if _tree_has_user_file(entry, allowed_dot_dirs=allowed_dot_dirs):
             return True
     return False
 
@@ -1859,7 +2150,7 @@ def get_storage_migration_path(
     anchor_root: Path | str | None = None,
 ) -> Path:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     return normalized_anchor_root / "state" / "storage_migration.json"
 
@@ -2135,6 +2426,48 @@ def remove_remembered_transaction_leftovers(config_manager, *, anchor_root: Path
             logger.warning("Failed to remove a merged leftover migration transaction: %s", exc)
 
 
+def _require_stopped_model_workshops(*roots: Path) -> None:
+    """Keep lifecycle probing below the service layer and errors path-free."""
+    from utils.model_workshop_storage import (
+        ModelWorkshopStorageError,
+        assert_model_workshop_stopped,
+    )
+
+    for root in roots:
+        try:
+            assert_model_workshop_stopped(root)
+        except ModelWorkshopStorageError as exc:
+            raise StorageMigrationError(str(exc), str(exc)) from exc
+
+
+def require_paired_model_workshop_roots(source: Path, target: Path, *, reuse_target: bool) -> None:
+    # Full overwrite selects source entries; legacy/recovery reuse keeps
+    # existing target entries. A target-only entry is kept in either mode.
+    from_source = {
+        name for name in _MODEL_WORKSHOP_ENTRIES
+        if os.path.lexists(source / name) and not (reuse_target and os.path.lexists(target / name))
+    }
+    _require_paired_model_workshop_entries(source, target, from_source)
+
+
+def _require_paired_model_workshop_entries(source: Path, target: Path, from_source: Collection[str]) -> None:
+    """Keep the selected registry and model directories from the same root."""
+    from utils.model_workshop_storage import model_workshop_has_user_content
+
+    def owner(name):
+        if name in from_source:
+            return source
+        return target if os.path.lexists(target / name) else None
+
+    registry_root = owner("model_workshop")
+    if registry_root is None or not any(
+        model_workshop_has_user_content(root / "model_workshop") for root in (source, target)
+    ):
+        return
+    if any(owner(name) not in (None, registry_root) for name in _MODEL_WORKSHOP_ENTRIES[1:]):
+        raise StorageMigrationError("model_workshop_root_conflict", "model_workshop_root_conflict")
+
+
 def create_pending_storage_migration(
     config_manager,
     *,
@@ -2145,15 +2478,22 @@ def create_pending_storage_migration(
     backup_root: Path | str | None = None,
     confirmed_existing_target_content: bool = False,
 ) -> dict[str, Any]:
-    _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
-    payload = build_pending_storage_migration_payload(
-        source_root=source_root,
-        target_root=target_root,
-        selection_source=selection_source,
-        backup_root=backup_root,
-        confirmed_existing_target_content=confirmed_existing_target_content,
-    )
-    return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
+    from utils.root_state_lock import root_state_transaction
+
+    # Recheck before even recording leftovers: a rejected scheduling attempt
+    # must not leave a checkpoint or enter maintenance. Main quiescence is a
+    # separate higher-layer responsibility, never a service import from utils.
+    with root_state_transaction():
+        _require_stopped_model_workshops(Path(source_root), Path(target_root))
+        _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
+        payload = build_pending_storage_migration_payload(
+            source_root=source_root,
+            target_root=target_root,
+            selection_source=selection_source,
+            backup_root=backup_root,
+            confirmed_existing_target_content=confirmed_existing_target_content,
+        )
+        return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
 
 def record_retained_root_removal_started(config_manager, *, anchor_root: Path) -> None:
@@ -2355,7 +2695,7 @@ def catch_up_v1_migration(config_manager, *, anchor_root: Path | str) -> list[st
     ):
         return []
     # Only into the root the app really runs on now.
-    committed_policy = load_storage_policy(config_manager, anchor_root=normalized_anchor_root)
+    committed_policy = load_storage_policy(config_manager)
     selected_root = str(committed_policy.get("selected_root") or "").strip() if isinstance(committed_policy, dict) else ""
     if not selected_root or not paths_equal(normalize_runtime_root(selected_root), target_root):
         return []
@@ -2551,7 +2891,7 @@ def run_pending_storage_migration(
     anchor_root: Path | str | None = None,
 ) -> dict[str, Any]:
     normalized_anchor_root = normalize_runtime_root(
-        anchor_root or compute_anchor_root(config_manager)
+        anchor_root or resolve_anchor_root(config_manager)
     )
     if hasattr(config_manager, "anchor_root"):
         config_manager.anchor_root = normalized_anchor_root
@@ -2717,10 +3057,7 @@ def run_pending_storage_migration(
                     f"存储策略提交失败，目标已恢复: {exc}",
                 ) from exc
         else:
-            policy_payload = load_storage_policy(
-                config_manager,
-                anchor_root=normalized_anchor_root,
-            )
+            policy_payload = load_storage_policy(config_manager)
 
         try:
             prior_version = int(payload.get("version") or 1)
@@ -2888,10 +3225,7 @@ def run_pending_storage_migration(
                 anchor_root=normalized_anchor_root,
                 txid=txid,
             )
-        committed_policy = load_storage_policy(
-            config_manager,
-            anchor_root=normalized_anchor_root,
-        )
+        committed_policy = load_storage_policy(config_manager)
         policy_selected_root = (
             str(committed_policy.get("selected_root") or "").strip()
             if isinstance(committed_policy, dict)
@@ -2928,9 +3262,7 @@ def run_pending_storage_migration(
             # selects the source (or was never written). An unreadable policy
             # or one naming another root may already be committed -- with
             # services writing to the target -- so wait instead of guessing.
-            policy_absent = committed_policy is None and _path_is_absent(
-                get_storage_policy_path(config_manager, anchor_root=normalized_anchor_root)
-            )
+            policy_absent = committed_policy is None and _path_is_absent(get_storage_policy_path(config_manager))
             policy_selects_source = bool(policy_selected_root) and paths_equal(
                 policy_selected_root, source_root
             )
@@ -3037,6 +3369,10 @@ def run_pending_storage_migration(
                 "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
             )
 
+        # Scheduling and copying are separate processes. Check ownership and
+        # unfinished transactions again after shutdown, just before any copy.
+        _require_stopped_model_workshops(source_root, target_root)
+        require_paired_model_workshop_roots(source_root, target_root, reuse_target=use_existing_target)
         _ensure_target_root_writable(target_root)
 
         source_snapshots: dict[str, dict[str, int | str]] = {}
@@ -3046,18 +3382,18 @@ def run_pending_storage_migration(
         target_entries_before_staging = set(_iter_existing_runtime_entries(target_root))
         source_entries_before_staging = _iter_existing_runtime_entries(source_root)
         excluded_source_entries: tuple[str, ...] = ()
-        plugin_exec_entry, plugin_lock_entry = _PLUGIN_INSTALLATION_ENTRIES
+        plugin_exec_entry = _PLUGIN_EXEC_ENTRY
         if use_existing_target and plugin_exec_entry in target_entries_before_staging:
             # Keep the recovered target's installation and approval state together.
             excluded_source_entries = _PLUGIN_INSTALLATION_ENTRIES
         elif plugin_exec_entry in target_entries_before_staging and plugin_exec_entry not in source_entries_before_staging:
-            # A target-only install tree keeps its own source records.
-            excluded_source_entries = (plugin_lock_entry,)
+            # A target-only install tree keeps its own host-state and lock records.
+            excluded_source_entries = _PLUGIN_STATE_ENTRIES
 
         def _companion_conflict(companion_entry: str) -> StorageMigrationError:
             return StorageMigrationError(
                 "companion_entry_conflict",
-                "目标路径里留有任务账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
+                "目标路径里留有账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
                 f"请选择空目录后重试: {companion_entry}",
             )
 
@@ -3084,10 +3420,11 @@ def run_pending_storage_migration(
                 # and nothing takes away an entry the source does not have).
                 raise _companion_conflict(companion_entry)
         existing_entries = [name for name in source_entries_before_staging if name not in excluded_source_entries]
+        copied_install_entries = set(_PLUGIN_INSTALLATION_ENTRIES) & set(existing_entries)
         uncopied_install_entries = set(_PLUGIN_INSTALLATION_ENTRIES) - set(existing_entries)
 
         def _require_no_unpaired_target_installation() -> None:
-            if len(uncopied_install_entries) == 1 and any(
+            if copied_install_entries and any(
                 _entry_exists(target_root / name) for name in uncopied_install_entries
             ):
                 raise StorageMigrationError(
@@ -3253,14 +3590,27 @@ def run_pending_storage_migration(
 
         def _require_no_companion_left_by_the_target() -> None:
             # The look before staging was at what the target held then. While
-            # the entries were copied a companion may have come to be there
-            # (a sync client putting a log back), or one of no bytes may have
-            # been written into: the owner that is published would stand next
-            # to it all the same.
+            # the entries were copied:
+            # 1) a reused target may have gained its own owner so the owner
+            #    stayed reused while the source companion was still staged;
+            # 2) a reused target may have lost its owner so the source owner
+            #    was staged even though the source companion had been excluded;
+            # 3) a companion may have come to be in the target (or one of no
+            #    bytes been written into) next to an owner being published.
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items():
+                if companion_entry in entries_to_publish and owner_entry not in entries_to_publish:
+                    raise _companion_conflict(companion_entry)
                 if owner_entry not in entries_to_publish or companion_entry in entries_to_publish:
                     # The target keeps its own pair, or gets the whole of the source's.
                     continue
+                if _has_linked_parent(source_root, companion_entry) or (
+                    _entry_exists(source_root / companion_entry)
+                    and not _is_empty_file(source_root / companion_entry)
+                ):
+                    raise StorageMigrationError(
+                        "verification_failed",
+                        f"迁移期间源端配对日志未能随账本一起暂存，已停止迁移，原始数据未受影响：{companion_entry}。",
+                    )
                 if not _entry_exists(target_root / companion_entry):
                     continue
                 if companion_entry not in source_entries_before_staging and _is_empty_file(target_root / companion_entry):
@@ -3272,6 +3622,9 @@ def run_pending_storage_migration(
                 _require_backup_unchanged(entry_name, expected)
             _require_no_unpaired_target_installation()
             _require_no_companion_left_by_the_target()
+            # A sync client may have populated the target while earlier entries
+            # were copied. Use the entries selected for publication now.
+            _require_paired_model_workshop_entries(source_root, target_root, entries_to_publish)
             if use_existing_target:
                 kept_install_entries = reused_target_entries.difference(identical_entries).intersection(
                     _PLUGIN_INSTALLATION_ENTRIES
@@ -3281,10 +3634,37 @@ def run_pending_storage_migration(
                         "plugin_installation_conflict",
                         "目标路径的插件安装内容与原路径不同，请选择空目录后重试。",
                     )
+                host_state_entries_to_publish = tuple(
+                    name for name in entries_to_publish if _is_host_state_entry(name)
+                )
+                has_host_state_to_publish = bool(host_state_entries_to_publish)
                 if (
-                    plugin_exec_entry in entries_to_publish
+                    has_host_state_to_publish
                     and "config" not in entries_to_publish
-                    and not _plugin_autostart_settings_match(source_root, target_root)
+                    and any(
+                        _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
+                        for name in _PLUGIN_SECURITY_ENTRIES
+                    )
+                ):
+                    raise StorageMigrationError(
+                        "plugin_installation_conflict",
+                        "目标路径存在旧版插件权限或同意配置，与迁移的插件主机状态冲突，请选择空目录后重试。",
+                    )
+                if (
+                    (plugin_exec_entry in entries_to_publish or has_host_state_to_publish)
+                    and "config" not in entries_to_publish
+                    and not (
+                        has_host_state_to_publish
+                        and not any(
+                            _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
+                            for name in _PLUGIN_AUTOSTART_ENTRIES
+                        )
+                    )
+                    and not _plugin_autostart_settings_match(
+                        source_root,
+                        target_root,
+                        host_state_entries=host_state_entries_to_publish,
+                    )
                 ):
                     raise StorageMigrationError(
                         "plugin_installation_conflict",
@@ -3410,8 +3790,10 @@ def run_pending_storage_migration(
             owner_entry
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
             if companion_entry in excluded_source_entries
-            and companion_entry in source_entries_before_staging
-            and not _is_empty_file(source_root / companion_entry)
+            and (
+                _has_linked_parent(source_root, companion_entry)
+                or (_entry_exists(source_root / companion_entry) and not _is_empty_file(source_root / companion_entry))
+            )
         }
         for entry_name, proof in identical_entries.items():
             if entry_name not in referenced_by_kept_config and entry_name not in owners_of_companions_left_behind:

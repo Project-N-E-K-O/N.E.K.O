@@ -1,11 +1,13 @@
 <template>
   <div class="knowledge-manager">
     <header class="page-heading">
-      <div>
-        <h1>{{ t('knowledge.title') }}</h1>
-        <p>{{ t('knowledge.subtitle') }}</p>
+      <div v-if="!embedded" class="page-heading__main">
+        <h1>
+          <span class="nk-capbox">{{ t('knowledge.title') }}</span>
+        </h1>
+        <p class="page-heading__subtitle">{{ t('knowledge.subtitle') }}</p>
       </div>
-      <el-button :loading="loading" @click="refreshAll">{{ t('common.refresh') }}</el-button>
+      <el-button class="page-heading__refresh" :loading="headerRefreshing" @click="refreshAll">{{ t('common.refresh') }}</el-button>
     </header>
 
     <el-tabs v-model="activeTab" class="knowledge-tabs">
@@ -25,19 +27,19 @@
         <KnowledgePacks
           :packs="packs" :packs-loading="packsLoading" :jobs="packJobs" :retried-jobs="retriedJobs"
           :pending-jobs="pendingJobs" :pending-packs="pendingPacks" :importing="importing" :market-opening="marketOpening"
-          @import="importSelectedPack" @open-market="openKnowledgeMarket"
+          @import="importSelectedPack" @open-market="openKnowledgeMarket" @open-exports="openCompletedExports"
           @cancel-job="cancelJob" @retry-job="retryJob" @discard-job="discardJob"
           @enabled="setPackEnabled" @material-type="setPackMaterialType" @index-policy="setPackIndexPolicy"
           @auto-context="setPackAuto" @open-pack="openPack" @remove-pack="removePack"
         />
       </el-tab-pane>
       <el-tab-pane :label="t('knowledge.tabDiagnostics')" name="diagnostics">
-        <KnowledgeDiagnostics :queries="queries" :index-batches="indexBatches" :diagnostics-loading="diagnosticsLoading" @refresh="loadDiagnostics" />
+        <KnowledgeDiagnostics :queries="queries" :index-batches="indexBatches" :diagnostics-loading="diagnosticsLoading" />
       </el-tab-pane>
     </el-tabs>
 
     <KnowledgeEntryDrawer v-model="drawerOpen" :selected-entry="selectedEntry" />
-    <KnowledgePackDrawer v-model="packDrawerOpen" :pack="selectedPack" :jobs="packJobs" @updated="sourceCommitted" />
+    <KnowledgePackDrawer v-model="packDrawerOpen" :pack="selectedPack" :jobs="packJobs" :exports-only="exportsOnly" @updated="sourceCommitted" />
     <KnowledgeSourceImport v-model="sourceDialogOpen" :file="sourceFile" :packs="packs" @committed="sourceCommitted" />
   </div>
 </template>
@@ -51,6 +53,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import {
   createMarketPairing,
   isKnownKnowledgeReason,
@@ -87,6 +90,8 @@ import { useKnowledgeDiagnostics } from '@/composables/useKnowledgeDiagnostics'
 const QUIET_LOAD_REASONS = new Set(['knowledge_starting', 'knowledge_unavailable'])
 
 const { t } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 
 const activeTab = ref('overview')
 const loading = ref(false)
@@ -119,6 +124,7 @@ const marketOpening = ref(false)
 const sourceFile = ref<File | null>(null)
 const sourceDialogOpen = ref(false)
 const packDrawerOpen = ref(false)
+const exportsOnly = ref(false)
 const selectedPackId = ref('')
 const selectedPack = computed(() => packs.value.find(row => row.pack_id === selectedPackId.value) ?? null)
 
@@ -138,6 +144,10 @@ let pollInFlight = false
 let disposed = false
 
 // ── derived state ────────────────────────────────────────────────────
+
+const headerRefreshing = computed(() =>
+  loading.value || (activeTab.value === 'diagnostics' && diagnosticsLoading.value),
+)
 
 const hasBackgroundProgress = computed(() => {
   const current = status.value
@@ -488,7 +498,16 @@ async function mutatePack(row: KnowledgePack, mutation: () => Promise<void>) {
 }
 
 function openPack(row: KnowledgePack) {
+  exportsOnly.value = false
   selectedPackId.value = row.pack_id
+  packDrawerOpen.value = true
+}
+
+function openCompletedExports() {
+  // Use retained task/artifact facts, never a fabricated installed pack. The
+  // same drawer preserves uncertain publication requests across both entries.
+  selectedPackId.value = ''
+  exportsOnly.value = true
   packDrawerOpen.value = true
 }
 
@@ -548,14 +567,19 @@ function setPackAuto(row: KnowledgePack, enabled: boolean) {
 
 function removePack(row: KnowledgePack) {
   return mutatePack(row, async () => {
+    // Broken rows report usable entries as zero, not their retained contents.
+    // Warn about removing that content without claiming the pack is empty.
     await ElMessageBox.confirm(
-      t('knowledge.removeConfirm', { name: row.source?.name || row.pack_id, count: row.entries ?? 0 }),
+      t(row.broken ? 'knowledge.removeBrokenConfirm' : 'knowledge.removeConfirm', {
+        name: row.source?.name || row.pack_id, count: row.entries ?? 0,
+      }),
       t('common.warning'),
       { type: 'warning', confirmButtonText: t('knowledge.remove'), cancelButtonText: t('common.cancel') },
     )
     await knowledgeApi.removePack({ pack_id: row.pack_id })
     packs.value = packs.value.filter((pack) => pack.pack_id !== row.pack_id)
     if (packFilter.value === row.pack_id) packFilter.value = ''
+    if (!disposed && activeTab.value === 'catalog') void loadEntries(true)
     ElMessage.success(t('knowledge.removed', { name: row.source?.name || row.pack_id }))
   })
 }
@@ -604,56 +628,78 @@ onUnmounted(() => {
 
 <style scoped>
 .knowledge-manager {
-  --knowledge-surface: var(--surface-card);
-  --knowledge-surface-muted: var(--surface-inset);
-  --knowledge-line: var(--surface-border);
+  --knowledge-surface: var(--nk-card);
+  --knowledge-surface-muted: var(--nk-surface-sunken);
+  --knowledge-line: var(--nk-line);
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--nk-s-4);
   width: 100%;
+  max-width: 1240px;
   min-width: 0;
-  padding: var(--spacing-lg) var(--spacing-lg) 72px;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: var(--content-padding);
+  padding-bottom: var(--nk-s-8);
   overflow-x: clip;
 }
 
 .page-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-1) var(--nk-s-1) 0;
+}
+
+/* Stays on the right when the heading is left out under the knowledge base's head. */
+.page-heading__refresh { margin-inline-start: auto; }
+
+.page-heading__main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+  min-width: 0;
+  flex: 1 1 260px;
 }
 
 .page-heading h1 {
-  margin: 0 0 6px;
-  font-size: 24px;
-  line-height: 1.2;
-}
-
-.page-heading p {
   margin: 0;
-  color: var(--el-text-color-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
 }
 
+.page-heading__subtitle {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.page-heading__refresh {
+  flex-shrink: 0;
+}
+
+/* Frameless underline navigation — sits directly on the ice glass canvas so each tab owns top-level .nk-card surfaces without card-in-card nesting. */
 .knowledge-tabs {
   min-width: 0;
-  border: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-card);
-  background: var(--knowledge-surface);
-  box-shadow: var(--surface-shadow);
 }
 
 .knowledge-tabs :deep(.el-tabs__header) {
   margin: 0;
-  padding: 8px;
-  border-bottom: 1px solid var(--knowledge-line);
-  border-radius: var(--radius-card) var(--radius-card) 0 0;
-  background: var(--knowledge-surface-muted);
+  border-bottom: 1px solid var(--nk-line);
+  background: transparent;
 }
 
 .knowledge-tabs :deep(.el-tabs__nav-wrap) {
   min-width: 0;
+  margin-bottom: -1px;
 }
 
 .knowledge-tabs :deep(.el-tabs__nav-wrap::after),
@@ -669,67 +715,110 @@ onUnmounted(() => {
 .knowledge-tabs :deep(.el-tabs__nav) {
   display: flex;
   flex-wrap: nowrap;
-  gap: 8px;
+  gap: var(--nk-s-1);
   min-width: max-content;
 }
 
-.knowledge-tabs :deep(.el-tabs__item) {
+.knowledge-tabs :deep(.el-tabs__item),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+.knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
   position: relative;
   display: inline-flex;
+  align-items: center;
   justify-content: center;
-  min-width: 104px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: var(--radius-control);
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  height: 40px;
+  padding: 0 var(--nk-s-4);
+  border-radius: var(--nk-r-row) var(--nk-r-row) 0 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
   transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
+    color var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.knowledge-tabs :deep(.el-tabs__item::after) {
+  content: '';
+  position: absolute;
+  right: var(--nk-s-3);
+  bottom: 0;
+  left: var(--nk-s-3);
+  height: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--nk-primary);
+  opacity: 0;
+  transform: scaleX(0.45);
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease);
 }
 
 .knowledge-tabs :deep(.el-tabs__item:hover) {
-  color: var(--el-color-primary);
-  background: var(--el-fill-color-light);
+  color: var(--nk-ink);
+  background: var(--nk-primary-soft);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active) {
-  color: var(--el-color-primary);
-  background: var(--knowledge-surface);
-  box-shadow: var(--surface-shadow);
+  color: var(--nk-primary-ink);
+  background: transparent;
+}
+
+.knowledge-tabs :deep(.el-tabs__item.is-active:hover) {
+  background: var(--nk-primary-soft);
 }
 
 .knowledge-tabs :deep(.el-tabs__item.is-active::after) {
-  position: absolute;
-  right: 12px;
-  bottom: 4px;
-  left: 12px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--el-color-primary);
-  content: '';
+  opacity: 1;
+  transform: scaleX(1);
 }
 
 .knowledge-tabs :deep(.el-tabs__content) {
   min-width: 0;
-  padding: 18px;
+  padding: var(--nk-s-4) 0 0;
+  overflow: visible;
 }
 
-@media (max-width: 640px) {
+.knowledge-tabs :deep(.el-tab-pane) {
+  animation: knowledge-tab-enter var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+@keyframes knowledge-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--nk-rise-shift, 14px) * 0.5));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (max-width: 768px) {
   .knowledge-manager {
-      padding: var(--spacing-md) var(--spacing-md) calc(128px + env(safe-area-inset-bottom));
-    }
+    padding: var(--content-padding-compact);
+    padding-bottom: calc(var(--nk-s-8) + env(safe-area-inset-bottom));
+    gap: var(--nk-s-3);
+  }
 
-  .knowledge-tabs :deep(.el-tabs__item) {
-      min-width: 86px;
-      height: 34px;
-      padding: 0 8px;
-    }
+  .knowledge-tabs :deep(.el-tabs__item),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:nth-child(2)),
+  .knowledge-tabs :deep(.el-tabs__nav .el-tabs__item.is-top:last-child) {
+    height: 36px;
+    padding: 0 var(--nk-s-3);
+  }
+}
 
-  .knowledge-tabs :deep(.el-tabs__content) {
-      padding: 14px;
-    }
+@media (prefers-reduced-motion: reduce) {
+  .knowledge-tabs :deep(.el-tabs__item),
+  .knowledge-tabs :deep(.el-tabs__item::after) {
+    transition: none;
+  }
+
+  .knowledge-tabs :deep(.el-tab-pane) {
+    animation: none;
+  }
 }
 </style>

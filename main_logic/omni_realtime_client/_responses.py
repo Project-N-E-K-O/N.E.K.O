@@ -391,6 +391,43 @@ class _ResponseMixin:
         )
         return capabilities.multimodal_turn_delivery
 
+    def supports_separate_passive_swap_prime(self) -> bool:
+        """Whether passive hot-swap callbacks can ride in a separate instructions-only prime."""
+        return not bool(getattr(self, "_is_gemini", False))
+
+    def supports_async_native_image_rejection(self) -> bool:
+        """Whether native callback images may fail asynchronously after ``stream_image`` returns."""
+        return not bool(getattr(self, "_is_gemini", False))
+
+    def uses_websocket_native_image_delivery(self) -> bool:
+        """Whether ``stream_image`` currently sends native frames over the async WebSocket channel."""
+        raw_visual_mode = getattr(self, "_visual_delivery_mode", "native")
+        return bool(
+            self.supports_async_native_image_rejection()
+            and getattr(self, "_supports_native_image", False)
+            and getattr(raw_visual_mode, "value", raw_visual_mode) == "native"
+        )
+
+    def uses_response_arbiter(self) -> bool:
+        """Whether this session coordinates turns through ``RealtimeResponseArbiter``."""
+        return bool(
+            getattr(self, "_response_arbiter", None) is not None
+            and not getattr(self, "_is_gemini", False)
+        )
+
+    def bind_external_turn_pause_guard(self, probe) -> bool:
+        """Install an arbiter pause-owner liveness probe when this session is arbiter-backed."""
+        if not self.uses_response_arbiter():
+            return False
+        self._response_arbiter.pause_owner_alive = probe
+        return True
+
+    def clear_external_turn_pause_guard(self, probe) -> None:
+        """Clear ``probe`` from the arbiter if it is still the installed guard."""
+        arbiter = getattr(self, "_response_arbiter", None)
+        if arbiter is not None and getattr(arbiter, "pause_owner_alive", None) is probe:
+            arbiter.pause_owner_alive = None
+
     @staticmethod
     def _decode_multimodal_turn_image(image_b64: str) -> bytes:
         """Validate one image payload before it can enter provider history."""
@@ -1673,6 +1710,9 @@ class _ResponseMixin:
                 )
                 self._proactive_inject_outcome_token = outcome_token
                 self._proactive_inject_awaiting_outcome = True
+                # The id this inject speaks under: the toolkit refuses calls of it,
+                # and of its continuations, after the outcome window closes too.
+                self._proactive_inject_turn_id = self._read_host_turn_id()
             submit_task = asyncio.current_task()
             existing_submit_task = getattr(
                 self,
@@ -1856,6 +1896,9 @@ class _ResponseMixin:
             # when its own arbiter ticket completes or is rejected.
             self._proactive_inject_outcome_token = outcome_token
             self._proactive_inject_awaiting_outcome = True
+            # The id this inject speaks under: the toolkit refuses calls of it,
+            # and of its continuations, after the outcome window closes too.
+            self._proactive_inject_turn_id = self._read_host_turn_id()
 
         item_event: Dict[str, Any] = {
             "type": "conversation.item.create",

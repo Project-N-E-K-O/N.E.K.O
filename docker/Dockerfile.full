@@ -7,6 +7,8 @@
 # needs before that Chromium can start.
 #
 # Build: docker build -f docker/Dockerfile.full -t neko:full .
+#        Needs BuildKit (default since Docker 23, or docker buildx): the
+#        frontend stage uses FROM --platform=$BUILDPLATFORM.
 # Run:   docker run -d --name neko -p 48911:80 -p 48912:443 \
 #          --security-opt seccomp=docker/seccomp/chromium.json --shm-size=1g neko:full
 #
@@ -16,7 +18,11 @@
 # ============================================================================
 
 # --- Stage 1: Build frontend projects ---
-FROM node:24-slim AS frontend-builder
+# The output is static JS/CSS that is identical for every target platform, so
+# this stage runs on the build machine's platform: a cross-platform build
+# (e.g. linux/arm64 from an amd64 host) builds the frontend natively
+# instead of under QEMU emulation. Only the dist files are copied out below.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS frontend-builder
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 WORKDIR /src
@@ -26,15 +32,26 @@ COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 
 # Repo paths outside the frontend projects that the builds below read:
+#  - static/app/app-react-chat-window/{yarn-ball,minimized-yarn-ball}.js: page scripts imported by react-neko-chat tests, which `tsc -b` checks
 #  - static/assets/tutorial: PNGs imported by plugin-manager's yui-guide-runtime.ts
+#  - static/assets/ui: UI textures (refract-day.webp) resolved by plugin-manager's vite.config.ts
+#  - static/avatar/avatar-ui-icons.js: shared line icons imported by react-neko-chat's dev entry (src/main.tsx)
+#  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
+#  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/plugin-ui-sdk: display.js inlined by hosted/uiKitBundle.ts via `?raw`
 #  - static/icons: no build-time import today (only runtime /static/icons/ URLs)
 # tests/unit/test_docker_frontend_builder_context.py fails when a frontend
 # imports a repo path that is not copied here.
+COPY static/app/app-react-chat-window/yarn-ball.js /src/static/app/app-react-chat-window/yarn-ball.js
+COPY static/app/app-react-chat-window/minimized-yarn-ball.js /src/static/app/app-react-chat-window/minimized-yarn-ball.js
 COPY static/assets/tutorial /src/static/assets/tutorial
+COPY static/assets/ui /src/static/assets/ui
+COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
+COPY static/css /src/static/css
 COPY static/icons /src/static/icons
 COPY static/locales /src/static/locales
+COPY static/neko-ui.js /src/static/neko-ui.js
 COPY static/plugin-ui-sdk /src/static/plugin-ui-sdk
 
 WORKDIR /src/frontend/plugin-manager
@@ -44,7 +61,7 @@ WORKDIR /src/frontend/react-neko-chat
 RUN npm ci && npm run build
 
 # --- Stage 2: Runtime ---
-FROM debian:bookworm
+FROM debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 
@@ -143,10 +160,13 @@ RUN echo "deb https://mirrors.aliyun.com/debian/ bookworm main non-free non-free
 #   * There is no display. Nothing has to be set for that: the browser tools
 #     start the browser without a window when neither DISPLAY nor
 #     WAYLAND_DISPLAY is set, whatever <data root>/nekopower/browser.json says.
+# Acquire::Retries: apt (2.6 in bookworm) already retries 3 times with
+# exponential backoff (1, 2, 4 s), which a CI runner losing the mirror for a
+# few seconds still exhausted. 8 retries ride out roughly two minutes.
 RUN if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=8 update && \
+    apt-get -o Acquire::Retries=8 install -y --no-install-recommends \
     git \
     wget \
     curl \
@@ -222,7 +242,7 @@ RUN ln -sf /usr/bin/python3.11 /usr/bin/python3 && \
     ln -sf /usr/bin/python3.11 /usr/bin/python
 
 # 4. Install uv from official Docker image (pinned version for reproducibility)
-COPY --from=ghcr.io/astral-sh/uv:0.6.17 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.6.17@sha256:4a6c9444b126bd325fba904bff796bf91fb777bf6148d60109c4cb1de2ffc497 /uv /usr/local/bin/uv
 RUN chmod +x /usr/local/bin/uv && \
     echo 'export PATH="/usr/local/bin:$PATH"' >> /root/.bashrc
 
@@ -290,7 +310,7 @@ RUN cd /app && \
 
 # 6d. CAM++ is pre-fetched and SHA/size verified on the native CI runner. The
 # image build only verifies the copied package-local asset; it never downloads
-# under QEMU. Reject the obsolete data/ location and duplicate model bytes.
+# the weight. Reject the obsolete data/ location and duplicate model bytes.
 RUN cd /app && \
     python3 scripts/prepare_speaker_model.py --offline && \
     test -s /app/main_logic/asr_client/speaker_shadow/models/THIRD_PARTY_NOTICES.md && \
@@ -312,10 +332,19 @@ RUN cd /app && for model in yui-origin yui-lolita yui-sister; do \
     done
 
 # 8. Install Python dependencies using uv
+# Retried up to 3 times: uv downloads occasionally time out (UV_HTTP_TIMEOUT)
+# on CI runners (seen on arm64, where aiotieba has no Linux aarch64 wheel and
+# its build dependencies are fetched at build time). Files a failed attempt
+# already downloaded stay in uv's cache, so a retry only fetches the rest.
 RUN cd /app && \
     if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
-    uv sync --frozen && \
+    for attempt in 1 2 3; do \
+        uv sync --frozen --no-dev && break; \
+        if [ "$attempt" = 3 ]; then echo "ERROR: uv sync failed after 3 attempts" >&2; exit 1; fi; \
+        echo "uv sync failed (attempt $attempt/3), retrying in 15s"; \
+        sleep 15; \
+    done && \
     unset http_proxy && \
     unset https_proxy
 
@@ -329,6 +358,9 @@ RUN command -v chromium && dpkg-query -W chromium
 # 11. Set remaining environment variables
 ENV PATH="/root/.cargo/bin:/usr/bin:/usr/local/bin:$PATH"
 ENV PYTHONPATH="/app:$PYTHONPATH"
+# Keep container `uv run` commands (for example `python -m utils.instance_access`)
+# on the frozen `--no-dev` production `.venv` rather than re-syncing dev deps.
+ENV UV_NO_SYNC=1
 
 # 11. 复制 entrypoint 脚本
 COPY docker/entrypoint.sh /entrypoint.sh

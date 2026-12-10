@@ -254,7 +254,7 @@ const vm = require('node:vm');
 const options = [], items = [];
 const models = [{{name: 'Avatar', filename: 'Avatar.vrm'}}, {{name: 'Avatar', filename: 'Avatar.VRM'}}, {{name: 'Other', filename: 'Other.vrm'}}];
 const context = vm.createContext({{
-    modelListController: null, disposed: false, AbortController,
+    modelListController: null, modelListState: 'loading', disposed: false, AbortController,
     fetch: async (_url, init) => {{
         assert.equal(init.signal.aborted, false);
         return {{ok: true, json: async () => ({{success: true, models}})}};
@@ -262,7 +262,8 @@ const context = vm.createContext({{
     document: {{createElement: () => ({{dataset: {{}}, setAttribute() {{}}, addEventListener() {{}}}})}},
     modelSelect: {{appendChild(option) {{ options.push(option); }}}}, modelSingleselectOptions: {{appendChild(item) {{ items.push(item); }}}},
     modelSingleselectText: {{}}, t: (_, fallback) => fallback, console,
-    showStatus(message) {{ throw Error(message); }},
+    getModelPlaceholderText: () => '', refreshLocalizedLabels() {{}}, syncModelSelectorPlaceholder() {{}}, syncEmptyHint() {{}},
+    showStatus(message) {{ throw Error(typeof message === 'function' ? message() : message); }},
 }});
 vm.runInContext({json.dumps(loader)}, context);
 (async () => {{
@@ -270,6 +271,7 @@ vm.runInContext({json.dumps(loader)}, context);
     assert.deepEqual(options.map(o => o.value), ['Avatar', 'Other']);
     assert.equal(JSON.parse(options[0].dataset.info).filename, 'Avatar.vrm');
     assert.equal(items.length, 2);
+    assert.equal(context.modelListState, 'ready');
     assert.equal(context.modelListController, null);
 }})().catch(error => {{ console.error(error); process.exit(1); }});
 """
@@ -771,3 +773,113 @@ def test_voice_clone_api_settings_uses_shared_named_window():
     assert "openApiSettings({ focusKeyBook: true });" in open_api_settings_key_book
     assert "'apiSettings'" not in open_api_settings
     assert "width=820,height=700" not in source
+
+
+@pytest.mark.parametrize('loader_name,end_marker', [
+    ('loadVRMModels', '// 更新VRM模型下拉菜单'),
+    ('loadMMDModels', 'function updateMMDModelDropdown('),
+    ('loadLive3DModels', '// 自动选择默认 Live3D 模型'),
+])
+def test_managed_3d_labels_use_package_name_without_changing_model_identity(loader_name, end_marker):
+    """Normal/reopen and legacy loaders consume metadata just like import refresh."""
+    source = Path('static/js/model_manager/page-controller.js').read_text(encoding='utf-8')
+    helper = Path('static/js/model_manager/path-request-fullscreen.js').read_text(encoding='utf-8').split('const RequestHelper', 1)[0]
+    start = source.index('async function ' + loader_name + '(')
+    loader = source[start:source.index(end_marker, start)]
+    run_model_manager_node(f"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const vrm = {{name:'neko_model_raw', filename:'neko_model_raw.vrm', path:'/user_vrm/neko_model_raw.vrm', url:'/user_vrm/neko_model_raw.vrm', display_name:'Package title <b>plain</b>',model_workshop:{{install_id:'a'.repeat(32)}}}};
+const mmd = {{name:'neko_model_raw', filename:'neko_model_raw.pmx', path:'/user_mmd/neko_model_raw/neko_model_raw.pmx', display_name:vrm.display_name,model_workshop:vrm.model_workshop}};
+const steamVrm = {{...vrm,name:'Steam title',path:'/workshop/42/original.vrm',url:'/workshop/42/original.vrm',model_workshop:null,item_id:'42',display_name:'Ignored ordinary metadata'}};
+const steamMmd = {{...mmd,name:'Steam title',path:'/workshop/42/original.pmx',model_workshop:null,item_id:'42',display_name:'Ignored ordinary metadata'}};
+function select() {{ const options=[];return {{options,appendChild(option) {{options.push(option);}}}}; }}
+const context = vm.createContext({{
+    document: {{createElement() {{return {{dataset:{{}},attributes:{{}},setAttribute(k,v) {{this.attributes[k]=v;}},getAttribute(k) {{return this.attributes[k];}}}};}}}},
+    vrmModelSelect: select(), mmdModelSelect: select(), mmdModels: [],
+    vrmModelSelectBtn:null, mmdModelSelectBtn:null,
+    RequestHelper:{{async fetchJson(url) {{return {{success:true,models:url.includes('/vrm/')?[vrm,steamVrm]:[mmd,steamMmd]}};}}}},
+    t:(_,fallback)=>fallback,showStatus(){{}},console,
+    updateVRMModelDropdown(){{}},updateVRMModelSelectButtonText(){{}},updateMMDModelDropdown(){{}},updateMMDModelSelectButtonText(){{}},
+}});
+vm.runInContext({json.dumps(helper + loader)}, context);
+(async () => {{
+    await vm.runInContext({json.dumps(loader_name + '()')},context);
+    const options = [...context.vrmModelSelect.options, ...context.mmdModelSelect.options];
+    assert.ok(options.length);
+    for (const option of options) {{
+        const ordinary = option.dataset.itemId === '42';
+        assert.equal(option.textContent, ordinary?'Steam title':vrm.display_name);
+        assert.ok((ordinary?[steamVrm.path,steamMmd.path]:[vrm.path,mmd.path]).includes(option.value));
+        assert.equal(option.getAttribute('data-path'),option.value);
+        assert.equal(option.dataset.itemId, ordinary?'42':undefined);
+    }}
+}})().catch(error=>{{console.error(error);process.exit(1);}});
+""")
+
+
+def test_emotion_manager_popups_use_compact_right_biased_features():
+    """Verify Live2D/VRM/MMD emotion popups open at 760x520 with right-biased placement."""
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    start = source.index("function buildEmotionManagerWindowFeatures()")
+    end = source.index("// 返回主页/关闭按钮", start)
+    emotion_block = source[start:end]
+    helper_source = source[start:source.index("\n    // 情感配置按钮", start)]
+
+    assert emotion_block.count("buildEmotionManagerWindowFeatures()") == 3
+    assert "const width = 900;" not in emotion_block
+    assert "const height = 800;" not in emotion_block
+    assert "const height = 640;" not in emotion_block
+    assert "'/live2d_emotion_manager'" in emotion_block
+    assert "'/vrm_emotion_manager'" in emotion_block
+    assert "'/mmd_emotion_manager'" in emotion_block
+
+    run_model_manager_node(f"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const helperSrc = {json.dumps(helper_source)};
+
+function evalFeatures(screenObj) {{
+    const ctx = vm.createContext({{ window: {{ screen: screenObj }}, screen: screenObj }});
+    vm.runInContext(helperSrc, ctx);
+    const raw = vm.runInContext('buildEmotionManagerWindowFeatures()', ctx);
+    const parsed = Object.fromEntries(raw.split(',').map(part => part.split('=')));
+    return {{
+        raw,
+        width: Number(parsed.width),
+        height: Number(parsed.height),
+        left: Number(parsed.left),
+        top: Number(parsed.top),
+        resizable: parsed.resizable,
+        scrollbars: parsed.scrollbars,
+    }};
+}}
+
+const fhd = evalFeatures({{ availWidth: 1920, availHeight: 1040, width: 1920, height: 1080, availLeft: 0, availTop: 0 }});
+assert.equal(fhd.width, 760);
+assert.equal(fhd.height, 520);
+assert.equal(fhd.left, 1075);
+assert.equal(fhd.top, 260);
+assert.ok(fhd.left > (1920 - 760) / 2, 'popup must be right-biased on 1920px screen');
+assert.equal(fhd.resizable, 'yes');
+assert.equal(fhd.scrollbars, 'yes');
+
+const laptop = evalFeatures({{ availWidth: 1440, availHeight: 900, width: 1440, height: 900, availLeft: 0, availTop: 0 }});
+assert.equal(laptop.width, 760);
+assert.equal(laptop.height, 520);
+assert.equal(laptop.left, 656);
+assert.equal(laptop.top, 190);
+assert.ok(laptop.left + laptop.width <= 1440 - 24);
+
+const hd = evalFeatures({{ availWidth: 1280, availHeight: 800, width: 1280, height: 800, availLeft: 0, availTop: 0 }});
+assert.equal(hd.left, 496);
+assert.equal(hd.top, 140);
+
+const secondary = evalFeatures({{ availWidth: 1920, availHeight: 1080, width: 1920, height: 1080, availLeft: 1920, availTop: 0 }});
+assert.equal(secondary.left, 1920 + 1075);
+assert.equal(secondary.top, 280);
+
+const tiny = evalFeatures({{ availWidth: 720, availHeight: 500, width: 720, height: 500, availLeft: 0, availTop: 0 }});
+assert.equal(tiny.left, 0);
+assert.equal(tiny.top, 0);
+""")

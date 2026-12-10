@@ -38,7 +38,7 @@ from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
 from nekopower.host.conversation import ROLE_CHARACTER, ROLE_USER, RecentConversation, Turn, excerpt_lines
 from nekopower.host.reports import tokens_text
 from nekopower.host.task_agents import ForkRefused
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -235,7 +235,7 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
                     call("write", {"file_path": "notes.txt", "content": "x"}, "call-w"),
                     call("capability_call", {"name": "computer", "arguments": {"action": "type"}}, "call-c", index=1),
                     call("note_lesson", {"title": "photos", "body": "sorted by year"}, "call-n", index=2),
-                    call("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
+                    more("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
                     _used(1_200, 30),
                     finish("tool_calls"),
                 ],
@@ -290,8 +290,10 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
     assert {"write", "capability_call", "capability_search"} <= set(_tool_names(scripts["where does the sorting stand"].overrides[0]))
     ended = {event.payload["tool_name"]: event.payload for event in await _events(host, asked.id, "tool_end")}
     # (Nor does it set itself a wake, which would keep its commission under way.)
-    for withheld in ("write", "capability_call", "note_lesson", "schedule_wake"):
+    for withheld in ("write", "capability_call", "note_lesson"):
         assert ended[withheld]["is_error"] and f"{withheld} is not available right now" in ended[withheld]["text"]
+    # (Reached through more_tools, and not to be had there either: the same is said of it.)
+    assert ended["more_tools"]["is_error"] and "schedule_wake is not available right now" in ended["more_tools"]["text"]
     assert not (Path(copy.workdir) / "notes.txt").exists()
     # Nor does the gateway carry anything out for it, whatever a session is opened with.
     assert issued == [(first.id, False), (asked.id, True)]
@@ -635,6 +637,17 @@ async def test_a_task_agent_that_ends_its_run_or_goes_on_working_after_it_was_re
     assert stopped.result_summary == brain_texts.USAGE_LIMIT_STOPPED_TEXT["en"].format(used="3k")
     reported = [item.payload for item in await outbox(host, "task_result") if item.payload["task_id"] == second.id]
     assert [(item["status"], item["success"]) for item in reported] == [("blocked", False)]
+    expected_usage_fallback = brain_texts.USAGE_LIMIT_STOPPED_FALLBACK_EN.format(used="3k")
+    assert reported[0]["text"] == expected_usage_fallback
+    assert reported[0]["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.usageLimitStopped",
+                "params": {"used": "3k"},
+                "fallback": expected_usage_fallback,
+            }
+        ]
+    }
     assert (await host.ledger.get_session(second.id)).status == "closed"
 
 
@@ -1189,6 +1202,7 @@ def _idle_on(monkeypatch: Any, *, after: float = 0.05, min_tokens: int = 5_000) 
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_ENABLED", True)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS", after)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_MIN_TOKENS", min_tokens)
+    monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE", False)
 
 
 async def _idle_work_over(host: Any) -> None:
@@ -3376,10 +3390,10 @@ async def test_told_to_hand_over_a_task_agent_that_asks_the_user_something_is_to
     stuck = await wait_status(host, first.id, "blocked")
     await _let_go(host)
     said = _user_messages(llm.requests[2])
-    # What it was told went with the run it was told in; it is told again, with what it has left
-    # by now, and so hands over instead of going on working.
+    # The earlier sent notice stays in mid-history for prompt-cache stability (LOOP-04);
+    # the fresh notice with updated remaining requests is appended at the tail.
     again = brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert said[-1] == again and told not in said and "answer: in the folder Sorted" in said
+    assert said[-1] == again and told in said and "answer: in the folder Sorted" in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     # The user was asked once, and the requests it had left were counted on.
     assert len(await _events(host, first.id, "usage_refused")) == 1
@@ -3650,9 +3664,10 @@ async def test_told_to_hand_over_a_task_agent_whose_session_was_closed_while_it_
     # What the user answered is what the session that was opened anew is handed.
     assert any("in the folder Sorted" in message for message in said)
     # Not asked about usage a second time: what was refused for the round stands, the task agent
-    # goes on with what it had left, and is told again to hand over.
+    # goes on with what it had left, and is told again to hand over (earlier sent notice stays in
+    # mid-history for prompt-cache stability, LOOP-04).
     assert said[-1] == brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) not in said
+    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     assert len(await _events(host, first.id, "usage_refused")) == 1
     # (Asked again, it would have waited for that answer and not come to an end.)

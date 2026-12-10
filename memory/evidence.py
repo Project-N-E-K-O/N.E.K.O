@@ -495,18 +495,28 @@ def merged_evidence_state(sources: list[dict]) -> dict:
 
     Counters take the maximum and the signal / archive clocks the latest
     (ISO timestamps compare chronologically), so a merge keeps every
-    source's counter-evidence and archive countdown instead of resetting
-    them to defaults (CodeRabbit Major #1392). Shared by the persona merge
-    (refine and introspection) and the introspection reflection merge.
+    source's counter-evidence instead of resetting it to defaults
+    (CodeRabbit Major #1392). The archive countdown ``sub_zero_days`` takes
+    the minimum instead: the merged entry carries every source's text, so it
+    is as alive as its liveliest source; the maximum let one source a day
+    short of ``EVIDENCE_ARCHIVE_DAYS`` archive a fresh merge the next day.
+    Shared by the persona merge (refine and introspection) and the
+    introspection reflection merge.
     """
     rein_values = [
         float(src.get("reinforcement", 0) or 0) for src in sources
     ]
     state = {
-        "reinforcement": max(rein_values) if rein_values else 0.0,
+        "reinforcement": (
+            min(max(rein_values), float(EVIDENCE_REINFORCEMENT_CAP))
+            if rein_values else 0.0
+        ),
         "disputation": 0.0,
         "user_fact_reinforce_count": 0,
-        "sub_zero_days": 0,
+        "sub_zero_days": min(
+            (int(src.get("sub_zero_days", 0) or 0) for src in sources),
+            default=0,
+        ),
         "rein_last_signal_at": None,
         "disp_last_signal_at": None,
         "sub_zero_last_increment_date": None,
@@ -519,17 +529,22 @@ def merged_evidence_state(sources: list[dict]) -> dict:
             state["user_fact_reinforce_count"],
             int(src.get("user_fact_reinforce_count", 0) or 0),
         )
-        state["sub_zero_days"] = max(
-            state["sub_zero_days"], int(src.get("sub_zero_days", 0) or 0),
-        )
-        for key in (
-            "rein_last_signal_at",
-            "disp_last_signal_at",
-            "sub_zero_last_increment_date",
-        ):
+        for key in ("rein_last_signal_at", "disp_last_signal_at"):
             value = src.get(key)
             if value and (state[key] is None or value > state[key]):
                 state[key] = value
+        # The countdown's debounce date comes from the source(s) the count
+        # came from: another source's later date would skip today's step.
+        value = src.get("sub_zero_last_increment_date")
+        if (
+            value
+            and int(src.get("sub_zero_days", 0) or 0) == state["sub_zero_days"]
+            and (
+                state["sub_zero_last_increment_date"] is None
+                or value > state["sub_zero_last_increment_date"]
+            )
+        ):
+            state["sub_zero_last_increment_date"] = value
     # Reflection-only counter: carried when a source has it, so a merge
     # keeps the user's confirmation; persona entries never get the key.
     if any("user_confirm_count" in src for src in sources):

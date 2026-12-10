@@ -7,6 +7,7 @@ cleanup contracts. Shared factories live outside collected test modules.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 
 import pytest
@@ -17,6 +18,7 @@ import services.knowledge.service as service_module
 from tests.knowledge_fixtures import (
     FakeEmbedder,
     _entries,
+    _finished,
     _import,
     _pack,
     _raw,
@@ -25,6 +27,106 @@ from tests.knowledge_fixtures import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+async def test_status_keeps_broken_flags_with_the_counts_captured_before_repair(tmp_path, monkeypatch):
+    """Repair during retained-source loading cannot mix two pack projections."""
+    service = await _started(tmp_path)
+    captured, repaired = asyncio.Event(), asyncio.Event()
+    pending = None
+    try:
+        await _import(service, _pack())
+        service._broken_packs = ("demo-memes",)
+        original_thread = service._thread
+
+        async def pause_retained_sources(function, *args, **kwargs):
+            if function == service._sources.retained_packs:
+                captured.set()
+                await repaired.wait()
+            return await original_thread(function, *args, **kwargs)
+
+        monkeypatch.setattr(service, "_thread", pause_retained_sources)
+        pending = asyncio.create_task(service.status())
+        await asyncio.wait_for(captured.wait(), 5)
+        # Use the actual repair path while the old list projection is pending.
+        await _import(service, _pack())
+        assert "demo-memes" not in service._broken_packs
+        repaired.set()
+        old = await asyncio.wait_for(pending, 5)
+        assert old["entries"] == old["chunks_total"] == 0
+        assert old["broken_packs"] == ["demo-memes"]
+        fresh = await service.status()
+        assert fresh["broken_packs"] == [] and fresh["entries"] > 0
+    finally:
+        repaired.set()
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
+        await service.stop()
+
+
+async def test_unreadable_retained_source_leaves_other_packs_and_overview_available(tmp_path):
+    service = await _started(tmp_path)
+    unreadable = tmp_path / "sources" / "retained-broken" / "manifest.json"
+    healthy = tmp_path / "sources" / "retained-healthy" / "manifest.json"
+    try:
+        await _import(service, _pack())
+        # A directory at the manifest path causes a real OS read error.
+        unreadable.mkdir(parents=True)
+        healthy.parent.mkdir(parents=True)
+        healthy.write_text(json.dumps({"pack_id": "retained-healthy", "name": "Healthy", "retained": True}),
+                           encoding="utf-8")
+
+        packs = await service.list_packs()
+        assert {pack["pack_id"]: pack["retained"] for pack in packs} == {
+            "demo-memes": False, "retained-healthy": True,
+        }
+        overview = await service.status()
+        assert overview["state"] == "ready" and overview["packs"] == 2
+        assert {item["pack_id"] for item in overview["sources"]} == {"demo-memes", "retained-healthy"}
+        assert unreadable.is_dir()
+
+        unreadable.rmdir()
+        unreadable.write_text(json.dumps({"pack_id": "retained-broken", "name": "Restored", "retained": True}),
+                              encoding="utf-8")
+        assert {pack["pack_id"] for pack in await service.list_packs()} == {
+            "demo-memes", "retained-healthy", "retained-broken",
+        }
+    finally:
+        await service.stop()
+
+
+async def test_list_packs_does_not_duplicate_a_pack_removed_during_the_read(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    reading_retained, resume = asyncio.Event(), asyncio.Event()
+    listing = None
+    try:
+        preview = (await service.preview_source("notes.txt", b"Lighthouse reference."))["preview"]
+        result = await service.commit_source(preview["preview_id"], preview["sha256"])
+        pack_id = result["pack_id"]
+        assert (await _finished(service, result))["state"] == "active"
+        thread = service._thread
+
+        async def pause_retained_sources(function, *args, **kwargs):
+            if function == service._sources.retained_packs:
+                reading_retained.set()
+                await resume.wait()
+            return await thread(function, *args, **kwargs)
+
+        monkeypatch.setattr(service, "_thread", pause_retained_sources)
+        listing = asyncio.create_task(service.list_packs())
+        await asyncio.wait_for(reading_retained.wait(), 5)
+        await service.remove_source(pack_id, preview["doc_id"])
+        resume.set()
+
+        (previous,) = await asyncio.wait_for(listing, 5)
+        assert previous["pack_id"] == pack_id and previous["retained"] is False
+        (current,) = await service.list_packs()
+        assert current["pack_id"] == pack_id and current["retained"] is True
+    finally:
+        resume.set()
+        if listing is not None:
+            await asyncio.gather(listing, return_exceptions=True)
+        await service.stop()
 
 
 async def test_catalog_search_filters_pack_before_pagination(tmp_path):

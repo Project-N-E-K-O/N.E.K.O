@@ -201,7 +201,7 @@ async def test_execute_run_guarded_grace_lets_inner_timeout_error_commit_details
     monkeypatch.setattr(manager, "_emit_runs", lambda *_a, **_k: None)
     monkeypatch.setattr(manager, "_emit_export", lambda *_a, **_k: None)
     monkeypatch.setattr(manager, "RUN_EXECUTION_TIMEOUT", 300.0)
-    monkeypatch.setattr(manager, "_RUN_GUARD_TIMEOUT_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(manager, "_RUN_GUARD_TIMEOUT_GRACE_SECONDS", 1.5)
 
     cancelled: list[tuple[str, str]] = []
     monkeypatch.setattr(

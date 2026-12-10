@@ -8,6 +8,8 @@ from playwright.sync_api import Page
 ROOT = Path(__file__).resolve().parents[2]
 APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
 DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
+# The screen-source list builds its buttons through window.NekoUI (shared components).
+NEKO_UI = ROOT / "static" / "neko-ui.js"
 
 
 def _install_screen_source_harness(
@@ -108,6 +110,7 @@ def _install_screen_source_harness(
             "mobile": mobile,
         },
     )
+    page.add_script_tag(path=str(NEKO_UI))
     page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
     page.add_script_tag(path=str(APP_SCREEN))
 
@@ -3118,7 +3121,10 @@ def _install_native_session(page: Page) -> None:
             };
             window.appState.socket = {
                 readyState: WebSocket.OPEN,
-                send() { native.sent += 1; },
+                // Frames only: a manual pick also sends the invalidate notice.
+                send(data) {
+                    if (JSON.parse(data).action !== 'proactive_vision_invalidate') native.sent += 1;
+                },
             };
         }"""
     )
@@ -3537,7 +3543,7 @@ def test_deferred_panel_shows_the_current_source_above_the_button(page: Page) ->
     )
 
     load_button = {
-        "cls": "screen-source-deferred-load",
+        "cls": "nk-btn nk-btn--secondary nk-btn--block screen-source-deferred-load",
         "text": "app.screenSource.clickToChoose",
         "title": "",
         "hidden": False,
@@ -6289,3 +6295,27 @@ def test_native_manual_share_bounds_default_lookup_for_remembered_title(
         "settled": True,
         "pending": False,
     }
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize('matching', [True, False])
+def test_inspection_preflight_checks_without_remapping_or_stopping_stream(page: Page, matching) -> None:
+    _install_screen_source_harness(page, initial_storage={
+        'screenSourceTitleMatchEnabled': 'true',
+        'selectedScreenWindowTitle': 'Editor',
+        'selectedScreenSourceId': 'window:reused',
+    })
+    result = page.evaluate('''async (matching) => {
+        let stopped = false;
+        const stream = {getTracks: () => [{stop: () => {stopped = true;}}]};
+        window.appState.screenCaptureStream = stream;
+        window.__desktopProvider.getSources = async () => matching
+            ? [{id: 'window:reused', name: 'Editor'}]
+            : [{id: 'window:reused', name: 'Unrelated'}, {id: 'window:correct', name: 'Editor'}];
+        const prepared = await window.appScreen.prepareRememberedWindowCapture({readOnly: true});
+        return {allowed: prepared.allowed, selected: window.appState.selectedScreenSourceId,
+            stored: window.__storedValues.get('selectedScreenSourceId'), stopped,
+            sameStream: window.appState.screenCaptureStream === stream};
+    }''', matching)
+    assert result == {'allowed': matching, 'selected': 'window:reused',
+                      'stored': 'window:reused', 'stopped': False, 'sameStream': True}

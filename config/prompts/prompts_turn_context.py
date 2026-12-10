@@ -265,3 +265,29 @@ TURN_CONTEXT_TURN_CLOSING = {
     "es": "Responde directamente al último mensaje del usuario.",
     "pt": "Responda diretamente à última mensagem do usuário.",
 }
+
+# Overview sentence when time-only recall finds no entry inside the requested
+# window and falls back to the temporally closest entries instead.
+RECALL_MEMORY_TIME_FALLBACK_HEADER = {
+    "zh": "该时段内没有找到记录，以下是最接近该时段的 {n} 条记忆供参考：",
+    "zh-TW": "該時段內沒有找到記錄，以下是最接近該時段的 {n} 條記憶供參考：",
+    "en": "No memories found within that time range; showing the {n} closest memories for reference:",
+    "ja": "その期間の記録は見つかりませんでした。時期が最も近い {n} 件の記憶を参考として表示します：",
+    "ko": "해당 기간의 기록을 찾지 못해 시기가 가장 가까운 기억 {n} 건을 참고용으로 보여드립니다:",
+    "ru": "За этот период записей не найдено; ниже {n} ближайших по времени воспоминаний для справки:",
+    "es": "No se encontraron registros en ese período; aquí tienes las {n} memorias más cercanas en el tiempo como referencia:",
+    "pt": "Não foram encontrados registros nesse período; seguem as {n} memórias mais próximas no tempo para referência:",
+}
+
+# Overview sentence when recall_memory with a time window lists that small
+# window whole, oldest first, instead of the best matches.
+RECALL_MEMORY_WINDOW_LIST_HEADER = {
+    "zh": "这段时间记下的记忆一共 {n} 条，按时间先后全部列出（不一定都和问题有关）：",
+    "zh-TW": "這段時間記下的記憶一共 {n} 條，按時間先後全部列出（不一定都和問題有關）：",
+    "en": "All {n} memories recorded in that time range, oldest first (not all of them bear on the question):",
+    "ja": "その期間に記録された記憶 {n} 件を、古い順にすべて並べます（すべてが質問に関係するとは限りません）：",
+    "ko": "해당 기간에 기록된 기억 {n} 건을 오래된 순으로 모두 보여드립니다(모두 질문과 관련 있는 것은 아닙니다):",
+    "ru": "Все {n} воспоминаний за этот период, от ранних к поздним (не все из них относятся к вопросу):",
+    "es": "Las {n} memorias registradas en ese período, de la más antigua a la más reciente (no todas tienen que ver con la pregunta):",
+    "pt": "As {n} memórias registradas nesse período, da mais antiga à mais recente (nem todas têm a ver com a pergunta):",
+}

@@ -23,8 +23,16 @@
     var pendingMinimizedSurfaceCommit = null;
     // A user request queued first must never grant Playground chat-restore ownership.
     var playgroundEntryMinimizeRejected = false;
-    var COMPACT_EXPAND_WIPE_MS = 300;
-    var COMPACT_EXPAND_TRANSITION_BUFFER_MS = 40;
+    // 从小球回到条：等条画出第一帧（onCompactUnfoldPainted）再放开形态锁；没等到就按这个时长兜底。
+    var COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS = 400;
+    var compactUnfoldSeq = 0;
+    var finishCompactUnfoldTakeover = null;
+    I.compactUnfoldFrom = null;
+    I.handleCompactUnfoldPainted = function handleCompactUnfoldPainted() {
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
+        I.compactUnfoldFrom = null;
+        if (finishCompactUnfoldTakeover) finishCompactUnfoldTakeover();
+    };
     var electronIdleDockPlaygroundGeneration = 0;
 
     // ── Idle-dock: independent orchestration (Phase 4) ──────────
@@ -1381,7 +1389,11 @@
             // Glow only renders together with .is-minimized (see
             // full-chat-minimize.css); harmless while full is expanded.
             shell.classList.toggle('is-legacy-full-ball', legacyFull);
+            // yarn: body + vector tail (chat-yarn-ball.css); playground: centred tail-less ball the physics turns.
+            shell.setAttribute('data-neko-yarn-skin', legacyFull ? 'legacy'
+                : (I.idleCatPlaygroundYarnSkinActive ? 'playground' : 'yarn'));
         }
+        if (typeof I.syncMinimizedYarnBall === 'function') I.syncMinimizedYarnBall();
     }
 
     function ensureMinimizedBallIcon() {
@@ -1408,24 +1420,383 @@
                 shell.appendChild(icon);
             }
         }
+        if (typeof I.ensureMinimizedYarnParts === 'function') I.ensureMinimizedYarnParts(icon);
         return icon;
     }
 
-    // ── 喵能力问话角标 ──────────
-    // React 根组件上报「有没有问话在等回话」（onNekoPowerAskWaitingChange，按屏幕上看得见的消息算，
-    // 与紧凑窗输入框上方浮出的问话卡同一个判断）。聊天窗缩成小球后问话卡跟着紧凑界面一起不见了，
-    // 这里只给小球挂一个角标、悬停时说明一句；不自动展开（会打断用户正在做的事）。
-    // 角标不接指针事件：点击、拖动仍然落在小球上。桌面壳另开窗口画的小球据下面派发的
-    // react-chat-window:nekopower-ask-waiting-change 事件自己画。
+    // ── 喵能力毛线球 14px 4 色单字符角标聚合器（决策 2A/2B/3A）──────────
+    // 聚合 agent_task_update（含 task.sub_questions.length）与 React 上报的 onNekoPowerAskWaitingChange，
+    // 按严格单优先级 P1(waiting #E8962A) > P2(failed #DC3545) > P3(running #2A7BC4) > P4(done #1FA866)
+    // 计算唯一 mode、唯一单字符 badge_text、counts 与 tasks_preview[<=3]；
+    // 派发 react-chat-window:nekopower-ask-waiting-change 保持顶层 waiting / label 向后兼容旧桌面壳。
     I.nekoPowerAskWaiting = false;
     var NEKOPOWER_ASK_BADGE_CLASS = 'react-chat-minimized-ask-badge';
-    // 本模块给小球加的悬停说明：只在小球态、有问话在等时挂上，别的时候拿掉。挂上前手柄上
-    // 若已有别人的说明，先记着，拿掉时还原（null 表示原来没有）。
-    var nekoPowerAskBadgeTooltipShown = false;
-    var nekoPowerAskBadgeReplacedTooltip = null;
+    var BALL_RECENT_DONE_TTL_MS = 30000;
+    var BALL_PREVIEW_MAX_ITEMS = 3;
+    var ballTrackedTasks = [];
+    var ballReadFailedKeys = Object.create(null);
+    var ballClearedDoneKeys = Object.create(null);
+    var ballRecentDoneTimes = Object.create(null);
+    var ballRecentDoneTimer = null;
+    var lastDispatchedBallBadgeSignature = '';
+    var lastNotifiedPreviewSignature = '';
+
+    function interpolateBadgeText(template, vars) {
+        var result = String(template || '');
+        Object.keys(vars || {}).forEach(function (name) {
+            result = result
+                .split('{{' + name + '}}').join(String(vars[name]))
+                .split('{' + name + '}').join(String(vars[name]));
+        });
+        return result;
+    }
 
     function nekoPowerAskWaitingLabel() {
         return I.getI18nText('chat.nekoPowerAskWaitingBadge', '喵能力在等你回话');
+    }
+
+    function truncateBadgeLine(raw, maxLen) {
+        if (typeof raw !== 'string') return '';
+        var clean = raw.replace(/\s+/g, ' ').trim();
+        if (!clean) return '';
+        return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
+    }
+
+    function resolvePreviewDetailRef(task, subItem) {
+        var target = subItem || task;
+        if (!target || typeof target !== 'object') return null;
+        if (target.commission_ref && typeof target.commission_ref === 'object' && target.commission_ref.page) {
+            return target.commission_ref;
+        }
+        var id = target.id != null ? String(target.id).trim() : '';
+        if (!id) return null;
+        if (subItem) {
+            var subQ = subItem.question && typeof subItem.question === 'object' ? subItem.question : null;
+            return {
+                page: 'commission',
+                commission: id,
+                tab: (subQ && (subQ.plan_approval === true || Boolean(subQ.plan_text))) ? 'plan' : 'overview'
+            };
+        }
+        var rawType = task.type || task.source || '';
+        if (rawType !== 'task_agent' && !task.familiar && !task.has_plan && !task.has_artifacts) {
+            return null;
+        }
+        var ref = {
+            page: 'commission',
+            commission: id,
+            tab: (task.has_plan === true || (task.question && task.question.plan_approval === true)) ? 'plan' : 'overview'
+        };
+        if (task.familiar && typeof task.familiar.session_id === 'string' && task.familiar.session_id.trim()) {
+            ref.familiar = task.familiar.session_id.trim();
+        }
+        return ref;
+    }
+
+    function resolvePreviewFamiliarTitle(task, subItem) {
+        if (subItem) {
+            var subName = typeof subItem.name === 'string' ? subItem.name.trim() : '';
+            if (subName) return truncateBadgeLine(subName, 24);
+        }
+        if (task && task.familiar && typeof task.familiar === 'object') {
+            var famTitle = typeof task.familiar.title === 'string' ? task.familiar.title.trim() : '';
+            if (famTitle) return truncateBadgeLine(famTitle, 24);
+            var preset = typeof task.familiar.preset === 'string' ? task.familiar.preset.trim() : '';
+            if (preset && /^[a-z_]+$/.test(preset)) {
+                var roleLabel = I.getI18nText('agent.taskHud.roles.' + preset, '');
+                if (roleLabel) return truncateBadgeLine(roleLabel, 24);
+            }
+        }
+        var rawType = (task && (task.type || task.source)) || '';
+        if (rawType === 'user_plugin' || rawType === 'plugin_direct') {
+            var params = task.params || {};
+            return truncateBadgeLine(params.plugin_name || params.plugin_id || I.getI18nText('agent.taskHud.typeUserPlugin', '用户插件'), 24);
+        }
+        return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
+    }
+
+    function resolveTaskOutcomeBrief(task) {
+        if (!task || typeof task !== 'object') return '';
+        if (window.AgentHUD && typeof window.AgentHUD._resolveTaskOutcomeText === 'function') {
+            var resolved = window.AgentHUD._resolveTaskOutcomeText(task);
+            if (resolved && resolved.text) return resolved.text;
+        }
+        var rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+        if (task.ui_notice && typeof task.ui_notice === 'object') {
+            var hadPrefix = Boolean(
+                task.ui_notice.has_prefix === true
+                || (typeof task.ui_notice.prefix_text === 'string' && task.ui_notice.prefix_text.trim())
+            );
+            var rendered = '';
+            if (window.AgentHUD && typeof window.AgentHUD._renderUiNotice === 'function') {
+                rendered = window.AgentHUD._renderUiNotice(task.ui_notice, { excludePrefix: true });
+            } else if (typeof window.translateUiNotice === 'function') {
+                try {
+                    var arg = Object.prototype.hasOwnProperty.call(task.ui_notice, 'prefix_text')
+                        ? Object.assign({}, task.ui_notice, { prefix_text: '' })
+                        : task.ui_notice;
+                    var ext = window.translateUiNotice(arg);
+                    if (typeof ext === 'string' && ext.trim()) rendered = ext.trim();
+                } catch (_) { /* fall through */ }
+            }
+            if (rendered) {
+                var isFailureLike = task.status === 'failed' || task.status === 'blocked';
+                if (!hadPrefix || isFailureLike) return rendered;
+                return rawBrief || rendered;
+            }
+        }
+        return rawBrief;
+    }
+
+    function extractQuestionPreviewLine(question) {
+        if (!question || typeof question !== 'object') return '';
+        if (window.NekoPowerAsk && typeof window.NekoPowerAsk.view === 'function') {
+            try {
+                var shown = window.NekoPowerAsk.view(question);
+                if (shown.planApproval && shown.planSummary) return truncateBadgeLine(shown.planSummary, 60);
+                if (shown.line) return truncateBadgeLine(shown.line, 60);
+            } catch (_) { /* fall through */ }
+        }
+        return truncateBadgeLine(question.line || question.question || question.plan_summary || '', 60);
+    }
+
+    function readActiveLanlanFilter() {
+        return (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string')
+            ? window.lanlan_config.lanlan_name.trim()
+            : '';
+    }
+
+    function failKeyOf(task) {
+        return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || task.status || '');
+    }
+
+    function doneKeyOf(task) {
+        return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || 'completed');
+    }
+
+    function terminalSeenKeyOf(task) {
+        if (!task || typeof task !== 'object' || !task.id) return '';
+        if (task.status === 'failed' || task.status === 'blocked') {
+            return 'fail:' + failKeyOf(task);
+        }
+        if (task.status === 'completed') {
+            return 'done:' + doneKeyOf(task);
+        }
+        return '';
+    }
+
+    function attachTerminalSeenKey(item, seenKey) {
+        if (!item || !seenKey) return item;
+        try {
+            Object.defineProperty(item, '_terminalSeenKey', {
+                value: seenKey,
+                enumerable: false,
+                configurable: true
+            });
+        } catch (_) {
+            item._terminalSeenKey = seenKey;
+        }
+        return item;
+    }
+
+    function scheduleRecentDoneExpiry(earliestRemainingMs) {
+        if (ballRecentDoneTimer) {
+            window.clearTimeout(ballRecentDoneTimer);
+            ballRecentDoneTimer = null;
+        }
+        if (earliestRemainingMs > 0 && Number.isFinite(earliestRemainingMs)) {
+            ballRecentDoneTimer = window.setTimeout(function () {
+                ballRecentDoneTimer = null;
+                refreshBallBadgeAndNotify(false);
+            }, Math.max(50, earliestRemainingMs + 20));
+        }
+    }
+
+    function computeBallBadgeState(nowMs) {
+        var now = typeof nowMs === 'number' ? nowMs : Date.now();
+        var curLanlan = readActiveLanlanFilter();
+        var tasks = Array.isArray(ballTrackedTasks) ? ballTrackedTasks : [];
+        var waitingCount = 0;
+        var failedUnreadCount = 0;
+        var runningCount = 0;
+        var recentDoneCount = 0;
+        var earliestDoneRemaining = Infinity;
+        var previewCandidates = [];
+
+        tasks.forEach(function (task) {
+            if (!task || typeof task !== 'object' || !task.id) return;
+            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            var status = String(task.status || '');
+            var params = task.params && typeof task.params === 'object' ? task.params : {};
+            var taskTitle = truncateBadgeLine(params.description || params.instruction || task.title || '', 40);
+            var famTitle = resolvePreviewFamiliarTitle(task, null);
+            var underWay = status === 'running' || status === 'queued' || status === 'waiting_user';
+
+            if (status === 'waiting_user') {
+                waitingCount += 1;
+                previewCandidates.push({
+                    priority: 0,
+                    item: {
+                        id: String(task.id),
+                        status: 'waiting_user',
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: extractQuestionPreviewLine(task.question) || truncateBadgeLine(task.doing || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }
+                });
+            } else if (status === 'failed' || status === 'blocked') {
+                var fKey = failKeyOf(task);
+                var isFailedUnread = !ballReadFailedKeys[fKey];
+                if (isFailedUnread) {
+                    failedUnreadCount += 1;
+                }
+                previewCandidates.push({
+                    priority: isFailedUnread ? 1 : 4,
+                    item: attachTerminalSeenKey({
+                        id: String(task.id),
+                        status: status,
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || task.error || task.reason || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }, 'fail:' + fKey)
+                });
+            } else if (status === 'running' || status === 'queued') {
+                runningCount += 1;
+                previewCandidates.push({
+                    priority: 2,
+                    item: {
+                        id: String(task.id),
+                        status: status,
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: truncateBadgeLine(task.doing || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }
+                });
+            } else if (status === 'completed') {
+                var dKey = doneKeyOf(task);
+                if (!ballClearedDoneKeys[dKey]) {
+                    var recorded = ballRecentDoneTimes[dKey];
+                    if (typeof recorded !== 'number') {
+                        recorded = Number(task.terminal_at) || now;
+                        ballRecentDoneTimes[dKey] = recorded;
+                    }
+                    var remaining = BALL_RECENT_DONE_TTL_MS - (now - recorded);
+                    if (remaining > 0) {
+                        recentDoneCount += 1;
+                        if (remaining < earliestDoneRemaining) earliestDoneRemaining = remaining;
+                        previewCandidates.push({
+                            priority: 3,
+                            item: attachTerminalSeenKey({
+                                id: String(task.id),
+                                status: 'completed',
+                                familiar_title: famTitle,
+                                title: taskTitle || famTitle,
+                                line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || '', 60),
+                                detail_ref: resolvePreviewDetailRef(task, null)
+                            }, 'done:' + dKey)
+                        });
+                    }
+                }
+            }
+
+            if (underWay && Array.isArray(task.sub_questions)) {
+                task.sub_questions.forEach(function (sub) {
+                    if (!sub || typeof sub !== 'object' || !sub.id || !sub.question || typeof sub.question !== 'object') return;
+                    waitingCount += 1;
+                    var subFam = resolvePreviewFamiliarTitle(task, sub);
+                    var subTitle = truncateBadgeLine(sub.title || sub.name || taskTitle || subFam, 40);
+                    previewCandidates.push({
+                        priority: 0,
+                        item: {
+                            id: String(sub.id),
+                            status: 'waiting_user',
+                            familiar_title: subFam,
+                            title: subTitle,
+                            line: extractQuestionPreviewLine(sub.question),
+                            detail_ref: resolvePreviewDetailRef(task, sub)
+                        }
+                    });
+                });
+            }
+        });
+
+        var hasTaskSignals = waitingCount > 0 || failedUnreadCount > 0 || runningCount > 0 || recentDoneCount > 0;
+        if (waitingCount === 0 && I.nekoPowerAskWaiting === true) {
+            waitingCount = 1;
+        }
+
+        scheduleRecentDoneExpiry(recentDoneCount > 0 ? earliestDoneRemaining : 0);
+
+        var mode = 'none';
+        var badgeText = '';
+        if (waitingCount > 0) {
+            mode = 'waiting';
+            badgeText = waitingCount >= 10 ? '+' : String(waitingCount);
+        } else if (failedUnreadCount > 0) {
+            mode = 'failed';
+            badgeText = '!';
+        } else if (runningCount > 0) {
+            mode = 'running';
+            badgeText = runningCount >= 10 ? '+' : String(runningCount);
+        } else if (recentDoneCount > 0) {
+            mode = 'done';
+            badgeText = '✓';
+        }
+
+        previewCandidates.sort(function (a, b) { return a.priority - b.priority; });
+        var tasksPreview = previewCandidates.slice(0, BALL_PREVIEW_MAX_ITEMS).map(function (entry) { return entry.item; });
+
+        var label = '';
+        if (mode !== 'none') {
+            if (!hasTaskSignals && I.nekoPowerAskWaiting === true) {
+                label = nekoPowerAskWaitingLabel();
+            } else {
+                var parts = [];
+                if (waitingCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeWaitingCount', '{{count}} 件等你回话'),
+                        { count: waitingCount }
+                    ));
+                }
+                if (failedUnreadCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeFailedCount', '{{count}} 件执行出错'),
+                        { count: failedUnreadCount }
+                    ));
+                }
+                if (runningCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeRunningCount', '{{count}} 只使魔进行中'),
+                        { count: runningCount }
+                    ));
+                }
+                if (recentDoneCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeDoneCount', '{{count}} 件任务已完成'),
+                        { count: recentDoneCount }
+                    ));
+                }
+                var sep = I.getI18nText('chat.ballBadgeSeparator', '，');
+                label = parts.join(sep);
+            }
+        }
+
+        return {
+            waiting: waitingCount > 0,
+            label: label,
+            mode: mode,
+            badge_text: badgeText,
+            counts: {
+                waiting: waitingCount,
+                failed_unread: failedUnreadCount,
+                running: runningCount,
+                recent_done: recentDoneCount
+            },
+            tasks_preview: tasksPreview
+        };
     }
 
     function ensureNekoPowerAskBadge(shell) {
@@ -1439,56 +1810,178 @@
         return badge;
     }
 
-    I.syncNekoPowerAskBadge = function syncNekoPowerAskBadge() {
+    // 小球头顶的记号：和任务悬浮窗定稿的头顶记号同一套（static/agent-hud/agent-hud-view.js 的 MARKS、
+    // static/css/agent-task-hud.css 的 .nkh-mark）。等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，
+    // 办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号（悬浮窗里也不挂）。几件事、什么事写在预览气泡最上面，
+    // 记号本身不再弹悬停提示（以前那条提示会压在气泡上）。桌面壳的小球照旧收 badge_text。
+    var BALL_MARK_OF_MODE = { waiting: 'ask', failed: 'failed', done: 'done' };
+    var BALL_MARK_SVG = {
+        ask: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 6.1a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.3"/><path d="M8 12.2v.05"/></svg>',
+        failed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.4v4.4"/><path d="M8 11.6v.05"/></svg>'
+    };
+
+    function applyBallBadgeDom(state) {
         var shell = I.getShell();
         if (!shell) return;
-        var waiting = !!I.nekoPowerAskWaiting;
-        if (waiting) {
-            ensureNekoPowerAskBadge(shell);
+        var kind = BALL_MARK_OF_MODE[state.mode] || '';
+        if (state.mode !== 'none') {
+            var badge = ensureNekoPowerAskBadge(shell);
+            if (badge.getAttribute('data-kind') !== kind) {
+                badge.setAttribute('data-kind', kind);
+                badge.innerHTML = BALL_MARK_SVG[kind] || '';
+            }
+            shell.setAttribute('data-neko-ball-badge-mode', state.mode);
+        } else {
+            shell.removeAttribute('data-neko-ball-badge-mode');
+            var existingBadge = shell.querySelector('.' + NEKOPOWER_ASK_BADGE_CLASS);
+            if (existingBadge) {
+                existingBadge.setAttribute('data-kind', '');
+                existingBadge.innerHTML = '';
+            }
+        }
+        if (state.waiting) {
             shell.setAttribute('data-nekopower-ask-waiting', 'true');
         } else {
             shell.removeAttribute('data-nekopower-ask-waiting');
         }
-        var handle = I.getHeader();
-        if (!handle) return;
-        if (waiting && I.minimized) {
-            if (!nekoPowerAskBadgeTooltipShown) {
-                nekoPowerAskBadgeReplacedTooltip = handle.getAttribute('data-neko-tooltip');
+    }
+
+    function markBallBadgeSeenInternal(seenTerminalKeys) {
+        var mutated = false;
+        var curLanlan = readActiveLanlanFilter();
+        var allowedKeys = null;
+        if (Array.isArray(seenTerminalKeys)) {
+            allowedKeys = Object.create(null);
+            seenTerminalKeys.forEach(function (key) {
+                if (typeof key === 'string' && key) allowedKeys[key] = true;
+            });
+        }
+        (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
+            if (!task || typeof task !== 'object' || !task.id) return;
+            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            var seenKey = terminalSeenKeyOf(task);
+            if (!seenKey) return;
+            if (allowedKeys && !allowedKeys[seenKey]) return;
+            if (task.status === 'failed' || task.status === 'blocked') {
+                var fKey = failKeyOf(task);
+                if (!ballReadFailedKeys[fKey]) {
+                    ballReadFailedKeys[fKey] = true;
+                    mutated = true;
+                }
+            } else if (task.status === 'completed') {
+                var dKey = doneKeyOf(task);
+                if (!ballClearedDoneKeys[dKey]) {
+                    ballClearedDoneKeys[dKey] = true;
+                    delete ballRecentDoneTimes[dKey];
+                    mutated = true;
+                }
             }
-            handle.setAttribute('data-neko-tooltip', nekoPowerAskWaitingLabel());
-            nekoPowerAskBadgeTooltipShown = true;
-        } else if (nekoPowerAskBadgeTooltipShown) {
-            if (nekoPowerAskBadgeReplacedTooltip === null) handle.removeAttribute('data-neko-tooltip');
-            else handle.setAttribute('data-neko-tooltip', nekoPowerAskBadgeReplacedTooltip);
-            nekoPowerAskBadgeTooltipShown = false;
-            nekoPowerAskBadgeReplacedTooltip = null;
+        });
+        return mutated;
+    }
+
+    function refreshBallBadgeAndNotify(forceEmit) {
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
+        var signature = JSON.stringify(state);
+        var changed = signature !== lastDispatchedBallBadgeSignature;
+        if (forceEmit || changed) {
+            if (lastDispatchedBallBadgeSignature || state.mode !== 'none' || forceEmit) {
+                lastDispatchedBallBadgeSignature = signature;
+                I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+            }
+        }
+        syncPreviewIfItsTasksChanged();
+    }
+
+    // 气泡里的使魔动态变了就让预览跟着刷新（比的是气泡实际看到的条目，含只有「喵能力在等你回话」时补的那条）
+    function syncPreviewIfItsTasksChanged() {
+        var previewSig = JSON.stringify(I.getBallTasksPreview());
+        if (previewSig === lastNotifiedPreviewSignature) return;
+        lastNotifiedPreviewSignature = previewSig;
+        if (typeof I.syncMinimizedChatMessage === 'function') {
+            I.syncMinimizedChatMessage();
+        }
+    }
+
+    I.ballBadgeState = computeBallBadgeState();
+
+    I.getBallTasksPreview = function getBallTasksPreview() {
+        var state = I.ballBadgeState;
+        var list = (state && Array.isArray(state.tasks_preview)) ? state.tasks_preview : [];
+        // 网页上只有「喵能力在等你回话」、没有具体任务时：问号的说明写进气泡第一行（记号本身不弹提示），
+        // 一条「等你回话」，带「回复」（打开聊天窗）。桌面壳的小球自己显示 label，不走这里
+        if (!list.length && state && state.mode === 'waiting' && I.nekoPowerAskWaiting === true
+            && !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) {
+            return [{
+                id: 'nekopower-ask',
+                status: 'waiting_user',
+                familiar_title: '',
+                title: state.label || nekoPowerAskWaitingLabel(),
+                line: ''
+            }];
+        }
+        return list;
+    };
+
+    I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys) {
+        if (markBallBadgeSeenInternal(seenTerminalKeys)) {
+            refreshBallBadgeAndNotify(false);
         }
     };
 
-    function tellNekoPowerAskWaiting() {
-        var waiting = !!I.nekoPowerAskWaiting;
-        I.dispatchHostEvent('nekopower-ask-waiting-change', {
-            waiting: waiting,
-            label: waiting ? nekoPowerAskWaitingLabel() : ''
-        });
-    }
+    I.syncAgentTaskBadge = function syncAgentTaskBadge(tasks) {
+        if (Array.isArray(tasks)) {
+            ballTrackedTasks = tasks.slice();
+        } else if (window._agentTaskMap && typeof window._agentTaskMap.values === 'function') {
+            ballTrackedTasks = Array.from(window._agentTaskMap.values());
+        } else {
+            ballTrackedTasks = [];
+        }
+        refreshBallBadgeAndNotify(false);
+    };
+
+    I.syncNekoPowerAskBadge = function syncNekoPowerAskBadge() {
+        if (!I.minimized) {
+            markBallBadgeSeenInternal();
+        }
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
+        var signature = JSON.stringify(state);
+        if (lastDispatchedBallBadgeSignature && signature !== lastDispatchedBallBadgeSignature) {
+            lastDispatchedBallBadgeSignature = signature;
+            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+        }
+    };
 
     // 作为 React 的宿主回调（z.function 校验返回值为 void），不能有返回值。
     I.handleNekoPowerAskWaitingChange = function handleNekoPowerAskWaitingChange(waiting) {
         var next = waiting === true;
         var changed = next !== I.nekoPowerAskWaiting;
         I.nekoPowerAskWaiting = next;
-        I.syncNekoPowerAskBadge();
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
         if (!changed) return;
-        tellNekoPowerAskWaiting();
+        syncPreviewIfItsTasksChanged();
+        var signature = JSON.stringify(state);
+        if (signature !== lastDispatchedBallBadgeSignature) {
+            lastDispatchedBallBadgeSignature = signature;
+            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+        }
     };
 
-    // 换了界面语言：React 那边「有没有问话在等」没变就不会再报，悬停说明和给桌面壳的那句话
-    // 在这里按新语言重来一遍（事件照样叫 waiting-change，waiting 不变、label 换成新语言）。
+    window.addEventListener('neko:agent-tasks-updated', function (event) {
+        var detail = event && event.detail ? event.detail : null;
+        I.syncAgentTaskBadge(detail && Array.isArray(detail.tasks) ? detail.tasks : null);
+    });
+
+    // 换了界面语言：按新语言重算角标悬停文案并通知桌面壳（空闲态不发空事件）。
     window.addEventListener('localechange', function () {
-        if (!I.nekoPowerAskWaiting) return;
-        I.syncNekoPowerAskBadge();
-        tellNekoPowerAskWaiting();
+        if (!I.ballBadgeState || I.ballBadgeState.mode === 'none') return;
+        refreshBallBadgeAndNotify(true);
     });
 
     I.setCompactChatState = function setCompactChatState(nextCompactChatState) {
@@ -1667,6 +2160,18 @@
         }
 
         pendingMinimizedSurfaceCommit = null;
+        // 网页上从小球回到条：小球先钉在原地，条从这颗球开始放线（球被拖开过的话先滚回来）；
+        // 条画好第一帧后回调 handleCompactUnfoldPainted 拿掉它。桌面端小球是壳的另一个窗口，不走这里。
+        I.compactUnfoldFrom = null;
+        if (previousMinimized && normalized === 'compact'
+            && !I.isElectronChatWindow() && !window.__LANLAN_IS_ELECTRON_PET__
+            && typeof I.pinMinimizedYarnGhost === 'function') {
+            var pinnedBall = I.pinMinimizedYarnGhost();
+            if (pinnedBall) {
+                compactUnfoldSeq += 1;
+                I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
+            }
+        }
         I.state.chatSurfaceMode = normalized;
         I.persistChatSurfaceModePreference(normalized);
         if (normalized === 'compact') {
@@ -1702,12 +2207,17 @@
 
         I.dispatchHostEvent('chat-surface-mode-change', {
             mode: normalized,
-            previousMode: previousMode
+            previousMode: previousMode,
+            desktopBallAlreadyTakenOver: transitionOptions.desktopBallAlreadyTakenOver === true
         });
         return normalized;
     }
 
     I._handleIdleCat1PlaygroundYarnRequest = function _handleIdleCat1PlaygroundYarnRequest(event) {
+        // The desktop Pet already sends this request through main to the compact
+        // preload, which waits for the native transition to unlock.
+        var detail = event && event.detail;
+        if (window.__NEKO_DESKTOP_RUNTIME__ && detail?.via === 'broadcast-channel') return;
         if (I.getCurrentChatSurfaceMode() === 'minimized') return;
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized'
@@ -1861,30 +2371,22 @@
                 if (compactExpandHandled) return;
                 compactExpandHandled = true;
                 clearTimeout(compactExpandTimer);
+                finishCompactUnfoldTakeover = null;
                 activeAnimationCleanup = null;
                 I.isMinimizeTransitioning = false;
                 flushPendingChatSurfaceModeIfNeeded();
             };
-            var reduceCompactExpandMotion = false;
-            try {
-                reduceCompactExpandMotion = !!(
-                    window.matchMedia
-                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                );
-            } catch (e) {}
-            if (reduceCompactExpandMotion) {
+            // React 的条从这一刻起自己放线（compactYarnFold.ts）；它画出第一帧就放开锁，之后再点球是它自己的事（掉头收回）。
+            finishCompactUnfoldTakeover = finishCompactExpand;
+            compactExpandTimer = window.setTimeout(function () {
+                if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
                 finishCompactExpand();
-            } else {
-                // 与 React 的 neko-compact-expand-wipe 保持同步，并多留一帧余量后释放状态锁。
-                compactExpandTimer = window.setTimeout(
-                    finishCompactExpand,
-                    COMPACT_EXPAND_WIPE_MS + COMPACT_EXPAND_TRANSITION_BUFFER_MS
-                );
-                activeAnimationCleanup = function () {
-                    clearTimeout(compactExpandTimer);
-                    compactExpandHandled = true;
-                };
-            }
+            }, COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS);
+            activeAnimationCleanup = function () {
+                clearTimeout(compactExpandTimer);
+                compactExpandHandled = true;
+                finishCompactUnfoldTakeover = null;
+            };
             return;
         }
 
@@ -2272,6 +2774,7 @@
             shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
         }
         I.syncNekoPowerAskBadge();
+        I.syncMinimizedChatMessage?.();
         I.scheduleCompactMinimizeBallTracking();
     }
 
@@ -2409,6 +2912,9 @@
         // surfacing stale A/B/C the next time the user opens the window.
         I.invalidatePendingGalgameRequest();
         cancelActiveAnimation(); // 清理进行中的折叠/展开回调
+        // 关窗只藏起聊天窗、不卸 React：让条在重开时丢掉收了一半的样子（React 也听 react-chat-window:closed）
+        I.compactMinimizeCancelSeq += 1;
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
         I.pendingChatSurfaceMode = null;
         I.clearIdleDockState();
         I.idleDockParkedRestore = null;

@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/pt'
 import marketFeedbackMessages from '../market-feedback/pt'
 import authoringMessages from '../authoring/pt'
 import powerMessages from '../power/pt'
+import pythonPackageMessages from '../python-packages/pt'
 
 /**
  * Pacote de idioma português
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: 'Sem dados',
     unknown: 'Desconhecido',
     nA: 'N/D',
-    chooseTheme: 'Escolher tema',
-    lightModeNeko: 'Modo claro (N.E.K.O)',
-    lightModePaper: 'Modo claro (papel)',
-    darkModeNeko: 'Modo escuro (N.E.K.O)',
-    darkModeGraphite: 'Modo escuro (grafite)',
+    switchToLight: 'Mudar para Janela clara',
+    switchToDark: 'Mudar para Luz estelar',
     logoutConfirmTitle: 'Aviso',
     disconnected: 'Servidor desconectado',
     languageAuto: 'Automático'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: 'Recolher barra lateral',
     expandSidebar: 'Expandir barra lateral',
-    dashboard: 'Painel',
+    familiars: 'Familiares',
+    pluginsSection: 'Plugins',
+    settings: 'Configurações',
+    developer: 'Central do desenvolvedor',
     plugins: 'Plugins',
     privacy: 'Privacidade',
-    metrics: 'Métricas',
-    logs: 'Registros',
     runs: 'Execuções',
     serverLogs: 'Registros do servidor',
-    adapters: 'Adaptadores',
     adapterUI: 'UI do adaptador',
-    packageManager: 'Gerenciador de pacotes',
+    packageManager: 'Empacotamento de plugins',
     market: 'Mercado de plugins',
     knowledge: "Base de conhecimento",
+  },
+  console: {
+    now: 'Agora',
+    rules: 'Regras e experiência',
+    installed: 'Instalados',
+    marketTab: 'Mercado',
+    privacyTab: 'Visão geral das permissões',
+    powerOn: 'Ativado',
+    powerOff: 'Desativado',
+    familiarsStatus: 'Fazem as coisas por você e perguntam quando têm dúvida',
+    familiarsStatusOff: 'NekoPower está desativado: todos estão dormindo',
+    pluginsStatus: '{count} instalados, {running} em execução',
+    pluginsStatusFailed: '{count} instalados, {running} em execução, {failed} parados por um erro',
+    pluginsHaveUpdates: 'há atualizações',
+    knowledgeStatus: 'O que ela pode consultar enquanto conversa com você',
+    settingsStatus: 'Como os familiares e os plugins trabalham',
+    developerStatus: 'Páginas para criar plugins e investigar problemas',
   },
   knowledge: {
     title: "Base de conhecimento",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: 'Quando ativado, no chat de texto (incluindo voz transcrita) este pacote é consultado automaticamente quando a conversa toca no seu conteúdo, sem que o modelo precise procurar.',
     remove: 'Remover',
     removeConfirm: 'Remover o pacote de dados {name}? Suas {count} entradas serão excluídas.',
+    removeBrokenConfirm: 'Remover o pacote de dados indisponível {name}? As entradas preservadas serão removidas da base de conhecimento. Os documentos originais e o histórico de versões serão mantidos.',
     removed: '{name} removido',
     brokenTag: 'Temporariamente indisponível',
     brokenHint: 'Este pacote de dados está temporariamente indisponível. Verifique o arquivo original e a capacidade da base de conhecimento e importe-o novamente.',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "Os vetores estão prontos. Você já pode exportar o pacote.",
     exportAutoVersionHint: "As versões são gerenciadas automaticamente. Não é preciso preenchê-las.",
     exportHistoryTitle: "Pacotes exportados",
+    retainedExportsHint: "As exportações concluídas são mantidas separadamente. Você pode baixá-las, publicá-las ou excluí-las aqui mesmo após remover o pacote original.",
     exportEmpty: "As exportações concluídas aparecem aqui para baixar ou publicar no mercado.",
     exportCompleted: "Exportado",
     exportTime: "Data da exportação",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "Não foi possível exportar {name}: {reason}",
     exportCancelled: "A exportação de {name} foi cancelada",
     publishMarket: "Publicar no mercado",
+    loginToMarket: "Entrar na conta do mercado",
     publishDisclosure: "Ao publicar, outros usuários poderão obter todo o texto e os vetores do pacote. Anexos originais e versões anteriores não são incluídos. Confirme que você tem permissão para compartilhar o conteúdo.",
     publishTitle: "Título",
     publishDescription: "Descrição",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "O pacote excede os limites de capacidade.",
       package_unsupported_format: "Este formato de pacote não é compatível.",
       package_embedding_identity_mismatch: "Os vetores não correspondem à especificação do modelo exigido.",
+      package_unsupported_embedding_spec: "Os vetores deste pacote usam uma especificação de modelo não suportada ou inválida. Se ele foi criado por uma versão mais recente do aplicativo, atualize o aplicativo primeiro.",
       market_auth_required: "Entre no mercado primeiro.",
       market_not_connected: "Conecte-se ao mercado antes de publicar.",
       market_publication_not_confirmed: "Confirme o escopo público antes de publicar.",
@@ -530,7 +550,28 @@ export default {
     updateAll: 'Atualizar tudo',
     updateAllProgress: 'Atualizando {done}/{total}',
     updateSucceeded: 'Atualizado: {name}',
-    manualRequired: 'Atualize este plugin na página do mercado',
+    manualRequired: 'Atualize este plugin na aba “Mercado”',
+    bundleUpgradeUnavailable: 'O mercado só pode atualizar no mesmo local pacotes com um único plugin.',
+    previewTitle: 'Prévia da atualização',
+    previewVersions: 'Versão {from} → {to}',
+    previewPermission: {
+      added: 'Nova declaração de permissão: {permission}',
+      removed: 'Declaração de permissão removida: {permission}',
+      changed: 'Permissão com condições de uso alteradas: {permission}',
+    },
+    previewPermissionsUnchanged: 'As permissões e suas condições de uso não mudaram.',
+    previewPermissionsUnknown: 'Não foi possível comparar todas as declarações de permissões.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Para permissões não declaradas, só é possível escolher “Só enquanto eu uso”.',
+      anytime_available: 'Para permissões não declaradas, agora é possível escolher “A qualquer momento”.',
+    },
+    previewLockChanged: 'O arquivo de bloqueio de dependências mudou. Talvez o plugin precise instalá-las na próxima vez que for iniciado.',
+    previewPythonMismatch: 'A nova versão declara Python {required}. Neste dispositivo, o N.E.K.O usa {current}.',
+    previewLockPythonUnknown: 'Não foi possível verificar o requisito do Python no arquivo de bloqueio de dependências.',
+    previewConfirm: 'Confirmar atualização',
+    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na aba “Mercado”.',
+    previewExpired: 'A prévia expirou. Inicie a atualização de novo para revisá-la.',
+    previewConfirmFailed: 'Não foi possível confirmar a atualização. Verifique o estado e tente novamente.',
   },
   settings: {
     channel: 'Canal de atualização',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: 'Sem dados de desempenho',
     failedToLoadServerInfo: 'Falha ao carregar informações do servidor',
     startTutorial: 'Guia tutorial',
-    tutorialHint: 'Primeira vez no gerenciador de plugins? Toque aqui que eu te mostro rapidinho.'
+    tutorialHint: 'Primeira vez no gerenciador de plugins? Toque aqui que eu te mostro rapidinho.',
+    serviceOnline: 'Serviço ativo',
+    serviceOffline: 'Serviço desconectado',
+    topConsumers: 'Maior uso de recursos',
+    noActiveMetrics: 'Sem dados de desempenho disponíveis',
+    attentionTitle: 'Status e ações rápidas',
+    allRunningWell: 'Todos os plugins ativos funcionam bem',
+    crashedAlert: '{count} plugin(s) com falha, clique para ver',
+    quickOpenPlugins: 'Gerenciar plugins',
+    quickOpenPrivacy: 'Revisar privacidade e permissões',
+    quickOpenLogs: 'Ver logs do servidor'
   },
   mirrorSource: {
     title: 'Fonte espelho',
-    description: 'Escolha como os pacotes do Plugin Market e as ferramentas de plugins (uv e Python) são baixados do GitHub Release e como as dependências de plugins acessam o índice do PyPI.',
+    description: 'Escolha como baixar pacotes, ferramentas e dependências de plugins',
     close: 'Fechar fonte espelho',
     sourceMode: 'Origem do download',
     direct: 'GitHub direto',
@@ -583,15 +634,16 @@ export default {
     auto: 'Fontes automáticas e download paralelo',
     specified: 'Escolher espelhos',
     source: 'Fonte',
-    autoPending: 'As rotas são escolhidas com o pacote real e ajustadas durante o download.',
+    autoPending: 'As rotas são escolhidas por pacote e ajustadas durante o download',
     githubSource: 'Proxy do GitHub',
     pypiSource: 'Espelho do PyPI (dependências de plugins)',
+    pypiAuto: 'Automático (medir e escolher o mais rápido)',
     resetHistory: 'Escolher fontes novamente na próxima instalação',
-    resetSuccess: 'Histórico recente limpo; a próxima instalação escolherá as fontes novamente.',
-    resetFailed: 'Não foi possível limpar o histórico recente de downloads.',
-    notice: 'Apenas links de download de releases de github.com usam proxy; os pacotes de plugins continuam validados pelo SHA-256 do Market, o uv pelo SHA-256 fixo no aplicativo, e o Python pelo uv com o SHA-256 embutido nele.',
-    preferenceNotice: 'As configurações afetam tarefas futuras. O progresso mostra as rotas em uso.',
-    saveFailed: 'Não foi possível salvar as configurações de download. Tente novamente.',
+    resetSuccess: 'Histórico limpo; a próxima instalação escolherá fontes novamente',
+    resetFailed: 'Não foi possível limpar o histórico recente de downloads',
+    notice: 'Apenas links de release do github.com usam proxy; tudo continua verificado por SHA-256',
+    preferenceNotice: 'As configurações valem para tarefas futuras; o progresso mostra as rotas ativas',
+    saveFailed: 'Não foi possível salvar as configurações de download, tente novamente',
     actualSources: 'Baixando de {sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: 'Coluna única',
     layoutDouble: 'Duas colunas',
     layoutCompact: 'Compacto',
-    openPackageManager: 'Gerenciador de pacotes',
+    openPackageManager: 'Empacotamento de plugins',
+    closePackageManager: 'Fechar empacotamento de plugins',
     openMirrorSource: 'Fonte espelho',
-    packageManagerOpened: 'Gerenciador de pacotes aberto',
-    packageManagerSyncHint: 'Os filtros e plugins selecionados são sincronizados diretamente com o painel do gerenciador de pacotes.',
+    packageManagerOpened: 'Empacotamento de plugins aberto',
+    packageManagerSyncHint: 'Filtros e plugins selecionados são sincronizados com o painel de empacotamento',
     multiSelect: 'Seleção múltipla',
     exitMultiSelect: 'Sair da seleção múltipla',
     moreActions: 'Mais',
@@ -824,6 +877,8 @@ export default {
       openLogs: 'Ver logs',
       loadError: 'Falha ao carregar a UI do plugin',
       noUI: 'Este plugin não possui UI personalizada',
+      serviceNotRunningTitle: 'O serviço do plugin não está em execução',
+      serviceNotRunningDescription: 'Inicie este plugin para ativar seu serviço web local e abrir este painel.',
       hostedTsxPending: 'Renderização Hosted TSX em breve',
       markdownPending: 'Renderização de tutorial Markdown em breve',
       autoPending: 'Painéis gerados automaticamente em breve',
@@ -837,6 +892,7 @@ export default {
       controlError: 'Erro de controle da UI do plugin',
       hostedRuntimePending: 'O contêiner Vue reconheceu esta Surface. Renderizadores TSX, Markdown e Auto serão conectados em uma fase posterior.',
       parseDocumentConfirm: 'Permitir que o plugin "{plugin}" analise o documento "{file}"?',
+      parseDocumentConfirmBatch: 'Permitir que o plugin "{plugin}" analise os seguintes documentos ({count})?',
       actionConfirmTitle: 'Confirmar ação do plugin "{plugin}"',
       actionConfirmDefault: 'Executar esta ação?',
       actionConfirmTimeout: 'A confirmação expirou, então a ação não foi executada.',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: 'Abrir arquivos locais só está disponível no aplicativo para desktop.',
       openPathFailed: 'Não foi possível abrir o caminho: {message}',
       unsafeTargetBlocked: 'Endereço de destino inseguro bloqueado'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: 'O plugin não está em execução. Inicie o plugin antes de usar esta ação.',
+      renderFailed: 'Falha ao renderizar a interface do plugin',
+      rerender: 'Renderizar novamente',
+      copyError: 'Copiar erro',
+      openLogs: 'Ver logs'
+    },
+    argsJson: 'Argumentos (JSON)',
+    invalidJsonArgs: 'Os argumentos devem estar em formato JSON válido',
+    loadFailed: 'Falha ao carregar o plugin'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: 'Histórico de operações de pacote',
+      title: 'Histórico de empacotamento',
       subtitle: 'Mostrando os últimos {count} resultado(s)'
     },
-    empty: 'Execute uma operação de pacote para ver os registros aqui.',
+    empty: 'Execute uma operação de empacotamento para ver os registros aqui',
     viewDetail: 'Ver detalhes',
     detail: {
       title: 'Detalhes do resultado',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: 'Empacotamento de plugins',
+    history: 'Histórico',
+    summarySelected: 'Selecionados',
+    summaryBuildable: 'Disponíveis',
+    summaryTargets: 'Alvos',
+    tabBuild: 'Construir',
+    tabInspect: 'Verificar',
+    tabInstall: 'Instalar',
+    tabAnalyze: 'Análise',
+    buildMode: 'Modo de build',
+    modeSelected: 'Selecionados',
+    modeSingle: 'Único',
+    modeBundle: 'Pacote',
+    modeAll: 'Todos',
+    plugin: 'Plugin',
+    selectPlugin: 'Selecionar plugin',
+    bundleId: 'ID do pacote',
+    bundleIdPlaceholder: 'Gerado automaticamente pelos IDs',
+    bundleName: 'Nome do pacote',
+    bundleNamePlaceholder: 'Gerado automaticamente',
+    bundleDesc: 'Descrição do pacote',
+    optional: 'Opcional',
+    bundleVersion: 'Versão do pacote',
+    bundleVersionPlaceholder: 'Padrão 0.1.0',
+    advancedOptions: 'Opções avançadas',
+    outputDir: 'Pasta de saída',
+    outputDirPlaceholder: 'Usa a pasta de pacotes padrão do app',
+    keepTempDir: 'Manter pasta temporária de empacotamento',
+    keepTempDirHint: 'Ative para inspecionar os arquivos; limpo automaticamente por padrão',
+    buildTargetHint: '{count} plugin(s) serão processados',
+    runBuild: 'Construir',
+    packagePathOrName: 'Caminho ou nome do pacote na pasta de saída',
+    packageExample: 'Ex.: qq_auto_reply.neko-plugin',
+    inspectPackage: 'Inspecionar',
+    verifyPackage: 'Verificar',
+    packagePath: 'Caminho do pacote',
+    pluginsDir: 'Pasta de plugins',
+    pluginsDirPlaceholder: 'Usa a pasta de plugins do usuário por padrão',
+    runInstall: 'Instalar',
+    pluginList: 'Lista de plugins',
+    selectMultiplePlugins: 'Selecionar plugins',
+    currentSdkVersion: 'Versão atual do SDK',
+    sdkExample: 'Ex.: 0.1.0',
+    runAnalyze: 'Analisar',
+    localPackages: 'Pacotes locais',
+    filterPackages: 'Filtrar pacotes locais',
+    filterAll: 'Todos',
+    filterPlugin: 'Plugin',
+    filterBundle: 'Lote',
+    dirLabel: 'Pasta',
+    emptyArchives: 'Nenhum pacote local correspondente',
+    actionInspect: 'Inspecionar',
+    actionVerify: 'Verificar',
+    actionInstall: 'Instalar'
+  },
   metrics: {
     title: 'Métricas',
     pluginMetrics: 'Métricas de desempenho do plugin',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: '% de memória',
     pendingRequests: 'Solicitações pendentes',
     totalExecutions: 'Execuções totais',
-    noData: 'Sem dados'
+    noData: 'Sem dados',
+    memoryMb: 'Memória (MB)',
+    updatedAt: 'Atualizado em'
   },
   logs: {
     title: 'Registros',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: 'NekoPower',
     titleSuffix: 'N.E.K.O NekoPower'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: 'Aqui você vê a versão do SDK, a contagem de plugins e a hora da atualização para confirmar que o serviço está saudável.'
       },
       plugins: {
-        title: 'Lista de plugins',
-        body: 'Entre em Plugins à esquerda para iniciar, parar, configurar plugins ou verificar logs.'
+        title: 'Plugins',
+        body: 'Entre em “Plugins” à esquerda para iniciar, parar ou configurar plugins, ou para verificar os logs deles.'
       },
       pluginWorkbench: {
-        title: 'Área de plugins',
-        body: 'Aqui ficam plugins e adaptadores para a gestão do dia a dia.'
+        title: 'Plugins instalados',
+        body: 'Um cartão por plugin: o interruptor decide se ele é usado, e o cartão abre os detalhes.'
       },
       pluginFilters: {
         title: 'Busca e filtros',
-        body: 'Filtre por nome, estado, tipo ou regras avançadas quando a lista ficar grande.'
-      },
-      pluginLayout: {
-        title: 'Layout da visualização',
-        body: 'Alterne entre lista, uma coluna, duas colunas e modo compacto conforme sua tela.'
+        body: 'Busque plugins pelo nome e, logo ao lado, filtre por estado quando a lista ficar grande.'
       },
       pluginContextMenu: {
-        title: 'Ações com clique direito',
-        body: 'Clique com o botão direito em um plugin para abrir detalhes, configuração, logs ou ações comuns.'
+        title: 'Mais ações',
+        body: 'O botão “Mais” de um cartão (ou um clique direito nele) abre detalhes, configuração e logs, e permite iniciar, parar ou recarregar o plugin.'
       },
       packageManager: {
-        title: 'Gerenciador de pacotes',
-        body: 'Ele reutiliza filtros e seleção atuais para construir, inspecionar, verificar ou instalar.'
+        title: 'Empacotamento',
+        body: 'Escolha plugins aqui para construir, inspecionar, verificar e instalar pacotes de plugins.'
       },
       packageOperations: {
-        title: 'Operações de pacote',
+        title: 'Operações de empacotamento',
         body: 'Escolha modos de build, inspecione pacotes, instale ou analise bundles. O guia não executa ações perigosas.'
       },
       pluginDetail: {

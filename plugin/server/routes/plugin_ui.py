@@ -18,10 +18,12 @@ Access paths:
     GET /plugin/{plugin_id}/ui/style.css -> static/style.css
 """
 import asyncio
+from collections import OrderedDict
 import json
 import mimetypes
 import os
 import re
+import threading
 from collections.abc import Awaitable, Mapping
 from pathlib import Path
 from typing import Literal
@@ -51,8 +53,27 @@ plugin_ui_query_service = PluginUiQueryService()
 _I18N_LOCALE_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]{0,15}$")
 # (mtime, payload) keyed by absolute file path. Bundles are typically <100KB
 # and only change when the plugin author edits a translation file, so we keep
-# the parsed bytes in process memory and revalidate via mtime on each hit.
-_I18N_BUNDLE_CACHE: dict[Path, tuple[float, bytes]] = {}
+# the parsed bytes in a bounded LRU cache and revalidate via mtime on each hit.
+_I18N_BUNDLE_CACHE_MAXSIZE = 64
+_I18N_BUNDLE_CACHE_LOCK = threading.Lock()
+_I18N_BUNDLE_CACHE: OrderedDict[Path, tuple[float, bytes]] = OrderedDict()
+
+
+def _get_cached_i18n_bundle(bundle_file: Path, mtime: float) -> bytes | None:
+    with _I18N_BUNDLE_CACHE_LOCK:
+        cached = _I18N_BUNDLE_CACHE.get(bundle_file)
+        if cached is not None and cached[0] == mtime:
+            _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
+            return cached[1]
+    return None
+
+
+def _put_cached_i18n_bundle(bundle_file: Path, mtime: float, payload: bytes) -> None:
+    with _I18N_BUNDLE_CACHE_LOCK:
+        _I18N_BUNDLE_CACHE[bundle_file] = (mtime, payload)
+        _I18N_BUNDLE_CACHE.move_to_end(bundle_file)
+        while len(_I18N_BUNDLE_CACHE) > _I18N_BUNDLE_CACHE_MAXSIZE:
+            _I18N_BUNDLE_CACHE.popitem(last=False)
 
 # ---- Plugin static UI SSE push channel (enhanced backend → frontend communication) ----
 # plugin_id -> list[asyncio.Queue]; one queue per SSE connection, broadcast via POST /ui-api/push.
@@ -298,6 +319,13 @@ async def plugin_display_sdk():
     return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
+@router.get("/plugin-ui-sdk/service.js")
+async def plugin_service_sdk():
+    """Shared, framework-free service fetch/CSRF helper for plugin UI pages."""
+    sdk_file = Path(__file__).resolve().parents[3] / "static" / "plugin-ui-sdk" / "service.js"
+    return FileResponse(sdk_file, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
 @router.get("/plugin/{plugin_id}/ui")
 @router.get("/plugin/{plugin_id}/ui/")
 async def plugin_ui_index(plugin_id: str):
@@ -313,15 +341,42 @@ async def plugin_ui_index(plugin_id: str):
             detail=f"Plugin '{plugin_id}' not found or has no static directory"
         )
     
-    index_file = static_dir / "index.html"
-    if not index_file.exists():
+    try:
+        resolved_static_dir = static_dir.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Plugin '{plugin_id}' not found or has no static directory"
+        )
+
+    index_file = resolved_static_dir / "index.html"
+    try:
+        resolved_index = index_file.resolve(strict=True)
+    except FileNotFoundError:
         raise HTTPException(
             status_code=404,
             detail=f"Plugin '{plugin_id}' has no index.html in static directory"
         )
-    
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: path traversal detected"
+        )
+
+    if not resolved_index.is_relative_to(resolved_static_dir):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: path traversal detected"
+        )
+
+    if not resolved_index.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Plugin '{plugin_id}' has no index.html in static directory"
+        )
+
     return FileResponse(
-        str(index_file),
+        str(resolved_index),
         media_type="text/html; charset=utf-8",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -397,17 +452,16 @@ async def plugin_ui_api_i18n_bundle(plugin_id: str, locale: str) -> Response:
     except OSError:
         raise HTTPException(status_code=404, detail=f"Locale bundle '{locale}' not readable")
 
-    cached = _I18N_BUNDLE_CACHE.get(bundle_file)
-    if cached is None or cached[0] != mtime:
+    payload = _get_cached_i18n_bundle(bundle_file, mtime)
+    if payload is None:
         try:
             payload = bundle_file.read_bytes()
         except OSError:
             raise HTTPException(status_code=500, detail=f"Failed to read locale bundle '{locale}'")
-        cached = (mtime, payload)
-        _I18N_BUNDLE_CACHE[bundle_file] = cached
+        _put_cached_i18n_bundle(bundle_file, mtime, payload)
 
     return Response(
-        content=cached[1],
+        content=payload,
         media_type="application/json; charset=utf-8",
         headers={
             "Cache-Control": "public, max-age=300",

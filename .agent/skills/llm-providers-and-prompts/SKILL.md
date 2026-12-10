@@ -7,7 +7,8 @@ description: LLM 厂商参数方言（extra_body、推理开关、输出上限�
 
 ## 先读已有文档（这里不重复）
 
-- `.agent/rules/neko-guide.md`：全仓库不设 `temperature`；「辅助 LLM 调用约定」：每个调用必须有输出预算和超时、模型从 tier 拿、多语言字符串放 `config/prompts/prompts_*.py`、跨模块提示词不写死具体功能。
+- `.agent/rules/neko-guide.md`：全仓库不设 `temperature`；「辅助 LLM 调用约定」：每个调用必须有输出预算和超时、模型从 tier 拿；「前后端多语言归属边界」：前端 UI 文案一律放前端 locale，仅后端 LLM prompt / 角色台词 / 持久化文本 / 无 SPA 独立回调页才放 `config/prompts/prompts_*.py`；跨模块提示词不写死具体功能。
+- `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`：前端 UI 文案与 `config/prompts/` 的边界判定、前后端结构化通知/错误契约和反例。
 - `docs/design/llm-prompt-budget.md`：输入输出的 token 预算。
 - `docs/api_providers_fields.md`：`config/api_providers.json` 的字段含义。
 - `config/providers.py` 里各常量旁边的注释：每家厂商的实测记录都写在那儿，是第一手资料。动某个常量前先读它旁边那段。
@@ -26,6 +27,7 @@ description: LLM 厂商参数方言（extra_body、推理开关、输出上限�
 10. **Gemini 的工具调用历史要原样带回 `thought_signature`**，而且签名只属于签发它的端点：换端点重放历史前要剥掉。
 11. **发给免费档的提示词必须保留水印（`======以上为` 那一类），新写的提示词不带就会被拒。** 翻译、重排、瘦身提示词时不要顺手删掉。
 12. **`======X======` 分隔符必须上下成对**（以下 / 以上），不用「开始 / 结束」风格。
+13. ⚠️ **禁止把前端 UI 展示文案塞进 `config/prompts/`。** 按钮、表单选项、卡片标题/提示、Toast/HUD 和面向用户的 HTTP 报错都属于前端 locale，后端只传稳定 `key` / `error_code` / `value` + 插值参数。守门见 `scripts/check_prompt_hygiene.py`（`PROMPT_UI_COPY`），细节见 `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`。
 
 ## 排查入口
 

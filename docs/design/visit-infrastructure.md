@@ -6,7 +6,12 @@
 >
 > v2 → v3（2026-09-30 定稿）：TTS 改为与主聊天一样的流式双工，分句只用来对齐字幕，打断立即停；回家汇报只问「记成日记 / 不记」；确认框不出技术数字，结束后可在「查看详情」看时长、消耗与转录（转录上云）；记忆客户端自建。
 >
-> 文档类型：提案（proposal），31 项决策已全部拍板，尚未实现；实施后以代码与测试为准。
+> 文档类型：已实现的设计记录（implemented design record）。31 项决策已全部拍板，串门已实现（`main_logic/visit/`、`main_routers/visit_router/`），2026-10-26 起默认开启；正文多处仍是实施前的写法，行为以代码与测试为准。2026-11 至 12 月的后续变化见下方「2026-12-03 状态」。
+>
+> **2026-12-03 状态**（只列这段时间合并、改到本文描述的行为）：
+> - **语音消息可作为串门台词发出**（#4111 接通语音消息，#4113 补串门分支）：串门接管输入框期间，录音经离线 ASR 转写后不再走普通文字聊天的发送，而是调 `window.nekoVisitChat.submitAudioTranscript`（`static/app/app-buttons.js`）→ `I.submitVisitAudioTranscript`（`static/app/app-react-chat-window/visit-chat.js`），与打字共用同一条发送路径（相同收件人、`neko_visit:<收件人>` source 与本地气泡），麦克风照常显示。阶段不收输入时弹与打字相同的提示、不发送；被拒时录音草稿保留。§3.2.5 第 17 步里 `on_start_session` 对 audio 回 `VISIT_VOICE_UNAVAILABLE` 说的是实时语音会话，与这条语音消息不是一回事。
+> - **「记成日记」额外写一张共同经历卡片**（#4357 后端，#4352 界面文案）：日记经 `/cache`（幂等键 `visit-debrief:<visit_id>`）第一次真正落盘时，记忆服务在该角色的 `shared_experiences.json` 里写一张 `kind=visit` 的卡片，卡片带这次串门的配对主体键（`main_logic/visit/debrief_writers.py::cache_request` 的 `experience_forget_keys`）；「清除这个人 / 清除全部串门记忆」会一并删掉它。卡片只供召回，不进系统提示、反思与人格。§3.7.4 与 §3.7.8 写的私聊记忆入口只有日记段与 ≤3 条事实，现在还要算上这张卡片；`memory.visit.intro`、`visit.debrief.question` 等文案已同步（8 种语言）。卡片格式、清除栅栏与边界情况见 [共同经历库设计](./shared-experience-memory.md)。
+> - 串门台词、简述句、仪式句仍不进私聊历史，日记正文仍不参与定期事实抽取。
 >
 > 阅读顺序建议：先看「一页总览」（§3.0）和「拍板清单速览」（§2.1），再按需展开。凡需要 owner 拍板的条目都按 **现状 / 改成什么 / 回归风险 / 收益** 四段写在第 2 章，架构正文（第 3 章起）默认按推荐项展开。
 
@@ -1851,7 +1856,8 @@ iframe 是**无状态转发器**：后端经 4.3 的 `send{cmd, payload}` 给它
 | `VISIT_GOODBYE_MAX_CHARS` | 40 | F.1 / 4.2 text | 告别提示词 ≤40 字、≤2 分句；**并在增量入口硬截断**（与 `WireBudget` 同位置，超出部分不进 TTS 也不进字幕，`trunc_reason:'goodbye_cap'`） |
 | `VISIT_MAX_LINES` | 80 | v1 → 违约守卫 | 只数两侧**猫娘**行（`sp:'c'`，= 2 × 40），人类行不计；对端猫娘超 40+8 句仍说 → 异常计数 |
 | `VISIT_RESPONSE_MAX_TOKENS` | 160 | v1 保留 | 隔离会话 `max_response_length` |
-| `VISIT_HISTORY_MAX_MESSAGES` | 40 | v1 保留 | 隔离会话历史裁剪 |
+| `VISIT_HISTORY_MAX_MESSAGES` | 40 | v1 保留 | 隔离会话历史裁剪的上限（system 之后最多 40 条） |
+| `VISIT_HISTORY_TRIM_TO_MESSAGES` | 32 | 2026-12 前缀缓存 | 超过 40 条时一次删到只剩最新 32 条，之后攒到再次超过 40 条才再删；她看到的历史在 32 到 40 条之间浮动。原来每加一条就删最老的，历史开头每次请求都变，system 之后的前缀缓存永远对不上 |
 | `VISIT_CONTEXT_MAX_TOKENS` | 2000 | v1 保留 | 串门记忆块总预算（最前是同一个人的上次串门摘要段，剩余给 `scoped_context` bootstrap，§3.7.2） |
 | `VISIT_LLM_TIMEOUT_S` / `VISIT_CEREMONY_TIMEOUT_S` | 20 / 8 | v1 保留 | |
 | `VISIT_PEER_LABEL_MAX_TOKENS` | 16 | v1 保留 | |

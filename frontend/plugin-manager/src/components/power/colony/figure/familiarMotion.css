@@ -1,0 +1,777 @@
+/* Layout: 42/54px hit boxes, one registered 256px canvas, approved 15% enlargement. */
+.figure {
+  display: block;
+  position: relative;
+  width: 42px;
+  height: 42px;
+  margin: 0 auto;
+  overflow: visible;
+  pointer-events: none;
+}
+.figure--lead {
+  width: 54px;
+  height: 54px;
+}
+.visual-stack {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scale(1.15);
+  transform-origin: 50% 85%;
+}
+.rig-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  width: 256px;
+  height: 256px;
+  transform: scale(var(--canvas-scale));
+  transform-origin: 0 0;
+}
+.body-motion,
+.layer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 256px;
+  height: 256px;
+}
+.body-motion {
+  transform-origin: 128px 222px;
+}
+.layer > img {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 256px;
+  height: 256px;
+  max-width: none;
+  transform-origin: 0 0;
+}
+.ground-shadow {
+  display: block;
+  position: absolute;
+  left: 28px;
+  top: 217px;
+  width: 200px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--nk-ink-2);
+  opacity: 0.13;
+}
+.blue-ink {
+  filter: brightness(0.7) saturate(1.1);
+}
+.prop {
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+
+/* Basic expressions. Visibility switches preserve the feature registration. */
+.blink-eye {
+  visibility: hidden;
+}
+:is(.pose-idle, .pose-waiting, .pose-landing, .pose-held) .eye {
+  animation: eyes-open 6.8s steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+:is(.pose-idle, .pose-waiting, .pose-landing, .pose-held) .blink-eye {
+  animation: eyes-shut 6.8s steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+.work-closed {
+  animation: work-eye-first var(--work-period) steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+.work-open {
+  visibility: hidden;
+  animation: work-eye-second var(--work-period) steps(1, end) infinite;
+  animation-delay: var(--phase);
+}
+@keyframes eyes-open {
+  0%,
+  96%,
+  100% {
+    visibility: visible;
+  }
+  97%,
+  99% {
+    visibility: hidden;
+  }
+}
+@keyframes eyes-shut {
+  0%,
+  96%,
+  100% {
+    visibility: hidden;
+  }
+  97%,
+  99% {
+    visibility: visible;
+  }
+}
+@keyframes work-eye-first {
+  0%,
+  28%,
+  100% {
+    visibility: visible;
+  }
+  29%,
+  99% {
+    visibility: hidden;
+  }
+}
+@keyframes work-eye-second {
+  0%,
+  28%,
+  100% {
+    visibility: hidden;
+  }
+  29%,
+  99% {
+    visibility: visible;
+  }
+}
+
+/* Whole pose motion moves the face and attached costume together. */
+.pose-idle .body-motion {
+  animation: breathe 4.6s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-working .body-motion {
+  animation-duration: var(--work-period);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-delay: var(--phase);
+}
+.pose-working[data-role='boss'] .body-motion {
+  animation-name: work-boss;
+}
+.pose-working[data-role='worker'] .body-motion {
+  animation-name: work-worker;
+}
+.pose-working[data-role='scout'] .body-motion {
+  animation-name: work-scout;
+}
+.pose-working[data-role='inspector'] .body-motion {
+  animation-name: work-inspector;
+}
+.pose-working[data-role='planner'] .body-motion {
+  animation-name: work-planner;
+}
+.pose-working[data-role='general'] .body-motion {
+  animation-name: work-general;
+}
+.pose-working[data-role='messenger'] .body-motion {
+  animation-name: work-messenger;
+}
+.pose-working.is-clone .body-motion {
+  animation-name: work-clone;
+}
+.pose-thinking .body-motion {
+  animation: think 5s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-waiting .body-motion {
+  animation: wait-user 5s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-sleeping .body-motion {
+  animation: sleep 6s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-held .body-motion {
+  animation: hold-paper 5s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-unborn .body-motion {
+  opacity: 0.55;
+  animation: unborn 4s ease-in-out infinite;
+  animation-delay: var(--phase);
+}
+.pose-unborn .ground-shadow {
+  opacity: 0.06;
+}
+.pose-dragging .body-motion {
+  transform-origin: 128px 50px;
+  transform: rotate(var(--drag-lean, 0deg));
+}
+.pose-dragging .ground-shadow {
+  transform: scale(0.8);
+  opacity: 0.08;
+}
+.is-released .body-motion {
+  animation: release 0.48s ease-out 1 !important;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scale(1.008, 1.025);
+  }
+}
+@keyframes think {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
+  80%,
+  87% {
+    transform: rotate(-1deg) translateY(2px);
+  }
+  94% {
+    transform: none;
+  }
+}
+@keyframes wait-user {
+  0%,
+  72%,
+  100% {
+    transform: none;
+  }
+  82%,
+  91% {
+    transform: translateX(2px) scale(1.02);
+  }
+  97% {
+    transform: none;
+  }
+}
+@keyframes sleep {
+  0%,
+  100% {
+    transform: none;
+  }
+  45%,
+  55% {
+    transform: scaleY(1.02);
+  }
+}
+@keyframes hold-paper {
+  0%,
+  72%,
+  100% {
+    transform: none;
+  }
+  84%,
+  90% {
+    transform: translateY(-1px);
+  }
+}
+@keyframes unborn {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes release {
+  0% {
+    transform: scale(1.035, 0.96);
+  }
+  35% {
+    transform: scale(0.99, 1.025);
+  }
+  68% {
+    transform: scale(1.01, 0.99);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes work-boss {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  43% {
+    transform: rotate(-0.7deg);
+  }
+  62%,
+  73% {
+    transform: translateY(1px);
+  }
+}
+@keyframes work-worker {
+  0%,
+  18%,
+  100% {
+    transform: scaleY(0.98);
+  }
+  32%,
+  46% {
+    transform: translateY(1px);
+  }
+  62%,
+  74% {
+    transform: scaleY(0.99);
+  }
+}
+@keyframes work-scout {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  46% {
+    transform: rotate(-1.5deg);
+  }
+  62%,
+  75% {
+    transform: rotate(1.5deg);
+  }
+}
+@keyframes work-inspector {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  64% {
+    transform: translateY(1px) scaleY(0.99);
+  }
+  78% {
+    transform: none;
+  }
+}
+@keyframes work-planner {
+  0%,
+  58%,
+  100% {
+    transform: none;
+  }
+  20%,
+  43% {
+    transform: rotate(-1deg);
+  }
+  72%,
+  81% {
+    transform: translateY(1px);
+  }
+}
+@keyframes work-general {
+  0%,
+  18%,
+  100% {
+    transform: none;
+  }
+  32%,
+  44% {
+    transform: scaleY(0.985);
+  }
+  62%,
+  74% {
+    transform: scaleY(0.99);
+  }
+}
+@keyframes work-messenger {
+  0%,
+  20%,
+  100% {
+    transform: none;
+  }
+  32%,
+  64% {
+    transform: translateX(2px);
+  }
+  80% {
+    transform: none;
+  }
+}
+@keyframes work-clone {
+  0%,
+  18%,
+  100% {
+    transform: scaleY(0.99);
+  }
+  32%,
+  65% {
+    transform: none;
+  }
+  82% {
+    transform: scaleY(0.995);
+  }
+}
+
+/* Delivery: distinct poses, focused eyes, dejected rest and a one-shot happy finish. */
+.pose-landing .body-motion {
+  animation: send 2.8s ease-in-out infinite;
+}
+.pose-landing .paper {
+  animation: paper-send 2.8s ease-in-out infinite;
+}
+.pose-resolving .body-motion {
+  animation: focus 4.8s ease-in-out infinite;
+}
+.pose-resolving .eye {
+  animation: compare-gaze 4.8s ease-in-out infinite;
+}
+.resolving-left {
+  animation: paper-left 4.8s ease-in-out infinite;
+}
+.resolving-right {
+  animation: paper-right 4.8s ease-in-out infinite;
+}
+.pose-unlanded .body-motion {
+  animation:
+    slump 0.8s ease-out 1,
+    low-rest 6s ease-in-out 0.8s infinite;
+}
+.pose-unlanded > .visual-stack .paper {
+  animation: paper-drop 0.8s ease-out 1;
+}
+.pose-success .body-motion {
+  animation: finish 1.9s ease-out 1;
+}
+.pose-success .paper {
+  animation: paper-seal 1.9s ease-out 1;
+}
+.pose-success .spark {
+  animation: spark-once 1.9s ease-out 1 forwards;
+}
+@keyframes send {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: translateX(-2px);
+  }
+  48%,
+  70% {
+    transform: translateX(3px);
+  }
+  86% {
+    transform: translateX(1px);
+  }
+}
+@keyframes paper-send {
+  0%,
+  100% {
+    transform: none;
+  }
+  50%,
+  70% {
+    transform: translateX(7px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+@keyframes focus {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateX(-1px);
+  }
+  58%,
+  66% {
+    transform: translateX(1px);
+  }
+  86% {
+    transform: translateY(1px);
+  }
+}
+@keyframes compare-gaze {
+  0%,
+  18%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translate(-2px, 1px);
+  }
+  58%,
+  66% {
+    transform: translate(2px, 1px);
+  }
+}
+@keyframes paper-left {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateY(-4px) rotate(-3deg);
+  }
+  58%,
+  66% {
+    transform: translateY(1px);
+  }
+}
+@keyframes paper-right {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    transform: none;
+  }
+  30%,
+  38% {
+    transform: translateY(1px);
+  }
+  58%,
+  66% {
+    transform: translateY(-4px) rotate(3deg);
+  }
+}
+@keyframes slump {
+  0% {
+    transform: translateY(-6px) scaleY(1.12);
+  }
+  65% {
+    transform: scaleY(0.98);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes low-rest {
+  0%,
+  68%,
+  100% {
+    transform: none;
+  }
+  78% {
+    transform: rotate(-1.5deg);
+  }
+  88% {
+    transform: rotate(1.5deg);
+  }
+  96% {
+    transform: none;
+  }
+}
+@keyframes paper-drop {
+  0% {
+    transform: translateY(-18px) rotate(-4deg);
+  }
+  70%,
+  100% {
+    transform: none;
+  }
+}
+@keyframes finish {
+  0% {
+    transform: scaleY(0.99);
+  }
+  30%,
+  48% {
+    transform: scaleY(1.02);
+  }
+  68% {
+    transform: translateY(2px) scaleY(0.99);
+  }
+  84%,
+  100% {
+    transform: none;
+  }
+}
+@keyframes paper-seal {
+  0% {
+    transform: translateY(3px);
+  }
+  38%,
+  60% {
+    transform: translateY(-2px);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes spark-once {
+  0%,
+  15% {
+    opacity: 0;
+  }
+  32%,
+  78% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Hand-drawn marks retain the approved placement and stay readable at small sizes. */
+.mark.effort {
+  animation: effort 4.8s ease-in-out infinite;
+}
+.pose-working .mark.effort {
+  animation-duration: var(--work-period);
+  animation-delay: var(--phase);
+}
+.mark.thinking {
+  animation: thought 5s ease-in-out infinite;
+}
+.mark.waiting {
+  animation: wait-mark 5s ease-in-out infinite;
+}
+.mark.sleeping {
+  animation: sleep-bubble 6s ease-in-out infinite;
+}
+.mark.sleep-z {
+  animation: sleep-z 6s ease-in-out infinite;
+}
+.mark.gloom {
+  animation: gloom 6s ease-in-out infinite;
+}
+.mark.frustration {
+  animation: frustration 6s ease-in-out infinite;
+}
+.mark.sway {
+  animation: sway 5.2s ease-in-out infinite;
+}
+.mark.send-arrow:not(.lift-arrow) {
+  animation: send-arrow 2.8s ease-in-out infinite;
+}
+.lift-arrow {
+  rotate: -90deg;
+  filter: grayscale(1) brightness(0.7);
+}
+.dark .mark:is(.sleep-z, .sway, .gloom) {
+  filter: brightness(1.55);
+}
+.dark .lift-arrow {
+  filter: grayscale(1) brightness(1.55);
+}
+@keyframes effort {
+  0%,
+  15%,
+  75%,
+  100% {
+    opacity: 0.65;
+  }
+  29%,
+  39%,
+  56%,
+  66% {
+    opacity: 1;
+  }
+}
+@keyframes thought {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes wait-mark {
+  0%,
+  75%,
+  100% {
+    transform: none;
+  }
+  82%,
+  90% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes sleep-bubble {
+  0%,
+  100% {
+    opacity: 0.65;
+  }
+  45%,
+  55% {
+    opacity: 1;
+  }
+}
+@keyframes sleep-z {
+  0% {
+    transform: translateY(1px);
+    opacity: 0.55;
+  }
+  55% {
+    transform: translate(1px, -2px);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(2px, -4px);
+    opacity: 0.55;
+  }
+}
+@keyframes gloom {
+  0%,
+  100% {
+    opacity: 0.8;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes frustration {
+  0%,
+  66%,
+  100% {
+    opacity: 0.7;
+  }
+  78%,
+  88% {
+    opacity: 1;
+  }
+}
+@keyframes sway {
+  0%,
+  70%,
+  100% {
+    opacity: 0.5;
+  }
+  15%,
+  35% {
+    opacity: 1;
+  }
+}
+@keyframes send-arrow {
+  0%,
+  100% {
+    transform: translateX(-2px);
+    opacity: 0.6;
+  }
+  50%,
+  72% {
+    transform: translateX(5px);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .figure *,
+  .is-released .body-motion {
+    animation: none !important;
+  }
+  .work-open,
+  .blink-eye {
+    visibility: hidden;
+  }
+  .work-closed {
+    visibility: visible;
+  }
+}

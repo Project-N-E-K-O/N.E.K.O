@@ -36,7 +36,7 @@ async def test_full_scope_confirmation_can_clear_false_departure_without_clearin
     requests = []
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     class Client:
         async def __aenter__(self): return self

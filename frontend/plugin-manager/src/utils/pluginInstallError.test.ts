@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { pluginPackageSizeDetails, resolvePluginInstallErrorKey } from './pluginInstallError'
-import { PERMISSION_ERROR_KEYS, permissionErrorKey } from './pluginPermissionErrors'
+import { PERMISSION_ERROR_KEYS, permissionErrorKey, readPermissionErrorFile } from './pluginPermissionErrors'
 import { allPluginConsentMessages as pluginConsentMessages } from '@/i18n/plugin-consent/testing'
 
 describe('resolvePluginInstallErrorKey', () => {
@@ -72,6 +72,10 @@ describe('permission error codes', () => {
     ['PLUGIN_PERMISSIONS_CORRUPT', 'pluginConsent.errors.corrupt'],
     ['PLUGIN_PERMISSIONS_UNSUPPORTED_VERSION', 'pluginConsent.errors.unsupportedVersion'],
     ['PLUGIN_PERMISSIONS_WRITE_FAILED', 'pluginConsent.errors.writeFailed'],
+    ['PLUGIN_HOST_STATE_READ_FAILED', 'pluginConsent.errors.readFailed'],
+    ['PLUGIN_HOST_STATE_CORRUPT', 'pluginConsent.errors.corrupt'],
+    ['PLUGIN_HOST_STATE_UNSUPPORTED_VERSION', 'pluginConsent.errors.unsupportedVersion'],
+    ['PLUGIN_HOST_STATE_WRITE_FAILED', 'pluginConsent.errors.writeFailed'],
   ] as const
 
   it('covers exactly the listed codes', () => {
@@ -92,11 +96,56 @@ describe('permission error codes', () => {
       const name = key.replace('pluginConsent.errors.', '') as keyof typeof messages.errors
       expect(messages.errors[name]).toEqual(expect.any(String))
     }
+    expect(messages.errors.corrupt).toContain('plugin_host_state.json')
+    expect(messages.errors.corrupt).not.toContain('plugin_permissions.json')
+    expect(messages.errors.corrupt).not.toMatch(
+      /Move that file|restart N\.E\.K\.O|reinicia N\.E\.K\.O|reinicie o N\.E\.K\.O|перезапустите N\.E\.K\.O|N\.E\.K\.O を再起動|N\.E\.K\.O를 다시 시작|重启 N\.E\.K\.O|重新啟動 N\.E\.K\.O/i,
+    )
+    expect(messages.errors.corruptFile).toEqual(expect.any(String))
+    expect(messages.errors.corruptFile).toContain('{file}')
+    expect(messages.errors.corruptFile).not.toContain('plugin_permissions.json')
+    const interpolated = messages.errors.corruptFile.replaceAll('{file}', 'plugin_permissions.json')
+    expect(interpolated).toContain('plugin_permissions.json')
+    expect(interpolated).not.toContain('{file}')
   })
 
   it('ignores other codes', () => {
     expect(permissionErrorKey('PLUGIN_CONSENT_CHANGED')).toBeNull()
     expect(permissionErrorKey('toString')).toBeNull()
     expect(permissionErrorKey(undefined)).toBeNull()
+  })
+})
+
+describe('readPermissionErrorFile', () => {
+  it('extracts details.source_file across supported Axios error shapes', () => {
+    expect(readPermissionErrorFile({
+      response: { data: { details: { source_file: 'plugin_permissions.json', file: 'plugin_host_state.json' } } },
+    })).toBe('plugin_permissions.json')
+    expect(readPermissionErrorFile({
+      response: { data: { detail: { details: { source_file: '  plugin_consents.json  ', file: 'plugin_host_state.json' } } } },
+    })).toBe('plugin_consents.json')
+    expect(readPermissionErrorFile({
+      response: { data: { error: { details: { source_file: 'plugin_install_lock.json' } } } },
+    })).toBe('plugin_install_lock.json')
+  })
+
+  it('falls back to details.file when source_file is absent or blank', () => {
+    expect(readPermissionErrorFile({
+      response: { data: { details: { source_file: '   ', file: 'plugin_host_state.json' } } },
+    })).toBe('plugin_host_state.json')
+  })
+
+  it.each([
+    null,
+    {},
+    { response: { data: { details: {} } } },
+    { response: { data: { details: { source_file: '../secret.json', file: 'plugin_host_state.json' } } } },
+    { response: { data: { details: { source_file: 'nested/plugin_permissions.json' } } } },
+    { response: { data: { details: { source_file: 'C:\\data\\plugin_permissions.json' } } } },
+    { response: { data: { details: { source_file: '..' } } } },
+    { response: { data: { details: { file: '/etc/passwd' } } } },
+    { response: { data: { details: { source_file: 123 } } } },
+  ])('returns null for missing or unsafe file values: %j', (error) => {
+    expect(readPermissionErrorFile(error)).toBeNull()
   })
 })

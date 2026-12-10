@@ -10,93 +10,52 @@
     --neko-model-visibility-delay: 400ms;
 }
 
-/* 小剧场结束确认框只保留玻璃卡片，不给透明桌面窗口铺黑色遮罩。 */
+/* Fixed children of the translated Pet body use virtual coordinates.
+   Intersect the native window with the display, including when it overhangs. */
+html.neko-niri-pet-physical-crop {
+    --neko-pet-crop-x: calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px);
+    --neko-pet-crop-y: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+    --neko-pet-visible-left: max(0px, var(--neko-pet-crop-x));
+    --neko-pet-visible-top: max(0px, var(--neko-pet-crop-y));
+    --neko-pet-visible-right: min(var(--neko-niri-pet-virtual-width, 100vw), calc(var(--neko-pet-crop-x) + 100vw));
+    --neko-pet-visible-bottom: min(var(--neko-niri-pet-virtual-height, 100vh), calc(var(--neko-pet-crop-y) + 100vh));
+    --neko-pet-visible-width: max(0px, calc(var(--neko-pet-visible-right) - var(--neko-pet-visible-left)));
+    --neko-pet-visible-height: max(0px, calc(var(--neko-pet-visible-bottom) - var(--neko-pet-visible-top)));
+    --neko-pet-visible-right-inset: calc(var(--neko-niri-pet-virtual-width, 100vw) - var(--neko-pet-visible-right));
+    --neko-pet-visible-bottom-inset: calc(var(--neko-niri-pet-virtual-height, 100vh) - var(--neko-pet-visible-bottom));
+}
+
+#neko-feedback-upgrade-notice {
+    --feedback-notice-inset: min(16px, calc(var(--neko-pet-visible-width, 100vw) / 10), calc(var(--neko-pet-visible-height, 100vh) / 10));
+    position: fixed;
+    left: calc(var(--neko-pet-visible-left, 0px) + var(--feedback-notice-inset));
+    right: calc(var(--neko-pet-visible-right-inset, 0px) + var(--feedback-notice-inset));
+    bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--feedback-notice-inset));
+    max-height: calc(var(--neko-pet-visible-height, 100vh) - 2 * var(--feedback-notice-inset));
+    box-sizing: border-box;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    z-index: 10020;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: #fff4dd;
+    color: #183b55;
+    box-shadow: 0 3px 18px #0002;
+    font: 14px system-ui;
+    pointer-events: auto;
+}
+
+/* 小剧场皮肤的弹窗（结束演绎、生成画面和配乐）：样子跟通用弹窗走（static/css/neko-ui.css 的「共用弹窗」一节），
+   这里只留它本来的用意：透明桌面窗口上不铺遮罩。 */
 .modal-overlay.modal-overlay-theater {
     background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 
-.modal-dialog.modal-dialog-theater {
-    width: min(460px, calc(100vw - 32px));
-    min-width: min(320px, calc(100vw - 32px));
-    max-width: min(460px, calc(100vw - 32px));
-    padding: 24px;
-    border: 1px solid rgba(23, 167, 255, 0.22);
-    border-radius: 22px;
-    color: #24445a;
-    background: #ffffff;
-    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.24);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-}
-
+/* 打开时焦点先落在卡片自己身上（不让第一颗按钮看起来像已经选中）；用鼠标的人不该看到一圈轮廓，键盘的焦点框在样式库里画 */
 .modal-dialog-theater:focus {
     outline: none;
-}
-
-.modal-dialog-theater:focus-visible {
-    outline: 3px solid rgba(23, 167, 255, 0.72);
-    outline-offset: 3px;
-}
-
-.modal-dialog-theater .modal-header {
-    padding: 0;
-    border: none;
-    background: transparent;
-}
-
-.modal-dialog-theater .modal-title {
-    margin: 0 0 12px;
-    color: #24445a;
-    font-size: 1.5em;
-    font-weight: 700;
-}
-
-.modal-dialog-theater .modal-body {
-    padding: 0;
-    color: #24445a;
-    line-height: 1.7;
-}
-
-.modal-dialog-theater .modal-footer {
-    padding: 0;
-    margin-top: 22px;
-    border: none;
-}
-
-.modal-dialog-theater .modal-btn {
-    min-width: 112px;
-    min-height: 44px;
-    border-radius: 10px;
-}
-
-.modal-dialog-theater .modal-btn-secondary {
-    color: #24445a;
-    border: none;
-    background: #f4fbff;
-}
-
-.modal-dialog-theater .modal-btn-secondary:hover {
-    border-color: transparent;
-    background: rgba(23, 167, 255, 0.1);
-}
-
-.modal-dialog-theater .modal-btn-danger {
-    color: #fff;
-    border-color: #17a7ff;
-    background: linear-gradient(135deg, #17a7ff, #008ee6);
-    box-shadow: 0 6px 14px rgba(23, 167, 255, 0.18);
-}
-
-.modal-dialog-theater .modal-btn-danger:hover {
-    background: linear-gradient(135deg, #17a7ff, #008ee6);
-}
-
-.modal-dialog-theater .modal-btn:focus-visible {
-    outline: 2px solid rgba(23, 167, 255, 0.76);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 4px rgba(75, 212, 253, 0.18);
 }
 
 html,
@@ -113,7 +72,6 @@ body {
     overflow: hidden;
     /* 防止出现滚动条 */
 }
-
 
 /* 右上角蓝色状态栏提示气泡框样式 */
 /* Status 气泡框样式 - 更显眼的样式 */
@@ -173,8 +131,6 @@ body {
     /* 确保元素可见 */
     text-align: center;
 }
-
-
 
 /* 左上角的小猫爪爪 */
 #status-toast::before {
@@ -621,6 +577,13 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
         `{prefix}-return-button-container` / `{prefix}-lock-icon` 三组 ID
         命名约定（live2d / vrm / mmd 各一份）注入到 body，靠属性后缀
         匹配统一收掉，避免漏一个 prefix 留个浮动按钮挡鼠标。 */
+/* 浮动圆钮栏的布局与 pointer-events 兜底：
+   与下方 [id$="-lock-icon"] 同理，整页以 html,body{pointer-events:none} 作点击穿透底，
+   圆钮栏创建时写的 inline pointer-events:auto 会被 showLive2d /
+   restoreYuiGuideLive2DPreparingControls 的 removeProperty('pointer-events') 抹掉，
+   导致相邻圆钮之间 12px gap 掉回穿透并触发桌面壳误切点击穿透。
+   这里用非 !important 的 auto 兜底，拖拽 / 探身 / 游戏态 / 隐藏态 / 教程 preparing
+   的 pointer-events: none !important 仍能正常压住它。 */
 #live2d-floating-buttons,
 #vrm-floating-buttons,
 #mmd-floating-buttons,
@@ -628,6 +591,7 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    pointer-events: auto;
 }
 
 body.neko-live2d-peek #live2d-floating-buttons,
@@ -1006,9 +970,15 @@ body.neko-game-active [id$="-lock-icon"] {
     object-position: center bottom;
 }
 
+/* 猫玩毛线：猫的动画里自带一颗球，我们的球藏起来。毛线球皮藏之前先滚进猫怀里（minimized-yarn-ball.js 写 --neko-yarn-roll-in，
+   滚完才藏；减少动效时是 0，立刻藏）；别的皮（旧 full 形态的呼吸灯球）不滚，立刻藏 */
 #react-chat-window-shell.is-minimized[data-neko-cat1-play-hidden="true"] {
     visibility: hidden !important;
     pointer-events: none !important;
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-neko-cat1-play-hidden="true"] {
+    transition: visibility 0s linear var(--neko-yarn-roll-in, 0ms);
 }
 
 .neko-idle-return-btn[data-neko-idle-tier="cat2"] .neko-idle-return-art,
@@ -1779,6 +1749,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
     width: 100%;
     height: 100%;
     cursor: pointer;
+    touch-action: none;
 }
 
 /* 最小化悬浮球内图标 */
@@ -1795,33 +1766,94 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimiz
     image-rendering: auto !important;
 }
 
-/* 最小化小球的角标：喵能力有问话在等回话（宿主据 React 上报设 data-nekopower-ask-waiting）。
-   挂在拖拽手柄（即小球的点击区）里，压在毛线球右上沿（51px 方框里球偏左上、右下是线头）；
-   不接指针事件，点击和拖动照旧落在小球上。
-   颜色取问话卡的琥珀色边框，白圈让它在毛线球和任何背景上都分得出来。 */
+/* 最小化小球头顶的记号：和任务悬浮窗定稿的头顶记号同一套（static/css/agent-task-hud.css 的 .nkh-mark）。
+   等你回话 = 点亮的问号，出错 = 淡红圈里的感叹号，办完 = 点亮的圆里一个猫爪；在办的使魔不挂记号。
+   浮在球的右上方，不接指针事件，点击和拖动照旧落在小球上。记号的图形由 minimize-and-idle-dock.js 写进去（data-kind）。 */
 body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-ask-badge {
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge {
-    display: block;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""]) {
+    --neko-ball-mark-ring: color-mix(in srgb, var(--nk-sky-a) 55%, var(--nk-sky-b));
+    display: grid;
+    place-items: center;
     position: absolute;
-    top: 2px;
-    right: 9px;
-    width: 14px;
-    height: 14px;
-    box-sizing: border-box;
-    border: 2px solid #fff;
+    left: 27px;
+    top: -8px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
-    background: #e8962a;
-    box-shadow: 0 1px 3px rgba(42, 49, 66, 0.35);
+    box-shadow: 0 0 0 2px var(--neko-ball-mark-ring);
+    overflow: visible;
+    user-select: none;
     pointer-events: none;
 }
 
-/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：角标贴右上角。 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-nekopower-ask-waiting="true"] .react-chat-minimized-ask-badge {
-    top: 0;
-    right: 0;
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge > svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="ask"] {
+    background: var(--nk-lit) border-box;
+    color: var(--nk-on-lit);
+    box-shadow: 0 0 0 2px var(--neko-ball-mark-ring), var(--nk-lit-glow);
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"] {
+    background: var(--nk-lit) border-box;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="done"]::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    background: var(--nk-on-lit-mark);
+    -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+    mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+
+body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="failed"] {
+    color: var(--nk-danger);
+    background: linear-gradient(var(--nk-danger-soft), var(--nk-danger-soft)), var(--neko-ball-mark-ring);
+}
+
+/* 入场/弹回动画期间隐藏记号，避免缩放形变。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-collapsing[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-expanding[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-collapsing .react-chat-minimized-ask-badge,
+body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimized-ask-badge {
+    display: none;
+}
+
+/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：记号贴右上角（kind 条件和上面显示记号那条一样，选择器才压得过它的定位）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""]) {
+    left: auto;
+    right: -2px;
+    top: -2px;
+}
+
+/* 新回复的光：毛线球（data-neko-yarn-skin="yarn"）有自己的那一下（拽线头、一圈光、未读小星，见 chat-yarn-ball.css），
+   这里的青光只留给游乐场里的球和旧 full 形态的呼吸灯球。 */
+#react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
+    filter: saturate(1.18) brightness(1.05) drop-shadow(0 0 2px rgba(54, 169, 232, 0.58));
+}
+
+@keyframes neko-minimized-message-glow {
+    50% {
+        filter: saturate(1.28) brightness(1.12) drop-shadow(0 0 3px rgba(103, 220, 255, 0.76));
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    #react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
+        animation: neko-minimized-message-glow 1.25s ease-in-out 2;
+    }
 }
 
 /* 隐藏 resize 边缘 */
@@ -1853,74 +1885,6 @@ body.subtitle-web-host #react-chat-window-shell.is-expanding {
 
 body.subtitle-web-host #react-chat-window-shell.is-dragging {
     box-shadow: 0 36px 110px rgba(12, 20, 34, 0.36);
-}
-
-/* compact 输入框左侧毛绒球「按下挤压回弹」动画：使用 2x 预缩放纹理承载 squash/stretch，降低运行时采样锯齿。 */
-@keyframes neko-compact-minimize-press-frame {
-    from { background-position: 0 0; }
-    to { background-position: -1058px 0; }
-}
-@keyframes neko-compact-minimize-press-move {
-    0%   { transform: translateY(0); opacity: 1; }
-    30%  { transform: translateY(3px); opacity: 1; }
-    58%  { transform: translateY(-1px); opacity: 1; }
-    80%  { transform: translateY(0); opacity: 1; }
-    100% { transform: translateY(0); opacity: 1; }
-}
-.compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-    transform-origin: center bottom;
-    animation: neko-compact-minimize-press-frame 420ms steps(23, end) both, neko-compact-minimize-press-move 420ms cubic-bezier(0.3, 0.8, 0.4, 1) both;
-}
-
-/* compact 对话条折叠/展开的「方向性渐变擦除」：折叠＝从右往左收（右先消失），展开＝反向从左往右展。
-   作用在 .compact-chat-surface-shell（position:fixed 的胶囊本体）上 —— 不能擦 #react-chat-window-root，
-   因为 fixed 子元素可能在 root 盒子外、mask 盖不到。用 mask 渐变 + 动 mask-position（gradient 本身
-   不可 tween，但 mask-position 可以）实现软边扫过。
-   安全：展开用 forwards 让保留态 = mask-position 0%（全可见），即使清理失败也不隐身；折叠类由宿主
-   setChatSurfaceMode 顶部无条件复位兜底（频繁点击也不会卡在「擦没了」）。 */
-@keyframes neko-compact-collapse-wipe {
-    from { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-    to   { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-}
-@keyframes neko-compact-expand-wipe {
-    from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-    to   { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-}
-.compact-chat-surface-shell.neko-compact-collapsing,
-.compact-chat-surface-shell.neko-compact-expanding {
-    /* mask 300% 宽 + 渐变软边落在中间三分之一：mask-position 0% 时胶囊只看到纯黑（全可见），
-       100% 时只看到全透明（全隐），软边在 0%↔100% 之间从右向左/左向右扫过。 */
-    -webkit-mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-    mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-    -webkit-mask-size: 300% 100%; mask-size: 300% 100%;
-    -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
-}
-.compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
-.compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-    /* Electron/Chromium 在 mask 动画首帧可能把 backdrop-filter 合成为矩形纹理；
-       仅在擦除期间强制胶囊裁剪，稳态移除 class 后外阴影仍可正常越界绘制。 */
-    -webkit-clip-path: inset(0 round 999px);
-    clip-path: inset(0 round 999px);
-}
-.compact-chat-surface-shell.neko-compact-collapsing {
-    animation: neko-compact-collapse-wipe 280ms ease forwards;
-}
-.compact-chat-surface-shell.neko-compact-expanding {
-    animation: neko-compact-expand-wipe 300ms ease forwards;
-}
-
-/* 减少动态效果偏好下，禁用毛绒球按压挤压与折叠/展开方向性擦除动画，给动画敏感用户
-   即时的折叠/展开（CodeRabbit 无障碍 nitpick）。仅影响开启该系统设置的用户。
-   必须放在上面动画规则之后：同特异性（两类选择器）下 CSS 后定义者胜，media query 不加
-   特异性，若放在文件靠前的 @media 块里会被这些动画规则覆盖、override 不生效（Codex P2）。 */
-@media (prefers-reduced-motion: reduce) {
-    .compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-        animation: none;
-    }
-    .compact-chat-surface-shell.neko-compact-collapsing,
-    .compact-chat-surface-shell.neko-compact-expanding {
-        animation: none;
-    }
 }
 
 /* GalGame 模式：撑高聊天框最小高度，避免移动/桌面下选项被裁切 */
@@ -2039,6 +2003,11 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding)::after {
     content: none !important;
     display: none !important;
+}
+
+body.subtitle-web-host:not(.electron-chat-window) #react-chat-window-shell[data-chat-surface-mode="compact"][data-compact-surface-anchor-ready="true"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    top: auto !important;
+    bottom: calc(100% - var(--compact-surface-top) - var(--compact-surface-height)) !important;
 }
 
 body.subtitle-web-host.galgame-mode-enabled #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
@@ -2162,71 +2131,6 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
     pointer-events: auto;
 }
 
-/* 工具轮盘打开且历史操作/预览未打开时，历史记录退到工具轮盘下方，避免遮挡工具按钮。
-   但 scroll 区和气泡仍需保留命中：Electron 依赖这些 hit-region 收窄鼠标穿透区，否则滚轮事件进不了聊天窗口。 */
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-anchor {
-    z-index: 1 !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-anchor,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-panel,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-scroll-content,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-message {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-scroll,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-bubble,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-resize-bar,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"]:not([data-compact-export-controls-open="true"]):not([data-compact-export-preview-open="true"]) .compact-export-history-scrollbar-hit {
-    pointer-events: auto !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-anchor:not(.under-choice-prompt),
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-anchor:not(.under-choice-prompt) {
-    z-index: 100006 !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-anchor,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-anchor,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-panel,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-panel,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-scroll,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-scroll,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-scroll-content,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-scroll-content,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-message,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-message {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-bubble,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-bubble,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-controls,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-controls,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-preview-region,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-preview-region,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-resize-bar,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-resize-bar,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-scrollbar-hit,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-scrollbar-hit {
-    pointer-events: auto !important;
-}
-
-/* Keep choice prompts above dimmed history hit regions. */
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"] .compact-export-history-anchor.under-choice-prompt,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"] .compact-export-history-anchor.under-choice-prompt * {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"] .compact-chat-surface-shell {
-    z-index: 100004 !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"] .compact-input-tool-fan,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell[data-compact-tool-layer-open="true"] .composer-icon-popover {
-    z-index: 100005 !important;
-}
 /* compact 态不再把最小化按钮渲染成模型旁的悬浮球：呼吸灯外发光会被 Electron 窗口形状裁切，
    且球漂在角色旁观感很怪。最小化的宿主管线（按钮 DOM、toggleMinimized、折叠动画）保留，
    compact 态下的最小化入口呈现方式后续单独设计。 */
@@ -2241,39 +2145,6 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-chat-surface-shell {
     padding-left: 0 !important;
     padding-right: 0 !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-chat-surface-shell .compact-input-tool-fan {
-    overflow: visible !important;
-    clip-path: none !important;
-    z-index: 100003 !important;
-}
-
-/* 轮盘容器本身是透明的；保留按钮和圆形旋转区的交互，其余区域（特别是与紧凑播放器
-   重叠的左上控制带）必须点击穿透。这里覆盖上面的宿主通用 pointer-events 规则。 */
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan .compact-input-tool-tooltip {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item:not([data-compact-tool-wheel-slot="hidden"]):not([data-compact-tool-wheel-slot="hidden-forward"]):not([data-compact-tool-wheel-slot="hidden-backward"]),
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar,
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar * {
-    pointer-events: auto !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {
-    pointer-events: none !important;
-}
-
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root .app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])) .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region {
-    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) 0);
 }
 
 #react-chat-window-root {
@@ -3058,7 +2929,6 @@ body.react-chat-window-dragging {
 /* 旧的 .subtitle-prompt-message 注入式提示已下线：
  * 字幕翻译开关现在常驻在 React 聊天窗口的 composer 工具栏，
  * 由 frontend/react-neko-chat 渲染。 */
-
 
 /* 字幕样式已抽离到 /static/css/subtitle.css，避免主页面和独立字幕窗口重复维护。 */
 
@@ -4038,8 +3908,6 @@ body.react-chat-window-dragging {
     opacity: 0.7;
 }
 
-
-
 @media only screen and (max-width: 768px) {
 
     /* 手机端背景设为黑色（Electron Pet 窗口除外：html/body 都带 lanlan-pet-mode；
@@ -4384,10 +4252,14 @@ body.react-chat-window-dragging {
     }
 }
 
+body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) {
+    --guide-compact-surface-top: max(24px, calc(min(62vh + 58px, 100vh - 24px) - var(--compact-surface-height, 58px)));
+}
+
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
     left: clamp(24px, 6vw, 72px) !important;
-    top: min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) !important;
-    bottom: auto !important;
+    top: auto !important;
+    bottom: calc(100% - var(--guide-compact-surface-top) - var(--compact-surface-height, 58px)) !important;
     width: min(400px, calc(100vw - 32px)) !important;
     transform: none !important;
 }
@@ -4398,11 +4270,11 @@ body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) 
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] {
     top: auto;
-    bottom: calc(100vh - min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + 16px);
+    bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);
 }
 
 body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
-    top: calc(min(62vh, calc(100vh - var(--compact-surface-height, 58px) - 24px)) + var(--compact-surface-height, 58px) + 16px);
+    top: calc(var(--guide-compact-surface-top) + var(--compact-surface-height, 58px) + 16px);
     bottom: auto;
 }
 
@@ -4880,8 +4752,8 @@ body.chat-export-modal-open {
 /* 访客猫娘与对方家里人的台词复用 role 'tool'：用紫色底色与头像区分身份，
    气泡轮廓仍与其他聊天消息一致，不额外描边。 */
 #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #f3edff 0%, #e6dcff 100%);
-    color: #352557;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #f3edff 0%, #e6dcff 100%));
+    color: var(--nts-tool-bubble-text, #352557);
     box-shadow: 0 5px 14px rgba(99, 68, 158, 0.12);
 }
 
@@ -4891,8 +4763,8 @@ body.chat-export-modal-open {
 }
 
 [data-theme="dark"] #react-chat-window-root .message-bubble-tool {
-    background: linear-gradient(135deg, #392d50 0%, #2d2342 100%);
-    color: #f0e9ff;
+    background: var(--nts-tool-bubble-bg, linear-gradient(135deg, #392d50 0%, #2d2342 100%));
+    color: var(--nts-tool-bubble-text, #f0e9ff);
     box-shadow: 0 5px 14px rgba(16, 10, 26, 0.28);
 }
 

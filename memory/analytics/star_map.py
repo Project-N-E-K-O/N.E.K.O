@@ -137,6 +137,7 @@ def _collect_memory_entries(char_dir: Path, now_dt: datetime) -> list[dict[str, 
                     "strength": _strength_level(score, rein),
                     "user_pinned": bool(entry.get("user_pinned")),
                     "embedding_raw": entry.get("embedding"),
+                    "embedding_model_id": entry.get("embedding_model_id"),
                     "scope_key": _entry_subject_scope_key(entry),
                     "subject_kind": str(entry.get("subject_kind") or ""),
                     "subject_id": str(entry.get("subject_id") or ""),
@@ -170,6 +171,7 @@ def _collect_memory_entries(char_dir: Path, now_dt: datetime) -> list[dict[str, 
                 "strength": _strength_level(score, rein),
                 "user_pinned": False,
                 "embedding_raw": r.get("embedding"),
+                "embedding_model_id": r.get("embedding_model_id"),
                 "scope_key": _entry_subject_scope_key(r),
                 "subject_kind": str(r.get("subject_kind") or ""),
                 "subject_id": str(r.get("subject_id") or ""),
@@ -199,6 +201,7 @@ def _collect_memory_entries(char_dir: Path, now_dt: datetime) -> list[dict[str, 
                 "strength": 3 if imp >= 9 else (2 if imp >= 7 else 1),
                 "user_pinned": False,
                 "embedding_raw": f.get("embedding"),
+                "embedding_model_id": f.get("embedding_model_id"),
                 "scope_key": _entry_subject_scope_key(f),
                 "subject_kind": str(f.get("subject_kind") or ""),
                 "subject_id": str(f.get("subject_id") or ""),
@@ -206,6 +209,18 @@ def _collect_memory_entries(char_dir: Path, now_dt: datetime) -> list[dict[str, 
             })
 
     return items
+
+
+def _embedding_space(item: dict[str, Any], vec) -> tuple[str, int]:
+    """The space a stored vector lives in: its stamped model id and its size."""
+    return (str(item.get("embedding_model_id") or ""), int(vec.size))
+
+
+def _dominant_space(space_counts: dict[tuple[str, int], int]) -> tuple[str, int] | None:
+    """The most common space; ties go to the larger model id so the pick is stable."""
+    if not space_counts:
+        return None
+    return max(space_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
 
 
 def _pca_2d(unit_mat) -> list[tuple[float, float]]:
@@ -300,9 +315,12 @@ def build_star_map(
     now_dt = now if now is not None else datetime.now()
     all_items = _collect_memory_entries(char_dir, now_dt)
 
-    # Decode vectors and pick dominant dimension
-    decoded_items: list[tuple[dict[str, Any], Any]] = []
-    dim_counts: dict[int, int] = {}
+    # Decode vectors and pick the dominant embedding space. A space is the
+    # stamped model id plus the decoded dimension: vectors of two model ids
+    # (e.g. before and after the Query/Document prefixes) are not comparable
+    # even at the same dimension, so they are never mixed in one map.
+    decoded_items: list[tuple[dict[str, Any], Any, tuple[str, int]]] = []
+    space_counts: dict[tuple[str, int], int] = {}
     for item in all_items:
         emb = item.get("embedding_raw")
         if not emb:
@@ -310,15 +328,15 @@ def build_star_map(
         vec = decode_embedding(emb)
         if vec is None or getattr(vec, "size", 0) == 0:
             continue
-        d = int(vec.size)
-        dim_counts[d] = dim_counts.get(d, 0) + 1
-        decoded_items.append((item, vec))
+        space = _embedding_space(item, vec)
+        space_counts[space] = space_counts.get(space, 0) + 1
+        decoded_items.append((item, vec, space))
 
-    primary_dim = max(dim_counts.items(), key=lambda kv: kv[1])[0] if dim_counts else None
+    primary_space = _dominant_space(space_counts)
     usable = [
         (item, vec)
-        for item, vec in decoded_items
-        if primary_dim is not None and int(vec.size) == primary_dim
+        for item, vec, space in decoded_items
+        if primary_space is not None and space == primary_space
     ][:_MAX_STAR_POINTS]
 
     embedded_count = len(usable)
@@ -548,6 +566,7 @@ async def _arequest_cluster_labels(cm, prompt: str, clusters: list[dict[str, Any
         max_retries=0,
         max_completion_tokens=STAR_MAP_LABEL_MAX_TOKENS,
         provider_type=api_config.get("provider_type"),
+        api_protocol=api_config.get("api_protocol"),
     )
     try:
         resp = await llm.ainvoke(prompt)
@@ -724,6 +743,7 @@ def find_related_memories(
     })
 
     target_vec = None
+    target_model_id = ""
     target_text = str(text or "").strip()
     target_scope_key: tuple[str, str, str] | None = requested_scope_key if has_explicit_scope else None
     raw_candidates: list[dict[str, Any]] = []
@@ -735,6 +755,7 @@ def find_related_memories(
                 target_scope_key = item["scope_key"]
             if item.get("embedding_raw"):
                 target_vec = decode_embedding(item["embedding_raw"])
+                target_model_id = str(item.get("embedding_model_id") or "")
             if not target_text:
                 target_text = item["text"]
             continue
@@ -764,6 +785,10 @@ def find_related_memories(
                 for item in candidates:
                     raw_emb = item.get("embedding_raw")
                     if not raw_emb:
+                        continue
+                    # Only vectors of the target's model id are comparable;
+                    # others fall through to the text match below.
+                    if str(item.get("embedding_model_id") or "") != target_model_id:
                         continue
                     v = decode_embedding(raw_emb)
                     if v is None or int(v.size) != int(t_unit.size):

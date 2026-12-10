@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import math
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 
 ALLOWED_UNITS = frozenset({'minute', 'hour', 'day', 'week', 'month', 'year'})
@@ -62,6 +62,11 @@ _UNIT_TO_SECONDS = {
     'month':  86400 * 30,
     'year':   86400 * 365,
 }
+
+# Max magnitude accepted by offset specs: 200 years in seconds. Guards against
+# LLM mistakes like {"offset": -2026, "unit": "year"} (passing a calendar year
+# as a relative offset) and avoids timedelta / datetime overflow downstream.
+_MAX_OFFSET_SECONDS = 200 * _UNIT_TO_SECONDS['year']
 
 # Schema v1 legacy temporal_scope values; rendering falls back by pattern.
 LEGACY_TEMPORAL_SCOPES = frozenset({'current', 'ongoing'})
@@ -116,15 +121,24 @@ def _validate_offset_spec(spec: object) -> dict | None:
     """Validate ``{'offset': int, 'unit': str}``. Returns canonical dict or None.
 
     Tolerant to ``offset=0`` (= now) and negative offsets (= the past).
+    Rejects booleans and offsets whose magnitude exceeds ``_MAX_OFFSET_SECONDS``
+    so LLM mistakes like ``{"offset": -2026, "unit": "year"}`` degrade cleanly
+    to ``None`` instead of overflowing ``datetime`` / ``timedelta``.
     """
     if not isinstance(spec, dict):
         return None
     raw_unit = spec.get('unit')
-    if raw_unit not in ALLOWED_UNITS:
+    if not isinstance(raw_unit, str) or raw_unit not in ALLOWED_UNITS:
+        return None
+    raw_offset = spec.get('offset')
+    if isinstance(raw_offset, bool):
         return None
     try:
-        offset = int(spec.get('offset'))
-    except (TypeError, ValueError):
+        offset = int(raw_offset)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    secs = _UNIT_TO_SECONDS[raw_unit]
+    if abs(secs * offset) > _MAX_OFFSET_SECONDS:
         return None
     return {'offset': offset, 'unit': raw_unit}
 
@@ -134,28 +148,75 @@ def normalize_event_when(raw: object) -> dict | None:
 
     Returns canonical ``{'start': spec|None, 'end': spec|None}`` where at
     least one of start/end is non-None. Returns None if both invalid.
+
+    Also reads the flattened shape models often write,
+    ``{"start": -1, "unit": "day", "end": null}``: a bare offset under the
+    key with its unit beside it means ``{"offset": -1, "unit": "day"}``.
+    Dropping it used to store the fact with no event time at all.
     """
     if not isinstance(raw, dict):
         return None
-    start = _validate_offset_spec(raw.get('start'))
-    end = _validate_offset_spec(raw.get('end'))
+    start = _event_bound(raw, 'start')
+    end = _event_bound(raw, 'end')
     if start is None and end is None:
         return None
     return {'start': start, 'end': end}
 
 
+def _event_bound(raw: dict, key: str) -> dict | None:
+    value = raw.get(key)
+    spec = _validate_offset_spec(value)
+    offset = _whole_number(value) if spec is None else None
+    if offset is not None:
+        spec = _validate_offset_spec({'offset': offset, 'unit': raw.get('unit')})
+    return spec
+
+
+def _whole_number(value: object) -> int | None:
+    """A flattened offset: a whole number, written as one or as text. A
+    fraction ("-0.5 day") is refused rather than cut down to a different day."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        # Exact decimal: float() would round "-0.99999999999999999" to -1.0.
+        from decimal import Decimal, DecimalException
+        try:
+            number = Decimal(value.strip())
+            # Bounded by exponent alone (no arithmetic, which can overflow the
+            # context) before int(): "1e1000000000" would build a billion-digit int.
+            if not number.is_finite() or number.adjusted() > 12:
+                return None
+            if number != number.to_integral_value():
+                return None
+            return int(number)
+        except DecimalException:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
 def _offset_to_iso(anchor_iso: str, spec: dict | None) -> str | None:
     """Apply ``{offset, unit}`` to ``anchor_iso``. Returns ISO or None."""
-    if not spec:
+    if not isinstance(spec, dict):
         return None
     try:
         anchor = datetime.fromisoformat(anchor_iso)
     except (TypeError, ValueError):
         return None
-    secs = _UNIT_TO_SECONDS.get(spec['unit'])
+    raw_unit = spec.get('unit')
+    secs = _UNIT_TO_SECONDS.get(raw_unit) if isinstance(raw_unit, str) else None
     if secs is None:
         return None
-    return (anchor + timedelta(seconds=secs * spec['offset'])).isoformat()
+    raw_offset = spec.get('offset')
+    if isinstance(raw_offset, bool) or not isinstance(raw_offset, (int, float)):
+        return None
+    try:
+        return (anchor + timedelta(seconds=secs * raw_offset)).isoformat()
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 def compute_event_timestamps(
@@ -322,17 +383,77 @@ def days_since(anchor_iso: str | None, now: datetime | None = None) -> int | Non
 # (get_global_language_full() in memory/persona/rendering.py and _normalize_memory_prompt_lang
 # (keep_traditional=True) in main_logic/core/tool_calling.py) supply
 # 'zh-TW'; shortening to 'zh' makes traditional entries unreachable. Do not unify these into short codes.
-# Simplified Chinese supplies 'zh-CN' and reaches 'zh' through time_since_label's or-fallback; no separate entry is needed.
+# Regional tags like 'zh-CN', 'en-US', 'ja-JP', and 'zh-Hant' are mapped via _normalize_time_label_lang.
 _TIME_LABELS = {
-    'zh': {'now': '当下',  'day': '{n} 天前',   'week': '{n} 周前',   'month': '{n} 月前'},
-    'zh-TW': {'now': '當下', 'day': '{n} 天前',  'week': '{n} 週前',   'month': '{n} 個月前'},
-    'en': {'now': 'now',    'day': '{n}d ago',   'week': '{n}w ago',   'month': '{n}mo ago'},
-    'ja': {'now': '今',    'day': '{n} 日前',   'week': '{n} 週間前', 'month': '{n} ヶ月前'},
-    'ko': {'now': '지금',  'day': '{n}일 전',   'week': '{n}주 전',   'month': '{n}개월 전'},
-    'ru': {'now': 'сейчас', 'day': '{n} дн назад', 'week': '{n} нед назад', 'month': '{n} мес назад'},
-    'es': {'now': 'ahora', 'day': 'hace {n}d',  'week': 'hace {n}sem', 'month': 'hace {n}mes'},
-    'pt': {'now': 'agora', 'day': 'há {n}d',   'week': 'há {n}sem',  'month': 'há {n}mês'},
+    'zh': {
+        'now': '当下',
+        'day': '{n} 天前', 'week': '{n} 周前', 'month': '{n} 月前',
+        'future_day': '{n} 天后', 'future_week': '{n} 周后', 'future_month': '{n} 月后',
+    },
+    'zh-TW': {
+        'now': '當下',
+        'day': '{n} 天前', 'week': '{n} 週前', 'month': '{n} 個月前',
+        'future_day': '{n} 天後', 'future_week': '{n} 週後', 'future_month': '{n} 個月後',
+    },
+    'en': {
+        'now': 'now',
+        'day': '{n}d ago', 'week': '{n}w ago', 'month': '{n}mo ago',
+        'future_day': 'in {n}d', 'future_week': 'in {n}w', 'future_month': 'in {n}mo',
+    },
+    'ja': {
+        'now': '今',
+        'day': '{n} 日前', 'week': '{n} 週間前', 'month': '{n} ヶ月前',
+        'future_day': '{n} 日後', 'future_week': '{n} 週間後', 'future_month': '{n} ヶ月後',
+    },
+    'ko': {
+        'now': '지금',
+        'day': '{n}일 전', 'week': '{n}주 전', 'month': '{n}개월 전',
+        'future_day': '{n}일 후', 'future_week': '{n}주 후', 'future_month': '{n}개월 후',
+    },
+    'ru': {
+        'now': 'сейчас',
+        'day': '{n} дн назад', 'week': '{n} нед назад', 'month': '{n} мес назад',
+        'future_day': 'через {n} дн', 'future_week': 'через {n} нед', 'future_month': 'через {n} мес',
+    },
+    'es': {
+        'now': 'ahora',
+        'day': 'hace {n}d', 'week': 'hace {n}sem', 'month': 'hace {n}mes',
+        'future_day': 'en {n}d', 'future_week': 'en {n}sem', 'future_month': 'en {n}mes',
+    },
+    'pt': {
+        'now': 'agora',
+        'day': 'há {n}d', 'week': 'há {n}sem', 'month': 'há {n}mês',
+        'future_day': 'em {n}d', 'future_week': 'em {n}sem', 'future_month': 'em {n}mês',
+    },
 }
+
+_TRADITIONAL_ZH_SUBTAGS = frozenset({'tw', 'hk', 'mo', 'hant'})
+
+
+def _normalize_time_label_lang(lang: object) -> str:
+    """Normalize a locale string to a ``_TIME_LABELS`` key, preserving ``'zh-TW'``.
+
+    Maps regional tags such as ``'en-US'`` -> ``'en'``, ``'ja-JP'`` -> ``'ja'``,
+    ``'pt_BR'`` -> ``'pt'``, and ``'zh-CN'`` -> ``'zh'``, while keeping
+    Traditional Chinese variants (``'zh-TW'``, ``'zh-HK'``, ``'zh-Hant'``) on
+    ``'zh-TW'``. Unknown or empty inputs fall back to ``'zh'``.
+    """
+    if not isinstance(lang, str):
+        return 'zh'
+    norm = lang.strip().replace('_', '-')
+    if not norm:
+        return 'zh'
+    if norm in _TIME_LABELS:
+        return norm
+    parts = norm.lower().split('-')
+    primary = parts[0]
+    if primary == 'zh':
+        if any(sub in _TRADITIONAL_ZH_SUBTAGS for sub in parts[1:]):
+            return 'zh-TW'
+        return 'zh'
+    if primary in _TIME_LABELS:
+        return primary
+    return 'zh'
 
 
 def time_since_label(
@@ -341,19 +462,38 @@ def time_since_label(
     now: datetime | None = None,
     lang: str = 'zh',
 ) -> str:
-    """Format the [time since] label (semantics decided in Q-α).
+    """Format the relative time label (semantics decided in Q-alpha).
 
-    - 0 days    → \"当下\" (localized \"right now\")
-    - 1-6 days  → \"{n} 天前\" (n days ago)
-    - 7-29 days → \"{n // 7} 周前\" (weeks ago)
-    - 30+ days  → \"{n // 30} 月前\" (months ago)
+    Past / present (``anchor <= now`` or later on the same calendar day):
+    - 0 days    -> localized "now"
+    - 1-6 days  -> localized "{n}d ago"
+    - 7-29 days -> localized "{n // 7}w ago"
+    - 30+ days  -> localized "{n // 30}mo ago"
+
+    Future calendar dates (``anchor.date() > now.date()``):
+    - 1-6 days  -> localized "in {n}d"
+    - 7-29 days -> localized "in {n // 7}w"
+    - 30+ days  -> localized "in {n // 30}mo"
 
     Returns an empty string when the anchor cannot be parsed.
-    """  # noqa: DOCSTRING_CJK
-    days = days_since(anchor_iso, now=now)
-    if days is None:
+    """
+    if now is None:
+        now = datetime.now()
+    anchor = to_naive_local(_parse_iso_safe(anchor_iso))
+    if anchor is None:
         return ""
-    table = _TIME_LABELS.get(lang) or _TIME_LABELS['zh']
+    now = to_naive_local(now)
+    table = _TIME_LABELS[_normalize_time_label_lang(lang)]
+    if anchor > now:
+        if anchor.date() > now.date():
+            future_days = (anchor.date() - now.date()).days
+            if future_days < 7:
+                return table['future_day'].format(n=future_days)
+            if future_days < 30:
+                return table['future_week'].format(n=future_days // 7)
+            return table['future_month'].format(n=future_days // 30)
+        return table['now']
+    days = int((now - anchor).total_seconds() // 86400)
     if days == 0:
         return table['now']
     if days < 7:
@@ -361,6 +501,65 @@ def time_since_label(
     if days < 30:
         return table['week'].format(n=days // 7)
     return table['month'].format(n=days // 30)
+
+
+# ── Dates printed into model prompts ──────────────────────────────────────────
+
+def prompt_date(at: datetime, *, today: date) -> str:
+    """``MM-DD`` for a day in ``today``'s year, ``YYYY-MM-DD`` otherwise.
+
+    The short form keeps the per-line cost low; the prompt states today's full
+    date, which supplies the year.
+    """
+    return at.strftime('%m-%d') if at.year == today.year else at.strftime('%Y-%m-%d')
+
+
+def prompt_clock(at: datetime, *, today: date) -> str:
+    """``prompt_date`` followed by ``HH:MM``."""
+    return f"{prompt_date(at, today=today)} {at.strftime('%H:%M')}"
+
+
+# A merge that lost its facts' time is dated by its event start only this close
+# to the merge. Weekly review merges lines of the past week or two; the recorded
+# runs' merges with relative words were 12 days apart, older starts were events.
+MERGED_WORDING_MAX_DAYS = 14
+
+
+def entry_written_at(entry: dict) -> datetime | None:
+    """When a memory line's wording dates from, or None when nothing parses.
+
+    Relative words in a line ("yesterday", "next Wednesday") were said when
+    the facts behind it were noted, so ``source_facts_oldest_at`` comes first.
+    Without it, a line is dated by its own ``created_at`` (``added_at`` on
+    legacy rows) -- not by its event start: a line written on the 3rd about
+    "yesterday" has its event on the 2nd. The one exception is a merge result
+    that lost that provenance: its ``created_at`` is the merge time, while its
+    wording was copied from older lines, so it takes its event start when that
+    is earlier -- but by at most ``MERGED_WORDING_MAX_DAYS``. An older start is
+    the event itself (a course begun in January), not the day the words were
+    said, and dating the line by it would make the review read it as long over.
+    """
+    if not isinstance(entry, dict):
+        return None
+
+    def _at(key: str) -> datetime | None:
+        value = entry.get(key)
+        return to_naive_local(_parse_iso_safe(value)) if isinstance(value, str) else None
+
+    oldest_fact = _at('source_facts_oldest_at')
+    if oldest_fact is not None:
+        return oldest_fact
+    written = _at('created_at') or _at('added_at')
+    start = _at('event_start_at')
+    merged = bool(entry.get('merged_from_ids')) or any(
+        isinstance(change, dict) and change.get('merged_from_id')
+        for change in entry.get('modification_history') or ()
+    )
+    if merged and start is not None and (
+        written is None or written - timedelta(days=MERGED_WORDING_MAX_DAYS) <= start < written
+    ):
+        return start
+    return written or start
 
 
 # ── Time-window parsing (recall_memory time parameter / historical reflection lookup) ────────

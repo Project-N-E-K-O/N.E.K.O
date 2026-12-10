@@ -41,12 +41,9 @@ def isolated_state(monkeypatch, tmp_path_factory):
     )
     # Registered projects are published to the runtime registry.
     monkeypatch.setattr(runtime_state, "plugins", {})
-    monkeypatch.setattr(autostart_approvals, "_cache", set())
-    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
-    monkeypatch.setattr(autostart_approvals, "_save_locked", lambda _value: True)
-    monkeypatch.setattr(runtime_overrides, "_cache", None)
-    monkeypatch.setattr(runtime_overrides, "_load_from_disk", lambda: {})
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", lambda _value: None)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(state / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+    runtime_overrides.reset_cache_for_testing()
     return state
 
 
@@ -498,6 +495,10 @@ async def test_created_project_is_listed_from_its_live_manifest(app, tmp_path):
                 "loaded": True,
                 "running": False,
                 "problem": None,
+                "familiar_project": None,
+                "familiar_workdir": None,
+                "binding": None,
+                "in_development": False,
             }
         ]
         manifest = Path(created["project_dir"]) / "plugin.toml"
@@ -919,7 +920,7 @@ def test_every_lower_layer_error_code_is_part_of_the_api_contract():
 async def test_busy_operation_lock_is_reported_with_a_stable_code(app, tmp_path, monkeypatch):
     from plugin.server.application.plugins.operation_lock import PluginOperationBusy
 
-    async def busy(*args):
+    async def busy(*args, **kwargs):
         raise PluginOperationBusy("held")
 
     monkeypatch.setattr(service, "_register_locked", busy)

@@ -31,6 +31,7 @@ from ._shared import (
 )
 from .notify import (
     create_derived_task_claim_token,
+    notify_memory_server_outbox_replay,
     notify_memory_server_reload,
     release_memory_server_character,
     send_reload_page_notice,
@@ -47,7 +48,6 @@ import stat
 import asyncio
 import copy
 import errno
-import tempfile
 import time
 from contextlib import suppress
 from contextvars import ContextVar
@@ -145,6 +145,14 @@ from services.theater.numeric_v2_maintenance import (
 )
 from services.theater.numeric_v2_registry import NumericV2PackageRegistry
 from services.theater.paths import theater_root
+from services.character_operation_journal import (
+    OPERATION_DELETE,
+    OPERATION_RENAME,
+    STEP_ROLLING_BACK,
+    CharacterOperationJournal,
+    flush_tree as _flush_backup_to_disk_sync,
+    migrate_renamed_card_file as _migrate_renamed_card_file_sync,
+)
 from services.chat_sync import host as _chat_sync_host
 
 
@@ -177,6 +185,93 @@ def ensure_current_catgirl_switch_revision(current_catgirl: str) -> int:
     if current_catgirl != _catgirl_switch_revision_target or _catgirl_switch_revision <= 0:
         return _advance_current_catgirl_switch_revision(current_catgirl)
     return _catgirl_switch_revision
+
+
+def current_catgirl_snapshot_generation() -> int:
+    return int(getattr(character_config_mutation_lock, 'generation', 0))
+
+
+async def read_current_catgirl_snapshot(read, name_from, *, require_settled_registry=False):
+    """Read config paired with committed identity and the mutation generation that produced it."""
+    lock = character_config_mutation_lock
+    data = None
+    saw_newer_publication = False
+    last_generation = getattr(lock, 'generation', 0)
+    for _ in range(3):
+        before = _catgirl_switch_revision
+        generation = getattr(lock, 'generation', 0)
+        started_locked = lock.locked()
+        data = await read()
+        after = _catgirl_switch_revision
+        generation_after = getattr(lock, 'generation', 0)
+        ended_locked = lock.locked()
+        crossed_mutation = (
+            started_locked
+            or ended_locked
+            or generation != generation_after
+        )
+        # If another writer is still active, its current generation is the one
+        # page_config must wait on. If it already settled, waiting on the older
+        # generation returns immediately by design.
+        last_generation = generation_after if ended_locked else generation
+        if after and before != after:
+            saw_newer_publication = True
+            continue
+        if data is None:
+            return None, _catgirl_switch_revision_target, after, last_generation
+        if crossed_mutation:
+            if require_settled_registry:
+                # The committed current name does not certify the other entries.
+                return None, _catgirl_switch_revision_target, after, last_generation
+            if after:
+                return data, _catgirl_switch_revision_target, after, last_generation
+            # A fresh process has no committed revision yet. Never let a read
+            # taken through a provisional rename/delete publish that temporary
+            # name merely to bootstrap revision 1.
+            continue
+        name = name_from(data)
+        if saw_newer_publication and after and name != _catgirl_switch_revision_target:
+            return (
+                None if require_settled_registry else data,
+                _catgirl_switch_revision_target, after, last_generation,
+            )
+        return data, name, ensure_current_catgirl_switch_revision(name), last_generation
+
+    return None, _catgirl_switch_revision_target, _catgirl_switch_revision, last_generation
+
+
+async def try_repair_page_current_catgirl(config_manager) -> bool:
+    """Repair only a settled invalid pointer without queueing behind a writer."""
+    async def repair():
+        lock = character_config_mutation_lock
+        if lock.locked():
+            return False
+        try:
+            # An unlocked asyncio lock can still have an earlier queued writer.
+            async with asyncio.timeout(0):
+                await lock.acquire()
+        except TimeoutError:
+            return False
+        try:
+            name = await config_manager.arepair_invalid_page_current()
+            if name:
+                ensure_current_catgirl_switch_revision(name)
+            return True
+        finally:
+            lock.release()
+
+    # A disconnected page must not unlock the registry during its disk write.
+    return await await_retirement(repair())
+
+
+async def wait_for_current_catgirl_snapshot_settlement(expected_generation: int | None = None):
+    try:
+        await asyncio.wait_for(
+            character_config_mutation_lock.wait_for_release(expected_generation),
+            timeout=30,
+        )
+    except asyncio.TimeoutError:
+        pass
 
 
 def _get_new_catgirl_default_voice_id() -> str:
@@ -531,9 +626,10 @@ def _numeric_v2_preflight_failure_response(
 
 
 def _create_character_operation_backup_dir(config_manager, prefix: str):
-    backup_root = Path(getattr(config_manager, "app_docs_dir", "")) / ".rollback_tmp"
-    backup_root.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix=prefix, dir=str(backup_root))
+    # Not a TemporaryDirectory: the backups have to outlive a process that dies
+    # mid-operation, next to the intent marker that launch recovery reads
+    # (services/character_operation_journal.py).
+    return CharacterOperationJournal(config_manager, prefix)
 
 
 async def _await_thread_call_to_completion(func, *args, **kwargs):
@@ -883,6 +979,7 @@ async def _resume_released_character_admission(
         resumed = await notify_memory_server_reload(
             reason=reason,
             release_derived_task_claims={name: (claim_token,)},
+            replay_released_outbox=True,
         )
     except Exception as exc:
         return f"notify_memory_server_reload failed: {exc}"
@@ -979,9 +1076,16 @@ async def _rollback_character_operation(
     # fence to them made it inert on exactly that path: measured, the stale
     # flush destroyed the restored history with the fence "held".
     fenced_character_names: tuple[str, ...] = (),
+    journal: CharacterOperationJournal | None = None,
     reason: str,
 ) -> str:
     rollback_errors: list[str] = []
+
+    if journal is not None:
+        # From here characters.json no longer tells how far the operation got
+        # (it is restored after the files), so a process that dies inside this
+        # rollback has to be rolled back at launch as well, not completed.
+        await asyncio.to_thread(journal.advance, STEP_ROLLING_BACK)
 
     # Retirement cannot cover this window, for the same reason a rename's
     # merge needs the fence: it refuses to CREATE a directory but permits a
@@ -1064,6 +1168,9 @@ async def _rollback_character_operation(
         except Exception as exc:
             rollback_errors.append(f"recent delete rollback failed: {exc}")
     release_character_recent_transaction(recent_transaction)
+    # Replay only once the character's files and roster have been restored.
+    # Tombstone and runtime initialization errors still belong in the diagnostic.
+    memory_restored = not rollback_errors
 
     if tombstone_snapshot is not None:
         try:
@@ -1084,6 +1191,7 @@ async def _rollback_character_operation(
             reason=reason,
             resume_derived_task_names=resume_derived_task_names,
             release_derived_task_claims=release_derived_task_claims,
+            replay_released_outbox=memory_restored and bool(release_derived_task_claims),
         )
         if not reload_notified:
             rollback_errors.append("notify_memory_server_reload failed: returned False")
@@ -1355,12 +1463,15 @@ def _unlink_unshared_card_asset_sync(
     is_meta: bool,
     backup_root: Path | None = None,
     snapshot_records: list[dict] | None = None,
+    on_backup_planned=None,
 ) -> str | None:
     """Remove ``asset_path`` unless shared with another registered character.
 
     When ``backup_root`` and ``snapshot_records`` are provided, atomically moves
     the removed entry into ``backup_root`` (falling back to copy + unlink across
     filesystems) so rollback always restores the exact removed file or symlink.
+    ``on_backup_planned(asset_path, backup_path)`` runs right before that move,
+    so the caller can put the pair on disk before the asset leaves its place.
     """
     if not os.path.lexists(asset_path):
         return None
@@ -1388,12 +1499,24 @@ def _unlink_unshared_card_asset_sync(
             else:
                 backup_path.unlink()
         backup_path.parent.mkdir(parents=True, exist_ok=True)
+        if on_backup_planned is not None:
+            on_backup_planned(asset_path, backup_path)
         try:
             os.replace(asset_path, backup_path)
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
-            _copy_path_to_backup_sync(asset_path, backup_path)
+            # Across filesystems the move is a copy. It is finished and flushed
+            # under another name and only then given the backup's name, so a
+            # backup that exists is always whole: launch recovery puts back
+            # whatever it finds under that name.
+            partial_path = backup_path.with_name(f"{backup_path.name}.partial")
+            _copy_path_to_backup_sync(asset_path, partial_path)
+            _flush_backup_to_disk_sync(partial_path)
+            os.replace(partial_path, backup_path)
+            # The new name has to be on disk before the original goes: with the
+            # rename lost and the removal kept there would be neither.
+            _flush_backup_to_disk_sync(backup_path, up_to=backup_root)
             asset_path.unlink()
         target_key = _snapshot_target_key(asset_path)
         existing_record = next(
@@ -1550,31 +1673,6 @@ async def _visit_name_refusal(config_manager, name: str, label: str):
                          'error': f'这个名字的串门数据还在整理（同名角色刚被删除或改名），请稍后再使用这个{label}'}, status_code=409)
 
 
-def _migrate_renamed_card_file_sync(
-    old_path: Path,
-    new_path: Path,
-    backup_path: Path,
-) -> str:
-    """Migrate a character cover or metadata file without self-backing-up same-entry case renames."""
-    if symlink_chain_reaches_path(old_path, new_path):
-        raise ValueError(
-            f"Refusing to rename symlink {old_path} onto its own target {new_path}"
-        )
-    if not old_path.exists():
-        return "none"
-    if paths_refer_to_same_directory_entry(old_path, new_path):
-        if old_path.name != new_path.name:
-            two_step_samefile_rename(old_path, new_path)
-            return "samefile"
-        return "none"
-    if new_path.exists() or new_path.is_symlink():
-        new_path.rename(backup_path)
-        old_path.rename(new_path)
-        return "backup_and_rename"
-    old_path.rename(new_path)
-    return "rename"
-
-
 async def _rename_catgirl_transaction(
     _config_manager, session_manager, characters, old_name: str, new_name: str, is_current_catgirl: bool,
     *, sync_commit=None,
@@ -1684,7 +1782,8 @@ async def _rename_catgirl_transaction(
     released_memory_handle = False
     release_claim_token = create_derived_task_claim_token()
 
-    with _create_character_operation_backup_dir(_config_manager, "neko-rename-character-") as temp_dir:
+    journal = _create_character_operation_backup_dir(_config_manager, "neko-rename-character-")
+    with journal as temp_dir:
         try:
             released_memory_handle, release_cancelled = (
                 await _await_coroutine_to_completion(
@@ -1744,6 +1843,18 @@ async def _rename_catgirl_transaction(
             if snapshot_cancelled:
                 raise asyncio.CancelledError
 
+            # The intent goes to disk before the first destructive step: a
+            # process that dies from here on is finished or undone at launch.
+            await _await_thread_mutation(
+                journal.begin,
+                OPERATION_RENAME,
+                memory_snapshot_records,
+                old_name=old_name,
+                new_name=new_name,
+                roster=characters_snapshot["猫娘"],
+                character_id=renamed_character_id,
+            )
+
             # to_thread: recent.json reads/writes in rename acquire file locks, never on the event-loop
             # thread (symmetric call in main_routers/memory_router/recent_files.py).
             if sync_commit is None:
@@ -1772,6 +1883,7 @@ async def _rename_catgirl_transaction(
             # retired, or a late flush recreates memory/<new_name>/ for an
             # identity that does not exist.
             reretire_names = (new_name,)
+            await _await_thread_mutation(journal.advance, "memory_renamed")
 
             # Rename the authoritative character source.
             characters['猫娘'][new_name] = characters['猫娘'].pop(old_name)
@@ -1788,6 +1900,7 @@ async def _rename_catgirl_transaction(
                 )
                 if save_cancelled:
                     raise asyncio.CancelledError
+            await _await_thread_mutation(journal.advance, "config_saved")
 
             await update_numeric_v2_character_bindings(
                 numeric_theater_root,
@@ -1806,6 +1919,7 @@ async def _rename_catgirl_transaction(
                 legacy_catgirl_name=old_name,
                 catgirl_name=new_name,
             )
+            await _await_thread_mutation(journal.advance, "theater_rebound")
 
             # Fast path: remove the old name and start one neko slot with the new name.
             # Equivalent to delete old + add new, without traversing the other N-1 characters.
@@ -1834,6 +1948,7 @@ async def _rename_catgirl_transaction(
                 logger.info(f"[重命名卡面元数据] 冲突备份: {new_meta} -> {backup_meta}")
             if meta_outcome != "none":
                 logger.info(f"[重命名卡面元数据] 已迁移: {old_meta} -> {new_meta}")
+            await _await_thread_mutation(journal.advance, "cards_migrated")
 
             memory_server_reloaded = await notify_memory_server_reload(
                 reason=f"角色重命名: {old_name} -> {new_name}",
@@ -1852,6 +1967,7 @@ async def _rename_catgirl_transaction(
                     restored_live_character_names=retired_names,
                     reretired_absent_character_names=reretire_names,
                     fenced_character_names=(old_name, new_name),
+                    journal=journal,
                     reason=f"角色重命名回滚（memory_server 重载失败）: {old_name} -> {new_name}",
                 )
                 logger.error(
@@ -1882,7 +1998,12 @@ async def _rename_catgirl_transaction(
             )
             if is_current_catgirl:
                 switch_revision = _advance_current_catgirl_switch_revision(new_name)
-            if finalize_cancelled:
+            # The rename can still roll back after the earlier config reload.
+            # Resume the moved ledger only after committing and releasing its file locks.
+            _, replay_cancelled = await _await_coroutine_to_completion(
+                notify_memory_server_outbox_replay(new_name),
+            )
+            if finalize_cancelled or replay_cancelled:
                 raise asyncio.CancelledError
 
         except asyncio.CancelledError:
@@ -1916,6 +2037,7 @@ async def _rename_catgirl_transaction(
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
                         fenced_character_names=(old_name, new_name),
+                        journal=journal,
                         reason=f"任务取消：角色重命名回滚 {old_name} -> {new_name}",
                     )
                 )
@@ -1935,6 +2057,7 @@ async def _rename_catgirl_transaction(
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
                         fenced_character_names=(old_name, new_name),
+                        journal=journal,
                         reason=f"维护模式：角色重命名回滚 {old_name} -> {new_name}",
                     )
                 )
@@ -1959,6 +2082,7 @@ async def _rename_catgirl_transaction(
                         restored_live_character_names=retired_names,
                         reretired_absent_character_names=reretire_names,
                         fenced_character_names=(old_name, new_name),
+                        journal=journal,
                         reason=f"角色重命名回滚: {old_name} -> {new_name}",
                     )
                 )
@@ -1973,6 +2097,17 @@ async def _rename_catgirl_transaction(
         finally:
             release_character_recent_transaction(recent_transaction)
 
+        # Still inside the journal: a process that dies here leaves the marker,
+        # and the launch that completes the rename moves the greeting state.
+        pending_rename_ok = True
+        pending_rename_error = ""
+        try:
+            await rename_new_character_greeting_pending(_config_manager, old_name, new_name)
+        except Exception as exc:
+            pending_rename_ok = False
+            pending_rename_error = str(exc)
+            logger.exception("rename new character greeting pending failed: %s -> %s", old_name, new_name)
+
     # Notify all open character pages only after the rename is durable. This
     # matches ordinary switch/delete delivery so every page advances the same
     # revision high-water instead of waiting for a later poll.
@@ -1986,15 +2121,6 @@ async def _rename_catgirl_transaction(
             raise
         except Exception as e:
             logger.warning(f"发送重命名通知 {old_name} -> {new_name} 失败: {e}")
-
-    pending_rename_ok = True
-    pending_rename_error = ""
-    try:
-        await rename_new_character_greeting_pending(_config_manager, old_name, new_name)
-    except Exception as exc:
-        pending_rename_ok = False
-        pending_rename_error = str(exc)
-        logger.exception("rename new character greeting pending failed: %s -> %s", old_name, new_name)
 
     result = {
         "success": True,
@@ -2054,7 +2180,13 @@ async def set_current_catgirl(request: Request):
         if catgirl_name not in latest_characters.get('猫娘', {}):
             return JSONResponse({'success': False, 'error': '指定的猫娘不存在'}, status_code=404)
         old_catgirl = latest_characters.get('当前猫娘', '')
-        ensure_current_catgirl_switch_revision(old_catgirl)
+        if old_catgirl and _is_current_catgirl_voice_session_starting(old_catgirl, latest_characters, session_manager):
+            return JSONResponse({
+                'success': False,
+                'code': 'VOICE_SESSION_STARTING',
+                'error': '语音会话正在启动，请稍后再切换角色',
+                'retryable': True,
+            }, status_code=409)
         if old_catgirl and old_catgirl in session_manager:
             mgr = session_manager[old_catgirl]
             if mgr.is_active:
@@ -2064,18 +2196,43 @@ async def set_current_catgirl(request: Request):
                         'success': False,
                         'error': '语音状态下无法切换角色，请先停止语音对话后再切换'
                     }, status_code=400)
+        ensure_current_catgirl_switch_revision(old_catgirl)
         latest_characters['当前猫娘'] = catgirl_name
         await _config_manager.asave_characters(latest_characters)
         switch_revision = _advance_current_catgirl_switch_revision(catgirl_name)
     # Fast path: switching changes only 当前猫娘; per-k prompt / voice_id / thread remain unchanged,
     # requiring only refreshed globals. With 20 nekos this reduces O(N) to O(1).
+    # Disk config and switch_revision are already committed above; runtime refresh or cleanup
+    # failures must not abort the catgirl_switched broadcast with HTTP 500.
+    runtime_refresh_failed = False
     switch_current_catgirl_fast = get_switch_current_catgirl_fast()
-    await switch_current_catgirl_fast()
+    try:
+        await switch_current_catgirl_fast()
+    except Exception as exc:
+        runtime_refresh_failed = True
+        logger.warning(
+            "Character switch runtime refresh failed after commit: old=%s new=%s err=%s",
+            old_catgirl,
+            catgirl_name,
+            exc,
+            exc_info=True,
+        )
 
     # Character-card switches reuse the same frontend paw panel and global tool-service state.
     # Reset old state first so the new card cannot inherit the previous card's toggles on refresh.
+    # Agent disable is best-effort (the tool server may not be running), so failures here are
+    # logged without setting runtime_refresh_failed or aborting the catgirl_switched broadcast.
     if old_catgirl != catgirl_name:
-        await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
+        try:
+            await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
+        except Exception as exc:
+            logger.warning(
+                "Character switch agent disable failed after commit: old=%s new=%s err=%s",
+                old_catgirl,
+                catgirl_name,
+                exc,
+                exc_info=True,
+            )
 
     # B8: if the previous character had an active external route (game),
     # finalize it immediately. Otherwise the heartbeat-based timeout (10-60s)
@@ -2146,7 +2303,10 @@ async def set_current_catgirl(request: Request):
         logger.warning("⚠️ 没有找到任何活跃的WebSocket连接来通知猫娘切换")
         logger.warning("提示：请确保前端页面已打开并建立了WebSocket连接，且已调用start_session")
 
-    return {"success": True, "switch_revision": switch_revision}
+    response_payload = {"success": True, "switch_revision": switch_revision}
+    if runtime_refresh_failed:
+        response_payload["runtime_refresh_failed"] = True
+    return response_payload
 
 
 @router.post('/reload')
@@ -2836,7 +2996,8 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
         logger.warning("正在执行历史非法角色名救援删除，仅移除配置，不触碰角色文件路径: %s", name)
         characters_snapshot = copy.deepcopy(characters)
         unsafe_targets = numeric_purge.snapshot_targets()
-        with _create_character_operation_backup_dir(_config_manager, "neko-delete-character-") as temp_dir:
+        journal = _create_character_operation_backup_dir(_config_manager, "neko-delete-character-")
+        with journal as temp_dir:
             memory_snapshot_records = await asyncio.to_thread(
                 _snapshot_existing_paths,
                 unsafe_targets,
@@ -2845,6 +3006,17 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             unsafe_config_save_attempted = False
             unsafe_config_deleted = False
             try:
+                # The intent goes to disk before the first destructive step.
+                await _await_thread_mutation(
+                    journal.begin,
+                    OPERATION_DELETE,
+                    memory_snapshot_records,
+                    old_name=name,
+                    roster=characters_snapshot["猫娘"],
+                    character_id=deleted_character_id,
+                    character_uid=deleted_character_uid,
+                    unsafe_name_rescue=True,
+                )
                 # Invalid-name recovery must still delete character-owned theater data; those files already enter the transaction snapshot.
                 await purge_numeric_v2_character_data(numeric_purge)
                 del characters['猫娘'][name]
@@ -2868,24 +3040,51 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 if unsafe_config_deleted:
                     _observe_character_delete_commit()
                     await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
+                else:
+                    # Cancelled before the entry was removed, while her theater
+                    # data was being purged. Leaving this block drops the
+                    # journal with its backups, so what is gone is put back
+                    # first, as on the main paths.
+                    await _await_cleanup_to_completion(
+                        _rollback_character_operation(
+                            _config_manager,
+                            characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                            memory_snapshot_records=memory_snapshot_records,
+                            journal=journal,
+                            reason=f"任务取消：救援删除非法角色名回滚 {name}",
+                        )
+                    )
                 raise
             except MaintenanceModeError as exc:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    reason=f"维护模式：救援删除非法角色名回滚 {name}",
+                # Finished before a cancellation goes up, like the rollbacks of
+                # the main paths: leaving this block drops the journal, so a
+                # rollback cut short here would have nothing to resume from.
+                rollback_error, rollback_cancelled = await _await_coroutine_to_completion(
+                    _rollback_character_operation(
+                        _config_manager,
+                        characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                        memory_snapshot_records=memory_snapshot_records,
+                        journal=journal,
+                        reason=f"维护模式：救援删除非法角色名回滚 {name}",
+                    )
                 )
+                if rollback_cancelled:
+                    raise asyncio.CancelledError
                 if rollback_error:
                     raise exc from RuntimeError(rollback_error)
                 raise
             except Exception as exc:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    reason=f"救援删除非法角色名回滚: {name}",
+                rollback_error, rollback_cancelled = await _await_coroutine_to_completion(
+                    _rollback_character_operation(
+                        _config_manager,
+                        characters_snapshot=characters_snapshot if unsafe_config_save_attempted else None,
+                        memory_snapshot_records=memory_snapshot_records,
+                        journal=journal,
+                        reason=f"救援删除非法角色名回滚: {name}",
+                    )
                 )
+                if rollback_cancelled:
+                    raise asyncio.CancelledError
                 logger.exception("救援删除非法角色名失败，已尝试回滚: %s", name)
                 error_message = f"救援删除非法角色名失败: {exc}"
                 if rollback_error:
@@ -2942,7 +3141,8 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
 
     memory_targets = await asyncio.to_thread(_collect_delete_snapshot_targets_sync)
 
-    with _create_character_operation_backup_dir(_config_manager, "neko-delete-character-") as temp_dir:
+    journal = _create_character_operation_backup_dir(_config_manager, "neko-delete-character-")
+    with journal as temp_dir:
         memory_snapshot_records = []
         tombstone_snapshot = None
         recent_delete_result = None
@@ -3026,6 +3226,19 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             if not is_cloudsave_disabled_due_to_local_state_unavailable():
                 tombstone_snapshot = copy.deepcopy(_config_manager.load_character_tombstones_state())
 
+            # The intent goes to disk before the first destructive step: a
+            # process that dies from here on is finished or undone at launch.
+            await _await_thread_mutation(
+                journal.begin,
+                OPERATION_DELETE,
+                memory_snapshot_records,
+                old_name=name,
+                roster=characters_snapshot["猫娘"],
+                character_id=deleted_character_id,
+                character_uid=deleted_character_uid,
+                tombstone_state=tombstone_snapshot,
+            )
+
             late_memory_index = 0
 
             def _backup_late_memory_entry_sync(entry_path: Path) -> None:
@@ -3055,9 +3268,18 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                     })
                 else:
                     existing_record["backup"] = backup_path
+                # On disk before the entry is removed, or launch recovery
+                # would not know this backup exists.
+                journal.sync_records(memory_snapshot_records)
 
             def _drop_shared_memory_snapshot_sync(entry_path: Path, _co_owner: str) -> None:
                 _remove_snapshot_record(memory_snapshot_records, entry_path)
+                journal.sync_records(memory_snapshot_records)
+
+            def _plan_card_asset_backup_sync(asset_path: Path, backup_path: Path) -> None:
+                journal.sync_records(
+                    memory_snapshot_records, planned=((asset_path, backup_path),),
+                )
 
             try:
                 delete_result, delete_cancelled = await _await_thread_call_to_completion(
@@ -3087,6 +3309,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 raise asyncio.CancelledError
             for entry_path in removed_memory_paths:
                 logger.info(f"已删除: {entry_path}")
+            await _await_thread_mutation(journal.advance, "memory_deleted")
 
             # Delete cover PNG and sidecar JSON in the same rollback-capable transaction,
             # skipping assets shared with another registered character.
@@ -3098,6 +3321,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 is_meta=False,
                 backup_root=Path(temp_dir),
                 snapshot_records=memory_snapshot_records,
+                on_backup_planned=_plan_card_asset_backup_sync,
             )
             if face_co_owner is not None:
                 logger.warning(
@@ -3113,6 +3337,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                 is_meta=True,
                 backup_root=Path(temp_dir),
                 snapshot_records=memory_snapshot_records,
+                on_backup_planned=_plan_card_asset_backup_sync,
             )
             if meta_co_owner is not None:
                 logger.warning(
@@ -3121,14 +3346,20 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                     meta_co_owner,
                 )
 
+            await _await_thread_mutation(
+                journal.advance, "cards_removed", memory_snapshot_records,
+            )
+
             # Theater Sessions, receipts, public cold archives, forget intents, and quarantine are all snapshotted above.
             await purge_numeric_v2_character_data(numeric_purge)
+            await _await_thread_mutation(journal.advance, "theater_purged")
 
             if not is_cloudsave_disabled_due_to_local_state_unavailable():
                 await _await_thread_mutation(
                     _config_manager.save_character_tombstones_state,
                     _build_character_tombstones_state(_config_manager, name),
                 )
+                await _await_thread_mutation(journal.advance, "tombstone_saved")
 
             # Delete character configuration.
             del characters['猫娘'][name]
@@ -3136,6 +3367,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             await _await_thread_mutation(
                 _config_manager.save_characters, characters,
             )
+            await _await_thread_mutation(journal.advance, "config_saved")
             # Fast path: stop only this character's threads, clear dictionaries, refresh globals; skip the other N-1.
             remove_one_catgirl = get_remove_one_catgirl()
             await remove_one_catgirl(name)
@@ -3177,6 +3409,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                         },
                         restored_live_character_names=retired_names,
                         fenced_character_names=(name,),
+                        journal=journal,
                         reason=f"任务取消：删除角色回滚 {name}",
                     )
                 )
@@ -3199,6 +3432,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                         },
                         restored_live_character_names=retired_names,
                         fenced_character_names=(name,),
+                        journal=journal,
                         reason=f"维护模式：删除角色回滚 {name}",
                     )
                 )
@@ -3224,6 +3458,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                         },
                         restored_live_character_names=retired_names,
                         fenced_character_names=(name,),
+                        journal=journal,
                         reason=f"删除角色回滚: {name}",
                     )
                 )
@@ -3247,14 +3482,16 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             if delete_committed:
                 avatar_cleanup_ok = await _cleanup_deleted_chat_avatar(deleted_avatar_directory, deleted_character_uid)
 
-    pending_remove_ok = True
-    pending_remove_error = ""
-    try:
-        await remove_new_character_greeting_pending(_config_manager, name)
-    except Exception as exc:
-        pending_remove_ok = False
-        pending_remove_error = str(exc)
-        logger.exception("remove new character greeting pending failed: %s", name)
+        # Still inside the journal: a process that dies here leaves the marker,
+        # and the launch that completes the delete drops the greeting state.
+        pending_remove_ok = True
+        pending_remove_error = ""
+        try:
+            await remove_new_character_greeting_pending(_config_manager, name)
+        except Exception as exc:
+            pending_remove_ok = False
+            pending_remove_error = str(exc)
+            logger.exception("remove new character greeting pending failed: %s", name)
 
     result = {"success": True, "memory_server_reloaded": memory_server_reloaded}
     if not avatar_cleanup_ok:

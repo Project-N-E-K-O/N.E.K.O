@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 from contextlib import nullcontext
 from datetime import datetime
@@ -24,6 +25,7 @@ from plugin.server.infrastructure.config_profiles import (
     apply_user_config_profiles,
     get_profiles_state,
 )
+from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
 from plugin.server.infrastructure.config_toml import load_toml_from_file, read_toml_file
 from plugin.utils.path_resolution import PathResolutionCache, canonical_read_path
 from plugin.server.infrastructure.config_fingerprint import fingerprint_config
@@ -99,21 +101,28 @@ def _resolve_plugin_config_core(
     include_effective_config: bool,
     validate_schema: bool,
     last_modified: float | None = None,
+    read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     manifest_plugin = manifest_config.get("plugin")
-    effective_config = strip_reserved_sections(deep_merge(manifest_config, base_config))
+    # Ignore [plugin] and [permissions] from state_dir/config/plugin.toml;
+    # keep [plugin_runtime] editable and preserve manifest [plugin] as authority.
+    sanitized_base = strip_manifest_only_sections(base_config)
+    effective_config = strip_reserved_sections(deep_merge(manifest_config, sanitized_base))
     if isinstance(manifest_plugin, Mapping):
-        effective_config["plugin"] = dict(manifest_plugin)
+        effective_config["plugin"] = copy.deepcopy(dict(manifest_plugin))
+    state_config_dir = config_path.parent
     if include_effective_config:
         effective_config = apply_user_config_profiles(
             plugin_id=plugin_id,
             base_config=effective_config,
             config_path=manifest_path,
+            state_config_dir=state_config_dir,
+            read_cache=read_cache,
         )
 
     if isinstance(manifest_plugin, Mapping):
         effective_config = dict(effective_config)
-        effective_config["plugin"] = dict(manifest_plugin)
+        effective_config["plugin"] = copy.deepcopy(dict(manifest_plugin))
 
     semantic_warnings = collect_plugin_toml_semantic_warnings(
         effective_config, toml_path=manifest_path
@@ -128,6 +137,8 @@ def _resolve_plugin_config_core(
     profiles_state = get_profiles_state(
         plugin_id=plugin_id,
         config_path=manifest_path,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
     )
     if last_modified is None:
         last_modified = config_path.stat().st_mtime
@@ -137,7 +148,7 @@ def _resolve_plugin_config_core(
         "config_path": str(config_path),
         "manifest_path": str(manifest_path),
         "last_modified": datetime.fromtimestamp(last_modified).isoformat(),
-        "base_config": base_config,
+        "base_config": sanitized_base,
         "effective_config": effective_config,
         "config_fingerprint": fingerprint_config(effective_config),
         "profiles_state": profiles_state,
@@ -234,6 +245,7 @@ def read_plugin_config_from_path(
                 include_effective_config=include_effective_config,
                 validate_schema=validate_schema,
                 last_modified=modified,
+                read_cache=read_cache,
             )
 
 

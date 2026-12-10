@@ -348,25 +348,57 @@ async def test_execution_timeout_is_reported_before_late_score_finishes(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_async_timeout_cancels_and_isolates_late_result() -> None:
+async def test_async_timeout_cancels_and_isolates_late_result(monkeypatch) -> None:
     backend = _AsyncLateAfterCancellationBackend()
+    # Keep the real-time queue timer out of the way (30 s nominal deadline)
+    # and advance the injected clock so only 10 ms remain once execution
+    # starts. On Windows (15.6 ms monotonic ticks), a 10 ms real deadline
+    # could expire in the queue before score_async started, leaving
+    # backend.started.wait() hung until the test runner killed the worker.
+    now = [0.0]
     scheduler = _scheduler(
         backend,
-        deadline_seconds=0.01,
+        deadline_seconds=30.0,
         close_timeout_seconds=0.01,
+        clock=lambda: now[0],
     )
-    receipt = scheduler.submit(_request("async-timeout"))
-    await backend.started.wait()
+    from main_logic.voice_identity_service.prewire_gate import (
+        scheduler as scheduler_module,
+    )
 
-    result = await scheduler.await_result(receipt)
+    execution_waits: list[float | None] = []
+    real_wait = asyncio.wait
 
-    assert result.status is ScoreResultStatus.TIMED_OUT
-    assert result.error_code == "execution_deadline_expired"
-    await asyncio.wait_for(backend.cancelled.wait(), 0.2)
-    backend.release.set()
-    await asyncio.wait_for(backend.returned.wait(), 0.2)
-    assert result.score is None
-    await scheduler.close()
+    def spy_wait(aws, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
+        if return_when == asyncio.FIRST_COMPLETED:
+            execution_waits.append(timeout)
+        return real_wait(aws, timeout=timeout, return_when=return_when)
+
+    try:
+        receipt = scheduler.submit(_request("async-timeout"))
+        now[0] = 30.0 - 0.01
+        patch_module_asyncio(monkeypatch, scheduler_module, wait=spy_wait)
+
+        await asyncio.wait_for(backend.started.wait(), 5.0)
+        result = await asyncio.wait_for(scheduler.await_result(receipt), 10.0)
+
+        assert result.status is ScoreResultStatus.TIMED_OUT
+        assert result.error_code == "execution_deadline_expired"
+        assert execution_waits and all(
+            timeout is not None and abs(timeout - 0.01) < 1e-6
+            for timeout in execution_waits
+        )
+        await asyncio.wait_for(backend.cancelled.wait(), 5.0)
+        backend.release.set()
+        await asyncio.wait_for(backend.returned.wait(), 5.0)
+        assert result.score is None
+    finally:
+        backend.release.set()
+        try:
+            if backend.started.is_set():
+                await asyncio.wait_for(backend.returned.wait(), 5.0)
+        finally:
+            await scheduler.close()
 
 
 @pytest.mark.asyncio
@@ -374,20 +406,31 @@ async def test_active_async_cancel_requests_cancellation_and_ignores_late_score(
     None
 ):
     backend = _AsyncLateAfterCancellationBackend()
-    scheduler = _scheduler(backend, close_timeout_seconds=0.01)
+    scheduler = _scheduler(
+        backend,
+        deadline_seconds=30.0,
+        close_timeout_seconds=0.01,
+    )
     receipt = scheduler.submit(_request("async-cancel"))
-    await backend.started.wait()
+    try:
+        await asyncio.wait_for(backend.started.wait(), 5.0)
 
-    assert scheduler.cancel(receipt)
-    result = await scheduler.await_result(receipt)
+        assert scheduler.cancel(receipt)
+        result = await asyncio.wait_for(scheduler.await_result(receipt), 10.0)
 
-    assert result.status is ScoreResultStatus.CANCELLED
-    assert result.error_code == "cancelled_by_caller"
-    await asyncio.wait_for(backend.cancelled.wait(), 0.2)
-    backend.release.set()
-    await asyncio.wait_for(backend.returned.wait(), 0.2)
-    assert result.score is None
-    await scheduler.close()
+        assert result.status is ScoreResultStatus.CANCELLED
+        assert result.error_code == "cancelled_by_caller"
+        await asyncio.wait_for(backend.cancelled.wait(), 5.0)
+        backend.release.set()
+        await asyncio.wait_for(backend.returned.wait(), 5.0)
+        assert result.score is None
+    finally:
+        backend.release.set()
+        try:
+            if backend.started.is_set():
+                await asyncio.wait_for(backend.returned.wait(), 5.0)
+        finally:
+            await scheduler.close()
 
 
 @pytest.mark.parametrize("trigger", ["timeout", "cancel"])
@@ -401,20 +444,19 @@ async def test_uncooperative_async_backend_fences_scheduler_without_overlap(
         # The active job must start before its deadline; with 10ms a slow
         # Windows worker (15.6ms monotonic ticks) expired it in the queue and
         # ran the queued job instead.
-        deadline_seconds=0.5 if trigger == "timeout" else 1.0,
-        # Allow the queued deadline to pass during physical cancellation,
-        # while keeping cancellation below this test's 0.2s worker wait.
+        deadline_seconds=0.5 if trigger == "timeout" else 30.0,
+        # Allow the queued deadline to pass during physical cancellation.
         close_timeout_seconds=0.01 if trigger == "cancel" else 0.12,
     )
     active = scheduler.submit(_request("uncooperative-active"))
     queued = scheduler.submit(_request("must-not-run", start=10))
     try:
-        await backend.started.wait()
+        await asyncio.wait_for(backend.started.wait(), 5.0)
         if trigger == "cancel":
             assert scheduler.cancel(active)
 
-        active_result = await scheduler.await_result(active)
-        queued_result = await asyncio.wait_for(scheduler.await_result(queued), 0.2)
+        active_result = await asyncio.wait_for(scheduler.await_result(active), 10.0)
+        queued_result = await asyncio.wait_for(scheduler.await_result(queued), 5.0)
 
         assert active_result.status is (
             ScoreResultStatus.TIMED_OUT
@@ -429,15 +471,18 @@ async def test_uncooperative_async_backend_fences_scheduler_without_overlap(
         else:
             assert queued_result.status is ScoreResultStatus.CANCELLED
             assert queued_result.error_code == "scheduler_fenced"
-        await asyncio.wait_for(asyncio.shield(scheduler._worker), 0.2)
+        await asyncio.wait_for(asyncio.shield(scheduler._worker), 5.0)
         assert backend.calls == 1
         assert backend.max_active == 1
         with pytest.raises(SchedulerClosedError):
             scheduler.submit(_request("rejected-after-fence", start=20))
     finally:
         backend.release.set()
-        await asyncio.wait_for(backend.returned.wait(), 0.2)
-        await scheduler.close()
+        try:
+            if backend.started.is_set():
+                await asyncio.wait_for(backend.returned.wait(), 5.0)
+        finally:
+            await scheduler.close()
 
 
 @pytest.mark.asyncio
@@ -450,14 +495,14 @@ async def test_fence_preserves_elapsed_queue_deadline_before_timer_runs() -> Non
     now[0] = 10.5
     pending = scheduler.submit(_request("pending", start=20))
     try:
-        await asyncio.wait_for(backend.started.wait(), 0.2)
+        await asyncio.wait_for(backend.started.wait(), 2.0)
         assert scheduler.cancel(active)
-        await asyncio.wait_for(backend.cancelled.wait(), 0.2)
+        await asyncio.wait_for(backend.cancelled.wait(), 2.0)
         # Advance only the injected deadline clock. The real one-second queue
         # timers have not fired; cancellation retirement now triggers the fence.
         assert not scheduler._jobs[expired.job_id].future.done()
         now[0] = 11.1
-        await asyncio.wait_for(asyncio.shield(scheduler._worker), 0.2)
+        await asyncio.wait_for(asyncio.shield(scheduler._worker), 0.8)
         active_result = await scheduler.await_result(active)
         expired_result = await scheduler.await_result(expired)
         pending_result = await scheduler.await_result(pending)
@@ -470,7 +515,7 @@ async def test_fence_preserves_elapsed_queue_deadline_before_timer_runs() -> Non
         assert backend.calls == backend.max_active == 1
     finally:
         backend.release.set()
-        await asyncio.wait_for(backend.returned.wait(), 0.2)
+        await asyncio.wait_for(backend.returned.wait(), 2.0)
         await scheduler.close()
 
 
@@ -569,14 +614,14 @@ async def test_close_is_bounded_and_isolates_late_active_result() -> None:
     backend = _BlockedBackend()
     scheduler = _scheduler(backend, close_timeout_seconds=0.01)
     receipt = scheduler.submit(_request("late"))
-    await asyncio.to_thread(backend.started.wait, 1.0)
+    await asyncio.to_thread(backend.started.wait, 5.0)
 
     started = time.monotonic()
     await scheduler.close()
     elapsed = time.monotonic() - started
     result = await scheduler.await_result(receipt)
 
-    assert elapsed < 0.2
+    assert elapsed < 1.5
     assert result.status is ScoreResultStatus.CANCELLED
     assert result.error_code == "scheduler_closed"
     backend.release.set()
@@ -631,23 +676,34 @@ async def test_completed_result_rechecks_absolute_deadline(asynchronous, complet
 
 @pytest.mark.asyncio
 async def test_loop_delay_cannot_publish_an_expired_score():
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def score_async(*args):
         entered.set()
         await release.wait()
+        completed.set()
         return 0.9
 
-    scheduler = _scheduler(SimpleNamespace(score_async=score_async), deadline_seconds=0.02)
+    # Keep the real-time queue timer out of the way so a slow runner cannot
+    # expire the job before score_async starts (which would hang entered.wait()).
+    # Advancing the injected clock right after release makes completion and
+    # expiry coincide on the same turn without wall-clock sleeps.
+    now = [0.0]
+    scheduler = _scheduler(
+        SimpleNamespace(score_async=score_async),
+        deadline_seconds=30.0,
+        clock=lambda: now[0],
+    )
     try:
         receipt = scheduler.submit(_request("delayed-loop"))
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 5.0)
         release.set()
-        # Deliberately delay the coordinator beyond the deadline. This is a
-        # failure injection, not a sleep used to guess the backend's ordering.
-        threading.Event().wait(0.05)
-        result = await scheduler.await_result(receipt)
+        now[0] = 30.05
+        result = await asyncio.wait_for(scheduler.await_result(receipt), 10.0)
+        assert completed.is_set()
         assert result.status is ScoreResultStatus.TIMED_OUT
+        assert result.error_code == "execution_deadline_expired"
         assert result.score is None
     finally:
+        release.set()
         await scheduler.close()

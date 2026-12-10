@@ -406,8 +406,12 @@ function modelManagerText(key, fallback, params = {}) {
 }
 
 function setModelManagerStatusText(message) {
+    window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
     const statusSpan = document.getElementById('status-text');
-    if (statusSpan) statusSpan.textContent = message;
+    if (statusSpan) {
+        statusSpan.textContent = message;
+        statusSpan.title = String(message ?? '');
+    }
 }
 
 const MODEL_MANAGER_SETTINGS_WAITING_EVENT = 'neko-model-manager-settings-waiting-change';
@@ -488,7 +492,8 @@ const MODEL_MANAGER_CARD_MAKER_WINDOW_NAME = 'neko_card_maker';
 function openCardMakerFromModelManager(lanlanName, options = {}) {
     const params = new URLSearchParams({
         name: lanlanName,
-        mode: 'maker'
+        mode: 'maker',
+        source: 'model_manager'
     });
     if (options.fallbackDefaultOnClose) {
         params.set('fallback_default_on_close', '1');

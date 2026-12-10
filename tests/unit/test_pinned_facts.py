@@ -24,6 +24,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -367,6 +368,146 @@ def test_parse_resolve_decisions_validates_shape():
         0: ("add", None),
     }
     assert parse_resolve_decisions("not json", 1, valid) == {}
+
+
+def test_parse_resolve_decisions_hands_back_further_removes_of_a_decided_candidate():
+    valid = {"pin_a", "pin_b", "pin_c"}
+    results = [
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+        {"candidate": 1, "action": "remove", "target": "pin_b", "reason": "不住了"},
+        {"candidate": 1, "action": "remove", "target": "pin_a"},    # its own target
+        {"candidate": 1, "action": "remove", "target": "pin_zzz"},  # not listed
+        {"candidate": 1, "action": "add"},                          # not a remove
+        {"candidate": 2, "action": "remove", "target": "pin_c"},    # 2's own decision
+    ]
+    extra: list[dict] = []
+    decisions = parse_resolve_decisions(results, 2, valid, extra_removals=extra)
+    assert decisions == {0: ("replace", "pin_a"), 1: ("remove", "pin_c")}
+    assert extra == [{
+        "target": "pin_b", "outcome": "invalid", "reason": "不住了",
+        "candidate": 0, "evidence": None,
+    }]
+    # Without the list nothing changes for existing callers.
+    assert parse_resolve_decisions(results, 2, valid) == decisions
+
+
+def test_a_replace_after_a_remove_still_becomes_the_decision():
+    valid = {"pin_a", "pin_b"}
+    results = [
+        {"candidate": 1, "action": "remove", "target": "pin_b"},
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+    ]
+    extra: list[dict] = []
+    assert parse_resolve_decisions(results, 1, valid, extra_removals=extra) == {
+        0: ("replace", "pin_a"),
+    }
+    assert [(e["target"], e["candidate"], e["outcome"]) for e in extra] == [("pin_b", 0, "invalid")]
+    # Existing callers keep first-decision-wins.
+    assert parse_resolve_decisions(results, 1, valid) == {0: ("remove", "pin_b")}
+    # A remove and a replace of the same entry keep the remove.
+    same = [
+        {"candidate": 1, "action": "remove", "target": "pin_a"},
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+    ]
+    extra = []
+    assert parse_resolve_decisions(same, 1, valid, extra_removals=extra) == {0: ("remove", "pin_a")}
+    assert extra == []
+
+
+def test_an_outdated_candidate_still_removes_when_the_model_also_says_replace(
+    tmp_path, monkeypatch,
+):
+    # A candidate whose own lifetime ran out may only retract; a replace of
+    # the same entry given after the remove must not cancel the removal.
+    store = _store(tmp_path)
+    [exam] = asyncio.run(_seed(store, [("主人下周三考试", 14)]))
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "remove", "target": exam["id"]},
+        {"candidate": 1, "action": "replace", "target": exam["id"]},
+    ]))
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人的考试取消了", 3)], noted_at=_T0 + _DAY, now=_T0 + 5 * _DAY,
+    ))
+
+    assert counts["outdated"] == 1 and counts["removed"] == 1
+    assert store.get_active(_NAME, now=_T0 + 5 * _DAY) == []
+
+
+def test_a_rejected_retire_does_not_block_an_evidenced_removal_of_the_same_entry(
+    tmp_path, monkeypatch,
+):
+    store = _store(tmp_path)
+    trip, nights = asyncio.run(_seed(store, [
+        ("主人下周三要去杭州出差", 14), ("主人下周三去杭州出差期间需要住两晚", 14),
+    ]))
+    _install_model(monkeypatch, _Model([
+        # Uncited "invalid" retire: not allowed on its own.
+        {"candidate": None, "action": "retire", "target": nights["id"], "outcome": "invalid"},
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": nights["id"]},
+    ]))
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五，当天来回", 14)], now=_T0 + _DAY,
+    ))
+
+    assert (counts["replaced"], counts["retired"]) == (1, 1)
+    assert [e["id"] for e in store.get_active(_NAME, now=_T0 + _DAY)] == [trip["id"]]
+
+
+def test_one_change_of_plan_takes_out_every_entry_it_invalidates(tmp_path, monkeypatch):
+    # Recorded long run, day 8 noon: "the trip moved to Friday, a day trip"
+    # replaced the trip entry and the model also removed the two about staying
+    # two nights; only the first action counted, and both stale entries stayed
+    # in the section for another eight hours.
+    store = _store(tmp_path)
+    trip, nights, feeding, allergy = asyncio.run(_seed(store, [
+        ("主人下周三要去杭州出差", 14),
+        ("主人下周三去杭州出差期间需要住两晚", 14),
+        ("主人计划拜托阿宁在出差期间喂汤圆", 14),
+        ("主人对花生过敏", 365),
+    ]))
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": nights["id"]},
+        {"candidate": 1, "action": "remove", "target": feeding["id"]},
+    ]))
+    later = _T0 + 6 * _DAY
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五，当天来回", 14)], now=later,
+    ))
+
+    assert (counts["replaced"], counts["retired"], counts.get("added", 0)) == (1, 2, 0)
+    live = {e["id"]: e["text"] for e in store.get_active(_NAME, now=later)}
+    assert live == {trip["id"]: "主人去杭州的行程改到了本周五，当天来回", allergy["id"]: "主人对花生过敏"}
+    retired = [h for h in _read_file(tmp_path)["history"] if h["action"] == "retire"]
+    assert sorted(h["id"] for h in retired) == sorted([nights["id"], feeding["id"]])
+    assert {h["outcome"] for h in retired} == {"invalid"}
+    assert [h["noted_at"] for h in retired] == [pytest.approx(later)] * 2
+
+
+def test_a_further_remove_never_retires_an_entry_newer_than_the_candidate(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    [trip] = asyncio.run(_seed(store, [("主人下周三要去杭州出差", 14)]))
+    store.apply_decisions(
+        _NAME, [_candidate("主人周五要交季度报告", 14)], [("add", None)], now=_T0 + 2 * _DAY,
+    )
+    [newer] = [e for e in store.get_active(_NAME, now=_T0 + 2 * _DAY) if e["id"] != trip["id"]]
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": newer["id"]},
+    ]))
+
+    # A replayed account from before the report entry was noted.
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五", 14)],
+        noted_at=_T0 + _DAY, now=_T0 + 3 * _DAY,
+    ))
+
+    assert counts["retired"] == 0
+    assert newer["id"] in {e["id"] for e in store.get_active(_NAME, now=_T0 + 3 * _DAY)}
 
 
 @pytest.mark.parametrize("error", [RuntimeError("upstream down"), None])
@@ -1415,11 +1556,13 @@ def test_post_turn_payload_carries_the_turn_time_into_replay(monkeypatch):
 
     monkeypatch.setattr(runtime, "outbox", SimpleNamespace(aappend_pending=append_pending))
     monkeypatch.setattr(post_turn.outbox_infra, "_run_outbox_op", run_op)
-    monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: coro.close())
-    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+
+    async def enqueue():
+        task = await post_turn._spawn_outbox_post_turn_signals(_NAME, messages)
+        await task
 
     before = pinned_mod._now()
-    asyncio.run(post_turn._spawn_outbox_post_turn_signals(_NAME, messages))
+    asyncio.run(enqueue())
     assert before <= captured["turn_at"] <= pinned_mod._now()
 
     seen: dict = {}
@@ -1499,6 +1642,22 @@ def test_pinned_prompt_tables_cover_every_locale():
             assert token in prompt, (lang, token)
         delimiters = [ln for ln in prompt.splitlines() if ln.startswith("======")]
         assert len(delimiters) == 4, lang
+
+
+def test_resolve_prompt_keeps_a_follow_up_step_from_replacing_its_matter():
+    # Recorded long run, day 8 evening: "will settle Friday's trip tomorrow"
+    # (due in two days) replaced "trip moved to Friday, a day trip" (due in
+    # two weeks), and the trip left the section before it happened.
+    from config.prompts import prompts_memory as pm
+
+    for lang, prompt in pm.PINNED_FACT_RESOLVE_PROMPT.items():
+        lines = prompt.splitlines()
+        [replace_rule] = [ln for ln in lines if re.match(r"- replace\s*[:：]", ln)]
+        assert "add" in replace_rule, lang
+        # One candidate invalidating several entries: the rest go by retire.
+        assert any(
+            "replace" in ln and "retire" in ln and "invalid" in ln for ln in lines
+        ), lang
 
 
 def test_both_private_extraction_prompts_carry_the_pin_fields():

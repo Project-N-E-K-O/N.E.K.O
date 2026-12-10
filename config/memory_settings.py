@@ -27,7 +27,20 @@ TIME_COMPRESSED_TABLE_NAME = "time_indexed_compressed"
 # changes behavior; see RFC §6.5 pre-merge reviewer gates.
 
 # §3.1.4 Derived-state thresholds.
-EVIDENCE_CONFIRMED_THRESHOLD = 1.0   # score ≥ 1 → confirmed
+# Confirmed sits a little below one explicit confirmation (USER_CONFIRM_DELTA).
+# Reinforcement decays from the moment it is written (read-time decay, half-life
+# EVIDENCE_REIN_HALF_LIFE_DAYS), so a reflection the user confirmed once from a
+# zero score is already a hair under 1.0 when the pass reads it, and a gate of
+# exactly 1.0 never let it through. At 0.95 a score of 1.0 counts while it is
+# read within 30 * log2(1 / 0.95) ≈ 2.2 days of its last signal; the score-driven
+# pass runs right after the feedback check and every few minutes besides.
+# With sync on, only the organizing device runs that pass (memory.organizer): a
+# confirmation given on another device counts once the organizer, or a device
+# that takes the role over after two hours without renewal, reads it within
+# those 2.2 days (on its own clock). Read later, the score-driven pass leaves
+# it pending; confirming it again when it is brought up (2.0), or by hand in the
+# memory browser, still confirms it.
+EVIDENCE_CONFIRMED_THRESHOLD = 0.95  # score ≥ 0.95 → confirmed
 EVIDENCE_PROMOTED_THRESHOLD = 2.0    # score ≥ 2 → promoted
 EVIDENCE_ARCHIVE_THRESHOLD = -2.0    # score ≤ -2 → archive_candidate
 
@@ -268,6 +281,109 @@ PINNED_COMMITMENT_DUE_LEAD_HOURS = 12
 """A dated commitment's mention cooldown ends at the latest this long before
 it is due, so having mentioned a promise never keeps it from being kept."""
 
+# ── Persona conflict natural clarification (memory/persona/corrections.py) ──
+# Low-confidence or genuinely contradictory private-chat persona corrections
+# can be marked ``needs_confirm`` instead of silently overwritten. They ride
+# along naturally as an optional cue in proactive chat under strict pacing so
+# the character never feels interrogative.
+PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS = 6
+"""Minimum hours between two actual delivered clarification asks
+(``count_ask=True``) for the same character (character-wide pacing cap)."""
+
+PERSONA_CLARIFICATION_ITEM_COOLDOWN_HOURS = 24
+"""Minimum hours before the same ``needs_confirm`` conflict may be asked again
+(prevents exhausting ``PERSONA_CLARIFICATION_MAX_ASKS`` in a single day)."""
+
+PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS = 2
+"""Short character-wide cooldown in hours after proactive chat was offered a
+clarification cue and replied ``[PASS]`` (``count_ask=False``), avoiding
+immediate retry churn without locking the character out for the full ask
+cooldown."""
+
+PERSONA_CLARIFICATION_MAX_ASKS = 2
+"""Maximum number of times a single ``needs_confirm`` conflict may be offered
+to proactive chat before it quietly settles without asking again."""
+
+PERSONA_CLARIFICATION_TTL_DAYS = 14
+"""Maximum lifetime in days for a ``needs_confirm`` conflict after entering
+clarification state; older unresolved rows expire quietly."""
+
+PERSONA_CLARIFICATION_TEXT_MAX_TOKENS = 80
+"""Per-side token cap applied to ``old_text`` and ``new_text`` when rendering
+a clarification cue for proactive chat."""
+
+# ── Shared cross-character user profile (memory/user_profile.py) ────────
+# Derived, rebuildable global user profile stored at ``memory/_user_profile.json``
+# (intentionally NOT in ``MANAGED_MEMORY_FILENAMES`` so mixed-version cloudsave
+# clients never reject sync snapshots). Aggregates strictly private-chat user
+# evidence across opted-in characters via lightweight dialectic synthesis.
+USER_PROFILE_FILENAME = "_user_profile.json"
+"""Filename under ``memory_dir`` for the derived cross-character user profile."""
+
+USER_PROFILE_INCREMENTAL_INTERVAL_HOURS = 24
+"""Minimum hours between incremental dialectic profile updates."""
+
+USER_PROFILE_WEEKLY_INTERVAL_DAYS = 7
+"""Minimum days between weekly deep dialectic calibrations (thinking on)."""
+
+USER_PROFILE_COLD_START_MIN_EVIDENCE = 4
+"""Minimum distinct private-chat user-side evidence entries required before
+synthesizing dialectic inferences (prevents over-extrapolation on cold start)."""
+
+USER_PROFILE_MAX_IDENTITY_TRAITS = 10
+USER_PROFILE_MAX_INTERESTS = 12
+USER_PROFILE_MAX_STYLE_RULES = 8
+USER_PROFILE_MAX_ACTIVE_CONCERNS = 6
+
+USER_PROFILE_CONCERN_MIN_TTL_DAYS = 7
+USER_PROFILE_CONCERN_DEFAULT_TTL_DAYS = 21
+USER_PROFILE_CONCERN_MAX_TTL_DAYS = 30
+"""Allowed TTL bounds (days) for short-term ``active_concerns`` entries."""
+
+USER_PROFILE_RHYTHM_MIN_SAMPLES = 10
+"""Minimum user-utterance timestamp samples required before surfacing an
+activity-rhythm summary in proactive prompts."""
+
+USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 60
+"""Per-item text cap enforced when normalizing synthesized profile entries.
+
+The synthesis prompts ask for one short sentence per entry (about 30 CJK
+characters / 20 words, roughly 20 to 30 tokens); this cap leaves twice that
+as headroom. At 40, 15 to 23 percent of entries in recorded long runs were
+cut. Over-long entries are shortened at a sentence or clause boundary
+(``truncate_to_tokens_at_boundary``)."""
+
+USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS = 1200
+"""Token budget for the serialized existing profile fed into synthesis."""
+
+USER_PROFILE_SYNTHESIS_EVIDENCE_MAX_TOKENS = 2400
+"""Token budget for private-chat user evidence fed into dialectic synthesis."""
+
+USER_PROFILE_INCREMENTAL_MAX_OUTPUT_TOKENS = 4096
+"""Output token budget for the incremental dialectic synthesis call.
+
+Matches ``LLM_OUTPUT_GUARD_MAX_TOKENS`` so heavy first-time corpora and
+reasoning models that bill thinking tokens against ``max_completion_tokens``
+do not truncate mid-JSON-array and loop daily failures.
+"""
+
+USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
+"""Minimum interval (seconds) between idle-loop user-profile disk scans."""
+
+USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 400
+"""Token budget for the main-dialog ``/new_dialog`` user profile slice.
+
+Was 250: in recorded long runs that was full from day 3 on (239 to 251
+tokens) while the profile held 15 to 21 entries of these three groups, so
+only 8 to 10 reached the dialog, the less recently updated half never. At
+400 most of them fit, all once entries follow the one-short-sentence rule."""
+
+USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS = 200
+"""Token budget for the proactive Phase 1 (interests/fatigue) profile slice."""
+
+USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS = 200
+"""Token budget for the proactive Phase 2 / Messenger Cat rhythm slice."""
+
 # ── Overall cap for scoped (group) L10 core memory ──────────────────────────
 # Per-subject budgets stop competition but not total growth: rendering five
 # subjects costs 5 × 4000 = 20k, consuming most context with core memory alone.
@@ -280,6 +396,13 @@ it is due, so having mentioned a promise never keeps it from being kept."""
 # callers pass [group, current speaker]; later PRs expand to [group, current speaker,
 # three recent others], five total: the last gets the remainder, as this cap intends.
 SCOPED_RENDER_TOTAL_MAX_TOKENS = 16000
+
+# Per-subject token budget for live unabsorbed ``messenger_note`` scoped facts
+# rendered inside ``/scoped_context`` under the same ``SCOPED_RENDER_TOTAL_MAX_TOKENS``
+# overall gate. Newly filed messenger notes become visible on the next turn with
+# zero LLM calls and automatically leave this block once absorbed by scoped_refine
+# or weekly introspection.
+SCOPED_NOTES_RENDER_MAX_TOKENS = 600
 
 # Minimum useful subject allowance: skip the entire subject below this remaining budget,
 # rather than insert one or two entries. Partial persona is worse than absence: the model
@@ -340,6 +463,30 @@ RECALL_RENDER_ENTRY_MAX_TOKENS = 400
 RECALL_RENDER_LINE_OVERHEAD_TOKENS = 40
 RECALL_RENDER_LINE_SEPARATOR_TOKENS = 1  # "\n": gap cost in take_lines_within_token_budget.
 RECALL_RENDER_TOTAL_MAX_TOKENS = 2204
+# Budget for a whole-window listing (HYBRID_RECALL_WINDOW_LIST_MAX), header included.
+# The memory server renders the listing in every locale against this budget less the slack
+# below and ranks the window as before when any locale would drop a line, so the cap never
+# cuts a day in half. The three recorded windowed calls (18-24 entries) rendered to 766-962
+# tokens; 4000 leaves room for 30 longer ones.
+RECALL_RENDER_WINDOW_LIST_MAX_TOKENS = 4000
+# The main side renders a moment after the server's check; a relative-date label changing
+# in between (a day rolling over) must not push the last line out.
+RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS = 50
+
+# ── What a recalled entry replaced ("prior" lines) ──────────────────────────
+# A recalled reflection or persona entry that replaced an earlier wording shows that wording,
+# with the day it was replaced, on a line of its own under the entry (memory.recall_prior
+# picks them, memory.recall_render lays them out). The lines come out of the entry's own
+# allowance (RECALL_RENDER_ENTRY_MAX_TOKENS + RECALL_RENDER_LINE_OVERHEAD_TOKENS): the entry's
+# line is laid out first, and a prior line that no longer fits is cut or left out, so an entry
+# with prior lines is never longer than one without could already be.
+RECALL_PRIOR_MAX_LINES = 2
+# Cap on one earlier wording. Reflections and persona entries run 30-80 tokens; 160 holds a
+# long merged one whole without letting it take over the entry.
+RECALL_PRIOR_TEXT_MAX_TOKENS = 160
+# A prior line is left out rather than cut below this much of its wording: a label followed
+# by three words tells the model nothing.
+RECALL_PRIOR_TEXT_MIN_TOKENS = 12
 
 # ── Scoped batch extraction (segments form of write path /scoped_history) ────
 # Member memory extraction previously scaled with speaker count: one subject = one LLM
@@ -366,6 +513,15 @@ SCOPED_HISTORY_PER_MESSAGE_MAX_TOKENS = 500
 # On exceeding the overall cap, distribute remaining budget / remaining messages fairly; charge short
 # messages their actual size and carry savings forward, avoiding greedy ordering starving later bodies.
 SCOPED_HISTORY_BATCH_CONTENT_MAX_TOKENS = 8000
+# Per-message and total conversation token budgets for single-prompt Stage-1 fact extraction
+# (Path A, Path B, single-subject /scoped_history, and OFF-mode fallback). Mirrors the
+# scoped-batch bounds above so an unusually long message or burst window cannot blow past
+# upstream context limits and dead-letter an entire window after repeated retries.
+FACT_EXTRACTION_PER_MESSAGE_MAX_TOKENS = 500
+FACT_EXTRACTION_CONVERSATION_MAX_TOKENS = 8000
+# Token cap for the Path-B {KNOWN_POOL} block (top MAX_KNOWN_POOL_FACTS by importance).
+# Bounds prompt size even when active facts contain verbose text.
+FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS = 1500
 # Bytes in the one-time segment-header token (token_hex doubles this length in hexadecimal).
 # Prevents members forging [SEGMENT n | speaker: 别人] inside their own messages: the batch template
 # tells the model that headers determine ownership; successful forgery writes to another subject
@@ -545,13 +701,19 @@ _assert_activity_bonus_reachable()
 HYBRID_RECALL_BUDGET_EACH = 4            # Per-channel (BM25 / embedding) top-K cap.
 HYBRID_RECALL_BUDGET_TOTAL = 8           # Total cap after RRF fusion (deduplicate both channels and take top N by score).
 HYBRID_RECALL_TIME_BUDGET = 8            # Maximum nearest entries returned for temporal recall (recall_memory time parameter).
+# The main chat's recall_memory with a time window: a window holding at most this many
+# entries comes back whole, oldest first, instead of the few best matches (owner decision
+# 2026-12-06). Asked "what did I do the evening before last", the query has no words to rank
+# by: in recorded runs the right entry sat 14th-18th of 20-26 in-window entries, outside the
+# top four per channel. Larger windows, and every other /query_memory caller, keep ranking.
+HYBRID_RECALL_WINDOW_LIST_MAX = 30
 HYBRID_RECALL_COSINE_THRESHOLD = 0.3     # cosine below threshold is irrelevant.
 HYBRID_RECALL_BM25_THRESHOLD = 0.1       # BM25 below threshold is irrelevant (retain small-pool exact matches).
 HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSearch default).
 
 # Maximum files retained in recall pool parsing cache (memory.hybrid_recall._POOL_CACHE).
-# Each character uses two files (facts_archive.json + reflections.json), so six keeps about
-# three characters warm simultaneously.
+# Each character uses three files (facts_archive.json + reflections.json +
+# shared_experiences.json), so nine keeps about three characters warm simultaneously.
 #
 # This gate bounds residency of idle characters: without eviction, every recalled character's
 # entire archive stays in memory forever, paying for all installed characters despite usually
@@ -561,7 +723,7 @@ HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSea
 # per-recall parsing costs, defeating the cache's purpose. Limiting a single character's total
 # corpus is a separate issue (archive sharding, see #2716).
 # Reducing to two reparses every turn when two characters alternate; don't do that to save tens of MB.
-HYBRID_RECALL_POOL_CACHE_MAX_FILES = 6
+HYBRID_RECALL_POOL_CACHE_MAX_FILES = 9
 
 # Resident-byte cap for decoded recall vectors (memory.hybrid_recall._VEC_CACHE).
 # Each cosine query decodes every candidate's base64-fp16 embedding into
@@ -678,6 +840,18 @@ RECENT_PER_MESSAGE_MAX_TOKENS = 500
   via utils.tokenize.truncate_head_tail_tokens, head=tail=250.
 - Upstream: user/AI original text, normally 30-500 tokens per turn; long pastes can reach several KB.
 - Strategy: retain 250 tokens at each end, replacing the middle with \"…[省略中段]…\"."""
+
+RECENT_MEMO_INPUT_MAX_TOKENS = 1400
+"""Token cap of the previous memo when it is fed back into compression.
+- Purpose: the memo is the first message of the next compression's input. Cut
+  like an ordinary message (RECENT_PER_MESSAGE_MAX_TOKENS, head and tail 250)
+  it lost its middle paragraphs whenever it was longer than 500 tokens, and it
+  may be up to RECENT_SUMMARY_MAX_TOKENS + 100 after a second-pass compression.
+- Upstream: a memo this code wrote (at most 1100 summary tokens plus the
+  "memo from prior conversations" prefix); the slack covers a hand-edited one.
+- Strategy: whole within the cap. Past it, the first five sevenths and the
+  last two sevenths (1000 and 400 tokens): the older content after the divider
+  sits at the end of a memo and must still reach the model."""
 
 RECENT_COMPRESS_INPUT_BUDGET_TOKENS = 8000
 """Per-segment input token budget for best-effort background compression (segmentation threshold).
@@ -1324,6 +1498,45 @@ NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS = 3
   user messages as LLM context.
 - Upstream: conversation stream."""
 
+# Ban-topic directive confirmation (memory/directive_extraction.py). Runs only
+# for user messages that hit prompts_directives.has_explicit_ban_cue (~0.6% of
+# messages), in the memory server's post-turn background task.
+USER_DIRECTIVE_EXTRACTION_MODEL_TIER = "recognition"
+"""Tier for the directive confirmation call: short, latency-tolerant, cheap."""
+
+USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER = "conversation"
+"""Tier tried when the recognition tier is unusable (no model / no key, e.g.
+a local deployment that leaves recognition empty) or its call fails.
+When both fail the turn records nothing (fail-open)."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES = 3
+"""Most user messages judged in one call (the latest cue hits of the turn)."""
+
+USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS = 200
+"""Token cap for each judged user message.
+- Upstream: raw user text (typed or ASR); a ban request is one short sentence,
+  so this only bites on pasted walls of text."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES = 4
+"""Most recent conversation lines (both speakers) shown as context, so the model
+can tell a joke or idiom from a request and resolve "别提这个了"."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS = 120
+"""Token cap for each context line (character replies can be long)."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS = 400
+"""Token cap for the whole context block; the newest lines are kept."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS = 128
+"""Output cap: at most three short terms in a tiny JSON object."""
+
+USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS = 15.0
+"""Per-tier timeout. Background work, never on the reply path; a slow tier is
+abandoned and the fallback tier tried within the same post-turn task."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_TERMS = 3
+"""Most terms stored from one call; extra entries in the model output are ignored."""
+
 # §3.9 merge-on-promote throttling (used by PR-3).
 EVIDENCE_PROMOTE_RETRY_BACKOFF_MINUTES = 30      # Consecutive failure throttling window.
 EVIDENCE_PROMOTE_MAX_RETRIES = 5                 # Dead-letter threshold.
@@ -1396,4 +1609,20 @@ DEEP_CONFLICT_CHECK_INPUT_MAX_TOKENS = 2800
 DEEP_CONFLICT_CHECK_MAX_TOKENS = 900
 """开发者模式手动深度矛盾裁决 LLM 输出 max_completion_tokens 上限。"""
 DEEP_CONFLICT_CHECK_TIMEOUT_SECONDS = 60
-"""开发者模式手动深度矛盾裁决 LLM 单次请求超时（秒）。"""
+"""Developer-mode manual deep conflict arbitration timeout (seconds)."""
+
+# ---- Memory: Legacy in-game process fact cleanup ----
+LEGACY_INGAME_BATCH_SIZE = 30
+"""Number of candidate legacy facts sent per two-gate judge LLM request."""
+LEGACY_INGAME_FACT_INPUT_MAX_TOKENS = 512
+"""Per-fact token cap when formatting facts for judge or card-merge prompts."""
+LEGACY_INGAME_JUDGE_PROMPT_MAX_TOKENS = 8000
+"""Prompt token ceiling before recursive batch halving in the judge step."""
+LEGACY_INGAME_ALIAS_INPUT_MAX_TOKENS = 2000
+"""Total token cap on deduplicated game titles sent for Stage 1.5 alias unification."""
+LEGACY_INGAME_MERGE_INPUT_MAX_TOKENS = 3000
+"""Token budget per summary-merge call when consolidating one game's legacy facts."""
+LEGACY_INGAME_LLM_TIMEOUT_SECONDS = 90.0
+"""Per-request timeout (seconds) for legacy in-game cleanup LLM calls."""
+LEGACY_INGAME_BACKUP_RETENTION_DAYS = 30
+"""Days after cleanup completion before expired cleanup backup copies are pruned."""

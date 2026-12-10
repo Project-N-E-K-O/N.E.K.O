@@ -3695,8 +3695,6 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
             const posY = Number(preferences.position.y);
 
             // 当前渲染器尺寸
-            const rendererWidth = this.pixi_app.renderer.screen.width;
-            const rendererHeight = this.pixi_app.renderer.screen.height;
 
             // 使用渲染器逻辑尺寸做归一化（renderer 不再自动 resize，尺寸等价于稳定的屏幕分辨率）
             const currentScreenW = this.pixi_app.renderer.screen.width;
@@ -3757,8 +3755,9 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 }
             } else {
                 console.warn('保存的位置设置无效，使用默认值');
-                model.x = rendererWidth;
-                model.y = rendererHeight;
+                const invalidPosition = window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer);
+                model.x = invalidPosition.x;
+                model.y = invalidPosition.y;
             }
         } else {
             const scale = Math.min(
@@ -3767,8 +3766,9 @@ Live2DManager.prototype.applyModelSettings = function(model, options) {
                 (window.innerWidth * 0.6) / 7000
             );
             model.scale.set(scale);
-            model.x = this.pixi_app.renderer.screen.width;
-            model.y = this.pixi_app.renderer.screen.height;
+            const defaultPosition = window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer);
+            model.x = defaultPosition.x;
+            model.y = defaultPosition.y;
         }
     }
 };

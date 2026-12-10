@@ -19,9 +19,10 @@ const messages = {
   errors: {
     sourceUnknown: 'The plugin\'s current install source could not be determined, so the replacement was stopped to protect the permissions you granted. The plugin was left unchanged. Uninstall the plugin and install it again to recover.',
     readFailed: 'Plugin permission records could not be read right now. Nothing was changed. Please try again in a moment.',
-    corrupt: 'The plugin permission records file (plugin_permissions.json) is damaged and cannot be read, so the operation was stopped. Move that file out of the N.E.K.O config folder and restart N.E.K.O; plugins may ask for their permissions again.',
+    corrupt: 'The plugin state file (plugin_host_state.json or an imported legacy state file) is damaged and cannot be read, so the operation was stopped. Check the server logs and back up the damaged file before repairing it or contacting support.',
+    corruptFile: 'The plugin state file ({file}) is damaged and cannot be read, so the operation was stopped. Check the server logs and back up {file} before repairing it or contacting support.',
     unsupportedVersion: 'Plugin permission records were saved by a newer version of N.E.K.O and cannot be read by this version, so the operation was stopped. Update N.E.K.O to the latest version and try again.',
-    writeFailed: 'Plugin permission records could not be saved. Nothing was changed. Check free disk space and write access to the N.E.K.O config folder, then try again.',
+    writeFailed: 'Plugin permission records could not be saved. Nothing was changed. Check free disk space and write access to the N.E.K.O data folder, then try again.',
   },
   warnings: {
     budget_exceeded: 'Analysis stopped at its work budget.',
@@ -40,9 +41,7 @@ const messages = {
     retry: "Retry",
     stop: "Stop plugin",
     declaredHeader: "Declared by the plugin",
-    declaredHint: "Written by the plugin in its plugin.toml; switches are on this side",
     scannedHeader: "Found by the static scan",
-    collapsedByDefault: "Collapsed by default",
     expandAll: "Expand all",
     collapseAll: "Collapse all",
     tiers: {
@@ -51,10 +50,10 @@ const messages = {
       low: "Low risk",
     },
     tierCount: "{n} item(s)",
-    tierAlways: "Always expanded",
     tierFolded: "{names} and {n} item(s) in total",
     listSeparator: ", ",
     safe: "It can also use its own settings, storage and data folder; these need no permission from you.",
+    noPermission: "This plugin needs no extra permissions.",
     level: {
       require: "Required",
       ask: "Optional",
@@ -63,14 +62,15 @@ const messages = {
     legacyAny: "Earlier approval kept",
     recordOnly: "Recorded only, not blocked",
     notEnforcedNotTracked: "Can be neither blocked nor recorded",
-    partialBlock: "Some ways of reading this cannot be blocked yet",
+    partialBlock: "Some ways of using this cannot be blocked yet",
     pluginSays: "The plugin says: “{reason}”",
     noReason: "The plugin gives no reason",
     hosts: "Connects to {hosts} (as the plugin reports)",
     notDeclared: "Not declared by the plugin",
     manifestUnavailableCell: "Declaration cannot be read right now",
     undeclaredWarning: "The plugin does not say why it needs this",
-    scanSummary: "Found · {sites} place(s) in {files} file(s)",
+    scanSummary: "{sites} place(s) in {files} file(s)",
+    foundByScan: "Found by scan",
     scanPossible: " (possibly)",
     scanNone: "Not found by the scan (it may be in code the scan cannot see into)",
     scanPending: "The scan is still running",
@@ -113,7 +113,6 @@ const messages = {
       grantsResetPending: "The plugin's source changed. Earlier decisions will be cleared when it starts from the new source.",
     },
     blindSpots: {
-      none: "No files the scan cannot see into",
       title: "{n} file(s) the scan cannot see into",
       subtitle: "Per file: which permissions these places use cannot be told by the scan",
       types: {
@@ -126,11 +125,11 @@ const messages = {
     },
     developer: {
       title: "Developer details",
-      subtitle: "Collapsed by default",
       name: "Name",
       id: "Permission id",
       declaration: "Declaration",
       state: "State",
+      scan: "Scan",
       scanFound: "— (found by scan)",
       manifestNone: "These are inferred from the scan; the plugin declares none of its own",
       analyzer: "Analyzer {version}",
@@ -161,6 +160,9 @@ const messages = {
       intro: "It needs the permissions below. Please decide each one. You can change them any time on the Permissions tab.",
       later: "When it uses these, they will wait for you under “Needs you”: {names}",
       notStart: "Don't start",
+    },
+    inferred: {
+      intro: "This plugin has no usable permission declaration. The scan suggests it uses the high-risk permissions below. Please decide each one. You can change them any time on the Permissions tab.",
     },
     upgrade: {
       title: "“{name}” has permissions not decided yet",
@@ -221,6 +223,7 @@ const messages = {
       empty: "No records yet",
       emptySince: "No records since {date}",
       emptyFiltered: "No records that would be blocked",
+      times: "at least {n} times",
       footer: "Records never keep any content",
       origin: {
         chat_tool: "called while the AI replied to you",

@@ -169,7 +169,7 @@
         title.textContent = t('emoteMaker.stageTitle');
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
-        closeBtn.className = 'st-close';
+        closeBtn.className = 'nk-btn nk-btn--ghost nk-btn--sm st-close';
         closeBtn.textContent = t('emoteMaker.stageClose');
         head.append(title, closeBtn);
 
@@ -220,7 +220,7 @@
         drawerHead.className = 'st-drawer-head';
         // 胶囊切换：动作库 / 用户图片——两个库并列，不再一个区压在另一个区头上
         const seg = document.createElement('div');
-        seg.className = 'list-segment';
+        seg.className = 'list-segment nk-seg';
         seg.setAttribute('role', 'tablist');
         const segScene = document.createElement('button');
         segScene.type = 'button';
@@ -285,7 +285,7 @@
         imagePanel.hidden = true;
         const imageImport = document.createElement('button');
         imageImport.type = 'button';
-        imageImport.className = 'st-userimg-import';
+        imageImport.className = 'nk-btn nk-btn--secondary nk-btn--sm st-userimg-import';
         imageImport.textContent = t('emoteMaker.stageImportImages');
         imageImport.addEventListener('click', () => onImportImages());
         const userImageGrid = document.createElement('div');
@@ -624,15 +624,37 @@
         const RULER_TOP = 64;       // 秒尺基线
 
         const filmCache = { key: '', canvas: null };
+        let cachedTheme = null;
+        let frozenStageSnapshot = null;
 
         /**
          * 整条片子（所有帧 + 分隔线 + 秒尺）合成到一张离屏画布上。
          * 之前每个播放 tick 都把几十帧逐帧 putImage+drawImage 一遍，
          * 而那几十帧里根本没有一样东西在动——动的只有窗口和指针。
          */
+        function stageTheme() {
+            if (cachedTheme) return cachedTheme;
+            const style = getComputedStyle(overlay);
+            cachedTheme = {
+                accent: style.getPropertyValue('--nk-primary').trim() || '#0F6FD1',
+                rule: style.getPropertyValue('--nk-line').trim() || '#C7DCEB',
+                muted: style.getPropertyValue('--nk-ink-2').trim() || '#63809C',
+                surface: style.getPropertyValue('--nk-surface-solid').trim() || '#FFFFFF',
+                font: style.getPropertyValue('--nk-font').trim() || 'ui-sans-serif, system-ui, sans-serif',
+            };
+            return cachedTheme;
+        }
+
+        function invalidateThemeCache() {
+            cachedTheme = null;
+            filmCache.key = '';
+            filmCache.canvas = null;
+        }
+
         function filmBitmap(frames, range) {
+            const theme = stageTheme();
             const source = activeSource(selectedNode());
-            const key = `${source}|${frames.length}|${range.rate}|${stripW}`;
+            const key = `${source}|${frames.length}|${range.rate}|${stripW}|${theme.accent}|${theme.rule}|${theme.muted}|${theme.font}`;
             if (filmCache.canvas && filmCache.key === key) return filmCache.canvas;
             const ratio = canvasRatio || dpr();
             const canvas = document.createElement('canvas');
@@ -647,7 +669,9 @@
                 putFrame(ctx, frame, index * range.cell, 0, range.cell - 1, FRAME_BAND);
             });
             // 帧分隔细线：只在画面区，密度本身就是"多少帧"的信息
-            ctx.strokeStyle = 'rgba(199, 220, 235, 0.55)';
+            ctx.save();
+            ctx.strokeStyle = theme.rule;
+            ctx.globalAlpha = 0.65;
             ctx.lineWidth = 1;
             for (let x = range.cell; x < stripW; x += range.cell) {
                 ctx.beginPath();
@@ -655,13 +679,15 @@
                 ctx.lineTo(Math.round(x) + 0.5, FRAME_BAND);
                 ctx.stroke();
             }
-            drawRuler(ctx, range);
+            ctx.restore();
+            drawRuler(ctx, range, theme);
             filmCache.key = key;
             filmCache.canvas = canvas;
             return canvas;
         }
 
         function drawStrip() {
+            const theme = stageTheme();
             const node = selectedNode();
             const frames = activeFrames(node);
             const range = rangeOf(frames, node);
@@ -674,7 +700,7 @@
                 scaleRead.textContent = '';
                 angleRead.textContent = '';
                 fullBtn.hidden = true;
-                drawEmptyStrip(ctx);
+                drawEmptyStrip(ctx, theme);
                 return;
             }
             // 已经是整段时不给"整段播放"：一个什么都不做的链接比灰掉的按钮更糟
@@ -699,10 +725,10 @@
             ctx.drawImage(film, 0, 0, stripW, STRIP_HEIGHT);
             ctx.restore();
 
-            drawRangeBracket(ctx, range);
+            drawRangeBracket(ctx, range, theme);
             // 走带指针：细线＋顶端小三角，只标在会播的区间里
             const at = range.startPx + (playhead % range.slice.length) * range.cell;
-            ctx.fillStyle = '#0F6FD1';
+            ctx.fillStyle = theme.accent;
             ctx.fillRect(at, 0, 1, FRAME_BAND);
             ctx.beginPath();
             ctx.moveTo(at - 3.5, FRAME_BAND + 1);
@@ -713,10 +739,11 @@
             spanRead.textContent = `${secondsLabel(range.startSeconds)} – ${secondsLabel(range.endSeconds)}`;
         }
 
-        function drawEmptyStrip(ctx) {
+        function drawEmptyStrip(ctx, theme) {
+            const palette = theme || stageTheme();
             // 空态要说"下一步做什么"，而且要说在帧本来该出现的位置上
-            ctx.fillStyle = '#63809C';
-            ctx.font = '10.5px ui-sans-serif, system-ui, sans-serif';
+            ctx.fillStyle = palette.muted;
+            ctx.font = `12px ${palette.font}`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(t('emoteMaker.stageNoFrames'), stripW / 2, 28);
@@ -724,14 +751,15 @@
             ctx.textBaseline = 'alphabetic';
         }
 
-        function drawRuler(ctx, range) {
+        function drawRuler(ctx, range, theme) {
+            const palette = theme || stageTheme();
             const totalSeconds = range.total / range.rate;
             const step = totalSeconds > 16 ? Math.ceil(totalSeconds / 8)
                 : totalSeconds > 8 ? 2 : totalSeconds > 4 ? 1 : totalSeconds > 1.6 ? 0.5 : 0.25;
-            ctx.strokeStyle = '#C7DCEB';
-            ctx.fillStyle = '#63809C';
+            ctx.strokeStyle = palette.rule;
+            ctx.fillStyle = palette.muted;
             ctx.lineWidth = 1;
-            ctx.font = '9px ui-sans-serif, system-ui, sans-serif';
+            ctx.font = `10px ${palette.font}`;
             ctx.textBaseline = 'top';
             for (let second = 0; second <= totalSeconds + 1e-6; second += step) {
                 const x = Math.round(second * range.rate * range.cell);
@@ -748,9 +776,10 @@
             }
         }
 
-        function drawRangeBracket(ctx, range) {
+        function drawRangeBracket(ctx, range, theme) {
+            const palette = theme || stageTheme();
             const y = STRIP_HEIGHT - 9;
-            ctx.strokeStyle = '#0F6FD1';
+            ctx.strokeStyle = palette.accent;
             ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(range.startPx, y - 4);
@@ -763,11 +792,11 @@
                 const x = clamp(handle.x, 5, stripW - 5);
                 ctx.beginPath();
                 ctx.arc(x, y, 5, 0, Math.PI * 2);
-                ctx.fillStyle = '#0F6FD1';
+                ctx.fillStyle = palette.accent;
                 ctx.fill();
                 ctx.beginPath();
                 ctx.arc(x, y, 1.8, 0, Math.PI * 2);
-                ctx.fillStyle = '#FFFFFF';
+                ctx.fillStyle = palette.surface;
                 ctx.fill();
             });
         }
@@ -786,27 +815,35 @@
             angleRead.classList.toggle('is-neutral', Math.round(degrees) === 0);
         }
 
-        function drawPivot(ctx) {
+        function drawPivot(ctx, theme) {
+            const palette = theme || stageTheme();
             // 大小和角度都绕台面正中缩放/旋转。不给标记的话，用户拖出来的
             // 到底是不是"以脚为轴"这种问题只能靠猜。
             const cx = stageSize / 2;
             const cy = stageSize / 2;
-            ctx.strokeStyle = 'rgba(199, 220, 235, 0.9)';
+            ctx.save();
+            ctx.strokeStyle = palette.rule;
+            ctx.globalAlpha = 0.9;
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(cx - 9, cy + 0.5); ctx.lineTo(cx + 9, cy + 0.5);
             ctx.moveTo(cx + 0.5, cy - 9); ctx.lineTo(cx + 0.5, cy + 9);
             ctx.stroke();
+            ctx.restore();
         }
 
-        function drawTransformBox(ctx, frame, fit) {
+        function drawTransformBox(ctx, frame, fit, theme) {
+            const palette = theme || stageTheme();
             const w = frame.width * fit;
             const h = frame.height * fit;
-            ctx.strokeStyle = 'rgba(15, 111, 209, 0.55)';
+            ctx.save();
+            ctx.strokeStyle = palette.accent;
+            ctx.globalAlpha = 0.55;
             ctx.setLineDash([3, 3]);
             ctx.lineWidth = 1;
             ctx.strokeRect(stageSize / 2 - w / 2, stageSize / 2 - h / 2, w, h);
             ctx.setLineDash([]);
+            ctx.restore();
         }
 
         function nodeHasTweaks(node) {
@@ -829,31 +866,51 @@
             const node = selectedNode();
             const ctx = context2d(stage);
             if (!ctx) return;
-            if (drawer.classList.contains('is-open') && !force) {
+            const drawerOpen = drawer.classList.contains('is-open');
+            if (drawerOpen && !force) {
                 updatePoseReadouts(node);   // 画面冻住，数字仍要诚实
                 return;
             }
             ctx.clearRect(0, 0, stageSize, stageSize);
             if (node) stateFlag.textContent = t(stateLabel(node.params.stateKey));
-            const slice = node ? sliceByNode.get(node.id) : null;
-            if (!slice?.length) {
-                scaleRead.textContent = '';
-                angleRead.textContent = '';
-                return;
+            let frame;
+            let scalePercent;
+            let degrees;
+            if (drawerOpen) {
+                // 抽屉展开期间若发生主题切换或缩放，只按冻结帧重绘主题装饰，不切到试演切片
+                if (!frozenStageSnapshot?.frame) {
+                    updatePoseReadouts(node);
+                    return;
+                }
+                frame = frozenStageSnapshot.frame;
+                scalePercent = frozenStageSnapshot.scalePercent;
+                degrees = frozenStageSnapshot.degrees;
+            } else {
+                const slice = node ? sliceByNode.get(node.id) : null;
+                if (!slice?.length) {
+                    scaleRead.textContent = '';
+                    angleRead.textContent = '';
+                    return;
+                }
+                frame = slice[playhead % slice.length];
+                scalePercent = Number(node.params.scalePercent) || 100;
+                degrees = Number(node.params.degrees) || 0;
             }
-            const frame = slice[playhead % slice.length];
-            const scale = clamp((Number(node.params.scalePercent) || 100) / 100, 0.1, 5);
-            const degrees = clamp(Number(node.params.degrees) || 0, -180, 180);
+            const theme = stageTheme();
+            const scale = clamp(scalePercent / 100, 0.1, 5);
+            degrees = clamp(degrees, -180, 180);
             const fit = Math.min(stageSize / frame.width, stageSize / frame.height) * 0.88;
-            drawPivot(ctx);
-            if (stageDrag) drawTransformBox(ctx, frame, fit);
-            // 导出可见区提示：淡蓝虚线框 + 网格线标出导出方的内容边界。
+            drawPivot(ctx, theme);
+            if (stageDrag) drawTransformBox(ctx, frame, fit, theme);
+            // 导出可见区提示：主题主色虚线框 + 网格线标出导出方的内容边界。
             // 框是"导出的那一个方"，固定不转不缩——你在台上调的大小/角度
             // 套在内容上（分层格式由运行时应用），方本身不动。
             const px = 1 / dpr();                   // 线宽恒为 1 设备像素
             const halfW = (frame.width * fit) / 2;
             const halfH = (frame.height * fit) / 2;
-            ctx.strokeStyle = 'rgba(79, 140, 255, 0.45)';
+            ctx.save();
+            ctx.strokeStyle = theme.accent;
+            ctx.globalAlpha = 0.45;
             ctx.lineWidth = px;
             for (let i = 1; i < 6; i += 1) {        // 网格线填充（不含边框）
                 const gx = stageSize / 2 - halfW + (frame.width * fit * i) / 6;
@@ -867,6 +924,7 @@
             ctx.strokeRect(stageSize / 2 - halfW, stageSize / 2 - halfH,
                 frame.width * fit, frame.height * fit);
             ctx.setLineDash([]);
+            ctx.restore();
             ctx.save();
             ctx.translate(stageSize / 2, stageSize / 2);
             ctx.rotate(degrees * Math.PI / 180);
@@ -874,6 +932,7 @@
             putFrame(ctx, frame, -frame.width / 2, -frame.height / 2, frame.width, frame.height);
             ctx.restore();
             paintPoseReadouts(scale * 100, degrees);
+            if (drawerOpen) updatePoseReadouts(node);
         }
 
         // 八行的结构只建一次。以前每次 paint 都 replaceChildren 重建：
@@ -1772,6 +1831,15 @@
         function openLibrary() {
             drawer.inert = false;
             if (!drawer.classList.contains('is-open')) {
+                const curNode = selectedNode();
+                const curSlice = curNode ? sliceByNode.get(curNode.id) : null;
+                frozenStageSnapshot = (curNode && curSlice?.length)
+                    ? {
+                        frame: curSlice[playhead % curSlice.length],
+                        scalePercent: Number(curNode.params.scalePercent) || 100,
+                        degrees: Number(curNode.params.degrees) || 0,
+                    }
+                    : null;
                 renderLibrary();
                 applyTab();   // 恢复上次的页签（动作库/用户图片）并刷计数
                 drawer.classList.add('is-open');
@@ -1788,6 +1856,7 @@
             if (drawer.contains(document.activeElement)) rail.focus();
             drawer.inert = true;
             const wasOpen = drawer.classList.contains('is-open');
+            frozenStageSnapshot = null;
             drawer.classList.remove('is-open');
             dock.classList.remove('is-open');
             if (wasOpen) paint();   // 暂停期间没画，这里补回当前帧
@@ -1825,6 +1894,9 @@
             upgradeTimer = 0;
             document.removeEventListener('keydown', onKey);
             window.removeEventListener('resize', onResize);
+            window.removeEventListener('neko-theme-changed', onThemeChange);
+            window.removeEventListener('neko-palette-changed', onThemeChange);
+            rootAttrObserver?.disconnect();
             overlay.remove();
             if (typeof options.onClose === 'function') options.onClose();
         }
@@ -1840,6 +1912,23 @@
             if (sizeCanvases()) paint(true);
         };
         window.addEventListener('resize', onResize);
+
+        const onThemeChange = () => {
+            if (disposed) return;
+            invalidateThemeCache();
+            drawStrip();
+            if (drawer.classList.contains('is-open')) drawLibraryPreview();
+            drawStage(true);
+        };
+        window.addEventListener('neko-theme-changed', onThemeChange);
+        window.addEventListener('neko-palette-changed', onThemeChange);
+        const rootAttrObserver = typeof MutationObserver === 'function' && document.documentElement
+            ? new MutationObserver(onThemeChange)
+            : null;
+        rootAttrObserver?.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['data-theme', 'data-nk-palette', 'lang'],
+        });
 
         const onKey = (event) => {
             if (event.key !== 'Escape') return;
@@ -1969,6 +2058,9 @@
                 disposed = true;
                 thumbWatcher?.disconnect();
                 window.removeEventListener('resize', onResize);
+                window.removeEventListener('neko-theme-changed', onThemeChange);
+                window.removeEventListener('neko-palette-changed', onThemeChange);
+                rootAttrObserver?.disconnect();
                 if (upgradeTimer) window.clearTimeout(upgradeTimer);
                 if (playTimer) cancelAnimationFrame(playTimer);
                 playTimer = 0;

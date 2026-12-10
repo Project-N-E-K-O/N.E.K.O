@@ -15,12 +15,17 @@ import json
 import pytest
 
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_DESCRIPTION, ENABLE_NEKOPOWER_TOOL_NAME
+from config.prompts.prompts_self_settings import (
+    SELF_SETTINGS_TOOL_DESCRIPTION,
+    SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
+)
 from config.prompts.prompts_sys import SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_PROMPT, SESSION_INIT_PROMPT_AGENT
 from config.prompts.prompts_task_tools import (
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_TASK_DESCRIPTION,
     QUERY_TOOL_DESCRIPTION,
+    QUERY_TOOL_ID_DESCRIPTION,
     QUERY_TOOL_NAME,
     QUERY_TOOL_QUESTION_DESCRIPTION,
     TASK_TOOL_EMPTY,
@@ -37,15 +42,14 @@ LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
 
 # Opening sentence of a session with NekoPower on, plus both tool definitions
 # as they go out (compact JSON). For Chinese: the design's 221, raised to
-# 236 when the dispatch description gained a clause ("looking something up or
-# checking a state counts; what you already know, answer yourself"; 17 tokens
-# over the 219 measured before it), which the owner allowed up to 20 for and
-# approved on 2026-11-14 after it was measured. The others are today's
-# measure with two tokens to spare.
-ON_LIMIT = {"zh": 236, "zh-TW": 259, "en": 236, "ja": 317, "ko": 273, "ru": 257, "es": 250, "pt": 250}
-# Opening sentence of a session without NekoPower: it carries the one sentence
-# about speaking before a tool call and nothing else of this.
-OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es": 36, "pt": 34}
+# 236 on 2026-11-14 (dispatch description clause), and raised to 257 on
+# 2026-11-30 when ``query_tasks`` gained the optional short ``id`` parameter
+# (4-C Option B; measured 255 in Chinese, +19 over 236). The others are
+# today's measure with two tokens to spare.
+# The prefill and result-confirmation wording adds its measured delta to each ceiling.
+ON_LIMIT = {"zh": 292, "zh-TW": 320, "en": 288, "ja": 391, "ko": 332, "ru": 317, "es": 305, "pt": 305}
+# Opening of a session without NekoPower, with the same foreground-prefill wording.
+OFF_LIMIT = {"zh": 69, "zh-TW": 77, "en": 67, "ja": 106, "ko": 83, "ru": 82, "es": 74, "pt": 72}
 # The same opening as it goes out with the master switch off, the default state:
 # followed by SESSION_INIT_NO_NEKOPOWER, so she does not promise what no tool can do
 # (#4147). Measured on 2026-11-26 after it was cut down (Chinese 120, the note +86;
@@ -54,7 +58,19 @@ OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es"
 # dropped the clause about task tools appearing later (Chinese still 120, the note +86).
 # Since the owner gave her the enable_nekopower tool (2026-11-27) its definition rides
 # along and is counted here too: Chinese 122 for the opening and note, 52 for the tool.
-OFF_WITH_NOTE_LIMIT = {"zh": 176, "zh-TW": 200, "en": 186, "ja": 278, "ko": 232, "ru": 215, "es": 209, "pt": 203}
+OFF_WITH_NOTE_LIMIT = {"zh": 211, "zh-TW": 241, "en": 223, "ja": 332, "ko": 272, "ru": 257, "es": 247, "pt": 241}
+# Exact per-language ceilings for the always-on 2-param ``self_settings`` built-in tool
+# (compact OpenAI chat JSON; v5.2 measured 91-110 tokens across all 8 languages, <= 115 delta).
+SELF_SETTINGS_TOOL_LIMIT = {
+    "zh": 106,
+    "zh-TW": 112,
+    "en": 93,
+    "ja": 108,
+    "ko": 110,
+    "ru": 103,
+    "es": 100,
+    "pt": 99,
+}
 
 
 def _registered_tools(lang: str) -> list[dict]:
@@ -82,7 +98,7 @@ def test_opening_sentence_and_both_tool_definitions_stay_within_the_limit(lang):
 
 
 def test_the_chinese_limit_is_the_one_the_design_set():
-    assert ON_LIMIT["zh"] == 236
+    assert ON_LIMIT["zh"] == 292
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
@@ -111,10 +127,35 @@ def test_opening_with_the_master_switch_off_stays_within_its_limit(lang):
     assert opening + definition <= OFF_WITH_NOTE_LIMIT[lang], (lang, opening, definition)
 
 
+def _self_settings_tool_definition(lang: str) -> dict:
+    """self_settings as a session registers and sends it (whether NekoPower is on or off)."""
+    manager = object.__new__(ToolCallingMixin)
+    manager.user_language = lang
+    manager.tool_registry = ToolRegistry()
+    manager._is_agent_enabled = lambda: False
+    assert manager._register_self_settings_tool() is True
+    tool = manager.tool_registry.get(manager._self_settings_tool_name())
+    assert tool is not None
+    return tool.to_openai_chat()
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_self_settings_tool_definition_stays_within_the_limit(lang):
+    definition = _self_settings_tool_definition(lang)
+    serialized = _compact(definition)
+    params = definition["function"]["parameters"]
+
+    assert set(params["properties"]) == {"action", "request"}
+    assert params["required"] == ["action"]
+    assert "master" not in serialized.lower(), (lang, serialized)
+    assert SELF_SETTINGS_TOOL_LIMIT[lang] <= 115
+    assert count_tokens(serialized) <= SELF_SETTINGS_TOOL_LIMIT[lang], (lang, count_tokens(serialized))
+
+
 @pytest.mark.parametrize("lang", LANGUAGES)
 def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(lang):
     plain, agent = SESSION_INIT_PROMPT[lang], SESSION_INIT_PROMPT_AGENT[lang]
-    # The last sentence of the plain one is the last sentence of the other.
+    # Both openings end in the same foreground-prefill wording.
     shared = 0
     while shared < min(len(plain), len(agent)) and plain[-1 - shared] == agent[-1 - shared]:
         shared += 1
@@ -134,10 +175,13 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         SESSION_INIT_PROMPT_AGENT,
         SESSION_INIT_NO_NEKOPOWER,
         ENABLE_NEKOPOWER_TOOL_DESCRIPTION,
+        SELF_SETTINGS_TOOL_DESCRIPTION,
+        SELF_SETTINGS_TOOL_REQUEST_DESCRIPTION,
         DISPATCH_TOOL_DESCRIPTION,
         DISPATCH_TOOL_TASK_DESCRIPTION,
         QUERY_TOOL_DESCRIPTION,
         QUERY_TOOL_QUESTION_DESCRIPTION,
+        QUERY_TOOL_ID_DESCRIPTION,
         TASK_TOOL_UNREACHABLE,
         TASK_TOOL_QUERY_UNREACHABLE,
         TASK_TOOL_EMPTY,
@@ -150,7 +194,7 @@ def test_every_text_exists_in_all_eight_languages(table):
     assert len(set(table.values())) == len(LANGUAGES)
 
 
-def test_the_tools_take_one_sentence_and_no_identifier():
+def test_dispatch_has_no_identifier_and_query_accepts_optional_id():
     dispatch, query = _registered_tools("en")
 
     assert dispatch["function"]["parameters"] == {
@@ -160,5 +204,8 @@ def test_the_tools_take_one_sentence_and_no_identifier():
     }
     assert query["function"]["parameters"] == {
         "type": "object",
-        "properties": {"question": {"type": "string", "description": QUERY_TOOL_QUESTION_DESCRIPTION["en"]}},
+        "properties": {
+            "question": {"type": "string", "description": QUERY_TOOL_QUESTION_DESCRIPTION["en"]},
+            "id": {"type": "string", "description": QUERY_TOOL_ID_DESCRIPTION["en"]},
+        },
     }

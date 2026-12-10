@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from pathlib import Path
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,8 +17,11 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, Optional, TypeVar
 from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields, schema_depth_exceeds
 from plugin._types.exceptions import PluginExecutionError
 from plugin.core.call_registry import CallLink, current_delivery_link
+from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
+from plugin.utils.long_path import is_symlink_or_junction
 from plugin.core.zmq_transport import (
     CH_COMM,
     CH_MSG,
@@ -40,7 +44,77 @@ from plugin.settings import (
 from plugin.utils.time_utils import now_iso
 
 _T = TypeVar("_T")
-STARTUP_RESULT_REQ_ID = "__plugin_startup__"
+
+
+def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_junction(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_junction(current):
+            return True
+    return False
+
+
+def _resolve_contained_static_dir(
+    directory_obj: Any,
+    config_path_obj: Any,
+    plugin_id: str | None = None,
+) -> Path | None:
+    if not isinstance(directory_obj, str) or not directory_obj.strip():
+        return None
+    if not isinstance(config_path_obj, (str, Path)) or not str(config_path_obj).strip():
+        return None
+    try:
+        config_path = Path(config_path_obj)
+        if is_symlink_or_junction(config_path):
+            return None
+        resolved_config_path = config_path.resolve(strict=True)
+        if not resolved_config_path.is_file():
+            return None
+        raw_plugin_dir = config_path.parent
+        if is_symlink_or_junction(raw_plugin_dir):
+            return None
+        plugin_dir = raw_plugin_dir.resolve(strict=True)
+        if not plugin_dir.is_dir():
+            return None
+
+        allowed_roots: list[tuple[Path, Path]] = [(raw_plugin_dir, plugin_dir)]
+        if isinstance(plugin_id, str) and plugin_id.strip():
+            try:
+                raw_data_dir = resolve_plugin_layout(plugin_id.strip(), plugin_dir).data_dir
+            except ValueError:
+                raw_data_dir = None
+            if raw_data_dir is not None and not is_symlink_or_junction(raw_data_dir):
+                try:
+                    resolved_data_dir = raw_data_dir.resolve(strict=True)
+                    if resolved_data_dir.is_dir():
+                        allowed_roots.append((raw_data_dir, resolved_data_dir))
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+        raw_dir = Path(directory_obj)
+        if is_symlink_or_junction(raw_dir):
+            return None
+        resolved_dir = raw_dir.resolve(strict=True)
+        if not resolved_dir.is_dir():
+            return None
+        for raw_root, resolved_root in allowed_roots:
+            if not resolved_dir.is_relative_to(resolved_root):
+                continue
+            if _has_symlink_or_junction_in_chain(resolved_dir, resolved_root):
+                continue
+            if raw_dir.is_relative_to(raw_root) and _has_symlink_or_junction_in_chain(raw_dir, raw_root):
+                return None
+            return resolved_dir
+        return None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
@@ -81,6 +155,7 @@ class PluginCommunicationResourceManager:
     transport: HostTransport
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
     process_status: Optional[Callable[[], bool | None]] = None
+    on_process_exit: Optional[Callable[[], None]] = None
 
     # async internals
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
@@ -108,6 +183,10 @@ class PluginCommunicationResourceManager:
     # shutdown has cancelled only to wake them; see _poll_transport.
     _polling_tasks: set = field(default_factory=set, init=False, repr=False)
     _poll_wakeups: set = field(default_factory=set, init=False, repr=False)
+    _last_service_port_update_token: str | None = field(default=None, init=False, repr=False)
+
+    def has_service_port_update(self, token: str) -> bool:
+        return bool(token) and self._last_service_port_update_token == token
 
     # ── lifecycle ────────────────────────────────────────────────
 
@@ -166,6 +245,11 @@ class PluginCommunicationResourceManager:
                 # independent consumer drain before failing the remaining calls.
                 await asyncio.sleep(0.02)
                 self._close_rpc_requests()
+                if callable(self.on_process_exit):
+                    try:
+                        self.on_process_exit()
+                    except Exception:
+                        self.logger.debug("on_process_exit callback failed for plugin {}", self.plugin_id)
                 self.logger.warning("Plugin process exited: plugin_id={}", self.plugin_id)
                 return
             await asyncio.sleep(0.05)
@@ -519,6 +603,7 @@ class PluginCommunicationResourceManager:
             "type": PERMISSIONS_UPDATE,
             "revision": snapshot.get("revision"),
             "states": dict(snapshot.get("states") or {}),
+            "checks_disabled": bool(snapshot.get("checks_disabled")),
         }
         try:
             await self.transport.send_command(msg)
@@ -609,6 +694,7 @@ class PluginCommunicationResourceManager:
         "LLM_TOOL_UNREGISTER": "_handle_llm_tool_unregister",
         # The plugin process's own system.* uses (plugin/core/system_audit.py).
         "SYSTEM_AUDIT": "_handle_system_audit",
+        "SERVICE_PORT_UPDATE": "_handle_service_port_update",
     }
 
     async def _consume_uplink(self) -> None:
@@ -1048,25 +1134,126 @@ class PluginCommunicationResourceManager:
         try:
             from plugin.core.state import state
             plugin_id = self.plugin_id
+            incoming_pid = msg.get("plugin_id")
+            if incoming_pid and incoming_pid != plugin_id:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER plugin_id mismatch: expected={}, got={}",
+                    plugin_id,
+                    incoming_pid,
+                )
+                return
             config = msg.get("config")
-            if not config:
-                self.logger.warning("STATIC_UI_REGISTER missing config from plugin {}", plugin_id)
+            if not isinstance(config, Mapping) or not config:
+                self.logger.warning("STATIC_UI_REGISTER missing or invalid config from plugin {}", plugin_id)
+                return
+            directory_obj = config.get("directory")
+            if not isinstance(directory_obj, str) or not directory_obj.strip():
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: missing or invalid directory {!r}",
+                    plugin_id,
+                    directory_obj,
+                )
                 return
             self.logger.info("Processing STATIC_UI_REGISTER: plugin_id={}", plugin_id)
+            config_path_obj: Any = None
+            with state.acquire_plugins_read_lock():
+                plugin_meta_snapshot = state.plugins.get(plugin_id)
+                if isinstance(plugin_meta_snapshot, Mapping):
+                    config_path_obj = plugin_meta_snapshot.get("config_path")
+            if config_path_obj is None:
+                with state.acquire_plugin_hosts_read_lock():
+                    host = state.plugin_hosts.get(plugin_id)
+                    if host is not None:
+                        config_path_obj = getattr(host, "config_path", None)
+
+            resolved_dir = _resolve_contained_static_dir(
+                directory_obj, config_path_obj, plugin_id=plugin_id
+            )
+            if resolved_dir is None:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: directory {!r} is outside plugin directory or invalid (config_path={!r})",
+                    plugin_id,
+                    directory_obj,
+                    config_path_obj,
+                )
+                return
+
+            validated_config = dict(config)
+            validated_config["directory"] = str(resolved_dir)
+
             updated = False
             with state.acquire_plugins_write_lock():
                 plugin_meta = state.plugins.get(plugin_id)
                 if isinstance(plugin_meta, dict):
-                    plugin_meta["static_ui_config"] = config
+                    current_config_path = plugin_meta.get("config_path")
+                    if current_config_path is not None and current_config_path != config_path_obj:
+                        revalidated_dir = _resolve_contained_static_dir(
+                            directory_obj, current_config_path, plugin_id=plugin_id
+                        )
+                        if revalidated_dir is None:
+                            self.logger.warning(
+                                "STATIC_UI_REGISTER rejected for plugin {}: config_path changed during registration",
+                                plugin_id,
+                            )
+                            return
+                        validated_config["directory"] = str(revalidated_dir)
+                    plugin_meta["static_ui_config"] = validated_config
                     state.plugins[plugin_id] = plugin_meta
                     updated = True
-                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, config.get("directory"))
+                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, validated_config.get("directory"))
                 else:
                     self.logger.warning("Plugin {} not found in state.plugins", plugin_id)
                 if updated:
                     state.invalidate_snapshot_cache("plugins")
         except Exception:
             self.logger.exception("Failed to handle STATIC_UI_REGISTER")
+
+    async def _handle_service_port_update(self, msg: Dict[str, Any]) -> None:
+        try:
+            from plugin.core.service_proxy_registry import plugin_service_registry
+
+            plugin_id = self.plugin_id
+            token = msg.get("token")
+            if not isinstance(token, str) or not token:
+                self.logger.warning(
+                    "Ignoring SERVICE_PORT_UPDATE without instance token for plugin {}",
+                    plugin_id,
+                )
+                return
+            port = msg.get("port")
+            if port is None:
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                    self.logger.info("Unbound local service port for plugin {}", plugin_id)
+                return
+            if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+                self.logger.warning(
+                    "Invalid port in SERVICE_PORT_UPDATE for plugin {}: {!r}",
+                    plugin_id,
+                    port,
+                )
+                return
+            if plugin_service_registry.bind_port(plugin_id, token, port):
+                self._last_service_port_update_token = token
+                self.logger.info("Bound local service port {} for plugin {}", port, plugin_id)
+            elif plugin_service_registry.is_current_token(plugin_id, token):
+                # SDK `bind_port()` stops any previous managed server before emitting IPC;
+                # clear the stale port binding so requests do not hit a released loopback port.
+                if plugin_service_registry.unbind_port(plugin_id, token):
+                    self._last_service_port_update_token = token
+                self.logger.warning(
+                    "Rejected SERVICE_PORT_UPDATE for plugin {} on reserved host port {}",
+                    plugin_id,
+                    port,
+                )
+            else:
+                self.logger.debug(
+                    "Ignoring stale SERVICE_PORT_UPDATE for plugin {} (port {})",
+                    plugin_id,
+                    port,
+                )
+        except Exception:
+            self.logger.exception("Failed to handle SERVICE_PORT_UPDATE")
 
     async def _handle_llm_tool_register(self, msg: Dict[str, Any]) -> None:
         """Handle an LLM_TOOL_REGISTER IPC notification from a plugin.
@@ -1103,6 +1290,20 @@ class PluginCommunicationResourceManager:
             fields = parse_register_request(msg)
             if fields is None:
                 self.logger.warning("LLM_TOOL_REGISTER missing or invalid name: {}", msg.get("name"))
+                return
+
+            from plugin.server.application.plugins.project_sources import (
+                plugin_in_development,
+            )
+
+            if await asyncio.to_thread(plugin_in_development, self.plugin_id):
+                # A workbench project in development stays out of the main
+                # dialogue; turning the state off reloads a running plugin,
+                # which registers its tools again.
+                self.logger.info(
+                    "LLM tool not registered, the plugin is in development: plugin={} name={}",
+                    self.plugin_id, fields["name"],
+                )
                 return
 
             try:

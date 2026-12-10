@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/zh-CN'
 import marketFeedbackMessages from '../market-feedback/zh-CN'
 import authoringMessages from '../authoring/zh-CN'
 import powerMessages from '../power/zh-CN'
+import pythonPackageMessages from '../python-packages/zh-CN'
 
 /**
  * 中文语言包
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: '暂无数据',
     unknown: '未知',
     nA: 'N/A',
-    chooseTheme: '选择主题',
-    lightModeNeko: '浅色模式（N.E.K.O）',
-    lightModePaper: '浅色模式（宣纸）',
-    darkModeNeko: '深色模式（N.E.K.O）',
-    darkModeGraphite: '深色模式（石墨）',
+    switchToLight: '切换到晴窗',
+    switchToDark: '切换到星辉',
     logoutConfirmTitle: '提示',
     disconnected: '服务器已断开连接',
     languageAuto: '自动'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: '收起侧边栏',
     expandSidebar: '展开侧边栏',
-    dashboard: '仪表盘',
+    familiars: '使魔',
+    pluginsSection: '插件',
+    settings: '设置',
+    developer: '开发者中心',
     plugins: '插件管理',
     privacy: '隐私',
-    metrics: '性能指标',
-    logs: '日志',
     runs: '运行记录',
     serverLogs: '服务器日志',
-    adapters: '适配器',
     adapterUI: '适配器界面',
-    packageManager: '包管理',
+    packageManager: '插件打包',
     market: '插件市场',
     knowledge: "知识库",
+  },
+  console: {
+    now: '现在',
+    rules: '守则与经验',
+    installed: '已安装',
+    marketTab: '市场',
+    privacyTab: '权限总览',
+    powerOn: '开着',
+    powerOff: '关着',
+    familiarsStatus: '它们替你办事，拿不准的会来问你',
+    familiarsStatusOff: '喵能力关着，大家都在睡觉',
+    pluginsStatus: '已安装 {count} 个，{running} 个运行中',
+    pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
+    pluginsHaveUpdates: '有插件可以更新',
+    knowledgeStatus: '她聊天时能翻的资料',
+    settingsStatus: '使魔和插件怎么干活',
+    developerStatus: '面向插件开发与问题诊断',
   },
   knowledge: {
     title: "知识库",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: '开启后，文字聊天（含语音转文字）聊到这个包里的内容时，会自动参考它，不用模型自己去查。',
     remove: '移除',
     removeConfirm: '确定移除数据包 {name} 吗？其中 {count} 条词条将被删除。',
+    removeBrokenConfirm: '确定移除暂不可用的数据包 {name} 吗？其中保留的词条将从知识库移除，原始文档和版本历史仍会保留。',
     removed: '已移除 {name}',
     brokenTag: '暂不可用',
     brokenHint: '数据包暂不可用，请检查原文件和知识库容量后重新导入。',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "向量已就绪，可直接导出",
     exportAutoVersionHint: "版本由系统自动管理，无需填写。",
     exportHistoryTitle: "已导出的数据包",
+    retainedExportsHint: "导出会独立保留。即使原知识包已移除，仍可在这里下载、发布到市场或删除导出。",
     exportEmpty: "导出完成后，可在这里下载或发布到市场。",
     exportCompleted: "已导出",
     exportTime: "导出时间",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "{name} 导出失败：{reason}",
     exportCancelled: "{name} 的导出已取消",
     publishMarket: "发布到市场",
+    loginToMarket: "登录市场账号",
     publishDisclosure: "发布后，该成品包的全部正文和向量可供其他用户获取，不包含原始附件和历史版本。请确认你有权分享这些内容。",
     publishTitle: "标题",
     publishDescription: "说明",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "知识包超过容量限制。",
       package_unsupported_format: "暂不支持此知识包格式。",
       package_embedding_identity_mismatch: "包内向量不符合要求的模型规格。",
+      package_unsupported_embedding_spec: "这个知识包的向量所用的模型规格不受支持或无效；如果它来自更新版本的应用，请先更新应用。",
       market_auth_required: "请先登录市场账号。",
       market_not_connected: "请先连接市场再发布。",
       market_publication_not_confirmed: "发布前请确认公开范围。",
@@ -530,7 +550,28 @@ export default {
     updateAll: '全部更新',
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
-    manualRequired: '请到插件市场页更新此插件',
+    manualRequired: '请到「市场」页签更新此插件',
+    bundleUpgradeUnavailable: '插件市场目前仅支持单插件包原地升级。',
+    previewTitle: '升级预览',
+    previewVersions: '版本 {from} → {to}',
+    previewPermission: {
+      added: '新增权限声明：{permission}',
+      removed: '移除权限声明：{permission}',
+      changed: '权限声明的使用条件有变更：{permission}',
+    },
+    previewPermissionsUnchanged: '权限项目与使用条件无变化。',
+    previewPermissionsUnknown: '无法完整比较权限声明。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未声明的权限只能选「仅在我使用时」。',
+      anytime_available: '未声明的权限可选择「任何时候」授权。',
+    },
+    previewLockChanged: '依赖锁文件有变化。升级后首次启动可能需要安装依赖。',
+    previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',
+    previewConfirm: '确认升级',
+    previewUnavailable: '当前无法预览此升级，可到「市场」页签查看。',
+    previewExpired: '升级预览已过期，请重新发起更新。',
+    previewConfirmFailed: '无法确认此次升级，请检查任务状态后重试。',
   },
   settings: {
     channel: '更新渠道',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: '暂无性能数据',
     failedToLoadServerInfo: '无法加载服务器信息',
     startTutorial: '教程引导',
-    tutorialHint: '第一次使用插件管理器？点这里让我带你快速认识一下。'
+    tutorialHint: '第一次使用插件管理器？点这里让我带你快速认识一下。',
+    serviceOnline: '服务运行正常',
+    serviceOffline: '服务未连接',
+    topConsumers: '资源占用排行',
+    noActiveMetrics: '暂无运行指标数据',
+    attentionTitle: '运行状态与快捷入口',
+    allRunningWell: '全部已启插件运行平稳',
+    crashedAlert: '{count} 个插件异常停止，点击前往查看',
+    quickOpenPlugins: '管理插件',
+    quickOpenPrivacy: '检查权限与隐私',
+    quickOpenLogs: '查看服务器日志'
   },
   mirrorSource: {
     title: '镜像源',
-    description: '选择插件市场的插件包和插件工具（uv、Python）从 GitHub Release 下载、以及插件依赖访问 PyPI 索引时使用的连接方式。',
+    description: '选择插件市场、插件工具与依赖下载时使用的连接方式',
     close: '关闭镜像源',
     sourceMode: '下载来源',
     direct: 'GitHub 直连',
@@ -583,15 +634,16 @@ export default {
     auto: '自动选源与并发下载',
     specified: '指定镜像',
     source: '镜像源',
-    autoPending: '安装时按实际插件包选择线路；下载中会调整。',
+    autoPending: '安装时按实际插件包选路，下载中自动调整',
     githubSource: 'GitHub 代理',
     pypiSource: 'PyPI 镜像（插件依赖）',
+    pypiAuto: '自动（测速后选最快的）',
     resetHistory: '下次安装重新选源',
-    resetSuccess: '已清除短期记录，下次安装将重新选源。',
-    resetFailed: '无法清除短期下载记录。',
-    notice: '仅代理 github.com 的 Release 下载链接；插件包仍按 Market 提供的 SHA-256 校验，uv 按应用内置的固定 SHA-256 校验，Python 由 uv 按其自带的 SHA-256 校验。',
-    preferenceNotice: '设置仅影响后续任务；下方下载进度显示实际线路。',
-    saveFailed: '无法保存下载设置，请重试。',
+    resetSuccess: '已清除短期记录，下次安装将重新选源',
+    resetFailed: '无法清除短期下载记录',
+    notice: '仅代理 github.com 的 Release 下载链接，所有插件包与工具仍按 SHA-256 校验',
+    preferenceNotice: '设置仅影响后续任务，下载进度中会显示实际线路',
+    saveFailed: '无法保存下载设置，请重试',
     actualSources: '实际线路：{sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: '单排',
     layoutDouble: '双排',
     layoutCompact: '紧凑',
-    openPackageManager: '包管理',
+    openPackageManager: '插件打包',
+    closePackageManager: '关闭插件打包',
     openMirrorSource: '镜像源',
-    packageManagerOpened: '包管理已展开',
-    packageManagerSyncHint: '当前筛选和多选结果会直接同步到右侧包管理面板。',
+    packageManagerOpened: '插件打包已展开',
+    packageManagerSyncHint: '当前筛选和多选结果会直接同步到右侧插件打包面板',
     multiSelect: '多选',
     exitMultiSelect: '退出多选',
     moreActions: '更多',
@@ -824,6 +877,8 @@ export default {
       openLogs: '查看日志',
       loadError: '加载插件界面失败',
       noUI: '该插件没有自定义界面',
+      serviceNotRunningTitle: '插件服务未启动',
+      serviceNotRunningDescription: '请先启动该插件以启动其本地 Web 服务并加载此面板。',
       hostedTsxPending: 'Hosted TSX 渲染即将支持',
       markdownPending: 'Markdown 教程渲染即将支持',
       autoPending: '自动生成面板即将支持',
@@ -837,6 +892,7 @@ export default {
       controlError: '插件界面控件错误',
       hostedRuntimePending: '前端容器已经识别到该 Surface。TSX/Markdown/Auto 渲染器会在后续阶段接入。',
       parseDocumentConfirm: '是否允许插件“{plugin}”解析文档“{file}”？',
+      parseDocumentConfirmBatch: '是否允许插件“{plugin}”解析以下 {count} 个文档？',
       actionConfirmTitle: '确认插件“{plugin}”的操作',
       actionConfirmDefault: '要执行这个操作吗？',
       actionConfirmTimeout: '确认已超时，操作未执行。',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: '只有桌面应用里才能打开本地文件。',
       openPathFailed: '无法打开该路径：{message}',
       unsafeTargetBlocked: '目标地址不安全，已拦截'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。',
+      renderFailed: '插件界面渲染失败',
+      rerender: '重新渲染',
+      copyError: '复制错误',
+      openLogs: '查看日志'
+    },
+    argsJson: '参数 (JSON)',
+    invalidJsonArgs: '参数不是有效的 JSON 格式',
+    loadFailed: '加载插件失败'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: '包管理执行记录',
+      title: '插件打包执行记录',
       subtitle: '保留最近 {count} 条执行结果'
     },
-    empty: '执行包管理操作后，这里会显示记录',
+    empty: '执行插件打包操作后，这里会显示记录',
     viewDetail: '查看详情',
     detail: {
       title: '结果详情',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: '插件打包',
+    history: '执行记录',
+    summarySelected: '已选',
+    summaryBuildable: '可构建',
+    summaryTargets: '目标',
+    tabBuild: '构建',
+    tabInspect: '检查校验',
+    tabInstall: '安装',
+    tabAnalyze: '整合包分析',
+    buildMode: '构建模式',
+    modeSelected: '选中插件',
+    modeSingle: '单个插件',
+    modeBundle: '整合包',
+    modeAll: '全部插件',
+    plugin: '插件',
+    selectPlugin: '选择插件',
+    bundleId: '整合包 ID',
+    bundleIdPlaceholder: '默认按插件 ID 自动生成',
+    bundleName: '整合包名称',
+    bundleNamePlaceholder: '默认自动生成',
+    bundleDesc: '整合包描述',
+    optional: '可选',
+    bundleVersion: '整合包版本',
+    bundleVersionPlaceholder: '默认 0.1.0',
+    advancedOptions: '高级选项',
+    outputDir: '输出目录',
+    outputDirPlaceholder: '默认使用应用插件包目录',
+    keepTempDir: '保留打包临时目录',
+    keepTempDirHint: '排查打包内容时开启，默认打包后自动清理',
+    buildTargetHint: '将处理 {count} 个插件',
+    runBuild: '执行构建',
+    packagePathOrName: '包路径或输出目录中的包名',
+    packageExample: '例如 qq_auto_reply.neko-plugin',
+    inspectPackage: '检查包',
+    verifyPackage: '校验包',
+    packagePath: '包路径',
+    pluginsDir: '插件目录',
+    pluginsDirPlaceholder: '默认写入文档中的用户插件目录',
+    runInstall: '执行安装',
+    pluginList: '插件列表',
+    selectMultiplePlugins: '选择多个插件',
+    currentSdkVersion: '当前 SDK 版本',
+    sdkExample: '例如 0.1.0',
+    runAnalyze: '执行分析',
+    localPackages: '本地包',
+    filterPackages: '筛选本地包',
+    filterAll: '全部',
+    filterPlugin: '插件包',
+    filterBundle: '整合包',
+    dirLabel: '目录',
+    emptyArchives: '没有匹配的本地包',
+    actionInspect: '检查',
+    actionVerify: '校验',
+    actionInstall: '安装'
+  },
   metrics: {
     title: '性能指标',
     pluginMetrics: '插件性能指标',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: '内存占比',
     pendingRequests: '待处理请求',
     totalExecutions: '总执行次数',
-    noData: '暂无数据'
+    noData: '暂无数据',
+    memoryMb: '内存使用 (MB)',
+    updatedAt: '更新时间'
   },
   logs: {
     title: '日志',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: '喵能力',
     titleSuffix: 'N.E.K.O 喵能力'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: '这里可以看到 SDK 版本、插件数量和更新时间，用来确认当前插件服务是否正常。'
       },
       plugins: {
-        title: '插件列表入口',
-        body: '要启动、停止、配置插件，或者查看单个插件日志，就从左侧的插件管理进入。'
+        title: '插件',
+        body: '要启动、停止、配置插件，或者查看单个插件的日志，就从左侧的「插件」进入。'
       },
       pluginWorkbench: {
-        title: '插件管理工作台',
-        body: '这里集中展示插件和适配器，是日常管理插件的主要页面。'
+        title: '已安装的插件',
+        body: '每个插件一张卡片：开关决定用不用它，点卡片看详情。'
       },
       pluginFilters: {
         title: '筛选和搜索',
-        body: '可以按名称、状态、类型或高级规则筛选插件，插件很多时会特别好用。'
-      },
-      pluginLayout: {
-        title: '视图布局',
-        body: '这里可以切换列表、单排、双排和紧凑布局，按你的屏幕空间调整显示方式。'
+        body: '按名字搜索插件，旁边还能按状态筛选，插件很多时会特别好用。'
       },
       pluginContextMenu: {
-        title: '右键操作',
-        body: '对插件右键可以快速打开详情、配置、日志，也能执行启停、重载等常用操作。'
+        title: '更多操作',
+        body: '卡片上的「更多」（或在卡片上右键）可以打开详情、配置、日志，也能启停、重载。'
       },
       packageManager: {
-        title: '包管理侧栏',
-        body: '包管理会复用当前筛选和选择结果，用来构建、检查、校验或安装插件包。'
+        title: '打包',
+        body: '在这里选好插件，用来构建、检查、校验或安装插件包。'
       },
       packageOperations: {
-        title: '包管理操作区',
+        title: '插件打包操作区',
         body: '这里可以选择构建模式、检查插件包、安装或分析整合包；本指南不会自动执行危险操作。'
       },
       pluginDetail: {

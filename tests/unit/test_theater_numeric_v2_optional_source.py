@@ -196,7 +196,7 @@ async def test_natural_ending_actor_reserves_two_deliveries_only_with_an_authore
     calls = []
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     async def client(*args, **kwargs):
         return nullcontext(None)

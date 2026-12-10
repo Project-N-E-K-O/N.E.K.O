@@ -461,322 +461,67 @@
     function resetSessionButton() { return document.getElementById('resetSessionButton'); }
     function statusElement()      { return document.getElementById('status'); }
 
-    // ======================== 屏幕共享开关按钮（设置面板内嵌） ========================
-    // 开关按钮从屏幕源子窗口底部移到「屏幕共享」与「选择麦克风」两个设置项中间；
-    // 启用时由滑块起点扩散蓝色波面，填满后浮出少量四角星光。
+    // ======================== 屏幕共享：开始 / 停止（语音面板里的入口） ========================
+    // 语音面板里「屏幕共享」那一行只负责选来源，没有开关。开始、停止共享走别的入口：
+    // 通话中麦克风圆钮旁边的小钮、手机布局的屏幕圆钮、桌面端快捷键，以及网页端（没有桌面捕获能力时）
+    // 来源子窗里那颗「屏幕共享」按钮——最后这一处走下面的 toggleScreenSharingFromPanel。
     // 共享状态以隐藏的 #screenButton 的 .active class 为准（见 common_ui.js）。
-
-    var shareToggleButtonRegistry = [];
-    var shareToggleStateObserver = null;
-    var shareToggleObserverRetryTimer = null;
 
     function isScreenShareActive() {
         var btn = screenButton();
         return !!(btn && btn.classList.contains('active'));
     }
 
-    function injectShareToggleStyles() {
-        if (document.getElementById('neko-share-toggle-styles')) return;
-        var style = document.createElement('style');
-        style.id = 'neko-share-toggle-styles';
-        style.textContent = [
-            // 未启用：白色胶囊轨道（仿参考视频）
-            '.neko-share-toggle-btn{position:relative;isolation:isolate;overflow:visible;width:100%;box-sizing:border-box;min-height:44px;padding:10px 48px;margin:4px 0 6px;border:1px solid rgba(0,0,0,.07);border-radius:999px;background:#f4f4f7;color:var(--neko-popup-text,#333);cursor:pointer;font-size:14px;font-weight:600;pointer-events:auto;transition:color .2s ease,box-shadow .2s ease,transform .1s ease;--neko-share-wave-x:20px;--neko-share-wave-radius:148%;}',
-            '.neko-share-toggle-btn:hover{box-shadow:inset 0 0 0 1px rgba(0,0,0,.05);}',
-            '.neko-share-toggle-btn:focus-visible{outline:2px solid var(--neko-popup-accent,#44b7fe);outline-offset:2px;}',
-            '.neko-share-toggle-btn:active{transform:scale(.97);}',
-            '.neko-share-toggle-btn:disabled{opacity:.6;cursor:default;}',
-            // 未开语音会话时点击的抖动提示（明确反馈「点到了但不能用」）
-            '@keyframes nekoShareToggleNudge{0%,100%{transform:translateX(0);}25%{transform:translateX(-3px);}75%{transform:translateX(3px);}}',
-            '.neko-share-toggle-btn.is-nudged{animation:nekoShareToggleNudge .12s ease 2;}',
-            '.neko-share-toggle-btn.is-active{color:#fff;}',
-            // 蓝色波面：以未开启时滑块中心为圆心，向外扩散并填满整个胶囊。
-            '.neko-share-toggle-btn .neko-share-toggle-wave{position:absolute;inset:0;z-index:0;border-radius:inherit;background:linear-gradient(105deg,#61ccff 0%,#44b7fe 52%,#269fe8 100%);clip-path:circle(0 at var(--neko-share-wave-x) 50%);pointer-events:none;transition:clip-path .64s cubic-bezier(.4,0,.2,1);}',
-            '.neko-share-toggle-btn.is-active .neko-share-toggle-wave{clip-path:circle(var(--neko-share-wave-radius) at var(--neko-share-wave-x) 50%);}',
-            '.neko-share-toggle-btn .neko-share-toggle-label{position:relative;z-index:1;display:block;text-align:center;pointer-events:none;transition:color .2s ease;}',
-            '.neko-share-toggle-btn.is-active .neko-share-toggle-label{transition:color .2s ease .16s;}',
-            // 白色滑块：默认在左端，启用后滑到右端。
-            '.neko-share-toggle-btn .neko-share-toggle-knob{position:absolute;z-index:3;top:4px;bottom:4px;left:4px;width:32px;border-radius:10px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18);pointer-events:none;transition:left .46s cubic-bezier(.4,0,.2,1);}',
-            '.neko-share-toggle-btn.is-active .neko-share-toggle-knob{left:calc(100% - 36px);}',
-            // 四角星光：波面填满后从背景中向上浮出，SVG 轮廓参考产品给定的星型。
-            '.neko-share-toggle-btn .neko-share-toggle-sparkles{position:absolute;inset:0;z-index:2;overflow:visible;pointer-events:none;}',
-            '.neko-share-toggle-btn .neko-share-toggle-spark{position:absolute;left:var(--neko-spark-x);bottom:var(--neko-spark-y);width:var(--neko-spark-size);height:var(--neko-spark-size);opacity:0;pointer-events:none;}',
-            '.neko-share-toggle-btn .neko-share-toggle-spark svg{display:block;width:100%;height:100%;overflow:visible;}',
-            '@keyframes nekoShareSparkRise{0%{opacity:0;transform:translate3d(0,4px,0) scale(.2) rotate(0deg);}18%{opacity:1;}68%{opacity:.92;}100%{opacity:0;transform:translate3d(var(--neko-spark-drift),var(--neko-spark-rise),0) scale(.92) rotate(18deg);}}',
-            '.neko-share-toggle-btn.is-sparkling .neko-share-toggle-spark{animation:nekoShareSparkRise var(--neko-spark-duration) cubic-bezier(.16,.8,.25,1) var(--neko-spark-delay) both;}',
-            // 迷你版：嵌在「屏幕共享」设置行右侧的行内胶囊开关（未开启为灰色轨道 + 白色旋钮）
-            '.neko-share-toggle-btn.neko-share-toggle-mini{display:inline-block;width:64px;min-height:26px;height:26px;padding:0;margin:0;flex-shrink:0;align-self:center;cursor:pointer;background:#e2e2e8;border-color:rgba(0,0,0,.05);--neko-share-wave-x:12px;--neko-share-wave-radius:116%;}',
-            '.neko-share-toggle-mini .neko-share-toggle-label{display:none;}',
-            '.neko-share-toggle-mini .neko-share-toggle-knob{width:18px;top:3px;bottom:3px;left:3px;border-radius:7px;}',
-            '.neko-share-toggle-mini.is-active .neko-share-toggle-knob{left:calc(100% - 21px);}',
-            '.neko-share-toggle-btn.is-instant .neko-share-toggle-wave,.neko-share-toggle-btn.is-instant .neko-share-toggle-label,.neko-share-toggle-btn.is-instant .neko-share-toggle-knob{transition:none!important;}',
-            '@media (prefers-reduced-motion:reduce){.neko-share-toggle-btn .neko-share-toggle-wave,.neko-share-toggle-btn .neko-share-toggle-label,.neko-share-toggle-btn .neko-share-toggle-knob{transition:none!important;}.neko-share-toggle-btn.is-sparkling .neko-share-toggle-spark{animation:none!important;}}',
-            '.neko-share-toggle-btn.is-busy{opacity:.6;cursor:default;}'
-        ].join('\n');
-        document.head.appendChild(style);
-    }
+    var panelShareBusy = false;
+    var panelShareCancelBusy = false;
+    var panelShareGeneration = 0;
 
-    var SHARE_WAVE_FILL_MS = 640;
-    var SHARE_SPARKLE_LIFETIME_MS = 1200;
-    var SHARE_SPARKLE_CONFIGS = [
-        { x: '8%', y: '4px', size: '8px', drift: '-4px', rise: '-21px', delay: '0ms', duration: '760ms' },
-        { x: '28%', y: '10px', size: '6px', drift: '1px', rise: '-28px', delay: '110ms', duration: '800ms' },
-        { x: '48%', y: '3px', size: '10px', drift: '-2px', rise: '-24px', delay: '40ms', duration: '820ms' },
-        { x: '68%', y: '7px', size: '7px', drift: '3px', rise: '-30px', delay: '150ms', duration: '780ms' },
-        { x: '88%', y: '4px', size: '9px', drift: '1px', rise: '-22px', delay: '80ms', duration: '840ms' }
-    ];
-
-    function createShareSparkleLayer() {
-        var layer = document.createElement('span');
-        layer.className = 'neko-share-toggle-sparkles';
-        layer.setAttribute('aria-hidden', 'true');
-
-        SHARE_SPARKLE_CONFIGS.forEach(function (config) {
-            var sparkle = document.createElement('span');
-            sparkle.className = 'neko-share-toggle-spark';
-            sparkle.style.setProperty('--neko-spark-x', config.x);
-            sparkle.style.setProperty('--neko-spark-y', config.y);
-            sparkle.style.setProperty('--neko-spark-size', config.size);
-            sparkle.style.setProperty('--neko-spark-drift', config.drift);
-            sparkle.style.setProperty('--neko-spark-rise', config.rise);
-            sparkle.style.setProperty('--neko-spark-delay', config.delay);
-            sparkle.style.setProperty('--neko-spark-duration', config.duration);
-
-            var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('viewBox', '0 0 24 24');
-            var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            path.setAttribute('d', 'M12 1.5C13.6 7.9 16.1 10.4 22.5 12C16.1 13.6 13.6 16.1 12 22.5C10.4 16.1 7.9 13.6 1.5 12C7.9 10.4 10.4 7.9 12 1.5Z');
-            path.setAttribute('fill', 'rgba(255,255,255,0.96)');
-            path.setAttribute('stroke', '#00aeef');
-            path.setAttribute('stroke-width', '0.9');
-            path.setAttribute('stroke-linejoin', 'round');
-            path.setAttribute('vector-effect', 'non-scaling-stroke');
-            svg.appendChild(path);
-            sparkle.appendChild(svg);
-            layer.appendChild(sparkle);
-        });
-
-        return layer;
-    }
-
-    function createShareWaveFx(button) {
-        var sparkleStartTimer = null;
-        var sparkleCleanupTimer = null;
-
-        function prefersReducedMotion() {
-            return typeof window.matchMedia === 'function'
-                && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        }
-
-        function stopSparkles() {
-            if (sparkleStartTimer) { clearTimeout(sparkleStartTimer); sparkleStartTimer = null; }
-            if (sparkleCleanupTimer) { clearTimeout(sparkleCleanupTimer); sparkleCleanupTimer = null; }
-            button.classList.remove('is-sparkling');
-        }
-
-        function startSparkles() {
-            sparkleStartTimer = null;
-            if (!button.isConnected || !button._nekoShareActive || prefersReducedMotion()) return;
-            button.classList.remove('is-sparkling');
-            void button.offsetWidth;
-            button.classList.add('is-sparkling');
-            sparkleCleanupTimer = setTimeout(function () {
-                sparkleCleanupTimer = null;
-                button.classList.remove('is-sparkling');
-            }, SHARE_SPARKLE_LIFETIME_MS);
-        }
-
-        function setActiveClass(active, instant) {
-            if (instant) button.classList.add('is-instant');
-            button.classList.toggle('is-active', active);
-            if (instant) {
-                void button.offsetWidth;
-                button.classList.remove('is-instant');
-            }
-        }
-
-        return {
-            activate: function (instant) {
-                stopSparkles();
-                setActiveClass(true, instant);
-                if (!instant && !prefersReducedMotion()) {
-                    sparkleStartTimer = setTimeout(startSparkles, SHARE_WAVE_FILL_MS);
+    // 来源子窗里那颗按钮的点击：正在启动就取消，正在共享就停止，没在共享就开始（不在语音通话中时只弹提示）。
+    // 要在点击的同一拍里调用：浏览器自己的选择框需要这一下点击的手势
+    async function toggleScreenSharingFromPanel() {
+        var startPending = typeof window.isScreenSharingStartPending === 'function'
+            && window.isScreenSharingStartPending();
+        if (startPending && typeof window.stopScreenSharing === 'function') {
+            if (panelShareCancelBusy) return;
+            var cancelGeneration = ++panelShareGeneration;
+            panelShareCancelBusy = true;
+            panelShareBusy = true;
+            try {
+                await window.stopScreenSharing();
+            } catch (e) {
+                console.warn('[屏幕共享] 取消待处理启动失败:', e);
+            } finally {
+                // 被取消的浏览器选择框可能在新的一次启动之后才落定，旧的这一次不能清掉新一次的状态
+                if (panelShareGeneration === cancelGeneration) {
+                    panelShareCancelBusy = false;
+                    panelShareBusy = false;
                 }
-            },
-            deactivate: function (instant) {
-                stopSparkles();
-                setActiveClass(false, instant);
-            },
-            cleanup: stopSparkles
-        };
-    }
-
-    function pruneShareToggleButtons() {
-        var connectedButtons = [];
-        shareToggleButtonRegistry.forEach(function (btn) {
-            if (btn.isConnected) {
-                connectedButtons.push(btn);
-            } else if (typeof btn._nekoShareFxCleanup === 'function') {
-                btn._nekoShareFxCleanup();
-            }
-        });
-        shareToggleButtonRegistry = connectedButtons;
-    }
-
-    function syncShareToggleButtons(instant) {
-        pruneShareToggleButtons();
-        var active = isScreenShareActive();
-        shareToggleButtonRegistry.forEach(function (btn) {
-            if (typeof btn._nekoSetShareActive === 'function') btn._nekoSetShareActive(active, !!instant);
-        });
-    }
-
-    function ensureShareToggleStateObserver() {
-        if (shareToggleStateObserver) return;
-        var target = screenButton();
-        if (!target) {
-            if (!shareToggleObserverRetryTimer) {
-                shareToggleObserverRetryTimer = setTimeout(function () {
-                    shareToggleObserverRetryTimer = null;
-                    ensureShareToggleStateObserver();
-                }, 500);
             }
             return;
         }
-        shareToggleStateObserver = new MutationObserver(function () { syncShareToggleButtons(false); });
-        shareToggleStateObserver.observe(target, { attributes: true, attributeFilter: ['class'] });
-    }
-
-    function createScreenShareToggleButton(options) {
-        injectShareToggleStyles();
-        ensureShareToggleStateObserver();
-
-        var mini = !!(options && options.mini);
-        // The control is a sibling of the action trigger in the shared row, so
-        // it can use native button semantics without nesting interactive UI.
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'neko-share-toggle-btn' + (mini ? ' neko-share-toggle-mini' : '');
-        button.setAttribute('aria-busy', 'false');
-        button.dataset.nekoScreenShareAction = 'toggle';
-
-        var wave = document.createElement('span');
-        wave.className = 'neko-share-toggle-wave';
-        wave.setAttribute('aria-hidden', 'true');
-
-        var label = document.createElement('span');
-        label.className = 'neko-share-toggle-label';
-
-        var sparkles = createShareSparkleLayer();
-
-        var knob = document.createElement('span');
-        knob.className = 'neko-share-toggle-knob';
-        knob.setAttribute('aria-hidden', 'true');
-
-        button.appendChild(wave);
-        button.appendChild(label);
-        button.appendChild(sparkles);
-        button.appendChild(knob);
-
-        function shareLabel() { return window.t ? window.t('buttons.screenShare') : 'Screen Share'; }
-        function stopLabel() { return window.t ? window.t('voiceControl.stopShare') : 'Stop Sharing'; }
-
-        var waveFx = createShareWaveFx(button);
-        button._nekoShareFxCleanup = waveFx.cleanup;
-        button._nekoSetShareActive = function (active, instant) {
-            var accessibleLabel = active ? stopLabel() : shareLabel();
-            label.textContent = accessibleLabel;
-            button.title = accessibleLabel;
-            button.setAttribute('aria-label', accessibleLabel);
-            button.setAttribute('aria-pressed', active ? 'true' : 'false');
-            if (button._nekoShareActive === active) return;
-            button._nekoShareActive = active;
-            if (active) {
-                waveFx.activate(!!instant);
-            } else {
-                waveFx.deactivate(!!instant);
-            }
-        };
-
-        var shareToggleOperationGeneration = 0;
-
-        function setShareToggleBusy(busy) {
-            button._nekoShareBusy = busy;
-            if (busy) {
-                button.classList.add('is-busy');
-                button.setAttribute('aria-busy', 'true');
-            } else {
-                button.classList.remove('is-busy');
-                button.setAttribute('aria-busy', 'false');
-            }
-        }
-
-        function finishShareToggleOperation(generation) {
-            // A cancelled browser picker can settle after a replacement start.
-            // Its old finally must not clear the replacement operation's state.
-            if (shareToggleOperationGeneration !== generation) return;
-            setShareToggleBusy(false);
-            syncShareToggleButtons(false);
-        }
-
-        async function handleToggleClick(event) {
-            event.stopPropagation();
-            var startPending = typeof window.isScreenSharingStartPending === 'function'
-                && window.isScreenSharingStartPending();
-            if (startPending && typeof window.stopScreenSharing === 'function') {
-                if (button._nekoShareCancelBusy) return;
-                var cancelGeneration = ++shareToggleOperationGeneration;
-                button._nekoShareCancelBusy = true;
-                setShareToggleBusy(true);
-                try {
-                    await window.stopScreenSharing();
-                } catch (e) {
-                    console.warn('[屏幕共享开关] 取消待处理启动失败:', e);
-                } finally {
-                    if (shareToggleOperationGeneration === cancelGeneration) {
-                        button._nekoShareCancelBusy = false;
+        if (panelShareBusy) return;
+        var active = isScreenShareActive();
+        console.log('[屏幕共享] 点击, 当前状态:', active ? '共享中' : '未共享', ', 语音会话:', !!window.isRecording);
+        var operationGeneration = ++panelShareGeneration;
+        panelShareBusy = true;
+        try {
+            if (active && typeof window.stopScreenSharing === 'function') {
+                await window.stopScreenSharing();
+            } else if (!active && typeof window.startScreenSharing === 'function') {
+                if (!window.isRecording) {
+                    if (typeof window.showStatusToast === 'function') {
+                        window.showStatusToast(
+                            window.t ? window.t('app.screenShareRequiresVoice') : '屏幕分享仅用于音视频通话',
+                            3000
+                        );
                     }
-                    finishShareToggleOperation(cancelGeneration);
+                    return;
                 }
-                return;
+                await window.startScreenSharing();
             }
-            if (button._nekoShareBusy) return;
-            var active = isScreenShareActive();
-            console.log('[屏幕共享开关] 点击, 当前状态:', active ? '共享中' : '未共享', ', 语音会话:', !!window.isRecording);
-            var operationGeneration = ++shareToggleOperationGeneration;
-            setShareToggleBusy(true);
-            try {
-                if (active && typeof window.stopScreenSharing === 'function') {
-                    await window.stopScreenSharing();
-                } else if (!active && typeof window.startScreenSharing === 'function') {
-                    if (!window.isRecording) {
-                        // 抖动提示 + Toast，明确告知需要先开语音会话
-                        button.classList.remove('is-nudged');
-                        void button.offsetWidth;
-                        button.classList.add('is-nudged');
-                        setTimeout(function () { button.classList.remove('is-nudged'); }, 300);
-                        if (typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(
-                                window.t ? window.t('app.screenShareRequiresVoice') : '屏幕分享仅用于音视频通话',
-                                3000
-                            );
-                        }
-                        return;
-                    }
-                    await window.startScreenSharing();
-                }
-            } finally {
-                finishShareToggleOperation(operationGeneration);
-            }
+        } finally {
+            if (panelShareGeneration === operationGeneration) panelShareBusy = false;
         }
-
-        button.addEventListener('click', handleToggleClick);
-
-        pruneShareToggleButtons();
-        shareToggleButtonRegistry.push(button);
-        // 每次重新显示（弹窗重渲染）时，若共享处于开启状态则重播一次开启动画；未开启则直接落位
-        button._nekoSetShareActive(isScreenShareActive(), !isScreenShareActive());
-        return button;
     }
 
     // ======================== 游戏语音 STT Gate ========================
@@ -3390,6 +3135,7 @@
     window.loadSelectedMicrophone = loadSelectedMicrophone;
     window.saveSelectedMicrophone = saveSelectedMicrophone;
     window.saveMicGainSetting = saveMicGainSetting;
+    window.saveNoiseReductionSetting = saveNoiseReductionSetting;
     window.loadMicGainSetting = loadMicGainSetting;
     window.formatGainDisplay = formatGainDisplay;
     window.sampleMicVolumeLevel = sampleMicVolumeLevel;
@@ -3539,62 +3285,10 @@
             '#vrm-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#mmd-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#pngtuber-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
-            '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}',
-            '.neko-mic-popup-scroll{scrollbar-width:none;-ms-overflow-style:none;}',
-            '.neko-mic-popup-scrollbar-thumb{position:absolute;right:3px;top:0;width:4px;min-height:18px;border-radius:999px;background:rgba(128,128,128,0.55);opacity:0;transition:opacity 120ms ease;pointer-events:none;z-index:2;}',
-            '.neko-mic-popup-scrollbar-thumb.is-visible{opacity:1;}'
+            // 左栏不写 scrollbar-width: none：写了样式库就当成「不要滚动条」、不画浮动滑块；它的滚动条是样式库的浮动滚动条
+            '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}'
         ].join('');
         document.head.appendChild(style);
-    }
-
-    function attachTransientMicPopupScrollbar(scrollNode, hostNode) {
-        var thumb = document.createElement('div');
-        thumb.className = 'neko-mic-popup-scrollbar-thumb';
-        hostNode.appendChild(thumb);
-        var hideTimer = null;
-        var frameId = null;
-        var updateThumb = function () {
-            frameId = null;
-            var maxScroll = Math.max(0, scrollNode.scrollHeight - scrollNode.clientHeight);
-            if (maxScroll <= 0) {
-                thumb.classList.remove('is-visible');
-                return;
-            }
-            var scrollRect = scrollNode.getBoundingClientRect();
-            var hostRect = hostNode.getBoundingClientRect();
-            var trackTop = scrollRect.top - hostRect.top;
-            var trackHeight = scrollNode.clientHeight;
-            var thumbHeight = Math.max(18, Math.round((scrollNode.clientHeight / scrollNode.scrollHeight) * trackHeight));
-            var thumbTop = trackTop + Math.round((scrollNode.scrollTop / maxScroll) * Math.max(0, trackHeight - thumbHeight));
-            thumb.style.height = thumbHeight + 'px';
-            thumb.style.transform = 'translateY(' + thumbTop + 'px)';
-        };
-        var showScrollbar = function () {
-            thumb.classList.add('is-visible');
-            if (!frameId) frameId = window.requestAnimationFrame(updateThumb);
-            if (hideTimer) window.clearTimeout(hideTimer);
-            hideTimer = window.setTimeout(function () {
-                thumb.classList.remove('is-visible');
-                hideTimer = null;
-            }, 850);
-        };
-        scrollNode.addEventListener('scroll', showScrollbar, { passive: true });
-        scrollNode.addEventListener('wheel', showScrollbar, { passive: true });
-        scrollNode.addEventListener('touchmove', showScrollbar, { passive: true });
-        return function cleanupTransientMicPopupScrollbar() {
-            if (hideTimer) {
-                window.clearTimeout(hideTimer);
-                hideTimer = null;
-            }
-            if (frameId) {
-                window.cancelAnimationFrame(frameId);
-                frameId = null;
-            }
-            scrollNode.removeEventListener('scroll', showScrollbar);
-            scrollNode.removeEventListener('wheel', showScrollbar);
-            scrollNode.removeEventListener('touchmove', showScrollbar);
-            if (thumb.parentNode) thumb.parentNode.removeChild(thumb);
-        };
     }
 
     async function enumerateAndCacheMediaDevices() {
@@ -3677,12 +3371,79 @@
         });
     }
 
+    // ======================== 语音识别偏好：改了以后要做的两件事 ========================
+    // 独立语音识别、智能资源优化、本地语音识别的界面在设置窗口的「语音」分区（static/avatar/avatar-ui-menu.js）。
+    // 语音面板里不放这几项。改这几项时要做的几件事留在这里，界面调它们：
+    //   persistVoiceSettingChange()   先存本地，再把「同步到服务器」那一步的 Promise 挂出来，开语音会话前会等它
+    //   markVoiceSettingsPending()    记下「要到下一次语音会话才生效」；通话进行中改的，顺带记下这通电话实际走的是哪条识别
+    //   settleVoiceSettingsPending()  下一次语音会话开始了：之前记的「待生效」到此为止
+    function persistVoiceSettingChange() {
+        if (
+            !window.appSettings
+            || typeof window.appSettings.saveSettings !== 'function'
+        ) return;
+        if (typeof window.appSettings.syncSettingsToServer !== 'function') {
+            window.appSettings.saveSettings();
+            return;
+        }
+        // Preserve the existing session-start ownership fence: persist
+        // locally now, then expose the serialized server sync promise
+        // for ensureWebSocketOpen() to await before start_session.
+        window.appSettings.saveSettings({ skipServerSync: true });
+        var syncPromise = Promise.resolve(
+            window.appSettings.syncSettingsToServer({ userInitiated: true })
+        )
+            .catch(function () {
+                // syncSettingsToServer owns failure reporting.
+            })
+            .then(function () {
+                if (S.pendingSettingsSyncPromise === syncPromise) {
+                    S.pendingSettingsSyncPromise = null;
+                }
+            });
+        S.pendingSettingsSyncPromise = syncPromise;
+    }
+
+    function markVoiceSettingsPending(activeRouteSnapshot) {
+        var targetEpoch = (Number(S.voiceSessionStartEpoch) || 0) + 1;
+        if (
+            activeRouteSnapshot !== undefined
+            && (
+                S.voiceSettingsPendingUntilEpoch !== targetEpoch
+                || S.pendingVoiceRouteIndependentAsr === null
+            )
+        ) {
+            S.pendingVoiceRouteIndependentAsr = activeRouteSnapshot;
+        }
+        S.voiceSettingsPendingUntilEpoch = targetEpoch;
+    }
+
+    function settleVoiceSettingsPending() {
+        if (
+            S.voiceSettingsPendingUntilEpoch === null
+            || (Number(S.voiceSessionStartEpoch) || 0)
+                < S.voiceSettingsPendingUntilEpoch
+        ) return false;
+        S.voiceSettingsPendingUntilEpoch = null;
+        S.pendingVoiceRouteIndependentAsr = null;
+        return true;
+    }
+
+    window.addEventListener('neko:voice-session-started', function () {
+        // 界面（设置窗口）靠这个事件重画「下次语音通话生效」那句
+        if (settleVoiceSettingsPending()) {
+            window.dispatchEvent(new CustomEvent('neko:voice-settings-pending-changed'));
+        }
+    });
+    window.persistVoiceSettingChange = persistVoiceSettingChange;
+    window.markVoiceSettingsPending = markVoiceSettingsPending;
+    window.settleVoiceSettingsPending = settleVoiceSettingsPending;
+
     /** 为浮动弹出框渲染麦克风列表 */
     window.renderFloatingMicList = async function (popupArg) {
         var micPopup = popupArg || findDisplayedMicPopup();
         if (!micPopup) return false;
         var renderGeneration = ++voiceRecognitionPopoverRenderGeneration;
-        var coreApiCapabilityRefreshedAt = 0;
         if (disposeVoiceRecognitionPopover) {
             var previousDispose = disposeVoiceRecognitionPopover;
             disposeVoiceRecognitionPopover = null;
@@ -3698,7 +3459,6 @@
 
         try {
             if (typeof window.refreshCoreApiCapability === 'function') {
-                coreApiCapabilityRefreshedAt = Date.now();
                 // Capability is tri-state and null is deliberately fail-open.
                 // Refresh in the background so a slow config endpoint can
                 // never hold the microphone device list hostage; the helper's
@@ -3738,10 +3498,6 @@
                 renderGeneration !== voiceRecognitionPopoverRenderGeneration
                 || !isPopupAvailable()
             ) return false;
-if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
-                micPopup.__nekoMicScrollbarCleanup();
-                micPopup.__nekoMicScrollbarCleanup = null;
-            }
             micPopup.innerHTML = '';
 
             var hasMicrophoneDevices = audioInputs.length > 0;
@@ -3750,7 +3506,9 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var leftColumn = document.createElement('div');
             leftColumn.className = 'neko-mic-popup-scroll';
             Object.assign(leftColumn.style, { flex: '0 0 100%', width: '100%', minWidth: '0', minHeight: '0', maxWidth: '100%', display: 'flex', flexDirection: 'column', overflowY: 'auto' });
-            micPopup.__nekoMicScrollbarCleanup = attachTransientMicPopupScrollbar(leftColumn, micPopup);
+            // 滚动条是样式库的浮动滚动条（加载了样式库就自动生效）：鼠标在这一栏里时贴着它的右边出来，能拖、跟主题走
+            // 面板比内容矮时，底部出渐隐和小三角，提示下面还有（通用组件，滚到底自动消失）
+            window.NekoUI.attachScrollHint(leftColumn);
 
             if (micPopup.id) {
                 document.querySelectorAll('[data-neko-sidepanel-owner="' + micPopup.id + '"].neko-mic-subwindow').forEach(function (panel) {
@@ -3758,665 +3516,132 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 });
             }
 
-            // ===== 左栏 1. 扬声器音量 =====
+            // ===== 左栏 1. 她的音量 =====
+            // 静音按钮、滑块、数值是通用的音量控件（NekoUI.createVolume），读写走 window.appVolume.voice：
+            // 和快捷面板、设置窗口里那两条是同一份数据，谁改了另外两处跟着变。
             var speakerContainer = document.createElement('div');
             speakerContainer.className = 'speaker-volume-container';
             speakerContainer.style.padding = '8px 12px';
 
+            // 名字、喇叭、数值在一行上：几段字按基线对齐，喇叭的中线对着名字的中线（样式库的 .nk-textline）
             var speakerHeader = document.createElement('div');
-            Object.assign(speakerHeader.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' });
+            speakerHeader.className = 'nk-textline';
+            Object.assign(speakerHeader.style, { gap: '4px', marginBottom: '8px' });
 
             var speakerLabel = document.createElement('span');
-            speakerLabel.textContent = window.t ? window.t('speaker.volumeLabel') : '扬声器音量';
+            speakerLabel.textContent = window.t ? window.t('speaker.volumeLabel') : '她的音量';
             speakerLabel.setAttribute('data-i18n', 'speaker.volumeLabel');
             Object.assign(speakerLabel.style, { fontSize: '13px', color: 'var(--neko-popup-text)', fontWeight: '500' });
 
-            var speakerValue = document.createElement('span');
-            speakerValue.id = 'speaker-volume-value';
-            speakerValue.textContent = S.speakerVolume + '%';
-            Object.assign(speakerValue.style, { fontSize: '12px', color: '#4f8cff', fontWeight: '500' });
+            // 播放模块没加载的页面（只有测试用的空壳页）：直接读写页面状态，不保存
+            var speakerVolumeSource = (window.appVolume && window.appVolume.voice) || {
+                max: C.MAX_SPEAKER_VOLUME, base: C.DEFAULT_SPEAKER_VOLUME, knee: C.SPEAKER_VOLUME_KNEE_RATIO,
+                get: function () { return S.speakerVolume; },
+                preview: function (volume) { S.speakerVolume = volume; },
+                commit: function (volume) { S.speakerVolume = volume; },
+                isMuted: function () { return S.speakerMuted === true; },
+                setMuted: function (muted) { S.speakerMuted = muted === true; }
+            };
+            var speakerVolumeControl = window.NekoUI.createVolume({
+                source: speakerVolumeSource,
+                id: 'speaker-volume-slider',
+                valueId: 'speaker-volume-value',
+                ariaLabelKey: 'speaker.volumeLabel', ariaLabel: '她的音量'
+            });
+            var speakerSlider = speakerVolumeControl.slider;
+            Object.assign(speakerSlider.style, { position: 'relative', zIndex: '2' });
 
+            // 喇叭紧跟在名字后面（它是「她的音量」的开关），数值照旧靠右，和下面「麦克风增益」的数值对齐。
+            // 喇叭不悬在名字和数值中间：两头都不靠，看着不属于任何一边。
+            speakerVolumeControl.button.style.marginLeft = '-3px';
+            speakerVolumeControl.value.style.marginLeft = 'auto';
             speakerHeader.appendChild(speakerLabel);
-            speakerHeader.appendChild(speakerValue);
+            speakerHeader.appendChild(speakerVolumeControl.button);
+            speakerHeader.appendChild(speakerVolumeControl.value);
             speakerContainer.appendChild(speakerHeader);
 
-            // 非线性轨道：thumb 位置走 0..SPEAKER_SLIDER_TRACK_MAX（千分比精度），
-            // 经膝点映射成 0-200% 音量，使常规的 0-100% 占满轨道前 3/4、100% 落在锚点处。
-            var SPEAKER_SLIDER_TRACK_MAX = 1000;
-            // Matches Chromium/Electron's native range thumb; the anchor tick is cosmetic.
-            var SPEAKER_SLIDER_THUMB_SIZE = 16;
-            var SPEAKER_VOLUME_SNAP_RADIUS = 1;
-            var SPEAKER_VOLUME_NORMAL_COLOR = '#4f8cff';
-            var SPEAKER_VOLUME_BOOST_COLOR = '#ff9f43';
-
-            function speakerTrackPosFromVolume(vol) {
-                return Math.round(window.appUtils.valueToKneeTrack(
-                    vol, C.DEFAULT_SPEAKER_VOLUME, C.MAX_SPEAKER_VOLUME, C.SPEAKER_VOLUME_KNEE_RATIO
-                ) * SPEAKER_SLIDER_TRACK_MAX);
-            }
-            function speakerVolumeFromTrackPos(pos) {
-                return Math.round(window.appUtils.kneeTrackToValue(
-                    pos / SPEAKER_SLIDER_TRACK_MAX, C.DEFAULT_SPEAKER_VOLUME, C.MAX_SPEAKER_VOLUME, C.SPEAKER_VOLUME_KNEE_RATIO
-                ));
-            }
-            var speakerVolumeAnchorTrackPos = speakerTrackPosFromVolume(C.DEFAULT_SPEAKER_VOLUME);
-            var speakerSliderPointerActive = false;
-            var speakerSliderHadPointerInput = false;
-            function speakerThumbAlignedLeft(trackPos) {
-                var ratio = trackPos / SPEAKER_SLIDER_TRACK_MAX;
-                var halfThumb = SPEAKER_SLIDER_THUMB_SIZE / 2;
-                var thumbOffsetPx = halfThumb * (1 - 2 * ratio);
-                return 'calc(' + (ratio * 100) + '% + ' + thumbOffsetPx.toFixed(2) + 'px)';
-            }
-            function snapSpeakerTrackPos(pos) {
-                return Math.abs(speakerVolumeFromTrackPos(pos) - C.DEFAULT_SPEAKER_VOLUME) <= SPEAKER_VOLUME_SNAP_RADIUS
-                    ? speakerVolumeAnchorTrackPos
-                    : pos;
-            }
-            function applySpeakerTrackPos(trackPos) {
-                var newVol = speakerVolumeFromTrackPos(trackPos);
-                S.speakerVolume = newVol;
-                applySpeakerVolumeVisual(newVol);
-                if (S.speakerGainNode) {
-                    S.speakerGainNode.gain.setTargetAtTime(newVol / 100, S.speakerGainNode.context.currentTime, 0.05);
-                }
-            }
-
-            var speakerSlider = document.createElement('input');
-            speakerSlider.type = 'range';
-            speakerSlider.id = 'speaker-volume-slider';
-            speakerSlider.min = '0';
-            speakerSlider.max = String(SPEAKER_SLIDER_TRACK_MAX);
-            speakerSlider.step = '1';
-            speakerSlider.value = String(speakerTrackPosFromVolume(S.speakerVolume));
-            Object.assign(speakerSlider.style, { width: '100%', height: '6px', borderRadius: '3px', cursor: 'pointer', accentColor: SPEAKER_VOLUME_NORMAL_COLOR, position: 'relative', zIndex: '2', margin: '0' });
-
-            // 超过标准音量（>100%）时数值与轨道染暖色，把增强区从常规区里区分出来
-            function applySpeakerVolumeVisual(vol) {
-                var color = vol > C.DEFAULT_SPEAKER_VOLUME ? SPEAKER_VOLUME_BOOST_COLOR : SPEAKER_VOLUME_NORMAL_COLOR;
-                speakerValue.textContent = vol + '%';
-                speakerValue.style.color = color;
-                speakerSlider.style.accentColor = color;
-            }
-            applySpeakerVolumeVisual(S.speakerVolume);
-
-            speakerSlider.addEventListener('pointerdown', function () {
-                speakerSliderPointerActive = true;
-                speakerSliderHadPointerInput = true;
-            });
-            speakerSlider.addEventListener('pointerup', function () {
-                speakerSliderPointerActive = false;
-            });
-            speakerSlider.addEventListener('pointercancel', function () {
-                speakerSliderPointerActive = false;
-            });
-            speakerSlider.addEventListener('input', function (e) {
-                var trackPos = parseInt(e.target.value, 10);
-                if (isNaN(trackPos)) return;
-                if (speakerSliderPointerActive) {
-                    var snappedTrackPos = snapSpeakerTrackPos(trackPos);
-                    if (snappedTrackPos !== trackPos) {
-                        trackPos = snappedTrackPos;
-                        speakerSlider.value = String(snappedTrackPos);
-                    }
-                }
-                applySpeakerTrackPos(trackPos);
-            });
-            speakerSlider.addEventListener('change', function (e) {
-                var trackPos = parseInt(e.target.value, 10);
-                if (!isNaN(trackPos) && speakerSliderHadPointerInput) {
-                    var snappedTrackPos = snapSpeakerTrackPos(trackPos);
-                    if (snappedTrackPos !== trackPos) {
-                        speakerSlider.value = String(snappedTrackPos);
-                        applySpeakerTrackPos(snappedTrackPos);
-                    }
-                }
-                speakerSliderHadPointerInput = false;
-                if (typeof window.saveSpeakerVolumeSetting === 'function') window.saveSpeakerVolumeSetting();
-            });
-
-            // 用相对定位容器在轨道 75% 处画一条 100% 标准锚点，告诉用户「这条线以上是增强」
+            // 轨道 3/4 处画一条 100% 的刻度，告诉用户「这条线以上是增强」。
+            // 通用滑块（.nk-slider）的滑钮是 18px：刻度按滑钮走到那里时的中心对齐
+            var SPEAKER_SLIDER_THUMB_SIZE = 18;
             var speakerSliderWrap = document.createElement('div');
             Object.assign(speakerSliderWrap.style, { position: 'relative', width: '100%', height: '18px', display: 'flex', alignItems: 'center' });
-            var speakerAnchorTick = document.createElement('div');
-            Object.assign(speakerAnchorTick.style, {
-                position: 'absolute', left: speakerThumbAlignedLeft(speakerVolumeAnchorTrackPos), top: '0', bottom: '0',
-                width: '2px', transform: 'translateX(-50%)',
-                backgroundColor: 'var(--neko-popup-text-sub)', opacity: '0.28', borderRadius: '1px', pointerEvents: 'none', zIndex: '0'
-            });
             speakerSliderWrap.appendChild(speakerSlider);
-            speakerSliderWrap.appendChild(speakerAnchorTick);
+            if (speakerVolumeControl.anchor !== null) {
+                var speakerAnchorRatio = speakerVolumeControl.anchor;
+                var speakerAnchorOffsetPx = (SPEAKER_SLIDER_THUMB_SIZE / 2) * (1 - 2 * speakerAnchorRatio);
+                var speakerAnchorTick = document.createElement('div');
+                Object.assign(speakerAnchorTick.style, {
+                    position: 'absolute',
+                    left: 'calc(' + (speakerAnchorRatio * 100) + '% + ' + speakerAnchorOffsetPx.toFixed(2) + 'px)',
+                    top: '0', bottom: '0',
+                    width: '2px', transform: 'translateX(-50%)',
+                    backgroundColor: 'var(--neko-popup-text-sub)', opacity: '0.28', borderRadius: '1px', pointerEvents: 'none', zIndex: '0'
+                });
+                speakerSliderWrap.appendChild(speakerAnchorTick);
+            }
             speakerContainer.appendChild(speakerSliderWrap);
 
-            var speakerHint = document.createElement('div');
-            speakerHint.textContent = window.t ? window.t('speaker.volumeHint') : '调节AI语音的播放音量';
-            speakerHint.setAttribute('data-i18n', 'speaker.volumeHint');
-            Object.assign(speakerHint.style, { fontSize: '11px', color: 'var(--neko-popup-text-sub)', marginTop: '6px' });
-            speakerContainer.appendChild(speakerHint);
+            // 名字已经说清了这条滑块是什么，下面不放说明
             leftColumn.appendChild(speakerContainer);
 
             // ===== 左栏 1.2. 空间音频开关（多屏立体声 + 距离衰减）=====
+            // 小开关：一个勾选格（名字和说明都在格里，整格可点）
             var spatialContainer = document.createElement('div');
-            spatialContainer.style.padding = '8px 12px';
-
-            var spatialRow = document.createElement('div');
-            Object.assign(spatialRow.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'center' });
-
-            var spatialLabel = document.createElement('span');
-            spatialLabel.textContent = window.t ? window.t('speaker.spatialAudioLabel') : '空间音频';
-            spatialLabel.setAttribute('data-i18n', 'speaker.spatialAudioLabel');
-            Object.assign(spatialLabel.style, { fontSize: '13px', color: 'var(--neko-popup-text)', fontWeight: '500' });
+            spatialContainer.className = 'neko-voice-check-block';
+            spatialContainer.style.padding = '4px 2px';
 
             var spatialEnabled = (window.appSpatialAudio && typeof window.appSpatialAudio.getEnabled === 'function')
                 ? window.appSpatialAudio.getEnabled()
                 : !!S.spatialAudioEnabled;
 
-            var spatialToggle = document.createElement('label');
-            Object.assign(spatialToggle.style, { position: 'relative', display: 'inline-block', width: '36px', height: '20px', flexShrink: '0' });
-            var spatialInput = document.createElement('input');
-            spatialInput.type = 'checkbox';
-            spatialInput.checked = spatialEnabled;
-            Object.assign(spatialInput.style, { opacity: '0', width: '0', height: '0' });
-            var spatialSliderEl = document.createElement('span');
-            Object.assign(spatialSliderEl.style, { position: 'absolute', cursor: 'pointer', top: '0', left: '0', right: '0', bottom: '0', backgroundColor: spatialEnabled ? '#4f8cff' : '#ccc', borderRadius: '10px', transition: 'background-color 0.2s' });
-            var spatialKnob = document.createElement('span');
-            Object.assign(spatialKnob.style, { position: 'absolute', content: '""', height: '16px', width: '16px', left: spatialEnabled ? '18px' : '2px', bottom: '2px', backgroundColor: 'white', borderRadius: '50%', transition: 'left 0.2s' });
-            spatialSliderEl.appendChild(spatialKnob);
-            spatialToggle.appendChild(spatialInput);
-            spatialToggle.appendChild(spatialSliderEl);
-
-            spatialInput.addEventListener('change', function () {
-                var on = spatialInput.checked;
-                spatialSliderEl.style.backgroundColor = on ? '#4f8cff' : '#ccc';
-                spatialKnob.style.left = on ? '18px' : '2px';
+            var spatialToggle = createVoiceSettingCheck(spatialEnabled, function (on) {
                 if (window.appSpatialAudio && typeof window.appSpatialAudio.setEnabled === 'function') {
                     window.appSpatialAudio.setEnabled(on);
                 } else {
                     S.spatialAudioEnabled = on;
                 }
-            });
-
-            spatialRow.appendChild(spatialLabel);
-            spatialRow.appendChild(spatialToggle);
-            spatialContainer.appendChild(spatialRow);
-
-            var spatialHint = document.createElement('div');
-            spatialHint.textContent = window.t ? window.t('speaker.spatialAudioHint') : '根据猫娘窗口相对主屏的位置做立体声与距离衰减';
-            spatialHint.setAttribute('data-i18n', 'speaker.spatialAudioHint');
-            Object.assign(spatialHint.style, { fontSize: '11px', color: 'var(--neko-popup-text-sub)', marginTop: '6px' });
-            spatialContainer.appendChild(spatialHint);
+            }, 'speaker.spatialAudioLabel', '空间音频', 'speaker.spatialAudioHint', '声音跟着她在屏幕上的位置走');
+            spatialContainer.appendChild(spatialToggle.element);
             leftColumn.appendChild(spatialContainer);
 
-            // 分隔线
-            var sep1 = document.createElement('div');
-            Object.assign(sep1.style, { height: '1px', backgroundColor: 'var(--neko-popup-separator)', margin: '8px 0' });
-            leftColumn.appendChild(sep1);
-
-            // Voice recognition uses the same main-action/subwindow pipeline as
-            // screen sharing and microphone selection. The trigger is assembled
-            // with those actions after the shared helpers are defined below.
-            var asrSummary = null;
-
-            function createVoiceSettingToggle(checked, onChange) {
-                var focusStyle = document.getElementById(
-                    'neko-voice-setting-toggle-focus-style'
-                );
-                if (!focusStyle) {
-                    focusStyle = document.createElement('style');
-                    focusStyle.id = 'neko-voice-setting-toggle-focus-style';
-                    focusStyle.textContent = [
-                        '.neko-voice-setting-toggle-input:focus-visible',
-                        '+ .neko-voice-setting-toggle-slider{',
-                        'box-shadow:0 0 0 2px #4f8cff;',
-                        '}'
-                    ].join('');
-                    document.head.appendChild(focusStyle);
-                }
-                var toggle = document.createElement('label');
-                Object.assign(toggle.style, {
-                    position: 'relative',
-                    display: 'inline-block',
-                    width: '36px',
-                    height: '20px',
-                    flexShrink: '0',
-                    cursor: 'pointer'
+            // 语音面板里的小开关（空间音频、屏幕子窗里的「记住窗口」）一律用通用组件的猫爪勾选格（static/neko-ui.js），不再各自手搭。
+            // 它是真的 checkbox，样子跟着 checked 走，所以原来「改了值再手动同步外观」的那一步不需要了
+            // （别处仍会派发 neko:toggle-visual-sync，这里不用接）。
+            // 面板里原来唯一的胶囊开关是「独立语音识别」那一行的总开关，那一行已经挪进设置窗口。
+            // 类名 neko-voice-setting-toggle-input 保留：面板里的其他代码和测试按它找这个开关。
+            function createVoiceSettingCheck(checked, onChange, labelKey, fallbackLabel, hintKey, fallbackHint) {
+                // 文字和面板里别处一样：有 window.t 就用它给的（不另外回落到中文）
+                var text = function (key, fallback) {
+                    return key && window.t ? window.t(key) : fallback;
+                };
+                var control = window.NekoUI.createCheck({
+                    checked: checked,
+                    titleKey: labelKey, title: text(labelKey, fallbackLabel),
+                    hintKey: hintKey, hint: text(hintKey, fallbackHint),
+                    onChange: function (value) { onChange(value); }
                 });
-                var input = document.createElement('input');
-                input.className = 'neko-voice-setting-toggle-input';
-                input.type = 'checkbox';
-                input.checked = checked;
-                Object.assign(input.style, {
-                    position: 'absolute',
-                    inset: '0',
-                    width: '100%',
-                    height: '100%',
-                    margin: '0',
-                    opacity: '0',
-                    cursor: 'pointer',
-                    zIndex: '2'
-                });
-                var slider = document.createElement('span');
-                slider.className = 'neko-voice-setting-toggle-slider';
-                Object.assign(slider.style, {
-                    position: 'absolute',
-                    inset: '0',
-                    backgroundColor: checked ? '#4f8cff' : '#9aa0a6',
-                    borderRadius: '10px',
-                    transition: 'background-color 0.2s'
-                });
-                var knob = document.createElement('span');
-                Object.assign(knob.style, {
-                    position: 'absolute',
-                    height: '16px',
-                    width: '16px',
-                    left: checked ? '18px' : '2px',
-                    bottom: '2px',
-                    backgroundColor: 'white',
-                    borderRadius: '50%',
-                    transition: 'left 0.2s'
-                });
-                slider.appendChild(knob);
-                toggle.appendChild(input);
-                toggle.appendChild(slider);
-                function syncToggleVisual() {
-                    slider.style.backgroundColor = input.checked
-                        ? '#4f8cff'
-                        : '#9aa0a6';
-                    knob.style.left = input.checked ? '18px' : '2px';
-                }
-                toggle.addEventListener('click', function (event) {
+                var input = control.input;
+                input.classList.add('neko-voice-setting-toggle-input');
+                // 勾选格常常嵌在「整行可点」的行里：点它不能再触发那一行自己的点击
+                control.element.addEventListener('click', function (event) {
                     event.stopPropagation();
                 });
-                toggle.addEventListener('pointerup', function (event) {
+                control.element.addEventListener('pointerup', function (event) {
                     event.stopPropagation();
                 });
-                input.addEventListener('change', function () {
-                    syncToggleVisual();
-                    onChange(input.checked);
-                });
-                input.addEventListener('neko:toggle-visual-sync', syncToggleVisual);
                 return {
-                    element: toggle,
+                    element: control.element,
                     input: input,
-                    setDisabled: function (disabled) {
-                        input.disabled = disabled;
-                        toggle.style.cursor = disabled ? 'not-allowed' : 'pointer';
-                        input.style.cursor = disabled ? 'not-allowed' : 'pointer';
-                        toggle.style.opacity = disabled ? '0.5' : '1';
-                    },
-                    setChecked: function (value) {
-                        input.checked = value;
-                        syncToggleVisual();
-                    }
+                    title: control.title,
+                    hint: control.hint,
+                    setDisabled: control.setDisabled,
+                    setChecked: control.setChecked
                 };
             }
 
-            function persistVoiceSettingChange() {
-                if (
-                    !window.appSettings
-                    || typeof window.appSettings.saveSettings !== 'function'
-                ) return;
-                if (typeof window.appSettings.syncSettingsToServer !== 'function') {
-                    window.appSettings.saveSettings();
-                    return;
-                }
-                // Preserve the existing session-start ownership fence: persist
-                // locally now, then expose the serialized server sync promise
-                // for ensureWebSocketOpen() to await before start_session.
-                window.appSettings.saveSettings({ skipServerSync: true });
-                var syncPromise = Promise.resolve(
-                    window.appSettings.syncSettingsToServer({ userInitiated: true })
-                )
-                    .catch(function () {
-                        // syncSettingsToServer owns failure reporting.
-                    })
-                    .then(function () {
-                        if (S.pendingSettingsSyncPromise === syncPromise) {
-                            S.pendingSettingsSyncPromise = null;
-                        }
-                    });
-                S.pendingSettingsSyncPromise = syncPromise;
-            }
-
-            function markVoiceSettingsPending(activeRouteSnapshot) {
-                var targetEpoch = (Number(S.voiceSessionStartEpoch) || 0) + 1;
-                if (
-                    activeRouteSnapshot !== undefined
-                    && (
-                        S.voiceSettingsPendingUntilEpoch !== targetEpoch
-                        || S.pendingVoiceRouteIndependentAsr === null
-                    )
-                ) {
-                    S.pendingVoiceRouteIndependentAsr = activeRouteSnapshot;
-                }
-                S.voiceSettingsPendingUntilEpoch = targetEpoch;
-            }
-
-            function coreApiDisablesIndependentAsr() {
-                return S.coreApiSupportsIndependentAsr === false;
-            }
-
-            var asrToggle = createVoiceSettingToggle(
-                !coreApiDisablesIndependentAsr()
-                    && S.independentAsrEnabled === true,
-                function (enabled) {
-                    // The disabled switch is an effective view only. Keep the
-                    // persisted preference untouched so switching back to a
-                    // capable Core restores the user's previous choice.
-                    if (coreApiDisablesIndependentAsr()) {
-                        updateVoiceRecognitionUi();
-                        return;
-                    }
-                    var activeRouteSnapshot = S.voiceChatActive === true
-                        ? (
-                            S.independentAsrActive === true
-                            || (
-                                S.voiceInputLifecycleState === 'blocked'
-                                && S.independentAsrEnabled === true
-                            )
-                        )
-                        : null;
-                    S.independentAsrEnabled = enabled;
-                    markVoiceSettingsPending(activeRouteSnapshot);
-                    updateVoiceRecognitionUi();
-                    persistVoiceSettingChange();
-                }
-            );
-            var voicePanelId = (popupId || 'neko-mic')
-                + '-voice-recognition-settings';
-            var voicePanel = null;
             var voicePopupObserver = null;
-            var noiseToggle = null;
-            var optimizationToggle = null;
-            var optimizationHint = null;
-            var localAsrToggle = null;
-            var localAsrBlock = null;
-            var voiceStatus = null;
-
-            function providerDisplayName(provider) {
-                var value = String(provider || '').trim();
-                if (!value) return '';
-                var known = {
-                    qwen: 'Qwen',
-                    soniox: 'Soniox',
-                    glm: 'GLM',
-                    gemini: 'Gemini',
-                    openai: 'OpenAI',
-                    step: 'Step',
-                    grok: 'Grok',
-                    faster_whisper: 'faster-whisper'
-                };
-                return known[value.toLowerCase()] || value;
-            }
-
-            function appendVoicePanelSetting(
-                panelBody,
-                labelKey,
-                fallbackLabel,
-                hintKey,
-                fallbackHint,
-                toggle
-            ) {
-                var block = document.createElement('div');
-                block.style.marginBottom = '14px';
-                var row = document.createElement('div');
-                Object.assign(row.style, {
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '12px'
-                });
-                var label = document.createElement('span');
-                var settingId = (
-                    voicePanelId + '-' + labelKey
-                ).replace(/[^a-z0-9_-]+/gi, '-');
-                label.id = settingId + '-label';
-                label.textContent = window.t ? window.t(labelKey) : fallbackLabel;
-                label.setAttribute('data-i18n', labelKey);
-                Object.assign(label.style, {
-                    fontSize: '13px',
-                    fontWeight: '500'
-                });
-                row.appendChild(label);
-                row.appendChild(toggle.element);
-                var hint = document.createElement('div');
-                hint.id = settingId + '-hint';
-                hint.textContent = window.t ? window.t(hintKey) : fallbackHint;
-                hint.setAttribute('data-i18n', hintKey);
-                Object.assign(hint.style, {
-                    fontSize: '11px',
-                    color: 'var(--neko-popup-text-sub)',
-                    marginTop: '5px',
-                    lineHeight: '1.45'
-                });
-                block.appendChild(row);
-                block.appendChild(hint);
-                toggle.input.setAttribute('aria-labelledby', label.id);
-                toggle.input.setAttribute('aria-describedby', hint.id);
-                panelBody.appendChild(block);
-                return hint;
-            }
-
-            // Packaged builds do not ship faster-whisper, so only offer the
-            // option where it can run. A preference persisted while it was
-            // installed stays visible so the user can still turn it off.
-            function shouldOfferLocalAsr() {
-                return S.localAsrAvailable === true
-                    || S.independentAsrProviderPreference === 'faster_whisper';
-            }
-
-            // Local recognition is an independent-ASR provider choice: it is
-            // only actionable when the Core allows independent ASR and the
-            // master switch is on.
-            function localAsrChoiceActionable() {
-                return !coreApiDisablesIndependentAsr()
-                    && S.independentAsrEnabled === true;
-            }
-
-            function createLocalAsrSetting(panelBody, beforeNode) {
-                localAsrToggle = createVoiceSettingToggle(
-                    S.independentAsrProviderPreference === 'faster_whisper',
-                    function (enabled) {
-                        // Turning it on needs a route that can use it; turning a
-                        // saved choice off is always allowed, or a preference the
-                        // current Core cannot use could never be cleared.
-                        if (enabled && !localAsrChoiceActionable()) {
-                            updateVoiceRecognitionUi();
-                            return;
-                        }
-                        S.independentAsrProviderPreference = enabled
-                            ? 'faster_whisper'
-                            : 'auto';
-                        // 依赖不可用时关掉就收起开关，免得它又被打开、下一次会话再选中缺失的 provider。
-                        reconcileLocalAsrSetting();
-                        markVoiceSettingsPending();
-                        updateVoiceRecognitionUi();
-                        persistVoiceSettingChange();
-                    }
-                );
-                var localAsrHint = appendVoicePanelSetting(
-                    panelBody,
-                    'microphone.localAsr',
-                    '本地语音识别',
-                    'microphone.localAsrHint',
-                    '在本机用 faster-whisper 识别语音；需要另外安装 faster-whisper，首次使用会下载模型',
-                    localAsrToggle
-                );
-                localAsrBlock = localAsrHint.parentNode;
-                // Disabled state is set here rather than left to the next
-                // updateVoiceRecognitionUi(), so a toggle added late never shows
-                // as operable while the master switch is off.
-                localAsrToggle.setDisabled(
-                    !localAsrChoiceActionable()
-                    && S.independentAsrProviderPreference !== 'faster_whisper'
-                );
-                // Keep the panel order stable when added late: after resource
-                // optimization, before the status line.
-                if (beforeNode && beforeNode.parentNode === panelBody) {
-                    panelBody.insertBefore(localAsrBlock, beforeNode);
-                }
-            }
-
-            // Availability can arrive after the panel opened (the capability
-            // refresh is asynchronous): add or drop the option in place.
-            function reconcileLocalAsrSetting() {
-                if (!voicePanel || !voicePanel.isConnected || !voiceStatus) return;
-                var panelBody = voiceStatus.parentNode;
-                if (!panelBody) return;
-                if (shouldOfferLocalAsr()) {
-                    if (!localAsrToggle) createLocalAsrSetting(panelBody, voiceStatus);
-                    return;
-                }
-                if (localAsrToggle) {
-                    if (localAsrBlock && localAsrBlock.parentNode) {
-                        localAsrBlock.parentNode.removeChild(localAsrBlock);
-                    }
-                    localAsrToggle = null;
-                    localAsrBlock = null;
-                }
-            }
-
-            function updateVoiceRecognitionUi() {
-                var capabilityUnavailable = coreApiDisablesIndependentAsr();
-                var enabled = !capabilityUnavailable
-                    && S.independentAsrEnabled === true;
-                if (
-                    S.voiceSettingsPendingUntilEpoch !== null
-                    && (Number(S.voiceSessionStartEpoch) || 0)
-                        >= S.voiceSettingsPendingUntilEpoch
-                ) {
-                    S.voiceSettingsPendingUntilEpoch = null;
-                    S.pendingVoiceRouteIndependentAsr = null;
-                }
-                var summaryUsesIndependentAsr = capabilityUnavailable
-                    ? false
-                    : (
-                        S.voiceSettingsPendingUntilEpoch !== null
-                        && S.pendingVoiceRouteIndependentAsr !== null
-                            ? S.pendingVoiceRouteIndependentAsr
-                            : enabled
-                    );
-                var provider = providerDisplayName(S.independentAsrProvider);
-                var blocked = S.voiceInputLifecycleState === 'blocked';
-                asrToggle.setChecked(enabled);
-                asrToggle.setDisabled(capabilityUnavailable);
-                if (asrSummary) {
-                    asrSummary.textContent = summaryUsesIndependentAsr
-                        ? (
-                            window.t
-                                ? window.t(
-                                    provider
-                                        ? 'microphone.independentAsrSummary'
-                                        : 'microphone.independentAsrSummaryGeneric',
-                                    { provider: provider }
-                                )
-                                : ('独立 ASR' + (provider ? ' · ' + provider : ''))
-                        )
-                        : (
-                            window.t
-                                ? window.t('microphone.voiceRecognitionDisabled')
-                                : '当前使用 Omni 原生语音识别'
-                        );
-                }
-                if (
-                    !voicePanel
-                    || !voicePanel.isConnected
-                    || !noiseToggle
-                    || !optimizationToggle
-                    || !optimizationHint
-                    || !voiceStatus
-                ) return;
-                // RNNoise is local PCM preprocessing shared by both the
-                // independent-ASR and Omni-native routes.
-                noiseToggle.setDisabled(false);
-                optimizationToggle.setDisabled(!enabled);
-                // Local recognition is an independent-ASR provider choice, so
-                // it follows the same Core capability gate and master switch.
-                if (localAsrToggle) {
-                    // Show the saved choice as it is, even where the current
-                    // Core cannot use it, and keep an "on" choice switchable off.
-                    var localAsrChosen =
-                        S.independentAsrProviderPreference === 'faster_whisper';
-                    localAsrToggle.setChecked(localAsrChosen);
-                    localAsrToggle.setDisabled(!enabled && !localAsrChosen);
-                }
-                if (capabilityUnavailable) {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionNativeCoreHint')
-                        : '当前语音模型供应商是免费版，独立 ASR 相关开关不适用';
-                } else if (S.voiceSettingsPendingUntilEpoch !== null) {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionSettingsPending')
-                        : '◐ 设置将在下次语音会话生效';
-                } else if (!enabled) {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionDisabledHint')
-                        : '独立 ASR 已关闭；语音输入使用 Omni 原生语音识别';
-                } else if (blocked) {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionUnavailable')
-                        : '本次独立语音识别已停止，不会切换到其他 Provider 或 Omni';
-                } else if (S.independentAsrActive) {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionStatusReady')
-                        : '● 当前运行正常';
-                } else {
-                    voiceStatus.textContent = window.t
-                        ? window.t('microphone.voiceRecognitionSettingsPending')
-                        : '◐ 设置将在下次语音会话生效';
-                }
-                var optimizationEnabled = !capabilityUnavailable
-                    && S.voiceInputResourceOptimizationEnabled !== false;
-                optimizationToggle.setChecked(optimizationEnabled);
-                optimizationHint.textContent = window.t
-                    ? window.t(
-                        capabilityUnavailable
-                            ? 'microphone.voiceRecognitionNativeCoreHint'
-                            : (
-                                optimizationEnabled
-                                    ? 'microphone.voiceResourceOptimizationHintOn'
-                                    : 'microphone.voiceResourceOptimizationHintOff'
-                            )
-                    )
-                    : (
-                        capabilityUnavailable
-                            ? '当前核心使用免费API；独立 ASR 相关开关不适用'
-                            : (
-                                optimizationEnabled
-                                    ? '空闲时减少连接和音频上传'
-                                    : '持续保持语音识别，可能增加网络和资源占用'
-                            )
-                    );
-            }
-
-            function onVoiceLifecycleChanged() {
-                updateVoiceRecognitionUi();
-            }
-
-            function onVoiceSessionStarted() {
-                if (
-                    S.voiceSettingsPendingUntilEpoch === null
-                    || (Number(S.voiceSessionStartEpoch) || 0)
-                        < S.voiceSettingsPendingUntilEpoch
-                ) return;
-                S.voiceSettingsPendingUntilEpoch = null;
-                S.pendingVoiceRouteIndependentAsr = null;
-                updateVoiceRecognitionUi();
-            }
-
-            function onVoiceSettingsPendingChanged() {
-                // 其它窗口改了偏好也会走到这里：开关的有无跟着偏好走。
-                reconcileLocalAsrSetting();
-                updateVoiceRecognitionUi();
-            }
-
-            // 可用性（能力刷新）和偏好（设置 GET 合并）都可能在面板打开后才到，
-            // 两者任一变化都要重新决定本地语音识别开关的有无。
-            function onCoreApiCapabilityChanged() {
-                reconcileLocalAsrSetting();
-                updateVoiceRecognitionUi();
-            }
-
+            // 看 #screenButton 的 class：开始、停止共享时「屏幕共享」那一行下面的小字跟着换
+            var screenShareStateObserver = null;
             var voiceControlsDisposed = false;
             var voiceWindowListeners = [];
 
@@ -4432,23 +3657,21 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     voicePopupObserver.disconnect();
                     voicePopupObserver = null;
                 }
+                if (screenShareStateObserver) {
+                    screenShareStateObserver.disconnect();
+                    screenShareStateObserver = null;
+                }
                 voiceWindowListeners.forEach(function (entry) {
                     window.removeEventListener(entry[0], entry[1]);
                 });
                 voiceWindowListeners = [];
+                // 音量控件只在下一次音量通知时才发现自己被拿掉了：这里直接退订
+                if (typeof speakerVolumeControl.dispose === 'function') speakerVolumeControl.dispose();
                 stopMicPopupLayoutTracking();
                 // Tear down the shared action state as well as its DOM. This
                 // clears an old render's pending hover-collapse timer so it
                 // cannot remove a subwindow created by the next render.
                 closeMicSubwindow();
-                voicePanel = null;
-                noiseToggle = null;
-                optimizationToggle = null;
-                optimizationHint = null;
-                localAsrToggle = null;
-                localAsrBlock = null;
-                voiceStatus = null;
-                asrSummary = null;
                 if (
                     disposeVoiceRecognitionPopover
                     === destroyVoiceRecognitionControls
@@ -4458,26 +3681,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             }
 
             disposeVoiceRecognitionPopover = destroyVoiceRecognitionControls;
-            addVoiceWindowListener(
-                'voice-input-lifecycle-changed',
-                onVoiceLifecycleChanged
-            );
-            addVoiceWindowListener(
-                'neko:voice-session-started',
-                onVoiceSessionStarted
-            );
-            addVoiceWindowListener(
-                'neko:core-api-capability-changed',
-                onCoreApiCapabilityChanged
-            );
-            addVoiceWindowListener(
-                'neko:conversation-settings-hydrated',
-                onCoreApiCapabilityChanged
-            );
-            addVoiceWindowListener(
-                'neko:voice-settings-pending-changed',
-                onVoiceSettingsPendingChanged
-            );
             voicePopupObserver = new MutationObserver(function () {
                 if (!isPopupAvailable()) destroyVoiceRecognitionControls();
             });
@@ -4492,7 +3695,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 attributes: true,
                 attributeFilter: ['style', 'class']
             });
-            updateVoiceRecognitionUi();
 
 
             // ===== 左栏 2. 麦克风增益 =====
@@ -4501,7 +3703,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             gainContainer.style.padding = '8px 12px';
 
             var gainHeader = document.createElement('div');
-            Object.assign(gainHeader.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' });
+            gainHeader.className = 'nk-textline';   // 名字和数值按基线对齐
+            Object.assign(gainHeader.style, { justifyContent: 'space-between', marginBottom: '8px' });
 
             var gainLabel = document.createElement('span');
             gainLabel.textContent = window.t ? window.t('microphone.gainLabel') : '麦克风增益';
@@ -4510,7 +3713,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var gainValueEl = document.createElement('span');
             gainValueEl.id = 'mic-gain-value';
             gainValueEl.textContent = formatGainDisplay(S.microphoneGainDb);
-            Object.assign(gainValueEl.style, { fontSize: '12px', color: '#4f8cff', fontWeight: '500' });
+            Object.assign(gainValueEl.style, { fontSize: '12px', color: 'var(--nk-primary-ink, #4f8cff)', fontWeight: '500' });
 
             gainHeader.appendChild(gainLabel);
             gainHeader.appendChild(gainValueEl);
@@ -4523,11 +3726,10 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             gainSlider.max = String(C.MAX_MIC_GAIN_DB);
             gainSlider.step = '1';
             gainSlider.value = String(S.microphoneGainDb);
-            Object.assign(gainSlider.style, { width: '100%', height: '6px', borderRadius: '3px', cursor: 'pointer', accentColor: '#4f8cff' });
+            // 外观交给通用滑块组件（禁用时的样子也在组件里）
+            window.NekoUI.enhanceSlider(gainSlider);
             if (!hasMicrophoneDevices) {
                 gainSlider.disabled = true;
-                gainSlider.style.cursor = 'not-allowed';
-                gainSlider.style.opacity = '0.55';
                 gainLabel.style.color = 'var(--neko-popup-text-sub)';
                 gainValueEl.style.color = 'var(--neko-popup-text-sub)';
             }
@@ -4540,15 +3742,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             gainSlider.addEventListener('change', function () { saveMicGainSetting(); });
             gainContainer.appendChild(gainSlider);
 
-            var gainHint = document.createElement('div');
-            gainHint.textContent = window.t ? window.t('microphone.gainHint') : '如果麦克风声音太小，可以调高增益';
-            Object.assign(gainHint.style, { fontSize: '11px', color: 'var(--neko-popup-text-sub)', marginTop: '6px' });
-            gainContainer.appendChild(gainHint);
+            // 同上：增益下面不放说明
             leftColumn.appendChild(gainContainer);
-
-            var sep2 = document.createElement('div');
-            Object.assign(sep2.style, { height: '1px', backgroundColor: 'var(--neko-popup-separator)', margin: '8px 0' });
-            leftColumn.appendChild(sep2);
 
             // ===== 左栏 3. 音量可视化 =====
             var volumeContainer = document.createElement('div');
@@ -4556,7 +3751,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             volumeContainer.style.padding = '8px 12px';
 
             var volumeLabelDiv = document.createElement('div');
-            Object.assign(volumeLabelDiv.style, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' });
+            volumeLabelDiv.className = 'nk-textline';   // 名字和状态按基线对齐
+            Object.assign(volumeLabelDiv.style, { justifyContent: 'space-between', marginBottom: '8px' });
 
             var volumeLabelText = document.createElement('span');
             volumeLabelText.textContent = window.t ? window.t('microphone.volumeLabel') : '实时麦克风音量';
@@ -4594,7 +3790,13 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var MIC_ACTION_HOVER_KEEP_ZONE_PX = 16;
             var MIC_SCREEN_RETURN_CLOSE_DELAY_MS = 220;
             var MIC_SCREEN_RETURN_RECHECK_MS = 90;
+            // 悬停刚把子窗自动展开后的这段时间里点这一行，算作「打开」，不收回。
+            // 习惯点击打开的人，鼠标移上去到按下之间子窗已经被悬停打开了，这时收回会变成「一点就没」
+            var MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS = 600;
+            // 现在展开的是哪一行（打开中也算）。只经 setActiveMicActionKey 改，行的底色跟着它
             var activeMicActionKey = null;
+            // 鼠标现在在哪一行上。行的底色 = 鼠标在这一行上，或者它的子窗展开着（syncMicActionRowSurfaces）
+            var hoveredMicActionKey = null;
             var micActionHoverCollapseTimer = null;
             var micActionHoverOpenGeneration = 0;
             var micHoverPointer = null;
@@ -4860,15 +4062,42 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 return !!(panel && panel.isConnected && panel.matches(':hover'));
             }
 
+            // 三行入口的底色和 aria-expanded 只在这里写：从「展开的是哪一行」和「鼠标在哪一行上」推出来
+            function syncMicActionRowSurfaces() {
+                leftColumn.querySelectorAll('[data-neko-mic-main-action]').forEach(function (button) {
+                    var key = button.dataset.nekoMicMainAction;
+                    var expanded = key === activeMicActionKey;
+                    var surface = button._nekoMicActionRow || button;
+                    surface.style.backgroundColor = (expanded || key === hoveredMicActionKey)
+                        ? 'var(--neko-popup-hover)' : 'transparent';
+                    button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                });
+            }
+
+            function setActiveMicActionKey(key) {
+                activeMicActionKey = key;
+                syncMicActionRowSurfaces();
+            }
+
+            function setHoveredMicActionKey(key) {
+                hoveredMicActionKey = key;
+                syncMicActionRowSurfaces();
+            }
+
             function closeMicSubwindow() {
                 clearMicActionHoverCollapseTimer();
                 cancelMicScreenReturnCloseTimer();
                 micActionHoverOpenGeneration += 1;
-                activeMicActionKey = null;
+                setActiveMicActionKey(null);
                 discardCachedScreenMicSubwindow();
                 var ownerSelector = micPopup.id ? '[data-neko-sidepanel-owner="' + micPopup.id + '"]' : '.neko-mic-subwindow';
                 document.querySelectorAll(ownerSelector + '.neko-mic-subwindow').forEach(function (panel) {
                     if (micPopupLayout) micPopupLayout.setPanel(null);
+                    // 收起动效：子窗照旧马上摘掉（后面的逻辑都按「已经摘掉」写的），原地留一个替身淡出
+                    window.NekoUI.leaveGhost(panel, {
+                        stripAttributes: ['data-neko-sidepanel-owner'],
+                        stripClasses: ['neko-mic-subwindow']
+                    });
                     panel.remove();
                 });
             }
@@ -4905,11 +4134,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         return;
                     }
                     closeMicSubwindow();
-                    leftColumn.querySelectorAll(
-                        '[data-neko-mic-main-action-row], [data-neko-mic-main-action]'
-                    ).forEach(function (surface) {
-                        surface.style.background = 'transparent';
-                    });
                 }
                 micActionHoverCollapseTimer = setTimeout(attemptCollapse, MIC_ACTION_HOVER_COLLAPSE_MS);
             }
@@ -4959,11 +4183,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         return;
                     }
                     closeMicSubwindow();
-                    leftColumn.querySelectorAll(
-                        '[data-neko-mic-main-action-row], [data-neko-mic-main-action]'
-                    ).forEach(function (surface) {
-                        surface.style.background = 'transparent';
-                    });
                 }, MIC_SCREEN_RETURN_CLOSE_DELAY_MS);
             });
 
@@ -4991,7 +4210,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     }
                     return Promise.resolve(existing);
                 }
-                activeMicActionKey = actionKey;
+                setActiveMicActionKey(actionKey);
                 var generation = ++micActionHoverOpenGeneration;
                 return Promise.resolve(openFn(triggerEvent)).then(function () {
                     if (generation !== micActionHoverOpenGeneration || activeMicActionKey !== actionKey) return null;
@@ -5090,9 +4309,17 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 // Keep activeMicActionKey; only tear down the previous DOM panel.
                 clearMicActionHoverCollapseTimer();
                 cancelMicScreenReturnCloseTimer();
+                // 同一个子窗只是内容重画（设备列表刷新之类）时不重播进场，否则会一闪一闪；
+                // 新打开、或者换到另一行的子窗才播
+                var previousOwner = micPopup.id ? '[data-neko-sidepanel-owner="' + micPopup.id + '"]' : '';
+                var previousPanel = document.querySelector(previousOwner + '.neko-mic-subwindow');
+                var isSameActionRerender = !!previousPanel
+                    && previousPanel.getAttribute('data-nk-mic-action') === String(activeMicActionKey);
                 teardownOwnedMicSubwindows();
                 var panel = document.createElement('div');
                 panel.className = 'neko-mic-subwindow';
+                panel.setAttribute('data-nk-mic-action', String(activeMicActionKey));
+                if (!isSameActionRerender) panel.classList.add('nk-surface-enter');
                 if (micPopup.id) panel.setAttribute('data-neko-sidepanel-owner', micPopup.id);
                 panel.setAttribute('data-neko-sidepanel', '');
                 Object.assign(panel.style, {
@@ -5139,10 +4366,12 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 });
 
                 var titleWrap = document.createElement('div');
-                Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', color: '#4f8cff', fontSize: '13px', fontWeight: '600' });
+                Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', color: 'var(--nk-primary-ink, #4f8cff)', fontSize: '13px', fontWeight: '600' });
                 var titleEl = document.createElement('span');
                 titleEl.textContent = title;
-                Object.assign(titleEl.style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
+                // 右边的关闭钮对着标题的中线（样式库的 .nk-capbox）；盒子裁矮了，省略号只横着裁
+                titleEl.className = 'nk-capbox';
+                Object.assign(titleEl.style, { overflowX: 'clip', overflowY: 'visible', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
                 if (iconText) {
                     var icon = document.createElement('span');
                     icon.textContent = iconText;
@@ -5153,20 +4382,11 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
 
                 var closeBtn = document.createElement('button');
                 closeBtn.type = 'button';
-                closeBtn.textContent = 'x';
+                // 通用的窗口关闭钮（.nk-winbtn）：线性的叉，悬停变红
+                closeBtn.className = 'nk-winbtn nk-winbtn--close';
+                closeBtn.appendChild(window.NekoUI.icon('x'));
                 closeBtn.setAttribute('aria-label', 'Close');
-                Object.assign(closeBtn.style, {
-                    width: '24px',
-                    height: '24px',
-                    border: 'none',
-                    borderRadius: '6px',
-                    background: 'transparent',
-                    color: 'var(--neko-popup-text-sub)',
-                    cursor: 'pointer',
-                    flexShrink: '0'
-                });
-                closeBtn.addEventListener('mouseenter', function () { closeBtn.style.background = 'var(--neko-popup-hover)'; });
-                closeBtn.addEventListener('mouseleave', function () { closeBtn.style.background = 'transparent'; });
+                closeBtn.style.flexShrink = '0';
                 closeBtn.addEventListener('click', function (e) {
                     e.stopPropagation();
                     closeMicSubwindow();
@@ -5213,7 +4433,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     flex: '0 0 auto', minWidth: '0', gap: '4px' });
                 body.appendChild(content);
                 panel._nekoMicSubwindowBody = content;
-                attachTransientMicPopupScrollbar(body, panel);
+                window.NekoUI.attachScrollHint(body);
 
                 document.body.appendChild(panel);
                 if (micPopupLayout) micPopupLayout.setPanel(panel);
@@ -5263,7 +4483,13 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     flexShrink: '0'
                 });
                 textWrap.appendChild(labelEl);
-                if (subLabel != null) textWrap.appendChild(subEl);
+                if (subLabel != null) {
+                    textWrap.appendChild(subEl);
+                    // 副标题是设备名这类长短不定的字：只占一行，鼠标移到这一行上时滚动着看全
+                    if (window.NekoUI && typeof window.NekoUI.attachMarquee === 'function') {
+                        window.NekoUI.attachMarquee(subEl, button);
+                    }
+                }
                 if (iconText) {
                     var icon = document.createElement('span');
                     icon.textContent = iconText;
@@ -5273,48 +4499,71 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 button.appendChild(textWrap);
                 button.appendChild(arrow);
 
-                function actionSurface() {
-                    return button._nekoMicActionRow || button;
-                }
-
                 function openActionPanel(event) {
-                    actionSurface().style.background = 'var(--neko-popup-hover)';
                     return openMicActionPanel(actionKey, onClick, event).catch(function (error) {
                         console.error('[麦克风弹窗] 子窗口打开失败:', error);
                     });
                 }
 
+                button.setAttribute('aria-expanded', 'false');
                 // Resolve hover permission at event time: desktop bridges may
                 // arrive after rendering.
                 button.addEventListener('mouseenter', function (event) {
+                    // 没有外面那一行时按钮自己就是这一行
+                    if (!button._nekoMicActionRow) setHoveredMicActionKey(actionKey);
                     if (button._nekoMicHoverDismissed) return;
                     var openOnHover = typeof interactionOptions.openOnHover === 'function'
                         ? interactionOptions.openOnHover()
                         : interactionOptions.openOnHover !== false;
                     if (openOnHover) {
+                        // 记下悬停自动展开的时刻（已经开着的不算），点击时用来判断是不是刚被悬停打开
+                        if (activeMicActionKey !== actionKey) button._nekoMicHoverOpenedAt = Date.now();
                         openActionPanel(event);
                     } else {
                         clearMicActionHoverCollapseTimer();
-                        actionSurface().style.background = 'var(--neko-popup-hover)';
                     }
                 });
                 button.addEventListener('mouseleave', function (event) {
-                    button._nekoMicHoverDismissed = false;
-                    // Shared rows own the full hover surface, including any
-                    // sibling toggle. Their mouseleave handler closes the panel.
+                    // Shared rows own the full hover surface. Their mouseleave
+                    // handler closes the panel.
                     if (button._nekoMicActionRow) return;
-                    actionSurface().style.background = 'transparent';
+                    button._nekoMicHoverDismissed = false;
+                    if (hoveredMicActionKey === actionKey) setHoveredMicActionKey(null);
                     scheduleMicActionHoverCollapse(event);
                 });
+                // 点击（键盘的回车、空格也走这里）是切换：没展开就展开，展开着就收回。三个例外照样是「打开」：
+                // 这一行的子窗还没挂出来（还在打开，比如留用的屏幕面板正在核对来源），
+                // 悬停刚把它展开不久（MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS），
+                // 屏幕来源子窗还在「悬停时先不列、点了才列」的状态（点击是把来源列出来）
                 button.addEventListener('click', function (e) {
                     e.stopPropagation();
-                    button._nekoMicHoverDismissed = false;
-                    openActionPanel(e);
+                    if (activeMicActionKey !== actionKey) {
+                        button._nekoMicHoverDismissed = false;
+                        openActionPanel(e);
+                        return;
+                    }
+                    var panel = getOwnedMicSubwindow();
+                    // 子窗建出来时就记着是哪一行的（data-nk-mic-action），挂在页面上的才算已经展开
+                    var shownForThisRow = !!(panel && panel.isConnected
+                        && panel.getAttribute('data-nk-mic-action') === actionKey);
+                    var awaitingExplicitOpen = shownForThisRow
+                        && typeof panel._nekoIsAwaitingExplicitOpen === 'function'
+                        && panel._nekoIsAwaitingExplicitOpen();
+                    var justOpenedByHover = Date.now() - (button._nekoMicHoverOpenedAt || 0)
+                        < MIC_ACTION_HOVER_OPEN_CLICK_GRACE_MS;
+                    if (!shownForThisRow || awaitingExplicitOpen || justOpenedByHover) {
+                        openActionPanel(e);
+                        return;
+                    }
+                    closeMicSubwindow();
+                    // 收回时鼠标还停在这一行上：等它离开这一行再回来才重新悬停展开（和点 × 关子窗同一个标记）
+                    if (hoveredMicActionKey === actionKey) button._nekoMicHoverDismissed = true;
                 });
                 return button;
             }
 
-            function createMainActionRow(actionButton, trailingControl) {
+            // 三行入口（屏幕共享、选择麦克风设备、选择播放设备）外面的那一行：整行是悬停的范围
+            function createMainActionRow(actionButton) {
                 var row = document.createElement('div');
                 row.className = 'neko-mic-main-action-row';
                 row.dataset.nekoMicMainActionRow = actionButton.dataset.nekoMicMainAction;
@@ -5333,17 +4582,15 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 actionButton.style.width = '0';
                 actionButton.style.flex = '1 1 0%';
                 row.appendChild(actionButton);
-                if (trailingControl) {
-                    var arrow = actionButton.lastElementChild;
-                    if (arrow) arrow.remove();
-                    trailingControl.style.marginRight = '10px';
-                    row.appendChild(trailingControl);
-                }
+                var rowKey = actionButton.dataset.nekoMicMainAction;
                 row.addEventListener('mouseenter', function () {
                     clearMicActionHoverCollapseTimer();
+                    setHoveredMicActionKey(rowKey);
                 });
                 row.addEventListener('mouseleave', function (event) {
-                    row.style.background = 'transparent';
+                    // 离开这一行：点击收回、点 × 关掉留下的「先别悬停展开」到此为止
+                    actionButton._nekoMicHoverDismissed = false;
+                    if (hoveredMicActionKey === rowKey) setHoveredMicActionKey(null);
                     scheduleMicActionHoverCollapse(event);
                 });
                 return row;
@@ -5419,93 +4666,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     }
                 });
                 return option;
-            }
-
-            function openVoiceRecognitionSubwindow() {
-                var panel = createMicSubwindow(
-                    window.t
-                        ? window.t('microphone.voiceRecognitionSettings')
-                        : '语音识别设置',
-                    null,
-                    '280px'
-                );
-                panel.id = voicePanelId;
-                panel.classList.add('neko-mic-voice-subwindow');
-                voicePanel = panel;
-                var panelBody = panel._nekoMicSubwindowBody || panel;
-
-                noiseToggle = createVoiceSettingToggle(
-                    S.noiseReductionEnabled === true,
-                    function (enabled) {
-                        S.noiseReductionEnabled = enabled;
-                        saveNoiseReductionSetting();
-                    }
-                );
-                appendVoicePanelSetting(
-                    panelBody,
-                    'microphone.noiseReduction',
-                    '降噪',
-                    'microphone.noiseReductionHint',
-                    '让输入语音更加清晰',
-                    noiseToggle
-                );
-
-                optimizationToggle = createVoiceSettingToggle(
-                    S.voiceInputResourceOptimizationEnabled !== false,
-                    function (enabled) {
-                        S.voiceInputResourceOptimizationEnabled = enabled;
-                        markVoiceSettingsPending();
-                        updateVoiceRecognitionUi();
-                        persistVoiceSettingChange();
-                    }
-                );
-                optimizationHint = appendVoicePanelSetting(
-                    panelBody,
-                    'microphone.voiceResourceOptimization',
-                    '智能资源优化',
-                    'microphone.voiceResourceOptimizationHintOn',
-                    '空闲时减少连接和音频上传',
-                    optimizationToggle
-                );
-
-                localAsrToggle = null;
-                localAsrBlock = null;
-                if (shouldOfferLocalAsr()) {
-                    createLocalAsrSetting(panelBody, null);
-                }
-
-                voiceStatus = document.createElement('div');
-                voiceStatus.className = 'neko-voice-recognition-status';
-                voiceStatus.setAttribute('role', 'status');
-                voiceStatus.setAttribute('aria-live', 'polite');
-                Object.assign(voiceStatus.style, {
-                    borderTop: '1px solid var(--neko-popup-separator)',
-                    paddingTop: '11px',
-                    fontSize: '11px',
-                    lineHeight: '1.45',
-                    color: 'var(--neko-popup-text-sub)'
-                });
-                panelBody.appendChild(voiceStatus);
-
-                updateVoiceRecognitionUi();
-                if (
-                    typeof window.refreshCoreApiCapability === 'function'
-                    && Date.now() - coreApiCapabilityRefreshedAt >= 1000
-                ) {
-                    var openedPanel = panel;
-                    Promise.resolve(
-                        window.refreshCoreApiCapability({ force: true })
-                    ).then(function () {
-                        coreApiCapabilityRefreshedAt = Date.now();
-                        if (
-                            voicePanel === openedPanel
-                            && openedPanel.isConnected
-                        ) updateVoiceRecognitionUi();
-                    }).catch(function () {
-                        // refreshCoreApiCapability owns failure reporting.
-                    });
-                }
-                return panel;
             }
 
             async function openMicDeviceSubwindow() {
@@ -5594,6 +4754,23 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 requestAnimationFrame(function () { positionMicSubwindow(panel); });
             }
 
+            // 网页端来源子窗里那颗按钮的文字：共享中是「停止共享」，否则是「屏幕共享」
+            function browserShareButtonLabel() {
+                return isScreenShareActive()
+                    ? (window.t ? window.t('voiceControl.stopShare') : 'Stop Sharing')
+                    : (window.t ? window.t('buttons.screenShare') : 'Screen Share');
+            }
+
+            // 子窗开着的时候共享状态变了（比如用浏览器自带的「停止共享」条结束了共享），那颗按钮的文字跟着换
+            function refreshBrowserShareButtonLabel() {
+                var panel = getOwnedMicSubwindow();
+                var button = panel && panel.querySelector('[data-neko-browser-screen-share]');
+                var text = button && button.lastElementChild;
+                if (!text) return;
+                var nextLabel = browserShareButtonLabel();
+                if (text.textContent !== nextLabel) text.textContent = nextLabel;
+            }
+
             async function openScreenSourceSubwindow(triggerEvent) {
                 // 同一次语音菜单会话内复用已渲染的屏幕面板：行间来回悬停
                 // 不再重新枚举。点 × 或重开菜单（closeMicSubwindow）会丢弃
@@ -5628,6 +4805,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     }
                 }
                 if (cached) {
+                    // 留用的屏幕面板重新出现：和新开的子窗一样播进场
+                    cached.classList.add('nk-surface-enter');
                     document.body.appendChild(cached);
                     if (micPopupLayout) micPopupLayout.setPanel(cached);
                     positionMicSubwindow(cached);
@@ -5660,15 +4839,16 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         : (mobileCamera ? 'When sharing starts, your camera will be used.'
                             : 'When sharing starts, your browser will ask you to choose a tab, window, or screen.');
                     Object.assign(hint.style, { padding: '8px', fontSize: '13px', color: 'var(--neko-popup-text-sub)' });
-                    var browserShareButton = document.createElement('button');
-                    browserShareButton.type = 'button';
-                    browserShareButton.dataset.nekoBrowserScreenShare = '';
-                    browserShareButton.textContent = shareToggleButton.getAttribute('aria-label')
-                        || (window.t ? window.t('buttons.screenShare') : 'Screen Share');
-                    Object.assign(browserShareButton.style, {
-                        padding: '10px', border: 'none', borderRadius: '6px', cursor: 'pointer',
-                        color: 'var(--neko-popup-text)', background: 'var(--neko-popup-selected-bg)'
+                    // 通用按钮组件：这个子窗里唯一的动作，占满一行
+                    // 正在共享时这颗按钮是「停止共享」
+                    var browserShareButton = window.NekoUI.createButton({
+                        label: browserShareButtonLabel(),
+                        variant: 'secondary',
+                        block: true,
+                        icon: 'screen'
                     });
+                    browserShareButton.dataset.nekoBrowserScreenShare = '';
+                    browserShareButton.style.margin = '6px 0 2px';
                     browserShareButton.addEventListener('click', function (event) {
                         event.stopPropagation();
                         var currentProvider = typeof window.getDesktopCaptureProvider === 'function'
@@ -5683,9 +4863,11 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                             return;
                         }
                         closeMicSubwindow();
-                        // Preserve the click gesture and reuse voice gating,
-                        // cancellation and stream cleanup from the main switch.
-                        shareToggleButton.click();
+                        // Call in the same tick to keep the click gesture for
+                        // the browser picker; voice gating and cancellation live there.
+                        toggleScreenSharingFromPanel().catch(function (error) {
+                            console.warn('[屏幕共享] 开始或停止失败:', error);
+                        });
                     });
                     browserBody.appendChild(hint);
                     browserBody.appendChild(browserShareButton);
@@ -5708,22 +4890,17 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                         fontWeight: '500',
                         whiteSpace: 'nowrap'
                     });
-                    var rememberText = document.createElement('span');
-                    Object.assign(rememberText.style, { minWidth: '0', overflow: 'hidden',
-                        textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
-                    rememberText.textContent = window.t
-                        ? window.t('app.screenSource.rememberWindow')
-                        : '记住窗口';
-                    var rememberToggle = createVoiceSettingToggle(
+                    // 小开关：一个没有说明的勾选格
+                    var rememberToggle = createVoiceSettingCheck(
                         window.isScreenSourceTitleMatchEnabled(),
                         function (enabled) {
                             window.setScreenSourceTitleMatchEnabled(enabled);
-                        }
+                        },
+                        'app.screenSource.rememberWindow', '记住窗口', '', ''
                     );
                     rememberToggle.input.classList.add('neko-screen-source-title-match-toggle');
-                    rememberToggle.input.setAttribute('aria-label', rememberText.textContent);
-                    rememberToggle.input.title = rememberText.textContent;
-                    rememberWrap.appendChild(rememberText);
+                    rememberToggle.input.setAttribute('aria-label', rememberToggle.title.textContent);
+                    rememberToggle.input.title = rememberToggle.title.textContent;
                     rememberWrap.appendChild(rememberToggle.element);
                     headerActions.insertBefore(rememberWrap, headerActions.firstChild);
                 }
@@ -5738,8 +4915,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     minHeight: '80px'
                 });
                 panelBody.appendChild(screenSourceList);
-                // 开始/停止共享开关已移至设置面板「屏幕共享」与「选择麦克风」之间
-                // （createScreenShareToggleButton），子窗口仅保留屏幕/窗口源列表。
+                // 有桌面捕获能力时子窗只列屏幕和窗口，开始、停止共享不在语音面板里做
                 positionMicSubwindow(panel);
                 if (typeof window.renderFloatingScreenSourceList === 'function') {
                     // Linux source enumeration can show an OS sharing dialog
@@ -5754,6 +4930,12 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                             '[data-neko-screen-source-deferred-load]'
                         );
                         if (loadButton) loadButton.click();
+                    };
+                    // 还没列来源、等着点一下才列：这时点这一行是「列出来」，不是收回
+                    panel._nekoIsAwaitingExplicitOpen = function () {
+                        // 列出来以后那颗「重新选择」按钮还在，所以还要看列表里有没有来源
+                        return !!screenSourceList.querySelector('[data-neko-screen-source-deferred-load]')
+                            && !screenSourceList.querySelector('.screen-source-option');
                     };
                     // 渲染结果决定能否缓存：列表 / 延迟按钮为 true，空列表、
                     // 失败和面板失效为 false（见 isScreenMicSubwindowReusable）。
@@ -5802,11 +4984,22 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             }
             var currentSpeakerLabel = getCurrentSpeakerLabel();
 
+            // 「屏幕共享」那一行下面的小字。只写来源的名字时，没选来源就是孤零零的「屏幕」两个字，看不出是状态还是说明，
+            // 所以分三种：
+            //   正在共享          当前共享：<来源名>（浏览器自己弹框选的没有名字，写「屏幕」）
+            //   没在共享、选好了   已选：<来源名>
+            //   没在共享、没选     选择屏幕或窗口
             function getCurrentScreenSourceLabel() {
                 var sourceLabel = typeof window.getSelectedScreenSourceLabel === 'function'
                     ? window.getSelectedScreenSourceLabel() : '';
-                // 未选择来源时同样用单数的「屏幕」，不用来源列表的复数分组标题。
-                return sourceLabel || (window.t ? window.t('app.screenSource.genericScreen') : 'Screen');
+                var text = function (key, fallback) { return window.t ? window.t(key) : fallback; };
+                if (isScreenShareActive()) {
+                    // 未选择来源时同样用单数的「屏幕」，不用来源列表的复数分组标题。
+                    return text('app.screenSource.sharingPrefix', '当前共享：')
+                        + (sourceLabel || text('app.screenSource.genericScreen', '屏幕'));
+                }
+                if (sourceLabel) return text('app.screenSource.selectedPrefix', '已选：') + sourceLabel;
+                return text('app.screenSource.choosePrompt', '选择屏幕或窗口');
             }
             var currentScreenSourceLabel = getCurrentScreenSourceLabel();
 
@@ -5823,16 +5016,35 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     return !provider || typeof provider.getSources === 'function';
                 } }
             );
-            var shareToggleButton = createScreenShareToggleButton({ mini: true });
-            var screenActionRow = createMainActionRow(
-                screenActionButton,
-                shareToggleButton
-            );
+            // 这一行只选来源（行尾的箭头表示有子窗），和下面两行设备入口是同一种行；开始、停止共享不在这个面板里
+            var screenActionRow = createMainActionRow(screenActionButton);
             leftColumn.insertBefore(screenActionRow, firstContent);
             var screenSummary = screenActionButton.querySelector('.neko-mic-action-sub-label');
             if (screenSummary) {
                 screenSummary.setAttribute('aria-live', 'polite');
                 screenSummary.title = currentScreenSourceLabel;
+            }
+            function refreshScreenSummary() {
+                if (!screenSummary) return;
+                var nextLabel = getCurrentScreenSourceLabel();
+                // 没变就不重写，免得读屏把同一句再念一遍
+                if (screenSummary.textContent === nextLabel) return;
+                screenSummary.textContent = nextLabel;
+                screenSummary.title = nextLabel;
+            }
+            // 开始、停止共享时小字在「当前共享」和「已选 / 选择屏幕或窗口」之间换，网页端来源子窗里那颗按钮的文字也跟着换：
+            // 共享状态就是 #screenButton 的 active class，看着它变，不轮询
+            function refreshScreenShareState() {
+                refreshScreenSummary();
+                refreshBrowserShareButtonLabel();
+            }
+            var screenShareStateTarget = screenButton();
+            if (screenShareStateTarget && !voiceControlsDisposed) {
+                screenShareStateObserver = new MutationObserver(refreshScreenShareState);
+                screenShareStateObserver.observe(screenShareStateTarget, {
+                    attributes: true,
+                    attributeFilter: ['class']
+                });
             }
             // 选择、自动回退和其他窗口的选择都会派发该事件。
             addVoiceWindowListener('neko:screen-source-changed', function () {
@@ -5841,12 +5053,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 // 枚举，避免复用出过期状态。不依赖摘要节点是否存在。
                 screenSourceChangeCount += 1;
                 discardCachedScreenMicSubwindow();
-                if (!screenSummary) return;
-                var nextLabel = getCurrentScreenSourceLabel();
-                screenSummary.textContent = nextLabel;
-                screenSummary.title = nextLabel;
+                refreshScreenSummary();
             });
-            // 主按钮展开屏幕源，右侧独立按钮开始/停止共享；二者共用行级悬停生命周期。
             // 屏幕共享行：标题允许换行显示（去掉省略号截断），
             // 保证葡语 "Compartilhamento de tela"、俄语 "Демонстрация экрана" 等长文案也能完整显示
             var screenTextWrap = screenActionButton.querySelector('.neko-mic-action-text');
@@ -5865,27 +5073,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             micActionButton.dataset.nekoMicAction = 'device';
             var micActionRow = createMainActionRow(micActionButton, null);
             leftColumn.insertBefore(micActionRow, firstContent);
-
-            var voiceButtonLabel = window.t
-                ? window.t('microphone.independentAsr')
-                : '语音识别';
-            var asrActionButton = createMainActionButton(
-                null,
-                voiceButtonLabel,
-                '',
-                'voice-recognition',
-                openVoiceRecognitionSubwindow
-            );
-            asrToggle.input.setAttribute('aria-label', voiceButtonLabel);
-            asrSummary = asrActionButton.querySelector(
-                '.neko-mic-action-sub-label'
-            );
-            var asrActionRow = createMainActionRow(
-                asrActionButton,
-                asrToggle.element
-            );
-            leftColumn.insertBefore(asrActionRow, firstContent);
-            updateVoiceRecognitionUi();
 
             var speakerActionButton = createMainActionButton(
                 null,
@@ -5907,6 +5094,41 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                 var nextLabel = getCurrentSpeakerLabel();
                 speakerSummary.textContent = nextLabel;
                 speakerSummary.title = nextLabel;
+            });
+
+            // 面板里各块从上到下的顺序（不按建的先后排，免得开关、入口、滑块交错在一起）：
+            //   三行入口（屏幕共享、选择麦克风设备、选择播放设备）→ 分隔线 → 音量（她的音量、麦克风增益、实时音量）
+            //   → 分隔线 → 空间音频（小开关）。
+            // 「独立语音识别」和降噪、智能资源优化、本地语音识别不在这里，只在设置窗口的「语音」分区里。
+            // 各块是在上面分几处建的，这里统一排一次。PANEL_SEPARATOR 是一条分隔线，排的时候现建；
+            // 分隔线只落在两块之间：排在最上面、最下面或者两条挨着的会被略过。
+            // 所以挪某一块只改这个数组里它自己的位置，比如空间音频放到第一条分隔线和「她的音量」之间，
+            // 只要把 spatialContainer 挪到那里，末尾剩下的那条分隔线自己就没了
+            var PANEL_SEPARATOR = 'separator';
+            var separatorPending = false;
+            var placedAnyBlock = false;
+            [
+                screenActionRow, micActionRow, speakerActionRow,
+                PANEL_SEPARATOR,
+                speakerContainer, gainContainer, volumeContainer,
+                PANEL_SEPARATOR,
+                spatialContainer
+            ].forEach(function (node) {
+                if (node === PANEL_SEPARATOR) {
+                    separatorPending = placedAnyBlock;
+                    return;
+                }
+                if (!node) return;
+                if (separatorPending) {
+                    var separator = document.createElement('div');
+                    separator.className = 'neko-mic-panel-separator';
+                    // 不额外留上下边距：各块自己有 8px 内边距，再加边距的话这一处会比别处空一倍
+                    Object.assign(separator.style, { height: '1px', backgroundColor: 'var(--neko-popup-separator)', margin: '0 12px', flexShrink: '0' });
+                    leftColumn.appendChild(separator);
+                    separatorPending = false;
+                }
+                leftColumn.appendChild(node);
+                placedAnyBlock = true;
             });
 
             // 组装

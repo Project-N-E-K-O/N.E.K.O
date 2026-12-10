@@ -1,7 +1,7 @@
-"""Install an installed plugin's locked Python dependencies into its vendor/.
+"""Install an installed plugin's locked Python dependencies into external ``.v/<vendor_key>/``.
 
 A plugin package may ship ``pyproject.toml`` + ``uv.lock`` instead of a
-``vendor/``. Starting such a plugin is refused with
+bundled ``vendor/``. Starting such a plugin is refused with
 ``PLUGIN_PYTHON_DEPENDENCIES_PENDING``; the plugin manager then asks this
 module for the install plan (package names, versions and sizes), shows it to
 the user and, once confirmed, has it installed:
@@ -9,29 +9,35 @@ the user and, once confirmed, has it installed:
 1. ``ensure_tool_runtime`` provides uv and the Python the plugin runs on.
 2. ``uv export`` turns the lock into a hashed requirements list and
    ``uv pip install --dry-run`` says what this Python needs from it.
-3. ``uv pip install`` installs into a staging directory beside vendor/,
-   which is swapped in under the plugin operation lock; on any failure the
-   staging directory is removed and the previous state is left as it was.
+3. ``uv pip install`` installs into a staging directory under
+   ``<USER_PLUGIN_EXEC_ROOT>/.v/.staging-<hex>``, which is promoted to the
+   content-addressed shared directory ``<USER_PLUGIN_EXEC_ROOT>/.v/<cpXY>-<lock_sha256[:12]>/``
+   using Windows long-path helpers (``replace_long`` / ``rmtree_long``) and
+   bound to ``HostStateStore.installs[<install_key>].vendor_key`` +
+   ``HostStateStore.vendor_refs[vendor_key]`` under the plugin operation lock
+   — without ever mutating ``installed_dir``.
 
-uv does the downloading, hash checking and installing; the command lines are
-shared with the developer CLI (``plugin.neko_plugin_cli.core.uv_lock_install``).
-One task per plugin lives in memory; whether a plugin still needs its
-dependencies is always read from disk, so nothing is lost on restart.
+Pre-packaged archives that ship their own ``installed_dir/vendor/`` continue to
+work unchanged without triggering lock installs.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import hashlib
+import os
 from pathlib import Path
 import re
 import secrets
-import shutil
+import sys
 import tempfile
 import threading
 import time
-from typing import Literal
+import tomllib
+from typing import Any, Literal
 
 from plugin.core.python_dependencies import (
     collect_project_python_requirements,
@@ -45,6 +51,7 @@ from plugin.neko_plugin_cli.core.uv_lock_install import (
     LOCK_FILE_NAME,
     VENDOR_DIR_NAME,
     LockedPackage,
+    _read_marker,
     lock_install_applies,
     lock_install_env,
     lock_sha256,
@@ -53,13 +60,29 @@ from plugin.neko_plugin_cli.core.uv_lock_install import (
     parse_install_plan,
     read_lock,
     runtime_python_tag,
-    uv_export_command,
     unpinned_lock_sources,
     unpinned_requirements,
+    uv_export_command,
     uv_install_command,
+    vendor_absent,
+    vendor_installed_from_lock,
     write_lock_marker,
 )
+from plugin.server.application.plugins.code_catalog import (
+    VENDORS_DIR_NAME,
+    PluginCodeCatalog,
+    is_valid_vendor_key,
+    normalize_rel_key,
+)
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    find_install_by_rel_path_in_doc,
+    get_host_state_store,
+    get_install_record_in_doc,
+    iter_installs_in_doc,
+    make_install_key,
+)
 from plugin.server.infrastructure.plugin_tool_runtime import (
     ProgressEvent,
     ToolRuntime,
@@ -67,7 +90,7 @@ from plugin.server.infrastructure.plugin_tool_runtime import (
     ensure_tool_runtime,
     run_tool_command,
 )
-from plugin.utils.source_paths import VENDOR_SYNC_BACKUP_PREFIX, VENDOR_SYNC_STAGING_PREFIX
+from plugin.utils.long_path import replace_long, rmtree_long, to_long_path
 
 logger = get_logger("server.application.plugin_lock_dependencies")
 
@@ -78,21 +101,196 @@ ErrorCode = Literal[
     "canceled", "busy", "plugin_running", "internal_error",
 ]
 
-# Preparing uv and Python on first use downloads tens of megabytes; installing
-# large dependencies may take a while on a slow connection.
 _PLAN_TIMEOUT_SECONDS = 30 * 60.0
 _INSTALL_TIMEOUT_SECONDS = 60 * 60.0
 _DETAIL_LIMIT = 600
 _CREDENTIALS_RE = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
+_EXTERNAL_VENDOR_STAGING_PREFIX = ".staging-"
+_EXTERNAL_VENDOR_BACKUP_PREFIX = ".backup-"
 
 
-def plugin_dependency_index_url() -> str:
-    """The package index locked dependencies are downloaded from.
+def make_vendor_key(lock_digest: str, *, python_short_tag: str | None = None) -> str:
+    """Build compact content-addressed vendor key ``<cpXY>-<lock_sha256[:12]>``."""
+    short = python_short_tag or f"cp{sys.version_info.major}{sys.version_info.minor}"
+    normalized_digest = str(lock_digest or "").strip().lower()
+    if len(normalized_digest) < 12 or any(c not in "0123456789abcdef" for c in normalized_digest[:12]):
+        raise ValueError(f"Invalid lock_sha256 for vendor key: {lock_digest!r}")
+    key = f"{short}-{normalized_digest[:12]}"
+    if not is_valid_vendor_key(key):
+        raise ValueError(f"Invalid generated vendor key: {key!r}")
+    return key
 
-    The single place to plug in the user's PyPI mirror choice (requirement
-    #410); until then the official index.
-    """
-    return DEFAULT_PYPI_INDEX_URL
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _infer_plugin_id_from_dir(plugin_dir: Path) -> str | None:
+    manifest = plugin_dir / "plugin.toml"
+    try:
+        with open(to_long_path(manifest), "rb") as handle:
+            data = tomllib.load(handle)
+        plugin_table = data.get("plugin")
+        if isinstance(plugin_table, Mapping):
+            raw = plugin_table.get("id")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+    except (OSError, ValueError):
+        pass
+    return plugin_dir.name or None
+
+
+def _lookup_bound_vendor_key(
+    plugin_dir: Path,
+    *,
+    plugin_id: str | None = None,
+    store: HostStateStore | None = None,
+    user_exec_root: Path | None = None,
+) -> str | None:
+    _ = plugin_id
+    resolved_store = store if store is not None else get_host_state_store()
+    try:
+        resolved_store.refresh_if_changed()
+        if resolved_store.corrupt_locked:
+            return None
+        snap = resolved_store.snapshot()
+    except Exception:
+        return None
+
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_exec_root,
+        host_state_store=resolved_store,
+    )
+    resolved_dir = plugin_dir.resolve(strict=False)
+
+    def _extract_valid_vendor(inst: Any) -> str | None:
+        if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
+            return None
+        if inst.get("root_id") != "user":
+            return None
+        v_key = inst.get("vendor_key")
+        if not isinstance(v_key, str) or not is_valid_vendor_key(v_key):
+            return None
+        return v_key
+
+    try:
+        root_id, rel_code = catalog.rel_code_path_for(resolved_dir)
+    except (AttributeError, ValueError):
+        root_id, rel_code = None, None
+
+    if root_id == "user" and rel_code is not None:
+        found = find_install_by_rel_path_in_doc(
+            snap, "user", rel_code, include_removed=False
+        )
+        if found is not None:
+            matched = _extract_valid_vendor(found[1])
+            if matched is not None:
+                return matched
+
+    for _install_key, inst in iter_installs_in_doc(
+        snap, root_id="user", include_removed=False
+    ):
+        rel = inst.get("rel_code_path")
+        if not isinstance(rel, str) or not rel:
+            continue
+        try:
+            inst_dir = catalog.resolve_rel_code_path(rel, root_id="user")
+        except ValueError:
+            continue
+        if inst_dir == resolved_dir:
+            matched = _extract_valid_vendor(inst)
+            if matched is not None:
+                return matched
+    return None
+
+
+def _external_vendor_matches(vendor_dir: Path, lock_digest: str) -> bool:
+    """Verify an external ``.v/<vendor_key>`` dir matches ``lock_digest`` and current Python."""
+    if not vendor_dir.is_dir():
+        return False
+    marker = _read_marker(vendor_dir)
+    if marker is None:
+        return False
+    if marker.get("python") != runtime_python_tag():
+        return False
+    return marker.get("lock_sha256") == lock_digest
+
+
+def resolve_reusable_vendor_key(
+    plugin_dir: Path,
+    *,
+    store: HostStateStore | None = None,
+    user_exec_root: Path | None = None,
+) -> str | None:
+    """Return an existing ``vendor_key`` under ``.v/`` if it already satisfies ``plugin_dir``."""
+    try:
+        if not lock_install_applies(plugin_dir):
+            return None
+        digest = lock_sha256(plugin_dir)
+        vendor_key = make_vendor_key(digest)
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_exec_root,
+            host_state_store=store,
+        )
+        vendor_dir = catalog.resolve_vendor_dir(vendor_key)
+        if not _external_vendor_matches(vendor_dir, digest):
+            return None
+        if missing_requirements(plugin_dir, vendor_dir):
+            return None
+        return vendor_key
+    except (OSError, ValueError):
+        return None
+
+
+def resolve_effective_vendor_dir(
+    plugin_dir: Path,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+    store: HostStateStore | None = None,
+    user_exec_root: Path | None = None,
+) -> Path | None:
+    """Return the active vendor directory for ``plugin_dir`` (bundled or external ``.v/``)."""
+    # 1. Pre-packaged bundled vendor/ shipped inside the archive takes priority.
+    bundled_vendor = plugin_dir / VENDOR_DIR_NAME
+    if not vendor_absent(plugin_dir) and not vendor_installed_from_lock(plugin_dir):
+        if bundled_vendor.is_dir():
+            return bundled_vendor
+
+    # 2. Content-addressed external vendor in <exec_root>/.v/<vendor_key>/
+    resolved_key = vendor_key or _lookup_bound_vendor_key(
+        plugin_dir,
+        plugin_id=plugin_id,
+        store=store,
+        user_exec_root=user_exec_root,
+    )
+    if resolved_key and is_valid_vendor_key(resolved_key):
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_exec_root,
+            host_state_store=store,
+        )
+        try:
+            ext_dir = catalog.resolve_vendor_dir(resolved_key)
+            if ext_dir.is_dir():
+                return ext_dir
+        except ValueError:
+            pass
+
+    # 3. Legacy lock-installed vendor/ inside installed_dir (lazy convergence).
+    if bundled_vendor.is_dir():
+        return bundled_vendor
+    return None
+
+
+async def plugin_dependency_index_url() -> str:
+    """The package index locked dependencies are downloaded from: the user's PyPI choice."""
+    from plugin.server.infrastructure.package_sources import select_pypi_index_url
+
+    try:
+        return await select_pypi_index_url()
+    except Exception as exc:  # CancelledError is not an Exception and still propagates.
+        logger.warning("PyPI index choice failed, using the official index: {!r}", exc)
+        return DEFAULT_PYPI_INDEX_URL
 
 
 @dataclass
@@ -101,20 +299,15 @@ class _Task:
     plugin_dir: Path
     state: TaskState = "planning"
     phase: str | None = None
-    # The lock digest and the package list it produced, published together
-    # in one assignment: a status read can never pair one plan's list with
-    # another plan's digest (which the user would then confirm).
     plan: tuple[str | None, tuple[LockedPackage, ...]] = (None, ())
     error_code: ErrorCode | None = None
     error_detail: str | None = None
     download: tuple[int | None, int | None] | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     runner: asyncio.Task | None = None
-    # The lock the user confirmed; a plan for the same lock proceeds without asking again.
     confirmed_lock_sha256: str | None = None
-    # Written into this task's staging directory; a staging directory at the
-    # same path without it belongs to a plugin directory that replaced ours.
     staging_token: str | None = None
+    index_url: str = DEFAULT_PYPI_INDEX_URL
 
     @property
     def lock_sha256(self) -> str | None:
@@ -125,9 +318,6 @@ class _Task:
         return self.plan[1]
 
     def as_dict(self) -> dict[str, object]:
-        # State before the plan: the worker publishes the plan first, then
-        # the state, so a state read here never comes with an older, empty
-        # list. Each is read once; the plan is one (digest, list) pair.
         state, phase = self.state, self.phase
         lock_digest, packages = self.plan
         sizes = [package.size for package in packages]
@@ -168,6 +358,43 @@ def _plugin_running(plugin_id: str) -> bool:
         return plugin_id in state.plugin_hosts
 
 
+def _find_running_plugin_using_vendor_key(
+    vendor_key: str,
+    *,
+    exclude_plugin_id: str,
+    snap: Mapping[str, Any],
+) -> str | None:
+    """Return another running plugin ID that currently uses ``vendor_key``, if any."""
+    from plugin.core.state import state
+
+    with state.acquire_plugin_hosts_read_lock():
+        running_hosts = list(state.plugin_hosts.items())
+
+    for pid, host_obj in running_hosts:
+        if pid == exclude_plugin_id:
+            continue
+        is_alive = getattr(host_obj, "is_alive", None)
+        if callable(is_alive) and not is_alive():
+            continue
+        startup_opts = getattr(host_obj, "_startup_options", None)
+        opts_vk = (
+            str(startup_opts.get("vendor_key") or "").strip()
+            if isinstance(startup_opts, Mapping)
+            else ""
+        )
+        if opts_vk:
+            if opts_vk == vendor_key:
+                return pid
+            continue
+        for _install_key, inst in iter_installs_in_doc(
+            snap, root_id="user", include_removed=False, plugin_id=pid
+        ):
+            inst_vk = inst.get("vendor_key")
+            if isinstance(inst_vk, str) and inst_vk.strip() == vendor_key:
+                return pid
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Plugin lookup and the dependency check
 
@@ -180,11 +407,21 @@ def _plugin_dir(plugin_id: str) -> Path | None:
     )
     from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
 
+    catalog = PluginCodeCatalog()
+    active_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+    if active_dir is not None:
+        kind = catalog.classify_path(active_dir)
+        if kind == "builtin":
+            return None
+        return active_dir
+
     config_path = _resolve_plugin_config_path_sync(plugin_id, _get_plugin_meta_sync(plugin_id))
     if config_path is None:
         raise ServerDomainError(
-            code="PLUGIN_CONFIG_NOT_FOUND", message=f"Plugin '{plugin_id}' configuration not found",
-            status_code=404, details={"plugin_id": plugin_id},
+            code="PLUGIN_CONFIG_NOT_FOUND",
+            message=f"Plugin '{plugin_id}' configuration not found",
+            status_code=404,
+            details={"plugin_id": plugin_id},
         )
     plugin_dir = config_path.parent
     try:
@@ -195,28 +432,61 @@ def _plugin_dir(plugin_id: str) -> Path | None:
 
 
 def missing_requirements(plugin_dir: Path, vendor_dir: Path | None = None) -> list[str]:
-    """Declared third-party requirements that vendor/ (or ``vendor_dir``) does not satisfy.
-
-    The start gate's view; lock_install_applies() already excludes plugins
-    declaring dependencies in the legacy requirements.txt, so pyproject.toml
-    is the whole declaration here.
-    """
+    """Declared third-party requirements that vendor/ (or ``vendor_dir``) does not satisfy."""
     requirements = collect_project_python_requirements(load_pyproject_toml(plugin_dir))
     external, _host = split_host_provided_requirements(requirements)
     vendor_dir = plugin_dir / VENDOR_DIR_NAME if vendor_dir is None else vendor_dir
-    return find_missing_python_requirements(external, search_paths=[vendor_dir] if vendor_dir.is_dir() else [])
+    return find_missing_python_requirements(
+        external,
+        search_paths=[vendor_dir] if vendor_dir.is_dir() else [],
+    )
 
 
-def dependencies_pending(plugin_dir: Path) -> bool:
-    """Whether this plugin's dependencies need installing from its uv.lock.
+def dependencies_pending(
+    plugin_dir: Path,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+    store: HostStateStore | None = None,
+    user_exec_root: Path | None = None,
+) -> bool:
+    """Whether this plugin's dependencies need installing from its ``uv.lock``.
 
-    Missing ones, or a lock-installed vendor/ made for another Python or
-    platform (the host was updated): its compiled wheels may not load.
+    Checks bound external ``.v/<vendor_key>/`` first, then legacy in-dir
+    lock-installed ``vendor/``. Pre-packaged bundled ``vendor/`` never triggers
+    lock installation.
     """
     try:
-        return lock_install_applies(plugin_dir) and (
-            lock_vendor_stale(plugin_dir) or bool(missing_requirements(plugin_dir))
+        if not lock_install_applies(plugin_dir):
+            return False
+        digest = lock_sha256(plugin_dir)
+
+        resolved_key = vendor_key or _lookup_bound_vendor_key(
+            plugin_dir,
+            plugin_id=plugin_id,
+            store=store,
+            user_exec_root=user_exec_root,
         )
+        if resolved_key and is_valid_vendor_key(resolved_key):
+            catalog = PluginCodeCatalog(
+                user_exec_root=user_exec_root,
+                host_state_store=store,
+            )
+            try:
+                ext_dir = catalog.resolve_vendor_dir(resolved_key)
+                if _external_vendor_matches(ext_dir, digest) and not missing_requirements(
+                    plugin_dir, ext_dir
+                ):
+                    return False
+                return True
+            except ValueError:
+                return True
+
+        # Legacy fallback: lock-installed vendor/ inside installed_dir
+        if vendor_installed_from_lock(plugin_dir):
+            return lock_vendor_stale(plugin_dir) or bool(missing_requirements(plugin_dir))
+
+        return bool(missing_requirements(plugin_dir))
     except (OSError, ValueError):
         return False
 
@@ -236,7 +506,6 @@ def _detail(result) -> str:
 
 
 def _classify(output: str) -> ErrorCode:
-    """Map uv's error text to what the user is told. Unknown text stays generic."""
     lowered = output.lower()
     if "must have a hash" in lowered or "direct url" in lowered or "editable" in lowered:
         return "unpinned_source"
@@ -248,13 +517,23 @@ def _classify(output: str) -> ErrorCode:
         return "no_wheel"
     if "not found in the package registry" in lowered or "was not found in the" in lowered:
         return "not_on_index"
-    # Phrases from uv / reqwest error chains, not bare words that package
-    # names can contain (networkx, tlslite...).
-    if any(term in lowered for term in (
-        "failed to fetch", "dns error", "error sending request", "connection refused", "connection reset",
-        "connection closed", "operation timed out", "request timed out", "network is unreachable",
-        "tls handshake", "certificate verify failed", "invalid peer certificate",
-    )):
+    if any(
+        term in lowered
+        for term in (
+            "failed to fetch",
+            "dns error",
+            "error sending request",
+            "connection refused",
+            "connection reset",
+            "connection closed",
+            "operation timed out",
+            "request timed out",
+            "network is unreachable",
+            "tls handshake",
+            "certificate verify failed",
+            "invalid peer certificate",
+        )
+    ):
         return "network"
     if "no solution found" in lowered:
         return "not_on_index"
@@ -262,7 +541,7 @@ def _classify(output: str) -> ErrorCode:
 
 
 def _run(task: _Task, runtime: ToolRuntime, command: list[str], label: str, deadline: float):
-    env = lock_install_env(runtime.env, plugin_dependency_index_url())
+    env = lock_install_env(runtime.env, task.index_url)
     try:
         return run_tool_command(command, label=label, env=env, cancel=task.cancel, deadline=deadline)
     except ToolRuntimeError as exc:
@@ -272,19 +551,10 @@ def _run(task: _Task, runtime: ToolRuntime, command: list[str], label: str, dead
 
 
 async def _prepare_runtime(task: _Task, timeout: float) -> ToolRuntime:
-    """uv and Python via ensure_tool_runtime, on a thread of its own.
-
-    Not from a worker of the loop's default executor: a preparation that
-    waits for another one (the in-process flight) would hold that worker,
-    and the download itself needs the executor for its file operations, so
-    several plugins planning at once could stall every disk-backed request.
-    """
     def progress(event: ProgressEvent) -> None:
         task.phase = f"tools_{event.phase}"
         task.download = (event.downloaded_bytes, event.total_bytes)
 
-    # No "tools" phase up front: a runtime already prepared reports no
-    # progress, and the dialog must not claim a first-use download then.
     try:
         return await ensure_tool_runtime(timeout=timeout, progress=progress)
     except ToolRuntimeError as exc:
@@ -292,7 +562,6 @@ async def _prepare_runtime(task: _Task, timeout: float) -> ToolRuntime:
 
 
 def _require_declaration(plugin_dir: Path) -> None:
-    """pyproject.toml exists and parses, as _snapshot requires; else lock_invalid."""
     try:
         declaration = load_pyproject_toml(plugin_dir)
     except (OSError, ValueError) as exc:
@@ -302,12 +571,6 @@ def _require_declaration(plugin_dir: Path) -> None:
 
 
 def unreadable_declaration(plugin_dir: Path) -> str | None:
-    """Why a lock-installable plugin's pyproject.toml cannot be read; None when it can.
-
-    dependencies_pending() cannot tell what such a plugin needs and reads it
-    as "nothing pending". The status read, the install request and the
-    server's start gate all treat it as not ready instead (lock_invalid).
-    """
     try:
         if not lock_install_applies(plugin_dir):
             return None
@@ -324,24 +587,21 @@ def _declaration_failure(plugin_id: str, plugin_dir: Path) -> dict[str, object] 
     if detail is None:
         return None
     return {
-        "plugin_id": plugin_id, "state": "failed", "pending": True,
-        "error_code": "lock_invalid", "error_detail": detail,
+        "plugin_id": plugin_id,
+        "state": "failed",
+        "pending": True,
+        "error_code": "lock_invalid",
+        "error_detail": detail,
     }
 
 
 def _precheck(task: _Task) -> None:
-    """Refuse before any tool is prepared or run: not lock-installable, or non-index sources."""
     if not lock_install_applies(task.plugin_dir):
         raise _Failure("not_applicable", "The plugin has no uv.lock, or ships its own vendor/")
     _checked_lock(task.plugin_dir)
 
 
 def _snapshot(plugin_dir: Path, work_dir: Path) -> tuple[Path, str]:
-    """Copy pyproject.toml and uv.lock into ``work_dir``; (project copy, digest of the copied lock).
-
-    uv exports from the copy, so what is installed and what the marker says
-    come from the same lock bytes even if the plugin's file changes meanwhile.
-    """
     project = work_dir / "project"
     project.mkdir()
     try:
@@ -365,20 +625,24 @@ def _export(task: _Task, runtime: ToolRuntime, project: Path, work_dir: Path, de
         raise _Failure("lock_invalid", f"uv export wrote no requirements: {exc}") from exc
     offending = unpinned_requirements(exported)
     if offending:
-        # Rejected before uv sees them: planning would fetch these URLs before the user confirmed.
-        raise _Failure("unpinned_source", _redact("Not from the package index: " + ", ".join(offending))[:_DETAIL_LIMIT])
+        raise _Failure(
+            "unpinned_source",
+            _redact("Not from the package index: " + ", ".join(offending))[:_DETAIL_LIMIT],
+        )
     return requirements
 
 
 def _checked_lock(project: Path) -> dict[str, object]:
-    """Parse the snapshot's uv.lock and refuse non-index sources, before any uv command runs."""
     try:
         lock_data = read_lock(project)
     except (OSError, ValueError) as exc:
         raise _Failure("lock_invalid", f"{LOCK_FILE_NAME} cannot be read: {exc}") from exc
     offending = unpinned_lock_sources(lock_data)
     if offending:
-        raise _Failure("unpinned_source", _redact("Not from the package index: " + ", ".join(offending))[:_DETAIL_LIMIT])
+        raise _Failure(
+            "unpinned_source",
+            _redact("Not from the package index: " + ", ".join(offending))[:_DETAIL_LIMIT],
+        )
     return lock_data
 
 
@@ -386,12 +650,14 @@ def _plan_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> None:
     with tempfile.TemporaryDirectory(prefix="neko-lock-plan-") as temporary:
         work_dir = Path(temporary)
         project, digest = _snapshot(task.plugin_dir, work_dir)
-        lock_data = _checked_lock(project)  # the snapshot uv reads, checked again
+        lock_data = _checked_lock(project)
         requirements = _export(task, runtime, project, work_dir, deadline)
         result = _run(
-            task, runtime,
+            task,
+            runtime,
             uv_install_command(runtime.uv, runtime.python, requirements, work_dir / "target", dry_run=True),
-            "uv pip install --dry-run", deadline,
+            "uv pip install --dry-run",
+            deadline,
         )
     output = (result.stderr or "") + "\n" + (result.stdout or "")
     if result.returncode:
@@ -399,36 +665,46 @@ def _plan_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> None:
     task.plan = (digest, tuple(locked_wheel_sizes(lock_data, parse_install_plan(output))))
 
 
-def _swap_in(plugin_dir: Path, staging: Path) -> None:
-    """Replace vendor/ with staging; vendor/ is back as it was if this fails."""
-    vendor = plugin_dir / VENDOR_DIR_NAME
+def _swap_in_external_vendor(
+    vendor_root: Path,
+    vendor_key: str,
+    staging: Path,
+    digest: str,
+    plugin_dir: Path | None = None,
+) -> Path:
+    """Atomically promote ``staging`` into ``<vendor_root>/<vendor_key>`` using long-path helpers."""
+    target = vendor_root / vendor_key
+    if _external_vendor_matches(target, digest) and (
+        plugin_dir is None or not missing_requirements(plugin_dir, target)
+    ):
+        # Identical content-addressed vendor already populated by another plugin.
+        rmtree_long(staging, ignore_errors=True)
+        return target
+
     backup: Path | None = None
-    if vendor.exists():
-        backup = plugin_dir / f"{VENDOR_SYNC_BACKUP_PREFIX}{secrets.token_hex(4)}"
-        vendor.rename(backup)
+    if os.path.lexists(to_long_path(target)):
+        backup = vendor_root / f"{_EXTERNAL_VENDOR_BACKUP_PREFIX}{secrets.token_hex(4)}"
+        replace_long(target, backup)
     try:
-        staging.rename(vendor)
+        replace_long(staging, target)
     except BaseException:
-        if backup is not None:
-            backup.rename(vendor)
+        if backup is not None and os.path.lexists(to_long_path(backup)):
+            replace_long(backup, target)
         raise
     if backup is not None:
-        shutil.rmtree(backup, ignore_errors=True)
+        rmtree_long(backup, ignore_errors=True)
+    return target
 
 
 def _install_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> Path:
-    """Install into a staging directory beside vendor/; returns it, swap not done yet."""
-    staging = task.plugin_dir / f"{VENDOR_SYNC_STAGING_PREFIX}{secrets.token_hex(4)}"
+    """Install locked wheels into ``<USER_PLUGIN_EXEC_ROOT>/.v/.staging-<hex>`` without mutating ``installed_dir``."""
+    catalog = PluginCodeCatalog()
+    vendor_root = catalog.vendor_root
+    os.makedirs(to_long_path(vendor_root), exist_ok=True)
+    staging = vendor_root / f"{_EXTERNAL_VENDOR_STAGING_PREFIX}{secrets.token_hex(4)}"
     try:
-        # Created with a token first: if the plugin directory is replaced while
-        # uv runs (an upgrade renames it away), uv's later writes land in a
-        # staging directory of the new tree that lacks the token, and the swap
-        # refuses it instead of installing half the packages.
         task.staging_token = secrets.token_hex(16)
-        try:
-            staging.mkdir()
-        except FileNotFoundError as exc:
-            raise _Failure("lock_changed", "The plugin was removed before its dependencies were installed") from exc
+        os.makedirs(to_long_path(staging), exist_ok=False)
         (staging / _STAGING_TOKEN_NAME).write_text(task.staging_token, encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="neko-lock-install-") as temporary:
             work_dir = Path(temporary)
@@ -439,14 +715,18 @@ def _install_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> Path:
             requirements = _export(task, runtime, project, work_dir, deadline)
             task.phase = "installing"
             result = _run(
-                task, runtime, uv_install_command(runtime.uv, runtime.python, requirements, staging),
-                "uv pip install", deadline,
+                task,
+                runtime,
+                uv_install_command(runtime.uv, runtime.python, requirements, staging),
+                "uv pip install",
+                deadline,
             )
             if result.returncode:
-                raise _Failure(_classify((result.stderr or "") + "\n" + (result.stdout or "")), _detail(result))
-            staging.mkdir(exist_ok=True)
-            # Checked before the swap, against the snapshot uv installed from,
-            # so a lock that does not cover pyproject.toml never replaces a working vendor/.
+                raise _Failure(
+                    _classify((result.stderr or "") + "\n" + (result.stdout or "")),
+                    _detail(result),
+                )
+            os.makedirs(to_long_path(staging), exist_ok=True)
             still_missing = missing_requirements(project, staging)
         if still_missing:
             raise _Failure(
@@ -456,47 +736,299 @@ def _install_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> Path:
         write_lock_marker(staging, digest, python=runtime_python_tag())
         return staging
     except BaseException:
-        _discard_staging(task.plugin_dir, staging)
+        _discard_staging(staging)
         raise
 
 
-def _discard_staging(plugin_dir: Path, staging: Path) -> None:
-    """Remove the staging directory, and a plugin directory uv recreated just for it.
+def _discard_staging(staging: Path) -> None:
+    """Remove an external vendor staging directory safely with long-path support."""
+    rmtree_long(staging, ignore_errors=True)
 
-    When the plugin is uninstalled while uv runs, ``--target`` may create the
-    staging path (and so the plugin directory) again; an empty leftover would
-    later read as an installed plugin.
+
+def _is_rel_pending_gc_in_doc(doc: Mapping[str, Any], rel_key: str) -> bool:
+    for item in doc.get("pending_gc") or ():
+        if isinstance(item, Mapping):
+            pending_rel = item.get("rel_path")
+            if (
+                isinstance(pending_rel, str)
+                and pending_rel
+                and normalize_rel_key(pending_rel) == rel_key
+            ):
+                return True
+    return False
+
+
+def _bind_vendor_in_host_state(
+    *,
+    plugin_id: str,
+    plugin_dir: Path,
+    vendor_key: str,
+    lock_digest: str,
+    store: HostStateStore | None = None,
+    catalog: PluginCodeCatalog | None = None,
+) -> bool:
+    """Register ``vendor_refs[vendor_key]`` and bind ``installs[<key>].vendor_key`` atomically.
+
+    Returns ``True`` when the vendor binding was written to ``HostStateStore``,
+    or ``False`` when ``plugin_dir`` is stale, displaced, or queued in ``pending_gc``.
     """
-    shutil.rmtree(staging, ignore_errors=True)
+    resolved_store = store if store is not None else get_host_state_store()
+    resolved_catalog = (
+        catalog if catalog is not None else PluginCodeCatalog(host_state_store=resolved_store)
+    )
+    now_iso = _utc_now_iso()
+    py_tag = runtime_python_tag()
+    rel_vendor_path = f"{VENDORS_DIR_NAME}/{vendor_key}"
+
+    fallback_rel_code: str | None = None
     try:
-        if not (plugin_dir / "plugin.toml").exists() and not any(plugin_dir.iterdir()):
-            plugin_dir.rmdir()
-    except OSError:
-        pass  # Gone already, or not empty: not ours to remove.
+        root_id, rel_code = resolved_catalog.rel_code_path_for(plugin_dir)
+        if root_id == "user":
+            fallback_rel_code = rel_code
+    except (AttributeError, ValueError):
+        fallback_rel_code = None
+
+    if fallback_rel_code is None:
+        return False
+
+    target_rel_key = normalize_rel_key(fallback_rel_code)
+    path_kind = resolved_catalog.classify_path(plugin_dir)
+
+    def _mutate_vendor_binding(draft: dict[str, Any]) -> bool:
+        if _is_rel_pending_gc_in_doc(draft, target_rel_key):
+            return False
+
+        installs = draft.setdefault("installs", {})
+        found = find_install_by_rel_path_in_doc(
+            draft, "user", fallback_rel_code, include_removed=False
+        )
+
+        if path_kind == "user_gen":
+            if found is None:
+                return False
+            found_key, found_inst = found
+            declared_pid = str(found_inst.get("plugin_id") or plugin_id).strip()
+            active_rec = get_install_record_in_doc(draft, declared_pid, root_id="user")
+            if active_rec is not None:
+                active_rel = active_rec.get("rel_code_path")
+                if isinstance(active_rel, str) and normalize_rel_key(active_rel) != target_rel_key:
+                    return False
+            target = installs.get(found_key)
+            if not isinstance(target, dict):
+                return False
+            draft["vendor_refs"][vendor_key] = {
+                "lock_sha256": lock_digest,
+                "python_tag": py_tag,
+                "rel_vendor_path": rel_vendor_path,
+                "created_at": now_iso,
+            }
+            target["vendor_key"] = vendor_key
+            target["updated_at"] = now_iso
+            return True
+
+        if found is not None:
+            found_key, _inst = found
+            target = installs.get(found_key)
+            if isinstance(target, dict):
+                draft["vendor_refs"][vendor_key] = {
+                    "lock_sha256": lock_digest,
+                    "python_tag": py_tag,
+                    "rel_vendor_path": rel_vendor_path,
+                    "created_at": now_iso,
+                }
+                target["vendor_key"] = vendor_key
+                target["updated_at"] = now_iso
+                return True
+
+        for install_key, inst in iter_installs_in_doc(
+            draft, root_id="user", include_removed=False
+        ):
+            rel = inst.get("rel_code_path")
+            if isinstance(rel, str) and rel and normalize_rel_key(rel) == target_rel_key:
+                target = installs.get(install_key)
+                if isinstance(target, dict):
+                    draft["vendor_refs"][vendor_key] = {
+                        "lock_sha256": lock_digest,
+                        "python_tag": py_tag,
+                        "rel_vendor_path": rel_vendor_path,
+                        "created_at": now_iso,
+                    }
+                    target["vendor_key"] = vendor_key
+                    target["updated_at"] = now_iso
+                    return True
+
+        # Never synthesize a manual record when another active user install
+        # (such as a .g/ generation) already owns this plugin_id.
+        if get_install_record_in_doc(draft, plugin_id, root_id="user") is not None:
+            return False
+
+        draft["vendor_refs"][vendor_key] = {
+            "lock_sha256": lock_digest,
+            "python_tag": py_tag,
+            "rel_vendor_path": rel_vendor_path,
+            "created_at": now_iso,
+        }
+        install_key = make_install_key("user", fallback_rel_code)
+        installs[install_key] = {
+            "root_id": "user",
+            "rel_code_path": fallback_rel_code,
+            "channel": "manual",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": vendor_key,
+            "installed_at": now_iso,
+            "updated_at": now_iso,
+            "last_seen_at": now_iso,
+            "plugin_id": plugin_id,
+            "removed": False,
+        }
+        return True
+
+    return bool(resolved_store.mutate(_mutate_vendor_binding, skip_if_unchanged=True))
 
 
 async def _commit(task: _Task, staging: Path) -> None:
-    from plugin.server.application.plugins.operation_lock import PluginOperationBusy, serialized_plugin_operation
+    from plugin.server.application.plugins.operation_lock import (
+        PluginOperationBusy,
+        serialized_plugin_operation,
+    )
 
     @serialized_plugin_operation
     async def commit() -> None:
         def swap() -> None:
-            # The plugin may have been upgraded or removed while uv ran.
             if not task.plugin_dir.is_dir() or not lock_install_applies(task.plugin_dir):
-                raise _Failure("lock_changed", "The plugin changed while its dependencies were installed")
-            if lock_sha256(task.plugin_dir) != task.lock_sha256:
-                raise _Failure("lock_changed", "uv.lock changed while its dependencies were installed")
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin changed while its dependencies were installed",
+                )
+            current_digest = lock_sha256(task.plugin_dir)
+            if current_digest != task.lock_sha256:
+                raise _Failure(
+                    "lock_changed",
+                    "uv.lock changed while its dependencies were installed",
+                )
             token_file = staging / _STAGING_TOKEN_NAME
             try:
                 token = token_file.read_text(encoding="utf-8")
             except OSError:
                 token = None
             if token is None or token != task.staging_token:
-                raise _Failure("lock_changed", "The plugin directory was replaced while its dependencies were installed")
-            token_file.unlink()
+                raise _Failure(
+                    "lock_changed",
+                    "The staging directory was replaced while dependencies were installed",
+                )
             if _plugin_running(task.plugin_id):
-                raise _Failure("lock_changed", "The plugin was started while its dependencies were installed")
-            _swap_in(task.plugin_dir, staging)
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin was started while its dependencies were installed",
+                )
+            catalog = PluginCodeCatalog()
+            store = catalog.host_state_store
+            store.refresh_if_changed()
+            if store.corrupt_locked:
+                raise _Failure(
+                    "lock_changed",
+                    "Host state store is unavailable while dependencies were installed",
+                )
+            snap = store.snapshot()
+            if catalog.classify_path(task.plugin_dir) == "project":
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is a workbench project and not managed here",
+                )
+            try:
+                root_id, rel_code = catalog.rel_code_path_for(task.plugin_dir)
+            except (AttributeError, ValueError) as exc:
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is no longer managed while its dependencies were installed",
+                ) from exc
+            if root_id != "user":
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is not a user plugin while its dependencies were installed",
+                )
+            target_rel_key = normalize_rel_key(rel_code)
+            if _is_rel_pending_gc_in_doc(snap, target_rel_key):
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin generation is queued for cleanup while its dependencies were installed",
+                )
+            path_kind = catalog.classify_path(task.plugin_dir)
+            if path_kind == "user_gen":
+                found = find_install_by_rel_path_in_doc(
+                    snap, "user", rel_code, include_removed=False
+                )
+                active_rec = get_install_record_in_doc(snap, task.plugin_id, root_id="user")
+                active_rel = (
+                    normalize_rel_key(str(active_rec.get("rel_code_path") or ""))
+                    if isinstance(active_rec, Mapping)
+                    else None
+                )
+                if found is None or (active_rel is not None and active_rel != target_rel_key):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin generation changed while its dependencies were installed",
+                    )
+                active_dir = catalog.resolve_active_dir(task.plugin_id, include_projects=False)
+                if active_dir is None or active_dir != task.plugin_dir.resolve(strict=False):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin generation is no longer active while its dependencies were installed",
+                    )
+            else:
+                found = find_install_by_rel_path_in_doc(
+                    snap, "user", rel_code, include_removed=False
+                )
+                if (
+                    found is None
+                    and get_install_record_in_doc(snap, task.plugin_id, root_id="user") is not None
+                ):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin was replaced by a newer generation while its dependencies were installed",
+                    )
+
+            vendor_key = make_vendor_key(current_digest)
+            vendor_root = catalog.vendor_root
+            target = vendor_root / vendor_key
+            if os.path.lexists(to_long_path(target)) and not (
+                _external_vendor_matches(target, current_digest)
+                and not missing_requirements(task.plugin_dir, target)
+            ):
+                running_user = _find_running_plugin_using_vendor_key(
+                    vendor_key,
+                    exclude_plugin_id=task.plugin_id,
+                    snap=snap,
+                )
+                if running_user is not None:
+                    raise _Failure(
+                        "plugin_running",
+                        f"Shared vendor '{vendor_key}' is currently in use by running plugin '{running_user}'",
+                    )
+
+            token_file.unlink()
+            os.makedirs(to_long_path(vendor_root), exist_ok=True)
+            _swap_in_external_vendor(
+                vendor_root,
+                vendor_key,
+                staging,
+                current_digest,
+                task.plugin_dir,
+            )
+            bound = _bind_vendor_in_host_state(
+                plugin_id=task.plugin_id,
+                plugin_dir=task.plugin_dir,
+                vendor_key=vendor_key,
+                lock_digest=current_digest,
+                store=store,
+                catalog=catalog,
+            )
+            if not bound:
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin generation changed while its dependencies were installed",
+                )
 
         await asyncio.to_thread(swap)
 
@@ -505,15 +1037,13 @@ async def _commit(task: _Task, staging: Path) -> None:
     except PluginOperationBusy as exc:
         raise _Failure("busy", "Another plugin operation held the lock; try again") from exc
     except OSError as exc:
-        # The plugin directory or its staging directory went away (an upgrade
-        # or uninstall moved it): the plugin changed. Anything else (a file
-        # held by another program, a full disk) is an install failure to retry.
         moved = not task.plugin_dir.is_dir() or not staging.is_dir()
         raise _Failure(
-            "lock_changed" if moved else "install_failed", f"vendor/ could not be replaced: {exc}",
+            "lock_changed" if moved else "install_failed",
+            f"external vendor could not be committed: {exc}",
         ) from exc
     finally:
-        await asyncio.to_thread(_discard_staging, task.plugin_dir, staging)
+        await asyncio.to_thread(_discard_staging, staging)
 
 
 async def _refresh_registry(plugin_id: str) -> None:
@@ -521,30 +1051,27 @@ async def _refresh_registry(plugin_id: str) -> None:
 
     try:
         await PluginRegistryService().refresh_plugin(plugin_id)
-    except Exception as exc:  # e.g. ServerDomainError, PluginOperationBusy
-        # Best effort: vendor/ is already in place and the next start refreshes again.
+    except Exception as exc:
         logger.warning(
-            "registry refresh after dependency install failed plugin_id={} err_type={}", plugin_id, type(exc).__name__,
+            "registry refresh after dependency install failed plugin_id={} err_type={}",
+            plugin_id,
+            type(exc).__name__,
         )
 
 
 async def _execute(task: _Task, *, install: bool) -> None:
     try:
-        if not await asyncio.to_thread(dependencies_pending, task.plugin_dir):
-            # dependencies_pending() reads an unreadable or missing
-            # pyproject.toml as "nothing pending": say so rather than report
-            # an install that never happened.
+        if not await asyncio.to_thread(
+            dependencies_pending,
+            task.plugin_dir,
+            plugin_id=task.plugin_id,
+        ):
             await asyncio.to_thread(_require_declaration, task.plugin_dir)
             if not await asyncio.to_thread(lock_install_applies, task.plugin_dir):
-                # uv.lock went away (or a vendor/ was shipped) since the
-                # request: nothing was installed, so never report it was.
                 raise _Failure("not_applicable", "The plugin has no uv.lock, or ships its own vendor/")
-            # Another request installed them between this one's check and its
-            # task starting: nothing to plan, download or swap again.
             task.state, task.phase = "completed", None
             return
         if install and task.lock_sha256 is not None:
-            # The lock may have changed since the user saw the plan (an upgrade): plan it again.
             try:
                 unchanged = await asyncio.to_thread(lock_sha256, task.plugin_dir) == task.lock_sha256
             except OSError:
@@ -555,6 +1082,7 @@ async def _execute(task: _Task, *, install: bool) -> None:
             task.state = "planning"
             await asyncio.to_thread(_precheck, task)
             runtime = await _prepare_runtime(task, _PLAN_TIMEOUT_SECONDS)
+            task.index_url = await plugin_dependency_index_url()
             await asyncio.to_thread(_plan_sync, task, runtime, time.monotonic() + _PLAN_TIMEOUT_SECONDS)
             if task.confirmed_lock_sha256 != task.lock_sha256:
                 task.state, task.phase = "awaiting_confirmation", None
@@ -563,14 +1091,18 @@ async def _execute(task: _Task, *, install: bool) -> None:
         task.confirmed_lock_sha256 = task.lock_sha256
         await asyncio.to_thread(_precheck, task)
         runtime = await _prepare_runtime(task, _INSTALL_TIMEOUT_SECONDS)
-        staging = await asyncio.to_thread(_install_sync, task, runtime, time.monotonic() + _INSTALL_TIMEOUT_SECONDS)
+        task.index_url = await plugin_dependency_index_url()
+        staging = await asyncio.to_thread(
+            _install_sync,
+            task,
+            runtime,
+            time.monotonic() + _INSTALL_TIMEOUT_SECONDS,
+        )
         task.phase = "committing"
         await _commit(task, staging)
         task.phase = "verifying"
         await _refresh_registry(task.plugin_id)
         task.state, task.phase = "completed", None
-    # The reason is written before "failed" is published: a status read
-    # (as_dict reads the state first) never sees failed without its reason.
     except _Failure as exc:
         task.error_code, task.error_detail = exc.code, exc.detail
         task.state, task.phase = "failed", None
@@ -590,7 +1122,13 @@ async def _execute(task: _Task, *, install: bool) -> None:
 # Public API (called from the HTTP routes)
 
 
+def _is_project_plugin_dir(plugin_dir: Path) -> bool:
+    return PluginCodeCatalog().classify_path(plugin_dir) == "project"
+
+
 def _status_for(plugin_id: str, plugin_dir: Path) -> dict[str, object]:
+    if _is_project_plugin_dir(plugin_dir):
+        return {"plugin_id": plugin_id, "state": None, "pending": False}
     with _tasks_lock:
         task = _tasks.get(plugin_id)
     active = task is not None and task.plugin_dir == plugin_dir
@@ -598,62 +1136,72 @@ def _status_for(plugin_id: str, plugin_dir: Path) -> dict[str, object]:
         invalid = _declaration_failure(plugin_id, plugin_dir)
         if invalid is not None:
             return invalid
+    pending = dependencies_pending(plugin_dir, plugin_id=plugin_id)
     if active:
         assert task is not None
-        return {**task.as_dict(), "pending": dependencies_pending(plugin_dir)}
-    return {"plugin_id": plugin_id, "state": None, "pending": dependencies_pending(plugin_dir)}
+        return {**task.as_dict(), "pending": pending}
+    return {"plugin_id": plugin_id, "state": None, "pending": pending}
 
 
 async def get_dependency_status(plugin_id: str) -> dict[str, object]:
-    """Whether the plugin needs its locked dependencies, and the current task if any. Disk only."""
+    """Whether the plugin needs its locked dependencies, and the current task if any."""
     plugin_dir = await asyncio.to_thread(_plugin_dir, plugin_id)
     if plugin_dir is None:
         return {"plugin_id": plugin_id, "state": None, "pending": False}
     return await asyncio.to_thread(_status_for, plugin_id, plugin_dir)
 
 
-async def request_dependency_install(plugin_id: str, *, confirm_lock_sha256: str | None = None) -> dict[str, object]:
-    """Plan (and, with the confirmed lock digest, install) the plugin's locked dependencies.
-
-    Without ``confirm_lock_sha256`` this computes the plan and waits for the
-    user. With it, the install proceeds when the lock is still the one the
-    user saw; a different lock is planned again and shown again. Calling it
-    after a failure retries. A running task is returned as it is.
-    """
+async def request_dependency_install(
+    plugin_id: str,
+    *,
+    confirm_lock_sha256: str | None = None,
+) -> dict[str, object]:
+    """Plan (and, with the confirmed lock digest, install) the plugin's locked dependencies."""
     plugin_dir = await asyncio.to_thread(_plugin_dir, plugin_id)
     if plugin_dir is None:
         raise ServerDomainError(
             code="PLUGIN_DEPENDENCIES_NOT_APPLICABLE",
             message=f"Plugin '{plugin_id}' is built in; its dependencies are not installed here",
-            status_code=400, details={"plugin_id": plugin_id},
+            status_code=400,
+            details={"plugin_id": plugin_id},
+        )
+    if await asyncio.to_thread(_is_project_plugin_dir, plugin_dir):
+        raise ServerDomainError(
+            code="PLUGIN_DEPENDENCIES_NOT_APPLICABLE",
+            message=f"Plugin '{plugin_id}' is a workbench project; its dependencies are not installed here",
+            status_code=400,
+            details={"plugin_id": plugin_id},
         )
     with _tasks_lock:
         task = _tasks.get(plugin_id)
         if task is not None and task.runner is not None and not task.runner.done():
             return task.as_dict()
-    pending = await asyncio.to_thread(dependencies_pending, plugin_dir)
+    pending = await asyncio.to_thread(dependencies_pending, plugin_dir, plugin_id=plugin_id)
     if not pending:
         invalid = await asyncio.to_thread(_declaration_failure, plugin_id, plugin_dir)
         return invalid or {"plugin_id": plugin_id, "state": None, "pending": False}
     if await asyncio.to_thread(_plugin_running, plugin_id):
-        # It runs on its vendor/ right now: never swap it underneath. Said as
-        # such, so the dialog does not take it for installed and start it.
         return {
-            "plugin_id": plugin_id, "state": "failed", "pending": True,
-            "error_code": "plugin_running", "error_detail": None,
+            "plugin_id": plugin_id,
+            "state": "failed",
+            "pending": True,
+            "error_code": "plugin_running",
+            "error_detail": None,
         }
     with _tasks_lock:
         task = _tasks.get(plugin_id)
         if task is not None and task.runner is not None and not task.runner.done():
             return task.as_dict()
         reuse = (
-            task is not None and task.plugin_dir == plugin_dir and task.state == "awaiting_confirmation"
-            and confirm_lock_sha256 is not None and confirm_lock_sha256 == task.lock_sha256
+            task is not None
+            and task.plugin_dir == plugin_dir
+            and task.state == "awaiting_confirmation"
+            and confirm_lock_sha256 is not None
+            and confirm_lock_sha256 == task.lock_sha256
         )
         if reuse:
             assert task is not None
             install = True
-            # Reported before the task runs, so the dialog polls instead of staying on the list.
             task.state = "installing"
             task.error_code = task.error_detail = None
             task.cancel = threading.Event()
@@ -664,5 +1212,8 @@ async def request_dependency_install(plugin_id: str, *, confirm_lock_sha256: str
         if not install:
             task.plan = (None, ())
         _tasks[plugin_id] = task
-        task.runner = asyncio.create_task(_execute(task, install=install), name=f"plugin-deps-{plugin_id}")
+        task.runner = asyncio.create_task(
+            _execute(task, install=install),
+            name=f"plugin-deps-{plugin_id}",
+        )
     return task.as_dict()

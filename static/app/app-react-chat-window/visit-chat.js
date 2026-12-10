@@ -473,6 +473,7 @@
     var peerAvatarUrl = '';
     var inviteDialog = null;     // {visitId, handle, timer}
     var endedVisitIds = [];      // 本页见过 ended 的场次（最多 32 个）
+    var endedVisitPeers = new Map(); // visit_id → {peerName, peerShortId}（场次结束后首次到达的迟到台词沿用原场次称呼与短码，最多 32 条）
     var boundCatgirl = '';       // 最近一次 bind 时这一页的角色名
     var visitStateKnown = false; // 首次恢复完成前，空白状态不代表后端已经空闲。
     var previewedPeer = null;    // 出门确认时预览到的对端 {visitId, name, shortCode, crossRegion}
@@ -481,6 +482,18 @@
         if (!visitId || endedVisitIds.indexOf(visitId) !== -1) return;
         endedVisitIds.push(visitId);
         if (endedVisitIds.length > 32) endedVisitIds.shift();
+    }
+
+    function rememberEndedPeer(visitId, peerName, peerShortId) {
+        if (!visitId) return;
+        var name = String(peerName || '');
+        var shortId = String(peerShortId || '');
+        endedVisitPeers.delete(visitId);
+        if (!name && !shortId) return;
+        endedVisitPeers.set(visitId, { peerName: name, peerShortId: shortId });
+        while (endedVisitPeers.size > 32) {
+            endedVisitPeers.delete(endedVisitPeers.keys().next().value);
+        }
     }
 
     function blankVisit() {
@@ -552,8 +565,14 @@
         return visit.ownName || currentCatgirl() || t('visit.speaker.ownCat', '她');
     }
 
+    function peerCatFallbackName(shortCode) {
+        var label = t('visit.speaker.peerCat', '对方的猫娘');
+        var code = String(shortCode || '').trim();
+        return code ? (label + ' ' + code) : label;
+    }
+
     function peerCatName() {
-        return visit.peerName || t('visit.speaker.peerCat', '对方的猫娘');
+        return visit.peerName || peerCatFallbackName(visit.peerShortId);
     }
 
     function userName() {
@@ -736,7 +755,8 @@
 
     /**
      * React composer 的提交（handleComposerSubmit 在串门接管输入时转进来）。
-     * 返回 true 表示这句交出去了（发 WS），false 表示被拦下、文字留在输入框。
+     * 返回 false 表示被拦下、文字留在输入框；交出去了（发 WS）返回 Promise<boolean>，
+     * 兑现为 false 表示前端自己没发出去（这句同时标「未送达」）。
      */
     I.submitVisitChatText = function submitVisitChatText(detail) {
         var text = detail && typeof detail.text === 'string' ? detail.text : '';
@@ -759,11 +779,11 @@
             setTimeout(function () { restoreDraft(requestId); }, 0);
             return false;
         }
-        dispatchVisitLine(send, text, requestId, detail.submitMethod).then(function (ok) {
+        return dispatchVisitLine(send, text, requestId, detail.submitMethod).then(function (ok) {
             // 前端自己没发出去（会话没起来 / WS 未连等）：同样标「未送达」
             if (!ok) markNotDelivered(requestId, true);
+            return ok;
         });
-        return true;
     };
 
     function visitLineSender() {
@@ -942,6 +962,7 @@
                 // line_id 每场重新计数（h:1、g:1…）：气泡 id 带上场次，下一场的同号台词不会改到上一场的气泡
                 lineId: id, visitId: entryVisit, clauses: [], text: '', final: false,
                 truncated: false, messageId: 'visit-line-' + entryVisit + ':' + id, speaker: frame.speaker || {}, addressee: frame.addressee || {},
+                peerName: '', peerShortId: '',
                 stallTimer: 0, rendered: false, key: key
             };
             lines.set(key, entry);
@@ -955,7 +976,17 @@
         if (frame.speaker) entry.speaker = frame.speaker;
         if (frame.addressee) entry.addressee = frame.addressee;
         if (!entry.requestId && typeof frame.request_id === 'string' && frame.request_id) entry.requestId = frame.request_id;
-        if (entry.visitId && entry.visitId === visit.visitId) visit.everStarted = true;
+        if (entry.visitId && entry.visitId === visit.visitId) {
+            visit.everStarted = true;
+            entry.peerName = visit.peerName || '';
+            if (visit.peerShortId) entry.peerShortId = visit.peerShortId;
+        } else if (entry.visitId) {
+            var endedPeer = endedVisitPeers.get(entry.visitId);
+            if (endedPeer) {
+                if (!entry.peerName && endedPeer.peerName) entry.peerName = endedPeer.peerName;
+                if (!entry.peerShortId && endedPeer.peerShortId) entry.peerShortId = endedPeer.peerShortId;
+            }
+        }
         // 全序键 (lp, side_rank)：同 lp 时 host 在前（§3.6.6 ①），两侧页面显示顺序一致
         if (typeof entry.lp !== 'number' && Number.isInteger(frame.lp)) entry.lp = frame.lp;
         var side = frame.speaker && frame.speaker.side;
@@ -1006,7 +1037,14 @@
         return out.join('');
     }
 
-    function speakerAuthor(speaker, addressee) {
+    function peerCatNameForEntry(entry) {
+        if (entry && entry.visitId && entry.visitId !== visit.visitId) {
+            return entry.peerName || peerCatFallbackName(entry.peerShortId);
+        }
+        return visit.peerName || peerCatFallbackName(visit.peerShortId || (entry && entry.peerShortId) || '');
+    }
+
+    function speakerAuthor(speaker, addressee, entry) {
         speaker = speaker || {};
         if (speaker.self === true) {
             if (speaker.kind === 'human') {
@@ -1014,7 +1052,7 @@
                 var ownSide = speaker.side || visit.side;
                 var toOwn = addressee && addressee.side === ownSide && addressee.kind === 'cat';
                 return t('visit.speaker.toArrow', '{{from}} → {{to}}', {
-                    from: userName(), to: toOwn ? ownCatName() : peerCatName()
+                    from: userName(), to: toOwn ? ownCatName() : peerCatNameForEntry(entry)
                 });
             }
             return ownCatName();
@@ -1023,14 +1061,14 @@
         if (speaker.kind === 'human') {
             return name || visit.peerHumanLabel || t('visit.speaker.peerHuman', '对方的家里人');
         }
-        return name || peerCatName();
+        return name || peerCatNameForEntry(entry);
     }
 
     function participantName(participant) {
         participant = participant || {};
         var explicit = String(participant.name || '').trim();
         if (explicit) return explicit;
-        var own = participant.side && participant.side === visit.side;
+        var own = participant.self === true || !!(participant.side && participant.side === visit.side);
         if (participant.kind === 'cat') return own ? ownCatName() : peerCatName();
         if (participant.kind === 'human') {
             return own ? userName() : (visit.peerHumanLabel || t('visit.speaker.peerHuman', '对方的家里人'));
@@ -1100,7 +1138,7 @@
             // 第一次上屏（含认领本地气泡）时按全序键落位；之后的分片 / 终稿原地更新，不再挪
             sortKey: entry.rendered ? undefined : lineSortKey(entry),
             speaker: entry.speaker,
-            author: speakerAuthor(entry.speaker, entry.addressee),
+            author: speakerAuthor(entry.speaker, entry.addressee, entry),
             avatarUrl: entry.speaker && entry.speaker.self !== true && entry.speaker.kind === 'cat' ? peerAvatarUrl : '',
             text: visibleText,
             notice: notice,
@@ -1128,6 +1166,14 @@
         }, STREAM_STALL_MS);
     }
 
+    function typingMatchesSpeaker(typingState, speaker) {
+        if (!typingState || !speaker) return false;
+        if (typingState.side && typingState.kind && speaker.side && speaker.kind) {
+            return typingState.side === speaker.side && typingState.kind === speaker.kind;
+        }
+        return speakerAuthor(speaker) === typingState.name;
+    }
+
     function onLineDelta(frame) {
         var entry = lineEntry(frame);
         if (!entry || entry.final) return;  // 收口之后迟到的片不再动气泡
@@ -1136,7 +1182,10 @@
         if (entry.aborted && i >= entry.clauses.length) return;   // 截断点之后的片不再上屏
         entry.clauses[i] = String(frame.text || '');
         entry.text = assembleClauses(entry.clauses);
-        if (typing && frame.speaker && frame.speaker.name === typing.name) typing = null;
+        if (typing && typingMatchesSpeaker(typing, frame.speaker)) {
+            typing = null;
+            render();
+        }
         renderLine(entry);
         armStall(entry);
     }
@@ -1160,7 +1209,10 @@
         entry.final = true;
         entry.text = String(frame.text || '');
         entry.truncated = frame.truncated === true;
-        if (typing && frame.speaker && frame.speaker.name === typing.name) typing = null;
+        if (typing && typingMatchesSpeaker(typing, frame.speaker)) {
+            typing = null;
+            render();
+        }
         // authoritative final 为空时，撤掉此前 delta 形成的半截气泡；否则会留下“空回复”。
         if (relayCleanIsEmpty(entry.text) && !entry.truncated) {
             removeRenderedLine(entry);
@@ -1192,7 +1244,12 @@
     function onTyping(frame) {
         var speaker = frame.speaker || {};
         if (frame.on === true) {
-            typing = { name: speakerAuthor(speaker), until: now() + TYPING_CLEAR_MS };
+            typing = {
+                name: speakerAuthor(speaker),
+                side: speaker.side || '',
+                kind: speaker.kind || '',
+                until: now() + TYPING_CLEAR_MS
+            };
         } else {
             typing = null;
         }
@@ -1243,6 +1300,7 @@
         releaseVisitTextSession();
         lines.forEach(function (entry) { if (entry.stallTimer) clearTimeout(entry.stallTimer); });
         lines.clear();
+        endedVisitPeers.clear();
         pendingLocal = [];
         visit = blankVisit();
         typing = null;
@@ -1392,13 +1450,17 @@
             rememberStartFailure(frame.visit_id, START_FAILURE_CODES[frame.reason] || '', { reason: frame.reason });
         }
         markEnded(frame.visit_id);
+        if (frame.visit_id && visit.visitId === frame.visit_id) {
+            rememberEndedPeer(frame.visit_id, visit.peerName, visit.peerShortId);
+        }
         peerAvatarUrl = '';
         if (previewedPeer && previewedPeer.visitId === frame.visit_id) previewedPeer = null;
         closeInviteDialog(frame.visit_id);
         clearReconnectPoll();
         var ended = {
             visitId: frame.visit_id, side: visit.side || frame.side, reason: frame.reason || '',
-            peerName: visit.peerName, started: visit.everStarted === true
+            peerName: visit.peerName || (visit.peerShortId ? peerCatFallbackName(visit.peerShortId) : ''),
+            started: visit.everStarted === true
         };
         // 还挂着的本地气泡：这一场已经结束，等不到回显了。记下 request_id → 气泡：空闲快照抢在回显前面时，
         // 迟到的回显还能认领这个已标「未送达」的气泡、原地改回已发出，不再另出一条
@@ -1848,6 +1910,10 @@
         if (code === 'VISIT_INVITE_INVALID') {
             var reason = (body.details && body.details.reason) || body.reason || '';
             if (reason === 'invite_expired') return t('visit.preview.expired', '邀请码已过期');
+            if (reason === 'invite_expiring') return t('visit.inviteError.invite_expiring', '邀请即将过期，请让对方重新邀请');
+            if (reason === 'room_full') return t('visit.inviteError.room_full', '房间已满');
+            if (reason === 'self_invite') return t('visit.inviteError.self_invite', '不能接受自己发出的邀请');
+            if (reason === 'role_taken') return t('visit.inviteError.role_taken', '这个位置已经有人了');
             if (reason === 'peer_blocked') return t('visit.join.blocked', '你已屏蔽此人');
             return t('visit.preview.invalid', '邀请码无效');
         }
@@ -2219,7 +2285,8 @@
             return null;
         }
         var data = preview.body;
-        var hostName = String(data.host_display_name || '');
+        var hostName = String(data.host_display_name || '').trim()
+            || t('visit.speaker.peerCat', '对方的猫娘');
         var shortCode = String(data.host_short_code || '');
         var linesOut = [t('visit.join.confirmBody', '让 {{cat}} 去 {{host}}（{{code}}）家串门？', {
             cat: catgirl, host: hostName, code: shortCode
@@ -2244,7 +2311,7 @@
         if (!data) return null;
         var visitId = String(data.visit_id);
         previewedPeer = {
-            visitId: visitId, name: String(data.host_display_name || ''),
+            visitId: visitId, name: String(data.host_display_name || '').trim(),
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
@@ -2283,7 +2350,7 @@
         if (!data) return null;
         if (String(data.visit_id || '') !== visitId) throw new Error('定向串门邀请不匹配');
         previewedPeer = {
-            visitId: visitId, name: String(data.host_display_name || ''),
+            visitId: visitId, name: String(data.host_display_name || '').trim(),
             shortCode: String(data.host_short_code || ''), crossRegion: data.cross_region === true
         };
         var result = await withPersonaRetry(function () {
@@ -2909,8 +2976,11 @@
         var expiresAt = Number(frame.expires_at) || (now() / 1000 + 60);
         var lineList = function () {
             var left = Math.max(0, Math.round(expiresAt - now() / 1000));
+            var inviteName = String(frame.peer_name || '').trim()
+                || visit.peerName
+                || t('visit.speaker.peerCat', '对方的猫娘');
             var out = [t('visit.invite.body', '{{name}}（{{code}}）来串门了，要接待吗？', {
-                name: String(frame.peer_name || peerCatName()), code: String(frame.peer_short_id || '')
+                name: inviteName, code: String(frame.peer_short_id || '')
             })];
             if (frame.cross_region === true) out.push({ text: t('visit.join.crossRegion', '对方在另一个地区，连接可能不太稳定'), tone: 'warning' });
             if (failed) out.push({ text: failedText || t('visit.error.generic', '操作失败，请重试'), tone: 'warning' });
@@ -3403,7 +3473,7 @@
             var target = findDebriefMessages(function (requestId) { return requestId === frame.request_id; });
             var choice = frame.choice;
             var text = '';
-            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记');
+            if (choice === 'diary') text = t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历');
             else if (choice === 'forget') text = t('visit.debrief.forgot', '好的，这次不记');
             else if (choice === 'abandoned') {
                 var parsed = parseDebriefRequestId(frame.request_id);
@@ -3495,7 +3565,7 @@
                 return;
             }
             if (body.applied === 'diary') {
-                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记'), 'success');
+                patchDebriefMessage(message, 'all', t('visit.debrief.savedDiary', '已记成日记，并留下了一条共同经历'), 'success');
                 return;
             }
             if (body.applied === 'forget') {
@@ -3780,10 +3850,26 @@
         }
         var peer = state.peer;
         if (peer && typeof peer === 'object') {
-            if (peer.cat_name && (!onlyFill || !visit.peerName)) visit.peerName = String(peer.cat_name);
+            if (!onlyFill) {
+                visit.peerName = String(peer.cat_name || '');
+                if (visit.visitId && previewedPeer && previewedPeer.visitId === visit.visitId) {
+                    previewedPeer.name = visit.peerName;
+                }
+            } else if (peer.cat_name && !visit.peerName) {
+                visit.peerName = String(peer.cat_name);
+            }
             if (peer.short_id && (!onlyFill || !visit.peerShortId)) visit.peerShortId = String(peer.short_id);
             if (peer.human_label && (!onlyFill || !visit.peerHumanLabel)) visit.peerHumanLabel = String(peer.human_label);
             if (!onlyFill) visit.peerHidden = peer.hidden === true;
+            if (visit.visitId) {
+                // 快照字段合并后同步同场已缓存台词的对端名称与短码，避免场次结束后的迟到终稿恢复旧名或丢短码
+                lines.forEach(function (entry) {
+                    if (entry.visitId !== visit.visitId) return;
+                    if (!onlyFill) entry.peerName = visit.peerName;
+                    else if (visit.peerName && !entry.peerName) entry.peerName = visit.peerName;
+                    if (visit.peerShortId && (!onlyFill || !entry.peerShortId)) entry.peerShortId = visit.peerShortId;
+                });
+            }
         }
         if (onlyFill) {
             if (state.cross_region === true) visit.crossRegion = true;
@@ -3837,8 +3923,14 @@
         }
         if (state.active === true && endedVisitIds.indexOf(state.visit_id) !== -1 && snapshotStarted(state)) {
             // ended 帧先到时本页还不知道这场开始过（没留结束消息）：按快照补上，不复活这一场
+            if (state.peer && typeof state.peer === 'object' && !endedVisitPeers.has(state.visit_id)) {
+                rememberEndedPeer(state.visit_id, state.peer.cat_name, state.peer.short_id);
+            }
+            var endedPeerName = state.peer && state.peer.cat_name
+                ? String(state.peer.cat_name)
+                : (state.peer && state.peer.short_id ? peerCatFallbackName(state.peer.short_id) : '');
             ensureEndedMessage({ visitId: state.visit_id, side: state.side || state.role || null,
-                peerName: state.peer && state.peer.cat_name ? String(state.peer.cat_name) : '' });
+                peerName: endedPeerName });
         }
         if (stale) {
             // 读的期间到过 visit_state_change：帧定下的阶段为准；帧没定下阶段（peer_hidden / ending_soon /

@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ru'
 import marketFeedbackMessages from '../market-feedback/ru'
 import authoringMessages from '../authoring/ru'
 import powerMessages from '../power/ru'
+import pythonPackageMessages from '../python-packages/ru'
 
 /**
  * Русский языковой пакет
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: 'Нет данных',
     unknown: 'Неизвестно',
     nA: 'Н/Д',
-    chooseTheme: 'Выбрать тему',
-    lightModeNeko: 'Светлая тема (N.E.K.O)',
-    lightModePaper: 'Светлая тема (бумага)',
-    darkModeNeko: 'Тёмная тема (N.E.K.O)',
-    darkModeGraphite: 'Тёмная тема (графит)',
+    switchToLight: 'Переключить на «Ясное окно»',
+    switchToDark: 'Переключить на «Звёздный свет»',
     logoutConfirmTitle: 'Уведомление',
     disconnected: 'Соединение с сервером потеряно',
     languageAuto: 'Авто'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: 'Свернуть боковую панель',
     expandSidebar: 'Развернуть боковую панель',
-    dashboard: 'Панель',
+    familiars: 'Фамильяры',
+    pluginsSection: 'Плагины',
+    settings: 'Настройки',
+    developer: 'Для разработчиков',
     plugins: 'Плагины',
     privacy: 'Конфиденциальность',
-    metrics: 'Производительность',
-    logs: 'Логи',
     runs: 'Запуски',
     serverLogs: 'Логи сервера',
-    adapters: 'Адаптеры',
     adapterUI: 'Интерфейс адаптера',
-    packageManager: 'Менеджер пакетов',
+    packageManager: 'Упаковка плагинов',
     market: 'Маркет плагинов',
     knowledge: "База знаний",
+  },
+  console: {
+    now: 'Сейчас',
+    rules: 'Правила и опыт',
+    installed: 'Установленные',
+    marketTab: 'Маркет',
+    privacyTab: 'Обзор разрешений',
+    powerOn: 'Вкл.',
+    powerOff: 'Выкл.',
+    familiarsStatus: 'Делают дела за вас и спрашивают, если не уверены',
+    familiarsStatusOff: 'NekoPower выключена — все спят',
+    pluginsStatus: 'Установлено: {count}, запущено: {running}',
+    pluginsStatusFailed: 'Установлено: {count}, запущено: {running}, остановлено из-за ошибки: {failed}',
+    pluginsHaveUpdates: 'есть обновления',
+    knowledgeStatus: 'Материалы, которые она может посмотреть во время разговора',
+    settingsStatus: 'Как работают фамильяры и плагины',
+    developerStatus: 'Страницы для создания плагинов и поиска проблем',
   },
   knowledge: {
     title: "База знаний",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: 'Если включено, в текстовом чате (включая распознанную речь) этот пакет подключается автоматически, когда разговор касается его содержания, — модели не нужно искать самой.',
     remove: 'Удалить',
     removeConfirm: 'Удалить пакет данных {name}? Будет удалено записей: {count}.',
+    removeBrokenConfirm: 'Удалить недоступный пакет данных {name}? Сохранённые записи будут удалены из базы знаний. Исходные документы и история версий сохранятся.',
     removed: '{name} удалён',
     brokenTag: 'Временно недоступен',
     brokenHint: 'Этот пакет данных временно недоступен. Проверьте исходный файл и доступную ёмкость базы знаний, затем импортируйте его заново.',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "Векторы готовы. Можно экспортировать пакет.",
     exportAutoVersionHint: "Версии назначаются автоматически. Вводить их не нужно.",
     exportHistoryTitle: "Экспортированные пакеты",
+    retainedExportsHint: "Завершённые экспорты сохраняются отдельно. Здесь их можно скачать, опубликовать в маркете или удалить даже после удаления исходного пакета.",
     exportEmpty: "Готовые пакеты появятся здесь для скачивания или публикации в маркете.",
     exportCompleted: "Экспортирован",
     exportTime: "Время экспорта",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "Не удалось экспортировать {name}: {reason}",
     exportCancelled: "Экспорт {name} отменён",
     publishMarket: "Опубликовать в маркете",
+    loginToMarket: "Войти в аккаунт маркета",
     publishDisclosure: "После публикации весь текст и векторы пакета будут доступны другим пользователям. Исходные вложения и прошлые версии не включаются. Убедитесь, что вы вправе делиться содержимым.",
     publishTitle: "Название",
     publishDescription: "Описание",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "Пакет превышает ограничения объёма.",
       package_unsupported_format: "Этот формат пакета не поддерживается.",
       package_embedding_identity_mismatch: "Векторы пакета не соответствуют требуемой модели.",
+      package_unsupported_embedding_spec: "Векторы этого пакета используют неподдерживаемую или неверную спецификацию модели. Если пакет создан более новой версией приложения, сначала обновите приложение.",
       market_auth_required: "Сначала войдите в маркет.",
       market_not_connected: "Перед публикацией подключитесь к маркету.",
       market_publication_not_confirmed: "Подтвердите публичное распространение.",
@@ -530,7 +550,28 @@ export default {
     updateAll: 'Обновить все',
     updateAllProgress: 'Обновление {done}/{total}',
     updateSucceeded: 'Обновлено: {name}',
-    manualRequired: 'Обновите этот плагин на странице магазина',
+    manualRequired: 'Обновите этот плагин на вкладке «Маркет»',
+    bundleUpgradeUnavailable: 'В магазине можно обновлять на месте только пакеты с одним плагином.',
+    previewTitle: 'Предпросмотр обновления',
+    previewVersions: 'Версия {from} → {to}',
+    previewPermission: {
+      added: 'Добавлено объявление разрешения: {permission}',
+      removed: 'Удалено объявление разрешения: {permission}',
+      changed: 'Изменились условия использования разрешения: {permission}',
+    },
+    previewPermissionsUnchanged: 'Список разрешений и условия их использования прежние.',
+    previewPermissionsUnknown: 'Не удалось сравнить все объявления разрешений.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Для необъявленных разрешений теперь доступен только вариант «Только пока я пользуюсь».',
+      anytime_available: 'Для необъявленных разрешений теперь доступен вариант «В любое время».',
+    },
+    previewLockChanged: 'Файл фиксации зависимостей изменился. При следующем запуске плагину может потребоваться установка зависимостей.',
+    previewPythonMismatch: 'Новая версия требует Python {required}. На этом устройстве N.E.K.O использует {current}.',
+    previewLockPythonUnknown: 'Не удалось проверить требование к версии Python в файле блокировки зависимостей.',
+    previewConfirm: 'Подтвердить обновление',
+    previewUnavailable: 'Предпросмотр недоступен. Сведения о версии есть на вкладке «Маркет».',
+    previewExpired: 'Срок действия предпросмотра истёк. Запустите обновление ещё раз.',
+    previewConfirmFailed: 'Не удалось подтвердить обновление. Проверьте состояние и повторите попытку.',
   },
   settings: {
     channel: 'Канал обновлений',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: 'Нет данных о производительности',
     failedToLoadServerInfo: 'Не удалось загрузить информацию о сервере',
     startTutorial: 'Обучение',
-    tutorialHint: 'Впервые в менеджере плагинов? Нажмите сюда, и я быстро всё покажу.'
+    tutorialHint: 'Впервые в менеджере плагинов? Нажмите сюда, и я быстро всё покажу.',
+    serviceOnline: 'Служба работает',
+    serviceOffline: 'Служба отключена',
+    topConsumers: 'Наибольшая нагрузка',
+    noActiveMetrics: 'Нет данных о производительности',
+    attentionTitle: 'Состояние и быстрые действия',
+    allRunningWell: 'Все активные плагины работают стабильно',
+    crashedAlert: 'Сбой в {count} плагин(ах), нажмите для проверки',
+    quickOpenPlugins: 'Управление плагинами',
+    quickOpenPrivacy: 'Проверить права и приватность',
+    quickOpenLogs: 'Открыть логи сервера'
   },
   mirrorSource: {
     title: 'Источник зеркала',
-    description: 'Выберите способ загрузки пакетов Plugin Market и инструментов плагинов (uv и Python) из GitHub Release и доступа зависимостей плагинов к индексу PyPI.',
+    description: 'Выберите способ загрузки пакетов, инструментов и зависимостей плагинов',
     close: 'Закрыть источник зеркала',
     sourceMode: 'Источник загрузки',
     direct: 'GitHub напрямую',
@@ -583,15 +634,16 @@ export default {
     auto: 'Автовыбор источников и параллельная загрузка',
     specified: 'Выбрать зеркала',
     source: 'Источник',
-    autoPending: 'Маршруты выбираются по реальному пакету и уточняются во время загрузки.',
+    autoPending: 'Маршруты выбираются для каждого пакета и уточняются во время загрузки',
     githubSource: 'Прокси GitHub',
     pypiSource: 'Зеркало PyPI (зависимости плагинов)',
+    pypiAuto: 'Автоматически (замерить скорость и выбрать самое быстрое)',
     resetHistory: 'Выбрать источники заново при следующей установке',
-    resetSuccess: 'История очищена; следующая установка выберет источники заново.',
-    resetFailed: 'Не удалось очистить недавнюю историю загрузок.',
-    notice: 'Проксируются только ссылки загрузки GitHub Release с github.com; пакеты плагинов всё равно проверяются SHA-256 из Market, uv — закреплённым в приложении SHA-256, а Python — средствами uv по встроенному в него SHA-256.',
-    preferenceNotice: 'Настройки действуют на будущие задачи. Ход загрузки показывает используемые маршруты.',
-    saveFailed: 'Не удалось сохранить настройки загрузки. Повторите попытку.',
+    resetSuccess: 'История очищена; следующая установка выберет источники заново',
+    resetFailed: 'Не удалось очистить недавнюю историю загрузок',
+    notice: 'Проксируются только ссылки GitHub Release; все пакеты и инструменты проверяются по SHA-256',
+    preferenceNotice: 'Настройки действуют на будущие задачи; ход загрузки показывает активные маршруты',
+    saveFailed: 'Не удалось сохранить настройки загрузки, повторите попытку',
     actualSources: 'Источник загрузки: {sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: 'Один столбец',
     layoutDouble: 'Два столбца',
     layoutCompact: 'Компактно',
-    openPackageManager: 'Менеджер пакетов',
+    openPackageManager: 'Упаковка плагинов',
+    closePackageManager: 'Закрыть упаковку плагинов',
     openMirrorSource: 'Источник зеркала',
-    packageManagerOpened: 'Менеджер пакетов открыт',
-    packageManagerSyncHint: 'Текущие фильтры и выбранные плагины напрямую синхронизируются с панелью менеджера пакетов справа.',
+    packageManagerOpened: 'Упаковка плагинов открыта',
+    packageManagerSyncHint: 'Текущие фильтры и выбранные плагины синхронизируются с панелью упаковки справа',
     multiSelect: 'Множественный выбор',
     exitMultiSelect: 'Выйти из выбора',
     moreActions: 'Ещё',
@@ -824,6 +877,8 @@ export default {
       openLogs: 'Посмотреть журналы',
       loadError: 'Не удалось загрузить интерфейс плагина',
       noUI: 'У этого плагина нет пользовательского интерфейса',
+      serviceNotRunningTitle: 'Сервис плагина не запущен',
+      serviceNotRunningDescription: 'Запустите плагин, чтобы запустить его локальный веб-сервис и открыть эту панель.',
       hostedTsxPending: 'Рендеринг Hosted TSX скоро будет доступен',
       markdownPending: 'Рендеринг Markdown-обучения скоро будет доступен',
       autoPending: 'Автоматические панели скоро будут доступны',
@@ -837,6 +892,7 @@ export default {
       controlError: 'Ошибка элемента управления UI плагина',
       hostedRuntimePending: 'Vue-контейнер распознал этот Surface. TSX, Markdown и Auto рендереры будут подключены позже.',
       parseDocumentConfirm: 'Разрешить плагину «{plugin}» разобрать документ «{file}»?',
+      parseDocumentConfirmBatch: 'Разрешить плагину «{plugin}» разобрать следующие документы ({count})?',
       actionConfirmTitle: 'Подтверждение действия плагина «{plugin}»',
       actionConfirmDefault: 'Выполнить это действие?',
       actionConfirmTimeout: 'Время подтверждения истекло, действие не выполнено.',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: 'Открывать локальные файлы можно только в настольном приложении.',
       openPathFailed: 'Не удалось открыть путь: {message}',
       unsafeTargetBlocked: 'Небезопасный целевой адрес заблокирован'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.',
+      renderFailed: 'Не удалось отрисовать интерфейс плагина',
+      rerender: 'Отрисовать заново',
+      copyError: 'Копировать ошибку',
+      openLogs: 'Открыть логи'
+    },
+    argsJson: 'Аргументы (JSON)',
+    invalidJsonArgs: 'Аргументы должны быть в корректном формате JSON',
+    loadFailed: 'Не удалось загрузить плагин'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: 'История операций с пакетами',
+      title: 'История упаковки плагинов',
       subtitle: 'Показаны последние {count} результат(ов)'
     },
-    empty: 'Запустите операцию с пакетом, чтобы увидеть записи здесь.',
+    empty: 'Выполните операцию упаковки, чтобы увидеть записи здесь',
     viewDetail: 'Подробнее',
     detail: {
       title: 'Подробности результата',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: 'Упаковка плагинов',
+    history: 'История',
+    summarySelected: 'Выбрано',
+    summaryBuildable: 'Доступно',
+    summaryTargets: 'Целей',
+    tabBuild: 'Сборка',
+    tabInspect: 'Проверка',
+    tabInstall: 'Установка',
+    tabAnalyze: 'Анализ набора',
+    buildMode: 'Режим сборки',
+    modeSelected: 'Выбранные',
+    modeSingle: 'Один',
+    modeBundle: 'Набор',
+    modeAll: 'Все',
+    plugin: 'Плагин',
+    selectPlugin: 'Выберите плагин',
+    bundleId: 'ID набора',
+    bundleIdPlaceholder: 'По умолчанию создаётся из ID плагинов',
+    bundleName: 'Название набора',
+    bundleNamePlaceholder: 'По умолчанию создаётся автоматически',
+    bundleDesc: 'Описание набора',
+    optional: 'Необязательно',
+    bundleVersion: 'Версия набора',
+    bundleVersionPlaceholder: 'По умолчанию 0.1.0',
+    advancedOptions: 'Дополнительные параметры',
+    outputDir: 'Папка вывода',
+    outputDirPlaceholder: 'По умолчанию папка пакетов приложения',
+    keepTempDir: 'Сохранять временную папку сборки',
+    keepTempDirHint: 'Включите для проверки файлов сборки; по умолчанию удаляется после упаковки',
+    buildTargetHint: 'Будет обработано плагинов: {count}',
+    runBuild: 'Собрать',
+    packagePathOrName: 'Путь к пакету или имя файла в папке вывода',
+    packageExample: 'Напр., qq_auto_reply.neko-plugin',
+    inspectPackage: 'Осмотреть',
+    verifyPackage: 'Проверить',
+    packagePath: 'Путь к пакету',
+    pluginsDir: 'Папка плагинов',
+    pluginsDirPlaceholder: 'По умолчанию пользовательская папка плагинов',
+    runInstall: 'Установить',
+    pluginList: 'Список плагинов',
+    selectMultiplePlugins: 'Выберите плагины',
+    currentSdkVersion: 'Текущая версия SDK',
+    sdkExample: 'Напр., 0.1.0',
+    runAnalyze: 'Анализировать',
+    localPackages: 'Локальные пакеты',
+    filterPackages: 'Фильтр локальных пакетов',
+    filterAll: 'Все',
+    filterPlugin: 'Плагин',
+    filterBundle: 'Набор',
+    dirLabel: 'Папка',
+    emptyArchives: 'Подходящих локальных пакетов нет',
+    actionInspect: 'Осмотр',
+    actionVerify: 'Проверка',
+    actionInstall: 'Установить'
+  },
   metrics: {
     title: 'Производительность',
     pluginMetrics: 'Производительность плагинов',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: '% памяти',
     pendingRequests: 'Ожидающие запросы',
     totalExecutions: 'Всего выполнений',
-    noData: 'Нет данных'
+    noData: 'Нет данных',
+    memoryMb: 'Память (МБ)',
+    updatedAt: 'Обновлено'
   },
   logs: {
     title: 'Логи',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: 'NekoPower',
     titleSuffix: 'N.E.K.O NekoPower'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: 'Здесь можно проверить версию SDK, число плагинов и время обновления, чтобы убедиться, что сервис работает.'
       },
       plugins: {
-        title: 'Список плагинов',
-        body: 'Откройте «Плагины» слева, чтобы запускать, останавливать, настраивать плагины и смотреть логи.'
+        title: 'Плагины',
+        body: 'Откройте «Плагины» слева, чтобы запускать, останавливать, настраивать плагины и смотреть их логи.'
       },
       pluginWorkbench: {
-        title: 'Рабочая область плагинов',
-        body: 'Здесь собраны плагины и адаптеры для повседневного управления.'
+        title: 'Установленные плагины',
+        body: 'У каждого плагина своя карточка: переключатель решает, используется ли он, а по нажатию на карточку открываются подробности.'
       },
       pluginFilters: {
         title: 'Поиск и фильтры',
-        body: 'Фильтруйте по имени, состоянию, типу или расширенным правилам.'
-      },
-      pluginLayout: {
-        title: 'Вид списка',
-        body: 'Переключайте список, одну колонку, две колонки или компактный режим под размер экрана.'
+        body: 'Ищите плагины по названию, а рядом фильтруйте их по состоянию, когда список разрастётся.'
       },
       pluginContextMenu: {
-        title: 'Действия правой кнопкой',
-        body: 'Правый клик открывает детали, настройки, логи и быстрые действия вроде запуска или перезагрузки.'
+        title: 'Другие действия',
+        body: 'Кнопка «Ещё» на карточке (или правый клик по ней) открывает подробности, настройки и логи, а также запускает, останавливает или перезагружает плагин.'
       },
       packageManager: {
-        title: 'Менеджер пакетов',
-        body: 'Он использует текущие фильтры и выбор для сборки, проверки, верификации и установки.'
+        title: 'Упаковка',
+        body: 'Выберите здесь плагины, чтобы собрать, проверить, верифицировать и установить пакеты плагинов.'
       },
       packageOperations: {
-        title: 'Операции с пакетами',
+        title: 'Операции упаковки',
         body: 'Здесь выбираются режимы сборки, проверки, установки и анализа. Руководство не запускает опасные действия.'
       },
       pluginDetail: {

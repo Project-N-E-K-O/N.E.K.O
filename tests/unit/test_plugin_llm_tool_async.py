@@ -2572,12 +2572,19 @@ async def test_host_name_lock_is_released_when_the_call_is_cancelled(monkeypatch
 
 
 async def _until_name_has_waiters(registry, count: int, name: str = "tool_a") -> None:
-    """Yield until ``count`` calls hold or wait for the name lock."""
-    for _ in range(1000):
+    """Wait until ``count`` calls hold or wait for the name lock.
+
+    Waits by the clock, not by turns of the loop: before it takes the name lock
+    a register checks the plugin in a worker thread, and a busy machine can take
+    longer over that hop than any number of bare loop turns.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 30
+    while loop.time() < deadline:
         entry = registry._name_locks.get((PLUGIN_ID, name))
         if entry is not None and entry[1] >= count:
             return
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.005)
     raise AssertionError(f"name lock never reached {count} holders/waiters")
 
 
@@ -3268,3 +3275,84 @@ async def test_sdk_cleanup_after_the_hosts_withdrawal_of_a_lost_answer_is_harmle
         assert plugin.list_llm_tools() == []
     finally:
         await dispatcher.close()
+
+
+# ---------------------------------------------------------------------------
+# A workbench project in development registers no tool with the main dialogue
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def development_project(monkeypatch, tmp_path):
+    """``PLUGIN_ID`` loaded from a workbench project; the fixture value switches its state."""
+    from plugin import settings
+    from plugin.core.state import state
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: tmp_path / "state" / "plugins")
+    record = store.add_record(tmp_path / PLUGIN_ID, in_development=True)
+    monkeypatch.setattr(state, "plugins", {
+        PLUGIN_ID: {
+            "id": PLUGIN_ID,
+            "source": "project",
+            "project_id": record.project_id,
+            "source_dir": str(record.source_dir),
+        },
+    })
+
+    def switch(value: bool) -> None:
+        store.update_record(record.project_id, in_development=value)
+
+    return switch
+
+
+@pytest.mark.asyncio
+async def test_notification_path_registers_no_tool_while_in_development(
+    monkeypatch, registry, development_project
+):
+    from plugin.core.communication import PluginCommunicationResourceManager as Comm
+
+    server = _use_main_server(monkeypatch, registry, _FakeMainServer({
+        "ok": True, "affected_roles": ["Lanlan"], "failed_roles": [],
+    }))
+    msg = dict(_REGISTER_REQUEST, type="LLM_TOOL_REGISTER", plugin_id=PLUGIN_ID)
+
+    await Comm._handle_llm_tool_register(_notification_handler_owner(), msg)
+    assert server.posts == []
+    assert not registry.has_plugin_tool(PLUGIN_ID, "tool_a")
+
+    development_project(False)
+    await Comm._handle_llm_tool_register(_notification_handler_owner(), msg)
+    assert [url.rsplit("/", 1)[-1] for url, _ in server.posts] == ["register"]
+    assert registry.has_plugin_tool(PLUGIN_ID, "tool_a")
+
+
+@pytest.mark.asyncio
+async def test_request_path_rejects_the_tool_while_in_development(
+    monkeypatch, registry, development_project
+):
+    from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
+
+    server = _use_main_server(monkeypatch, registry, _FakeMainServer({
+        "ok": True, "affected_roles": ["Lanlan"], "failed_roles": [],
+    }))
+
+    refused = await handle_llm_tool_register(_rpc_ctx(), dict(_REGISTER_REQUEST))
+    assert (refused["ok"], refused["error"]) == (False, "in_development")
+    assert "in development" in refused["message"]
+    assert server.posts == []
+    assert not registry.has_plugin_tool(PLUGIN_ID, "tool_a")
+
+    # The SDK takes the refusal as nothing stored: no cleanup unregister.
+    plugin, _ = _make_plugin()
+    host = _FakeHost(reply=refused)
+    _install_host(plugin, host)
+    result = await plugin.register_llm_tool_async(**_register_kwargs())
+    assert (result["ok"], result["error"], result["cleanup"]) == (False, "in_development", None)
+    assert len(host.calls) == 1
+    assert plugin.list_llm_tools() == []
+
+    development_project(False)
+    accepted = await handle_llm_tool_register(_rpc_ctx(), dict(_REGISTER_REQUEST))
+    assert accepted["ok"] is True
+    assert registry.has_plugin_tool(PLUGIN_ID, "tool_a")

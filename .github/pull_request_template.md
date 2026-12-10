@@ -5,6 +5,14 @@
     （新增文件、i18n locale 文件、测试文件不计入）
 不触发的那一节，写「不适用」或直接删除即可。
 维护者可对纯重命名/批量格式化/生成代码等打 `report-exempt` 标签豁免。
+
+改了界面设计总纲 docs/design/ui-overhaul/00-design-language.md（scripts/check_design_language_guard.py）：
+  · 在「改动概述」里写明改了哪几节、为什么改
+  · 项目负责人看过后打 `design-language-approved` 标签，检查才变绿；提交者和 AI 代理不要自己打
+
+另请注意前后端多语言边界（CI 启发式防线: scripts/check_prompt_hygiene.py）：
+  · 前端 UI 文案（按钮/表单/卡片/Toast/面向用户的 API 报错）一律放前端 8 语 locale，
+    后端返回稳定 key/error_code + params（及可选单语英文 fallback），勿塞进后端业务代码或 config/prompts/。
 -->
 
 ## 改动概述 / Summary

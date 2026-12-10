@@ -267,6 +267,70 @@ const nekopowerAskBlockSchema = z.object({
   noNote: z.boolean().optional(),
 });
 
+export const powerDetailRefSchema = z.object({
+  page: z.enum(['commission', 'familiar']),
+  commission: z.string().min(1).optional(),
+  familiar: z.string().min(1).optional(),
+  project: z.string().min(1).optional(),
+  tab: z.enum([
+    'overview', 'trace', 'diff', 'plan', 'artifacts',
+    'familiars', 'activity', 'rules', 'notes', 'reviews', 'preferences',
+  ]).optional(),
+});
+
+export interface UiNoticeNode {
+  key?: string;
+  params?: Record<string, unknown>;
+  fallback?: string;
+  parts?: Array<string | UiNoticeNode>;
+  prefix_text?: string;
+  has_prefix?: boolean;
+  joiner?: string;
+}
+
+export const uiNoticeNodeSchema: z.ZodType<UiNoticeNode> = z.lazy(() =>
+  z.object({
+    key: z.string().optional(),
+    params: z.record(z.string(), z.unknown()).optional(),
+    fallback: z.string().optional(),
+    parts: z.array(z.union([z.string(), uiNoticeNodeSchema])).optional(),
+    prefix_text: z.string().optional(),
+    has_prefix: z.boolean().optional(),
+    joiner: z.string().optional(),
+  }),
+);
+
+export const taskOutcomeBlockSchema = z.object({
+  type: z.literal('task_outcome'),
+  commissionId: z.string().min(1),
+  status: z.enum(['completed', 'failed', 'blocked', 'cancelled']),
+  title: z.string().min(1),
+  familiar: z.object({
+    title: z.string().min(1),
+    preset: z.string().optional(),
+    level: z.number().int().nonnegative().optional(),
+    leveled: z.boolean().optional(),
+    reached: z.number().int().positive().nullable().optional(),
+  }).optional(),
+  highlights: z.array(z.string().min(1)).max(3).optional(),
+  errorPreview: z.string().optional(),
+  uiNotice: uiNoticeNodeSchema.optional(),
+  artifacts: z.array(z.object({
+    url: z.string().min(1),
+    caption: z.string().optional(),
+    mime: z.string().optional(),
+  })).max(4).optional(),
+  detailRef: powerDetailRefSchema,
+}).superRefine((block, ctx) => {
+  if (block.detailRef.page === 'commission' && !block.detailRef.commission) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['detailRef', 'commission'],
+      message: 'detailRef.commission is required when detailRef.page is "commission"',
+    });
+  }
+});
+
 export const messageBlockSchema = z.discriminatedUnion('type', [
   textBlockSchema,
   // A sent voice message. The recording itself is not stored; audioUrl is an
@@ -286,6 +350,7 @@ export const messageBlockSchema = z.discriminatedUnion('type', [
   musicRecommendationBlockSchema,
   proactiveRecommendationBlockSchema,
   nekopowerAskBlockSchema,
+  taskOutcomeBlockSchema,
 ]);
 
 const turnIdSchema = z.preprocess((value) => {
@@ -328,6 +393,7 @@ export const chatMessageSchema = z.object({
   time: z.string(),
   createdAt: z.number().finite().optional(),
   turnId: turnIdSchema,
+  spokenStreamText: z.string().optional(),
   avatarLabel: z.string().optional(),
   avatarUrl: z.string().optional(),
   blocks: z.array(messageBlockSchema),
@@ -360,6 +426,7 @@ export const chatWindowPropsSchema = z.object({
   // 喵能力有没有问话在等回话（按屏幕上还看得见的消息算）：聊天窗缩成小球时宿主据此给小球加角标。
   // 小球不归 React 画，最小化后紧凑界面也卸载了，所以由根组件上报，宿主不看 DOM。
   onNekoPowerAskWaitingChange: hostCallback([z.boolean()]).optional(),
+  onMinimizedChatMessageChange: hostCallback([z.object({ key: z.string(), text: z.string() }).nullable()]).optional(),
   inputPlaceholder: z.string().optional(),
   sendButtonLabel: z.string().optional(),
 
@@ -385,6 +452,7 @@ export const chatWindowPropsSchema = z.object({
   exportConversationButtonLabel: z.string().optional(),
   exportConversationButtonAriaLabel: z.string().optional(),
   composerHidden: z.boolean().optional(),
+  goodbyeComposerHidden: z.boolean().optional(),
   composerDisabled: z.boolean().optional(),
   compactInputLocked: z.boolean().optional(),
   catLocalTextOnly: z.boolean().optional(),
@@ -396,7 +464,11 @@ export const chatWindowPropsSchema = z.object({
   compactMinimizeCancelSeq: z.number().int().nonnegative().optional(),
   compactChatState: compactChatStateSchema.optional(),
   onCompactChatStateChange: hostCallback([compactChatStateSchema]).optional(),
-  onCompactMinimizeRequest: hostCallback([]).optional(),
+  onCompactMinimizeRequest: hostCallback([], z.union([z.boolean(), z.void()])).optional(),
+  // 小球换回条时，宿主把小球钉在原地（视口里的中心 x / y）；条从这颗球开始放线，画好第一帧后回调宿主拿掉它。
+  // seq 每次展开递增：同一处位置再展开一次也认得出是新的一次。
+  compactUnfoldFrom: z.object({ x: z.number(), y: z.number(), seq: z.number() }).nullable().optional(),
+  onCompactUnfoldPainted: hostCallback([]).optional(),
   translateEnabled: z.boolean().optional(),
   translateButtonLabel: z.string().optional(),
   translateButtonAriaLabel: z.string().optional(),
@@ -421,7 +493,8 @@ export const chatWindowPropsSchema = z.object({
   // 每点一次截图就往 window 抛一个未捕获错误（debug-health.js 的全局 error 计数会跟着涨）。
   onComposerScreenshot: hostCallback([], z.unknown()).optional(),
   onComposerRemoveAttachment: hostCallback([z.string()]).optional(),
-  onComposerSubmit: hostCallback([composerSubmitSchema]).optional(),
+  // 宿主把发送结果交回来：false（或兑现为 false 的 Promise）表示没发出去
+  onComposerSubmit: hostCallback([composerSubmitSchema], z.unknown()).optional(),
   onAvatarInteraction: hostCallback([avatarInteractionPayloadSchema]).optional(),
   onAvatarToolStateChange: hostCallback([avatarToolStatePayloadSchema]).optional(),
   onJukeboxClick: hostCallback([]).optional(),
@@ -429,7 +502,8 @@ export const chatWindowPropsSchema = z.object({
   onExportConversationClick: hostCallback([]).optional(),
   onTranslateToggle: hostCallback([]).optional(),
   onGalgameModeToggle: hostCallback([]).optional(),
-  onGalgameOptionSelect: hostCallback([galgameOptionSchema]).optional(),
+  // 和 onComposerSubmit 一样：宿主把这句发没发出去交回来
+  onGalgameOptionSelect: hostCallback([galgameOptionSchema], z.unknown()).optional(),
   onTheaterSubmit: hostCallback([z.string()]).optional(),
   onTheaterSuggestedInputSelect: hostCallback([z.string()]).optional(),
   onTheaterEnd: hostCallback([]).optional(),
@@ -442,11 +516,16 @@ export const chatWindowPropsSchema = z.object({
     // 任意 z.string() 会让 zod 验证变松。
     [choiceOptionSchema, choicePromptSourceSchema],
   ).optional(),
+  // 打开使魔详文（桥接至 AgentHUD.openPowerWindow，严禁走 openExternalUrl）。
+  // 必须在 schema 显式声明，否则 z.object().parse() 会默认 strip 未知键。
+  onOpenPowerDetail: hostCallback([powerDetailRefSchema]).optional(),
 });
 
 export type ChatMessageRole = z.infer<typeof chatMessageSchema>['role'];
 export type MessageAction = z.infer<typeof messageActionSchema>;
 export type TextBlock = z.infer<typeof textBlockSchema>;
+export type PowerDetailRef = z.infer<typeof powerDetailRefSchema>;
+export type TaskOutcomeBlock = z.infer<typeof taskOutcomeBlockSchema>;
 export type ImageBlock = z.infer<typeof imageBlockSchema>;
 export type LinkBlock = z.infer<typeof linkBlockSchema>;
 export type StatusBlock = z.infer<typeof statusBlockSchema>;
@@ -488,7 +567,7 @@ export function isDirectScreenObservation(block: MessageBlock): boolean {
 }
 
 export function hasVisibleMessageContent(message: ChatMessage): boolean {
-  return message.blocks.length === 0 || !!message.actions?.length || message.blocks.some(block =>
+  return !!message.actions?.length || message.blocks.some(block =>
     block.type !== 'proactive_recommendation'
       || (hasProactiveRecommendationContent(block) && !isDirectScreenObservation(block)));
 }
@@ -531,6 +610,123 @@ function stabilizeParsedCallbackIdentities(
 }
 
 export function parseChatWindowProps<T extends Record<string, unknown> | undefined>(input: T) {
-  const parsed = chatWindowPropsSchema.parse(input ?? {}) as ChatWindowSchemaProps;
+  const source: Record<string, unknown> = input ?? {};
+  // Fast path: valid props are parsed exactly once, as before.
+  const result = chatWindowPropsSchema.safeParse(source);
+  if (result.success) {
+    return stabilizeParsedCallbackIdentities(input, result.data as ChatWindowSchemaProps);
+  }
+  // The host does not validate message blocks, so one malformed block used to
+  // make every later render throw until the message scrolled out. Drop the
+  // invalid blocks and optional fields (or the whole message when nothing
+  // valid is left) and parse again. Anything else that is invalid still
+  // throws, as before. This slower path only runs while a bad message is in
+  // the list, which MAX_MESSAGES bounds.
+  const repaired = Array.isArray(source.messages)
+    ? { ...source, messages: dropInvalidChatMessageParts(source.messages) }
+    : source;
+  const parsed = chatWindowPropsSchema.parse(repaired) as ChatWindowSchemaProps;
   return stabilizeParsedCallbackIdentities(input, parsed);
+}
+
+// The host rebuilds message objects on every render, so remember what was
+// reported: a bad message that stays on screen is logged once, not per render.
+const reportedInvalidMessageKeys = new Set<string>();
+const REPORTED_INVALID_MESSAGE_KEY_LIMIT = 500;
+
+function issueSummary(error: z.ZodError) {
+  return error.issues.slice(0, 5).map(issue => ({ code: issue.code, path: issue.path.slice(0, 3).map(String).join('.') }));
+}
+
+function reportInvalidChatMessage(raw: unknown, index: number, error: z.ZodError, detail: Record<string, unknown>) {
+  const issues = issueSummary(error);
+  const id = raw && typeof raw === 'object' ? (raw as { id?: unknown }).id : undefined;
+  const identity = typeof id === 'string' && id ? `id:${id}` : `index:${index}`;
+  const reportKey = `${identity}|${String(detail.action)}|${JSON.stringify(issues)}`;
+  if (reportedInvalidMessageKeys.has(reportKey)) return;
+  if (reportedInvalidMessageKeys.size >= REPORTED_INVALID_MESSAGE_KEY_LIMIT) reportedInvalidMessageKeys.clear();
+  reportedInvalidMessageKeys.add(reportKey);
+  // Structure only (index, counts, zod issue codes and paths), never message content.
+  console.warn('[neko-chat] skipped invalid chat message data', { index, ...detail, issues });
+}
+
+// Optional message fields that can be dropped without losing what the user reads.
+// turnId is left out on purpose: screen visibility hides assistant messages by
+// turn, so dropping it could show a message that should stay hidden.
+const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
+  'createdAt', 'spokenStreamText', 'avatarLabel', 'avatarUrl', 'actions', 'reaction', 'status', 'sortKey',
+]);
+
+type RepairedChatMessage = {
+  message: Record<string, unknown>;
+  droppedBlocks: number;
+  totalBlocks: number;
+  droppedActions: number;
+  droppedFields: number;
+};
+
+function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage | null {
+  const repaired: Record<string, unknown> = { ...record };
+  let droppedBlocks = 0;
+  let droppedActions = 0;
+  if (Array.isArray(record.blocks)) {
+    const validBlocks = record.blocks.filter(block => messageBlockSchema.safeParse(block).success);
+    droppedBlocks = record.blocks.length - validBlocks.length;
+    repaired.blocks = validBlocks;
+  }
+  if (Array.isArray(record.actions)) {
+    const validActions = record.actions.filter(action => messageActionSchema.safeParse(action).success);
+    droppedActions = record.actions.length - validActions.length;
+    repaired.actions = validActions;
+  }
+  let droppedFields = 0;
+  const first = chatMessageSchema.safeParse(repaired);
+  if (!first.success) {
+    const badFields = new Set(first.error.issues.map(issue => String(issue.path[0])));
+    for (const field of badFields) {
+      if (!DROPPABLE_OPTIONAL_MESSAGE_FIELDS.has(field)) return null;
+      delete repaired[field];
+      droppedFields += 1;
+    }
+    if (!chatMessageSchema.safeParse(repaired).success) return null;
+  }
+  // A message whose every block was invalid would render as an empty bubble;
+  // keep it only when it still has actions to show. System bubbles do not
+  // render message actions, so they are never kept on actions alone.
+  const blocks = repaired.blocks as unknown[];
+  const actions = repaired.actions as unknown[] | undefined;
+  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || repaired.role === 'system')) return null;
+  return {
+    message: repaired,
+    droppedBlocks,
+    totalBlocks: blocks.length + droppedBlocks,
+    droppedActions,
+    droppedFields,
+  };
+}
+
+export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
+  const kept: unknown[] = [];
+  messages.forEach((raw, index) => {
+    const whole = chatMessageSchema.safeParse(raw);
+    if (whole.success) {
+      kept.push(raw);
+      return;
+    }
+    const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+    const repaired = record ? repairChatMessage(record) : null;
+    if (repaired) {
+      reportInvalidChatMessage(raw, index, whole.error, {
+        action: 'repaired',
+        droppedBlocks: repaired.droppedBlocks,
+        totalBlocks: repaired.totalBlocks,
+        droppedActions: repaired.droppedActions,
+        droppedFields: repaired.droppedFields,
+      });
+      kept.push(repaired.message);
+      return;
+    }
+    reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
+  });
+  return kept;
 }

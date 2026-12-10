@@ -43,13 +43,21 @@ import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from config import nekopower_settings as settings
 from nekopower.host import orchestrator as orch
-from nekopower.host.ledger import PRESET_OF_KIND, PROJECT_KINDS, UNDER_WAY_STATUSES, Commission, Ledger, Session
+from nekopower.host.ledger import (
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    SESSION_KIND_DIALOGUE,
+    UNDER_WAY_STATUSES,
+    Commission,
+    Ledger,
+    Session,
+)
 from nekopower.host.orchestrator import Agent, Bars, Done, ProjectView, Standing, Verdict
 from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -81,7 +89,12 @@ LEADER_GIT = "git"
 LEADER_THIRD = "third_member"
 LEADER_BUSY = "busy"
 LEADER_USER = "user"
-LEADER_REASONS = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY, LEADER_USER)
+# A member of the project asked for one (``TaskAgentManager``, the ``staff`` tools).
+LEADER_ASKED = "asked"
+LEADER_REASONS = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY, LEADER_USER, LEADER_ASKED)
+# The reasons a rule of the host has for it. None of them gives a project a leader by
+# itself: the user is asked first (``LeaderWanted``), and one is made only once they said so.
+LEADER_RULES = (LEADER_GIT, LEADER_THIRD, LEADER_BUSY)
 
 _OVER = ("done", "blocked", "failed")
 _NAME_FORBIDDEN = '\\/:*?"<>|\r\n\t'
@@ -96,6 +109,53 @@ def family_is_busy(waiting: int) -> bool:
     given the same and answers the same question.
     """
     return waiting >= settings.LEADER_WHEN_UNDER_WAY
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderWanted:
+    """A rule of the host would give a project a leader for a commission that is being placed: the user is asked first.
+
+    What ``Families.place`` returns in place of a session, with
+    nothing given to the commission yet. Whoever placed it asks the
+    user and places it again with what they said (``derive``) and
+    with this (``carried``): the verdict as it stood where the rule
+    was met (a project made of loose task agents on the way is made,
+    and is not made again), and what was put on record so far.
+    """
+
+    reason: str
+    project: str
+    verdict: Verdict
+    decided: dict[str, Any]
+    events: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # Whether it was going elsewhere than was decided already.
+    moved: bool = False
+
+
+def _idle_seconds(session: Session, agent: Any, now: float) -> float:
+    """Return for how long a session with nothing under way has been out of use, as what is chosen from goes by it.
+
+    Since its last commission was over, or since the user recalled its
+    task agent if that was later. For ever where the user dismissed
+    its task agent, that works in another session by now
+    (``ledger.Agent``), or an ad-hoc member has passed its shorter idle
+    lifetime (``SESSION_ADHOC_MEMBER_LIFETIME_HOURS``): it is given no
+    work until the user recalls it.
+    (Whose a session is is another matter: the sessions that did a
+    thing that came up often enough become a project's all the same,
+    shelved ones among them, and stay shelved there.)
+    """
+    from nekopower.host.ledger import session_idle_lifetime
+
+    if agent is None:
+        idle = max(0.0, now - session.last_active_at)
+    else:
+        if agent.session_id != session.id or agent.dismissed_at is not None:
+            return float("inf")
+        idle = max(0.0, now - max(session.last_active_at, agent.recalled_at or 0.0))
+    if session.kind == "line" and session.adhoc and idle >= session_idle_lifetime(session):
+        return float("inf")
+    return idle
 
 
 class Families:
@@ -164,9 +224,15 @@ class Families:
         came_up = await self._ledger.came_up([row.session.id for row in rows], skip=commission.id)
         # And whether anything is under way in it, which an early commission that still waits may be.
         busy = await self._ledger.under_way_in([row.session.id for row in rows], skip=commission.id)
+        # And the task agent each is a session of: one the user dismissed, or that works in
+        # another session by now, takes no work however lately its session was in use.
+        lasting = await self._ledger.agents_of([row.session.id for row in rows])
         agents: list[Agent] = []
         for row in rows:
             session = row.session
+            if session.kind == SESSION_KIND_DIALOGUE:
+                # Dialogue messenger sessions are 1:1 channel-bound and never take coding commissions.
+                continue
             in_project = session.kind in PROJECT_KINDS and bool(session.project) and session.project != DEFAULT_PROJECT
             if in_project and session.project not in known and session.project != commission.project:
                 # Its project is archived: only naming it brings it back.
@@ -204,7 +270,7 @@ class Families:
                     title=session.title,
                     duty=session.duty,
                     summary=session.summary,
-                    idle_seconds=0.0 if under_way else max(0.0, now - session.last_active_at),
+                    idle_seconds=0.0 if under_way else _idle_seconds(session, lasting.get(session.id), now),
                     came_up=came_up.get(session.id, 0),
                     # (Asked of the members of projects that have a leader only: nothing else goes by it.)
                     changes_files=(
@@ -329,6 +395,22 @@ class Families:
         verdict.seconds = round(time.perf_counter() - started, 4)
         return verdict
 
+    async def _on_staff(self, members: list[Session]) -> int:
+        """Return how many of a project's members count towards its getting a leader: all but those the user dismissed.
+
+        One that was out of use for long counts, as it did before
+        there was a library. One the user dismissed, and a session
+        its task agent left for another, does not: the next
+        commission of a project whose members were dismissed is a
+        new member's to do, not a leader's to hand out.
+        """
+        lasting = await self._ledger.agents_of([member.id for member in members])
+        return sum(
+            1
+            for member in members
+            if (agent := lasting.get(member.id)) is None or (agent.session_id == member.id and agent.dismissed_at is None)
+        )
+
     async def _changes_files(self, session: Session) -> bool:
         """Whether a member can change files, by the template it is opened by; False when that cannot be told.
 
@@ -418,12 +500,35 @@ class Families:
 
     # -- setting it up ----------------------------------------------------
 
-    async def place(self, commission: Commission, verdict: Verdict) -> tuple[Commission, Session]:
+    async def place(
+        self, commission: Commission, verdict: Verdict, *, derive: bool | None = None, carried: LeaderWanted | None = None
+    ) -> "tuple[Commission, Session] | LeaderWanted":
         """Give a commission the session a verdict sends it to (``_place``), one at a time and with no leader made meanwhile."""
         async with self.placing:
-            return await self._place(commission, verdict)
+            return await self._place(commission, verdict, derive=derive, carried=carried)
 
-    async def _place(self, commission: Commission, verdict: Verdict) -> tuple[Commission, Session]:
+    async def may_ask_for_leader(self, lanlan_name: str, project: str) -> bool:
+        """Whether the user is asked if a project without a leader is to get one, for a rule or for a member that asks.
+
+        Not for a while after they declined one for it
+        (``STAFFING_DECLINED_COOLDOWN_SECONDS``), and not while a
+        leader of it they dismissed is not recalled: they said what the
+        project is to have. Where that cannot be read, nobody is asked.
+        """
+        try:
+            if await self._ledger.leader_dismissed(lanlan_name, project):
+                return False
+            since = self._clock() - settings.STAFFING_DECLINED_COOLDOWN_SECONDS
+            return not await self._ledger.staffing_declined(lanlan_name, project, "leader", since=since)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - not asked: the commission goes to a member as it would without a rule
+            logger.warning("whether the user is asked about a leader for a project could not be read", exc_info=True)
+            return False
+
+    async def _place(
+        self, commission: Commission, verdict: Verdict, *, derive: bool | None = None, carried: LeaderWanted | None = None
+    ) -> "tuple[Commission, Session] | LeaderWanted":
         """Give a commission the session a verdict sends it to, making what that takes; returns both.
 
         What is made: a project and its members, for a family; a leader,
@@ -436,14 +541,50 @@ class Families:
         What was decided is looked at once more as it is carried out: a
         project that has a leader by now has its commissions go to the
         leader, whatever was there when the decision was made.
+
+        No rule gives a project a leader by itself (``LEADER_RULES``):
+        where one is met in a project that has none, the user is asked
+        first. ``derive`` is what they said: None while nobody asked
+        (``LeaderWanted`` is returned then, with nothing given to the
+        commission, unless they are not to be asked just now,
+        ``may_ask_for_leader``: the commission is then placed as with
+        False); True makes the leader; False places the commission as
+        in a project that is to have none. ``carried`` is what the
+        first look returned, for the record.
         """
-        events: list[tuple[str, dict[str, Any]]] = []
-        decided = orch.as_record(verdict)
+        events: list[tuple[str, dict[str, Any]]] = list(carried.events) if carried is not None else []
+        decided = dict(carried.decided) if carried is not None else orch.as_record(verdict)
         action, project, agent = verdict.action, verdict.project, verdict.agent
         known = await self._projects()
         session: Session | None = None
         # Whether it goes elsewhere than was decided.
-        moved = False
+        moved = carried.moved if carried is not None else False
+        if derive is True and carried is not None and carried.project and carried.reason in LEADER_RULES:
+            # The user said the project is to have a leader: it gets one, whatever became since
+            # of what the rule was met by (what waited for a member is done, say, and the rule
+            # would not be met now). Looked at below as any that goes to a leader: one the
+            # project has by now is its leader, and one they dismissed since stands against it.
+            moved = moved or action != orch.TO_LEADER
+            action, project = orch.TO_LEADER, carried.project
+            verdict = replace(verdict, reason=carried.reason)
+
+        async def leader_now(reason: str, of: str) -> "bool | LeaderWanted":
+            """Whether a project without a leader gets one now, a rule being met; or that the user is to be asked."""
+            if derive is True:
+                # The user said so a while ago. One they made and dismissed since stands
+                # against it: the project goes on without, as one whose leader was dismissed.
+                return not await self._ledger.leader_dismissed(commission.lanlan_name, of)
+            if derive is None and await self.may_ask_for_leader(commission.lanlan_name, of):
+                return LeaderWanted(
+                    reason=reason,
+                    project=of,
+                    # As it stands here: what was made on the way (a project of loose task agents) is not made again.
+                    verdict=replace(verdict, action=action, project=of, agent=agent, reason=reason),
+                    decided=decided,
+                    events=tuple(events),
+                    moved=moved,
+                )
+            return False
 
         if action == orch.FORM_FAMILY and agent:
             taker = await self._ledger.get_session(agent)
@@ -467,6 +608,20 @@ class Families:
                 events.append(("family_formed", {"project": project, "members": adopted}))
                 action = orch.CONTINUE if agent else orch.SUMMON_IN_PROJECT
 
+        if (
+            action == orch.TO_LEADER
+            and project
+            and await self._ledger.lead_session(commission.lanlan_name, project) is None
+        ):
+            # To a leader the project does not have: for a rule (it is in a git repository, where
+            # the settings say so), or the one it had was dismissed since this was decided.
+            gets = await leader_now(verdict.reason, project) if verdict.reason in LEADER_RULES else False
+            if isinstance(gets, LeaderWanted):
+                return gets
+            if not gets:
+                # A member's to do, as in any project that has no leader.
+                action, moved = orch.SUMMON_IN_PROJECT, True
+
         if action == orch.CONTINUE:
             session = await self._ledger.get_session(agent)
             if session is None or not await self._ledger.session_alive(session):
@@ -482,12 +637,19 @@ class Families:
                 # (Not one that was sent to the member knowing of the leader: ``Verdict.direct``.)
                 session, project, action, moved = None, session.project, orch.TO_LEADER, True
             elif session.kind == "line" and session.project and await self._busy(session):
-                # The member it would go on in has too much waiting: the project gets a leader, or
-                # the leader it has hands the commission out.
-                session, project, action, moved = None, session.project, orch.TO_LEADER, True
-                # (The reason goes with ``leader_derived``, which is written only where one is made.)
-                verdict = replace(verdict, reason=LEADER_BUSY)
-            else:
+                # The member it would go on in has too much waiting: the leader its project has
+                # hands the commission out; a project without one gets one where the user says
+                # so, and the commission waits behind the member where they do not.
+                gets = True
+                if await self._ledger.lead_session(commission.lanlan_name, session.project) is None:
+                    gets = await leader_now(LEADER_BUSY, session.project)
+                if isinstance(gets, LeaderWanted):
+                    return gets
+                if gets:
+                    session, project, action, moved = None, session.project, orch.TO_LEADER, True
+                    # (The reason goes with ``leader_derived``, which is written only where one is made.)
+                    verdict = replace(verdict, reason=LEADER_BUSY)
+            if session is not None:
                 in_project = session.project if session.kind in PROJECT_KINDS else None
                 more: dict[str, Any] = {}
                 if verdict.direct and in_project:
@@ -504,22 +666,32 @@ class Families:
             # and a member may have been opened since. One that works before one of another preset.
             there = [member for member in members if await self._ledger.session_alive(member)]
             takes = [member for member in there if member.preset in _WORKING_PRESETS] or there
+            gets = False
             if await self._ledger.lead_session(commission.lanlan_name, project) is not None:
                 # The project got a leader since it was looked at.
                 action, moved = orch.TO_LEADER, True
             elif takes and await self._busy(takes[0]):
                 # A member that takes work is there after all, with too much waiting for it: as where
-                # a commission would go on in it, the project gets a leader.
+                # a commission would go on in it, the project gets a leader where the user says so.
+                gets = await leader_now(LEADER_BUSY, project)
+                if gets is True:
+                    verdict = replace(verdict, reason=LEADER_BUSY)
+            elif not takes and await self._on_staff(members) + 1 >= settings.LEADER_AT_MEMBERS:
+                # The third task agent of a project is its leader's to start, where the user says so.
+                gets = await leader_now(LEADER_THIRD, project)
+                if gets is True:
+                    verdict = replace(verdict, reason=LEADER_THIRD)
+            if isinstance(gets, LeaderWanted):
+                return gets
+            if gets:
                 action, moved = orch.TO_LEADER, True
-                verdict = replace(verdict, reason=LEADER_BUSY)
+            elif action == orch.TO_LEADER:
+                pass
             elif takes:
                 # A member that takes work is there after all: no other is started beside it.
+                # (Also one with much waiting for it, in a project that is to have no leader.)
                 session, action, moved = takes[0], orch.CONTINUE, True
                 commission = await self._file(commission, project, known, session_id=session.id)
-            elif len(members) + 1 >= settings.LEADER_AT_MEMBERS:
-                # The third task agent of a project is its leader's to start.
-                action, moved = orch.TO_LEADER, True
-                verdict = replace(verdict, reason=LEADER_THIRD)
             else:
                 commission = await self._file(commission, project, known)
                 commission, session = await self._ledger.give_session(
@@ -540,8 +712,11 @@ class Families:
                 duty=await self._about(project) or commission.title,
             )
             if had is None:
+                # (Made for a rule only where the user said so: looked at above.)
                 reason = verdict.reason if verdict.reason in LEADER_REASONS else LEADER_GIT
-                events.append(("leader_derived", {"project": project, "reason": reason, "session_id": session.id}))
+                events.append(
+                    ("leader_derived", {"project": project, "reason": reason, "session_id": session.id, "asked": derive is True})
+                )
 
         if session is None:
             from utils.tokenize import truncate_to_tokens
@@ -603,40 +778,119 @@ class Families:
 
     # -- families ---------------------------------------------------------
 
-    async def _form_family(self, member_ids: tuple[str, ...]) -> tuple[Any, list[str]] | None:
+    async def _form_family(
+        self, member_ids: tuple[str, ...], *, workdir: Callable[[str], Path] | None = None
+    ) -> tuple[Any, list[str]] | None:
         """Make a project of loose task agents that did the same job; returns it and its members, None when none was made.
 
         A project with a directory of its own, where whoever is started in
         it works; its members stay where they worked. Named as a review
         of one of them suggested, else after the card of the one last in
-        use.
+        use. ``workdir`` gives that directory, from the name the project
+        gets, where it is not the one the host gives a project
+        (``HostPaths.project_work_dir``): for a project that writes
+        plugins, ``<data root>/plugin_dev/<name>`` or the folder of a
+        plugin it takes (``nekopower.host.plugin_dev``).
         """
         if self._space is None:
             return None
         members = [item for item in [await self._ledger.get_session(one) for one in member_ids] if item is not None]
-        # (One filed under a project by an earlier build stays that project's.)
+        # (One filed under a project by an earlier build stays that project's; dialogue sessions never form families.)
         members = [
-            item for item in members if item.kind == "single" and (not item.project or item.project == DEFAULT_PROJECT)
+            item
+            for item in members
+            if item.kind == "single"
+            and (not item.project or item.project == DEFAULT_PROJECT)
         ]
         if not members:
             return None
         members.sort(key=lambda item: item.last_active_at, reverse=True)
         try:
             name, description = await self._family_name(members)
-            workdir = self._paths.project_work_dir(name)
-            await asyncio.to_thread(workdir.mkdir, parents=True, exist_ok=True)
+            directory = workdir(name) if workdir is not None else self._paths.project_work_dir(name)
+            await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
             project = await self._space.open_project(
-                name, description=description, workdir=str(workdir), unless_archived=True, description_by="creator"
+                name, description=description, workdir=str(directory), unless_archived=True, description_by="creator"
             )
             if project is None:
                 return None
             adopted = await self._ledger.adopt([item.id for item in members], project.name)
+            # Refile lessons filed by this promoted family's commissions out of stray topics
+            # into the new project (without touching other commissions' lessons in the same
+            # topic), and record read-only prior ad-hoc workdirs on project.json.
+            adopted_ids = [item.id for item in adopted]
+            family_cids: list[str] = []
+            prior_wds: list[str] = []
+            for item in adopted:
+                if item.workdir and item.workdir != str(directory):
+                    prior_wds.append(item.workdir)
+                try:
+                    commissions = await self._ledger.select(session_id=item.id, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort commission collection for refile
+                    commissions = []
+                for comm in commissions:
+                    family_cids.append(comm.id)
+                    if comm.workdir and comm.workdir != str(directory):
+                        prior_wds.append(comm.workdir)
+            # Also collect descendant helper commissions spawned by promoted family members
+            # so helper-only and jointly-authored stray lessons move into the new project too.
+            seen_cids: set[str] = set(family_cids)
+            queue_cids: list[str] = list(family_cids)
+            while queue_cids and len(seen_cids) < 500:
+                parent_cid = queue_cids.pop(0)
+                try:
+                    children = await self._ledger.select(parent_id=parent_cid, limit=200)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort child commission lookup for refile
+                    children = []
+                for child in children:
+                    if child.id not in seen_cids:
+                        seen_cids.add(child.id)
+                        family_cids.append(child.id)
+                        queue_cids.append(child.id)
+            if prior_wds and hasattr(self._space, "record_prior_workdirs"):
+                try:
+                    await self._space.record_prior_workdirs(project.name, list(dict.fromkeys(prior_wds)))
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - recording prior workdirs must not block promotion
+                    logger.warning("recording prior workdirs for %s failed", project.name, exc_info=True)
+            if family_cids and hasattr(self._space, "list_stray_topics"):
+                from nekopower.host.paths import stray_scope
+
+                try:
+                    topics = await self._space.list_stray_topics()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - listing stray topics must not block promotion
+                    logger.warning("listing stray topics for %s failed", project.name, exc_info=True)
+                    topics = []
+                failed_topics: list[str] = []
+                for topic_slug, _summary, _newest in topics:
+                    try:
+                        await self._space.refile_entries(family_cids, stray_scope(topic_slug), project.name)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - one failed topic must not block remaining topics
+                        failed_topics.append(topic_slug)
+                        logger.warning(
+                            "refiling stray topic %s into %s failed", topic_slug, project.name, exc_info=True
+                        )
+                if failed_topics:
+                    logger.warning(
+                        "stray topics %s could not be refiled into %s; entries remain in place",
+                        ", ".join(failed_topics),
+                        project.name,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - no family: the commission goes on as a loose one
             logger.warning("making a project of loose task agents failed", exc_info=True)
             return None
-        return project, [item.id for item in adopted]
+        return project, adopted_ids
 
     async def _family_name(self, members: list[Session]) -> tuple[str, str]:
         """Return the name and the description a family's project gets; a name no project has."""
@@ -671,7 +925,9 @@ class Families:
 
     # -- leaders ----------------------------------------------------------
 
-    async def derive_leader(self, lanlan_name: str, project: str) -> tuple[Session, bool]:
+    async def derive_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True
+    ) -> tuple[Session, bool]:
         """Give a project a leader for one character, as the user asks; returns it, and whether it was made now.
 
         The project's commissions come to it from then on. What it is told
@@ -682,17 +938,32 @@ class Families:
         if project not in known:
             raise LookupError(project)
         record = known[project]
-        return await self.make_leader(lanlan_name, project, workdir=record.workdir, duty=record.description or project)
+        return await self.make_leader(
+            lanlan_name, project, beside_dismissed=beside_dismissed,
+            workdir=record.workdir, duty=record.description or project,
+        )
 
-    async def make_leader(self, lanlan_name: str, project: str, **card: Any) -> tuple[Session, bool]:
+    async def make_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True, **card: Any
+    ) -> tuple[Session, bool]:
         """Return a project's leader for one character, making it with ``card`` when it has none; and whether it was made.
 
         The one way a leader is made outside the placing of a commission,
         and not while one is being placed: no leader appears between the
         look that finds a project without one and the commission being
-        given to a member.
+        given to a member. Without ``beside_dismissed`` none is made
+        where the project has none and the user dismissed the one it
+        had (``ValueError`` ``leader_dismissed``): looked at under
+        what a leader is dismissed under, so not dismissed between
+        the look and the making. The user makes one beside it.
         """
         async with self.placing:
+            if (
+                not beside_dismissed
+                and await self._ledger.lead_session(lanlan_name, project) is None
+                and await self._ledger.leader_dismissed(lanlan_name, project)
+            ):
+                raise ValueError("leader_dismissed")
             return await self._ledger.project_session(lanlan_name, project, **card)
 
     async def leader_notes(self, leader: Session, skip: str) -> tuple[str, list[tuple[str, int]]]:

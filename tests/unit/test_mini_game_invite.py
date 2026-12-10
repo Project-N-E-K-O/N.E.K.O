@@ -16,7 +16,7 @@ import os
 import sys
 import time
 import types
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -681,7 +681,7 @@ async def test_maybe_deliver_aborts_when_user_engages_during_phase2_transition(
     assert out["reason_code"] == sr.PROACTIVE_REASON_DELIVERY_PREEMPTED
     mgr.feed_tts_chunk.assert_not_awaited()
     mgr.finish_proactive_delivery.assert_not_awaited()
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
 
 
 @pytest.mark.asyncio
@@ -743,7 +743,7 @@ async def test_maybe_deliver_pass_when_engagement_rejects_tts(monkeypatch):
     assert out is not None
     assert out["reason_code"] == sr.PROACTIVE_REASON_DELIVERY_PREEMPTED
     mgr.finish_proactive_delivery.assert_not_awaited()
-    mgr.handle_new_message.assert_awaited_once_with()
+    mgr.handle_new_message.assert_awaited_once_with(still_owned=ANY)
     assert LANLAN not in sr._mini_game_invite_state
 
 
@@ -1698,14 +1698,17 @@ async def test_direct_invite_delivery_preserves_options_websocket_compat(monkeyp
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_option_labels_cover_all_native_locales():
-    """Every native locale must define a non-empty label for each choice."""
-    from config.prompts.prompts_proactive import MINI_GAME_INVITE_OPTION_LABELS
-    for lang in ('zh', 'en', 'ja', 'ko', 'ru'):
-        assert lang in MINI_GAME_INVITE_OPTION_LABELS, f"缺 {lang} option labels"
-        labels = MINI_GAME_INVITE_OPTION_LABELS[lang]
-        for choice in ('accept', 'decline', 'later'):
-            assert choice in labels, f"{lang} 缺 {choice} 标签"
-            assert labels[choice].strip(), f"{lang}/{choice} 标签空"
+    """Every frontend locale bundle must define non-empty labels for every invite option set."""
+    from pathlib import Path
+
+    locales_dir = Path(__file__).resolve().parents[2] / 'static' / 'locales'
+    for lang in ('zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'):
+        chat = json.loads((locales_dir / f'{lang}.json').read_text(encoding='utf-8'))['chat']
+        for prefix in ('miniGameInviteOption', 'theaterInviteOption', 'watchTogetherInviteOption'):
+            for suffix in ('Accept', 'Decline', 'Later'):
+                key = f'{prefix}{suffix}'
+                assert key in chat, f"{lang} 缺 chat.{key} 标签"
+                assert isinstance(chat[key], str) and chat[key].strip(), f"{lang}/chat.{key} 标签空"
 
 
 def test_keywords_cover_all_native_locales():

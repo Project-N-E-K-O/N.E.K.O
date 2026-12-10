@@ -518,6 +518,10 @@ class ExternalImportMixin:
                         # Parse failures only: network errors / 429 / 5xx still retry with full backoff,
                         # since a single-fragment batch cannot be split and one hiccup must not drop the whole day.
                         parse_max_retries=1,
+                        # Daily batches are already losslessly chunked to EXTERNAL_IMPORT_DAILY_INPUT_MAX_TOKENS
+                        # and halved on output truncation; bypass lossy per-message/window capping here.
+                        per_message_max_tokens=0,
+                        conversation_max_tokens=0,
                     )
                 has_malformed_elements = (
                     extracted is not None and any(not _persistable_element(f) for f in extracted)
@@ -702,7 +706,14 @@ class ExternalImportMixin:
             LLM transient failures / malformed payloads and advance the cursor,
             permanently skipping those messages (CodeRabbit / Codex P1 round-2 +
             Codex P1 round-9 on PR #1408).
+
+        ``conversation_at`` is only the fallback clock of the pinned section:
+        as in path A, it resolves offsets against the time the prompt states
+        as "now" (the latest timed line), which the caller's row time can miss
+        by a day around midnight.
         """
+        from memory.long_term_sync import conversation_present
+        conversation_at = conversation_present(messages) or conversation_at
         extracted = await self._allm_extract_facts_with_known_pool(
             lanlan_name, messages, known_pool,
         )
@@ -746,22 +757,24 @@ class ExternalImportMixin:
 
         ``unlabeled`` facts (no valid ``source``) fall back to ``ai_disclosure``.
         """
-        labels = {'user_observation': 0, 'ai_disclosure': 0, 'unlabeled': 0}
+        labels = {'user_observation': 0, 'ai_disclosure': 0, 'messenger_note': 0, 'unlabeled': 0}
         for item in extracted:
             source = item.get('source') if isinstance(item, dict) else None
             # A list or dict source is unhashable: check the type first, or a
             # malformed item would crash the whole path-B call.
-            known = isinstance(source, str) and source in self._SOURCE_VALUES
+            known = isinstance(source, str) and source in labels and source != 'unlabeled'
             labels[source if known else 'unlabeled'] += 1
-        written = {'user_observation': 0, 'ai_disclosure': 0}
+        written = {'user_observation': 0, 'ai_disclosure': 0, 'messenger_note': 0}
         for fact in persisted or ():
             if isinstance(fact, dict) and fact.get('source') in written:
                 written[fact['source']] += 1
+        note_label_suffix = f" / 笔记 {labels['messenger_note']}" if labels['messenger_note'] else ""
+        note_written_suffix = f" / 笔记 {written['messenger_note']}" if written['messenger_note'] else ""
         _facts_facade.logger.info(
             f"[PathB] {lanlan_name}: 模型标注 用户 {labels['user_observation']} / "
-            f"猫娘自述 {labels['ai_disclosure']} / 未标 {labels['unlabeled']}；"
+            f"猫娘自述 {labels['ai_disclosure']}{note_label_suffix} / 未标 {labels['unlabeled']}；"
             f"新写入 用户 {written['user_observation']} / "
-            f"猫娘自述 {written['ai_disclosure']}"
+            f"猫娘自述 {written['ai_disclosure']}{note_written_suffix}"
         )
 
     async def _allm_extract_facts_with_known_pool(
@@ -770,18 +783,20 @@ class ExternalImportMixin:
         messages: list,
         known_pool: list[dict],
     ) -> list[dict] | None:
-        """Stage-1 LLM call for path B: role-tagged conversation + known pool。
+        """Stage-1 LLM call for path B: role-tagged conversation + known pool.
 
         Returns raw LLM-extracted list, or None on terminal failure
         (caller swallows in aextract_facts_with_known_pool)."""
-        from config.prompts.prompts_memory import get_fact_extraction_ai_aware_prompt
+        from config.prompts.prompts_memory import (
+            get_fact_extraction_ai_aware_prompt,
+            get_neutral_human_label,
+        )
+        from utils.prompt_fence import fence_safe, render_prompt_template
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
+        name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
-        conversation_text = self._format_conversation(messages, name_mapping)
-        from memory.long_term_sync import retirement_source_prompt
-        conversation_text, source_instruction = retirement_source_prompt(
-            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, conversation_text, name_mapping)
         prompt_lang = _detect_fact_extraction_prompt_language(
             self._messages_locale_text(
                 messages,
@@ -789,24 +804,64 @@ class ExternalImportMixin:
             ),
             ui_language=_facts_facade.get_global_language_full(),
         )
+        master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
+        name_mapping['human'] = master_name
+        from config.prompts.prompts_memory import render_prompt_now
+        from memory.long_term_sync import conversation_present, retirement_source_prompt
+        # Same clock as path A: the prompt's "now" is the latest timed line,
+        # and each line carries when it was said.
+        wall_clock = datetime.now()
+        now = conversation_present(messages, wall_clock) or wall_clock
+        conversation_text, source_instruction = retirement_source_prompt(
+            os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
+            lang=prompt_lang, now=now)
 
         # Render known pool sorted importance DESC, strongest signals first
-        # for LLM. Caller already capped it; no duplicate cap here.
+        # for LLM, bounded by FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS so verbose
+        # facts cannot blow up the prompt.
+        known_budget = _facts_facade.FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS
         known_lines = []
+        known_used = 0
         for f in known_pool:
             text = f.get('text', '') or ''
             if not text:
                 continue
             imp = f.get('importance', 5)
-            known_lines.append(f"- {text} (importance: {imp})")
+            prefix = "- "
+            suffix = f" (importance: {imp})"
+            line = f"{prefix}{text}{suffix}"
+            line_cost = count_tokens(line) + (1 if known_lines else 0)
+            if known_lines and known_used + line_cost > known_budget:
+                break
+            if not known_lines and line_cost > known_budget:
+                wrapper_cost = count_tokens(prefix) + count_tokens(suffix)
+                if known_budget > wrapper_cost:
+                    body = truncate_to_tokens(text, known_budget - wrapper_cost)
+                    line = f"{prefix}{body}{suffix}"
+                else:
+                    line = truncate_to_tokens(line, known_budget)
+                known_lines.append(line)
+                break
+            known_lines.append(line)
+            known_used += line_cost
         known_block = "\n".join(known_lines) if known_lines else "(none)"
 
-        prompt = (
-            get_fact_extraction_ai_aware_prompt(prompt_lang)
-            .replace('{CONVERSATION}', conversation_text)
-            .replace('{KNOWN_POOL}', known_block)
-            .replace('{LANLAN_NAME}', lanlan_name)
-            .replace('{MASTER_NAME}', name_mapping.get('human', '主人'))
+        ai_aware_template = get_fact_extraction_ai_aware_prompt(prompt_lang)
+        from memory.message_sources import has_playing_game_context
+        if has_playing_game_context(messages):
+            from config.prompts.prompts_memory import (
+                get_fact_extraction_playing_game_addendum,
+            )
+            ai_aware_template += get_fact_extraction_playing_game_addendum(prompt_lang)
+        prompt = render_prompt_template(
+            ai_aware_template,
+            {
+                'CONVERSATION': fence_safe(conversation_text),
+                'KNOWN_POOL': fence_safe(known_block),
+                'LANLAN_NAME': lanlan_name,
+                'MASTER_NAME': master_name,
+                'NOW': render_prompt_now(now, prompt_lang),
+            },
         )
 
         prompt += source_instruction

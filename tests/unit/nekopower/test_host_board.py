@@ -30,10 +30,10 @@ from nekopower.host.drafts import DRAFT_REASONS, DraftError, list_folder
 from tests.unit.nekopower.host_fakes import fake_model, make_host
 
 CARD_KEYS = {
-    "id", "name", "kind", "lanlan_name", "runtime", "workdir",
+    "id", "agent_id", "shelved", "level", "name", "kind", "lanlan_name", "runtime", "workdir",
     "preset", "preset_was", "avatar", "label", "description",
     "title", "title_by", "duty", "duty_by", "summary", "summary_by",
-    "doing", "state", "leader", "parent", "team", "model", "model_fallback",
+    "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
     "usage", "context_tokens", "last_active_at", "tree", "commission",
 }
 PROJECT_KEYS = {"name", "description", "description_by", "workdir", "archived", "done_today", "members"}
@@ -141,7 +141,7 @@ async def test_sessions_are_grouped_by_project_with_every_field_of_a_card(host):
     assert set(card) == CARD_KEYS
     kept = await host.ledger.get_session(lead.id)
     assert card == {
-        "id": lead.id, "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
+        "id": lead.id, "agent_id": lead.id, "shelved": "", "level": {"level": 1, "done": 0, "since": 0, "next": 1}, "name": "Budget app", "kind": "project", "lanlan_name": "Lan", "runtime": "builtin",
         "workdir": "D:/budget",
         "preset": "boss", "preset_was": None, "avatar": "boss", "label": "",
         "description": "The leader of a project: its commissions come to it, but for those that plainly go on with "
@@ -149,7 +149,7 @@ async def test_sessions_are_grouped_by_project_with_every_field_of_a_card(host):
         "title": "记账管家", "title_by": "user", "duty": "add a chart", "duty_by": "creator",
         "summary": "Made the table.", "summary_by": "review",
         "doing": "add a chart", "state": "asleep", "leader": True, "parent": None, "team": None,
-        "model": "fake-model", "model_fallback": None,
+        "model": "fake-model", "model_fallback": None, "model_set": None,
         "usage": {
             "requests": 1, "tokens_in": 100, "tokens_out": 20, "tokens_cache_read": 0, "tokens_cache_write": 0,
             "tokens": 120,
@@ -542,6 +542,13 @@ def test_what_a_session_is_doing_without_a_todo_list_and_with_other_tools():
     )
     # A tool called on nothing that can be named, and arguments that are no object.
     assert doing_of(commission(), (call("list_agents", {}),)) == "sort the photos · list_agents"
+    # A tool reached through more_tools is shown as the tool it is; a group that is read, as that.
+    reached = call("more_tools", {"tool": "read_session", "arguments": {"session": "Shop palette", "what": "results"}})
+    assert doing_of(commission(), (reached,)) == "sort the photos · read_session: Shop palette"
+    assert doing_of(commission(), (call("more_tools", '{"tool": "list_agents", "arguments": {}}'),)) == "sort the photos · list_agents"
+    assert doing_of(commission(), (call("more_tools", {"tool": "hand", "arguments": "not an object"}),)) == "sort the photos · hand"
+    assert doing_of(commission(), (call("more_tools", {"group": "staff"}),)) == "sort the photos · more_tools: staff"
+    assert doing_of(commission(), (call("more_tools", {}),)) == "sort the photos · more_tools"
     assert doing_of(commission(), (call("read", "not json"),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", ["a.py"]),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", "[1, 2]"),)) == "sort the photos · read"
@@ -915,7 +922,7 @@ async def test_the_presets_are_listed_with_what_each_is_and_the_wrong_ones_with_
     everywhere = await host.templates()
     here = await host.templates("Budget app")
 
-    assert [item["name"] for item in everywhere] == ["boss", "worker", "scout", "inspector", "planner", "general", "broken", "doc-writer"]
+    assert [item["name"] for item in everywhere] == ["boss", "worker", "scout", "inspector", "planner", "general", "messenger", "broken", "doc-writer"]
     assert [item["name"] for item in here][-1] == "tester"
     keys = {"name", "label", "description", "avatar", "source", "read_only", "writes", "memory", "model", "changes_files", "needs_builtin", "valid", "error"}
     assert all(set(item) == keys for item in here)

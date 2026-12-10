@@ -31,6 +31,20 @@ Changes from upstream:
   before execution (no side effects), calls interrupted mid-execution (possible
   partial side effects), and calls orphaned by crash/persistence loss (outcome
   unknown); duplicate-result repair still recognizes legacy interruption text.
+* Per-turn tool call cap (``loop.py``, ``harness.py``): at most
+  ``max_tool_calls_per_turn`` (defaulting to ``DEFAULT_MAX_TOOL_CALLS_PER_TURN``)
+  tool calls are executed from a single assistant reply; overflow calls are
+  skipped without executing (including during streaming pre-dispatch) and
+  receive protocol-valid error tool results and matching loop events so the
+  model can continue in smaller batches on the next turn.
+* Streaming pre-dispatch for pure read-only tools (``loop.py``, ``harness.py``,
+  ``tools.py``): tools opting into ``stream_pre_dispatch=True`` (alongside
+  ``execution_mode="parallel"``) may start running under the shared
+  ``MAX_PARALLEL_TOOL_CALLS`` semaphore as soon as ``ToolCallEndEvent`` arrives
+  during streaming, gated by ``can_pre_dispatch`` and closed at the first
+  non-eligible call or per-turn cap; results emit in exact original call order
+  after ``AssistantDoneEvent``, and any stream error, abort, or cancellation
+  cancels and awaits in-flight tasks cleanly.
 
 Everything else keeps upstream behavior: ``prompt`` / ``steer`` /
 ``follow_up`` / ``cancel``, the tool hooks, ``finish_turn`` and the repair of
@@ -59,7 +73,7 @@ from nekopower.runtime.loop.harness import (
     QueuedMessages,
     SimpleCancellationToken,
 )
-from nekopower.runtime.loop.loop import run_agent_loop
+from nekopower.runtime.loop.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN, run_agent_loop
 from nekopower.runtime.loop.messages import (
     AgentMessage,
     AssistantMessage,

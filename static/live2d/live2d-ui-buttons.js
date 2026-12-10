@@ -27,6 +27,11 @@ const LIVE2D_BASE_TOOLBAR_HEIGHT =
     LIVE2D_FLOATING_BUTTON_GAP * (LIVE2D_FLOATING_BUTTON_COUNT - 1);
 
 function getLive2DFloatingControlScale(modelHeight, baseToolbarHeight) {
+    // 圆钮固定大小（四种形象共用 AvatarPopupUI.getToolbarScale），不再跟着模型缩放
+    const popupUi = window.AvatarPopupUI;
+    if (popupUi && typeof popupUi.getToolbarScale === 'function') {
+        return popupUi.getToolbarScale(modelHeight, baseToolbarHeight);
+    }
     const minScale = 0.5;
     const maxScale = 1.0;
     const rawScale = modelHeight / 2 / baseToolbarHeight;
@@ -113,7 +118,7 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         return;
     }
 
-    if (!document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;
@@ -253,8 +258,13 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
             const actualLockIconSize = baseLockIconSize * scale;
             const viewportEdgePadding = 8;
 
-            const targetX = bounds.right * 0.7 + bounds.left * 0.3;
-            const targetY = bounds.top * 0.3 + bounds.bottom * 0.7;
+            // 锁挂在圆钮栏正下方（公共函数给位置）；栏的位置还没定时用原来的位置兜底
+            const lockAnchorUi = window.AvatarPopupUI;
+            const lockAnchor = lockAnchorUi && typeof lockAnchorUi.resolveLockIconPosition === 'function'
+                ? lockAnchorUi.resolveLockIconPosition('live2d', actualLockIconSize)
+                : null;
+            const targetX = lockAnchor ? lockAnchor.left : bounds.right * 0.7 + bounds.left * 0.3;
+            const targetY = lockAnchor ? lockAnchor.top : bounds.top * 0.3 + bounds.bottom * 0.7;
 
             const defaultMaxLockTop = screenHeight - actualLockIconSize - viewportEdgePadding;
             const maxLockTop = typeof window.getNekoYuiGuideLockIconMaxTop === 'function'
@@ -339,7 +349,7 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
         this._floatingButtonsResizeHandler = null;
     }
 
-    if (!document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;
@@ -518,9 +528,15 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
 
                 triggerBtn = document.createElement('div');
                 triggerBtn.className = 'live2d-trigger-btn';
-                triggerImg = document.createElement('img');
-                triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-                triggerImg.alt = '▶';
+                // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
+                const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
+                triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
+                if (useLineTriggerIcon) {
+                    triggerImg.appendChild(window.NekoIcons.create('chev-right'));
+                } else {
+                    triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
+                    triggerImg.alt = '▶';
+                }
                 triggerImg.className = `live2d-trigger-icon-${config.id}`;
                 Object.assign(triggerImg.style, {
                     width: '22px', height: '22px', objectFit: 'contain',
@@ -729,15 +745,28 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
 
             const nextTransform = `scale(${scale})${rotateTransform}`;
 
-            const targetX = bounds.right * 0.8 + bounds.left * 0.2;
+            // 站在她外侧（公共函数按她在屏幕哪一半决定左右）
+            const placementUi = window.AvatarPopupUI;
+            const targetX = placementUi && typeof placementUi.resolveToolbarLeft === 'function'
+                ? placementUi.resolveToolbarLeft(buttonsContainer, bounds, screenWidth, scale)
+                : bounds.right * 0.8 + bounds.left * 0.2;
 
-            const actualToolbarHeight = LIVE2D_BASE_TOOLBAR_HEIGHT * scale;
-            const actualToolbarWidth = 80 * scale;
+            // 栏高优先用量到的（四种形象共用 AvatarPopupUI.resolveToolbarHeight），量不到时用估计值
+            const measuredToolbar = buttonsContainer._nkToolbarSize;
+            const actualToolbarHeight = (placementUi && typeof placementUi.resolveToolbarHeight === 'function'
+                ? placementUi.resolveToolbarHeight(buttonsContainer, LIVE2D_BASE_TOOLBAR_HEIGHT)
+                : LIVE2D_BASE_TOOLBAR_HEIGHT) * scale;
+            const actualToolbarWidth = (measuredToolbar && measuredToolbar.width > 0 ? measuredToolbar.width : 80) * scale;
 
-            const targetY = modelCenterY - actualToolbarHeight / 2;
+            // 锁挂在栏的正下方，是这一列的一部分：居中时按「圆钮加锁」整列的高度算，
+            // 整列的中线对在她的中线上；下边界同样要给锁留位置。
+            const lockReserve = placementUi && typeof placementUi.getToolbarLockReserve === 'function'
+                ? placementUi.getToolbarLockReserve(scale)
+                : 0;
+            const targetY = modelCenterY - (actualToolbarHeight + lockReserve) / 2;
 
             const minY = 20;
-            const maxY = screenHeight - actualToolbarHeight - 20;
+            const maxY = screenHeight - actualToolbarHeight - 20 - lockReserve;
             const boundedY = Math.round(Math.max(minY, Math.min(targetY, maxY)));
 
             const maxX = screenWidth - actualToolbarWidth;

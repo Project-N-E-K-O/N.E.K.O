@@ -421,8 +421,43 @@ function refreshCharacterCardSelectOptions() {
 function applyWorkshopCurrentCatgirlSnapshot(name, revision) {
     const incoming = Number.isSafeInteger(revision) && revision > 0 ? revision : 0;
     if (incoming < (window._workshopCurrentCatgirlRevision || 0)) return false;
-    window._workshopCurrentCatgirl = name || '';
+    const nextName = name || '';
+    window._workshopCurrentCatgirl = nextName;
     window._workshopCurrentCatgirlRevision = incoming;
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            const entry = bySource[sourceId];
+            if (!entry || entry.name === nextName) continue;
+            const entryRev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+            if (entryRev === 0 || incoming >= entryRev) {
+                delete bySource[sourceId];
+            }
+        }
+        if (typeof _syncWorkshopRecoverySummary === 'function') {
+            _syncWorkshopRecoverySummary();
+        }
+    } else if (window._workshopSwitchRecoveryTarget && window._workshopSwitchRecoveryTarget !== nextName) {
+        const recRev = Number.isSafeInteger(window._workshopSwitchRecoveryRevision) && window._workshopSwitchRecoveryRevision > 0
+            ? window._workshopSwitchRecoveryRevision
+            : 0;
+        if (recRev === 0 || incoming >= recRev) {
+            window._workshopSwitchRecoveryTarget = '';
+            window._workshopSwitchRecoveryRevision = 0;
+        }
+    }
+    if (window._workshopPendingCrossWindowRetry) {
+        const pending = window._workshopPendingCrossWindowRetry;
+        const pendingRev = pending.revision || 0;
+        const supersededByOther = pending.name !== nextName && (pendingRev === 0 || incoming >= pendingRev);
+        const supersededByNewerRevision = pending.name === nextName && pendingRev > 0 && incoming > pendingRev;
+        if (supersededByOther || supersededByNewerRevision) {
+            if (pending.timeoutId) {
+                clearTimeout(pending.timeoutId);
+            }
+            window._workshopPendingCrossWindowRetry = null;
+        }
+    }
     return true;
 }
 
@@ -863,6 +898,8 @@ const CHARACTER_PROFILE_RESERVED_ROUTE_NAMES = new Set([
     'drawing_guess_demo',
     'watch_together',
     'jukebox',
+    'theme_studio',
+    'settings_window',
     'static',
     'user_live2d',
     'user_live2d_local',

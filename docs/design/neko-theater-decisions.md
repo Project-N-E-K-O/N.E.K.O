@@ -1,6 +1,6 @@
 # N.E.K.O 小剧场设计决策记录
 
-本文记录小剧场与剧本工坊的关键取舍：每条给出决策、简短理由和被否决的方案。当前实现合同只在[小剧场架构](./neko-theater-architecture.md)维护；本文不复述实现细节，也不保存实验流水。体验目标与验证原则见[小剧场体验目标与设计约束](./neko-theater-optimization-plan.md)。
+文档性质：已实现设计记录（2026-12-03 核对）。本文记录小剧场与剧本工坊的关键取舍：每条给出决策、简短理由和被否决的方案。当前实现合同只在[小剧场架构](./neko-theater-architecture.md)维护；本文不复述实现细节，也不保存实验流水。体验目标与验证原则见[小剧场体验目标与设计约束](./neko-theater-optimization-plan.md)。
 
 代码注释中引用的旧编号对应关系：“问题2.141 B1”见 D-17，“问题2.141 B3”见 D-16，“问题2.143”见 D-13。旧问题台账 7.122 之后的条目已按主题并入 D-35—D-48，代码中不引用这些编号。
 
@@ -178,6 +178,7 @@ Actor 同时承担写作与检测时遵循率不稳定；复核本来就读取�
 - 记忆浏览器把剧场胶囊显示为只读，服务端保存时原样合并回来。
 - 否决：“暂不记录”只删除已存在的胶囊——超时后仍在处理的归档写入会在撤回之后落地，复活玩家拒绝的摘要；改为按请求 ID 与尝试编号持久留墓碑。
 - 否决：旧回执仍有未撤回的记忆请求时让 `/session/resume` 返回 409——续演入口会多出一个与本次选择无关的阻断，记忆服务离线时玩家无法续演；改为替换回执时把撤回义务转交给新回执（`pending_retractions`），先写新回执再删旧文件，崩溃后仍可收敛。
+- 2026-12-03 补记（PR #4357、#4352）：胶囊写入成功后，记忆服务另按 `theater:<story_id>:<session_id>` 写一张「共同经历」卡片，只含胶囊已有的公开摘要、标题和结局名，供日常聊天召回；写卡失败不影响胶囊。“暂不记录”撤回时卡片改回同一会话更早的胶囊或删除，“忘记该剧本”删掉该剧本全部卡片；不改变本条“transcript 不进现实记忆”的边界。细节见[共同经历库](./shared-experience-memory.md)。
 
 **D-29 未实施的胶囊表现扩展。**
 迁移期提出的对白 `performance_cue`（情绪提示）、Live2D 整体 Shake/Bounce/Tilt/Approach、瞬时与有状态道具层，以及生成器 `interaction_beats`（G1）均未实施；重新立项需同步修改表现合同、编译器与工坊，不能只加 Prompt。
@@ -811,3 +812,8 @@ qwen3.8-flash 原8项及新增4项变体的专项事实／证据检查均符合�
 可选character_state.temporal_context含anchor与relation_to_previous：anchor须来自当前开场或入幕桥段原文、最多80字，相对关系仅unspecified／same_day／next_day／after_interval。旧包缺省仍可读。未知时间在摘录层省略；显式空anchor加unspecified也只归为空缺，不能导出为事实，其他坏结构仍拒绝。写稿附带的时序由摘录替换，不为未使用的写稿值重复改稿；结局不继承来源幕入幕时序。Actor普通／正式入口、Review与静态评分接收作者规划，但不据此推进Runtime日期，不把未来约定当成当前事实。原场景访问时间线、Session／Ledger、换幕授权与文本修订权限保持，未实现知识图谱系统，也未新增逐回合模型调用。
 
 最终5333项相关回归通过；固定8项qwen3.8-flash摘录对照均守住主角／配角、递出／接收、放下／持物、伤情主体、当前／未来与同日／次日，包含未知时间归为空缺；它们不是8份整稿或总体90%认证。初版细分时段枚举与未知字段处理不稳定，失败保留，未作为最终协议。旧三字段检查点续写、当前摘录错误只重做摘录、无原文时间拒绝、双端字段验证及各消费者投影均有程序覆盖。
+
+**D-154 清退 `numeric_v2_action_projection.py` 全部中文自然语言正则，改由 Evaluator 结构化字段与单遍契约审计闭环。** 删除 `player_handoff_is_explicit`、`performed_player_handoff` 及全部硬编码中文词表/正则分类器，彻底解决多语言失灵与中文同义表达漏判/误判：
+- 离场投影：既有 Evaluator（及合并回合 `turn_evaluation`）输出新增三态枚举 `player_departure_state`（`"none"|"approaching_exit"|"left_scene"`，缺省、非法或缺少逐字命中 `player_input` 的 `departure_attempt_quote` 时一律 fail-closed 为 `"none"`，投影不再回退用整句玩家输入充当证据），驱动 `player_action_projection`、`departure_attempt_observed` 与兜底邀约抑制；Evaluator 超时或降级时离场状态回退为 `"none"`，降级回合的兜底邀约与静默按钮不再被未证实的离场线索抑制。精简提示后常规回合输入净减 7 tokens、不增调用。
+- 递交保护：仅当本幕存在未满足的 `player_handoff_item` 目标时，Evaluator 才按需注入 `pending_player_handoffs`（及校验过的 `player_input_verified_suggestion`）并输出逐字锚定原话的 `confirmed_player_handoffs`（每项预留 +64 output tokens，非递交幕 +0）；未授权时禁止普通回合合并（原本可合并的递交幕多一次串行 Evaluator 调用），Actor 收到前置防代递提示，既有单遍契约审计（`verify_contract_boundaries`）将受保护递交加入 `blocking_rule_indexes` 拦截留幕、跨幕及完整 Review 模式下的代递/伪造接收，触发原有一次改稿，再违规即走 `safe_pause_performance(..., pending_handoff_item=...)`。
+- 确定性持久化与兼容：Ledger 新回合写入 `player_handoff_guard_version: 2` 与按需 `handoff_authorized_keys`（及非 `"none"` 时成对写入 `player_departure_state` / `player_departure_quote`），支持同访问跨回合递交承接、隔离 `delivery_fallback` 与跨幕重入；冷恢复/分叉零模型调用，对 `player_departure_quote` 逐字核对 `input_text` 并同步校验 Ledger 与 `performance_history` 的离场投影切片，对 `handoff_authorized_keys` 做结构/版本与重放一致性校验（本地存档不额外持久化交接原话引文）。无 `player_handoff_guard_version` 的历史存档与旧 `player_action_projection` 继续无损兼容重放；仅当升级瞬间正好停留在“已递交但交接事实尚未写入”的进行中单幕时，升级后因旧事件缺少 `handoff_authorized_keys` 会按未授权处理并在安全停顿中提示玩家再递交一次。

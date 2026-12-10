@@ -137,4 +137,42 @@ describe('available configuration editing space', () => {
     f.resize(500)
     await vi.waitFor(() => expect(f.layout.pageScroll.value).toBe(true))
   })
+
+  it('does not yank page scroll back to a focused field after scrolling away from it', async () => {
+    const f = await fixture()
+    f.resize(400)
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    await nextTick()
+    expect(f.layout.pageScroll.value).toBe(true)
+
+    const input = document.createElement('input')
+    f.content.append(input)
+    let inputTop = 100
+    vi.spyOn(input, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+    vi.spyOn(input, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, inputTop, 100, 30)
+    )
+    input.focus({ preventScroll: true })
+    await nextTick()
+
+    // User scrolls down toward the footer so the focused input leaves the viewport.
+    inputTop = -40
+    f.host.dispatchEvent(new Event('scroll'))
+    f.pageReset.mockClear()
+
+    // A later resize in the same mode (e.g. sidebar transition) must not snap back to the input.
+    f.resize(410)
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    await nextTick()
+    expect(f.pageReset).not.toHaveBeenCalled()
+
+    // Scrolling back until the focused input is visible restores resize reveal protection.
+    inputTop = 40
+    f.host.dispatchEvent(new Event('scroll'))
+    inputTop = 450
+    f.resize(390)
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    await nextTick()
+    expect(f.pageReset).toHaveBeenCalledWith({ top: 90, behavior: 'auto' })
+  })
 })

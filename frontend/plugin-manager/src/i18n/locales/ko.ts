@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ko'
 import marketFeedbackMessages from '../market-feedback/ko'
 import authoringMessages from '../authoring/ko'
 import powerMessages from '../power/ko'
+import pythonPackageMessages from '../python-packages/ko'
 
 /**
  * 한국어 언어 팩
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: '데이터 없음',
     unknown: '알 수 없음',
     nA: 'N/A',
-    chooseTheme: '테마 선택',
-    lightModeNeko: '라이트 모드 (N.E.K.O)',
-    lightModePaper: '라이트 모드 (한지)',
-    darkModeNeko: '다크 모드 (N.E.K.O)',
-    darkModeGraphite: '다크 모드 (그래파이트)',
+    switchToLight: '맑은 창으로 전환',
+    switchToDark: '별빛으로 전환',
     logoutConfirmTitle: '알림',
     disconnected: '서버 연결이 끊어졌습니다',
     languageAuto: '자동'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: '사이드바 접기',
     expandSidebar: '사이드바 펼치기',
-    dashboard: '대시보드',
+    familiars: '사역마',
+    pluginsSection: '플러그인',
+    settings: '설정',
+    developer: '개발자 센터',
     plugins: '플러그인 관리',
     privacy: '개인정보',
-    metrics: '성능 지표',
-    logs: '로그',
     runs: '실행 기록',
     serverLogs: '서버 로그',
-    adapters: '어댑터',
     adapterUI: '어댑터 UI',
-    packageManager: '패키지 관리',
+    packageManager: '플러그인 패키징',
     market: '플러그인 마켓',
     knowledge: "지식 베이스",
+  },
+  console: {
+    now: '지금',
+    rules: '수칙과 경험',
+    installed: '설치됨',
+    marketTab: '마켓',
+    privacyTab: '권한 한눈에 보기',
+    powerOn: '켜짐',
+    powerOff: '꺼짐',
+    familiarsStatus: '대신 일을 처리하고, 헷갈리면 물어보러 와요',
+    familiarsStatusOff: '냥파워가 꺼져 있어 모두 자고 있어요',
+    pluginsStatus: '{count}개 설치됨, {running}개 실행 중',
+    pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
+    pluginsHaveUpdates: '업데이트 있음',
+    knowledgeStatus: '대화하면서 그녀가 찾아볼 수 있는 자료',
+    settingsStatus: '사역마와 플러그인이 일하는 방식',
+    developerStatus: '플러그인을 만들고 문제를 살펴보는 페이지',
   },
   knowledge: {
     title: "지식 베이스",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: '켜면 텍스트 채팅(음성 받아쓰기 포함)에서 이 팩의 내용이 나오면 모델이 직접 찾지 않아도 자동으로 참고합니다.',
     remove: '제거',
     removeConfirm: '데이터 팩 {name}을(를) 제거할까요? 항목 {count}개가 삭제됩니다.',
+    removeBrokenConfirm: '현재 사용할 수 없는 데이터 팩 {name}을(를) 제거할까요? 보관된 항목이 지식 베이스에서 제거됩니다. 원본 문서와 버전 기록은 유지됩니다.',
     removed: '{name}을(를) 제거했습니다',
     brokenTag: '일시적으로 사용 불가',
     brokenHint: '이 데이터 팩을 일시적으로 사용할 수 없습니다. 원본 파일과 지식 베이스 용량을 확인한 후 다시 가져오세요.',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "벡터가 준비되었습니다. 팩을 내보낼 수 있습니다.",
     exportAutoVersionHint: "버전은 자동으로 관리되므로 입력할 필요가 없습니다.",
     exportHistoryTitle: "내보낸 패키지",
+    retainedExportsHint: "완료된 내보내기는 별도로 보관됩니다. 원본 팩을 제거한 후에도 여기에서 다운로드하거나 마켓에 게시하거나 삭제할 수 있습니다.",
     exportEmpty: "내보내기가 완료되면 여기에서 다운로드하거나 마켓에 공개할 수 있습니다.",
     exportCompleted: "내보내기 완료",
     exportTime: "내보낸 시간",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "{name} 내보내기 실패: {reason}",
     exportCancelled: "{name} 내보내기가 취소되었습니다",
     publishMarket: "마켓에 공개",
+    loginToMarket: "마켓 계정으로 로그인",
     publishDisclosure: "공개하면 이 완성 팩의 모든 본문과 벡터를 다른 사용자가 받을 수 있습니다. 원본 첨부 파일과 이전 버전은 포함하지 않습니다. 내용을 공유할 권한을 확인하세요.",
     publishTitle: "제목",
     publishDescription: "설명",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "팩이 용량 제한을 초과합니다.",
       package_unsupported_format: "지원하지 않는 지식 팩 형식입니다.",
       package_embedding_identity_mismatch: "팩의 벡터가 필요한 모델 사양과 일치하지 않습니다.",
+      package_unsupported_embedding_spec: "이 팩의 벡터가 사용하는 모델 사양이 지원되지 않거나 올바르지 않습니다. 더 새로운 버전의 앱에서 만든 팩이라면 먼저 앱을 업데이트하세요.",
       market_auth_required: "먼저 마켓에 로그인하세요.",
       market_not_connected: "공개하기 전에 마켓에 연결하세요.",
       market_publication_not_confirmed: "먼저 공개 범위를 확인하세요.",
@@ -466,7 +486,7 @@ export default {
     },
     zones: {
       game: '게임',
-      companion: '컴패니언',
+      companion: '동반자',
       function: '기능',
       entertainment: '엔터테인먼트',
       tool: '도구'
@@ -530,7 +550,28 @@ export default {
     updateAll: '모두 업데이트',
     updateAllProgress: '업데이트 중 {done}/{total}',
     updateSucceeded: '업데이트 완료: {name}',
-    manualRequired: '이 플러그인은 마켓 페이지에서 업데이트하세요',
+    manualRequired: '이 플러그인은 ‘마켓’ 탭에서 업데이트하세요',
+    bundleUpgradeUnavailable: '마켓에서는 단일 플러그인 패키지만 덮어써서 업데이트할 수 있습니다.',
+    previewTitle: '업그레이드 미리보기',
+    previewVersions: '버전 {from} → {to}',
+    previewPermission: {
+      added: '추가된 권한 선언: {permission}',
+      removed: '제거된 권한 선언: {permission}',
+      changed: '사용 조건이 바뀐 권한: {permission}',
+    },
+    previewPermissionsUnchanged: '권한 항목과 사용 조건에 변경이 없습니다.',
+    previewPermissionsUnknown: '일부 권한 선언을 비교할 수 없습니다.',
+    previewUndeclaredPermission: {
+      while_in_use_only: '선언되지 않은 권한은 ‘내가 사용할 때만’ 허용할 수 있습니다.',
+      anytime_available: '선언되지 않은 권한도 ‘언제든지’ 허용할 수 있게 됩니다.',
+    },
+    previewLockChanged: '의존성 잠금 파일이 변경되었습니다. 업그레이드 후 처음 실행할 때 의존성을 설치해야 할 수 있습니다.',
+    previewPythonMismatch: '새 버전의 Python 요구 사항은 {required}입니다. 이 기기의 N.E.K.O는 {current}을 사용합니다.',
+    previewLockPythonUnknown: '의존성 잠금 파일에서 Python 요구 사항을 확인할 수 없습니다.',
+    previewConfirm: '업그레이드 확인',
+    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. ‘마켓’ 탭에서 릴리스를 확인하세요.',
+    previewExpired: '미리보기 시간이 만료되었습니다. 업데이트를 다시 시작하세요.',
+    previewConfirmFailed: '업그레이드를 확인할 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.',
   },
   settings: {
     channel: '업데이트 채널',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: '성능 데이터 없음',
     failedToLoadServerInfo: '서버 정보를 불러오지 못했습니다',
     startTutorial: '튜토리얼 가이드',
-    tutorialHint: '플러그인 관리자가 처음이라면 여기를 눌러 빠르게 둘러보자냥.'
+    tutorialHint: '플러그인 관리자가 처음이라면 여기를 눌러 빠르게 둘러보자냥.',
+    serviceOnline: '서비스 정상 작동',
+    serviceOffline: '서비스 연결 끊김',
+    topConsumers: '리소스 사용량 순위',
+    noActiveMetrics: '성능 데이터가 없습니다',
+    attentionTitle: '실행 상태 및 빠른 작업',
+    allRunningWell: '활성 플러그인이 모두 안정적으로 실행 중',
+    crashedAlert: '{count}개 플러그인이 비정상 종료됨, 클릭하여 확인',
+    quickOpenPlugins: '플러그인 관리',
+    quickOpenPrivacy: '권한 및 개인정보 확인',
+    quickOpenLogs: '서버 로그 보기'
   },
   mirrorSource: {
     title: '미러 소스',
-    description: '플러그인 마켓 패키지와 플러그인 도구(uv, Python)를 GitHub Release에서 다운로드하거나 플러그인 종속성을 위해 PyPI 인덱스에 접근할 때 사용할 연결 방식을 선택합니다.',
+    description: '플러그인 패키지, 도구, 종속성의 다운로드 연결 방식 선택',
     close: '미러 소스 닫기',
     sourceMode: '다운로드 소스',
     direct: 'GitHub 직접 연결',
@@ -583,15 +634,16 @@ export default {
     auto: '자동 경로 선택 및 병렬 다운로드',
     specified: '미러 지정',
     source: '미러 소스',
-    autoPending: '실제 패키지로 경로를 선택하고 다운로드 중에도 조정합니다.',
+    autoPending: '설치 시 실제 패키지에 맞춰 경로를 선택하며 다운로드 중 조정됩니다',
     githubSource: 'GitHub 프록시',
     pypiSource: 'PyPI 미러(플러그인 종속성)',
+    pypiAuto: '자동(속도를 측정해 가장 빠른 곳 선택)',
     resetHistory: '다음 설치 시 경로 다시 선택',
-    resetSuccess: '최근 기록을 지웠습니다. 다음 설치 시 경로를 다시 선택합니다.',
-    resetFailed: '최근 전송 기록을 지우지 못했습니다.',
-    notice: 'github.com Release 다운로드 링크만 프록시하며 플러그인 패키지는 계속 Market의 SHA-256으로, uv는 앱에 내장된 고정 SHA-256으로, Python은 uv가 내장한 SHA-256으로 검증합니다.',
-    preferenceNotice: '설정은 이후 작업에 적용됩니다. 진행률에는 실제 사용 경로가 표시됩니다.',
-    saveFailed: '다운로드 설정을 저장하지 못했습니다. 다시 시도하세요.',
+    resetSuccess: '최근 기록을 지웠으며 다음 설치 시 경로를 다시 선택합니다',
+    resetFailed: '최근 전송 기록을 지우지 못했습니다',
+    notice: 'github.com Release 링크만 프록시되며 모든 패키지와 도구는 SHA-256으로 검증됩니다',
+    preferenceNotice: '설정은 이후 작업에 적용되며 진행률에 실제 경로가 표시됩니다',
+    saveFailed: '다운로드 설정을 저장하지 못했습니다. 다시 시도하세요',
     actualSources: '다운로드 경로: {sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: '1열',
     layoutDouble: '2열',
     layoutCompact: '컴팩트',
-    openPackageManager: '패키지 관리',
+    openPackageManager: '플러그인 패키징',
+    closePackageManager: '플러그인 패키징 닫기',
     openMirrorSource: '미러 소스',
-    packageManagerOpened: '패키지 관리가 열려 있음',
-    packageManagerSyncHint: '현재 필터와 선택 상태가 오른쪽 패키지 관리 패널에 그대로 동기화됩니다.',
+    packageManagerOpened: '플러그인 패키징이 열려 있음',
+    packageManagerSyncHint: '현재 필터와 선택 상태가 오른쪽 플러그인 패키징 패널에 그대로 동기화됩니다',
     multiSelect: '다중 선택',
     exitMultiSelect: '다중 선택 종료',
     moreActions: '더 보기',
@@ -824,6 +877,8 @@ export default {
       openLogs: '로그 보기',
       loadError: '플러그인 UI를 불러오지 못했습니다',
       noUI: '이 플러그인에는 사용자 정의 UI가 없습니다',
+      serviceNotRunningTitle: '플러그인 서비스가 실행 중이 아닙니다',
+      serviceNotRunningDescription: '로컬 웹 서비스를 시작하고 이 패널을 열려면 먼저 플러그인을 시작하세요.',
       hostedTsxPending: 'Hosted TSX 렌더링은 곧 지원됩니다',
       markdownPending: 'Markdown 튜토리얼 렌더링은 곧 지원됩니다',
       autoPending: '자동 생성 패널은 곧 지원됩니다',
@@ -837,6 +892,7 @@ export default {
       controlError: '플러그인 UI 컨트롤 오류',
       hostedRuntimePending: 'Vue 컨테이너가 이 Surface를 인식했습니다. TSX/Markdown/Auto 렌더러는 이후 단계에서 연결됩니다.',
       parseDocumentConfirm: '플러그인 "{plugin}"이(가) 문서 "{file}"을(를) 구문 분석하도록 허용하시겠습니까?',
+      parseDocumentConfirmBatch: '플러그인 "{plugin}"이(가) 다음 문서 {count}개를 구문 분석하도록 허용하시겠습니까?',
       actionConfirmTitle: '플러그인 "{plugin}"의 작업 확인',
       actionConfirmDefault: '이 작업을 실행하시겠습니까?',
       actionConfirmTimeout: '확인 시간이 초과되어 작업이 실행되지 않았습니다.',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: '로컬 파일 열기는 데스크톱 앱에서만 사용할 수 있습니다.',
       openPathFailed: '경로를 열 수 없습니다: {message}',
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.',
+      renderFailed: '플러그인 UI 렌더링에 실패했습니다',
+      rerender: '다시 렌더링',
+      copyError: '오류 복사',
+      openLogs: '로그 보기'
+    },
+    argsJson: '인수 (JSON)',
+    invalidJsonArgs: '인수는 올바른 JSON 형식이어야 합니다',
+    loadFailed: '플러그인을 불러오지 못했습니다'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: '패키지 작업 기록',
+      title: '플러그인 패키징 실행 기록',
       subtitle: '최근 {count}개의 결과를 표시합니다'
     },
-    empty: '패키지 작업을 실행하면 여기에 기록이 표시됩니다.',
+    empty: '패키징 작업을 실행하면 여기에 기록이 표시됩니다',
     viewDetail: '상세 보기',
     detail: {
       title: '결과 상세',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: '플러그인 패키징',
+    history: '실행 기록',
+    summarySelected: '선택',
+    summaryBuildable: '빌드 가능',
+    summaryTargets: '대상',
+    tabBuild: '빌드',
+    tabInspect: '검사·검증',
+    tabInstall: '설치',
+    tabAnalyze: '번들 분석',
+    buildMode: '빌드 모드',
+    modeSelected: '선택 항목',
+    modeSingle: '단일',
+    modeBundle: '번들',
+    modeAll: '전체',
+    plugin: '플러그인',
+    selectPlugin: '플러그인 선택',
+    bundleId: '번들 ID',
+    bundleIdPlaceholder: '기본값은 플러그인 ID로 자동 생성',
+    bundleName: '번들 이름',
+    bundleNamePlaceholder: '기본값 자동 생성',
+    bundleDesc: '번들 설명',
+    optional: '선택 사항',
+    bundleVersion: '번들 버전',
+    bundleVersionPlaceholder: '기본값 0.1.0',
+    advancedOptions: '고급 옵션',
+    outputDir: '출력 폴더',
+    outputDirPlaceholder: '기본값은 앱 패키지 폴더 사용',
+    keepTempDir: '임시 빌드 폴더 유지',
+    keepTempDirHint: '패키징 내용을 확인할 때 켜세요, 기본은 완료 후 자동 정리',
+    buildTargetHint: '{count}개 플러그인 처리 예정',
+    runBuild: '빌드 실행',
+    packagePathOrName: '패키지 경로 또는 출력 폴더의 파일명',
+    packageExample: '예: qq_auto_reply.neko-plugin',
+    inspectPackage: '패키지 검사',
+    verifyPackage: '패키지 검증',
+    packagePath: '패키지 경로',
+    pluginsDir: '플러그인 폴더',
+    pluginsDirPlaceholder: '기본값은 문서의 사용자 플러그인 폴더',
+    runInstall: '설치 실행',
+    pluginList: '플러그인 목록',
+    selectMultiplePlugins: '여러 플러그인 선택',
+    currentSdkVersion: '현재 SDK 버전',
+    sdkExample: '예: 0.1.0',
+    runAnalyze: '분석 실행',
+    localPackages: '로컬 패키지',
+    filterPackages: '로컬 패키지 필터',
+    filterAll: '전체',
+    filterPlugin: '플러그인',
+    filterBundle: '번들',
+    dirLabel: '폴더',
+    emptyArchives: '일치하는 로컬 패키지가 없습니다',
+    actionInspect: '검사',
+    actionVerify: '검증',
+    actionInstall: '설치'
+  },
   metrics: {
     title: '성능 지표',
     pluginMetrics: '플러그인 성능 지표',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: '메모리 비율',
     pendingRequests: '대기 중인 요청',
     totalExecutions: '총 실행 횟수',
-    noData: '데이터 없음'
+    noData: '데이터 없음',
+    memoryMb: '메모리 사용량 (MB)',
+    updatedAt: '업데이트 시각'
   },
   logs: {
     title: '로그',
@@ -1192,7 +1316,7 @@ export default {
   welcome: {
     about: {
       title: 'N.E.K.O. 소개',
-      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 컴패니언 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
+      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 동반자 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
     },
     pluginManagement: {
       title: '플러그인 관리',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: '냥파워',
     titleSuffix: 'N.E.K.O 냥파워'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: 'SDK 버전, 플러그인 수, 업데이트 시간을 확인해서 서비스 상태를 볼 수 있어.'
       },
       plugins: {
-        title: '플러그인 목록',
-        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 플러그인 관리에서 하면 된다냥.'
+        title: '플러그인',
+        body: '플러그인 시작, 정지, 설정, 로그 확인은 왼쪽의 ‘플러그인’에서 하면 된다냥.'
       },
       pluginWorkbench: {
-        title: '플러그인 관리 작업대',
-        body: '여기에서 플러그인과 어댑터를 한곳에서 관리할 수 있어.'
+        title: '설치된 플러그인',
+        body: '플러그인마다 카드가 하나씩 있어. 스위치로 쓸지 말지 정하고, 카드를 누르면 상세가 열려.'
       },
       pluginFilters: {
         title: '검색과 필터',
-        body: '이름, 상태, 유형, 고급 규칙으로 플러그인을 빠르게 찾을 수 있어.'
-      },
-      pluginLayout: {
-        title: '보기 레이아웃',
-        body: '목록, 한 줄, 두 줄, 콤팩트 표시를 화면에 맞게 바꿀 수 있어.'
+        body: '이름으로 플러그인을 검색하고, 옆에서 상태별로 골라 볼 수 있어. 플러그인이 많을 때 특히 편해.'
       },
       pluginContextMenu: {
-        title: '우클릭 작업',
-        body: '플러그인을 우클릭하면 상세, 설정, 로그를 열거나 시작, 정지, 리로드를 실행할 수 있어.'
+        title: '작업 더 보기',
+        body: '카드의 ‘더 보기’ 버튼(또는 카드 우클릭)으로 상세, 설정, 로그를 열고 시작, 정지, 리로드도 할 수 있어.'
       },
       packageManager: {
-        title: '패키지 관리',
-        body: '현재 필터와 선택을 재사용해서 빌드, 검사, 검증, 설치를 할 수 있어.'
+        title: '패키징',
+        body: '여기서 플러그인을 골라 플러그인 패키지를 빌드, 검사, 검증, 설치할 수 있어.'
       },
       packageOperations: {
-        title: '패키지 작업',
+        title: '패키징 작업',
         body: '빌드 모드, 패키지 검사, 설치, 번들 분석을 선택할 수 있어. 이 가이드는 위험한 작업을 자동 실행하지 않아.'
       },
       pluginDetail: {

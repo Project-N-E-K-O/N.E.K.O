@@ -61,7 +61,7 @@
 - 服务层每跨一个 `await`（抓来源、取记忆、Phase 1、要截图、Phase 2）就查一次 `_round_preempted()`。
 - `prepare_proactive_delivery` 在生成新 `current_speech_id` 之前、拿锁之后各查一次抢占；用户已经接管还去写 `current_speech_id`，会把用户那一轮的回复和 TTS 记到错误的 id 上。
 - `feed_tts_chunk`、`finish_proactive_delivery` 都带三个期望值，在锁内和发布边界各查一次。
-- 被拦下后清理 TTS 之前先查 `_proactive_turn_still_owned`：用户已接管时再调 `handle_new_message()` 会把用户正在播的回复一起清掉。
+- 被拦下后清理 TTS 一律走 `_release_proactive_turn(mgr, proactive_sid)`（`state.py`），不要在主动搭话代码里直接写 `mgr.handle_new_message()`：它先查 `_proactive_turn_still_owned`，再把 `still_owned` 回调传给 `handle_new_message(still_owned=...)`，后者在每个 `await` 之后和 `mgr.lock` 内各复查一次。用户在清理的 ~20ms 窗口里接管时，旧写法会把用户刚起的那一轮的 sid 和回复音频一起冲掉。返回值表示 sid 是否真的轮换过，`False` 也可能是会话接管，日志别写成「用户已接管」。`tests/unit/test_proactive_sid_guard.py` 里的 AST 守卫会拦住裸调用。
 - 测试里用窄替身代替管理器时，状态替身要有真实的 `proactive_sid` / `proactive_round_id` 字段；`MagicMock` 自动生成的属性会让归属判断恒为「不持有」。
 
 ## 休息提醒、邀请、语音提醒不走完整出口

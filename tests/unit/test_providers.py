@@ -75,6 +75,3 @@ def test_provider_connectivity(loaded_api_keys, provider_key, env_var, clean_use
         
     except Exception as e:
         pytest.fail(f"Failed to instantiateOmniOfflineClient for {provider_key}: {e}")
-
-if __name__ == "__main__":
-    pytest.main([__file__])

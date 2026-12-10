@@ -230,6 +230,31 @@ describe('hosted panel error suppression', () => {
     consoleError.mockRestore()
   })
 
+  it('translates PLUGIN_NOT_RUNNING through the frontend locale bundle when available', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { i18n } = await import('@/i18n')
+    const origT = i18n.global.t
+    i18n.global.t = ((key: string) =>
+      key === 'plugins.hostedUi.pluginNotRunning' ? '插件未运行，请先启动。' : key
+    ) as typeof i18n.global.t
+
+    try {
+      await expect(rejectWith({
+        message: 'Request failed with status code 409',
+        response: {
+          status: 409,
+          data: { detail: 'Plugin is not running' },
+          headers: { 'x-error-code': 'PLUGIN_NOT_RUNNING' },
+        },
+      })).rejects.toThrow('Request failed with status code 409')
+
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('插件未运行，请先启动。')
+    } finally {
+      i18n.global.t = origT
+      consoleError.mockRestore()
+    }
+  })
+
   it('preserves existing messages for opted-in 404 requests', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 
@@ -316,6 +341,61 @@ describe('hosted panel error suppression', () => {
     await expect(rejectWith(failure(500))).rejects.toThrow('500')
     expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
     consoleError.mockRestore()
+  })
+
+  it('formats corruptFile with details.source_file when present and falls back to corrupt when absent', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { i18n, messageKeyReady } = await import('@/i18n')
+    const origT = i18n.global.t
+    const tSpy = vi.fn((key: string, params?: Record<string, unknown>) => (
+      params?.file ? `${key}:${String(params.file)}` : key
+    ))
+    i18n.global.t = tSpy as unknown as typeof i18n.global.t
+
+    try {
+      vi.mocked(messageKeyReady).mockClear()
+      await expect(rejectWith({
+        message: 'Request failed with status code 500',
+        response: {
+          status: 500,
+          data: {
+            detail: {
+              code: 'PLUGIN_HOST_STATE_CORRUPT',
+              details: {
+                file: 'plugin_host_state.json',
+                source_file: 'plugin_permissions.json',
+              },
+            },
+          },
+        },
+      })).rejects.toThrow('Request failed with status code 500')
+
+      expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corruptFile')
+      expect(tSpy).toHaveBeenCalledWith('pluginConsent.errors.corruptFile', { file: 'plugin_permissions.json' })
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('pluginConsent.errors.corruptFile:plugin_permissions.json')
+
+      requestMocks.errorMessage.mockClear()
+      vi.mocked(messageKeyReady).mockClear()
+      tSpy.mockClear()
+
+      await expect(rejectWith({
+        message: 'Request failed with status code 500',
+        response: {
+          status: 500,
+          data: {
+            detail: {
+              code: 'PLUGIN_HOST_STATE_CORRUPT',
+            },
+          },
+        },
+      })).rejects.toThrow('Request failed with status code 500')
+
+      expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
+    } finally {
+      i18n.global.t = origT
+      consoleError.mockRestore()
+    }
   })
 
   it('does not repeat a network error when shared probe waiters are already disconnected', async () => {
@@ -445,6 +525,37 @@ describe('mutation CSRF guard', () => {
     tokenBootstrap.mockRestore()
   })
 
+  it.each([
+    ['post', '/plugin/demo/reload'],
+    ['post', '/plugins/reload'],
+    ['put', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
+    ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
+    ['post', '/plugin-consent/plugins/demo'],
+    ['delete', '/plugin-consent/plugins/demo'],
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
+    ['put', '/plugin-projects/demo-project/python-packages/requirements'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
+  ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
+    vi.resetModules()
+    const fresh = (await import('./request')).default
+    const tokenBootstrap = vi.spyOn(axios, 'get').mockResolvedValue({ data: { csrf_token: 'route-token' } } as any)
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => (
+      { data: { ok: true }, status: 200, statusText: 'OK', headers: {}, config, request: {} }
+    ))
+    try {
+      await (method === 'delete'
+        ? fresh.delete(url, { adapter })
+        : fresh[method](url, {}, { adapter }))
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(AxiosHeaders.from(adapter.mock.calls[0]![0].headers).get('X-CSRF-Token')).toBe('route-token')
+    } finally {
+      tokenBootstrap.mockRestore()
+    }
+  })
+
   it('does not retry a bootstrap 403 as the lifecycle mutation', async () => {
     const retryAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       data: { csrf_token: 'fresh-token' },
@@ -533,14 +644,24 @@ describe('CSRF bootstrap error policy', () => {
   it.each([
     ['put', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
     ['delete', '/plugin-permissions/plugins/demo/permissions/system.network:connect'],
-  ] as const)('never sends a permission decision (%s) when token bootstrap fails', async (method, url) => {
+    ['post', '/plugin-consent/plugins/demo'],
+    ['delete', '/plugin-consent/plugins/demo'],
+    ['post', '/plugin-projects/create'],
+    ['post', '/plugin-projects/register'],
+    ['put', '/plugin-projects/demo-project/in-development'],
+    ['put', '/plugin-projects/demo-project/python-packages/requirements'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
+  ] as const)('never sends a token-only request (%s %s) when token bootstrap fails', async (method, url) => {
     const fresh = (await import('./request')).default
     const bootstrap = vi.spyOn(axios, 'get').mockRejectedValue(new Error('bootstrap unavailable'))
     const adapter = vi.fn()
     try {
       const sent = method === 'put'
         ? fresh.put(url, { state: 'granted', condition: 'in_use' }, { adapter })
-        : fresh.delete(url, { adapter })
+        : method === 'post'
+          ? fresh.post(url, { approved: false }, { adapter })
+          : fresh.delete(url, { adapter })
       await expect(sent).rejects.toMatchObject({ config: { csrfBootstrapFailed: true } })
       expect(adapter).not.toHaveBeenCalled()
     } finally {

@@ -76,16 +76,221 @@ flex-direction: column;
 overflow: hidden;
 }
 
-.plugin-model-settings-link {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 16px;
+.api-key-settings-page {
+    --api-guide-text: #213c50;
+    --api-guide-muted: #496579;
+    --api-guide-accent: #126490;
+    --api-guide-surface: #fff;
+    --api-guide-highlight: #eef8ff;
+    --api-guide-hover: #d9effa;
+    --api-guide-border: #cce4f0;
 }
 
-.plugin-model-settings-link a {
-    color: var(--text-blue);
+[data-theme="dark"] .api-key-settings-page {
+    --api-guide-text: #e0f0fa;
+    --api-guide-muted: #acc5d6;
+    --api-guide-accent: #a6dfff;
+    --api-guide-surface: #1d2731;
+    --api-guide-highlight: #233a4c;
+    --api-guide-hover: #304b60;
+    --api-guide-border: #365267;
+}
+
+.api-settings-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 12px;
+}
+
+.plugin-model-settings-link {
+    color: var(--api-guide-accent);
     font-weight: 600;
     text-underline-offset: 4px;
+}
+
+.api-key-info-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(64, 197, 241, 0.2);
+}
+
+.api-key-info .api-key-info-heading h3 {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    gap: 16px;
+}
+
+.api-key-info-heading h3 img {
+    flex: 0 0 auto;
+}
+
+.api-guide-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 36px;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--api-guide-accent);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.api-guide-trigger::after {
+    content: "";
+    flex: 0 0 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+}
+
+.api-guide-trigger:hover,
+.api-guide-close:hover {
+    background: var(--api-guide-hover);
+}
+
+.api-guide-trigger:focus-visible,
+.api-guide-close:focus-visible,
+.api-guide-content a:focus-visible {
+    outline: 2px solid var(--api-guide-accent);
+    outline-offset: 2px;
+}
+
+.api-guide-dialog {
+    --api-guide-gutter: clamp(16px, 4vw, 28px);
+    box-sizing: border-box;
+    width: min(612px, calc(100% - 28px));
+    max-width: none;
+    max-height: calc(100% - 28px);
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--api-guide-border);
+    border-radius: 24px;
+    background: var(--api-guide-surface);
+    color: var(--api-guide-text);
+    box-shadow: 0 18px 60px rgb(10 33 54 / 27%);
+    -webkit-app-region: no-drag;
+}
+
+.api-guide-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.api-guide-dialog::backdrop {
+    background: rgb(13 31 47 / 42%);
+}
+
+.api-guide-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px var(--api-guide-gutter) 8px;
+}
+
+.api-guide-header h2 {
+    margin: 0;
+    color: var(--api-guide-accent);
+    font-size: 1.15rem;
+    line-height: 1.35;
+}
+
+.api-guide-close {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--api-guide-highlight);
+    color: var(--api-guide-muted);
+    cursor: pointer;
+}
+
+.api-guide-close::before,
+.api-guide-close::after {
+    content: '';
+    grid-area: 1 / 1;
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+}
+
+.api-guide-close::before {
+    transform: rotate(45deg);
+}
+
+.api-guide-close::after {
+    transform: rotate(-45deg);
+}
+
+.api-guide-content {
+    min-height: 0;
+    padding: 0 var(--api-guide-gutter) 24px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+}
+
+.api-guide-recommendation {
+    margin: 0 0 20px;
+    padding: 12px 16px;
+    border: 1px solid var(--api-guide-border);
+    border-radius: 14px;
+    background: var(--api-guide-highlight);
+}
+
+.api-guide-content h2 {
+    margin: 0 0 4px;
+    color: var(--api-guide-text);
+    font-size: 1.05rem;
+    line-height: 1.35;
+}
+
+.api-guide-example {
+    margin: 0;
+    color: var(--api-guide-muted);
+    font-size: 0.92rem;
+}
+
+.api-guide-steps {
+    margin: 4px 0 0;
+    padding-inline-start: 1.5em;
+}
+
+.api-guide-steps li {
+    padding-block: 6px;
+    padding-inline-start: 4px;
+}
+
+.api-guide-steps li + li {
+    border-top: 1px solid var(--api-guide-border);
+}
+
+.api-guide-steps li::marker,
+.api-guide-steps a {
+    color: var(--api-guide-accent);
+    font-weight: 600;
+}
+
+.api-guide-steps a {
+    text-underline-offset: 3px;
 }
 
 body .container-header {
@@ -100,6 +305,10 @@ top: 0;
 z-index: 100;
 flex: 0 0 auto;
 -webkit-app-region: drag;
+}
+
+body:has(#api-quick-start-dialog:modal) .container-header {
+    -webkit-app-region: no-drag;
 }
 
 /* 标题栏内的可交互元素需要禁用拖动 */
@@ -264,6 +473,65 @@ margin-bottom: 16px;
     color: var(--text-blue);
 }
 
+.bailian-host-help {
+    width: 100%;
+    max-width: 600px;
+    margin-top: 6px;
+    color: var(--api-guide-muted);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.bailian-host-help p {
+    margin: 0;
+}
+
+.bailian-host-help summary {
+    width: fit-content;
+    padding-block: 4px;
+    color: var(--api-guide-accent);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.bailian-host-guide {
+    padding: 10px 14px;
+    border: 1px solid var(--api-guide-border);
+    border-radius: 12px;
+    background: var(--api-guide-highlight);
+}
+
+.bailian-host-guide ol {
+    margin: 0 0 8px;
+    padding-inline-start: 1.25em;
+}
+
+#bailianWorkspaceRow .bailian-host-guide li {
+    margin: 0;
+    color: var(--api-guide-text);
+    font-weight: inherit;
+    line-height: inherit;
+}
+
+#bailianWorkspaceRow .bailian-host-guide li + li {
+    margin-top: 6px;
+}
+
+#bailianWorkspaceRow .bailian-host-guide a {
+    /* The other links in this settings card use button styling. */
+    all: revert;
+    color: var(--api-guide-accent);
+    font-weight: 600;
+    text-underline-offset: 2px;
+}
+
+.bailian-host-help summary:focus-visible,
+#bailianWorkspaceRow .bailian-host-guide a:focus-visible {
+    outline: 2px solid var(--api-guide-accent);
+    outline-offset: 2px;
+}
+
 .field-row input,
 .field-row select {
     width: 100%;
@@ -404,7 +672,8 @@ color: #155724;
 border: 1px solid #c3e6cb;
 }
 
-#status.error {
+#status.error,
+#api-quick-start-link-status.error {
 background: #f8d7da;
 color: #721c24;
 border: 1px solid #f5c6cb;
@@ -740,28 +1009,6 @@ transform: translateY(-1px);
 .api-key-info a:active {
 transform: translateY(1px) scale(0.98);
 box-shadow: 0 1px 3px rgba(41, 182, 246, 0.2);
-}
-
-/* 新手推荐框专用样式 - 更紧凑 */
-.api-key-info.newbie-recommend {
-padding: 12px 24px;
-background: #ffffff;
-}
-
-.api-key-info.newbie-recommend h3 {
-margin-bottom: 12px;
-padding-bottom: 8px;
-}
-
-.api-key-info.newbie-recommend > div {
-line-height: 1.5;
-color: var(--text-blue);
-font-weight: 500;
-}
-
-.api-key-info.newbie-recommend > div strong {
-font-weight: 600;
-color: var(--text-blue);
 }
 
 /* 弹出式警告样式 */
@@ -1185,7 +1432,7 @@ padding-left: 4px;
     }
 
     .custom-api-container
-        > .model-config-container:has(> #memory-model-content, > #decision-model-content, > #tts-model-content, > #agent-model-content, > #game-model-content)
+        > .model-config-container:has(> #memory-model-content, > #decision-model-content, > #tts-model-content, > #agent-advanced-model-content, > #agent-small-model-content, > #image-model-content)
         > .model-content.expanded {
         margin-left: calc(-100% - 18px);
     }
@@ -1196,10 +1443,12 @@ padding-left: 4px;
         :is(#recognition-model-content, #decision-model-content):is(.expanded, .is-collapsing),
     .custom-api-container:has(#omni-model-content:is(.expanded, .is-collapsing)):has(#tts-model-content:is(.expanded, .is-collapsing))
         :is(#omni-model-content, #tts-model-content):is(.expanded, .is-collapsing),
-    .custom-api-container:has(#agent-advanced-model-content:is(.expanded, .is-collapsing)):has(#agent-model-content:is(.expanded, .is-collapsing))
-        :is(#agent-advanced-model-content, #agent-model-content):is(.expanded, .is-collapsing),
-    .custom-api-container:has(#agent-small-model-content:is(.expanded, .is-collapsing)):has(#game-model-content:is(.expanded, .is-collapsing))
-        :is(#agent-small-model-content, #game-model-content):is(.expanded, .is-collapsing) {
+    .custom-api-container:has(#asr-model-content:is(.expanded, .is-collapsing)):has(#agent-advanced-model-content:is(.expanded, .is-collapsing))
+        :is(#asr-model-content, #agent-advanced-model-content):is(.expanded, .is-collapsing),
+    .custom-api-container:has(#agent-model-content:is(.expanded, .is-collapsing)):has(#agent-small-model-content:is(.expanded, .is-collapsing))
+        :is(#agent-model-content, #agent-small-model-content):is(.expanded, .is-collapsing),
+    .custom-api-container:has(#game-model-content:is(.expanded, .is-collapsing)):has(#image-model-content:is(.expanded, .is-collapsing))
+        :is(#game-model-content, #image-model-content):is(.expanded, .is-collapsing) {
         width: 100%;
         margin-left: 0;
     }
@@ -1222,17 +1471,23 @@ padding-left: 4px;
     .custom-api-container:has(#tts-model-content.expanded)
         > .model-config-container:has(> #omni-model-content)
         > .model-header[aria-expanded="false"],
-    .custom-api-container:has(#agent-advanced-model-content.expanded)
-        > .model-config-container:has(> #agent-model-content)
-        > .model-header[aria-expanded="false"],
-    .custom-api-container:has(#agent-model-content.expanded)
+    .custom-api-container:has(#asr-model-content.expanded)
         > .model-config-container:has(> #agent-advanced-model-content)
         > .model-header[aria-expanded="false"],
+    .custom-api-container:has(#agent-advanced-model-content.expanded)
+        > .model-config-container:has(> #asr-model-content)
+        > .model-header[aria-expanded="false"],
+    .custom-api-container:has(#agent-model-content.expanded)
+        > .model-config-container:has(> #agent-small-model-content)
+        > .model-header[aria-expanded="false"],
     .custom-api-container:has(#agent-small-model-content.expanded)
-        > .model-config-container:has(> #game-model-content)
+        > .model-config-container:has(> #agent-model-content)
         > .model-header[aria-expanded="false"],
     .custom-api-container:has(#game-model-content.expanded)
-        > .model-config-container:has(> #agent-small-model-content)
+        > .model-config-container:has(> #image-model-content)
+        > .model-header[aria-expanded="false"],
+    .custom-api-container:has(#image-model-content.expanded)
+        > .model-config-container:has(> #game-model-content)
         > .model-header[aria-expanded="false"] {
         opacity: 0.62;
         filter: saturate(0.55);

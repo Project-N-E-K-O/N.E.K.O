@@ -2,7 +2,7 @@
 
 ![Logo](assets/neko_logo_new.jpg)
 
-**English** · [简体中文](docs/README_zh-CN.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md)
+**English** · [简体中文](docs/README_zh-CN.md) · [日本語](docs/README_ja.md) · [Русский](docs/README_ru.md) · [한국어](docs/README_ko.md)
 
 # Project N.E.K.O.
 

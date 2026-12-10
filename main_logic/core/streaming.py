@@ -27,6 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import SessionEvent
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
@@ -37,6 +38,7 @@ from ._shared import (
     _TEXT_SESSION_INPUT_TYPES,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
+    _LIVE_VISION_RECENT_SECONDS,
     _is_live_share_frame,
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     logger,
@@ -100,6 +102,7 @@ class StreamingMixin:
                 "details": {"wait_time": time_left}
             })))
             turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            self._note_turn_toolkit_state(turn_end_msg)
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
             self.sync_message_queue.put(turn_end_msg)
@@ -290,6 +293,16 @@ class StreamingMixin:
         user's own utterance. Stopping a share is not a consent revocation.
         """
         self._live_share_stopped_at = time.monotonic()
+        # A screen read's evidence (frames, window list, snapshot ids) may
+        # show the ended share; a share picked next can show another source.
+        # Void it, as for an in-place tab switch, but leave consent and
+        # proactive rounds alone: the revocation epoch does not move.
+        # (Done here rather than with screen_inspection._void_captures, which
+        # first resolves the current owner.)
+        state = getattr(self, "_screen_inspection_state", None)
+        if isinstance(state, dict) and isinstance(state.get("images"), dict):
+            state["images"].clear()
+        self._screen_inspection_scope_epoch = getattr(self, "_screen_inspection_scope_epoch", 0) + 1
         # Independent ASR keeps the latest live frame for the next voice turn.
         self._discard_independent_live_frames()
         discard = getattr(self.session, "discard_live_share_frames", None)
@@ -302,6 +315,20 @@ class StreamingMixin:
                     self.lanlan_name,
                     exc_info=True,
                 )
+
+    def _live_vision_recent(self) -> bool:
+        """Whether the session took in a live screen or camera frame moments ago.
+
+        True while a share is on (frames keep arriving) and for a short
+        while after the last one; false once the frontend reported the
+        share stopped. Memory uses it only as a note on what the user said
+        meanwhile: such a line may be about what was on the screen.
+        """
+        last = getattr(self, "_last_live_vision_frame_at", 0.0)
+        return (
+            last > getattr(self, "_live_share_stopped_at", 0.0)
+            and time.monotonic() - last <= _LIVE_VISION_RECENT_SECONDS
+        )
 
     def _should_drop_live_vision_stream(self, input_type: str | None) -> bool:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
@@ -830,12 +857,13 @@ class StreamingMixin:
                            if message.get("_conversation_input_id") else {}),
                     )
 
-                    # Dispatch above synchronously extracts and persists ban-topic instructions. If it found
-                    # a new instruction this turn, update the next-session cache's ban block to catch the
-                    # warming hot swap (warmup already finalized its prompt, swap awaits next
-                    # turn end, otherwise instructions saved in between are missed). Do not write current session:
-                    # original text remains visible in _conversation_history. Voice has a symmetric site in
-                    # handle_input_transcript.
+                    # Ban-topic directives are confirmed by the memory server after a turn ends and
+                    # written to the shared directive file. If anything new landed since this process
+                    # last looked (typically the previous turn's request), update the next-session
+                    # cache's ban block to catch the warming hot swap (warmup already finalized its
+                    # prompt, swap awaits next turn end, otherwise directives saved in between are
+                    # missed). Do not write current session: original text remains visible in
+                    # _conversation_history. Voice has a symmetric site in handle_input_transcript.
                     await self._inject_pending_user_directives()
 
                     # Mini-game invitation keyword fallback for text (PR #1141 follow-up E2).
@@ -934,6 +962,7 @@ class StreamingMixin:
                             request_id=text_request_id,
                         )
                         reply_turn.observation_input_id = message.get("_conversation_input_id")
+                        reply_turn.user_input_text = record_data if is_chat_input_source(message_source) else ""
                         reply_turn.observation_audio_expected = bool(self.use_tts)
                         reply_turn.observation_origin = {
                             "kind": "user_interaction" if is_chat_input_source(message_source) else "system",
@@ -1104,9 +1133,13 @@ class StreamingMixin:
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
+                            # The page's listening observation for this message,
+                            # read only if the reply calls toolkit music.status.
+                            listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
+                                reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
                         finally:
                             # stream_text claims the staged attachments (or puts them
@@ -1199,6 +1232,8 @@ class StreamingMixin:
                                     "_visual_input_consent_epoch"
                                 ),
                             )
+                            if image_accepted:
+                                self._last_live_vision_frame_at = time.monotonic()
                             # Keep the active Realtime adapter's provider-neutral
                             # latest-frame cache warm for proactive observation,
                             # without sending the image to the provider. Once a
@@ -1262,7 +1297,6 @@ class StreamingMixin:
                             image_message = {
                                 "input_type": input_type,
                                 "data": image_data,
-                                "has_image": True,
                                 "mime_type": "image/jpeg",
                             }
                             message_source = str(message.get("source") or "").strip()
@@ -1308,6 +1342,8 @@ class StreamingMixin:
                                 image_accepted = bool(
                                     getattr(stage_result, "accepted", False)
                                 )
+                                if image_accepted:
+                                    self._last_live_vision_frame_at = time.monotonic()
                             else:
                                 logger.info(
                                     "[%s] one-shot image kept out of realtime "

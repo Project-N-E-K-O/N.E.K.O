@@ -609,3 +609,46 @@ def test_shutdown_sentinel_exits_dummy_worker():
     request_queue.put((tts_client.TTS_SHUTDOWN_SENTINEL, None))
     thread.join(timeout=2.0)
     assert not thread.is_alive()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type, body",
+    [
+        ("text/event-stream", b"data: {bad-sse-line SECRET_USER_TEXT_SENTINEL\n"),
+        ("text/event-stream", b"data: {bad-sse-residual SECRET_USER_TEXT_SENTINEL"),
+        ("application/json", b"{bad-json-line SECRET_USER_TEXT_SENTINEL\n"),
+        ("application/json", b"{bad-json-residual SECRET_USER_TEXT_SENTINEL"),
+    ],
+)
+async def test_minimax_malformed_json_never_prints_raw_to_stdout(
+    capsys, caplog, content_type, body,
+):
+    """Malformed MiniMax responses must not leak raw payloads to stdout or logger."""
+    import logging
+    from main_logic.tts_client.workers.minimax import _minimax_sse_synthesize
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": content_type}, content=body)
+
+    response_queue = queue.Queue()
+    with caplog.at_level(logging.WARNING):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await _minimax_sse_synthesize(
+                client,
+                "https://api.minimaxi.com/v1/t2a_v2",
+                {},
+                "speech-2.8-turbo",
+                "hello",
+                "voice-1",
+                "speech-1",
+                response_queue,
+                4096,
+            )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "SECRET_USER_TEXT_SENTINEL" not in captured.err
+    assert "SECRET_USER_TEXT_SENTINEL" not in caplog.text
+    assert "len=" in caplog.text

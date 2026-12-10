@@ -209,14 +209,24 @@ function _ensureFloatingButtonsAnimationStyles() {
             60%  { opacity: 1; transform: translate3d(0, 2px, 0)  scale(1.04); }
             100% { opacity: 1; transform: translate3d(0, 0, 0)    scale(1);    }
         }
+        /* 从锁那里往上长出来：和上面那段方向相反（解锁时用，见 playEntrance） */
+        @keyframes nekoFloatingBtnInUp {
+            0%   { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.82); }
+            60%  { opacity: 1; transform: translate3d(0, -2px, 0) scale(1.04); }
+            100% { opacity: 1; transform: translate3d(0, 0, 0)    scale(1);    }
+        }
         .neko-floating-buttons-animating > * {
             will-change: opacity, transform;
         }
         .neko-floating-buttons-animating[data-anim-state="entering"] > * {
             animation: nekoFloatingBtnIn 0.42s cubic-bezier(0.22, 1.0, 0.36, 1) both;
         }
+        .neko-floating-buttons-animating[data-anim-state="entering-up"] > * {
+            animation: nekoFloatingBtnInUp 0.42s cubic-bezier(0.22, 1.0, 0.36, 1) both;
+        }
         @media (prefers-reduced-motion: reduce) {
-            .neko-floating-buttons-animating[data-anim-state="entering"] > * {
+            .neko-floating-buttons-animating[data-anim-state="entering"] > *,
+            .neko-floating-buttons-animating[data-anim-state="entering-up"] > * {
                 animation-duration: 0.01ms;
             }
         }
@@ -298,6 +308,45 @@ function _setupFloatingButtonsEntranceHooks(container) {
         }
     };
 
+    // 锁是栏外面的一个独立元素（id 和栏只差后缀），但看上去是栏的最后一颗，入场时跟在圆钮后面
+    const findLockIcon = () => (container.id
+        ? document.getElementById(container.id.replace(/-floating-buttons$/, '-lock-icon'))
+        : null);
+    const clearLockEntrance = () => {
+        const lock = findLockIcon();
+        if (lock && lock.dataset.nekoEntrance === 'true') {
+            lock.style.animation = '';
+            delete lock.dataset.nekoEntrance;
+        }
+    };
+
+    // 圆钮是从哪里出来的，动效就从哪里开始。
+    // 平时鼠标移到她身上，整栏一起出现：从上往下依次落下，锁排在最后。
+    // 解锁不一样：锁本来就在那里，用户的手也正按在锁上。这时圆钮要从锁那里往上长出来（离锁最近的先出），
+    // 锁自己原地不动；要是照旧从上往下重播，就成了「刚点的锁先消失，最后才回来」。
+    // 四种形象的锁各有各的点击代码（click、mousedown、touchstart 都有），这里统一认「刚在锁上按下过」。
+    const LOCK_ORIGIN_WINDOW_MS = 1500;
+    const onLockPointerDown = (event) => {
+        const lock = findLockIcon();
+        if (!lock || !(event.target instanceof Node) || !lock.contains(event.target)) return;
+        container._nekoLockPressedAt = performance.now();
+        // 这一下如果是上锁，整栏会被收起：让它朝锁的方向收（样式在 neko-avatar-menu.css）
+        container.dataset.nkLeave = 'to-lock';
+        if (container._nekoLeaveHintTimer) clearTimeout(container._nekoLeaveHintTimer);
+        container._nekoLeaveHintTimer = setTimeout(() => {
+            container._nekoLeaveHintTimer = null;
+            delete container.dataset.nkLeave;
+        }, 700);
+    };
+    document.addEventListener('pointerdown', onLockPointerDown, true);
+    const removeLockListener = () => {
+        document.removeEventListener('pointerdown', onLockPointerDown, true);
+        if (container._nekoLeaveHintTimer) {
+            clearTimeout(container._nekoLeaveHintTimer);
+            container._nekoLeaveHintTimer = null;
+        }
+    };
+
     const clearAnim = () => {
         if (container._nekoEntranceTimer) {
             clearTimeout(container._nekoEntranceTimer);
@@ -305,19 +354,54 @@ function _setupFloatingButtonsEntranceHooks(container) {
         }
         container.classList.remove('neko-floating-buttons-animating');
         container.removeAttribute('data-anim-state');
+        Array.prototype.forEach.call(container.children, (child) => {
+            child.style.animationDelay = '';
+        });
+        clearLockEntrance();
     };
 
     const playEntrance = () => {
         if (!container.children.length) return;
         clearAnim();
+        const lock = findLockIcon();
+        // 刚在锁上按下过、锁也还在：这次是解锁，从锁那里往上展开
+        const pressedAt = container._nekoLockPressedAt || 0;
+        container._nekoLockPressedAt = 0;
+        delete container.dataset.nkLeave;
+        // pressedAt 为 0 表示没按过（不能只比时间差：页面刚打开时「现在」本身就小于时间窗）
+        const fromLock = !!lock
+            && pressedAt > 0
+            && window.getComputedStyle(lock).display !== 'none'
+            && (performance.now() - pressedAt) < LOCK_ORIGIN_WINDOW_MS;
         container.classList.add('neko-floating-buttons-animating');
-        container.setAttribute('data-anim-state', 'entering');
+        container.setAttribute('data-anim-state', fromLock ? 'entering-up' : 'entering');
         // 强制 reflow，确保 keyframes 重新触发
         void container.offsetWidth;
-        const childCount = Math.min(container.children.length, 8);
-        const totalMs = (childCount - 1) * 70 + 420 + 80;
+        // 延迟按「看得见的圆钮」排：样式表里的梯度是按 DOM 顺序给的，中间夹着隐藏的按钮
+        // （手机才有的屏幕分享、收进面板的喵能力）时会空出两拍，这里用内联延迟盖掉。
+        const visibleChildren = Array.prototype.filter.call(container.children,
+            (child) => window.getComputedStyle(child).display !== 'none');
+        const visibleCount = visibleChildren.length;
+        visibleChildren.forEach((child, index) => {
+            // 从上往下：最上面的先出。从锁往上：最下面（挨着锁）的先出。
+            const order = fromLock ? visibleCount - 1 - index : index;
+            child.style.animationDelay = `${Math.min(order, 8) * 70}ms`;
+        });
+        const reduceMotion = typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        // 整栏一起出现时，锁排在最后一颗圆钮后面，用同一段入场动画；从锁展开时锁原地不动
+        const animateLock = !!lock && !reduceMotion && !fromLock;
+        if (animateLock) {
+            lock.dataset.nekoEntrance = 'true';
+            lock.style.animation = 'none';
+            void lock.offsetWidth;
+            lock.style.animation = `nekoFloatingBtnIn 0.42s cubic-bezier(0.22, 1.0, 0.36, 1) ${Math.min(visibleCount, 8) * 70}ms both`;
+        }
+        const childCount = Math.min(visibleCount + (animateLock ? 1 : 0), 9);
+        const totalMs = Math.max(0, childCount - 1) * 70 + 420 + 80;
         container._nekoEntranceTimer = setTimeout(() => {
-            if (container.getAttribute('data-anim-state') === 'entering') {
+            const state = container.getAttribute('data-anim-state');
+            if (state === 'entering' || state === 'entering-up') {
                 clearAnim();
             }
         }, totalMs);
@@ -347,6 +431,7 @@ function _setupFloatingButtonsEntranceHooks(container) {
         });
     } catch (_) {
         container._nekoPlayEntrance = playEntrance;
+        container._nekoRestoreDisplayHooks = removeLockListener;
         return;
     }
 
@@ -367,6 +452,7 @@ function _setupFloatingButtonsEntranceHooks(container) {
 
     container._nekoPlayEntrance = playEntrance;
     container._nekoRestoreDisplayHooks = () => {
+        removeLockListener();
         try { delete styleDecl.display; } catch (_) {}
         styleDecl.setProperty = originalSetProperty;
         styleDecl.removeProperty = originalRemoveProperty;
@@ -588,6 +674,20 @@ const _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_RESTITUTION = 0.52;
 const _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC = 38;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION = 0.48;
 const _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC = 220;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX = 16;
+// While a body is dragged, the push velocity it hands to the body it touches
+// follows the measured drag speed instead of always using the flat
+// _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: slow drags nudge,
+// fast swings keep the original push (never stronger than before).
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_SPEED_FACTOR = 0.45;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_PUSH_MIN_VELOCITY_PX_PER_SEC = 20;
+// Per-frame decay of the measured drag speed while the pointer is held still.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SPEED_DECAY_AT_60HZ = 0.85;
+// Max distance one resolve pass may eject a body away from a dragged body;
+// deeper overlaps separate over the following passes instead of teleporting.
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_EJECT_MAX_PX = 24;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_GAP_PX = 24;
+const _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_CONTACT_RETAIN_MS = 56;
 const _NEKO_IDLE_CAT1_PLAYGROUND_DEFAULT_BODY_MASS = 1;
 const _NEKO_IDLE_CAT1_PLAYGROUND_MIN_BODY_MASS = 0.2;
 const _NEKO_IDLE_CAT1_PLAYGROUND_MAX_BODY_MASS = 8;

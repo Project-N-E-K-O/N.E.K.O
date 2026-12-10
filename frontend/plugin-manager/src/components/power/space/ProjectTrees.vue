@@ -1,25 +1,29 @@
 <template>
   <section v-if="waiting.length || error || said || full" class="trees" data-testid="project-trees">
     <!-- How many worktrees the project has and may: once it is full, which ones hold the places. -->
-    <template v-if="full">
-      <p class="full" role="status" data-testid="trees-full">{{ t('power.trees.full', { used: trees.length, most }) }}</p>
-      <p v-for="item in atWork" :key="item.id" class="muted" :data-tree-held="item.id">
+    <div v-if="full" class="trees__full-box">
+      <p class="full" role="status" data-testid="trees-full">
+        <span class="status-dot status-dot--warn" aria-hidden="true" />
+        <span class="nk-capbox">{{ t('power.trees.full', { used: trees.length, most }) }}</span>
+      </p>
+      <p v-for="item in atWork" :key="item.id" class="muted held-item" :data-tree-held="item.id">
         · {{ [item.session_name, item.title].filter(Boolean).join(' · ') || item.id }} · {{ stateWords(item.state) }}
       </p>
-    </template>
-    <template v-if="waiting.length">
+    </div>
+    <header v-if="waiting.length" class="trees__head">
       <h4>{{ t('power.trees.waiting', { count: waiting.length }) }}</h4>
       <p class="muted">{{ t('power.trees.waitingHint') }}</p>
-    </template>
+    </header>
     <!-- What came of the last thing the user did to one that is not listed any more: one that is says it itself. -->
-    <p v-if="said" class="said" role="status" data-testid="trees-said">{{ said }}</p>
+    <p v-if="said" class="said" role="status" data-testid="trees-said">{{ said }}<a v-if="saidPrUrl" :href="saidPrUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="trees-said-pr-link">{{ saidPrUrl }}</a></p>
     <p v-if="error" class="error" role="alert" data-testid="trees-error">{{ error }}</p>
     <TreeActions
       v-for="item in waiting"
       :key="item.id"
       :tree="item"
       :title="[item.session_name, item.title].filter(Boolean).join(' · ')"
-      @changed="changed"
+      @changed="(tree, what, prUrl) => changed(item.session_id, tree, what, prUrl)"
+      @delivering="onDelivering"
     />
   </section>
 </template>
@@ -42,15 +46,20 @@ const props = defineProps<{
   /** Changes whenever the board moved: read again then. */
   refresh?: string
 }>()
+const emit = defineEmits<{ prDelivered: [sessionId: string] }>()
 const { t, te } = useI18n()
 const trees = ref<Worktree[]>([])
 const error = ref('')
 // What came of the last thing done to one, and which one.
-const last = ref({ tree: '', said: '' })
+const last = ref({ tree: '', said: '', prUrl: '' })
 const said = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.said))
+const saidPrUrl = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.prUrl))
+const deliveringIds = ref<string[]>([])
 let turn = 0
 
-const waiting = computed(() => trees.value.filter(item => ['held', 'unlanded', 'kept'].includes(item.state)))
+const waiting = computed(() => trees.value.filter(item => (
+  ['held', 'unlanded', 'kept', 'pr_open'].includes(item.state) || deliveringIds.value.includes(item.id)
+)))
 // How many a project may have; unknown until read (a service from before it says nothing of it).
 const most = ref(0)
 // Every one on record holds a place, those the user sees to included.
@@ -68,6 +77,7 @@ async function load() {
     const listed = (await listWorktrees(props.project)).worktrees
     if (mine !== turn) return
     trees.value = listed
+    deliveringIds.value = deliveringIds.value.filter(id => listed.some(item => item.id === id))
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return
@@ -75,17 +85,35 @@ async function load() {
   }
 }
 
-function changed(tree: string, what: string) {
-  last.value = { tree, said: what }
+function onDelivering(tree: string, active: boolean) {
+  if (active) {
+    if (!deliveringIds.value.includes(tree)) deliveringIds.value = [...deliveringIds.value, tree]
+  } else {
+    deliveringIds.value = deliveringIds.value.filter(id => id !== tree)
+  }
+}
+
+function changed(sessionId: string | null, tree: string, what: string, prUrl = '') {
+  last.value = { tree, said: what, prUrl }
+  if (sessionId && prUrl) emit('prDelivered', sessionId)
   void load()
 }
 
 watch(() => props.project, () => {
   trees.value = []
-  last.value = { tree: '', said: '' }
+  deliveringIds.value = []
+  last.value = { tree: '', said: '', prUrl: '' }
   void load()
 }, { immediate: true })
 watch(() => props.refresh, () => void load())
+// A PR can belong to a familiar that the board no longer shows.
+watch(() => trees.value.some(tree => (
+  tree.state === 'pr_open' || (tree.pr_url && ['active', 'landing', 'resolving'].includes(tree.state))
+)), (trackingPr, _, onCleanup) => {
+  if (!trackingPr) return
+  const timer = window.setInterval(() => void load(), 15000)
+  onCleanup(() => window.clearInterval(timer))
+})
 // Read once: it is no setting the user changes.
 void (async () => {
   try {
@@ -98,10 +126,84 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.trees { margin-bottom: 14px; }
-h4 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.full { margin: 0 0 4px; font-size: 13px; color: var(--el-color-warning); }
-.said { margin: 4px 0 0; font-size: 12px; color: var(--el-color-success); }
-.error { margin: 6px 0 0; color: var(--el-color-danger); font-size: 12px; }
+.trees {
+  margin-bottom: var(--nk-s-4);
+}
+
+.trees__full-box {
+  margin-bottom: var(--nk-s-3);
+}
+
+.trees__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+h4 {
+  margin: 0;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 1.6;
+}
+
+.held-item {
+  padding-left: var(--nk-s-4);
+}
+
+.full {
+  margin: 0 0 var(--nk-s-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-hint);
+  font-weight: 500;
+  color: var(--nk-warn);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot--warn {
+  background: var(--nk-warn);
+}
+
+.said {
+  margin: var(--nk-s-2) 0 0;
+  font: var(--nk-type-note);
+  color: var(--nk-ok);
+  line-height: 1.6;
+}
+
+.pr-link {
+  margin-left: 6px;
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-primary-ink);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.pr-link:hover {
+  text-decoration: underline;
+}
+
+.error {
+  margin: var(--nk-s-2) 0 0;
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
 </style>

@@ -57,6 +57,9 @@ class TTSProviderMeta:
     # Workers recognize TTS_SOFT_FLUSH_SENTINEL: when text is idle, synthesize the buffered trailing sentence first,
     # then continue speaking under the same speech_id. Core sends this sentinel only to providers marked True.
     soft_flush: bool = False
+    # Optional worker end-wait timeout (seconds) when a provider needs a larger
+    # audio-done completion budget than the default runtime timeout.
+    end_timeout_seconds: float | None = None
 
 TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
     "step": TTSProviderMeta(
@@ -146,12 +149,12 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
     "openai": TTSProviderMeta(
         name="openai",
         category="http_sentence",
-        protocol="HTTP POST + streaming response (PCM 流)",
+        protocol="WebSocket (wss://api.openai.com/v1/realtime)",
         input_streaming=False,
         output_streaming=True,
         client_sentence_split=True,
         audio_format="PCM 24kHz → resample 48kHz",
-        notes="gpt-4o-mini-tts；按句切分后流式接收音频",
+        notes="gpt-realtime-2.1-mini；按句切分后经 Realtime API out-of-band 朗读并流式接收 PCM 音频",
     ),
     "custom": TTSProviderMeta(
         name="custom",
@@ -222,6 +225,7 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
         client_sentence_split=False,
         audio_format="PCM (采样率由服务端决定) → resample 48kHz",
         notes="连接本地 GPT-SoVITS 服务；支持 voice_id|JSON 高级参数",
+        end_timeout_seconds=30.0,
     ),
     "local_cosyvoice": TTSProviderMeta(
         name="local_cosyvoice",

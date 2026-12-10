@@ -35,6 +35,7 @@ import asyncio
 import logging
 import math
 import threading
+import unicodedata
 
 from config import PERSONA_RENDER_ENCODING
 logger = logging.getLogger(__name__)
@@ -162,6 +163,88 @@ async def acount_tokens(
     return await asyncio.to_thread(count_tokens, text, encoding)
 
 
+def _trim_incomplete_utf8_suffix(raw_bytes: bytes) -> bytes:
+    """Drop a trailing incomplete multi-byte UTF-8 sequence from a valid UTF-8 prefix."""
+    end = len(raw_bytes)
+    if end == 0:
+        return raw_bytes
+    lead = end - 1
+    while lead > 0 and (raw_bytes[lead] & 0xC0) == 0x80:
+        lead -= 1
+    b = raw_bytes[lead]
+    if b < 0x80:
+        expected = 1
+    elif (b & 0xE0) == 0xC0:
+        expected = 2
+    elif (b & 0xF0) == 0xE0:
+        expected = 3
+    elif (b & 0xF8) == 0xF0:
+        expected = 4
+    else:
+        return raw_bytes[:lead]
+    if end - lead < expected:
+        return raw_bytes[:lead]
+    return raw_bytes
+
+
+def _trim_leading_utf8_continuations(raw_bytes: bytes) -> bytes:
+    """Drop leading UTF-8 continuation bytes (10xxxxxx) from a valid UTF-8 suffix."""
+    start = 0
+    while start < len(raw_bytes) and (raw_bytes[start] & 0xC0) == 0x80:
+        start += 1
+    return raw_bytes[start:]
+
+
+def _decode_prefix_tokens(enc, head_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a leading BPE token slice on a clean UTF-8 code-point boundary."""
+    if not head_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(head_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_incomplete_utf8_suffix(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(head_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(head_tokens[:-drop]))
+                    sub_trimmed = _trim_incomplete_utf8_suffix(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(head_tokens)
+    while decoded.endswith("\ufffd") and not text.startswith(decoded):
+        decoded = decoded[:-1]
+    return decoded
+
+
+def _decode_suffix_tokens(enc, tail_tokens: list[int], max_tokens: int, text: str) -> str:
+    """Decode a trailing BPE token slice on a clean UTF-8 code-point boundary."""
+    if not tail_tokens or max_tokens <= 0:
+        return ""
+    decode_bytes = getattr(enc, "decode_bytes", None)
+    if callable(decode_bytes):
+        raw_bytes = decode_bytes(tail_tokens)
+        if isinstance(raw_bytes, (bytes, bytearray)):
+            raw_bytes = bytes(raw_bytes)
+            trimmed = _trim_leading_utf8_continuations(raw_bytes)
+            decoded = trimmed.decode("utf-8", errors="replace")
+            if len(trimmed) < len(raw_bytes) and decoded and len(enc.encode(decoded, disallowed_special=())) > max_tokens:
+                for drop in range(1, len(tail_tokens) + 1):
+                    sub_raw = bytes(decode_bytes(tail_tokens[drop:]))
+                    sub_trimmed = _trim_leading_utf8_continuations(sub_raw)
+                    decoded = sub_trimmed.decode("utf-8", errors="replace")
+                    if not decoded or len(enc.encode(decoded, disallowed_special=())) <= max_tokens:
+                        break
+            return decoded
+    decoded = enc.decode(tail_tokens)
+    while decoded.startswith("\ufffd") and not text.endswith(decoded):
+        decoded = decoded[1:]
+    return decoded
+
+
 def truncate_to_tokens(
     text: str,
     max_tokens: int,
@@ -170,12 +253,9 @@ def truncate_to_tokens(
     """Return ``text`` truncated to at most ``max_tokens`` tokens.
 
     If ``text`` already fits, it is returned unchanged. Otherwise the
-    tiktoken-encoded token sequence is sliced and decoded back to a
-    string. Decoding may yield a string slightly shorter than the original
-    cut boundary because BPE merges can split a multi-byte char across
-    tokens — that is acceptable for our budget-trim use cases (LLM prompt
-    truncation, log truncation): we'd rather drop a partial char than
-    leak past the limit.
+    tiktoken-encoded token sequence is sliced and decoded back on a complete
+    UTF-8 code-point boundary so multi-byte CJK/emoji characters never emit
+    trailing U+FFFD replacement characters.
 
     Heuristic fallback: when tiktoken is unavailable, we under-estimate
     `max_tokens` worth of chars by inverting the same per-class density
@@ -197,7 +277,7 @@ def truncate_to_tokens(
     tokens = enc.encode(text, disallowed_special=())
     if len(tokens) <= max_tokens:
         return text
-    return enc.decode(tokens[:max_tokens])
+    return _decode_prefix_tokens(enc, tokens[:max_tokens], max_tokens, text)
 
 
 async def atruncate_to_tokens(
@@ -210,6 +290,43 @@ async def atruncate_to_tokens(
     if not text or max_tokens <= 0:
         return "" if max_tokens <= 0 else text
     return await asyncio.to_thread(truncate_to_tokens, text, max_tokens, encoding)
+
+
+def truncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Return the trailing suffix of ``text`` within ``max_tokens`` tokens.
+
+    If ``text`` already fits, it is returned unchanged. Otherwise keeps the
+    newest trailing tokens rather than the oldest prefix — useful for
+    chronological summaries or logs where recent context carries the highest
+    weight. Heuristic fallback mirrors ``_truncate_to_tokens_heuristic`` in
+    reverse so it never over-admits past ``max_tokens``.
+    """
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+        return text
+    enc = _get_encoder(encoding)
+    if enc is None:
+        return _truncate_tail_to_tokens_heuristic(text, max_tokens)
+    tokens = enc.encode(text, disallowed_special=())
+    if len(tokens) <= max_tokens:
+        return text
+    return _decode_suffix_tokens(enc, tokens[-max_tokens:], max_tokens, text)
+
+
+async def atruncate_tail_tokens(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Async twin of ``truncate_tail_tokens``."""
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    return await asyncio.to_thread(truncate_tail_tokens, text, max_tokens, encoding)
 
 
 def take_lines_within_token_budget(
@@ -284,6 +401,148 @@ def truncate_to_last_sentence_end(text: str) -> str:
     if last < 0:
         return ""
     return text[:last + 1]
+
+
+# Where `truncate_to_tokens_at_boundary` may end a shortened line. Wide-script
+# marks count wherever they stand; ASCII ones only before whitespace, so
+# "3.5" is never read as a sentence end (nor "a.m." or "Dr.", see
+# _period_continues_sentence).
+_WIDE_SENTENCE_ENDS = "。！？…\n"
+_WIDE_CLAUSE_BREAKS = "，、；："
+_ASCII_SENTENCE_ENDS = ".!?"
+_ASCII_CLAUSE_BREAKS = ",;:"
+_TRAILING_BREAK_CHARS = " \t,;:，、；："
+# A boundary keeping less than this share of what fits is not worth the loss:
+# the line is cut at the cap instead (and marked).
+_BOUNDARY_MIN_KEEP = 0.5
+_CUT_MARK = "…"
+
+
+_INTRA_WORD_CHARS = "'’"
+# Titles that end in a period without ending the sentence ("Dr. Wang");
+# a single capital letter (an initial, "J. Smith") counts the same way.
+_TITLE_ABBREVIATIONS = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "sra", "srta", "dra", "mt", "vs",
+})
+
+
+def _is_wide_char(ch: str) -> bool:
+    return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+def _is_hangul(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7A3      # syllables
+        or 0x1100 <= code <= 0x11FF   # jamo
+        or 0x3130 <= code <= 0x318F   # compatibility jamo
+        or 0xA960 <= code <= 0xA97F   # jamo extended-A
+        or 0xD7B0 <= code <= 0xD7FF   # jamo extended-B
+    )
+
+
+def _is_spaced_word_char(ch: str) -> bool:
+    """A letter or digit of a script written with spaces between words.
+
+    Wide characters are excluded (CJK text may be cut anywhere) except
+    Hangul, which is wide but spaced. An apostrophe inside a word
+    ("doesn't") belongs to the word.
+    """
+    if ch in _INTRA_WORD_CHARS:
+        return True
+    return ch.isalnum() and (not _is_wide_char(ch) or _is_hangul(ch))
+
+
+def _period_continues_sentence(text: str, i: int) -> bool:
+    """Whether the period at ``text[i]`` sits inside a sentence.
+
+    True before a lowercase word ("a.m. today") and after a title or an
+    initial ("Dr. Wang", "J. Smith").
+    """
+    if text[i + 1:].lstrip()[:1].islower():
+        return True
+    start = i
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    word = text[start:i]
+    return (len(word) == 1 and word.isupper()) or word.lower() in _TITLE_ABBREVIATIONS
+
+
+def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
+    """Where a token-capped prefix ``head`` of ``text`` should end.
+
+    Returns ``(body, ends_sentence)``: the latest sentence end in ``head``,
+    else its latest clause break (the mark dropped), else, when the cap
+    splits a word of a spaced script, its latest space. Boundaries in the
+    first half of ``head`` are ignored, and without a usable one ``head``
+    itself is the body.
+    """
+    floor = len(head) * _BOUNDARY_MIN_KEEP
+    clause_at = -1
+    for i in range(len(head) - 1, -1, -1):
+        if i + 1 < floor:
+            break
+        ch = head[i]
+        before_space = i + 1 < len(text) and text[i + 1].isspace()
+        if ch in _WIDE_SENTENCE_ENDS or (
+            ch in _ASCII_SENTENCE_ENDS and before_space
+            and not (ch == "." and _period_continues_sentence(text, i))
+        ):
+            return head[:i + 1].rstrip(), True
+        if clause_at < 0 and (
+            ch in _WIDE_CLAUSE_BREAKS or (ch in _ASCII_CLAUSE_BREAKS and before_space)
+        ):
+            clause_at = i
+    if clause_at >= 0:
+        return head[:clause_at].rstrip(_TRAILING_BREAK_CHARS), False
+    end = len(head)
+    splits_word = (
+        0 < end < len(text)
+        and _is_spaced_word_char(head[-1]) and _is_spaced_word_char(text[end])
+    )
+    if splits_word:
+        space_at = head.rfind(" ")
+        if space_at >= floor:
+            return head[:space_at].rstrip(_TRAILING_BREAK_CHARS), False
+    return head.rstrip(_TRAILING_BREAK_CHARS), False
+
+
+def truncate_to_tokens_at_boundary(
+    text: str,
+    max_tokens: int,
+    encoding: str = PERSONA_RENDER_ENCODING,
+) -> str:
+    """Cap ``text`` at ``max_tokens`` without leaving half a sentence.
+
+    Text that fits comes back unchanged. Otherwise the cut moves back to the
+    last sentence end inside the cap; failing that, to the last clause break
+    (comma, semicolon, enumeration comma) or, when the cap splits a word of
+    a spaced script, to the last space; failing that it stays at the cap.
+    Any cut that does not end a sentence is marked with an ellipsis, so a
+    reader (or a model) can tell the line was shortened. Mark included, the
+    result never exceeds ``max_tokens``.
+
+    For stored or rendered lines a model reads as statements (profile
+    entries, say); plain ``truncate_to_tokens`` remains the tool for raw
+    material where a clean edge does not matter.
+    """
+    if not text or max_tokens <= 0:
+        return "" if max_tokens <= 0 else text
+    if truncate_to_tokens(text, max_tokens, encoding) == text:
+        return text
+    mark_cost = count_tokens(_CUT_MARK, encoding)
+    if max_tokens <= mark_cost:
+        return truncate_to_tokens(text, max_tokens, encoding)
+    head = truncate_to_tokens(text, max_tokens - mark_cost, encoding)
+    body, ends_sentence = _boundary_cut(head, text)
+    result = body if ends_sentence else f"{body}{_CUT_MARK}"
+    # BPE may merge differently at the new edge: check, never assume.
+    while body and count_tokens(result, encoding) > max_tokens:
+        body = truncate_to_tokens(
+            body, count_tokens(body, encoding) - 1, encoding,
+        ).rstrip(_TRAILING_BREAK_CHARS)
+        result = f"{body}{_CUT_MARK}" if body else ""
+    return result or truncate_to_tokens(text, max_tokens, encoding)
 
 
 def truncate_head_tail_tokens(
@@ -375,13 +634,15 @@ def truncate_head_tail_tokens(
                 cut_idx = 0
             tail_str = text[cut_idx:]
         if not head_str and not tail_str:
-            return ""
+            return truncate_to_tokens(text, total, encoding) or separator
         return f"{head_str}{separator}{tail_str}"
     assert tokens is not None
     head_tok = tokens[:head_alloc] if head_alloc else []
     tail_tok = tokens[-tail_alloc:] if tail_alloc > 0 else []
-    head_str = enc.decode(head_tok) if head_tok else ""
-    tail_str = enc.decode(tail_tok) if tail_tok else ""
+    head_str = _decode_prefix_tokens(enc, head_tok, head_alloc, text) if head_tok else ""
+    tail_str = _decode_suffix_tokens(enc, tail_tok, tail_alloc, text) if tail_tok else ""
+    if not head_str and not tail_str:
+        return truncate_to_tokens(text, total, encoding) or separator
     return f"{head_str}{separator}{tail_str}"
 
 
@@ -415,6 +676,17 @@ def _truncate_to_tokens_heuristic(text: str, max_tokens: int) -> str:
         weight = _heuristic_char_weight(c)
         if math.ceil(running + weight) > max_tokens:
             return text[:i]
+        running += weight
+    return text
+
+
+def _truncate_tail_to_tokens_heuristic(text: str, max_tokens: int) -> str:
+    """Heuristic suffix scan mirroring ``_truncate_to_tokens_heuristic`` from the end."""
+    running = 0.0
+    for i in range(len(text) - 1, -1, -1):
+        weight = _heuristic_char_weight(text[i])
+        if math.ceil(running + weight) > max_tokens:
+            return text[i + 1:]
         running += weight
     return text
 

@@ -76,8 +76,8 @@ DSH_HOST_TOOLS_SECTION = (
 DSH_SUBAGENT_SECTION = (
     f"{HOST_TOOL_PREFIX}subagent starts another agent on a part of the work and returns at once; "
     "its result arrives as a message once it has finished. A message for you is delivered when "
-    f"your current turn ends, not in the middle of it: {HOST_TOOL_PREFIX}wait_agent waits for one "
-    "and hands it to you as its result."
+    "your current turn ends, not in the middle of it: when only waiting for results remains, end "
+    "your turn, and the next result starts a new one."
 )
 
 # The first message of a session: what the host tells this one commission,
@@ -98,5 +98,5 @@ DSH_AFTER_REPORT_REPLY = "Reported."
 DSH_TOOL_TOOK_TOO_LONG = (
     "The call did not finish in the time a tool call may take here, and waiting for it was given up. "
     "No result came of it, but what it had set going may have been done all the same: "
-    "after starting a subagent, look with list_agents before you start another."
+    f"after starting a subagent, look with {HOST_TOOL_PREFIX}more_tools (tool list_agents) before you start another."
 )

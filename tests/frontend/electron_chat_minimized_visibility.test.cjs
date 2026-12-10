@@ -22,6 +22,7 @@ function createDeferred() {
 function createHarness({
   available = true,
   collapsed = true,
+  desktopRuntime = false,
   exposeAvailabilityEpoch = true,
   getBounds = () => Promise.resolve({ x: 100, y: 200, width: 88, height: 88 }),
 } = {}) {
@@ -61,6 +62,7 @@ function createHarness({
     ELECTRON_CHAT_MINIMIZED_STATE_HEARTBEAT_MS: 1000,
   };
   const window = {
+    __NEKO_DESKTOP_RUNTIME__: desktopRuntime,
     __appReactChatWindowParts: parts,
     reactChatWindowHost: {},
     nekoChatWindow: bridge,
@@ -267,6 +269,17 @@ test('user minimize queued before Playground entry keeps ownership after the tra
       });
       assert.deepEqual(requestedModes, ['minimized', 'full']);
     }
+  }
+});
+
+test('the Playground broadcast only changes the chat surface in the browser', () => {
+  for (const desktopRuntime of [true, false]) {
+    const { parts } = createHarness({ desktopRuntime });
+    const requestedModes = [];
+    parts.getCurrentChatSurfaceMode = () => 'compact';
+    parts.setChatSurfaceMode = (mode) => requestedModes.push(mode);
+    parts._handleIdleCat1PlaygroundYarnRequest({ detail: { via: 'broadcast-channel' } });
+    assert.deepEqual(requestedModes, desktopRuntime ? [] : ['minimized']);
   }
 });
 

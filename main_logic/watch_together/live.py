@@ -227,8 +227,10 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
     character = str(getattr(manager, "lanlan_name", "") or "")
     master = str(getattr(manager, "master_name", "") or "")
     empty = watch_live_template(WATCH_LIVE_EMPTY_TEXT, language)
+    # WATCH_LIVE_SYSTEM_PROMPT already tells the character how to handle these messages.
     messages = _build_callback_instruction(
         callbacks, lang=language, lanlan_name=character, master_name=master,
+        spoken=True, include_plugin_guidance=False,
     ) if callbacks else ""
     events = video.get("events") or []
     if mode == "interject":

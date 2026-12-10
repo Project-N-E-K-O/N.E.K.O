@@ -20,6 +20,7 @@ Method-only mixin: every instance attribute is assigned in
 """
 
 import asyncio
+import inspect
 from main_logic.voice_turn.transcript_admission import assess_transcript, TranscriptDisposition
 import json
 import re
@@ -28,7 +29,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 from datetime import datetime
 from fastapi import WebSocketDisconnect
-from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
@@ -55,9 +56,12 @@ from ._shared import (
     _looks_like_recent_ai_echo,
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
+    _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
 )
+from .callback_render import ws_supports_capability
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -384,15 +388,33 @@ class MirrorSpeechStream:
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
-    async def handle_new_message(self):
-        """Handle new model output: clear the TTS queue and notify the frontend"""
+    async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
+        """Handle new model output: clear the TTS queue and notify the frontend
+
+        ``still_owned`` is passed by a proactive round releasing a turn it
+        claimed. It is checked again after every suspension point and under
+        ``self.lock``: if the user took the turn meanwhile, the user's own
+        call has already cleared the pipeline and set a fresh sid, so the
+        remaining resets and the sid rotation are skipped rather than applied
+        to the user's turn. User input passes nothing and always rotates.
+
+        Returns whether the sid was rotated; False when a session takeover
+        suppresses the call or ``still_owned`` turned False on the way.
+        """
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
-            return
+            return False
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
         self.audio_resampler.clear()
-        await self._clear_tts_pipeline()
+        if still_owned is None:
+            await self._clear_tts_pipeline()
+        else:
+            # Rechecked inside the clear too, so a user who takes over during
+            # its wait keeps the audio and text already queued for them.
+            await self._clear_tts_pipeline(still_owned=still_owned)
+        if still_owned is not None and not still_owned():
+            return False
         # _clear_tts_pipeline already authoritatively resets _tts_done_queued_for_turn at entry,
         # synchronously with __interrupt__ enqueue; cancellation during internal sleep cannot leave
         # interrupted workers falsely marked queued. Redundant reset here catches concurrent
@@ -411,6 +433,10 @@ class TurnMixin:
         # Even if handle_input_transcript precedes handle_new_message,
         # new-reply audio_chunks are not wrongly discarded.
         async with self.lock:
+            # User input writes its sid under this same lock, so this check
+            # and the rotation below cannot interleave with it.
+            if still_owned is not None and not still_owned():
+                return False
             self.current_speech_id = str(uuid4())
             new_sid = self.current_speech_id
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
@@ -420,6 +446,7 @@ class TurnMixin:
             # owner/user_sid and notify subscribers.
             self.state.mark_user_input_preempt()
         await self.state.fire(SessionEvent.USER_INPUT, sid=new_sid)
+        return True
 
     def read_current_speech_id(self) -> str | None:
         """Hand the realtime client the host's notion of "which turn is live".
@@ -485,7 +512,101 @@ class TurnMixin:
         self._tts_done_queued_for_turn = False
         self._tts_done_pending_until_ready = False
         async with self.lock:
+            previous_speech_id = self.current_speech_id
             self.current_speech_id = str(uuid4())
+            # A response that called a tool is continued under the new id;
+            # the toolkit still counts the continuation as the same turn.
+            # Only when a response ended: a proactive inject rotating to
+            # start its own turn continues nothing.
+            if RESPONSE_DONE_SID_ROTATION.get():
+                self._link_tool_continuation(previous_speech_id, self.current_speech_id)
+
+    async def _send_spoken_only_delta_frame(
+        self,
+        text: str,
+        *,
+        turn_id: str | None = None,
+        tts_cutover: bool = False,
+        timeout_s: float | None = None,
+    ) -> bool:
+        """Forward a TTS-only spoken stream delta over WebSocket for subtitle/capsule sync.
+
+        Does not touch ``sync_message_queue``, ``_current_ai_turn_text``, or
+        ``message_cache_for_new_session`` so the full UI text already recorded
+        in chat history is never duplicated by post-cutover summary audio.
+        Bounded by a short timeout on lock acquisition and ``send_json`` so
+        display-socket backpressure never stalls subsequent TTS chunks.
+        """
+        ws = getattr(self, "websocket", None)
+        if not (
+            ws
+            and hasattr(ws, "client_state")
+            and ws.client_state == ws.client_state.CONNECTED
+            and ws_supports_capability(ws, "spoken_delta")
+        ):
+            return False
+        emotion_pattern = getattr(self, "emotion_pattern", None)
+        text_clean = emotion_pattern.sub("", text) if emotion_pattern is not None else text
+        if not text_clean:
+            return False
+        effective_turn_id = turn_id or self.current_speech_id
+        payload: dict[str, Any] = {
+            "type": "gemini_response",
+            "text": text_clean,
+            "isNewMessage": False,
+            "turn_id": effective_turn_id,
+            "request_id": getattr(self, "_active_text_request_id", None),
+            "ui_enabled": False,
+            "tts_enabled": True,
+        }
+        if tts_cutover:
+            payload["tts_cutover"] = True
+        effective_timeout = (
+            float(getattr(self, "_spoken_only_delta_send_timeout_s", 0.25))
+            if timeout_s is None
+            else max(0.0, float(timeout_s))
+        )
+        try:
+            async def _do_send() -> bool:
+                if (
+                    effective_turn_id
+                    and getattr(self, "current_speech_id", None) != effective_turn_id
+                ):
+                    return False
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, "client_state")
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                    and ws_supports_capability(cur_ws, "spoken_delta")
+                ):
+                    await cur_ws.send_json(payload)
+                    return True
+                return False
+
+            async def _locked_send() -> bool:
+                ws_lock = getattr(self, "websocket_lock", None)
+                if ws_lock is not None:
+                    async with ws_lock:
+                        return await _do_send()
+                return await _do_send()
+
+            return await asyncio.wait_for(_locked_send(), timeout=effective_timeout)
+        except asyncio.TimeoutError:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame timed out after %.2fs (turn_id=%s); skipping delta",
+                getattr(self, "lanlan_name", ""),
+                effective_timeout,
+                effective_turn_id,
+            )
+            return False
+        except Exception as exc:
+            logger.debug(
+                "[%s] _send_spoken_only_delta_frame WS send failed: %s",
+                getattr(self, "lanlan_name", ""),
+                exc,
+            )
+            return False
 
     async def handle_text_data(
         self,
@@ -494,6 +615,7 @@ class TurnMixin:
         *,
         ui_enabled: bool = True,
         tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Text callback: handles text display and TTS (for text mode).
 
@@ -501,8 +623,11 @@ class TurnMixin:
         long-reply summary path: the tail text after the cutover goes to UI only
         (keeping the frontend "show full text"), while the condensed version from
         the summary LLM goes to TTS only (keeping TTS from reading the whole
-        tail). Both flags off is also consistent — going to neither UI nor TTS
-        equals discarding the segment, so return immediately.
+        tail) and forwards an explicit ``ui_enabled=False, tts_enabled=True``
+        (plus ``tts_cutover=True`` on summary cutover) delta frame so subtitles
+        and compact capsules stay aligned with spoken audio. Both flags off is
+        also consistent — going to neither UI nor TTS equals discarding the
+        segment, so return immediately.
         """
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime text chunk len=%d", self.lanlan_name, len(text or ""))
@@ -557,6 +682,15 @@ class TurnMixin:
 
                 on_published = _record_published_text
 
+            extra_send_kwargs: dict[str, Any] = {}
+            if _reply_observation_owner.get() is not None:
+                extra_send_kwargs["reply_owner"] = _reply_observation_owner.get()
+            if not tts_enabled:
+                extra_send_kwargs["tts_enabled"] = False
+            if tts_cutover:
+                extra_send_kwargs["tts_cutover"] = True
+
+            emitted_turn_id = expected_sid if expected_sid is not None else self.current_speech_id
             publish_result = await self.send_lanlan_response(
                 text,
                 is_first_chunk,
@@ -564,14 +698,19 @@ class TurnMixin:
                 remember_voice_echo=not self.use_tts,
                 expected_speech_id=expected_sid,
                 on_published=on_published,
-                **({"reply_owner": _reply_observation_owner.get()} if _reply_observation_owner.get() is not None else {}),
+                **extra_send_kwargs,
             )
             # ``None`` means the guarded send lost ownership at its internal
             # queue-write boundary.  Do not leak the same stale chunk into TTS.
             if expected_sid is not None and publish_result is None:
                 return
+            note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+            if callable(note_reply):
+                note_reply(emitted_turn_id)
 
         # With configured TTS, send text to its queue/cache.
+        spoken_turn_id: str | None = None
+        tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # ``send_lanlan_response`` may await the WebSocket after its
@@ -579,16 +718,19 @@ class TurnMixin:
                 # intervening user turn cannot inherit proactive audio.
                 if expected_sid is not None and self.current_speech_id != expected_sid:
                     return
+                spoken_turn_id = self.current_speech_id
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(self.current_speech_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((self.current_speech_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, text))
+                    tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")
                     # Restart only on the first reply chunk, not every chunk.
@@ -598,12 +740,52 @@ class TurnMixin:
                     ):
                         self._respawn_tts_worker()
 
+            # For TTS-only spoken deltas (e.g., post-cutover summary audio),
+            # emit the lightweight WebSocket frame only AFTER TTS accepted or
+            # buffered the chunk so a cut turn or worker enqueue error never
+            # leaks a phantom subtitle/capsule delta without matching audio.
+            if tts_accepted and not ui_enabled and getattr(self, "websocket", None) is not None:
+                sender = getattr(self, "_send_spoken_only_delta_frame", None)
+                if callable(sender):
+                    await sender(
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
+                else:
+                    await TurnMixin._send_spoken_only_delta_frame(
+                        self,
+                        text,
+                        turn_id=spoken_turn_id,
+                        tts_cutover=tts_cutover,
+                    )
+
     def _set_conversation_turn_language(self, language: str | None) -> None:
         dispatcher = getattr(self, '_turn_dispatcher', None)
         if dispatcher is not None:
             dispatcher.set_language(language)
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
+        self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
+        # The reply to these words speaks under the current speech id: its
+        # turn end carries this serial, also when a newer user turn came
+        # before it ended (an overtaken reply ending late). Text input and
+        # server-VAD voice rotate the id before this point; Gemini voice
+        # delivers the transcript just before it rotates, so there the new
+        # reply has no entry and falls back to the latest serial, as before.
+        sid = str(getattr(self, "current_speech_id", "") or "")
+        if sid:
+            table = getattr(self, "_user_turn_serial_by_speech_id", None)
+            if not isinstance(table, dict):
+                table = {}
+                self._user_turn_serial_by_speech_id = table
+            # An id already noted is a reply that answers an earlier turn
+            # (Gemini voice: the previous reply's id, rotated only after this
+            # transcript); it keeps that turn's serial.
+            if sid not in table:
+                table[sid] = self._user_turn_serial
+            while len(table) > 32:
+                table.pop(next(iter(table)))
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -875,8 +1057,9 @@ class TurnMixin:
         Not a ``turn end``: the reply was cut mid-stream, and the frontend
         seals whatever bubble is current on a turn end, which the
         interrupting turn is about to take over. This only releases what was
-        held for ``request_id`` (its rollback draft and the last-submitted
-        marker), which the skipped completion's turn end used to do. Best
+        held for ``request_id``: its rollback draft and last-submitted marker
+        (which the skipped completion's turn end used to clear), and any
+        deferred partial policy notice (dropped rather than shown). Best
         effort.
         """
         try:
@@ -1108,15 +1291,33 @@ class TurnMixin:
         are read here. A user turn begun since keeps its words and its tool
         calls.
         """
+        if expected_speech_id is Ellipsis:
+            ctx_sid = _proactive_expected_sid.get()
+            speech_id_at_start = ctx_sid if ctx_sid is not None else self.current_speech_id
+        else:
+            speech_id_at_start = expected_speech_id
+        if expected_user_engagement_time is Ellipsis:
+            ctx_eng = _proactive_expected_engagement.get()
+            engagement_at_start = (
+                getattr(self, "last_user_engagement_time", None)
+                if ctx_eng is Ellipsis
+                else ctx_eng
+            )
+        else:
+            engagement_at_start = expected_user_engagement_time
         if not content_committed:
+            # An acting tool call may have run in prompt_ephemeral before the
+            # model produced no visible text. Close tool state if no user turn
+            # took over meanwhile so _turn_acted_through_tools / _tool_wait_bubble
+            # never leak into the next user turn.
+            user_turn_began_early = (
+                self.current_speech_id != speech_id_at_start
+                or getattr(self, "last_user_engagement_time", None) != engagement_at_start
+            )
+            if not user_turn_began_early:
+                self._close_turn_tool_state()
             logger.debug("[%s] handle_proactive_complete: no content committed, skipping completion flush", self.lanlan_name)
             return
-        speech_id_at_start = self.current_speech_id if expected_speech_id is Ellipsis else expected_speech_id
-        engagement_at_start = (
-            getattr(self, "last_user_engagement_time", None)
-            if expected_user_engagement_time is Ellipsis
-            else expected_user_engagement_time
-        )
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
         # so seconds_since_ai_msg treats active/passive replies equally. Proactive text
         # passed send_lanlan_response via finish_proactive_delivery,
@@ -1177,6 +1378,7 @@ class TurnMixin:
         proof = getattr(self, '_chat_original_turns', {}).get(str(speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
+        self._note_turn_toolkit_state(turn_end_msg, speech_id=speech_id)
         if self._close_turn_tool_state():
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
@@ -1193,8 +1395,58 @@ class TurnMixin:
         speak afterwards. getattr defaults guard managers built without
         ``__init__`` (bare test managers).
         """
-        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
+            getattr(self, "_turn_provisional_acts", None)
+        )
         self._turn_acted_through_tools = False
+        # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
+        self._turn_provisional_acts = set()
+        # What the turn's toolkit calls did stays readable for its post-turn check,
+        # under the serial its turn end carried.
+        closing_turn = getattr(self, "_closing_user_turn_serial", None)
+        self._closing_user_turn_serial = None
+        if isinstance(closing_turn, tuple) and len(closing_turn) == 2 and isinstance(closing_turn[0], int):
+            serial, noted = closing_turn
+        else:
+            # No turn end named it (a session end, a turn closed without one).
+            serial, noted = getattr(self, "_user_turn_serial", 0), False
+        from main_logic.toolkit.turn_check import call_serial, counted_calls
+
+        # Only this user turn's calls close with it: an overtaken reply ending
+        # late leaves the calls of the newer reply for that reply's turn end.
+        # The others stay, bounded, for the turn end they belong to. A close
+        # that does not know its user turn takes every call, as before.
+        record = getattr(self, "_turn_toolkit_outcomes", None) or []
+        if noted:
+            closing = [entry for entry in record if call_serial(entry) in (None, serial)]
+        else:
+            closing = list(record)
+        outcomes = tuple(counted_calls(closing))
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        same_user_turn = isinstance(previous, tuple) and previous[0] == serial
+        newer_closed = isinstance(previous, tuple) and isinstance(previous[0], int) and previous[0] > serial
+        # A turn she starts without calling the toolkit (a report, a greeting)
+        # does not wipe out the record of the user turn before it, and the
+        # responses of one user turn (a realtime reply, then its continuation
+        # after a tool call) add up. An older turn closing late does not
+        # replace the record of a newer one.
+        if same_user_turn and outcomes:
+            self._last_closed_turn_toolkit = (serial, tuple(previous[1]) + outcomes)
+        elif not same_user_turn and not newer_closed:
+            self._last_closed_turn_toolkit = (serial, outcomes)
+        self._turn_toolkit_outcomes = [
+            entry for entry in record if noted and call_serial(entry) not in (None, serial)
+        ][-32:]
+        # A builtin follow-up's toolkit grant ends with the turn it was bound to.
+        from main_logic.toolkit.turn_check import release_grant_after_turn
+
+        release_grant_after_turn(
+            self,
+            (
+                str(getattr(self, "current_speech_id", "") or ""),
+                str(getattr(self, "_assistant_turn_speech_id", "") or ""),
+            ),
+        )
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
@@ -1202,6 +1454,29 @@ class TurnMixin:
         self._latest_user_utterance = ''
         self._drop_tool_wait_bubble()
         return acted
+
+    def _note_turn_toolkit_state(self, message: dict, *, speech_id: str | None = None) -> None:
+        """Tell the post-turn check which user turn this is and whether she called the toolkit in it.
+
+        ``speech_id`` is the reply ending; its own user turn's serial is used
+        when known (``_note_user_turn``), the latest one otherwise.
+        """
+        from main_logic.toolkit.turn_check import counted_calls, user_turn_serial_is_noted, user_turn_serial_of
+
+        serial = user_turn_serial_of(self, speech_id)
+        message['user_turn_serial'] = serial
+        # A turn end whose user turn is only the latest by default (no id, or
+        # an id never noted) counts and closes every call recorded, as before.
+        noted = user_turn_serial_is_noted(self, speech_id)
+        self._closing_user_turn_serial = (serial, noted)
+
+        # Any response of the same user turn counts (a realtime reply that
+        # only read the music state, closed before its continuation ends).
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        earlier = previous[1] if isinstance(previous, tuple) and previous[0] == serial else ()
+        own = counted_calls(getattr(self, "_turn_toolkit_outcomes", None), serial if noted else None)
+        if own or counted_calls(earlier):
+            message['toolkit_called'] = True
 
     def _drop_tool_wait_bubble(self) -> None:
         """Drop the "…" bubble a tool call lit, if it is still up."""
@@ -1221,6 +1496,7 @@ class TurnMixin:
         is not dispatched a second time.
         """
         message: dict = {'type': 'system', 'data': 'session end'}
+        self._note_turn_toolkit_state(message)
         if self._close_turn_tool_state():
             message['acted_through_tools'] = True
         return message
@@ -1236,6 +1512,9 @@ class TurnMixin:
         ``close_tool_state=False`` leaves the turn state alone, for a caller
         that saw a user turn begin in the meantime."""
         turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
+        proactive_kind = _proactive_turn_end_kind.get()
+        if proactive_kind:
+            turn_end_msg['proactive_kind'] = proactive_kind
         if close_tool_state:
             self._close_turn_tool_state()
         # The source identity stays tied to this speech ID rather than shared flags.
@@ -1441,7 +1720,7 @@ class TurnMixin:
         if self._open_reply_turn is reply_turn:
             self._open_reply_turn = None
 
-    def _carry_reply_turn(self, previous_speech_id: str | None) -> None:
+    def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
         """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
 
         Only for the two rotations that start no turn. After the hot-swap
@@ -1451,8 +1730,30 @@ class TurnMixin:
         remaining steps must keep treating that reply as the owner.
         """
         reply_turn = getattr(self, "_open_reply_turn", None)
-        if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
+        moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
+        if moved_open_reply:
             reply_turn.speech_id = self.current_speech_id
+        # A turn she started herself stays hers under the new id.
+        hers = bool(previous_speech_id) and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id
+        if hers:
+            self._assistant_turn_speech_id = self.current_speech_id
+        # The same turn for the toolkit too: a play still looking up its song
+        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
+        remember = getattr(self, "_remember_bounded", None)
+        if previous_speech_id and self.current_speech_id and callable(remember):
+            remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
+        # And the same user turn: its turn end carries that turn's serial
+        # under the new id (_note_turn_toolkit_state).
+        from main_logic.toolkit.turn_check import carry_user_turn_serial
+
+        # An old id never noted is pinned only for a reply still under way
+        # (``reply_in_progress``: a truncation recovery re-speaking it; or the
+        # open reply moved here). An idle hot swap leaves the new id unnoted,
+        # for the user's next words (_note_user_turn).
+        carry_user_turn_serial(
+            self, previous_speech_id, self.current_speech_id,
+            pin_unknown=not hers and (moved_open_reply or reply_in_progress),
+        )
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
@@ -1578,6 +1879,9 @@ class TurnMixin:
         if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
             self._stand_down_reply_turn(reply_turn)
             return
+        note_complete = getattr(self, "_note_voice_response_completed", None)
+        if callable(note_complete):
+            note_complete()
         await self._finalize_turn_after_emit()
 
     async def _finalize_turn_after_emit(self) -> None:
@@ -1918,7 +2222,7 @@ class TurnMixin:
                         self._tts_done_queued_for_turn = False
                         self._tts_done_pending_until_ready = False
                         # Only speech id changed within the same turn; this reply retains ownership.
-                        self._carry_reply_turn(replaced_speech_id)
+                        self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)
                 else:
                     recovery_turn_id = self.current_speech_id
 
@@ -2121,8 +2425,10 @@ class TurnMixin:
             return
         # The user's own words of the turn now starting; the dispatch tool
         # passes them on with the task (plugins read them as
-        # ``_ctx.latest_user_request``).
-        self._latest_user_utterance = cleaned
+        # ``_ctx.latest_user_request``). Preserve raw leading indentation so
+        # downstream Markdown/code-block grounding sees the exact lines while
+        # the plugin bus event still publishes ``cleaned``.
+        self._latest_user_utterance = text
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;
@@ -2163,10 +2469,10 @@ class TurnMixin:
         for bucket in dict.fromkeys(("default", self.lanlan_name)):
             if not isinstance(bucket, str) or not bucket:
                 continue
-            # dispatch_user_utterance fans out to every sink (plugin runtime
-            # registers ``plugin.core.state.add_user_context_event`` at app
-            # startup via app/runtime_bindings.py). Per-sink errors are
-            # swallowed inside the dispatcher.
+            # dispatch_user_utterance fans out to every sink (importing
+            # ``plugin.core.state`` registers ``add_user_context_event``, so
+            # it is wired where the plugin runtime shares this process).
+            # Per-sink errors are swallowed inside the dispatcher.
             dispatch_user_utterance(bucket, event)
 
     def _clean_frontend_memory_text(self, value: Any) -> str:
@@ -2670,6 +2976,11 @@ class TurnMixin:
                     self.lanlan_name, handled, len(transcript_text),
                 )
                 if handled:
+                    note_user_interrupt = getattr(
+                        self, "_note_voice_user_input_interrupted", None
+                    )
+                    if callable(note_user_interrupt):
+                        note_user_interrupt()
                     self.note_user_engagement(at=_transcript_arrival_ts)
                     if isinstance(self.session, OmniRealtimeClient):
                         try:
@@ -2691,6 +3002,13 @@ class TurnMixin:
                 self.lanlan_name, len(transcript_text),
             )
             return False
+
+        if record_transcript_text:
+            note_user_interrupt = getattr(
+                self, "_note_voice_user_input_interrupted", None
+            )
+            if callable(note_user_interrupt):
+                note_user_interrupt()
 
         if is_voice_source and not voice_rms_recorded:
             # Transcript arrival means VAD detected sound within the window; mark voice RMS active
@@ -2733,8 +3051,8 @@ class TurnMixin:
                     transcript, is_voice_source=True, ts=_transcript_arrival_ts,
                 )
 
-                # Mirror text _process_stream_data_internal: dispatch synchronously extracted/persisted
-                # banned-topic directives. New directives update next-session caches,
+                # Mirror text _process_stream_data_internal: directives the memory server
+                # confirmed since this process last looked update next-session caches,
                 # reaching hot switches already warming.
                 # ⚠ **Never** alter current sessions, especially realtime: fallback prime_context
                 # creates another user turn on Gemini, swallowing all current audio/transcription.
@@ -2764,8 +3082,32 @@ class TurnMixin:
             user_message["source"] = source_value
         if isinstance(metadata, dict) and metadata:
             user_message["metadata"] = metadata
-        if not is_voice_source and self._active_text_request_id:
-            user_message["request_id"] = self._active_text_request_id
+        live_vision_recent = getattr(self, "_live_vision_recent", None)
+        if record_transcript_text and callable(live_vision_recent) and live_vision_recent() is True:
+            # Said while the screen or camera was shared: memory notes it on
+            # the stored line (cross_server), nothing else reads it.
+            user_message["live_vision"] = True
+        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        tracker = getattr(self, "_activity_tracker", None)
+        if record_transcript_text and tracker is not None:
+            playing_game = None
+            try:
+                apeek_game = getattr(tracker, "apeek_active_catalog_game", None)
+                if inspect.iscoroutinefunction(apeek_game):
+                    playing_game = await apeek_game()
+                else:
+                    peek_game = getattr(tracker, "peek_active_catalog_game", None)
+                    if callable(peek_game):
+                        res = peek_game()
+                        if inspect.isawaitable(res):
+                            res = await res
+                        playing_game = res
+            except Exception as exc:
+                logger.debug("[turn] active catalog game peek failed: %s", exc)
+            if isinstance(playing_game, dict) and playing_game.get("canonical"):
+                user_message["playing_game"] = playing_game
+        if text_request_id:
+            user_message["request_id"] = text_request_id
         raw_source = chat_input_source if chat_input_source is not None else source_value
         original_id = (uuid4().hex if record_transcript_text and is_chat_input_source(raw_source)
                        and getattr(self, '_config_manager', None) is not None else None)
@@ -2873,6 +3215,9 @@ class TurnMixin:
         # Same rule; proactive only: ordinary rounds pass no expected_speech_id and never return None.)
         if expected_sid is not None and publish_result is None:
             return
+        note_reply = getattr(self, "_note_voice_reply_turn_emitted", None)
+        if callable(note_reply):
+            note_reply(turn_sid)
 
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:
@@ -2922,6 +3267,9 @@ class TurnMixin:
         on_published: Callable[[float], None] | None = None,
         reply_owner: _ReplyTurn | None = None,
         publish_if: Callable[[], bool] | None = None,
+        ui_enabled: bool = True,
+        tts_enabled: bool = True,
+        tts_cutover: bool = False,
     ):
         """Qwen output transcription callback: usable for frontend display/cache/sync.
 
@@ -3133,8 +3481,25 @@ class TurnMixin:
             )
         try:
             async def _do_send():
-                if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
-                    await self.websocket.send_json(message)
+                cur_ws = getattr(self, "websocket", None)
+                if (
+                    cur_ws
+                    and hasattr(cur_ws, 'client_state')
+                    and cur_ws.client_state == cur_ws.client_state.CONNECTED
+                ):
+                    ws_payload = message
+                    if (
+                        (not ui_enabled or not tts_enabled or tts_cutover)
+                        and ws_supports_capability(cur_ws, "spoken_delta")
+                    ):
+                        ws_payload = dict(message)
+                        if not ui_enabled:
+                            ws_payload["ui_enabled"] = False
+                        if not tts_enabled:
+                            ws_payload["tts_enabled"] = False
+                        if tts_cutover:
+                            ws_payload["tts_cutover"] = True
+                    await cur_ws.send_json(ws_payload)
                     return True
                 return False
 
@@ -3167,14 +3532,14 @@ class TurnMixin:
         input_type: str | None = None,
         send_to_frontend: bool = False,
     ) -> None:
-        """Record an external-controller user input into the sync stream.
+        """Record an external-controller user input without polluting chat memory.
 
-        The text is logged for monitor/display purposes but does not
-        flush into ``chat_history`` as a UserMessage (cross_server skips
-        ``input_type`` values listed in ``mirror_meta.MIRROR_USER_INPUT_TYPES``).
-        Use this when an external controller (e.g. a game route) has
-        captured what the user said but the ordinary chat LLM should not
-        see it.
+        Updates activity/engagement timers directly via
+        ``last_user_activity_time`` / ``note_user_engagement`` and optionally
+        echoes to the frontend socket. ``cross_server`` intentionally ignores
+        ``input_type`` values listed in ``mirror_meta.MIRROR_USER_INPUT_TYPES``
+        so the queued record never flushes into ``chat_history`` as a
+        UserMessage.
         """
         from main_logic.mirror_meta import MIRROR_USER_TEXT_INPUT_TYPE
 
@@ -3447,8 +3812,10 @@ class TurnMixin:
         # Whether she acted through a tool travels on this turn end as on
         # the others, or the turn would be checked and its task dispatched
         # a second time.
-        elif self._close_turn_tool_state():
-            turn_end_msg["acted_through_tools"] = True
+        else:
+            self._note_turn_toolkit_state(turn_end_msg)
+            if self._close_turn_tool_state():
+                turn_end_msg["acted_through_tools"] = True
         self.sync_message_queue.put(turn_end_msg)
         try:
             if (

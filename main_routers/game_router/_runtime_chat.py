@@ -293,11 +293,6 @@ def _normalize_quick_lines(value: Any, allowed_keys: set[str] | None = None) -> 
     return normalized
 
 
-def _get_badminton_quick_lines_fallback(language: str | None = None) -> Dict[str, list[str]]:
-    from . import runtime as _rt
-    return _rt.get_badminton_quick_lines_fallback(language)
-
-
 # Lifecycle responses to an SDK route are deliberately narrower than the
 # internal route state. In particular, preGameContext may contain recent
 # dialogue/memory and is only available to SDK games through the
@@ -1234,10 +1229,16 @@ async def _run_game_chat(
         # cannot collide with this private slot.
         result['_postgame_entry'] = entry
         result['_postgame_cache_session_id'] = chat_session_id
+    event_kind = event.get("kind") if isinstance(event, dict) else ""
     _rt.logger.info(
-        "🎮 [%s:%s] LLM耗时=%sms 后端总耗时=%sms 事件=%s → 台词=%s",
-        game_type, session_id, llm_elapsed_ms, total_elapsed_ms,
-        event_text[:80], result['line'][:60],
+        "🎮 [%s:%s] LLM耗时=%sms 后端总耗时=%sms 事件类型=%s 事件长度=%d 台词长度=%d",
+        game_type,
+        session_id,
+        llm_elapsed_ms,
+        total_elapsed_ms,
+        event_kind or "-",
+        len(event_text),
+        len(str(result.get("line") or "")),
     )
     _rt._append_game_session_debug_log(
         game_type,
@@ -1405,6 +1406,7 @@ async def _run_soccer_passive_guard_ai(data: Dict[str, Any], lanlan_name: str) -
         char_info["base_url"],
         char_info["api_key"],
         provider_type=char_info.get("provider_type"),
+        api_protocol=char_info.get("api_protocol"),
         max_completion_tokens=500,
         timeout=6,
     )

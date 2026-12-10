@@ -130,8 +130,10 @@ class _FakeVoiceBridgeSession:
 
 class _FakeGeminiVoiceBridgeSession(core_module.OmniRealtimeClient):
     def __init__(self):
-        self._is_gemini = True
         self.primed = []
+
+    def supports_separate_passive_swap_prime(self) -> bool:
+        return False
 
     async def prime_context(self, context, *, skipped=False):
         self.primed.append((context, skipped))
@@ -1336,6 +1338,7 @@ async def test_mirror_assistant_output_can_finalize_user_reply_turn():
         "data": "turn end",
         "request_id": "req-user",
         "meta": metadata,
+        "user_turn_serial": 0,
     }]
 
 
@@ -1823,7 +1826,6 @@ async def test_text_mode_live_vision_input_is_mirrored_without_engagement(
         "data": {
             "input_type": input_type,
             "data": "data:image/jpeg;base64,img-b64",
-            "has_image": True,
             "mime_type": "image/jpeg",
         },
     }]
@@ -2410,7 +2412,6 @@ async def test_text_mode_avatar_drop_image_is_metadata_only_in_analyzer_queue(mo
         "data": {
             "input_type": "avatar_drop_image",
             "data": "",
-            "has_image": True,
             "mime_type": "image/jpeg",
             "request_id": "req-img",
             "source": "avatar-drop",
@@ -3228,7 +3229,8 @@ async def test_finalize_pays_the_owed_wrap_up_even_while_a_swap_is_imminent():
 
 def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
     """'turn abandoned' must not seal a bubble or emit turn-end lifecycle
-    events: the interrupting turn owns the current bubble."""
+    events: the interrupting turn owns the current bubble, and every release
+    in this branch must remain scoped to ``response.request_id``."""
     import re
     from pathlib import Path
 
@@ -3242,7 +3244,10 @@ def test_the_frontend_turn_abandoned_branch_only_releases_its_request():
         line.strip() for line in match.group("body").splitlines()
         if line.strip() and not line.strip().startswith("//") and line.strip() != "}"
     ]
-    assert statements == ["clearPendingRollbackForRequest(response.request_id);"]
+    assert statements == [
+        "clearPendingRollbackForRequest(response.request_id);",
+        "clearPendingPartialPolicyStatusForRequest(response.request_id);",
+    ]
 
 
 @pytest.mark.unit
@@ -3322,7 +3327,8 @@ async def test_mini_game_magic_command_launches_before_session_lifecycle(session
         # cross_server leaves the interrupted assistant turn before the
         # command's mirrored user line arrives, and the wrap-up the skipped
         # completion owned runs here: no new reply follows a command.
-        assert sync_messages.pop(0) == {"type": "system", "data": "turn end"}
+        first_message = sync_messages.pop(0)
+        assert first_message == {"type": "system", "data": "turn end", "user_turn_serial": 0}
         mgr._finalize_turn_after_emit.assert_awaited_once_with()
         # Only after the command's own turn end and launch were sent, so
         # delivered callbacks cannot race the command's cleanup.
@@ -4575,7 +4581,7 @@ async def test_typed_text_closes_the_interrupted_reply_as_its_own_ai_turn(
     # The interrupted request's id rides on its turn end and is retired, as
     # handle_response_complete would have done.
     assert turn_ends == (
-        [{"type": "system", "data": "turn end", "request_id": "req-old", "meta": meta}]
+        [{"type": "system", "data": "turn end", "request_id": "req-old", "meta": meta, "user_turn_serial": 0}]
         if interrupted_text else []
     )
     assert mgr._active_text_request_id is None
@@ -4700,7 +4706,7 @@ async def test_interrupted_avatar_reply_keeps_its_isolation_meta(monkeypatch):
 
     turn_ends = [m for m in mgr.sync_message_queue.messages
                  if isinstance(m, dict) and m.get("data") == "turn end"]
-    assert turn_ends == [{"type": "system", "data": "turn end", "meta": meta}]
+    assert turn_ends == [{"type": "system", "data": "turn end", "meta": meta, "user_turn_serial": 0}]
     assert mgr._pending_turn_meta is None
 
 

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, markRaw, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus, { ElMessageBox } from 'element-plus'
+import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import enUS from '@/i18n/locales/en-US'
 import { KnowledgeApiError, type KnowledgeDiagnosticQuery, type KnowledgePackJob } from '@/api/knowledge'
 
@@ -169,11 +169,18 @@ beforeEach(() => {
   ] })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup?.()
   cleanup = undefined
-  document.body.innerHTML = ''
   vi.useRealTimers()
+  // The view reports results through ElMessage toasts, which live outside the app
+  // with a 3s auto-close timer. Clearing document.body only detaches them; close them
+  // while happy-dom is still up and wait until they are removed (which clears the
+  // timer), so the timer cannot run the leave transition after teardown and fail the
+  // run with an unhandled `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
+  document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -209,6 +216,172 @@ describe('KnowledgeManager diagnostics', () => {
 })
 
 describe('KnowledgeManager overview', () => {
+  it.each([true, false])('warns about retained content before removing an unavailable pack (confirm=%s)', async confirmed => {
+    api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, entries: 0, vector_state: 'unavailable' }] })
+    let accept!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
+    let cancel!: (reason: string) => void
+    const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(new Promise((resolve, reject) => {
+      accept = resolve
+      cancel = reject
+    }))
+    api.removePack.mockResolvedValue({ ok: true })
+    const container = await mount()
+    await openTab('packs')
+    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
+    remove.click()
+    await flush()
+    // Zero is a usability projection, not a count of retained content at risk.
+    const message = confirmation.mock.calls[0]![0]
+    expect(message).toContain('My notes')
+    expect(message).toContain('retained entries will be removed from the knowledge base')
+    expect(message).toContain('Original documents and version history are kept')
+    expect(message).not.toContain('0 entries')
+    expect(api.removePack).not.toHaveBeenCalled()
+    if (confirmed) accept('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    else cancel('cancel')
+    await flush()
+    if (confirmed) expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
+    else expect(api.removePack).not.toHaveBeenCalled()
+  })
+
+  it('opens retained exports after removing their pack', async () => {
+    // Removing a pack does not remove its completed task or artifact identity.
+    let installed = true
+    api.packs.mockImplementation(async () => ({ packs: installed ? [pack()] : [] }))
+    api.removePack.mockImplementation(async () => { installed = false; return { ok: true } })
+    api.packJobs.mockResolvedValue({ jobs: [{ job_id: 'retained', pack_id: 'imp.test', kind: 'pack_export',
+      state: 'active', created_at: '2026-11-19T07:00:00Z', result: { artifact_id: 'f'.repeat(64),
+        name: 'Retained after removal', format_version: 2, bytes: 1024 } } as KnowledgePackJob] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const container = await mount()
+    await openTab('packs')
+    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
+    remove.click()
+    await flush()
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+      'Remove data pack My notes? Its 1 entries will be deleted.', enUS.common.warning,
+      expect.objectContaining({ confirmButtonText: enUS.knowledge.remove }),
+    )
+    expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
+    const exports = container.querySelector<HTMLButtonElement>('[data-testid="knowledge-completed-exports"]')
+    expect(exports).toBeTruthy()
+    exports!.click()
+    await flush()
+    expect(document.querySelector('.artifact-name')?.textContent).toBe('Retained after removal')
+    expect(document.querySelectorAll('.artifact-actions button')).toHaveLength(3)
+    expect(api.sources).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the catalog opened while pack removal is pending', async () => {
+    api.packs.mockResolvedValue({ packs: [pack()] })
+    api.entries.mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [
+      { pack_id: 'imp.test', title: 'Pending removal', disabled: false, material_type: 'knowledge' },
+    ] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    let finish!: (value: object) => void
+    api.removePack.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const container = await mount()
+    await openTab('packs')
+    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
+    remove.click()
+    await flush()
+    expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
+    await openTab('catalog')
+    expect(container.textContent).toContain('Pending removal')
+
+    api.packs.mockResolvedValue({ packs: [] })
+    finish({ ok: true })
+    await flush()
+    expect(api.entries).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('Pending removal')
+  })
+
+  it('shows broken vector data as unavailable instead of unfinished work', async () => {
+    api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, vector_state: 'unavailable',
+      entries: 0, chunks_total: 0, chunks_ready: 0 }] })
+    const container = await mount()
+    await openTab('packs')
+    const tag = container.querySelector('.pack-count--left .el-tag')!
+    expect(tag.textContent).toBe(enUS.knowledge.brokenTag)
+    expect(tag.classList.contains('el-tag--danger')).toBe(true)
+  })
+
+  it('retries the same catalog page after a failed page request', async () => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 51, offset: 0, has_more: true, items: [first] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 51, offset: 50, has_more: false, items: [second] })
+    const container = await mount()
+    await openTab('catalog')
+    const pager = container.querySelector('.pager')!
+    const next = [...pager.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    const initialRange = pager.textContent
+
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('First page')
+    expect(pager.textContent).toBe(initialRange)
+
+    next.click()
+    await flush()
+    expect(api.entries.mock.calls.map(([request]) => request.offset)).toEqual([0, 50, 50])
+    expect(container.textContent).toContain('Second page')
+
+    let finishSearch!: (value: object) => void
+    api.entries.mockReturnValueOnce(new Promise(resolve => { finishSearch = resolve }))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [first] })
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
+    await flush()
+    finishSearch({ ok: true, total: 0, offset: 0, has_more: false, items: [] })
+    await flush()
+    expect(api.entries.mock.calls.slice(-2).map(([request]) => request.offset)).toEqual([0, 0])
+    expect(container.textContent).toContain('First page')
+  })
+
+  it.each(['refresh', 'next'] as const)('retries the first page after a failed catalog search (%s)', async (action) => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    const match = { ...first, title: 'Matching entry' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 101, offset: 0, has_more: true, items: [first] })
+      .mockResolvedValueOnce({ ok: true, total: 101, offset: 50, has_more: true, items: [second] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [match] })
+    const container = await mount()
+    await openTab('catalog')
+    const next = [...container.querySelectorAll<HTMLButtonElement>('.pager button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('Second page')
+
+    const input = container.querySelector<HTMLInputElement>('.toolbar .el-input input')!
+    input.value = 'matching'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    const expectedRequest = { query: 'matching', pack_id: '', limit: 50, offset: 0 }
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Second page')
+
+    const retry = action === 'refresh' ? container.querySelector<HTMLButtonElement>('.page-heading button')! : next
+    retry.click()
+    await flush()
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Matching entry')
+  })
+
   it.each([
     { operation: 'new', outcome: 'active', staleFirst: false },
     { operation: 'append', outcome: 'active', staleFirst: false },

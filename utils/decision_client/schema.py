@@ -46,21 +46,32 @@ _KNOWN_NATIVE_MODELS: dict[str, str] = {
     "decision-model": "systemone",
 }
 
+# Lookups below are by the slot's request dialect (``api_protocol``: the chosen
+# provider key, see config.providers.normalize_api_dialect), never by the host.
+# Explicit endpoint suffixes the user typed (``/systemone``, ``/decisions``)
+# still name the decision route.
+
 # Routers that serve the OpenRouter decision model catalog on their own System
 # One route (``POST <base>/systemone``) rather than OpenRouter's alpha route.
-_SYSTEMONE_ROUTER_HOSTS = frozenset({
-    "api.orcarouter.ai",
-    "router.requesty.ai",
-    "router.eu.requesty.ai",
-    "api.opper.ai",
+_SYSTEMONE_ROUTER_DIALECTS = frozenset({
+    "orcarouter",
+    "requesty",
+    "opper",
 })
 
-# Decision models whose bare IDs only mean a decision model on one host. SiliconFlow
+# Decision models whose bare IDs only mean a decision model on one provider. SiliconFlow
 # serves Kev-4B and SemIf on POST /v1/systemone (alpha; IDs are case-insensitive)
 # and rejects them on chat completions (observed 2026-11-25).
-_HOST_NATIVE_MODELS: dict[str, tuple[frozenset[str], str]] = {
-    "api.siliconflow.cn": (frozenset({"kev-4b", "semif"}), "systemone"),
+_DIALECT_NATIVE_MODELS: dict[str, tuple[frozenset[str], str]] = {
+    "silicon": (frozenset({"kev-4b", "semif"}), "systemone"),
 }
+_OPENROUTER_DIALECT = "openrouter"
+_GEMINI_DIALECT = "gemini"
+_GEMINI_DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+
+
+def _dialect(value: Any) -> str:
+    return str(value or "").strip().lower()
 
 
 def is_native_decision_protocol(protocol: str | None) -> bool:
@@ -72,10 +83,14 @@ def infer_decision_protocol(
     model: str | None,
     base_url: str | None = "",
     *,
+    dialect: str | None,
     profile_protocol: str | None = None,
     profile_model: str | None = None,
 ) -> str:
-    """Resolve the decision wire protocol from URL, model ID, and profile metadata.
+    """Resolve the decision wire protocol from URL suffix, model ID, dialect and profile metadata.
+
+    *dialect* is the slot's request dialect (``api_protocol``), the provider the
+    user chose; provider-specific rules are looked up by it.
 
     Precedence:
       1. Explicit native decision endpoint suffix in *base_url* (e.g. ``/systemone``,
@@ -83,7 +98,7 @@ def infer_decision_protocol(
       2. Known native decision model IDs: vendor prefixes (e.g.
          ``decision-model-preview``, ``gpt-6-luna``, ``gemini-decision-1``), the
          OpenRouter decision model catalog (e.g. ``google/gemini-decision-1``) and
-         host-scoped IDs (e.g. ``Kev-4B`` on SiliconFlow).
+         provider-scoped IDs (e.g. ``Kev-4B`` on SiliconFlow).
       3. Profile-declared native protocol when *model* matches *profile_model* (or is empty).
       4. ``chat_fallback`` for every other chat/generative model.
     """
@@ -91,36 +106,36 @@ def infer_decision_protocol(
     url = str(base_url or "").strip().rstrip("/").lower()
     parsed_url = urllib.parse.urlsplit(url) if url else None
     url_path = (parsed_url.path or "").rstrip("/").lower() if parsed_url else ""
-    url_host = (parsed_url.hostname or "").lower() if parsed_url else ""
+    provider = _dialect(dialect)
     prof_proto = str(profile_protocol or "").strip().lower()
     prof_model = str(profile_model or "").strip().lower()
 
     if url_path.endswith("/systemone"):
         return "systemone"
     if url_path.endswith("/alpha/decisions") or (
-        url_host == "openrouter.ai" and url_path.endswith("/decisions")
+        provider == _OPENROUTER_DIALECT and url_path.endswith("/decisions")
     ):
         return "openrouter_decisions"
     if url_path.endswith("/v1beta/decisions") or (
-        url_host == "generativelanguage.googleapis.com" and url_path.endswith("/decisions")
+        provider == _GEMINI_DIALECT and url_path.endswith("/decisions")
     ):
         return "gemini_decisions"
     if url_path.endswith("/v1/decisions") or url_path.endswith("/decisions"):
         return "openai_decisions"
 
     if is_openrouter_decision_model(m):
-        if url_host in _SYSTEMONE_ROUTER_HOSTS:
+        if provider in _SYSTEMONE_ROUTER_DIALECTS:
             return "systemone"
         return "openrouter_decisions"
-    host_models = _HOST_NATIVE_MODELS.get(url_host)
-    if host_models and m in host_models[0]:
-        return host_models[1]
+    provider_models = _DIALECT_NATIVE_MODELS.get(provider)
+    if provider_models and m in provider_models[0]:
+        return provider_models[1]
     exact = _KNOWN_NATIVE_MODELS.get(m)
     if exact:
-        return "openrouter_decisions" if url_host == "openrouter.ai" else exact
+        return "openrouter_decisions" if provider == _OPENROUTER_DIALECT else exact
     for prefix, proto in _KNOWN_NATIVE_MODEL_PREFIXES:
         if m.startswith(prefix):
-            if url_host == "openrouter.ai" and proto != "openrouter_decisions":
+            if provider == _OPENROUTER_DIALECT and proto != "openrouter_decisions":
                 return "openrouter_decisions"
             return proto
 
@@ -129,6 +144,13 @@ def infer_decision_protocol(
             return prof_proto
 
     return "chat_fallback"
+
+
+def _url_host(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 def resolve_decision_endpoint(
@@ -166,15 +188,17 @@ def resolve_decision_endpoint(
                 return explicit
             return f"{explicit}/decisions"
         if not base:
-            return "https://generativelanguage.googleapis.com/v1beta/decisions"
+            return _GEMINI_DECISIONS_URL
         lower = base.lower()
         if lower.endswith("/decisions"):
             return base
         if lower.endswith("/v1beta/openai"):
             return base[: -len("/openai")] + "/decisions"
-        parsed = urllib.parse.urlsplit(base)
-        if (parsed.hostname or "").lower() == "generativelanguage.googleapis.com":
-            return "https://generativelanguage.googleapis.com/v1beta/decisions"
+        # Google's own host has one decisions URL whatever path the slot names
+        # (that service's URL layout, as before); any other host is the proxy
+        # the user configured, and the request is built on its address.
+        if _url_host(base) == _url_host(_GEMINI_DECISIONS_URL):
+            return _GEMINI_DECISIONS_URL
         return f"{base}/decisions"
 
     if proto == "openrouter_decisions":

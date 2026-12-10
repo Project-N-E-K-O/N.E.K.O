@@ -18,8 +18,9 @@ Manages what accumulates under ``<data root>/nekopower/``:
 
 * ``wt/<id>/``: git worktrees side sessions work in (tracked in the ledger or
   orphaned directories left behind on disk).
-* ``task_agents/projects/<project>/sessions/<id>/work/`` and
-  ``task_agents/projects/<project>/work/``: host-owned working directories.
+* ``task_agents/projects/<project>/sessions/<id>/work/``,
+  ``task_agents/projects/<project>/work/``, and
+  ``workspaces/_default/tasks/<dir>/``: host-owned working directories.
 * ``task_agents/projects/<project>/sessions/<id>/{transcript.jsonl,system.json,outputs/}``:
   session records and spilled large tool outputs.
 * ``task_agent_space/``, ``dsh/``, ``browser_profile/``: reported for overview
@@ -27,7 +28,8 @@ Manages what accumulates under ``<data root>/nekopower/``:
 
 Safety invariants:
 
-1. No user-chosen directory outside ``<data root>/nekopower/task_agents`` or
+1. No user-chosen directory outside ``<data root>/nekopower/task_agents``,
+   ``<data root>/nekopower/workspaces/_default/tasks``, or
    ``<data root>/nekopower/wt`` is ever listed for cleanup or deleted.
 2. Symlinks and Windows directory junctions are never traversed during
    measurement or deletion; deleting a link removes the link itself, never
@@ -60,8 +62,11 @@ from typing import Any
 
 from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
+    DEFAULT_PROJECT,
     SYSTEM_SNAPSHOT_NAME,
+    TRANSCRIPT_ARCHIVE_NAME,
     TRANSCRIPT_NAME,
+    TRANSCRIPT_NAMES,
     HostPaths,
     safe_segment,
     worktree_name,
@@ -708,6 +713,7 @@ def parse_work_dir_id(item_id: Any) -> tuple[str, str, str | None]:
     Accepted forms:
     * ``session:<project>/<session_id>``
     * ``project:<project>``
+    * ``task:<dir_name>`` (ad-hoc working directory under ``workspaces/_default/tasks/``)
 
     Raises ``ValueError`` for anything else or any unsafe path segment.
     """
@@ -726,6 +732,11 @@ def parse_work_dir_id(item_id: Any) -> tuple[str, str, str | None]:
         if "/" in project:
             raise ValueError("bad_work_dir")
         return "project", safe_segment(project, "project"), None
+    if item_id.startswith("task:"):
+        dir_name = item_id[len("task:") :]
+        if "/" in dir_name:
+            raise ValueError("bad_work_dir")
+        return "task", DEFAULT_PROJECT, safe_segment(dir_name, "task workdir")
     raise ValueError("bad_work_dir")
 
 
@@ -733,6 +744,9 @@ def format_work_dir_id(scope: str, project: str, session_id: str | None = None) 
     if scope == "session":
         assert session_id is not None
         return f"session:{project}/{session_id}"
+    if scope == "task":
+        assert session_id is not None
+        return f"task:{session_id}"
     return f"project:{project}"
 
 
@@ -896,12 +910,36 @@ class StorageManager:
             if proj.archive_year is None:
                 projects_by_name[proj.name] = proj
                 if proj.workdir:
-                    active_project_workdirs.add(os.path.normcase(os.path.normpath(proj.workdir)))
+                    active_project_workdirs.update(self._project_workdir_refs(proj.workdir))
+                for prior_wd in getattr(proj, "prior_workdirs", ()) or ():
+                    if prior_wd:
+                        active_project_workdirs.update(self._project_workdir_refs(prior_wd))
             elif proj.name not in projects_by_name:
                 projects_by_name[proj.name] = proj
         if not projects_readable:
             logger.warning("one or more active project records could not be read; failing closed for storage cleanup")
         return projects_by_name, (active_project_workdirs if projects_readable else None), projects_readable
+
+    def _project_workdir_refs(self, raw_workdir: str) -> tuple[str, ...]:
+        """Return normalized original and data-root-relocated forms of a project workdir reference."""
+        refs: list[str] = [os.path.normcase(os.path.normpath(raw_workdir))]
+        parts = Path(raw_workdir).parts
+        lower_parts = tuple(part.lower() for part in parts)
+        rel_suffix: tuple[str, ...] | None = None
+        for idx in range(len(lower_parts) - 3, -1, -1):
+            if lower_parts[idx : idx + 3] == ("workspaces", "_default", "tasks") and len(parts) > idx + 3:
+                rel_suffix = parts[idx:]
+                break
+        if rel_suffix is None:
+            for idx in range(len(lower_parts) - 2, -1, -1):
+                if lower_parts[idx : idx + 2] == ("task_agents", "projects") and len(parts) > idx + 2:
+                    rel_suffix = parts[idx:]
+                    break
+        if rel_suffix is not None and not any(seg in ("", ".", "..") for seg in rel_suffix):
+            relocated = os.path.normcase(os.path.normpath(str(self._paths.root().joinpath(*rel_suffix))))
+            if relocated not in refs:
+                refs.append(relocated)
+        return tuple(refs)
 
     async def _ledger_snapshot(
         self,
@@ -944,19 +982,26 @@ class StorageManager:
                     ).fetchall()
                 ]
             )
+            busy_wd_entries: list[tuple[str, str | None, str | None, str | None, str | None]] = []
             for sid, project, status, last_active_at, kind, forked_from, workdir, session_dir in meta_rows:
                 all_sessions_meta[sid] = (status, last_active_at, kind, forked_from, project, workdir, session_dir)
                 if status in _BUSY_SESSION_STATUSES or self._task_agents._in_use(sid):
                     active_sessions.add(sid)
                     if workdir:
-                        live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
+                        busy_wd_entries.append((sid, kind, project, workdir, session_dir))
             for comm_sid, comm_workdir, comm_session_workdir in await self._active_commission_refs():
                 if comm_sid:
                     active_sessions.add(comm_sid)
-                if comm_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_workdir)))
-                if comm_session_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_session_workdir)))
+                smeta = all_sessions_meta.get(comm_sid) if comm_sid else None
+                for raw_wd in (comm_workdir, comm_session_workdir):
+                    if not raw_wd:
+                        continue
+                    if comm_sid and smeta is not None:
+                        busy_wd_entries.append((comm_sid, smeta[2], smeta[4], raw_wd, smeta[6]))
+                    else:
+                        live_workdirs.add(os.path.normcase(os.path.normpath(raw_wd)))
+            if busy_wd_entries:
+                live_workdirs.update(await self._collect_effective_workdirs(busy_wd_entries))
             trees = await self._ledger.trees()
             for row in trees:
                 for backing in (row.repo_root, row.project_dir, row.path, row.workdir):
@@ -988,8 +1033,88 @@ class StorageManager:
             projects_readable,
         )
 
-    async def _all_session_rows(self) -> list[tuple[str, str | None, str, str | None]]:
-        """Return ``(id, project, status, workdir)`` for every session in the ledger without row-limit truncation."""
+    def _effective_session_workdirs(
+        self,
+        sid: str,
+        *,
+        kind: str | None,
+        project: str | None,
+        workdir: str | None,
+        session_dir: str | None,
+    ) -> tuple[str, ...]:
+        """Return recorded plus relocated effective workdirs for a session (matching ``_workdir_of``)."""
+        if not workdir:
+            return ()
+        paths: list[str] = [workdir]
+        recorded = Path(session_dir) if session_dir else None
+        if recorded is None:
+            return tuple(paths)
+        resolver = getattr(self._space_keeper, "_session_dir_of", None) or getattr(
+            self._task_agents, "_session_dir_of", None
+        )
+        resolved: Path | None = None
+        if callable(resolver):
+            try:
+                stub = SimpleNamespace(
+                    id=sid,
+                    kind=kind or "single",
+                    project=project,
+                    workdir=workdir,
+                    session_dir=session_dir,
+                )
+                resolved = Path(resolver(stub))
+            except (OSError, ValueError):
+                resolved = None
+        if resolved is None:
+            return tuple(paths)
+        if os.path.normcase(os.path.normpath(str(resolved))) == os.path.normcase(os.path.normpath(str(recorded))):
+            return tuple(paths)
+        wd_path = Path(workdir)
+        try:
+            among = wd_path.relative_to(recorded.parent)
+            relocated = str(resolved.parent / among)
+            if relocated not in paths:
+                paths.append(relocated)
+            return tuple(paths)
+        except ValueError:
+            pass
+        try:
+            if recorded.parents[3].name == "task_agents" and resolved.parents[3].name == "task_agents":
+                old_root = recorded.parents[4]
+                new_root = resolved.parents[4]
+                rel_ad_hoc = wd_path.relative_to(old_root)
+                if rel_ad_hoc.parts[:3] == ("workspaces", "_default", "tasks"):
+                    relocated = str(new_root / rel_ad_hoc)
+                    if relocated not in paths:
+                        paths.append(relocated)
+        except (IndexError, ValueError):
+            # Recorded path layout does not match host root; keep original recorded workdir only.
+            pass
+        return tuple(paths)
+
+    async def _collect_effective_workdirs(
+        self,
+        entries: list[tuple[str, str | None, str | None, str | None, str | None]],
+    ) -> set[str]:
+        """Resolve recorded and relocated effective workdirs off the event loop."""
+        if not entries:
+            return set()
+
+        def _resolve() -> set[str]:
+            out: set[str] = set()
+            for sid, kind, project, workdir, session_dir in entries:
+                for eff_wd in self._effective_session_workdirs(
+                    sid, kind=kind, project=project, workdir=workdir, session_dir=session_dir
+                ):
+                    out.add(os.path.normcase(os.path.normpath(eff_wd)))
+            return out
+
+        return await asyncio.to_thread(_resolve)
+
+    async def _all_session_rows(
+        self,
+    ) -> list[tuple[str, str | None, str, str | None, str | None, str | None]]:
+        """Return ``(id, project, status, workdir, kind, session_dir)`` for every session in the ledger."""
         return await self._ledger.run(
             lambda conn: [
                 (
@@ -997,8 +1122,12 @@ class StorageManager:
                     str(row["project"]) if row["project"] is not None else None,
                     str(row["status"]),
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["kind"]) if row["kind"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
-                for row in conn.execute("SELECT id, project, status, workdir FROM sessions").fetchall()
+                for row in conn.execute(
+                    "SELECT id, project, status, workdir, kind, session_dir FROM sessions"
+                ).fetchall()
             ]
         )
 
@@ -1010,19 +1139,29 @@ class StorageManager:
                 (
                     int(row["rowid"]),
                     str(row["id"]),
+                    str(row["kind"]) if row["kind"] is not None else None,
                     str(row["project"]) if row["project"] is not None else None,
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
                 for row in conn.execute(
-                    "SELECT rowid, id, project, workdir FROM sessions WHERE rowid > ? ORDER BY rowid ASC",
+                    "SELECT rowid, id, kind, project, workdir, session_dir FROM sessions "
+                    "WHERE rowid > ? ORDER BY rowid ASC",
                     (cursor,),
                 ).fetchall()
             ]
         )
         if rows:
             def _populate() -> None:
-                for rowid, sid, project, workdir in rows:
-                    index.add(rowid, sid, project, workdir)
+                for rowid, sid, kind, project, workdir, session_dir in rows:
+                    wds = self._effective_session_workdirs(
+                        sid, kind=kind, project=project, workdir=workdir, session_dir=session_dir
+                    )
+                    if not wds:
+                        index.add(rowid, sid, project, None)
+                    else:
+                        for wd in wds:
+                            index.add(rowid, sid, project, wd)
 
             await asyncio.to_thread(_populate)
 
@@ -1043,17 +1182,23 @@ class StorageManager:
 
     async def _active_session_rows(
         self, extra_ids: set[str] | frozenset[str] = frozenset()
-    ) -> list[tuple[str, str, str | None]]:
-        """Return ``(id, status, workdir)`` for busy sessions and ``extra_ids`` without scanning idle rows."""
+    ) -> list[tuple[str, str, str | None, str | None, str | None, str | None]]:
+        """Return ``(id, status, workdir, kind, project, session_dir)`` for busy sessions and ``extra_ids``."""
         statuses = tuple(sorted(_BUSY_SESSION_STATUSES))
         status_placeholders = ",".join("?" for _ in statuses)
         ids = tuple(sorted(extra_ids))
         if ids:
             id_placeholders = ",".join("?" for _ in ids)
-            sql = f"SELECT id, status, workdir FROM sessions WHERE status IN ({status_placeholders}) OR id IN ({id_placeholders})"
+            sql = (
+                "SELECT id, status, workdir, kind, project, session_dir FROM sessions "
+                f"WHERE status IN ({status_placeholders}) OR id IN ({id_placeholders})"
+            )
             params: tuple[str, ...] = (*statuses, *ids)
         else:
-            sql = f"SELECT id, status, workdir FROM sessions WHERE status IN ({status_placeholders})"
+            sql = (
+                "SELECT id, status, workdir, kind, project, session_dir FROM sessions "
+                f"WHERE status IN ({status_placeholders})"
+            )
             params = statuses
         return await self._ledger.run(
             lambda conn, q=sql, p=params: [
@@ -1061,6 +1206,9 @@ class StorageManager:
                     str(row["id"]),
                     str(row["status"]),
                     str(row["workdir"]) if row["workdir"] is not None else None,
+                    str(row["kind"]) if row["kind"] is not None else None,
+                    str(row["project"]) if row["project"] is not None else None,
+                    str(row["session_dir"]) if row["session_dir"] is not None else None,
                 )
                 for row in conn.execute(q, p).fetchall()
             ]
@@ -1112,29 +1260,42 @@ class StorageManager:
         live_workdirs: set[str] = set()
         active_project_workdirs: set[str] | None = set()
         if await asyncio.to_thread(self._paths.ledger_db().is_file):
+            busy_wd_entries: list[tuple[str, str | None, str | None, str | None, str | None]] = []
             in_use_ids_fn = getattr(self._task_agents, "_in_use_session_ids", None)
             if callable(in_use_ids_fn):
                 mem_in_use = set(in_use_ids_fn()) - excluded
-                for sid, _status, workdir in await self._active_session_rows(mem_in_use):
+                for sid, _status, workdir, kind, project, session_dir in await self._active_session_rows(mem_in_use):
                     active_sessions.add(sid)
                     if workdir:
-                        live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
+                        busy_wd_entries.append((sid, kind, project, workdir, session_dir))
             else:
-                for sid, _project, status, workdir in await self._all_session_rows():
+                for sid, project, status, workdir, kind, session_dir in await self._all_session_rows():
                     in_use = status in _BUSY_SESSION_STATUSES or (
                         sid not in excluded and self._task_agents._in_use(sid)
                     )
                     if in_use:
                         active_sessions.add(sid)
                         if workdir:
-                            live_workdirs.add(os.path.normcase(os.path.normpath(workdir)))
-            for comm_sid, comm_workdir, comm_session_workdir in await self._active_commission_refs():
+                            busy_wd_entries.append((sid, kind, project, workdir, session_dir))
+            comm_refs = await self._active_commission_refs()
+            comm_sids = {csid for csid, _cw, _csw in comm_refs if csid}
+            comm_sess_meta: dict[str, tuple[str | None, str | None, str | None]] = {}
+            if comm_sids:
+                for sid, _st, _wd, kind, project, session_dir in await self._active_session_rows(comm_sids):
+                    comm_sess_meta[sid] = (kind, project, session_dir)
+            for comm_sid, comm_workdir, comm_session_workdir in comm_refs:
                 if comm_sid:
                     active_sessions.add(comm_sid)
-                if comm_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_workdir)))
-                if comm_session_workdir:
-                    live_workdirs.add(os.path.normcase(os.path.normpath(comm_session_workdir)))
+                meta_tuple = comm_sess_meta.get(comm_sid) if comm_sid else None
+                for raw_wd in (comm_workdir, comm_session_workdir):
+                    if not raw_wd:
+                        continue
+                    if comm_sid and meta_tuple is not None:
+                        busy_wd_entries.append((comm_sid, meta_tuple[0], meta_tuple[1], raw_wd, meta_tuple[2]))
+                    else:
+                        live_workdirs.add(os.path.normcase(os.path.normpath(raw_wd)))
+            if busy_wd_entries:
+                live_workdirs.update(await self._collect_effective_workdirs(busy_wd_entries))
             for row in await self._ledger.trees():
                 for backing in (row.repo_root, row.project_dir, row.path, row.workdir):
                     if backing:
@@ -1275,6 +1436,7 @@ class StorageManager:
                 can_land = (
                     wt_safety == "ok"
                     and row.state in TREE_STATES_LEFT
+                    and not row.pr_repository
                     and row.reason != "skipped"
                     and stats.exists
                     and not in_use
@@ -1441,7 +1603,7 @@ class StorageManager:
                 result: Path | None
                 if callable(session_dir_resolver):
                     try:
-                        stub = SimpleNamespace(id=sid, project=s_proj, workdir=s_wd, session_dir=s_dir)
+                        stub = SimpleNamespace(id=sid, kind=_kind, project=s_proj, workdir=s_wd, session_dir=s_dir)
                         result = Path(session_dir_resolver(stub))
                     except (OSError, ValueError):
                         result = None
@@ -1485,6 +1647,7 @@ class StorageManager:
                 except OSError:
                     ta_other_whole = False
 
+            dialogue_root = ta_root / "dialogue"
             try:
                 projects_root_is_dir = projects_root.is_dir() and not _is_reparse_link(projects_root)
             except OSError:
@@ -1492,11 +1655,20 @@ class StorageManager:
                 work_dirs_whole = False
                 transcript_whole = False
                 ta_other_whole = False
+            try:
+                dialogue_root_is_dir = dialogue_root.is_dir() and not _is_reparse_link(dialogue_root)
+            except OSError:
+                dialogue_root_is_dir = False
+                work_dirs_whole = False
+                transcript_whole = False
+                ta_other_whole = False
             if ta_exists:
-                _measure_unclassified(
-                    ta_root,
-                    frozenset({"projects"}) if projects_root_is_dir else frozenset(),
-                )
+                ta_skip: set[str] = set()
+                if projects_root_is_dir:
+                    ta_skip.add("projects")
+                if dialogue_root_is_dir:
+                    ta_skip.add("dialogue")
+                _measure_unclassified(ta_root, frozenset(ta_skip))
 
             if ta_exists and projects_root_is_dir:
                 try:
@@ -1730,7 +1902,7 @@ class StorageManager:
                         sess_skip: set[str] = set()
                         if work_is_dir:
                             sess_skip.add(_WORK_NAME)
-                        for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                        for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                             fpath = sess_path / fname
                             try:
                                 fst = os.lstat(_fs(fpath))
@@ -1797,6 +1969,186 @@ class StorageManager:
                             elif is_cleanable_outputs:
                                 transcript_reclaimable += sess_outputs_bytes
 
+            # 2a. Dialogue session directories:
+            #     - new layout:    task_agents/dialogue/<channel>/sessions/<session_id>/
+            #     - legacy layout: task_agents/dialogue/<session_id>/
+            if ta_exists and dialogue_root_is_dir:
+                def _scan_dialogue_session_dir(sess_id: str, sess_path: Path, over_budget: bool) -> None:
+                    nonlocal work_dirs_whole, work_dirs_bytes, transcript_whole, ta_other_whole
+                    nonlocal transcript_sessions, transcript_bytes, ta_transcript_bytes
+                    nonlocal expired_transcript_count, expired_transcript_bytes
+                    nonlocal outputs_count, outputs_bytes, transcript_reclaimable
+                    sess_meta = all_sessions_meta.get(sess_id)
+                    in_ledger = sess_meta is not None
+                    sess_status = sess_meta[0] if sess_meta is not None else "unknown"
+                    sess_last_active = sess_meta[1] if sess_meta is not None else None
+                    session_active = sess_status == "running" or sess_id in active_sessions
+                    sess_skip: set[str] = set()
+                    work_path = sess_path / _WORK_NAME
+                    try:
+                        work_is_dir = work_path.is_dir() and not _is_reparse_link(work_path)
+                    except OSError:
+                        work_is_dir = False
+                        work_dirs_whole = False
+                    if work_is_dir:
+                        sess_skip.add(_WORK_NAME)
+                        if over_budget or time.monotonic() > deadline:
+                            work_dirs_whole = False
+                        else:
+                            wstats = measure_dir(work_path, item_deadline())
+                            work_dirs_whole = work_dirs_whole and wstats.whole
+                            work_dirs_bytes += wstats.bytes
+                    sess_record_bytes = 0
+                    sess_outputs_bytes = 0
+                    has_record = False
+                    has_outputs = False
+                    for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
+                        fpath = sess_path / fname
+                        try:
+                            fst = os.lstat(_fs(fpath))
+                            if stat.S_ISREG(fst.st_mode):
+                                sess_record_bytes += int(fst.st_size)
+                                has_record = True
+                                sess_skip.add(fname)
+                        except OSError:
+                            # Optional record file missing or temporarily unreadable; skip safely.
+                            pass
+                    out_dir = sess_path / _OUTPUTS_NAME
+                    try:
+                        out_is_dir = out_dir.is_dir() and not _is_reparse_link(out_dir)
+                    except OSError:
+                        out_is_dir = False
+                        transcript_whole = False
+                    if out_is_dir:
+                        if over_budget or time.monotonic() > deadline:
+                            transcript_whole = False
+                            sess_outputs_bytes = 0
+                        else:
+                            ostats = measure_dir(out_dir, item_deadline())
+                            transcript_whole = transcript_whole and ostats.whole
+                            sess_outputs_bytes = ostats.bytes
+                        has_outputs = True
+                        sess_skip.add(_OUTPUTS_NAME)
+                    if over_budget or time.monotonic() > deadline:
+                        ta_other_whole = False
+                    else:
+                        _measure_unclassified(sess_path, frozenset(sess_skip))
+                    seen_session_paths.add(os.path.normcase(os.path.normpath(str(sess_path))))
+                    resolved_dir = _resolve_session_dir(sess_id, sess_meta) if in_ledger else None
+                    is_session_dir_match = in_ledger and resolved_dir is not None and _same_path(resolved_dir, sess_path)
+                    combined = sess_record_bytes + sess_outputs_bytes
+                    if has_record or has_outputs:
+                        transcript_sessions += 1
+                        transcript_bytes += combined
+                        ta_transcript_bytes += combined
+                        is_expired = (
+                            not session_active
+                            and is_session_dir_match
+                            and sess_status != "cleared"
+                            and sess_id not in busy_fork_sources
+                            and sess_last_active is not None
+                            and sess_last_active <= transcript_cutoff
+                        )
+                        is_cleanable_outputs = (
+                            has_outputs
+                            and is_session_dir_match
+                            and not session_active
+                            and sess_id not in uncleared_fork_sources
+                        )
+                        if is_expired:
+                            expired_transcript_count += 1
+                            expired_transcript_bytes += combined
+                        if is_cleanable_outputs:
+                            outputs_count += 1
+                            outputs_bytes += sess_outputs_bytes
+                        if is_expired:
+                            transcript_reclaimable += combined
+                        elif is_cleanable_outputs:
+                            transcript_reclaimable += sess_outputs_bytes
+
+                try:
+                    with os.scandir(_fs(dialogue_root)) as chan_entries:
+                        chan_dirs = list(chan_entries)
+                except OSError:
+                    chan_dirs = []
+                    work_dirs_whole = False
+                    transcript_whole = False
+                    ta_other_whole = False
+
+                for chan_entry in chan_dirs:
+                    chan_name = chan_entry.name
+                    chan_path = dialogue_root / chan_name
+                    if _is_reparse_link(chan_path):
+                        continue
+                    try:
+                        st_chan = chan_entry.stat(follow_symlinks=False)
+                    except OSError:
+                        ta_other_whole = False
+                        continue
+                    if not stat.S_ISDIR(st_chan.st_mode):
+                        if stat.S_ISREG(st_chan.st_mode):
+                            ta_other_bytes += int(st_chan.st_size)
+                        continue
+                    d_sessions_dir = chan_path / "sessions"
+                    try:
+                        d_sessions_is_dir = d_sessions_dir.is_dir() and not _is_reparse_link(d_sessions_dir)
+                    except OSError:
+                        d_sessions_is_dir = False
+                        transcript_whole = False
+                        ta_other_whole = False
+                    if not d_sessions_is_dir:
+                        # Legacy layout: task_agents/dialogue/<session_id>/ (without sessions/ subdir).
+                        is_legacy_session = False
+                        try:
+                            safe_segment(chan_name, "session id")
+                            if chan_name in all_sessions_meta or any(
+                                (chan_path / marker).exists()
+                                for marker in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME, _OUTPUTS_NAME, _WORK_NAME)
+                            ):
+                                is_legacy_session = True
+                        except (ValueError, OSError):
+                            is_legacy_session = False
+                        if is_legacy_session:
+                            _scan_dialogue_session_dir(chan_name, chan_path, time.monotonic() > deadline)
+                        else:
+                            _measure_unclassified(chan_path, frozenset())
+                        continue
+                    _measure_unclassified(chan_path, frozenset({"sessions"}))
+                    try:
+                        with os.scandir(_fs(d_sessions_dir)) as ds_entries:
+                            ds_list = list(ds_entries)
+                    except OSError:
+                        work_dirs_whole = False
+                        transcript_whole = False
+                        ta_other_whole = False
+                        continue
+                    for ds_entry in ds_list:
+                        over_budget = time.monotonic() > deadline
+                        sess_id = ds_entry.name
+                        sess_path = d_sessions_dir / sess_id
+                        if _is_reparse_link(sess_path):
+                            continue
+                        try:
+                            st_sess = ds_entry.stat(follow_symlinks=False)
+                        except OSError:
+                            ta_other_whole = False
+                            continue
+                        if not stat.S_ISDIR(st_sess.st_mode):
+                            if stat.S_ISREG(st_sess.st_mode):
+                                ta_other_bytes += int(st_sess.st_size)
+                            continue
+                        try:
+                            safe_segment(sess_id, "session id")
+                        except ValueError:
+                            if over_budget:
+                                ta_other_whole = False
+                            else:
+                                extra_stats = measure_dir(sess_path, item_deadline())
+                                ta_other_bytes += extra_stats.bytes
+                                ta_other_whole = ta_other_whole and extra_stats.whole
+                            continue
+                        _scan_dialogue_session_dir(sess_id, sess_path, over_budget)
+
             # 2b. Account for migrated sessions whose resolved session directory lies outside the current root.
             for sid, s_meta in all_sessions_meta.items():
                 s_status, s_last_active, _s_kind, _s_forked, _s_proj, s_wd, s_session_dir = s_meta
@@ -1808,11 +2160,17 @@ class StorageManager:
                 norm_ext = os.path.normcase(os.path.normpath(str(ext_dir)))
                 if norm_ext in seen_session_paths:
                     continue
-                if ext_dir.name != sid or ext_dir.parent.name != "sessions":
+                if ext_dir.name != sid:
                     continue
-                ext_projects = ext_dir.parent.parent.parent
-                ext_ta_root = ext_projects.parent
-                if ext_projects.name != "projects" or ext_ta_root.name != "task_agents":
+                ext_ta_root: Path | None = None
+                if ext_dir.parent.name == "sessions":
+                    ext_projects = ext_dir.parent.parent.parent
+                    if ext_projects.name in ("projects", "dialogue") and ext_projects.parent.name == "task_agents":
+                        ext_ta_root = ext_projects.parent
+                elif ext_dir.parent.name == "dialogue" and ext_dir.parent.parent.name == "task_agents":
+                    # Legacy dialogue layout: task_agents/dialogue/<session_id>/
+                    ext_ta_root = ext_dir.parent.parent
+                if ext_ta_root is None:
                     continue
                 if _classify_path_safety(ext_dir, ext_ta_root) != "ok":
                     continue
@@ -1821,7 +2179,7 @@ class StorageManager:
                 ext_outputs_bytes = 0
                 ext_has_record = False
                 ext_has_outputs = False
-                for fname in (TRANSCRIPT_NAME, SYSTEM_SNAPSHOT_NAME):
+                for fname in (*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME):
                     fpath = ext_dir / fname
                     if _classify_path_safety(fpath, ext_ta_root) != "ok":
                         continue
@@ -1865,13 +2223,161 @@ class StorageManager:
                     elif is_cleanable_outputs:
                         transcript_reclaimable += ext_outputs_bytes
 
+            # 2c. Ad-hoc stray commission working directories: workspaces/_default/tasks/<dir>/
+            ta_work_dirs_whole = work_dirs_whole
+            ad_hoc_work_bytes = 0
+            ad_hoc_root = self._paths.ad_hoc_tasks_root()
+            ad_hoc_safety = _classify_path_safety(ad_hoc_root, root)
+            if ad_hoc_safety == "ok":
+                try:
+                    ad_hoc_exists = ad_hoc_root.is_dir() and not _is_reparse_link(ad_hoc_root)
+                except OSError:
+                    ad_hoc_exists = False
+                    work_dirs_whole = False
+            elif ad_hoc_safety == "missing":
+                ad_hoc_exists = False
+            else:
+                ad_hoc_exists = False
+                work_dirs_whole = False
+
+            if ad_hoc_exists:
+                ad_hoc_sess_index = _SessionWorkdirIndex()
+                for sid, meta in all_sessions_meta.items():
+                    if meta[5]:
+                        for eff_wd in self._effective_session_workdirs(
+                            sid, kind=meta[2], project=meta[4], workdir=meta[5], session_dir=meta[6]
+                        ):
+                            ad_hoc_sess_index.add(0, sid, meta[4], eff_wd)
+                try:
+                    with os.scandir(_fs(ad_hoc_root)) as ah_entries:
+                        ah_list = list(ah_entries)
+                except OSError:
+                    ah_list = []
+                    work_dirs_whole = False
+
+                for ah_entry in ah_list:
+                    over_budget = time.monotonic() > deadline
+                    dir_name = ah_entry.name
+                    task_path = ad_hoc_root / dir_name
+                    if _is_reparse_link(task_path):
+                        continue
+                    try:
+                        st_task = ah_entry.stat(follow_symlinks=False)
+                    except OSError:
+                        work_dirs_whole = False
+                        continue
+                    if not stat.S_ISDIR(st_task.st_mode):
+                        if stat.S_ISREG(st_task.st_mode):
+                            ad_hoc_work_bytes += int(st_task.st_size)
+                        continue
+                    try:
+                        safe_segment(dir_name, "task workdir")
+                    except ValueError:
+                        if over_budget:
+                            work_dirs_whole = False
+                        else:
+                            extra_stats = measure_dir(task_path, item_deadline())
+                            ad_hoc_work_bytes += extra_stats.bytes
+                            work_dirs_whole = work_dirs_whole and extra_stats.whole
+                        continue
+
+                    if over_budget or time.monotonic() > deadline:
+                        stats = DirStats(exists=True, bytes=0, whole=False, file_count=0, newest_mtime=None)
+                    else:
+                        stats = measure_dir(task_path, item_deadline())
+                    work_dirs_whole = work_dirs_whole and stats.whole
+                    ad_hoc_work_bytes += stats.bytes
+
+                    matched_sids = sorted(ad_hoc_sess_index.matching_workdir(task_path))
+                    primary_sid: str | None = (
+                        max(matched_sids, key=lambda s: (all_sessions_meta[s][1], s))
+                        if matched_sids
+                        else None
+                    )
+                    srow = sessions_by_id.get(primary_sid) if primary_sid is not None else None
+                    session = srow.session if srow is not None else None
+                    latest_comm = srow.commissions[0] if (srow is not None and srow.commissions) else None
+                    primary_meta = all_sessions_meta.get(primary_sid) if primary_sid is not None else None
+                    sess_status = (
+                        primary_meta[0]
+                        if primary_meta is not None
+                        else (session.status if session else "orphan")
+                    )
+                    session_active = any(
+                        sid in active_sessions or sid in busy_fork_sources for sid in matched_sids
+                    )
+                    if session_active and sess_status not in _BUSY_SESSION_STATUSES:
+                        for sid in matched_sids:
+                            st_val = all_sessions_meta[sid][0]
+                            if st_val in _BUSY_SESSION_STATUSES:
+                                sess_status = st_val
+                                break
+
+                    tp_aliases = _path_aliases(task_path) if has_ref_ancestors else ()
+                    referenced_live = any(a in live_ancestors for a in tp_aliases)
+                    referenced_proj = not projects_readable or any(
+                        a in active_proj_ancestors for a in tp_aliases
+                    )
+                    in_use = session_active or referenced_live
+                    can_clean = not in_use and not referenced_proj and projects_readable
+
+                    last_candidates: list[float] = []
+                    for sid in matched_sids:
+                        s_last = all_sessions_meta[sid][1]
+                        if s_last:
+                            last_candidates.append(s_last)
+                        f_last = fork_latest_active.get(sid)
+                        if f_last:
+                            last_candidates.append(f_last)
+                    if stats.newest_mtime:
+                        last_candidates.append(stats.newest_mtime)
+                    last_at = max(last_candidates, default=stats.newest_mtime)
+                    is_empty = stats.whole and stats.file_count == 0
+                    stale = (
+                        can_clean
+                        and not referenced_proj
+                        and stats.whole
+                        and (
+                            is_empty
+                            or (last_at is not None and last_at <= work_dir_cutoff)
+                        )
+                    )
+                    if can_clean:
+                        work_dirs_reclaimable += stats.bytes
+                    work_dir_items.append(
+                        {
+                            "id": format_work_dir_id("task", DEFAULT_PROJECT, dir_name),
+                            "scope": "task",
+                            "project": DEFAULT_PROJECT,
+                            "session_id": primary_sid,
+                            "session_name": session.name if session else "",
+                            "title": (
+                                (session.title if session and session.title else "")
+                                or (latest_comm.title if latest_comm else "")
+                                or dir_name
+                            ),
+                            "session_status": sess_status,
+                            "path": str(task_path),
+                            "bytes": stats.bytes,
+                            "bytes_whole": stats.whole,
+                            "file_count": stats.file_count,
+                            "empty": is_empty,
+                            "last_active_at": last_at,
+                            "in_use": in_use,
+                            "can_clean": can_clean,
+                            "stale": stale,
+                            "referenced_by_project": referenced_proj,
+                        }
+                    )
+
             # 3. Measure remaining places (space, dsh, browser_profile) + root files
             place_measurements: dict[str, tuple[bool, int | None, bool]] = {}
             ta_total = work_dirs_bytes + ta_transcript_bytes + ta_other_bytes
+            work_dirs_bytes += ad_hoc_work_bytes
             place_measurements["task_agents"] = (
                 ta_exists,
                 ta_total if ta_exists else None,
-                work_dirs_whole and transcript_whole and ta_other_whole,
+                ta_work_dirs_whole and transcript_whole and ta_other_whole,
             )
             place_measurements["worktrees"] = (wt_root_exists, wt_total_bytes if wt_root_exists else None, wt_whole)
 
@@ -2042,12 +2548,16 @@ class StorageManager:
             return path
         if kind == "work_dir":
             scope, project, session_id = parse_work_dir_id(item_id)
-            root = self._paths.root() / "task_agents"
-            target = (
-                self._paths.work_dir(session_id, project)
-                if scope == "session" and session_id is not None
-                else self._paths.project_work_dir(project)
-            )
+            if scope == "task" and session_id is not None:
+                root = self._paths.root()
+                target = self._paths.ad_hoc_tasks_root() / session_id
+            else:
+                root = self._paths.root() / "task_agents"
+                target = (
+                    self._paths.work_dir(session_id, project)
+                    if scope == "session" and session_id is not None
+                    else self._paths.project_work_dir(project)
+                )
             safety = await asyncio.to_thread(_classify_path_safety, target, root)
             if safety == "missing":
                 raise FileNotFoundError("place_missing")
@@ -2216,54 +2726,103 @@ class StorageManager:
                     self._task_agents.release_workdir(workdir_hold)
 
         assert session_id is not None
-        target = self._paths.work_dir(session_id, project)
+        if scope == "task":
+            dir_name = safe_segment(session_id, "task workdir")
+            allowed_root = self._paths.root()
+            target = self._paths.ad_hoc_tasks_root() / dir_name
+        else:
+            allowed_root = ta_root
+            target = self._paths.work_dir(session_id, project)
         norm_target = os.path.normcase(os.path.normpath(str(target)))
         workdir_hold = self._task_agents.hold_workdir(target)
         if workdir_hold is None:
             return "in_use", 0
         held_sids: list[str] = []
         try:
-            if not self._task_agents.hold_files(session_id, drop_idle_timer=False):
-                return "in_use", 0
-            held_sids.append(session_id)
             has_ledger = await asyncio.to_thread(self._paths.ledger_db().is_file)
-            if has_ledger:
-                # Hold every descendant fork of this session and every other session whose
-                # workdir is inside target so none can start concurrently while target is deleted.
-                idx = session_index if session_index is not None else _SessionWorkdirIndex()
-                await self._refresh_session_index(idx)
-                descendants = await self._descendant_forks(session_id)
-                extra_sids: set[str] = {copy.id for copy in descendants} | await asyncio.to_thread(
-                    idx.matching_workdir, norm_target
-                )
-                for sid in sorted(extra_sids - {session_id}):
-                    if not self._task_agents.hold_files(sid, drop_idle_timer=False):
-                        return "in_use", 0
-                    held_sids.append(sid)
-
-                session = await self._ledger.get_session(session_id)
-                if session is not None:
-                    if session.status in _BUSY_SESSION_STATUSES:
-                        return "in_use", 0
-                    if await self._ledger.select(session_id=session_id, statuses=ACTIVE_STATUSES, limit=1):
-                        return "in_use", 0
-                    if until is not None and session.last_active_at > until:
-                        return "recent", 0
-                    # Re-scan descendants after acquiring holds so any fork created in the window is covered.
+            if scope == "session":
+                if not self._task_agents.hold_files(session_id, drop_idle_timer=False):
+                    return "in_use", 0
+                held_sids.append(session_id)
+                if has_ledger:
+                    # Hold every descendant fork of this session and every other session whose
+                    # workdir is inside target so none can start concurrently while target is deleted.
+                    idx = session_index if session_index is not None else _SessionWorkdirIndex()
+                    await self._refresh_session_index(idx)
                     descendants = await self._descendant_forks(session_id)
-                    held_set = set(held_sids)
-                    for copy in descendants:
-                        if copy.id not in held_set:
-                            if not self._task_agents.hold_files(copy.id, drop_idle_timer=False):
-                                return "in_use", 0
-                            held_sids.append(copy.id)
-                            held_set.add(copy.id)
-                        if copy.status in _BUSY_SESSION_STATUSES:
+                    extra_sids: set[str] = {copy.id for copy in descendants} | await asyncio.to_thread(
+                        idx.matching_workdir, norm_target
+                    )
+                    for sid in sorted(extra_sids - {session_id}):
+                        if not self._task_agents.hold_files(sid, drop_idle_timer=False):
                             return "in_use", 0
-                        if await self._ledger.select(session_id=copy.id, statuses=ACTIVE_STATUSES, limit=1):
+                        held_sids.append(sid)
+
+                    session = await self._ledger.get_session(session_id)
+                    if session is not None:
+                        if session.status in _BUSY_SESSION_STATUSES:
                             return "in_use", 0
-                        if until is not None and copy.status != "cleared" and copy.last_active_at > until:
+                        if await self._ledger.select(session_id=session_id, statuses=ACTIVE_STATUSES, limit=1):
+                            return "in_use", 0
+                        if until is not None and session.last_active_at > until:
                             return "recent", 0
+                        # Re-scan descendants after acquiring holds so any fork created in the window is covered.
+                        descendants = await self._descendant_forks(session_id)
+                        held_set = set(held_sids)
+                        for copy in descendants:
+                            if copy.id not in held_set:
+                                if not self._task_agents.hold_files(copy.id, drop_idle_timer=False):
+                                    return "in_use", 0
+                                held_sids.append(copy.id)
+                                held_set.add(copy.id)
+                            if copy.status in _BUSY_SESSION_STATUSES:
+                                return "in_use", 0
+                            if await self._ledger.select(session_id=copy.id, statuses=ACTIVE_STATUSES, limit=1):
+                                return "in_use", 0
+                            if until is not None and copy.status != "cleared" and copy.last_active_at > until:
+                                return "recent", 0
+            else:
+                if has_ledger:
+                    idx = session_index if session_index is not None else _SessionWorkdirIndex()
+                    await self._refresh_session_index(idx)
+                    matched = await asyncio.to_thread(idx.matching_workdir, norm_target)
+                    to_hold: set[str] = set(matched)
+                    for sid in sorted(matched):
+                        for copy in await self._descendant_forks(sid):
+                            to_hold.add(copy.id)
+                    for sid in sorted(to_hold):
+                        if not self._task_agents.hold_files(sid, drop_idle_timer=False):
+                            return "in_use", 0
+                        held_sids.append(sid)
+                    # Re-check index and descendants after acquiring holds so any session or fork
+                    # created in the window is also held and inspected.
+                    await self._refresh_session_index(idx)
+                    matched_after = await asyncio.to_thread(idx.matching_workdir, norm_target)
+                    held_set = set(held_sids)
+                    for sid in sorted(matched_after):
+                        if sid not in held_set:
+                            if not self._task_agents.hold_files(sid, drop_idle_timer=False):
+                                return "in_use", 0
+                            held_sids.append(sid)
+                            held_set.add(sid)
+                        for copy in await self._descendant_forks(sid):
+                            if copy.id not in held_set:
+                                if not self._task_agents.hold_files(copy.id, drop_idle_timer=False):
+                                    return "in_use", 0
+                                held_sids.append(copy.id)
+                                held_set.add(copy.id)
+                    for sid in list(held_sids):
+                        sess = await self._ledger.get_session(sid)
+                        if sess is None:
+                            continue
+                        if sess.status in _BUSY_SESSION_STATUSES:
+                            return "in_use", 0
+                        if await self._ledger.select(session_id=sid, statuses=ACTIVE_STATUSES, limit=1):
+                            return "in_use", 0
+                        if until is not None:
+                            is_primary = sid in matched_after
+                            if (is_primary or sess.status != "cleared") and sess.last_active_at > until:
+                                return "recent", 0
             _active_ids, live_workdirs, active_project_workdirs = await self._busy_workdirs(
                 exclude_session_ids=frozenset(held_sids),
                 synchronize_projects=skip_project_referenced,
@@ -2275,7 +2834,7 @@ class StorageManager:
                 or await asyncio.to_thread(_any_path_is_or_inside, active_project_workdirs, norm_target)
             ):
                 return "in_use", 0
-            safety = await asyncio.to_thread(_classify_path_safety, target, ta_root)
+            safety = await asyncio.to_thread(_classify_path_safety, target, allowed_root)
             if safety == "missing":
                 return "not_found", 0
             if safety != "ok":
@@ -2330,7 +2889,7 @@ class StorageManager:
                 if veto_check is not None and veto_check():
                     return "in_use", 0
                 removed, freed = remove_dir_safely(
-                    target, ta_root, should_abort=veto_check, op_lock=op_lock
+                    target, allowed_root, should_abort=veto_check, op_lock=op_lock
                 )
                 if not removed and saved_times and os.path.lexists(_fs(target)):
                     from nekopower.host.worktrees import _restore_surviving_dir_times
@@ -2344,7 +2903,7 @@ class StorageManager:
                 outcome, freed = await to_thread_through_cancellation(_verify_and_remove)
             except ValueError:
                 return "unsafe_path", 0
-            if outcome == "cleaned":
+            if outcome == "cleaned" and scope == "session":
                 await asyncio.to_thread(_prune_empty_parents, target.parent, projects_root)
             return outcome, freed
         finally:
@@ -2456,7 +3015,15 @@ class StorageManager:
             return
 
         projects_root = self._paths.root() / "task_agents" / "projects"
-        candidates = await asyncio.to_thread(self._find_session_work_dirs, projects_root)
+        session_candidates = await asyncio.to_thread(self._find_session_work_dirs, projects_root)
+        ad_hoc_candidates = await asyncio.to_thread(
+            self._find_ad_hoc_work_dirs, self._paths.root(), self._paths.ad_hoc_tasks_root()
+        )
+        candidates: list[tuple[str, str, str]] = [
+            ("session", project, session_id) for project, session_id in session_candidates
+        ] + [
+            ("task", DEFAULT_PROJECT, dir_name) for dir_name in ad_hoc_candidates
+        ]
         if not candidates:
             return
         session_index = _SessionWorkdirIndex()
@@ -2464,12 +3031,12 @@ class StorageManager:
             await self._refresh_session_index(session_index)
         removed = 0
         skipped_incomplete = 0
-        for project, session_id in candidates:
+        for scope, project, session_id in candidates:
             live_policy = await self.settings.get()
             if not live_policy["auto_clean_work_dirs"] or live_policy["work_dir_kept_days"] != kept_days:
                 break
             outcome, _freed = await self._clean_one_work_dir(
-                "session",
+                scope,
                 project,
                 session_id,
                 until=until,
@@ -2490,6 +3057,30 @@ class StorageManager:
                 "task agent storage: skipped %d working director(y/ies) during upkeep due to incomplete freshness scan",
                 skipped_incomplete,
             )
+
+    @staticmethod
+    def _find_ad_hoc_work_dirs(root: Path, ad_hoc_root: Path) -> list[str]:
+        """Blocking: list safe directory names under ``workspaces/_default/tasks/``."""
+        if _classify_path_safety(ad_hoc_root, root) != "ok":
+            return []
+        found: list[str] = []
+        try:
+            with os.scandir(_fs(ad_hoc_root)) as entries:
+                for entry in entries:
+                    dir_name = entry.name
+                    child = ad_hoc_root / dir_name
+                    if _is_reparse_link(child):
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        safe_segment(dir_name, "task workdir")
+                    except (OSError, ValueError):
+                        continue
+                    found.append(dir_name)
+        except OSError:
+            return found
+        return found
 
     @staticmethod
     def _find_session_work_dirs(projects_root: Path) -> list[tuple[str, str]]:

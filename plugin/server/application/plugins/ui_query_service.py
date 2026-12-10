@@ -17,13 +17,16 @@ from plugin.core.ui_manifest import (
     normalize_warnings,
     resolve_localized_surface_entry_path,
     resolve_surface_entry_path,
+    service_surface_url,
     static_surface_url,
 )
 from plugin.sdk.shared.core.entry_runtime import resolve_entry_timeout
 from plugin.core.call_registry import CallLink, Origin, delivery_link
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.i18n import load_plugin_i18n_from_meta, resolve_i18n_refs
+from plugin.utils.long_path import is_symlink_or_junction
 
 logger = get_logger("server.application.plugins.ui_query")
 _ALLOWED_PLUGIN_LIST_ACTION_KINDS = {"builtin", "ui", "route", "url"}
@@ -46,16 +49,9 @@ _HOSTED_TRANSLATIONS_DEFAULT_SOURCE_LOCALE = "en-US"
 _HOSTED_TSX_DEPENDENCIES_MAX_FILES = 32
 _HOSTED_TSX_DEPENDENCIES_MAX_BYTES = 512 * 1024
 _HOSTED_TSX_CODE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
-_PLUGIN_NOT_RUNNING_MESSAGES = {
-    "en": "The plugin is not running. Start the plugin before using this action.",
-    "zh-CN": "插件未运行。请先启动该插件，再执行这个操作。",
-    "zh-TW": "外掛未執行。請先啟動該外掛，再執行這個操作。",
-    "ja": "プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。",
-    "ko": "플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.",
-    "es": "El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.",
-    "pt": "O plugin não está em execução. Inicie o plugin antes de usar esta ação.",
-    "ru": "Плагин не запущен. Сначала запустите плагин, затем повторите действие.",
-}
+_PLUGIN_NOT_RUNNING_MESSAGE_EN = (
+    "The plugin is not running. Start the plugin before using this action."
+)
 
 
 def _resolve_hosted_entry_timeout(plugin_id: str, entry_id: str) -> float | None:
@@ -111,34 +107,12 @@ def _to_bool(value: object, *, default: bool) -> bool:
     return default
 
 
-def _hosted_plugin_not_running_message(locale: str | None) -> str:
-    normalized = str(locale or "").strip().replace("_", "-")
-    lowered = normalized.lower()
-    if lowered in {"zh-tw", "zh-hk", "zh-mo"} or (lowered.startswith("zh") and "hant" in lowered):
-        key = "zh-TW"
-    elif lowered.startswith("zh"):
-        key = "zh-CN"
-    elif lowered.startswith("ja"):
-        key = "ja"
-    elif lowered.startswith("ko"):
-        key = "ko"
-    elif lowered.startswith("es"):
-        key = "es"
-    elif lowered.startswith("pt"):
-        key = "pt"
-    elif lowered.startswith("ru"):
-        key = "ru"
-    else:
-        key = "en"
-    return _PLUGIN_NOT_RUNNING_MESSAGES[key]
-
-
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
     with state.acquire_plugins_read_lock():
         plugin_meta_obj = state.plugins.get(plugin_id)
-    if not isinstance(plugin_meta_obj, Mapping):
-        return None
-    return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
+        if not isinstance(plugin_meta_obj, Mapping):
+            return None
+        return _normalize_mapping(plugin_meta_obj, context=f"plugins[{plugin_id}]")
 
 
 def _get_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict[str, object] | None:
@@ -157,19 +131,53 @@ def _get_plugin_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict[s
     return _normalize_mapping(plugin_ui_obj, context="plugins.plugin_ui")
 
 
+def _resolve_plugin_dir_from_meta(plugin_meta: Mapping[str, object] | None) -> Path | None:
+    if not isinstance(plugin_meta, Mapping):
+        return None
+    config_path_obj = plugin_meta.get("config_path")
+    if not isinstance(config_path_obj, str) or not config_path_obj.strip():
+        return None
+    try:
+        config_path = Path(config_path_obj)
+        resolved_config_path = config_path.resolve(strict=True)
+        if not resolved_config_path.is_file():
+            return None
+        plugin_dir = config_path.parent.resolve(strict=True)
+        if not plugin_dir.is_dir():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return plugin_dir
+
+
+def _has_contained_index_file(static_dir: Path) -> bool:
+    try:
+        resolved_static_dir = static_dir.resolve(strict=True)
+        resolved_index = (resolved_static_dir / "index.html").resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return resolved_index.is_file() and resolved_index.is_relative_to(resolved_static_dir)
+
+
 def _infer_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict[str, object] | None:
+    plugin_dir = _resolve_plugin_dir_from_meta(plugin_meta)
+    if plugin_dir is None:
+        return None
+
     config_path_obj = plugin_meta.get("config_path")
     if not isinstance(config_path_obj, str) or not config_path_obj:
         return None
 
     try:
         config_path = Path(config_path_obj)
-    except Exception:
+        static_dir = config_path.parent / "static"
+        resolved_static_dir = static_dir.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
         return None
 
-    static_dir = config_path.parent / "static"
-    index_file = static_dir / "index.html"
-    if not static_dir.is_dir() or not index_file.is_file():
+    if not resolved_static_dir.is_dir() or not resolved_static_dir.is_relative_to(plugin_dir):
+        return None
+    if not _has_contained_index_file(resolved_static_dir):
         return None
 
     plugin_id_obj = plugin_meta.get("id") or plugin_meta.get("plugin_id")
@@ -184,27 +192,110 @@ def _infer_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict
     }
 
 
-def _resolve_static_dir(static_ui_config: Mapping[str, object]) -> Path | None:
+def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_junction(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_junction(current):
+            return True
+    return False
+
+
+def _resolve_static_dir(
+    static_ui_config: Mapping[str, object],
+    plugin_meta: Mapping[str, object] | None = None,
+) -> Path | None:
     enabled = _to_bool(static_ui_config.get("enabled"), default=False)
     if not enabled:
         return None
 
     directory_obj = static_ui_config.get("directory")
-    if not isinstance(directory_obj, str) or not directory_obj:
+    if not isinstance(directory_obj, str) or not directory_obj.strip():
         return None
 
-    static_dir = Path(directory_obj)
-    if static_dir.exists() and static_dir.is_dir():
-        return static_dir
+    plugin_dir = _resolve_plugin_dir_from_meta(plugin_meta)
+    if plugin_dir is None:
+        return None
+
+    config_path_obj = plugin_meta.get("config_path") if isinstance(plugin_meta, Mapping) else None
+    raw_plugin_dir = Path(str(config_path_obj)).parent
+    if is_symlink_or_junction(raw_plugin_dir):
+        return None
+
+    allowed_roots: list[tuple[Path, Path]] = [(raw_plugin_dir, plugin_dir)]
+    plugin_id_obj = (
+        (plugin_meta.get("id") or plugin_meta.get("plugin_id"))
+        if isinstance(plugin_meta, Mapping)
+        else None
+    )
+    if isinstance(plugin_id_obj, str) and plugin_id_obj.strip():
+        try:
+            raw_data_dir = resolve_plugin_layout(plugin_id_obj.strip(), plugin_dir).data_dir
+        except ValueError:
+            raw_data_dir = None
+        if raw_data_dir is not None and not is_symlink_or_junction(raw_data_dir):
+            try:
+                resolved_data_dir = raw_data_dir.resolve(strict=True)
+                if resolved_data_dir.is_dir():
+                    allowed_roots.append((raw_data_dir, resolved_data_dir))
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+    raw_static_dir = Path(directory_obj)
+    if is_symlink_or_junction(raw_static_dir):
+        logger.warning(
+            "Rejected symlink/junction static UI directory: directory={}, plugin_dir={}",
+            raw_static_dir,
+            plugin_dir,
+        )
+        return None
+
+    try:
+        resolved_static_dir = raw_static_dir.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+    if not resolved_static_dir.is_dir():
+        return None
+    for raw_root, resolved_root in allowed_roots:
+        if not resolved_static_dir.is_relative_to(resolved_root):
+            continue
+        if _has_symlink_or_junction_in_chain(resolved_static_dir, resolved_root):
+            continue
+        if raw_static_dir.is_relative_to(raw_root) and _has_symlink_or_junction_in_chain(
+            raw_static_dir, raw_root
+        ):
+            break
+        return resolved_static_dir
+
+    logger.warning(
+        "Rejected static UI directory outside plugin root: directory={}, plugin_dir={}",
+        resolved_static_dir,
+        plugin_dir,
+    )
     return None
 
 
 def _list_static_files_sync(static_dir: Path) -> list[str]:
+    try:
+        resolved_static_dir = static_dir.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return []
     static_files: list[str] = []
-    for file_path in static_dir.rglob("*"):
-        if not file_path.is_file():
+    for file_path in resolved_static_dir.rglob("*"):
+        try:
+            resolved_file = file_path.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
             continue
-        rel_path = file_path.relative_to(static_dir)
+        if not resolved_file.is_file() or not resolved_file.is_relative_to(resolved_static_dir):
+            continue
+        rel_path = file_path.relative_to(resolved_static_dir)
         static_files.append(str(rel_path))
     return static_files
 
@@ -213,8 +304,20 @@ def _has_static_ui_from_meta(plugin_meta: Mapping[str, object]) -> bool:
     static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
     if static_ui_config is None:
         return False
-    static_dir = _resolve_static_dir(static_ui_config)
-    return static_dir is not None and (static_dir / "index.html").exists()
+    static_dir = _resolve_static_dir(static_ui_config, plugin_meta)
+    return static_dir is not None and _has_contained_index_file(static_dir)
+
+
+def _service_enabled_from_meta(plugin_meta: Mapping[str, object]) -> bool:
+    # Design decision: PluginRegistryService / plugin.core.registry already
+    # normalizes [plugin.service] into plugin_meta["service"] (None when omitted).
+    # Never fall back to reading plugin.toml synchronously from disk here — doing
+    # so would violate the packaged-metadata / non-blocking refresh invariants on
+    # every plugin that omits [plugin.service].
+    service_obj = plugin_meta.get("service")
+    if isinstance(service_obj, Mapping):
+        return _to_bool(service_obj.get("enabled"), default=False)
+    return False
 
 
 def _surface_from_mapping(
@@ -235,7 +338,7 @@ def _surface_from_mapping(
     mode = mode_obj.strip().lower() if isinstance(mode_obj, str) and mode_obj.strip() else "static"
     entry_obj = surface.get("entry")
     entry = entry_obj.strip() if isinstance(entry_obj, str) and entry_obj.strip() else ""
-    if not entry and mode != "auto":
+    if not entry and mode not in {"auto", "service"}:
         return None
     title_obj = surface.get("title")
     resolved_title: str | None = None
@@ -255,6 +358,40 @@ def _surface_from_mapping(
     permissions = [item for item in permissions_obj if isinstance(item, str)] if isinstance(permissions_obj, list) else default_permissions(kind)
     available = True
     warnings: list[dict[str, object]] = []
+    if mode == "service":
+        if kind != "panel":
+            return None
+        resolved_url = service_surface_url(plugin_id, entry or "/")
+        if resolved_url is None:
+            available = False
+            warnings.append(PluginUiWarning(
+                path=f"plugin.ui.{kind}[{index}].entry",
+                code="invalid_service_entry",
+                message=f"Service surface '{surface_id}' has an invalid entry path '{entry}'.",
+            ).model_dump())
+        elif not _service_enabled_from_meta(plugin_meta):
+            available = False
+            warnings.append(PluginUiWarning(
+                path="plugin.service.enabled",
+                code="service_not_enabled",
+                message="Plugin service is not enabled under [plugin.service].",
+            ).model_dump())
+        normalized = PluginUiSurface(
+            id=surface_id,
+            kind="docs" if kind == "docs" else kind,  # type: ignore[arg-type]
+            mode=mode,  # type: ignore[arg-type]
+            title=resolved_title,
+            entry=entry or "/",
+            url=resolved_url,
+            ui_path=resolved_url,
+            open_in=open_in,  # type: ignore[arg-type]
+            context=surface.get("context") if isinstance(surface.get("context"), str) else None,
+            permissions=permissions,
+            available=available,
+        ).model_dump(exclude_none=True)
+        if warnings:
+            normalized["_warnings"] = warnings
+        return normalized
     if entry and mode in {"static", "hosted-tsx", "markdown"}:
         entry_path = resolve_surface_entry_path(plugin_meta, entry)
         available = entry_path is not None and entry_path.is_file()
@@ -310,8 +447,8 @@ def _build_static_compat_surface(plugin_id: str, plugin_meta: Mapping[str, objec
     static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
     if static_ui_config is None:
         return None
-    static_dir = _resolve_static_dir(static_ui_config)
-    if static_dir is None or not (static_dir / "index.html").exists():
+    static_dir = _resolve_static_dir(static_ui_config, plugin_meta)
+    if static_dir is None or not _has_contained_index_file(static_dir):
         return None
     return PluginUiSurface(
         id="main",
@@ -338,8 +475,8 @@ def _legacy_static_panel_enabled(plugin_meta: Mapping[str, object]) -> bool:
 def _static_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) -> str | None:
     static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
     if static_ui_config is not None:
-        static_dir = _resolve_static_dir(static_ui_config)
-        if static_dir is not None and (static_dir / "index.html").exists():
+        static_dir = _resolve_static_dir(static_ui_config, plugin_meta)
+        if static_dir is not None and _has_contained_index_file(static_dir):
             return f"/plugin/{plugin_id}/ui/"
 
     static_surface = next(
@@ -357,6 +494,20 @@ def _static_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) 
     if static_surface is not None:
         return str(static_surface.get("ui_path") or static_surface.get("url")).strip()
 
+    return None
+
+
+def _service_ui_action_target(plugin_id: str, plugin_meta: Mapping[str, object]) -> str | None:
+    if not _service_enabled_from_meta(plugin_meta):
+        return None
+    for surface in _build_manifest_surfaces(plugin_id, plugin_meta):
+        if surface.get("kind") != "panel" or surface.get("mode") != "service":
+            continue
+        if surface.get("available") is False:
+            continue
+        target = surface.get("ui_path") or surface.get("url")
+        if isinstance(target, str) and target.strip():
+            return target.strip()
     return None
 
 
@@ -1389,6 +1540,17 @@ def _build_plugin_list_actions_from_meta(
                 "open_in": "new_tab",
             })
             seen_ids.add("open_ui")
+        else:
+            service_target = _service_ui_action_target(plugin_id, plugin_meta)
+            if service_target is not None:
+                actions.append({
+                    "id": "open_ui",
+                    "kind": "ui",
+                    "target": service_target,
+                    "open_in": "new_tab",
+                    "requires_running": True,
+                })
+                seen_ids.add("open_ui")
 
     _add_surface_route_actions(actions, seen_ids, plugin_id=plugin_id, plugin_meta=plugin_meta)
 
@@ -1407,7 +1569,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
 
             return {
                 "plugin_id": plugin_id,
@@ -1448,7 +1612,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
             surface = next(
                 (
                     item for item in surfaces
@@ -1546,7 +1712,9 @@ class PluginUiQueryService:
                     details={"plugin_id": plugin_id},
                 )
 
-            surfaces, warnings = _build_surfaces_sync(plugin_id, plugin_meta, locale=locale)
+            surfaces, warnings = await asyncio.to_thread(
+                _build_surfaces_sync, plugin_id, plugin_meta, locale=locale
+            )
             surface = next(
                 (
                     item for item in surfaces
@@ -1698,7 +1866,9 @@ class PluginUiQueryService:
             if _card_context is not None:
                 surface = {"id": "__chat_card__", "context": "__chat_card__"}
             else:
-                surfaces, _warnings = _build_surfaces_sync(plugin_id, plugin_meta)
+                surfaces, _warnings = await asyncio.to_thread(
+                    _build_surfaces_sync, plugin_id, plugin_meta
+                )
                 surface = _find_surface(surfaces, kind=kind, surface_id=surface_id)
                 if surface is None:
                     logger.warning(
@@ -1744,7 +1914,7 @@ class PluginUiQueryService:
                 )
                 raise ServerDomainError(
                     code="PLUGIN_NOT_RUNNING",
-                    message=_hosted_plugin_not_running_message(locale),
+                    message=_PLUGIN_NOT_RUNNING_MESSAGE_EN,
                     status_code=409,
                     details={"plugin_id": plugin_id, "message_key": "plugins.hostedUi.pluginNotRunning"},
                     log_level="debug",
@@ -1912,7 +2082,7 @@ class PluginUiQueryService:
             static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
             if static_ui_config is None:
                 return None
-            return _resolve_static_dir(static_ui_config)
+            return await asyncio.to_thread(_resolve_static_dir, static_ui_config, plugin_meta)
         except ServerDomainError:
             raise
         except IO_RUNTIME_ERRORS as exc:
@@ -1963,15 +2133,22 @@ class PluginUiQueryService:
                 )
 
             static_ui_config = _get_static_ui_config_from_meta(plugin_meta)
-            static_dir = _resolve_static_dir(static_ui_config) if static_ui_config is not None else None
-            has_ui = static_dir is not None and (static_dir / "index.html").exists()
+            static_dir = (
+                await asyncio.to_thread(_resolve_static_dir, static_ui_config, plugin_meta)
+                if static_ui_config is not None
+                else None
+            )
+            has_ui = static_dir is not None and await asyncio.to_thread(
+                _has_contained_index_file, static_dir
+            )
 
             static_files: list[str] = []
             if static_dir is not None and static_dir.exists():
                 static_files = await asyncio.to_thread(_list_static_files_sync, static_dir)
 
             explicitly_registered = (
-                static_ui_config is not None
+                static_dir is not None
+                and static_ui_config is not None
                 and _to_bool(static_ui_config.get("enabled"), default=False)
             )
 

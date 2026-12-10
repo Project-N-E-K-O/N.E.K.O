@@ -27,7 +27,7 @@
 - 显式的文本 `OmniOfflineClient` 或音频 `OmniRealtimeClient` 模型会话；
 - 外部 TTS worker 线程及前端 48 kHz PCM 投递；
 - 用于 Memory/Agent 控制的 HTTP client 与主进程拥有的 ZeroMQ socket；
-- 用于记忆持久化和可选 Monitor mirror 的逐角色 cross-server stream。
+- 用于记忆持久化、轮次检查与可选弹幕转发的逐角色 cross-server stream。
 
 相关原生 realtime provider 路径以 24 kHz 输出音频，由会话管理器重采样到 48 kHz。外部 TTS worker 已按应用输出 PCM 契约返回数据。
 

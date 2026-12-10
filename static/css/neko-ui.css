@@ -1,0 +1,2474 @@
+/* =====================================================================
+   N.E.K.O 界面样式库：设计变量 + 通用组件
+   ---------------------------------------------------------------------
+   总纲在 docs/design/ui-overhaul/00-design-language.md。两个主题只换变量，组件不写死颜色：
+     晴窗（日间，:root / [data-theme="light"]）：蓝、白、粉。窗玻璃、照进来的那块天、暖的肉垫。
+     星辉（夜间，[data-theme="dark"]）：紫、金、粉。暗下来的房间、她发出的光、金的星。
+   配色可以再加（登记表和切换在 static/theme-manager.js 的 window.nekoTheme.palettes）：
+     日夜（data-theme）说的是建在哪一种底上，配色（<html data-nk-palette="名字">）说的是这种底上的哪一套颜色。
+     晴窗、星辉是两种底各自的默认配色，就是上面那两组变量；别的配色在默认的上面再盖一组，只写不一样的：
+       建在夜间上的   [data-theme="dark"][data-nk-palette="名字"] { … }
+       建在日间上的   :root:not([data-theme="dark"])[data-nk-palette="名字"] { … }
+     所以 data-nk-palette 缺了、写了不认识的名字、和 data-theme 对不上，看到的都是那种底的默认配色。
+     另登记了一套未启用的黑金（建在夜间上，墨黑、金、粉），可以当加配色的样例。怎么加一套见总纲的「怎么加一套配色」，
+     加完跑 docs/design/ui-overhaul/tools/palette-check.cjs。
+   - 四样东西，写新界面时先分清每一块是哪一样：
+     玻璃  面板、窗口、栏。.nk-glass--sky（晴空 / 夜空）、.nk-glass--ice（冰晶 / 暗玻璃）、.nk-card（卡片），见 3.2 节。
+     点亮  开着、选中、走过的一段、当前所在、本屏最重要的那一个。只有一种画法：background: var(--nk-lit)，
+           上面的字和图标用 var(--nk-on-lit)。细线、图标、文字不用渐变：主色的字用 --nk-primary-ink，主色的细线用 --nk-primary。
+     肉垫  表示「开着」（开关的滑钮上、勾选格里）。滑钮上的那个是粉的（--nk-pink），日夜都是。
+     星    只给「唯一的那一个」（主按钮、当前所在的导航项、几档里选中的那一档）。日间是白的小记号，长在角上的那一颗是粉的；
+           夜间是金的，是主角，大一号。星角（星长在角上）只给有角的东西，不往圆钮上加。
+   - 日间不出现金色。--nk-gold* 这一组只是夜间主色的来源，组件不直接用。
+   - 胶囊只给能拨、能按的东西（开关、滑块、按钮）。一行设置、一个分组都不是胶囊，行与行之间只用细线。
+   - 动效：两个主题是两种动作，不是同一种动作调参数。晴窗是「漫」（光从窗外漫进来：铺过去、浮上来、斜光横穿玻璃，慢、不闪）；
+     星辉是「点」（光从她身上点起来：一下就亮、过曝、金光散开、星迸星芒，余辉慢慢收）。变量在第 1 节，动画在第 8.5 节。
+   - 滚动条：加载了样式库的页面自动换成浮动滚动条（浮在内容上、不占宽度、跟主题走，见「浮动滚动条」那一段）；页面不写自己的滚动条样式。
+   - 组件都挂在 .nk 容器下面；变量 (--nk-*) 是全局的，别处也能用。
+   - 界面文字用系统里的思源系列（没有就回退到系统黑体、宋体），本文件不打包字体。
+   ===================================================================== */
+
+/* ---------- 1. 设计变量 ---------- */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 字体：正文用系统字体，不打包；数字用系统自带的 DIN 类字体 */
+  /* 正文：思源黑体（小字常规、24px 以上的大字才用细体，见下面的 --nk-fw-text）；标题：思源宋体。两者都是 OFL，Windows 11 新版自带 Noto 版本 */
+  --nk-font: "Noto Sans SC", "Source Han Sans SC", "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --nk-font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STZhongsong", "Noto Sans SC", serif;
+  /* 她说的话：等身形象用手写体（悠哉字体），Q 版小人用圆体（寒蝉全圆体）。界面自己的文字两款都不用。
+     组件不直接写这两个变量，用 .nk-voice（见第 9 节后的「她说的话」）。"Neko Chat Hand" 是聊天窗里同一款字体的名字 */
+  --nk-font-voice-hand: "Neko Voice Hand", "Neko Chat Hand", "Yozai", "悠哉字体", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", sans-serif;
+  --nk-font-voice-round: "Neko Voice Round", "寒蝉全圆体", "ChillRoundF", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", sans-serif;
+  /* 字距按语言缩放：中文、日文用宽字距；韩文略收；拉丁和西里尔字母只留一点点。写样式时字距一律乘 --nk-ls */
+  --nk-ls: 1;
+  /* 标题字重也按语言走：中日韩宋体的横画细，400 看着就轻；拉丁、西里尔衬线体同样 400 会显黑，要降一档 */
+  --nk-fw-title: 400;
+  --nk-fw-title-strong: 500;
+  /* 界面正文的字重按字号分：24px 以下的小字用常规，细体只留给 24px 以上的大字。
+     细体的笔画在 1 倍屏上不到一个像素，小字用它实际对比度不及格（日间实测 3.5:1，换常规后 4.5:1） */
+  --nk-fw-text: 400;
+  --nk-fw-thin: 300;
+  --nk-track: calc(var(--nk-ls) * .08em);        /* 正文字距 */
+  --nk-track-wide: calc(var(--nk-ls) * .18em);   /* 标题、标签字距 */
+  --nk-font-num: "Rajdhani", "Bahnschrift", "DIN Alternate", "Barlow", var(--nk-font);   /* Rajdhani 要打包；没有时回退到系统自带的 DIN 类字体 */
+  --nk-font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, Menlo, monospace;
+
+  /* 字号 */
+  /* 字的角色。同一种角色的字，在哪个面板里都是同一套字体、字号、字重、字距。
+     新面板不要自己拼字号字重，用这几个角色：font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); */
+  --nk-type-title: var(--nk-fw-title) var(--nk-fs-xl)/1.25 var(--nk-font-display);   /* 面板标题：一屏一处 */
+  --nk-type-title-track: calc(var(--nk-ls) * .2em);
+  --nk-type-page-title: var(--nk-fw-title) var(--nk-fs-xl)/1.25 var(--nk-font-display); /* 独立页页头标题：常含中英混排，字距比面板标题收紧 */
+  --nk-type-page-title-track: calc(var(--nk-ls) * .06em);
+  --nk-type-row: 500 var(--nk-fs-md)/1.4 var(--nk-font);                              /* 一行设置的名字、列表里的名字、子窗标题 */
+  --nk-type-row-track: calc(var(--nk-ls) * .1em);
+  --nk-type-hint: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);              /* 名字下面的说明 */
+  --nk-type-hint-track: calc(var(--nk-ls) * .04em);
+  --nk-type-note: var(--nk-fw-text) var(--nk-fs-xs)/1.5 var(--nk-font);               /* 最小一档：当前值、状态、时间 */
+  --nk-type-note-track: calc(var(--nk-ls) * .04em);
+  --nk-type-label: var(--nk-fw-text) var(--nk-fs-sm)/1.15 var(--nk-font);             /* 磁贴、标签 */
+  --nk-type-label-track: calc(var(--nk-ls) * .14em);
+  --nk-type-group: 500 var(--nk-fs-sm)/1.2 var(--nk-font);                            /* 分组小标题 */
+  --nk-type-group-track: calc(var(--nk-ls) * .22em);
+  --nk-type-value: 500 var(--nk-fs-sm)/1.2 var(--nk-font-num);                        /* 数值：100%、0dB、15 秒 */
+  /* 「一行设置的名字」那一档字（15px）的大写字高。同一行里比名字小的字用它把自己的盒子垫到和名字一样高（见下面「同一行里的对齐」） */
+  --nk-row-cap: calc(var(--nk-fs-md) * .73);
+  --nk-type-card: var(--nk-fw-title-strong) var(--nk-fs-lg)/1.3 var(--nk-font-display); /* 分组卡的卡头：一组设置的名字 */
+  --nk-type-card-track: calc(var(--nk-ls) * .18em);
+  --nk-fs-xs: 12px;  --nk-fs-sm: 13px;  --nk-fs-md: 15px;
+  --nk-fs-lg: 17px;  --nk-fs-xl: 22px;  --nk-fs-2xl: 30px;  --nk-fs-3xl: 42px;
+
+  /* 间距（4 的倍数） */
+  --nk-s-1: 4px;  --nk-s-2: 8px;  --nk-s-3: 12px;  --nk-s-4: 16px;
+  --nk-s-5: 20px; --nk-s-6: 24px; --nk-s-8: 32px;  --nk-s-10: 40px;
+
+  /* 形状：只有三档圆角 + 胶囊 */
+  --nk-r-ctl: 14px;   /* 小块：缩略图、磁贴悬停的软底、当前所在的导航项 */
+  --nk-r-card: 22px;  /* 卡片、磁贴 */
+  --nk-r-panel: 36px; /* 面板、弹窗 */
+  --nk-r-popup: 28px; /* 贴着她身边圆钮弹出来的小面板：快捷面板、喵宇宙 */
+  --nk-r-pill: 999px; /* 只给能拨、能按的东西：按钮、开关、滑块；还有输入框、角色卡 */
+  --nk-r-mark: 6px;   /* 小记号的框：勾选框 */
+  --nk-r-row: 10px;   /* 一行里的软底：勾选格、下拉的选项、整行可点的行在悬停和聚焦时垫的那一层 */
+  --nk-stroke: 1.5px;
+  --nk-lit-stroke: 3px;   /* 主色画的线最细这么粗：主色只做面，不做细线（见总纲 2.1） */
+
+  /* 动效：晴窗是「漫」。光是从窗外漫进来的：慢、连续、大面积、不闪，没有回弹。（星辉是「点」，写在夜间那一组里。）
+     两个主题是同一批变量名：值不同，挑的动画也不同（--nk-lit-fx 这类变量里放的是动画名）。组件只引用这些变量和 8.5 节的动画名。
+     加一套新配色时不用碰这里：它建在哪种底上，就沿用那种底的动效 */
+  --nk-t-fast: 200ms;  --nk-t-base: 360ms;  --nk-t-slow: 560ms;
+  --nk-ease: cubic-bezier(.45, .05, .25, 1);          /* 两头都缓 */
+  --nk-ease-bounce: cubic-bezier(.45, .05, .25, 1);   /* 名字是旧的：两个主题都不回弹，和 --nk-ease 是同一条曲线，别处引用不用改 */
+  --nk-ease-glint: cubic-bezier(.45, .1, .55, .9);    /* 旧名字，留给还在引用它的地方 */
+  /* 点亮（开着、选中、当前所在）怎么亮起来 */
+  --nk-t-lit: 520ms;           /* 渐变从左铺到右要这么久（开关、勾选格是状态自己的过渡，开和关都走它） */
+  --nk-ease-lit: cubic-bezier(.4, 0, .3, 1);
+  --nk-t-knob: 440ms;          /* 开关的滑钮滑到位 */
+  --nk-lit-fx: nk-wash;        /* 「刚刚被点亮」（NekoUI.flash）时播哪个动画。晴窗 nk-wash：铺过去；星辉 nk-flare：过曝一下、金光散开 */
+  --nk-disc-fx: nk-bloom;      /* 圆的东西（档位的圆、她身边的圆钮）。晴窗 nk-bloom：从中心漫开；星辉 nk-flare */
+  --nk-t-fx: 520ms;            /* 上面两个动画的时长 */
+  --nk-ease-fx: cubic-bezier(.4, 0, .3, 1);
+  --nk-wash-front-a: .65;      /* 铺过去时最前面那道柔光有多亮（星辉是 0：没有这道光） */
+  --nk-wash-front-w: 40px;     /* 那道柔光有多宽 */
+  --nk-flare-gain: 0;          /* 星辉用：亮的那一刻过曝多少（亮度多出来的倍数）。晴窗不闪，是 0 */
+  --nk-flare-ring: 0px;        /* 星辉用：散开的那圈金光散到多远 */
+  --nk-flare-ring-a: 0;        /* 星辉用：那圈金光刚散开时有多浓 */
+  /* 星 */
+  --nk-star-fx: nk-twinkle;    /* 星被点亮的那一刻。晴窗 nk-twinkle：轻轻转四分之一圈；星辉 nk-starburst：迸一下星芒 */
+  --nk-t-glow: 900ms;          /* 星那一下的时长；星辉里也是余辉的时长 */
+  --nk-twinkle-from: -90deg;  --nk-twinkle-scale: 1;  --nk-twinkle-glow: 0px;
+  --nk-spark-fx: none;         /* 星辉用：星旁边散开的小星点（nk-sparks）。晴窗没有 */
+  --nk-spark-reach: 0px;       /* 小星点散到多远 */
+  --nk-star-idle: none;        /* 星辉用：面板标题旁那颗星隔一阵自己闪一下（nk-star-blink）。晴窗的星平时不动 */
+  --nk-t-star-idle: 14s;
+  /* 面板出现 */
+  --nk-rise-shift: 14px;       /* 内容从下面这么远浮上来（星辉不位移，是 0） */
+  --nk-rise-extra: none;       /* 内容出现时叠的第二个动画：晴窗没有；星辉是 nk-ignite（从暗处显出来） */
+  --nk-rise-delay: 0ms;        /* 内容比外壳晚多久出现：星辉里描边先亮，内容随后 */
+  --nk-shell-fx: nk-sheen;     /* 面板的外壳出现时播哪个。晴窗 nk-sheen：一道很宽很淡的斜光横穿整块玻璃；星辉 nk-edge-ignite：描边那一圈先亮起来 */
+  --nk-shell-inset-fx: nk-sheen;   /* 铺满窗口、窗外没有留白时外壳播哪个。晴窗照旧是斜光横穿整块玻璃 */
+  --nk-t-shell: 1300ms;
+  --nk-sheen-a: .55;           /* 那道斜光有多亮（星辉是 0） */
+  --nk-sheen-w: .6;            /* 那道斜光有多宽：占面板宽度的几成 */
+  --nk-title-fx: none;         /* 星辉用：一道细而亮的流光划过标题那一行（nk-streak） */
+  --nk-t-title: 350ms;
+  /* 平时 */
+  --nk-glass-breathe: nk-breathe;   /* 玻璃上的折光图一明一暗。星辉没有折光图，是 none */
+  --nk-t-breathe: 4s;          /* 半个来回（一个来回 8 秒） */
+  --nk-breathe-depth: .3;      /* 最暗的时候，折光图是最浓时的这么多 */
+  --nk-nudge-fx: nk-nudge-wash;        /* 待办主按钮引导：晴窗是「漫」（同源 nk-wash 水平柔光），星辉是「点」（原位暖金柔光呼吸） */
+  --nk-nudge-star-fx: nk-nudge-twinkle; /* 晴窗的星只轻轻转四分之一圈不放大；星辉是 nk-nudge-blink 轻闪星芒 */
+  --nk-t-nudge: 8s;
+  --nk-drop-shift: -8px;       /* 下拉菜单向下垂落距离（从触发框下沿展开，不反向往上飘） */
+  /* 悬停和按下 */
+  --nk-hover: brightness(1.06);            /* 悬停：慢慢变亮一点，不位移。用法 filter: var(--nk-hover) */
+  --nk-hover-ring: 0 0 0 0 transparent;    /* 星辉用：悬停时边缘亮起的一圈金线。用法：写在 box-shadow 的最前面 */
+  --nk-press: .97;             /* 按下缩到这么大，不改圆角 */
+  --nk-press-sm: .92;          /* 32px 以下的小圆钮按下：缩到 .97 看不出来 */
+  --nk-press-glow: 0 0 0 0 transparent;    /* 星辉用：按下时柔光更亮一下。用法同上 */
+  /* 勾选格里的猫爪：她踩了一个爪印（只给勾选格；开关滑钮上的粉肉垫没有这个动作）。只在用户勾上、取消的那一刻播 */
+  --nk-t-paw: 420ms;           /* 猫爪踩下来要多久 */
+  --nk-ease-paw: cubic-bezier(.3, 0, .2, 1);   /* 晴窗：轻轻踩下去，软着陆，不回弹 */
+  --nk-paw-drop: 7px;          /* 从上面多高落下来 */
+  --nk-paw-tilt: -16deg;       /* 落下来时歪多少 */
+  --nk-paw-from: 1.4;          /* 落下来时有多大（落到位是 1） */
+  --nk-paw-sink: .92;          /* 格子被踩得沉下去多少（缩到这么大再回来） */
+  --nk-t-paw-press: 380ms;     /* 格子一沉一回要多久 */
+  --nk-t-paw-lift: 200ms;      /* 取消勾选：猫爪抬起来要多久，比踩下去快 */
+  --nk-paw-fx-delay: 0ms;      /* 格子点亮的那一下晚多久开始：晴窗是同时漫开；星辉等猫爪拍上去的那一刻才过曝 */
+
+  /* 层级 */
+  --nk-z-dock: 100;  --nk-z-popover: 200;  --nk-z-sheet: 300;
+  --nk-z-dialog: 400; --nk-z-toast: 500;
+
+  /* ===== 晴窗（日间）：蓝、白、粉 =====
+     标「美术」的是从美术成品图上量的；标「调」的是为了文字对比度不低于 4.5 在美术的颜色上压深了一点，色相不变。
+     来历见 docs/design/ui-overhaul/00-design-language.md 的 2.3 节 */
+
+  /* 点亮：开着、选中、走过的一段、当前所在、本屏最重要的那一个。只有一种画法：background: var(--nk-lit) */
+  --nk-lit-a: #40c5f1;                     /* 美术：品牌蓝 */
+  --nk-lit-b: #d9b6d8;                     /* 美术：柔粉 */
+  --nk-lit: linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b));
+  --nk-on-lit: #ffffff;                    /* 美术：点亮的东西上的字、图标、星、滑钮都是白 */
+  --nk-on-lit-mark: #ffffff;               /* 勾选格里的肉垫：白，不描边（美术稿是深海军蓝 #1e3450，统一成和点亮上其他记号一样的白）。对比度和点亮上的白字一样只有 2 左右，记为已知的例外 */
+  --nk-on-lit-mark-shadow: #16385e;        /* 白肉垫底下垫的那一点柔和的投影：把白肉垫的边托出来，边上的对比度到 2.4 左右。
+                                              投影的形状在 --nk-paw-shadow-mask 里。肉垫是深色的配色不要投影，给 transparent */
+  --nk-lit-shadow: 0 5px 10px rgb(43 83 119 / .23);   /* 美术：点亮的胶囊、圆钮底下的影子 */
+  --nk-lit-glow: 0 0 0 0 transparent;      /* 晴窗不发光 */
+  --nk-glint: linear-gradient(100deg, transparent 38%, rgb(255 255 255 / .5) 50%, transparent 62%);   /* 一道光的样子。晴窗现在没有地方播它（点亮是铺过去，不是扫光），留给星辉那一组对应 */
+
+  /* 主色（实色）：给细线和字。组件只引用 --nk-primary*，不直接写蓝或金 */
+  --nk-primary: #40c5f1;                   /* 档位走过的一段、焦点光圈 */
+  --nk-primary-ink: #215f97;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按浅底按钮在内容卡、冰晶上的底量到 4.5 以上 */
+  --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
+  --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
+  /* --nk-hover-ink：鼠标移上去时变色的字（行的名字、折叠组的标题、链接行）和跟着它变的小箭头。悬停规则一律写
+     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗在哪块底上都是主色的字 --nk-primary-ink-base：
+     不能落回所在底的 --nk-primary-ink，晴空玻璃把它换成了图标色 #3a86c5，悬停的字反而变浅（对比度 3.18）。
+     规矩：悬停以后的字不能比平时更不显眼，docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
+  --nk-primary-soft: rgb(64 197 241 / .18);
+  --nk-tonal-hover-bg: rgb(64 197 241 / .28);
+  --nk-tonal-active-bg: rgb(64 197 241 / .34);
+  --nk-tonal-hover-ink: var(--nk-ink-ice);
+  --nk-tonal-active-ink: var(--nk-ink-ice);
+  --nk-tonal-hover-filter: none;
+  --nk-tonal-active-filter: none;
+  --nk-on-primary: var(--nk-on-lit);       /* 旧名字：现在点亮的东西上面都用 --nk-on-lit */
+
+  /* 粉和星 */
+  --nk-pink: #f7a1b9;                      /* 肉垫的粉。美术是 #efa5ca（偏紫一点），往暖里挪了一点、略饱和：白滑钮上立得住，不偏红 */
+  --nk-star: #ffffff;                      /* 美术：标题旁、分隔线上的星 */
+  --nk-star-rim: #74b1e7;                  /* 美术：白星外面那一圈淡蓝，浅底上才看得见 */
+  --nk-star-corner: linear-gradient(45deg, #d9b6d8, #efb6d8);   /* 美术：当前导航项角上的星 */
+  --nk-star-scale: 1;                      /* 夜间的星大一号 */
+
+  /* 玻璃和卡片（3.2 节的三个类用的就是这些） */
+  --nk-sky-a: #d0edff;                     /* 美术：晴空上端 */
+  --nk-sky-b: #f9e1f1;                     /* 美术：晴空下端 */
+  --nk-glass-sky: linear-gradient(180deg, var(--nk-sky-a) 20%, var(--nk-sky-b) 90%);
+  --nk-glass-ice: linear-gradient(180deg, #ffffff 0%, #f6f9fc 100%);   /* 美术：内容区上端 #fdfdfd，往下的蓝是折光图带的 */
+  /* 美术给的折光图。地址是相对这个样式文件的（static/css/），不要写成从根开始的 /static/...：不起后端、直接打开的页面里那样找不到图。
+     写在变量里的地址是按「用到它的那个样式文件」算的，所以只在 static/css/ 下的样式文件里用这个变量 */
+  --nk-refract: url("../assets/ui/refract-day.webp");
+  --nk-refract-opacity: .78;               /* 美术：正片叠底 78% */
+  --nk-card: rgb(255 255 255 / .6);        /* 美术：内容卡六成白 */
+  --nk-glass-raise: rgb(255 255 255 / .26);   /* 晴空玻璃上抬起来的小东西（圆钮）的底：美术稿里它和面板几乎一个颜色，靠边和影子立起来 */
+  --nk-card-edge: rgb(62 96 128 / .12);
+  --nk-card-shadow: 0 2.5px 7px rgb(39 69 99 / .17);
+
+  /* 旧界面还在用的面：值跟着新主题走 */
+  --nk-bg: #e3e7f8;
+  --nk-bg-grad: var(--nk-glass-sky);
+  --nk-surface-1: rgb(255 255 255 / .78);       /* 不透明窗口里的半透明面板 */
+  --nk-surface-solid: #ffffff;                  /* 纸面：下拉列表、输入框、滑钮、提示条 */
+  --nk-surface-2: rgb(244 249 253 / .92);       /* 抬起一层：次按钮、标签 */
+  --nk-surface-sunken: rgb(214 230 244 / .6);   /* 凹下去：分段底、大输入框 */
+  --nk-highlight: rgb(255 255 255 / .95);
+
+  /* 线、边、影子 */
+  --nk-line: rgb(108 168 214 / .6);        /* 美术：行与行之间 #8ab9dd */
+  --nk-line-strong: #68aae8;               /* 美术：面板、窗口的描边 */
+  --nk-orb-edge: #8abade;                  /* 美术：她身边圆钮的边 */
+  --nk-shadow-1: 0 3px 6px rgb(43 77 112 / .19);   /* 美术：圆钮的影子 */
+  --nk-shadow-2: 0 14px 36px -14px rgb(43 77 112 / .34);
+  --nk-scrim: rgb(210 232 250 / .55);
+
+  /* 字：冰晶玻璃和卡片上（也是默认值）。晴空玻璃上的字是 --nk-ink-sky 这一组，玻璃的类会自己换 */
+  --nk-ink: #223751;      /* 美术：正文，深海军蓝，不用纯黑 */
+  --nk-ink-2: #49617f;    /* 美术：说明 */
+  --nk-ink-3: #536981;    /* 美术：没选中的档位名、关闭钮、占位 */
+  --nk-ink-ice: #223751;  --nk-ink-ice-2: #49617f;  --nk-ink-ice-3: #536981;   /* 同上三个。玻璃里再放卡片时拿它们换回来 */
+  --nk-ink-sky: #3d6682;                   /* 调：晴空玻璃上的字（美术是 #50778f）。粉的那一头底色更浅，按那一头量到 4.5 以上 */
+  --nk-ink-sky-2: #3f6884;
+  --nk-ink-inverse: #ffffff;
+  /* 控件的边：能操作的东西没点亮时的轮廓（关着的开关、空的勾选框、下拉框、档位上没选中的小圆环、次按钮）。
+     比面板描边深一档，和底色的对比度不低于 3。从提示文字的颜色调出来，日夜跟着走，不是另配的颜色。 */
+  --nk-edge: color-mix(in srgb, var(--nk-ink-3) 80%, transparent);
+  /* 槽：滑条没走过的一段、关着的开关的底 */
+  --nk-groove: color-mix(in srgb, var(--nk-ink-3) 24%, transparent);
+
+  /* 金：日间不出现。这一组只是夜间主色的来源，组件不直接用 */
+  --nk-gold-hi: #fff3cf;  --nk-gold: #ffdf96;  --nk-gold-lo: #f6c566;
+  --nk-gold-edge: #e2ab45;
+  --nk-gold-soft: rgb(255 215 130 / .32);
+  --nk-gold-glow: rgb(240 180 70 / .5);
+  --nk-gold-ink: #7a4f06;
+  --nk-on-gold: #2b3158;
+
+  --nk-ok: #0f7550;      --nk-ok-soft: rgb(31 158 110 / .14);
+  --nk-warn: #8f5606;    --nk-warn-soft: rgb(230 160 40 / .18);
+  --nk-danger: #b02240;  --nk-danger-soft: rgb(214 58 87 / .12);   /* 调：危险按钮的字压在自己的浅底上，按晴空、冰晶、内容卡量到 4.5 以上 */
+  --nk-danger-hover-bg: rgb(214 58 87 / .18);
+  --nk-danger-active-bg: rgb(214 58 87 / .24);
+  --nk-danger-hover-ink: color-mix(in srgb, var(--nk-danger) 80%, var(--nk-ink-ice));
+  --nk-danger-active-ink: color-mix(in srgb, var(--nk-danger) 76%, var(--nk-ink-ice));
+  --nk-danger-hover-filter: none;
+  --nk-danger-active-filter: none;
+  --nk-badge: #ff4d70;
+  /* 状态点（头像角上的小圆点）：在线、等待或离开、离线。日夜同一组 */
+  --nk-dot-ok: #32c777;  --nk-dot-warn: #f4b53d;  --nk-dot-off: #aab4c7;
+  --nk-boost: #f59f3a;            /* 滑块进了增强区（比如音量超过 100%） */
+  --nk-knob: #ffffff;
+  --nk-knob-on: #ffffff;          /* 开着的开关上的滑钮 */
+  /* 旧名字：一张写死颜色的肉垫图。样式库自己的开关已经改成蒙版加 --nk-pink 了；neko-avatar-menu.css 里那个旧开关还在用它，
+     改 --nk-pink 的时候这张图里的颜色要手动跟着改，直到那边也换成蒙版 */
+  --nk-paw-knob: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23f7a1b9'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/svg%3E");
+  --nk-noise: .03;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 动效：星辉是「点」。光是从她身上点起来的：一下就亮，余辉慢慢收；小而亮；有星芒。变量和晴窗那一组一一对应（黑金沿用这一组） */
+  --nk-t-fast: 90ms;  --nk-t-base: 150ms;  --nk-t-slow: 260ms;
+  --nk-ease: cubic-bezier(.1, .8, .2, 1);             /* 起得快，收得慢 */
+  --nk-ease-bounce: cubic-bezier(.1, .8, .2, 1);
+  --nk-ease-glint: cubic-bezier(.3, .5, .5, 1);
+  --nk-t-lit: 90ms;            /* 一下就亮 */
+  --nk-ease-lit: cubic-bezier(.1, .8, .2, 1);
+  --nk-t-knob: 140ms;
+  --nk-lit-fx: nk-flare;       /* 刚刚被点亮：过曝一下，外面一圈金光散开再慢慢收 */
+  --nk-disc-fx: nk-flare;
+  --nk-t-fx: 800ms;            /* 余辉收这么久 */
+  --nk-ease-fx: cubic-bezier(.1, .7, .2, 1);
+  --nk-wash-front-a: 0;        /* 没有铺过去的那道柔光 */
+  --nk-wash-front-w: 40px;
+  --nk-flare-gain: .8;         /* 亮的那一刻亮度多出八成（到 1 整块会白成一片，字看不见） */
+  --nk-flare-ring: 16px;       /* 金光散到 16px 远 */
+  --nk-flare-ring-a: .8;
+  --nk-star-fx: nk-starburst;  /* 星迸一下星芒：放大、四个尖伸长，再落回 */
+  --nk-t-glow: 800ms;
+  --nk-twinkle-from: 0deg;  --nk-twinkle-scale: 1.9;  --nk-twinkle-glow: 8px;
+  --nk-spark-fx: nk-sparks;    /* 带两三颗小星点往外散开消失 */
+  --nk-spark-reach: 15px;
+  --nk-star-idle: nk-star-blink;   /* 标题旁那颗星隔十几秒自己闪一下 */
+  --nk-t-star-idle: 14s;
+  --nk-rise-shift: 0px;        /* 面板出现不位移 */
+  --nk-rise-extra: nk-ignite;  /* 内容从暗处显出来 */
+  --nk-rise-delay: 130ms;      /* 描边先亮，内容随后 */
+  --nk-shell-fx: nk-edge-ignite;   /* 描边那一圈金线先亮起来 */
+  --nk-shell-inset-fx: nk-edge-ignite-inset;   /* 铺满窗口、窗外没有余量时：描边金线亮起并向内散开柔光 */
+  --nk-t-shell: 760ms;
+  --nk-sheen-a: 0;  --nk-sheen-w: .6;
+  --nk-title-fx: nk-streak;    /* 一道细而亮的流光划过标题那一行 */
+  --nk-t-title: 350ms;
+  --nk-glass-breathe: none;    /* 夜里没有折光图 */
+  --nk-t-breathe: 2s;          /* 她身边亮着的圆钮的柔光：一个来回 4 秒 */
+  --nk-breathe-depth: .3;
+  --nk-nudge-fx: nk-nudge-glow;
+  --nk-nudge-star-fx: nk-nudge-blink;
+  --nk-t-nudge: 4s;
+  --nk-drop-shift: -4px;
+  --nk-hover: brightness(1.12);            /* 悬停：亮一档 */
+  --nk-hover-ring: 0 0 0 1.5px color-mix(in srgb, var(--nk-lit-a) 82%, transparent);   /* 边缘亮起一圈金线 */
+  --nk-press: .97;  --nk-press-sm: .92;
+  --nk-press-glow: 0 0 20px color-mix(in srgb, var(--nk-lit-a) 75%, transparent);      /* 按下：柔光更亮一下 */
+  /* 勾选格里的猫爪：啪地按上去，拍上去的那一刻格子过曝、金光散开 */
+  --nk-t-paw: 150ms;
+  --nk-ease-paw: cubic-bezier(.6, 0, .9, .4);   /* 越落越快 */
+  --nk-paw-drop: 4px;  --nk-paw-tilt: -10deg;  --nk-paw-from: 1.7;
+  --nk-paw-sink: .84;  --nk-t-paw-press: 240ms;  --nk-t-paw-lift: 110ms;
+  --nk-paw-fx-delay: 120ms;
+
+  /* ===== 星辉（夜间）：紫、金、粉 =====
+     深靛蓝是暗下来的房间和夜空；金是她发出的光，只落在点亮的东西上，别处留暗；
+     星是金的、是主角；线和数字比白天显一点。 */
+
+  /* 点亮 */
+  --nk-lit-a: #ffd074;                     /* 蜜金 */
+  --nk-lit-b: #f3b3b8;                     /* 粉金：和晴窗一样，渐变的那一头是粉 */
+  --nk-lit: linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b));
+  --nk-on-lit: #1c1a3d;                    /* 深靛 */
+  --nk-on-lit-mark: #1c1a3d;
+  --nk-on-lit-mark-shadow: transparent;    /* 深色的肉垫压在金上，不要投影（黑金沿用） */
+  --nk-lit-shadow: 0 5px 12px rgb(4 6 28 / .5);
+  --nk-lit-glow: 0 0 14px rgb(255 208 116 / .38);   /* 她发出的光：只给点亮的东西 */
+  --nk-glint: linear-gradient(100deg, transparent 44%, rgb(255 252 235 / .95) 50%, transparent 56%);   /* 流光：窄、亮。面板出现时划过标题那一行的就是它（nk-streak） */
+
+  /* 主色 */
+  --nk-primary: #ffd074;
+  --nk-primary-ink: #ffd88a;
+  --nk-primary-ink-base: #ffd88a;
+  --nk-icon: #c9c4ee;
+  /* 悬停时变色的字（见晴窗那一组的说明）：在哪块底上都是金。晴空里 --nk-primary-ink 被换成了图标色，
+     比夜空上平时的字暗，拿它当悬停的字，名字一悬停反而变暗 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
+  --nk-primary-soft: rgb(255 208 116 / .18);
+  --nk-tonal-hover-bg: rgb(255 208 116 / .22);
+  --nk-tonal-active-bg: rgb(255 208 116 / .26);
+  --nk-tonal-hover-ink: initial;
+  --nk-tonal-active-ink: initial;
+  --nk-tonal-hover-filter: var(--nk-hover);
+  --nk-tonal-active-filter: var(--nk-hover);
+  --nk-on-primary: var(--nk-on-lit);
+
+  /* 粉和星 */
+  --nk-pink: #ffa9bf;                      /* 和日间同一个色相，提亮：在深靛的滑钮上是亮的 */
+  --nk-star: #ffd074;
+  --nk-star-rim: rgb(255 208 116 / .55);   /* 夜间是星自己的一点光 */
+  --nk-star-corner: linear-gradient(45deg, #ffd074, #fff0c4);   /* 金，尖上更亮 */
+  --nk-star-scale: 1.2;
+
+  /* 玻璃和卡片 */
+  --nk-sky-a: #1d1c48;                     /* 夜空：深靛到紫 */
+  --nk-sky-b: #2c2259;
+  --nk-glass-sky: linear-gradient(180deg, var(--nk-sky-a) 20%, var(--nk-sky-b) 90%);
+  --nk-glass-ice: linear-gradient(180deg, #17163b 0%, #111029 100%);   /* 暗玻璃 */
+  --nk-refract: none;                      /* 夜里没有阳光折进来 */
+  --nk-refract-opacity: 0;
+  --nk-card: rgb(255 255 255 / .045);
+  --nk-glass-raise: rgb(255 255 255 / .05);
+  --nk-card-edge: rgb(190 186 255 / .16);
+  --nk-card-shadow: 0 0 0 0 transparent;
+
+  /* 旧界面还在用的面 */
+  --nk-bg: #111029;
+  --nk-bg-grad: var(--nk-glass-sky);
+  --nk-surface-1: rgb(34 32 78 / .72);
+  --nk-surface-solid: #1d1c45;
+  --nk-surface-2: rgb(255 255 255 / .06);
+  --nk-surface-sunken: rgb(6 6 24 / .45);
+  --nk-highlight: rgb(255 255 255 / .08);
+
+  /* 线、边、影子：线比白天显一点，像暗玻璃上浮出来的星图 */
+  --nk-line: rgb(190 186 255 / .3);
+  --nk-line-strong: rgb(190 186 255 / .55);
+  --nk-orb-edge: rgb(190 186 255 / .5);
+  --nk-shadow-1: 0 3px 8px rgb(4 6 28 / .5);
+  --nk-shadow-2: 0 16px 40px -14px rgb(4 6 28 / .7);
+  --nk-scrim: rgb(8 8 26 / .62);
+
+  /* 字 */
+  --nk-ink: #eeeafa;
+  --nk-ink-2: #c4bedf;
+  --nk-ink-3: #b9b1d2;
+  --nk-ink-ice: #eeeafa;  --nk-ink-ice-2: #c4bedf;  --nk-ink-ice-3: #b9b1d2;
+  --nk-ink-sky: #eeeafa;
+  --nk-ink-sky-2: #c4bedf;
+  --nk-ink-inverse: #1c1a3d;
+  --nk-edge: color-mix(in srgb, var(--nk-ink-3) 80%, transparent);
+  --nk-groove: color-mix(in srgb, var(--nk-ink-3) 24%, transparent);
+
+  /* 金：夜间主色的来源 */
+  --nk-gold-hi: #fff0c4;  --nk-gold: #ffd074;  --nk-gold-lo: #e9b85c;
+  --nk-gold-edge: #f4cf80;
+  --nk-gold-soft: rgb(255 208 116 / .2);
+  --nk-gold-glow: rgb(255 208 116 / .45);
+  --nk-gold-ink: #ffd88a;
+  --nk-on-gold: #1c1a3d;
+
+  --nk-ok: #7ee2b4;      --nk-ok-soft: rgb(126 226 180 / .16);
+  --nk-warn: #ffd07e;    --nk-warn-soft: rgb(255 208 126 / .16);
+  --nk-danger: #ff97a9;  --nk-danger-soft: rgb(255 143 163 / .16);
+  --nk-danger-hover-bg: rgb(255 143 163 / .18);
+  --nk-danger-active-bg: rgb(255 143 163 / .20);
+  --nk-danger-hover-ink: var(--nk-danger);
+  --nk-danger-active-ink: var(--nk-danger);
+  --nk-danger-hover-filter: var(--nk-hover);
+  --nk-danger-active-filter: var(--nk-hover);
+  --nk-badge: #ff5f7e;
+  --nk-boost: #ffb85c;
+  --nk-knob: #dcd9f5;
+  --nk-knob-on: #1c1a3d;           /* 金色的槽上放白滑钮看不清：滑钮是深靛的，上面的肉垫是粉的 */
+  --nk-paw-knob: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ffa9bf'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/svg%3E");
+  --nk-noise: .05;
+}
+
+/* ===== 黑金（夜间的另一套配色）：墨黑、金、粉 =====
+   未启用的样例配色。结构、控件、动效都和星辉一样，只换下面这些颜色。
+   用法：<html data-theme="dark" data-nk-palette="blackgold">（两个属性要在同一个元素上）。它登记在 static/theme-manager.js 里，
+   未启用（released: false）：设置里不列，window.nekoTheme.palettes.set('blackgold') 能切到它。
+   - 黑不是纯黑：带一点暖的墨黑，两档。贴着她的小面板和导航栏那一种略亮、略暖（--nk-sky-*），内容区更深（--nk-glass-ice）。
+   - 金只落在点亮的东西上：亮金到琥珀金，上面的字是近黑。别处留暗。柔光比星辉收一点，黑底上金本身已经很亮。
+   - 线是带金的发丝线，像黑漆上描的金线：面板和卡片的边显一点，行与行之间的线淡，免得满屏金线。
+   - 字是暖白，次要文字是暖灰；晴空那一种玻璃上的图标是香槟色（淡、不发光），不和点亮的金抢。
+   - 肉垫还是粉的（暖的记号在哪个主题都是粉），往暖里靠了一点，和金放在一起不冲。
+   带引用的变量在这里重写一遍，这样把两个属性挂在某个子元素上也成立。 */
+[data-theme="dark"][data-nk-palette="blackgold"] {
+  /* 点亮 */
+  --nk-lit-a: #ffe3a0;                     /* 亮金 */
+  --nk-lit-b: #e8a43c;                     /* 琥珀金 */
+  --nk-lit: linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b));
+  --nk-on-lit: #1a1409;                    /* 近黑，带一点暖 */
+  --nk-on-lit-mark: #1a1409;
+  --nk-lit-shadow: 0 5px 12px rgb(0 0 0 / .55);
+  --nk-lit-glow: 0 0 12px rgb(255 200 96 / .28);   /* 比星辉收一点 */
+  --nk-glint: linear-gradient(100deg, transparent 44%, rgb(255 250 232 / .95) 50%, transparent 56%);
+  --nk-hover-ring: 0 0 0 1.5px color-mix(in srgb, var(--nk-lit-a) 82%, transparent);   /* 动效沿用星辉；这两项引用了点亮的颜色，跟着重写 */
+  --nk-press-glow: 0 0 20px color-mix(in srgb, var(--nk-lit-a) 75%, transparent);
+
+  /* 主色 */
+  --nk-primary: #f0c062;
+  --nk-primary-ink: #f5d488;
+  --nk-primary-ink-base: #f5d488;
+  --nk-hover-ink: var(--nk-primary-ink-base);   /* 引用了主色的字，跟着重写 */
+  --nk-icon: #d6c8a6;                      /* 香槟色：晴空那一种玻璃上的图标 */
+  --nk-primary-soft: rgb(240 192 98 / .16);
+  --nk-tonal-hover-bg: rgb(240 192 98 / .22);
+  --nk-tonal-active-bg: rgb(240 192 98 / .26);
+  --nk-on-primary: var(--nk-on-lit);
+
+  /* 粉和星 */
+  --nk-pink: #ffb0b4;
+  --nk-star: #ffd980;
+  --nk-star-rim: rgb(255 214 128 / .5);
+  --nk-star-corner: linear-gradient(45deg, #eeb347, #fff3c8);
+  --nk-star-scale: 1.2;
+
+  /* 玻璃和卡片 */
+  --nk-sky-a: #1b1916;                     /* 墨黑，略亮、略暖 */
+  --nk-sky-b: #241f18;                     /* 往下再暖一点（暖得多了会发褐，像泥） */
+  --nk-glass-sky: linear-gradient(180deg, var(--nk-sky-a) 20%, var(--nk-sky-b) 90%);
+  --nk-glass-ice: linear-gradient(180deg, #131211 0%, #0d0c0b 100%);   /* 更深的一档 */
+  --nk-refract: none;
+  --nk-refract-opacity: 0;
+  --nk-card: rgb(255 240 210 / .04);       /* 极淡的一层提亮 */
+  --nk-glass-raise: rgb(255 240 210 / .05);
+  --nk-card-edge: rgb(230 196 124 / .2);   /* 一圈带金的发丝线 */
+  --nk-card-shadow: 0 0 0 0 transparent;
+
+  /* 旧界面还在用的面 */
+  --nk-bg: #0d0c0b;
+  --nk-bg-grad: var(--nk-glass-sky);
+  --nk-surface-1: rgb(40 34 26 / .72);
+  --nk-surface-solid: #1b1916;
+  --nk-surface-2: rgb(255 240 210 / .06);
+  --nk-surface-sunken: rgb(0 0 0 / .45);
+  --nk-highlight: rgb(255 240 210 / .08);
+
+  /* 线、边、影子 */
+  --nk-line: rgb(222 200 158 / .2);        /* 行与行之间：淡 */
+  --nk-line-strong: rgb(232 196 120 / .55);   /* 面板、窗口的描边：金线 */
+  --nk-orb-edge: rgb(232 196 120 / .5);
+  --nk-shadow-1: 0 3px 8px rgb(0 0 0 / .55);
+  --nk-shadow-2: 0 16px 40px -14px rgb(0 0 0 / .75);
+  --nk-scrim: rgb(5 4 3 / .66);
+
+  /* 字：暖白、暖灰 */
+  --nk-ink: #f3eee4;
+  --nk-ink-2: #c9c0b0;
+  --nk-ink-3: #b5ab99;
+  --nk-ink-ice: #f3eee4;  --nk-ink-ice-2: #c9c0b0;  --nk-ink-ice-3: #b5ab99;
+  --nk-ink-sky: #f3eee4;
+  --nk-ink-sky-2: #c9c0b0;
+  --nk-ink-inverse: #1a1409;
+  --nk-edge: color-mix(in srgb, var(--nk-ink-3) 80%, transparent);
+  --nk-groove: color-mix(in srgb, var(--nk-ink-3) 24%, transparent);
+
+  /* 金 */
+  --nk-gold-hi: #fff3c8;  --nk-gold: #f5cf74;  --nk-gold-lo: #d99a38;
+  --nk-gold-edge: #edc46a;
+  --nk-gold-soft: rgb(245 207 116 / .18);
+  --nk-gold-glow: rgb(245 207 116 / .4);
+  --nk-gold-ink: #f5d488;
+  --nk-on-gold: #1a1409;
+
+  /* 状态色：警告和增强区往橙里挪，不和点亮的金混 */
+  --nk-ok: #86dcae;      --nk-ok-soft: rgb(134 220 174 / .16);
+  --nk-warn: #ffb46a;    --nk-warn-soft: rgb(255 180 106 / .16);
+  --nk-danger: #ff9a90;  --nk-danger-soft: rgb(255 154 144 / .16);
+  --nk-danger-hover-bg: rgb(255 154 144 / .18);
+  --nk-danger-active-bg: rgb(255 154 144 / .20);
+  --nk-danger-hover-ink: var(--nk-danger);
+  --nk-danger-active-ink: var(--nk-danger);
+  --nk-badge: #ff5f6e;
+  --nk-boost: #ff9a4a;
+  --nk-knob: #d8d0c2;
+  --nk-knob-on: #1a1409;           /* 金色的槽上的滑钮是近黑的，上面的肉垫是粉的 */
+  --nk-paw-knob: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ffb0b4'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/svg%3E");
+}
+
+/* ---------- 2. 基础 ---------- */
+/* 仅限独立页与 .nk 折叠组件开启关键字尺寸插值，避免影响 index.html / chat.html 的全局行为 */
+body.nk-standalone-page,
+.nk details {
+  interpolate-size: allow-keywords;
+}
+.nk, .nk * , .nk *::before, .nk *::after { box-sizing: border-box; }
+.nk {
+  margin: 0;
+  font: 400 var(--nk-fs-md)/1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  color: var(--nk-ink);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+/* 重置用 :where()，优先级为 0，任何组件类都能盖过它 */
+:where(.nk) :where(button, input, select, textarea) { font: inherit; color: inherit; }
+:where(.nk) :where(button) { background: none; border: 0; padding: 0; cursor: pointer; }
+:where(.nk) :where(a) { color: var(--nk-primary-ink); text-decoration: none; }
+:where(.nk) :where(a):hover { text-decoration: underline; }
+/* 焦点框只画轮廓，不改元素自己的圆角（轮廓会跟着元素的圆角走） */
+.nk :focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
+/* 夜间主题有一条针对所有可聚焦元素的全局规则（dark-mode.css），把键盘焦点框画成天蓝。
+   星辉的面板和组件里，焦点框跟着主色走（夜间是金）。 */
+/* 选择器前面的 :root 是为了盖过那条全局规则（它对带 tabindex 的元素写得很重） */
+:root[data-theme="dark"] :is(.nk, .nk-orbs-host, [data-neko-sidepanel], .neko-social-hub-panel, .neko-social-hub-presence-menu) :focus-visible,
+:root[data-theme="dark"] :is(.nk-switch, .nk-slider, .nk-mutebtn, .nk-btn, .nk-winbtn, .nk-iconbtn):focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+/* 组件可以用在没套 .nk 的旧页面里：按钮类组件自己带一份基础重置（:where 优先级为 0，组件自己的规则都能盖过它） */
+:where(.nk-btn, .nk-iconbtn, .nk-tile, .nk-winbtn, .nk-rail__item, .nk-seg > button, .nk-tabs > button, button.nk-card) {
+  box-sizing: border-box; margin: 0; padding: 0; border: 0; background: none;
+  font-family: var(--nk-font); color: inherit; cursor: pointer;
+}
+.nk-num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums lining-nums; letter-spacing: calc(var(--nk-ls, 1) * .01em); }
+.nk-mono { font-family: var(--nk-font-mono); font-size: .93em; }
+.nk-muted { color: var(--nk-ink-2); }
+.nk-faint { color: var(--nk-ink-3); }
+.nk-icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.nk-icon--sm { width: 16px; height: 16px; }
+.nk-icon--lg { width: 26px; height: 26px; }
+.nk-icon--xl { width: 34px; height: 34px; stroke-width: 1.35; }
+
+/* 页面底：不透明窗口自己画星空 / 晴空 */
+.nk-page { min-height: 100vh; background: var(--nk-bg-grad), var(--nk-bg); background-attachment: fixed; }
+
+/* 四芒星：只用来标「选中」「重要」和标题。
+   当记号用的星（标题旁、分隔线上、标签里，或者自己加 nk-star--mark）：日间是白的，外面一圈淡蓝的边，浅底上才看得见；
+   夜间是金的，大一号，带一点自己的光。 */
+.nk-star--mark, .nk-tag .nk-star, .nk-divider .nk-star, .nk-titlebar__title .nk-star {
+  color: var(--nk-star); scale: var(--nk-star-scale);
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+}
+/* 面板标题旁的那一颗：星辉里隔十几秒自己闪一下（--nk-star-idle 是 nk-star-blink），晴窗里不动（none）。
+   一屏只有这一颗会自己动；别的地方想要同样的星，加 nk-star--idle。分开写，不用简写：名字可能是 none */
+.nk-titlebar__title .nk-star, .nk-star--idle {
+  animation-name: var(--nk-star-idle, none); animation-duration: var(--nk-t-star-idle, 14s);
+  animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-delay: 2.5s;
+}
+.nk-star {
+  display: inline-block; width: 1em; height: 1em; flex: none; background: currentColor;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+:root {
+  /* 肉垫：当蒙版用，颜色由用它的元素自己定 */
+  --nk-paw-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/svg%3E");
+  /* 肉垫的投影：同一个肉垫，自带模糊、往下偏一点、粗一圈、六成浓。当蒙版用，颜色是 --nk-on-lit-mark-shadow。
+     给镂出来的记号加影子只能这样垫一层：filter: drop-shadow 先于蒙版，影子会被整个裁掉 */
+  --nk-paw-shadow-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cfilter id='b' x='-50%25' y='-50%25' width='200%25' height='200%25'%3E%3CfeGaussianBlur stdDeviation='1.1'/%3E%3C/filter%3E%3Cg filter='url(%23b)' transform='translate(0 0.7)' fill='%23000' stroke='%23000' stroke-width='2.2' fill-opacity='0.62' stroke-opacity='0.62'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
+  --nk-caret-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");   /* 下拉框右边的小箭头 */
+}
+:root { --nk-star-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.7 6.9 17.1 11.3 24 12C17.1 12.7 12.7 17.1 12 24C11.3 17.1 6.9 12.7 0 12C6.9 11.3 11.3 6.9 12 0Z'/%3E%3C/svg%3E"); }
+
+/* ---------- 3. 面板 ---------- */
+.nk-panel {
+  position: relative;
+  background: var(--nk-surface-1);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-panel);
+  box-shadow: var(--nk-shadow-2), inset 0 1px 0 var(--nk-highlight);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+          backdrop-filter: blur(18px) saturate(140%);
+}
+/* 透明窗口（桌宠、聊天条、任务小窗）用：不做背景模糊，靠高不透明度保证可读 */
+.nk-panel--solid {
+  background: var(--nk-surface-solid);
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.nk-panel__body { padding: var(--nk-s-5); }
+/* 细噪点：消除大面积渐变的色带，顺带加一点材质 */
+.nk-tex { isolation: isolate; }
+.nk-tex::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1; pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: var(--nk-noise); mix-blend-mode: overlay;
+}
+
+/* ---------- 3.2 玻璃和卡片 ----------
+   写新界面先分块：哪块是晴空、哪块是冰晶、哪些是卡片（总纲「规范」2.1 和「模板」4.1）。
+   .nk-glass--sky   晴空（夜间是夜空）：上蓝下粉的渐变。贴着她的小面板整块用它；设置窗口只有左边的导航栏用它。
+                    上面的字自动换成蓝灰的一组（--nk-ink-sky），主色的图标换成 --nk-icon。
+   .nk-glass--ice   冰晶（夜间是暗玻璃）：银白。内容区用它，上面的字是深海军蓝。
+   .nk-card         卡片：六成白，托着一组内容（第 6 节；分组卡 .nk-groupcard 是同一种材质）。
+   折光图画在玻璃自己的 ::before 上（正片叠底），玻璃 isolation: isolate，内容都在折光图上面。
+   桌面端的窗口是透明的、模糊不到桌面，所以玻璃是画出来的（不透明的渐变加折光图），不用 backdrop-filter。
+   一块面板最多一种晴空。玻璃里再放冰晶或卡片时，里面那块的字跟着它自己走。
+   .nk-glass--breathe  折光图一明一暗，像晒太阳时的呼吸（nk-breathe，一个来回 8 秒）。一屏只给一块玻璃加；夜间没有折光图，不动。
+   .nk-shell-enter     面板的外壳出现时的那一下（见 8.5 节）：晴窗是一道斜光横穿整块玻璃，星辉是描边亮起来。 */
+.nk-glass--sky, .nk-glass--ice { position: relative; isolation: isolate; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--nk-ink); }
+.nk-glass--sky {
+  background: var(--nk-glass-sky);
+  --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2);
+  --nk-primary-ink: var(--nk-icon);
+  --nk-tonal-ink: var(--nk-ink-sky);
+  --nk-surface-1: var(--nk-glass-raise);
+  --nk-ears-fill: var(--nk-sky-a); --nk-scrollhint-bg: var(--nk-sky-b);
+}
+.nk-glass--ice, .nk-card, .nk-groupcard {
+  --nk-ink: var(--nk-ink-ice); --nk-ink-2: var(--nk-ink-ice-2); --nk-ink-3: var(--nk-ink-ice-3);
+  --nk-primary-ink: var(--nk-primary-ink-base);
+  --nk-tonal-ink: var(--nk-primary-ink-base);
+}
+.nk-glass--ice { background: var(--nk-glass-ice); }
+.nk-glass--sky::before, .nk-glass--ice::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
+  background: var(--nk-refract) center / cover no-repeat;
+  mix-blend-mode: multiply; opacity: var(--nk-refract-opacity);
+}
+.nk-glass--breathe::before {
+  --nk-breathe-lo: calc(var(--nk-refract-opacity) * var(--nk-breathe-depth, .3)); --nk-breathe-hi: var(--nk-refract-opacity);
+  animation-name: var(--nk-glass-breathe, nk-breathe); animation-duration: var(--nk-t-breathe);
+  animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate-reverse;   /* 从最浓的时候开始往下走：一挂上不会先跳一下 */
+}
+
+/* 分区标签（主美稿里的「角色信息」「皮肤切换」） */
+.nk-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 14px;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: var(--nk-track-wide); text-indent: calc(var(--nk-ls, 1) * .1em);
+}
+.nk-tag .nk-star { width: 10px; height: 10px; }
+
+/* 标题 */
+.nk-h1 { margin: 0; font: var(--nk-fw-thin) var(--nk-fs-3xl)/1.2 var(--nk-font-display); letter-spacing: var(--nk-track-wide); }
+.nk-h2 { margin: 0; font: var(--nk-fw-title-strong) var(--nk-fs-xl)/1.3 var(--nk-font-display); letter-spacing: var(--nk-track-wide); }
+.nk-h3 { margin: 0; font: 500 var(--nk-fs-lg)/1.35 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .12em); }
+.nk-eyebrow { font: 600 var(--nk-fs-xs)/1 var(--nk-font-num); letter-spacing: calc(var(--nk-ls, 1) * .18em); text-transform: uppercase; color: var(--nk-ink-3); }
+
+/* 带星分隔线 */
+.nk-divider { display: flex; align-items: center; gap: 10px; color: var(--nk-line-strong); margin: var(--nk-s-4) 0; }
+.nk-divider::before, .nk-divider::after { content: ""; flex: 1; height: 1px; background: currentColor; }
+.nk-divider::before { -webkit-mask: linear-gradient(90deg, transparent, #000); mask: linear-gradient(90deg, transparent, #000); }
+.nk-divider::after  { -webkit-mask: linear-gradient(270deg, transparent, #000); mask: linear-gradient(270deg, transparent, #000); }
+.nk-divider .nk-star { width: 10px; height: 10px; }
+
+/* 猫耳：面板、窗口顶边上的一对小耳朵。用 NekoUI.createEars() 建，放进面板里（面板要 position: relative，而且自己不能裁切）。
+   耳朵的底色和描边跟着面板走：--nk-ears-fill、--nk-ears-line */
+.nk-ears { position: absolute; top: -15.5px; left: 34px; width: 60px; height: 18px; overflow: visible; pointer-events: none; }
+.nk-ears__ear { fill: var(--nk-ears-fill, var(--nk-surface-solid)); stroke: var(--nk-ears-line, var(--nk-line-strong)); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.nk-ears__inner { fill: var(--nk-primary-soft); }
+
+/* ---------- 3.5 星角 ---------- */
+/* 点亮的那一块（本屏的主按钮、当前所在的导航项）：右上角不倒圆角，从角上长出一颗四芒星，星和这一块连成一个轮廓。
+   星的颜色是 --nk-star-corner：晴窗是粉的（这一块的渐变到右上角正好是粉），星辉从粉金长到亮金。
+   只给有角的东西，圆钮不用。
+   用法：加类 nk-starcorner（主按钮自带）。星的半径是 --nk-starcorner-size（默认 9px）；元素有描边时把描边宽度写进
+   --nk-starcorner-inset，星心才落在外轮廓的顶点上。星伸到盒子外面：外面的容器要是会裁切（能滚动的列），得留出这么多内边距。
+   星平时不动；这一块「刚刚被点亮」的那一刻（NekoUI.flash）动一下：nk-twinkle。 */
+/* 右上角不倒圆角写成 !important：这是一个加在别的组件上的工具类，那些组件自己都定了圆角（按钮是胶囊），不压过去星就落在圆角外面 */
+:root :is(.nk-starcorner, .nk-btn--primary) { position: relative; border-top-right-radius: 0 !important; }
+:root :is(.nk-starcorner, .nk-btn--primary)::after {
+  content: ""; position: absolute; z-index: 1; pointer-events: none;
+  top: calc(var(--nk-starcorner-size, 9px) * -1 - var(--nk-starcorner-inset, 0px));
+  right: calc(var(--nk-starcorner-size, 9px) * -1 - var(--nk-starcorner-inset, 0px));
+  width: calc(var(--nk-starcorner-size, 9px) * 2); height: calc(var(--nk-starcorner-size, 9px) * 2);
+  background: var(--nk-starcorner-color, var(--nk-star-corner));
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
+  scale: var(--nk-star-scale);
+}
+/* 这一块刚刚被点亮：星动一下（晴窗转四分之一圈，星辉迸一下星芒）；星辉里星旁边再散开三颗小星点，画在 ::before 上 */
+:root :is(.nk-starcorner, .nk-btn--primary).is-just-lit::after { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both; }
+:root :is(.nk-starcorner, .nk-btn--primary).is-just-lit::before {
+  content: ""; position: absolute; z-index: 1; pointer-events: none; width: 44px; height: 44px;
+  top: calc(-22px - var(--nk-starcorner-inset, 0px)); right: calc(-22px - var(--nk-starcorner-inset, 0px));
+  background: var(--nk-star);
+  opacity: calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)));
+  --nk-spark-at: calc(5px + var(--nk-spark) * var(--nk-spark-reach));
+  -webkit-mask:
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.8) calc(50% + var(--nk-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * .7) calc(50% + var(--nk-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.5) calc(50% + var(--nk-spark-at) * -.86) / 6px 6px no-repeat;
+  mask:
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.8) calc(50% + var(--nk-spark-at) * .6) / 7px 7px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * .7) calc(50% + var(--nk-spark-at) * .7) / 5px 5px no-repeat,
+    var(--nk-star-mask) calc(50% + var(--nk-spark-at) * -.5) calc(50% + var(--nk-spark-at) * -.86) / 6px 6px no-repeat;
+  animation-name: var(--nk-spark-fx, none); animation-duration: var(--nk-t-glow);
+  animation-timing-function: cubic-bezier(.1, .7, .3, 1); animation-fill-mode: both;
+}
+@keyframes nk-starcorner-in { from { opacity: 0; } }   /* 旧名字，留给还在引用它的地方 */
+
+/* ---------- 4. 按钮 ---------- */
+:root .nk-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 40px; padding: 0 20px;
+  --nk-btn-r: 20px;   /* 高度的一半，就是胶囊 */
+  border-radius: var(--nk-btn-r);
+  border: var(--nk-stroke) solid transparent;
+  font: 500 var(--nk-fs-md)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .12em); text-indent: calc(var(--nk-ls, 1) * .06em);
+  white-space: nowrap; user-select: none;
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), border-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-base);
+}
+:root .nk-btn > span { text-box: trim-both cap alphabetic; }   /* 按钮里图标和字并排：见「同一行里的对齐」 */
+/* 悬停：变亮一点，不位移（夜间是边和字亮一档）。按下：缩到 --nk-press，不改圆角 */
+:root .nk-btn:hover { filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
+:root .nk-btn:active { transform: scale(var(--nk-press)); }
+:root .nk-btn--sm:active { transform: scale(var(--nk-press-sm)); }
+:root .nk-btn--primary:hover { box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .nk-btn--primary:active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .nk-btn[disabled] { opacity: .45; pointer-events: none; }
+:root .nk-btn--primary.is-just-lit[disabled] { opacity: 1; }
+:root .nk-btn--sm { height: 32px; padding: 0 14px; font-size: var(--nk-fs-sm); --nk-btn-r: 16px; }
+:root .nk-btn--lg { height: 48px; padding: 0 28px; font-size: var(--nk-fs-lg); --nk-btn-r: 24px; }
+:root .nk-btn--block { display: flex; width: 100%; }
+/* 主按钮：一屏只放一个。点亮的底、上面是 --nk-on-lit，右上角带星角（见 3.5） */
+:root .nk-btn--primary {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit) border-box;
+  border-color: transparent;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  --nk-starcorner-inset: var(--nk-stroke);
+}
+/* 次要按钮的字在哪儿都是主色的字（--nk-primary-ink-base）：晴空玻璃把 --nk-primary-ink 换成了图标色，图标只要 3:1，字要 4.5；一种控件一个样子 */
+:root .nk-btn--secondary {
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-surface-2);
+  border-color: var(--nk-edge);
+}
+/* 每一行都有的主要动作（列表里的「邀请」「同意」）：主色的浅底，不描边（主色不做细线）。比次要按钮醒目，又不和主按钮抢。
+   字按所在的底取 --nk-tonal-ink：卡片、冰晶上是主色的字；直接压在晴空上是晴空正文的字（主色的字在那层浅底上不到 4.5），按钮靠浅底认 */
+:root .nk-btn--tonal {
+  color: var(--nk-tonal-ink, var(--nk-primary-ink));
+  background: var(--nk-primary-soft);
+}
+:root .nk-btn--tonal:hover {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-tonal-ink, var(--nk-primary-ink)));
+  filter: var(--nk-tonal-hover-filter, var(--nk-hover));
+}
+:root .nk-btn--tonal:active {
+  background: var(--nk-tonal-active-bg);
+  color: var(--nk-tonal-active-ink, var(--nk-tonal-ink, var(--nk-primary-ink)));
+  filter: var(--nk-tonal-active-filter, var(--nk-hover));
+}
+:root .nk-btn--ghost { color: var(--nk-ink-2); }
+:root .nk-btn--ghost:hover { background: var(--nk-primary-soft); filter: none; box-shadow: none; }
+:root .nk-btn--danger { color: var(--nk-danger); background: var(--nk-danger-soft); border-color: transparent; }
+:root .nk-btn--danger:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+}
+:root .nk-btn--danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
+}
+/* 禁用的主按钮不点亮：点亮是「开着、可用、本屏最重要的那一个」，点不了的东西不该亮着。和禁用的次要按钮一个样子
+   （抬起一层的底、细边、主色的字、整颗 .45），角上没有星，右上角恢复圆角。正在执行中的（刚被点亮、aria-busy、is-loading）不算，保持点亮。
+   选择器带 :root：要压过上面右上角直角的 !important，夜间还要压过 dark-mode.css 里给所有按钮的规则 */
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading) {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+  box-shadow: none;
+  border-top-right-radius: var(--nk-btn-r) !important;
+}
+:root .nk-btn--primary[disabled]:not(.is-just-lit):not([aria-busy="true"]):not(.is-loading)::after { display: none; }
+
+/* 圆形图标按钮 */
+:root .nk-iconbtn {
+  position: relative; display: grid; place-items: center;
+  width: 44px; height: 44px; border-radius: 50%;
+  color: var(--nk-primary-ink);
+  background: var(--nk-surface-1);
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+  box-shadow: var(--nk-shadow-1);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), color var(--nk-t-base), border-color var(--nk-t-base), box-shadow var(--nk-t-base);
+}
+:root .nk-iconbtn:hover { background: var(--nk-surface-2); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), var(--nk-shadow-1); }
+:root .nk-iconbtn:is([aria-pressed="true"], [aria-selected="true"], .is-live):hover { box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .nk-iconbtn:is([aria-pressed="true"], [aria-selected="true"], .is-live):active { box-shadow: var(--nk-press-glow), var(--nk-lit-shadow), var(--nk-lit-glow); }
+:root .nk-iconbtn:active { transform: scale(var(--nk-press)); }
+:root .nk-iconbtn--sm { width: 32px; height: 32px; }
+:root .nk-iconbtn--sm:active { transform: scale(var(--nk-press-sm)); }
+:root .nk-iconbtn--lg { width: 56px; height: 56px; }
+:root .nk-iconbtn--solid { background: var(--nk-surface-solid); }
+/* 按下去了、选中了、正在进行（例如通话中）：点亮 */
+:root .nk-iconbtn[aria-pressed="true"],
+:root .nk-iconbtn[aria-selected="true"],
+:root .nk-iconbtn.is-live {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit) border-box;
+  border-color: transparent;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* 红点 */
+.nk-badge { position: relative; }
+.nk-badge::after {
+  content: ""; position: absolute; top: 1px; right: 1px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--nk-badge); box-shadow: 0 0 0 2px var(--nk-surface-solid);
+}
+
+/* ---------- 5. 表单控件 ---------- */
+/* 开关：开着 = 点亮（蓝到粉的渐变），白色的滑钮上有一个粉色的小肉垫（肉垫 = 开着，颜色是 --nk-pink）。就是一个 <input type="checkbox" class="nk-switch">，用 NekoUI.createSwitch() 建。
+   全产品只有这一种开关；尺寸 56×26，别处不要再手搭。它和滑块、按钮是仅有的三种胶囊。
+   不要把卡里普通的开 / 关换成 24px 的肉垫记号：看上去能点的范围只有记号那么大。
+   开关是设置里大家都认识的控件，不要拿自创的记号替换它；肉垫记号只用在本来就是「多选清单」的地方（话题）。
+   底是三层：最上面是「铺过去」时最前面的那道柔光（只有晴窗看得见）；中间是点亮的渐变，宽度跟着 --nk-wash 走
+   （关着是 0，开着是 1；它是登记过的变量，能做过渡：拨开时渐变从左边铺过来，关上时收回去。这是状态自己的过渡，程序设值也走它）；最下面是槽。
+   晴窗：铺过来要 --nk-t-lit（半秒），滑钮慢慢滑到位。星辉：一下就亮；用户拨开的那一刻（is-just-lit）过曝一下、外面一圈金光散开再收。 */
+:root input[type="checkbox"].nk-switch {
+  appearance: none; -webkit-appearance: none; flex: none; margin: 0; padding: 0;
+  position: relative; display: inline-block; box-sizing: border-box; vertical-align: middle;
+  width: 56px; height: 26px; border-radius: var(--nk-r-pill);
+  --nk-wash: 0;
+  background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent) calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w)) 0 / var(--nk-wash-front-w) 100% no-repeat border-box,
+    var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box,
+    var(--nk-groove);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  cursor: pointer; opacity: 1;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base), box-shadow var(--nk-t-base), filter var(--nk-t-base);
+}
+:root input[type="checkbox"].nk-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 26px; height: 19px; border-radius: 10px;
+  background: var(--nk-knob); box-shadow: 0 1px 3px rgb(10 20 60 / .3);
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease), left var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base);
+}
+:root input[type="checkbox"].nk-switch:checked { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+:root input[type="checkbox"].nk-switch:checked::after { transform: translateX(23px); background: var(--nk-knob-on); }
+/* 滑钮上的肉垫：和滑钮一样大、叠在它上面的一层，肉垫的形状是蒙版，颜色是 --nk-pink（调粉只改那一个变量）。
+   关着时看不见；位置、按下时的拉长都和滑钮写成一样的，所以一直在滑钮正中 */
+:root input[type="checkbox"].nk-switch::before {
+  content: ""; position: absolute; z-index: 1; top: 2px; left: 2px; width: 26px; height: 19px; pointer-events: none;
+  background: var(--nk-pink); opacity: 0;
+  -webkit-mask: var(--nk-paw-mask) center / 13px 13px no-repeat; mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
+  transition: transform var(--nk-t-knob) var(--nk-ease-lit), width var(--nk-t-base) var(--nk-ease), left var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-lit) ease;
+}
+:root input[type="checkbox"].nk-switch:checked::before { transform: translateX(23px); opacity: 1; }
+/* 用户刚拨开（NekoUI.flash）。晴窗播 nk-wash：和上面的过渡是同一个动作、同一个节奏，看上去没有多出什么；
+   星辉播 nk-flare：过曝一下（亮度），外面一圈金光散开再收（box-shadow 的第一项）。两项都由 --nk-flare 带着走，晴窗里它一直是 0。
+   写 !important：点的时候鼠标正悬停在上面，悬停那两条规则更重 */
+:root input[type="checkbox"].nk-switch.is-just-lit {
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base);   /* 这一下期间不给亮度、柔光做过渡：它们是跟着 --nk-flare 逐帧算出来的，再套一层过渡会慢半拍、闪不出来 */
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+}
+/* 悬停：关着和开着都要有反应。关着的描边变成主色、外面亮一圈；开着的整颗提亮。星辉里边缘再亮起一圈金线 */
+:root input[type="checkbox"].nk-switch:hover:not(:disabled) { border-color: var(--nk-primary); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft); }
+:root input[type="checkbox"].nk-switch:checked:hover:not(:disabled) { border-color: transparent; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow); }
+/* 按下：滑钮被压扁拉长，松手回去 */
+:root input[type="checkbox"].nk-switch:active:not(:disabled)::after, :root input[type="checkbox"].nk-switch:active:not(:disabled)::before { width: 31px; }
+:root input[type="checkbox"].nk-switch:checked:active:not(:disabled)::after, :root input[type="checkbox"].nk-switch:checked:active:not(:disabled)::before { left: -3px; }
+:root input[type="checkbox"].nk-switch:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
+:root input[type="checkbox"].nk-switch:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 分段选择：选中的那一段 = 主色。只给没有大小顺序的两三个选项用；有大小顺序的（少/适中/多、低/中/高）用下面的档位 */
+.nk-seg {
+  display: inline-flex; padding: 3px; gap: 2px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  border: var(--nk-stroke) solid var(--nk-line);
+}
+:root .nk-seg > button {
+  height: 30px; padding: 0 14px; border-radius: var(--nk-r-pill);
+  color: var(--nk-ink-2); font: 500 var(--nk-fs-sm)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .12em); text-indent: calc(var(--nk-ls, 1) * .12em); white-space: nowrap;   /* text-indent 抵掉字距在末尾多出的空，文字才在段里居中 */
+  transition: background-color var(--nk-t-base), color var(--nk-t-base), filter var(--nk-t-base), transform var(--nk-t-fast) var(--nk-ease);
+}
+:root .nk-seg > button:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
+:root .nk-seg > button:active { transform: scale(var(--nk-press)); }
+:root .nk-seg > button:is([aria-pressed="true"], [aria-selected="true"], .active):hover { filter: var(--nk-hover); }
+:root .nk-seg > button:is([aria-pressed="true"], [aria-selected="true"], .active) {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit);
+  box-shadow: var(--nk-lit-glow);
+}
+
+/* 档位（星轨）：几档里选一档，档位有大小顺序时用（少/适中/多、低/中/高、30/45/60 帧）。
+   一条细线上几个小点，选中的那一档是一颗星，线像是它的光；走过的一段线是主色。用 NekoUI.createTrack() 建。
+   值不在这几档里时（比如在别处把间隔拖到了 45 秒）：没有星，线上按比例的位置有一个小圆环。
+   每一档一样宽（按最长的那个名字定）。外面放不下时各档一起变窄、名字折成两行，小点仍然排在同一条线上。
+   可以点某一档，也可以按住拖：星跟着手指吸到最近的一档，松手才算数。 */
+.nk-track { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.nk-track[data-dragging="true"], .nk-track[data-dragging="true"] > button { cursor: grabbing; }
+.nk-track {
+  position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--nk-track-step, 64px), 1fr);
+  --nk-track-span: calc(100% - 100% / var(--nk-track-n, 3));   /* 第一档中心到最后一档中心的长度 */
+}
+/* 经 fitTracks() 统一算过步距后锁死总宽与等宽列，避免单个超长多词译文（如俄语「Ожидать на чёрном экране」）把 1fr 撑宽、破坏同卡对齐；长词在共享步距内折行 */
+.nk-track[data-nk-fitted="true"] {
+  width: calc(var(--nk-track-n, 3) * var(--nk-track-step, 64px));
+  grid-auto-columns: minmax(0, 1fr);
+}
+.nk-track::before, .nk-track::after { content: ""; position: absolute; left: calc(50% / var(--nk-track-n, 3)); pointer-events: none; }
+/* 没走过的一段是一条线色的细线（美术稿是淡蓝）；走过的一段是主色的实线（细线不用渐变），不细于 3px */
+.nk-track::before { width: var(--nk-track-span); bottom: 8.25px; height: 1.5px; background: var(--nk-line-strong); opacity: .7; }
+.nk-track::after {
+  width: calc(var(--nk-track-span) * var(--nk-track-at, 0) / (var(--nk-track-n, 3) - 1)); bottom: 7.5px; height: var(--nk-lit-stroke); border-radius: var(--nk-lit-stroke);
+  background: var(--nk-primary); transition: width var(--nk-t-slow) var(--nk-ease);
+}
+:root .nk-track > button {
+  position: relative; display: grid; grid-template-rows: 1fr auto; grid-template-columns: minmax(0, 1fr); justify-items: unsafe center; gap: 9px; min-width: 0; padding: 4px 8px 0;
+  color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-sm)/1.15 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em); text-align: center;
+  transition: color var(--nk-t-base);
+}
+.nk-track > button > span { align-self: end; }   /* 名字折成两行时往上长，底边和别的档对齐 */
+/* 上面的 justify-items 写 unsafe center：中间一档的名字是折不开的长词、比这一格的内容宽一点时，照样对着圆点居中（两边一起伸进按钮的内边距），
+   不然浏览器会把它挪到贴着左边、往右伸出去 */
+/* 每一档的名字对着自己的圆点居中（总纲 2.8）。两头那两档另有一条：名字不许伸出控件。
+   做法是给两头的名字一个「以圆点为中线、一边贴着控件边」的宽度，字在里面居中、放不下就在里面折行：
+   字的中线就是圆点的中线。只有折不开的那一截（最长的一个词）比这段还宽时，盒子才按它往里长（min-width: min-content），
+   贴着控件的边，不伸出去。
+   圆点和线的位置不变（它们画在按钮的 ::after 和整条的伪元素上，不跟着名字走）。负的 8px 收回按钮自己的左右内边距。
+   --nk-track-end-inset：整条线被外面挪过位置时，最右一档的名字再往回收多少（见下一条）。它是在名字上算的，百分比按这一档按钮的内容宽度算；
+   圆点到控件右缘的距离 = 每档宽的一半 - 它，所以最右一档名字的宽度是「每档宽 - 2 × 它」= 内容宽 + 16px - 2 × 它 */
+.nk-track > button:first-of-type > span { justify-self: start; text-align: center; margin-left: -8px; width: calc(100% + 16px); min-width: min-content; }
+.nk-track > button:last-of-type > span {
+  justify-self: end; text-align: center; margin-right: calc(var(--nk-track-end-inset, 0px) - 8px);
+  width: var(--nk-track-end-width, calc(100% + 16px - 2 * var(--nk-track-end-inset, 0px))); min-width: min-content;
+}
+/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了「每档宽的一半 - --nk-track-end」，
+   最后一档的圆点就落在控件右缘往里 --nk-track-end（默认 32px，即最窄一档 64px 的正中）：
+   档位多少、名字长短不同的几行，最后一档都在这一列上；不超过 2 × --nk-track-end 的名字正好对着圆点居中且不折行。
+   NekoUI.fitTracks() 会在同一张卡片内量完各档自然宽度后同步写入 --nk-track-step 与 --nk-track-end，
+   保证多语言下同卡内所有档位行不仅最右圆点对齐，对应的左侧圆点和连线步距也全部对齐。
+   每档宽 = 内容宽 + 16px，所以「每档宽的一半 - --nk-track-end」= 内容宽的 50% + 8px - --nk-track-end；
+   对应的末档名字对称宽度为 2 × --nk-track-end（写成定长可避免 inline-grid 内在宽度计算受循环百分比影响）。
+   那边的挪法改了，这里要跟着改 */
+.nk-setrow--track .nk-track {
+  --nk-track-end-inset: calc(50% + 8px - var(--nk-track-end, 32px));
+  --nk-track-end-width: calc(2 * var(--nk-track-end, 32px));
+}
+/* 档位上的小点 */
+.nk-track > button::after {
+  content: ""; position: relative; z-index: 1; box-sizing: border-box; width: 8px; height: 8px; margin: 5px 0; border-radius: 50%;
+  border: 1.5px solid var(--nk-edge); background: var(--nk-track-dot, var(--nk-surface-solid));
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base), border-color var(--nk-t-base);
+}
+.nk-track > button[data-passed="true"]::after { background: var(--nk-primary); border-color: var(--nk-primary); }
+.nk-track > button:hover { color: var(--nk-ink); }
+.nk-track > button:hover::after { transform: scale(1.3); border-color: var(--nk-primary); }
+.nk-track > button:active::after { transform: scale(.8); transition-duration: var(--nk-t-fast); }
+.nk-track > button[aria-checked="true"] { color: var(--nk-primary-ink); font-weight: 500; }
+/* 选中的那一档点亮：一颗点亮的圆，里面一颗星（和她身边亮起的圆钮是同一种说法：整颗点亮，里面的图标是 --nk-on-lit）。
+   拖动的时候圆跟着手指走，不播动画；用户选定的那一刻（NekoUI.flash 加的 is-just-lit）：
+   晴窗里圆从中心漫开（nk-bloom），星轻轻转四分之一圈；星辉里圆一下就亮、过曝、一圈金光散开（nk-flare），
+   三颗小光点从圆的边上散出去（nk-sparks，画在 box-shadow 里），星迸一下星芒。 */
+.nk-track > button[aria-checked="true"]::before {
+  content: ""; position: absolute; left: 50%; bottom: -2px; width: 22px; height: 22px; margin-left: -11px; border-radius: 50%;
+  background: var(--nk-lit); box-shadow: 0 2px 5px rgb(43 83 119 / .2), var(--nk-lit-glow);
+  transition: transform var(--nk-t-base) var(--nk-ease), filter var(--nk-t-base) ease;
+}
+.nk-track > button[aria-checked="true"]::after {
+  width: 12px; height: 12px; margin: 3px 0; border: 0; border-radius: 0; background: var(--nk-on-lit);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
+}
+.nk-track > button[aria-checked="true"]:hover::before { filter: var(--nk-hover); }
+.nk-track > button[aria-checked="true"]:hover::after { transform: none; border-color: transparent; }
+.nk-track > button[aria-checked="true"]:active::before { transform: scale(.92); }
+.nk-track > button[aria-checked="true"]:active::after { transform: scale(.9); }
+.nk-track > button.is-just-lit[aria-checked="true"]::before {
+  animation-name: var(--nk-disc-fx, nk-bloom), var(--nk-spark-fx, none);
+  animation-duration: var(--nk-t-fx), var(--nk-t-glow);
+  animation-timing-function: var(--nk-ease-fx), cubic-bezier(.1, .7, .3, 1);
+  animation-fill-mode: both;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain)));
+  box-shadow:
+    0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent),
+    calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * -.77) calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * -.64) 0 -9.5px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent),
+    calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * .86) calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * -.5) 0 -9.8px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent),
+    calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * .2) calc((11px + var(--nk-spark) * var(--nk-spark-reach)) * .98) 0 -10px color-mix(in srgb, var(--nk-star) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent),
+    0 2px 5px rgb(43 83 119 / .2), var(--nk-lit-glow);
+}
+.nk-track > button.is-just-lit[aria-checked="true"]::after { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both; }
+@keyframes nk-track-star { from { opacity: 0; } }   /* 旧名字，留给还在引用它的地方 */
+@keyframes nk-track-lit { from { transform: scale(.7); opacity: .4; } }   /* 旧名字，同上 */
+/* 值不在这几档里：线上按比例的位置有一个主色的小圆点（实心，不是圆环） */
+.nk-track__custom {
+  position: absolute; z-index: 2; bottom: 4px; box-sizing: border-box; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%;
+  left: calc(50% / var(--nk-track-n, 3) + var(--nk-track-span) * var(--nk-track-at, 0) / (var(--nk-track-n, 3) - 1));
+  background: var(--nk-primary); box-shadow: 0 0 0 2px var(--nk-track-dot, var(--nk-surface-solid)); pointer-events: none;
+}
+.nk-track__custom[hidden] { display: none; }
+/* 几个选项没有大小顺序（日间 / 夜间）：线上不画「走过的一段」，只有一颗星标着当前是哪个 */
+.nk-track--loose::after { display: none; }
+
+/* 多选的勾选框（盖爪印）：一个小圆角方框，关着是空框，开着填成主色、里面盖一个肉垫。
+   开和关是同一个框，一眼看得出它是「能勾的东西」；开和关要是两个不像的样子（光秃秃的肉垫、小圆圈），很难猜到它是个开关。
+   写法：<input type="checkbox"> 后面跟一个 <i class="nk-pawmark">（它们是兄弟），或者自己给它加 is-on。 */
+.nk-pawmark {
+  position: relative; flex: none; display: inline-block; box-sizing: border-box; width: 20px; height: 20px; border-radius: var(--nk-r-mark);
+  border: 1.5px solid var(--nk-edge);
+  /* 底：点亮的渐变，宽度跟着 --nk-wash 走（没勾是 0，勾上是 1），和开关一样从左铺过去。
+     （试过从正中漫开：漫到一半是个直角的方块，格子的圆角要到铺满才出现，不好看。从左铺的话左边两个角一开始就被格子自己的圆角裁好了。）
+     晴窗慢慢漫开（--nk-t-lit）；星辉一下就亮。这是状态自己的过渡，程序设值也走它 */
+  --nk-wash: 0;
+  background: var(--nk-lit) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box;
+  transition: --nk-wash var(--nk-t-lit) var(--nk-ease-lit), border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease);
+}
+/* 肉垫（::after，颜色 --nk-on-lit-mark）和它底下垫的一点投影（::before，颜色 --nk-on-lit-mark-shadow，形状 --nk-paw-shadow-mask）。
+   晴窗：白肉垫，不描边，靠这点投影把边托出来。星辉、黑金：深色的肉垫压在金上，投影的颜色是 transparent。
+   程序设值时两层只是跟着颜色淡入淡出；用户操作的那一刻另有「踩爪印」的动作（下面） */
+.nk-pawmark::before, .nk-pawmark::after {
+  content: ""; position: absolute; inset: 2px; opacity: 0; pointer-events: none;
+  transition: opacity var(--nk-t-lit) ease;
+}
+.nk-pawmark::before {
+  background: var(--nk-on-lit-mark-shadow, transparent);
+  -webkit-mask: var(--nk-paw-shadow-mask) center / contain no-repeat; mask: var(--nk-paw-shadow-mask) center / contain no-repeat;
+}
+.nk-pawmark::after {
+  background: var(--nk-on-lit-mark);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat; mask: var(--nk-paw-mask) center / contain no-repeat;
+}
+:checked ~ .nk-pawmark, .nk-pawmark.is-on { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow); }
+:checked ~ .nk-pawmark::before, :checked ~ .nk-pawmark::after, .nk-pawmark.is-on::before, .nk-pawmark.is-on::after { opacity: 1; }
+/* 用户刚勾上（NekoUI.flash 加的 is-just-lit）：她踩了一个爪印。
+   肉垫从上面落下来（略大、略歪，落到位，nk-paw-stamp），投影跟着从淡到实（nk-paw-shade）；格子被踩得微微一沉再回来（nk-paw-press）。
+   晴窗：轻轻踩下去，格子的颜色同时从左铺过去（nk-wash）。星辉：啪地按上去，拍上去的那一刻（--nk-paw-fx-delay）格子过曝、金光散开（nk-flare）。
+   用户刚取消（NekoUI.flashOff 加的 is-just-unlit）：肉垫抬起来（略放大、往上、淡出，nk-paw-lift），比踩下去快。
+   只动 transform / scale / opacity。量都在第 1 节的变量里（--nk-paw-*、--nk-t-paw*）。分开写：第一个动画要晚一点开始，而且不许往前占位 */
+.nk-pawmark.is-just-lit {
+  animation-name: var(--nk-lit-fx, nk-wash), nk-paw-press;
+  animation-duration: var(--nk-t-fx), var(--nk-t-paw-press);
+  animation-timing-function: var(--nk-ease-fx), cubic-bezier(.3, 0, .3, 1);
+  animation-delay: var(--nk-paw-fx-delay, 0ms), calc(var(--nk-t-paw) * .72);
+  animation-fill-mode: forwards, none;
+  transition: border-color var(--nk-t-base) ease !important;   /* 这一下期间颜色由动画带着走；亮度、柔光不做过渡（它们跟着 --nk-flare 逐帧算，再套过渡会慢半拍） */
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain)));
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-glow) !important;
+}
+.nk-pawmark.is-just-lit::after { animation: nk-paw-stamp var(--nk-t-paw) var(--nk-ease-paw) both; }
+.nk-pawmark.is-just-lit::before { animation: nk-paw-shade var(--nk-t-paw) var(--nk-ease-paw) both; }
+.nk-pawmark.is-just-unlit::before, .nk-pawmark.is-just-unlit::after { animation: nk-paw-lift var(--nk-t-paw-lift) ease-in both; }
+/* 抬起来比踩下去快，格子的颜色也跟着收得快一点（程序取消时还是照 --nk-t-lit 慢慢收） */
+.nk-pawmark.is-just-unlit { transition: --nk-wash calc(var(--nk-t-paw-lift) * 1.4) var(--nk-ease-lit), border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease; }
+@keyframes nk-paw-stamp {
+  from { opacity: 0; transform: translateY(calc(var(--nk-paw-drop, 7px) * -1)) rotate(var(--nk-paw-tilt, -16deg)) scale(var(--nk-paw-from, 1.4)); }
+  40% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes nk-paw-shade {
+  from { opacity: 0; transform: scale(var(--nk-paw-from, 1.4)); }
+  60% { opacity: .3; }
+  to { opacity: 1; transform: none; }
+}
+@keyframes nk-paw-press { 40% { scale: var(--nk-paw-sink, .92); } }
+@keyframes nk-paw-lift {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(calc(var(--nk-paw-drop, 7px) * -.6)) scale(calc(1 + (var(--nk-paw-from, 1.4) - 1) * .6)); }
+}
+/* 勾选格（NekoUI.createCheck）：一格一个小开关。左边是上面那个勾选框，右边是名字，名字下面可以有一句说明。
+   分工：少量的功能总开关用胶囊开关（.nk-switch）；数量多的小开关用这个，一屏不再是一排胶囊。
+   整格都能点：鼠标移上去整格垫一层浅底，能点的范围一眼看得见。
+   几格放在 .nk-checks 里：一行放得下两格就两格，剩下落单的那一格拉满整行；说明很长的（nk-check--wide）自己占一行。 */
+.nk-checks { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.nk .nk-check { display: grid; }   /* 多一层 .nk：压过旧开关项自己的 display，又不用 !important（有的旧开关会被内联样式隐藏） */
+.nk-check {
+  display: grid; position: relative; box-sizing: border-box; min-width: 0; min-height: 36px;
+  align-content: start; gap: 2px; padding: 8px 10px 8px 38px; border-radius: var(--nk-r-row); cursor: pointer;   /* start：同一行里旁边那格更高时，名字仍然贴着上边、和勾选框对齐 */
+  transition: background-color var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease), opacity var(--nk-t-base) ease;
+}
+/* 伸缩只在 .nk-checks 里才有：单独放一格（比如竖着排的子窗里）时它不该被拉伸 */
+.nk-checks > .nk-check { flex: 1 1 var(--nk-check-min, 240px); }
+.nk-checks > .nk-check--wide { flex-basis: 100%; }
+/* 真的 checkbox 看不见、盖满整格：点哪里点到的都是它，键盘和读屏也是它 */
+.nk-check > input[type="checkbox"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+/* 勾选框的顶边和名字的字顶齐平（top 11px），不是和名字那一行居中。居中的时候框比字高，顶边比字顶高出 3.5px，
+   下面再有一行说明就显得飘在上面。
+   齐平以后框往下挂向说明那一行，和「名字加说明」这一整块是一体的。 */
+.nk-check > .nk-pawmark { position: absolute; left: 8px; top: var(--nk-check-mark-top, 11px); }
+/* 没有说明的勾选格只有名字一行：勾选框对着名字的墨迹居中（有说明时是顶边对齐字顶，见上）。
+   框的位置原来只按「名字加说明」两行定，单独一行名字时框比字低 1.5px，韩文低 3px */
+.nk-check:not(:has(> .nk-check__hint)) { align-content: center; }
+.nk-check:not(:has(> .nk-check__hint)) > .nk-check__title { text-box: trim-both cap alphabetic; }
+.nk-check:not(:has(> .nk-check__hint)) > .nk-pawmark { top: calc(50% - 10px); }
+.nk-check__title { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink-3); transition: color var(--nk-t-base) ease; }
+.nk-check__hint { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-3); }
+.nk-check:has(> input:checked) .nk-check__title { color: var(--nk-ink); }
+.nk-check:hover:not([aria-disabled="true"]) { background-color: var(--nk-primary-soft); }
+.nk-check:hover:not([aria-disabled="true"]) > .nk-pawmark { border-color: var(--nk-primary); }
+.nk-check:active:not([aria-disabled="true"]) { transform: scale(.985); transition-duration: var(--nk-t-fast); }
+.nk-check:active:not([aria-disabled="true"]) > .nk-pawmark { transform: scale(.9); }
+.nk-check:has(> input:focus-visible) { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
+.nk-check[aria-disabled="true"] { opacity: .5; cursor: default; }
+
+/* 下拉单选（NekoUI.createSelect）：选项多、名字长短不定的单选（麦克风、播放设备、语言）。两三档的单选用档位，不用它。
+   框：和按钮同一个圆角的细线框，里面是当前值（放不下用省略号，移上去滚动），右边一个小箭头；悬停、展开时描边变主色、外面亮一圈。
+   列表：浮在页面上的一张小卡，每项一行；当前那一项的字是主色、后面一颗星（星只给「唯一的那一个」）。 */
+.nk-select {
+  display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; flex: none;
+  width: var(--nk-select-width, 220px); max-width: 100%; height: 34px; padding: 0 10px 0 14px; margin: 0;
+  border-radius: var(--nk-r-ctl); border: 1.5px solid var(--nk-edge); background: var(--nk-surface-solid);
+  color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  text-align: left; cursor: pointer;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease-bounce);
+}
+.nk-select:hover, .nk-select[aria-expanded="true"] { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+.nk-select:active { transform: scale(var(--nk-press)); transition-duration: var(--nk-t-fast); }
+.nk-select:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+.nk-select:disabled { opacity: .5; cursor: default; box-shadow: none; border-color: var(--nk-line-strong); }
+/* 下拉框是自己带框的控件：框对着这一行名字的墨迹居中，框里的字对着框居中（见「同一行里的对齐」）。
+   原来给字的盒子顶上垫了一截去凑名字的基线，字就比框的正中低了半截，韩语界面里显示拉丁字母时差到 0.97px */
+.nk-select__value { flex: 1 1 auto; min-width: 0; text-box: trim-both cap alphabetic; }
+.nk-select__arrow {
+  flex: none; width: 14px; height: 14px; background: currentColor; opacity: .7;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+.nk-select[aria-expanded="true"] .nk-select__arrow { transform: rotate(180deg); }
+.nk-select__menu {
+  position: fixed; z-index: 100060; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 6px;
+  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段） */
+  border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
+}
+/* 下拉菜单按展开方向动：从触发框下沿往下垂落（data-nk-placement="down"），向上弹出时再往上浮（up） */
+.nk-select__menu[data-nk-placement="down"].nk-surface-enter {
+  animation-name: nk-dropdown-in, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-glow);
+  animation-delay: 0ms;
+}
+.nk-select__menu[data-nk-placement="up"].nk-surface-enter {
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-glow);
+  animation-delay: 0ms;
+}
+.nk-select__option {
+  display: flex; align-items: center; gap: 10px; flex: none; box-sizing: border-box; width: 100%; min-height: 34px; padding: 0 10px; margin: 0;
+  border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink-2); text-align: left; cursor: pointer;
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease, transform var(--nk-t-fast) var(--nk-ease-bounce);
+}
+.nk-select__option:hover, .nk-select__option:focus-visible { background-color: var(--nk-primary-soft); color: var(--nk-ink); outline: none; }
+.nk-select__option:active { transform: scale(.98); transition-duration: var(--nk-t-fast); }
+.nk-select__option[aria-selected="true"] { color: var(--nk-primary-ink); }
+.nk-select__option-text { flex: 1 1 auto; min-width: 0; }
+.nk-select__option > .nk-star { flex: none; font-size: 11px; color: var(--nk-primary); opacity: 0; transition: opacity var(--nk-t-fast) ease; }
+.nk-select__option[aria-selected="true"] > .nk-star { opacity: 1; }
+
+/* 滑块：8px 的槽，走过的一段是点亮的渐变，白色的横胶囊滑钮。就是一个 <input type="range" class="nk-slider">，
+   用 NekoUI.createSlider() 建（或者给现成的滑条调 NekoUI.enhanceSlider()），它负责把进度写进 --p 和 --p-inv。
+   全产品只有这一种滑块。data-tone="boost" 表示数值进了「增强区」，走过的一段变成暖色。
+   点亮的渐变横跨整条槽，走过的一段只露出它的前一截（美术稿如此：拖到一半时右端是蓝粉之间的颜色，拖满才到粉）。
+   做法：走过的一段是一层按 --p 缩窄的底，渐变的终点写成「这一层宽度的 --p-inv 倍」（--p-inv = 100 / p，脚本算的）。
+   选择器写得比较重，是因为 dark-mode.css 里有一条针对所有滑条的全局规则，要盖过它。 */
+:root input[type="range"].nk-slider {
+  appearance: none; -webkit-appearance: none; --p: 50%; --p-inv: 2;
+  /* 走过的一段两头的颜色。别处要换成纯色就写 --nk-slider-fill（增强区、静音用的就是它） */
+  --nk-slider-a: var(--nk-slider-fill, var(--nk-lit-a)); --nk-slider-b: var(--nk-slider-fill, var(--nk-lit-b));
+  display: block; box-sizing: border-box; width: 100%; height: 28px; margin: 0; padding: 0;   /* 28px 是能点、能拖的高度；画出来的槽只有 8px */
+  background: transparent; border: 0; border-radius: 14px; cursor: pointer; opacity: 1;
+}
+/* 槽 8px：走过的一段是点亮的渐变，没走过的一段是中性的「槽」色，两段都看得见 */
+:root input[type="range"].nk-slider::-webkit-slider-runnable-track {
+  height: 8px; border-radius: 8px;
+  background: linear-gradient(90deg, var(--nk-slider-a), var(--nk-slider-b) calc(100% * var(--p-inv))) 0 0 / var(--p) 100% no-repeat, var(--nk-groove);
+}
+/* 滑钮：白色的横胶囊，不描主色的细边，靠投影立起来。和开关的滑钮是同一个东西。
+   平时安静；鼠标移上去亮一圈，按住时横向拉长（和开关按下的动作一样） */
+:root input[type="range"].nk-slider::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  width: 26px; height: 18px; margin-top: -5px; border-radius: 9px; border: 0;
+  background: var(--nk-knob);
+  box-shadow: 0 1px 4px rgb(10 30 80 / .38), 0 0 0 1px rgb(10 30 80 / .06);
+  transition: transform var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) ease;
+}
+:root input[type="range"].nk-slider:hover:not(:disabled)::-webkit-slider-thumb { box-shadow: 0 2px 6px rgb(10 30 80 / .34), 0 0 0 5px var(--nk-primary-soft); }
+:root input[type="range"].nk-slider:active:not(:disabled)::-webkit-slider-thumb { transform: scale(1.3, 1.16); box-shadow: 0 3px 9px rgb(10 30 80 / .36), 0 0 0 7px var(--nk-primary-soft); }
+:root input[type="range"].nk-slider::-moz-range-track { height: 8px; border-radius: 8px; background: var(--nk-groove); }
+:root input[type="range"].nk-slider::-moz-range-progress { height: 8px; border-radius: 8px; background: linear-gradient(90deg, var(--nk-slider-a), var(--nk-slider-b) calc(100% * var(--p-inv))); }
+:root input[type="range"].nk-slider::-moz-range-thumb {
+  box-sizing: border-box; width: 26px; height: 18px; border-radius: 9px; border: 0;
+  background: var(--nk-knob); box-shadow: 0 1px 4px rgb(10 30 80 / .38), 0 0 0 1px rgb(10 30 80 / .06);
+}
+:root input[type="range"].nk-slider[data-tone="boost"] { --nk-slider-fill: var(--nk-boost); }
+/* 静音：走过的一段和滑钮的边变灰（滑钮的位置不动，音量数值还留着） */
+:root input[type="range"].nk-slider[data-tone="muted"] { --nk-slider-fill: color-mix(in srgb, var(--nk-ink-3) 50%, transparent); }
+:root input[type="range"].nk-slider:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+:root input[type="range"].nk-slider:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 音量（NekoUI.createVolume）：静音按钮 + 滑块 + 数值。按钮是一个不带底的小图标，鼠标移上去垫一个圆；
+   静音时图标换成带斜杠的喇叭、颜色变淡。数值在增强区是暖色，静音时写「静音」、颜色变淡。 */
+:root .nk-mutebtn {
+  flex: none; box-sizing: border-box; display: grid; place-items: center;
+  width: 28px; height: 28px; margin: 0; padding: 0;
+  border: 0; border-radius: 50%; background: none; color: var(--nk-ink-2); cursor: pointer;
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+:root .nk-mutebtn > .nk-icon { width: 18px; height: 18px; }
+:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-mutebtn:active { transform: scale(var(--nk-press-sm)); }
+:root .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
+:root .nk-mutebtn:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
+/* 数值那一格定宽、字靠右：「100%」换成「静音」时格子不变宽，旁边的按钮和滑块不跟着挪。
+   个别语言里「静音」那个词比格子宽几像素，字探到格子外面去，格子还是这么宽 */
+.nk-volume__value {
+  flex: none; display: inline-block; box-sizing: content-box; width: 44px; min-width: 44px; text-align: right;
+  font: var(--nk-type-value); font-variant-numeric: tabular-nums; color: var(--nk-ink-2); white-space: nowrap; transition: color var(--nk-t-base) ease;
+  text-box: trim-both cap alphabetic;
+}
+.nk-volume__value[data-tone="boost"] { color: var(--nk-boost); }
+.nk-volume__value[data-tone="muted"] { color: var(--nk-ink-3); }
+
+/* ---------- 同一行里的对齐 ----------
+   一行里并排着字、图标、开关、滑块时，只按「盒子的中线」对齐是不够的：字的墨迹不在它盒子的正中（字体上下留的空不一样），
+   字号、字体、语言一换，偏的量还不一样（量过：汉字的墨迹比盒子中线低 1px，韩文的反而高 1.5px；13px 的数值比 15px 的名字
+   基线高 1.6 到 3.3px）。眼睛看的是墨迹，不是盒子。
+   做法是把字的盒子裁到「大写字顶 → 基线」：裁完以后盒子的正中就是字的中线，哪种字体、哪种语言都一样；
+   这一行照常 align-items: center，图标和控件对着的就是字的墨迹。不要再用 top: -1px 这种按某一种字体调出来的数。
+     .nk-capbox          和图标、控件并排的那段字（名字）
+     .nk-capbox--small   同一行里比名字小的字（数值、状态）：顶上再垫到和名字的盒子一样高，两段字的基线就齐了。
+                         基准不是 15px 的名字时，在它身上写 --nk-cap-ref: 那一档字的大写字高
+     .nk-textline        一行只有字（名字 …… 数值）：几段字直接按基线对齐，行高照名字那一档的行高留着
+   裁过的盒子比字矮：这段字要是带省略号（overflow: hidden），竖着会把字的上下沿切掉，改成只横着裁
+   （overflow-x: clip; overflow-y: visible）。门禁是 tools/align-check.cjs，规矩在规范第 5.2 节。 */
+.nk-capbox, .nk-capbox--small { text-box: trim-both cap alphabetic; }
+.nk-capbox--small { padding-top: calc(var(--nk-cap-ref, var(--nk-row-cap)) - 1cap); }
+.nk-textline { display: flex; align-items: baseline; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); padding-block: calc((1lh - 1cap) / 2); }
+.nk-textline > * { text-box: trim-both cap alphabetic; }
+/* 这一行里的小按钮：中线对着字的中线。它比字高，上下用负边距收到和字的盒子一样高，不然会把这一行撑高、字就不在正中了 */
+.nk-textline > .nk-mutebtn { align-self: center; font: inherit; margin-block: calc((1cap - 28px) / 2); }
+
+/* 输入框 */
+.nk-field {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 44px; padding: 0 16px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  border: var(--nk-stroke) solid var(--nk-line);
+  color: var(--nk-ink);
+  transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base);
+}
+.nk-field:focus-within { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+.nk-field > .nk-icon { color: var(--nk-ink-3); }
+:root .nk-field input, :root .nk-field select {
+  flex: 1; min-width: 0; height: 40px; background: none; border: 0; outline: 0; padding: 0;
+}
+:root .nk-field input::placeholder { color: var(--nk-ink-3); }
+.nk-field.is-ok { border-color: var(--nk-ok); }
+.nk-field.is-error { border-color: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
+.nk-label { display: block; margin: 0 0 6px 4px; font: 600 var(--nk-fs-sm)/1.4 var(--nk-font); color: var(--nk-ink-2); }
+.nk-help { margin: 6px 0 0 4px; font-size: var(--nk-fs-xs); color: var(--nk-ink-3); }
+
+/* 设置行里的输入框（NekoUI.createField）：放在一行的右边，和下拉框同一个高度、同一个圆角、同一种描边；
+   悬停和光标在里面时描边变主色、外面亮一圈，有误时是警示色。上面那个大号的 .nk-field 是表单页用的，样子不动。
+   宽度：文字框 220px、数字框 96px，要别的宽度写 --nk-field-width */
+.nk-field--row {
+  display: inline-flex; box-sizing: border-box; flex: none; gap: 8px;
+  width: var(--nk-field-width, 220px); max-width: 100%; height: 34px; min-height: 0; padding: 0 12px; margin: 0;
+  border-radius: var(--nk-r-ctl); border: 1.5px solid var(--nk-edge); background: var(--nk-surface-solid);
+  cursor: text;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+.nk-field--num { --nk-field-width: 96px; }
+.nk-field--row:hover:not([aria-disabled="true"]) { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+.nk-field.nk-field--row.is-error { border-color: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
+.nk-field--row[aria-disabled="true"] { opacity: .5; cursor: default; }
+:root .nk-field.nk-field--row > input {
+  height: 100%; color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+:root .nk-field.nk-field--num > input { font: var(--nk-type-value); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+/* 焦点框画在外面那层框上（上面的 :focus-within），里面的 <input> 自己不再画一圈（夜间那条全局规则会给它加天蓝的框和光晕） */
+:root .nk-field.nk-field--row > input:focus-visible { outline: 0; box-shadow: none; }
+
+/* 多行输入框（NekoUI.createTextArea；现成的 <textarea> 直接加 nk-textarea 这个类也行）：要用户写一段话的地方。
+   和上面设置行里的单行输入框同一种描边、圆角和聚焦光圈。没有浏览器自带的拖动把手：高度跟着内容走，最少四行，
+   最多到 --nk-textarea-max（默认 38vh），再多在框里滚动。不认 field-sizing 的旧内核按 rows 属性定高。
+   选择器里的 textarea 和 :root 是为了盖过夜间那几条针对 textarea、.modal-input 的全局规则（dark-mode.css） */
+:root textarea.nk-textarea {
+  display: block; box-sizing: border-box; width: 100%;
+  min-height: calc(4lh + 24px + 2 * var(--nk-stroke)); max-height: var(--nk-textarea-max, 38vh);
+  margin: 0; padding: 12px 14px;
+  border-radius: var(--nk-r-ctl); border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid); color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track);
+  resize: none; field-sizing: content; overflow-y: auto;
+  outline: 0; box-shadow: none;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段），右下角给拖柄让开 */
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+:root textarea.nk-textarea::placeholder { color: var(--nk-ink-3); opacity: 1; }
+/* 悬停和光标在里面时描边变主色、外面亮一圈，和单行输入框一样；焦点不再另画轮廓 */
+:root textarea.nk-textarea:hover:not(:disabled),
+:root textarea.nk-textarea:focus { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); outline: 0; }
+:root textarea.nk-textarea.is-error { border-color: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
+:root textarea.nk-textarea:disabled { opacity: .5; cursor: default; }
+
+/* 折叠组（NekoUI.createDisclosure）：很少动的一组设置先收着。标题一行的尺寸和卡里的设置行一样（名字、可选的一句说明），
+   右边是和下拉框同一个小箭头，展开时转过来。body 里的行照卡里的行排（细线隔开，左右不缩进），展开以后就是接着往下的几行 */
+.nk-disclosure { display: block; }
+:root .nk-disclosure__head {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 18px; box-sizing: border-box;
+  width: 100%; min-height: 60px; margin: 0; padding: 11px 0; border: 0; border-radius: 0; background: none;
+  color: var(--nk-ink); text-align: left; cursor: pointer;
+  transition: background-color var(--nk-t-fast) ease;
+}
+.nk-disclosure__title {
+  grid-column: 1; grid-row: 1; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink);
+  transition: color var(--nk-t-base) ease;
+}
+.nk-disclosure__hint { grid-column: 1; grid-row: 2; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-3); }
+/* 没有说明时名字占满两行的高度，和右边的箭头上下居中（和设置行同一个做法） */
+.nk-disclosure__head:not(:has(> .nk-disclosure__hint)) > .nk-disclosure__title { grid-row: 1 / span 2; text-box: trim-both cap alphabetic; }
+.nk-disclosure__arrow {
+  grid-column: 2; grid-row: 1 / span 2; width: 14px; height: 14px; color: var(--nk-ink-2); background: currentColor; opacity: .7;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat; mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
+}
+.nk-disclosure[data-open="true"] > .nk-disclosure__head > .nk-disclosure__arrow { transform: rotate(180deg); }
+:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-hover-ink, var(--nk-primary-ink)); opacity: 1; }
+:root .nk-disclosure__head:active { background: var(--nk-primary-soft); }
+:root .nk-disclosure__head:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
+.nk-disclosure__body[hidden] { display: none; }
+.nk-disclosure__body:not([hidden]) { animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards; }
+.nk-disclosure__body > .nk-setrow { border-bottom: 0; border-top: 1px solid var(--nk-line); padding: 11px 0 !important; min-height: 60px; }
+.nk-disclosure__body > .nk-checks { border-top: 1px solid var(--nk-line); margin: 0 -8px; padding: 8px 0; }
+.nk-groupcard > .nk-disclosure { border-top: 1px solid var(--nk-line); }
+.nk-groupcard > .nk-disclosure:first-child { border-top: 0; }
+
+/* 键位框（NekoUI.createKeyRecorder）：和下拉框同一个框。框里是现在的键位（没设时是一句淡的提示）；
+   点一下进入录键：描边变主色、外面亮一圈、字换成「请按键」。有键位时右边一个小叉是清除。键位用数值那一档的字 */
+:root { --nk-x-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
+.nk-keyrec {
+  display: inline-flex; align-items: center; box-sizing: border-box; flex: none;
+  width: var(--nk-keyrec-width, 168px); max-width: 100%; height: 34px; margin: 0; padding: 0;
+  border-radius: var(--nk-r-ctl); border: 1.5px solid var(--nk-edge); background: var(--nk-surface-solid);
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+.nk-keyrec:hover:not([aria-disabled="true"]), .nk-keyrec[data-recording="true"] { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+.nk-keyrec.is-error:not([data-recording="true"]) { border-color: var(--nk-danger); box-shadow: 0 0 0 4px var(--nk-danger-soft); }
+.nk-keyrec[aria-disabled="true"] { opacity: .5; }
+:root .nk-keyrec > .nk-keyrec__key {
+  flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; box-sizing: border-box;
+  margin: 0; padding: 0 8px 0 14px; border: 0; border-radius: inherit; background: none;
+  color: var(--nk-ink); text-align: left; cursor: pointer;
+  font: var(--nk-type-value); font-variant-numeric: tabular-nums;
+}
+:root .nk-keyrec > .nk-keyrec__key:disabled { cursor: default; }
+/* 字的盒子裁到「字顶到基线」，框对着它居中；裁过的盒子比字矮，放不下时只横着裁（见「同一行里的对齐」） */
+.nk-keyrec__text { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
+/* 「未设置」「请按键」是一句话，不是键位：用正文的字，不用数值那一档 */
+.nk-keyrec:is([data-empty="true"], [data-recording="true"]) .nk-keyrec__text { font: var(--nk-fw-text) var(--nk-fs-sm)/1.2 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .04em); }
+.nk-keyrec[data-empty="true"]:not([data-recording="true"]) .nk-keyrec__text { color: var(--nk-ink-3); }
+.nk-keyrec[data-recording="true"] .nk-keyrec__text { color: var(--nk-primary-ink); }
+/* 焦点框画在外面那层框上 */
+:root .nk-keyrec > .nk-keyrec__key:focus-visible { outline: 0; box-shadow: none; }
+.nk-keyrec:has(> .nk-keyrec__key:focus-visible) { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+:root .nk-keyrec > .nk-keyrec__clear {
+  flex: none; display: grid; place-items: center; box-sizing: border-box;
+  width: 28px; height: 28px; margin: 0 2px 0 0; padding: 0; border: 0; border-radius: 50%; background: none;
+  color: var(--nk-ink-3); cursor: pointer;
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
+}
+:root .nk-keyrec > .nk-keyrec__clear[hidden] { display: none; }
+.nk-keyrec__clear::before {
+  content: ""; width: 12px; height: 12px; background: currentColor;
+  -webkit-mask: var(--nk-x-mask) center / contain no-repeat; mask: var(--nk-x-mask) center / contain no-repeat;
+}
+:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-keyrec > .nk-keyrec__clear:active { transform: scale(var(--nk-press-sm)); }
+:root .nk-keyrec > .nk-keyrec__clear:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
+/* 键位框、输入框标成有误时，旁边那句说明换成「错在哪」：用警示色。加在说明那个元素上 */
+:root .nk-invalid-note { color: var(--nk-danger); }
+
+/* 音量条（NekoUI.createMeter）：和滑块的槽同一个粗细、同一种底色，只是不能拖。走到哪由 --p 定；
+   平常是点亮的渐变（和滑块一样横跨整条，走到哪露到哪），偏大是滑块增强区的暖色，爆了是警示色，太小是灰的；没在测、在等声音时不亮 */
+.nk-meter {
+  display: inline-block; position: relative; box-sizing: border-box; flex: none; overflow: hidden; vertical-align: middle;
+  width: var(--nk-meter-width, 168px); max-width: 100%; height: 8px; border-radius: 8px; background: var(--nk-groove); --p: 0%; --p-inv: 200;
+}
+.nk-meter__fill {
+  position: absolute; inset: 0 auto 0 0; width: var(--p); border-radius: inherit;
+  background: var(--nk-meter-fill, linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b) calc(100% * var(--p-inv))));
+  transition: width var(--nk-t-fast) linear;
+}
+.nk-meter[data-tone="low"] { --nk-meter-fill: color-mix(in srgb, var(--nk-ink-3) 50%, transparent); }
+.nk-meter[data-tone="high"] { --nk-meter-fill: var(--nk-boost); }
+.nk-meter[data-tone="clipping"] { --nk-meter-fill: var(--nk-danger); }
+.nk-meter:is([data-tone="idle"], [data-tone="waiting"]) > .nk-meter__fill { width: 0; }
+
+/* 设置行：左边说人话，右边一个控件 */
+.nk-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 16px;
+  padding: 14px 4px; border-bottom: 1px solid var(--nk-line);
+}
+.nk-row:last-child { border-bottom: 0; }
+.nk-row__title { font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .12em); }
+.nk-row__hint { grid-column: 1; font-size: var(--nk-fs-sm); color: var(--nk-ink-3); line-height: 1.5; }
+.nk-row__ctl { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; gap: 8px; }
+
+/* ---------- 6. 卡片与选中态 ---------- */
+/* 卡片的材质（和分组卡 .nk-groupcard 是同一种）：六成白的底，边是一圈极淡的线，底下一点影子。
+   边画在 box-shadow 里（0.75px），不占位置；border 留着是给「选中」用的，平时透明。上面的字是深海军蓝那一组（见 3.2） */
+.nk-card {
+  position: relative; display: block; text-align: left; width: 100%;
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  border: var(--nk-stroke) solid transparent;
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  color: var(--nk-ink);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base), box-shadow var(--nk-t-base), background-color var(--nk-t-base);
+}
+:root button.nk-card:hover { border-color: var(--nk-primary); filter: var(--nk-hover); }
+:root button.nk-card:active { transform: scale(var(--nk-press)); }
+:root .nk-card[aria-selected="true"], :root .nk-card[aria-pressed="true"] {
+  border-color: var(--nk-primary);
+  background: linear-gradient(180deg, var(--nk-primary-soft), transparent 70%), var(--nk-card);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow);
+}
+/* 选中角标：右上角一颗星 */
+:root .nk-card[aria-selected="true"]::after, :root .nk-card[aria-pressed="true"]::after {
+  content: ""; position: absolute; top: -9px; right: 14px; width: 20px; height: 20px;
+  background: var(--nk-star-corner); scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim));
+}
+
+/* 胶囊角色卡（主美稿底部那一排） */
+.nk-charcard {
+  position: relative; flex: none; width: 64px; height: 132px; overflow: hidden;
+  border-radius: var(--nk-r-pill);
+  background: linear-gradient(180deg, var(--nk-primary-soft), transparent), var(--nk-surface-solid);
+  border: 2px solid var(--nk-highlight);
+  box-shadow: var(--nk-shadow-1);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+.nk-charcard img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 8%; display: block; }
+.nk-charcard[aria-selected="true"] {
+  background: linear-gradient(180deg, var(--nk-primary), var(--nk-primary-soft)), var(--nk-surface-solid);
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), 0 8px 18px -10px var(--nk-primary);
+  transform: translateY(-6px);
+}
+
+/* 状态小标 */
+.nk-status { display: inline-flex; align-items: center; gap: 8px; font-size: var(--nk-fs-sm); font-weight: 500; color: var(--nk-ink-2); }
+.nk-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--nk-ink-3); }
+.nk-status--ok { color: var(--nk-ok); }       .nk-status--ok::before { background: var(--nk-ok); box-shadow: 0 0 0 3px var(--nk-ok-soft); }
+.nk-status--warn { color: var(--nk-warn); }   .nk-status--warn::before { background: var(--nk-warn); box-shadow: 0 0 0 3px var(--nk-warn-soft); }
+.nk-status--danger { color: var(--nk-danger); } .nk-status--danger::before { background: var(--nk-danger); box-shadow: 0 0 0 3px var(--nk-danger-soft); }
+/* 独立状态圆点：无交互时保持静止，仅在状态切换时平滑过渡颜色与柔晕 */
+.nk-status-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--nk-dot-off);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--nk-dot-off) 20%, transparent);
+  transition: background-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+.nk-status-dot--ok {
+  --nk-status-dot-color: var(--nk-dot-ok);
+  background: var(--nk-dot-ok);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
+}
+.nk-status-dot--warn {
+  --nk-status-dot-color: var(--nk-dot-warn);
+  background: var(--nk-dot-warn);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--nk-dot-warn) 22%, transparent);
+}
+.nk-status-dot--primary {
+  --nk-status-dot-color: var(--nk-primary);
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+/* 小胶囊标签 */
+.nk-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px;
+  border-radius: var(--nk-r-pill); font: 500 12px/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  color: var(--nk-ink-2); background: var(--nk-surface-sunken); white-space: nowrap;
+}
+.nk-chip--gold { color: var(--nk-on-lit); background: var(--nk-lit); }   /* 名字是旧的：现在是「点亮」 */
+.nk-chip--blue { color: var(--nk-primary-ink); background: var(--nk-primary-soft); }
+.nk-chip--ok { color: var(--nk-ok); background: var(--nk-ok-soft); }
+.nk-chip--warn { color: var(--nk-warn); background: var(--nk-warn-soft); }
+
+/* 提示条 */
+.nk-note {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px;
+  border-radius: var(--nk-r-card);
+  background: var(--nk-primary-soft); color: var(--nk-ink);
+  font-size: var(--nk-fs-sm); line-height: 1.6;
+}
+.nk-note > .nk-icon { color: var(--nk-primary-ink); margin-top: 1px; }
+.nk-note--warn { background: var(--nk-warn-soft); } .nk-note--warn > .nk-icon { color: var(--nk-warn); }
+.nk-note--ok { background: var(--nk-ok-soft); }     .nk-note--ok > .nk-icon { color: var(--nk-ok); }
+
+/* ---------- 7. 导航 ---------- */
+/* 竖排图标导航（主美稿左侧那一条） */
+.nk-rail {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 14px 8px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-1);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-1), inset 0 1px 0 var(--nk-highlight);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+}
+:root .nk-rail__item {
+  position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 60px; height: 60px; border-radius: 18px;
+  color: var(--nk-ink-2); font: 600 11.5px/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em); text-indent: calc(var(--nk-ls, 1) * .1em);
+  transition: color var(--nk-t-base), background var(--nk-t-base);
+}
+:root .nk-rail__item:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
+:root .nk-rail__item .nk-icon { width: 24px; height: 24px; }
+/* 选中：主色 + 四角括号 */
+:root .nk-rail__item[aria-current="page"] {
+  color: var(--nk-primary-ink);
+  --c: var(--nk-primary); --l: 9px; --w: 2px;
+  background:
+    linear-gradient(var(--c) 0 0) 0 0 / var(--l) var(--w), linear-gradient(var(--c) 0 0) 0 0 / var(--w) var(--l),
+    linear-gradient(var(--c) 0 0) 100% 0 / var(--l) var(--w), linear-gradient(var(--c) 0 0) 100% 0 / var(--w) var(--l),
+    linear-gradient(var(--c) 0 0) 0 100% / var(--l) var(--w), linear-gradient(var(--c) 0 0) 0 100% / var(--w) var(--l),
+    linear-gradient(var(--c) 0 0) 100% 100% / var(--l) var(--w), linear-gradient(var(--c) 0 0) 100% 100% / var(--w) var(--l),
+    radial-gradient(circle at 50% 40%, var(--nk-primary-soft), transparent 72%);
+  background-repeat: no-repeat;
+}
+.nk-rail__cap { color: var(--nk-primary); font-size: 14px; display: grid; place-items: center; height: 18px; }
+
+/* 横向标签页 */
+.nk-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--nk-line); }
+:root .nk-tabs > button {
+  position: relative; height: 44px; padding: 0 16px; color: var(--nk-ink-2); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .14em);
+}
+:root .nk-tabs > button:hover { color: var(--nk-ink); }
+:root .nk-tabs > button[aria-selected="true"] { color: var(--nk-ink); }
+:root .nk-tabs > button[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0;
+  background: var(--nk-primary);
+}
+
+/* 窗口标题栏 */
+.nk-titlebar {
+  display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 12px 0 20px;
+  -webkit-app-region: drag; user-select: none;
+}
+.nk-titlebar__title { display: flex; align-items: center; gap: 10px; font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .3em); }
+.nk-titlebar__title > span { text-box: trim-both cap alphabetic; }   /* 星、标题、关闭钮并排：见「同一行里的对齐」 */
+.nk-titlebar__title .nk-star { width: 14px; height: 14px; }
+.nk-titlebar__ctl { margin-left: auto; display: flex; gap: 6px; -webkit-app-region: no-drag; }
+:root .nk-winbtn { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: var(--nk-ink-2); transition: background-color var(--nk-t-base), color var(--nk-t-base), transform var(--nk-t-base) var(--nk-ease); }
+:root .nk-winbtn:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
+:root .nk-winbtn--close:hover { background: var(--nk-danger-soft); color: var(--nk-danger); }
+:root .nk-winbtn:active { transform: scale(var(--nk-press-sm)); transition-duration: var(--nk-t-fast); }
+
+/* ---------- 8. 浮层 ---------- */
+.nk-toast {
+  display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 18px 8px 12px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid); color: var(--nk-ink);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-2);
+  font-weight: 500; font-size: var(--nk-fs-sm);
+}
+.nk-toast__dot { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+.nk-toast--ok .nk-toast__dot { background: var(--nk-ok-soft); color: var(--nk-ok); }
+.nk-toast--warn .nk-toast__dot { background: var(--nk-warn-soft); color: var(--nk-warn); }
+.nk-toast--danger .nk-toast__dot { background: var(--nk-danger-soft); color: var(--nk-danger); }
+
+.nk-scrim { position: fixed; inset: 0; background: var(--nk-scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); z-index: var(--nk-z-dialog); display: grid; place-items: center; }
+.nk-dialog { width: min(480px, calc(100vw - 32px)); padding: var(--nk-s-6); }
+.nk-dialog__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: var(--nk-s-6); }
+
+/* ---------- 共用弹窗（static/common_dialogs.js：showAlert / showConfirm / showPrompt / showDecisionPrompt） ----------
+   弹窗的结构和旧样子写在 common_dialogs.js 里，哪个页面都能用；这里把它画成晴窗 / 星辉的样子。
+   只在两种页面生效：独立窗口页面（body.nk-standalone-page）、首页和聊天窗（body.nk-dialogs）。
+   没加载这份样式库的页面，或者 body 上没有这两个类的页面，弹窗保持旧样子。
+   保留 Theme Studio 的 --nts-* 覆盖点和原来最高的层级。
+   夜间的 dark-mode.css 里有一批针对 .modal-* 的规则，悬停那几条比这里的常态写得重：悬停、按下里要把底色再写一遍。 */
+/* 遮罩：只管里面真有共用弹窗的（版本问卷只借了 .modal-overlay 这个类名，样子是它自己的） */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay:where(:has(> .modal-dialog)) {
+  background: var(--nts-overlay-bg, var(--nk-scrim));
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog {
+  box-sizing: border-box;   /* 宽度、按钮的高度都按连边算。独立页、首页、聊天窗各自有一条全局规则让它们本来就是这样，这里写明，不靠别的样式表 */
+  width: min(460px, calc(100vw - 32px));
+  min-width: min(320px, calc(100vw - 32px));   /* 脚本里的旧样子定了最小 320px；窗口比它还窄时不能顶出边去 */
+  max-width: 100%;
+  border-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-header {
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-title {
+  margin: 0;
+  color: var(--nts-modal-text, var(--nk-ink));
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-body {
+  padding: var(--nk-s-5) var(--nk-s-6);
+  color: var(--nts-modal-text, var(--nk-ink-2));
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+/* 正文下面的小字说明：脚本给它写了内联的颜色，只能这样盖 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-note {
+  color: var(--nk-ink-3) !important;
+}
+
+/* 弹窗里的单行输入框。已经用了多行模板（nk-textarea）的不归这两条管，样子由模板自己定 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input:where(:not(.nk-textarea)) {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-input:where(:not(.nk-textarea)):focus {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+/* 按钮上的字是各种语言的文案，长短不定，弹窗又是定宽的：一行放不下的按钮换到下一行（仍然靠右），
+   单颗按钮比弹窗还宽时字在按钮里折行、按钮跟着长高。所以按钮只定最小高度，不写死高度 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-footer {
+  flex-wrap: wrap;
+  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
+  gap: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 96px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 6px 20px;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid transparent;
+  font: 500 var(--nk-fs-md)/1.25 var(--nk-font);
+  text-align: center;
+  letter-spacing: calc(var(--nk-ls, 1) * .12em);
+  text-indent: calc(var(--nk-ls, 1) * .06em);
+  transition: transform var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn:active {
+  transform: scale(var(--nk-press));
+}
+
+/* 确认：主按钮，点亮的底，右上角一颗星 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary {
+  position: relative;
+  border-top-right-radius: 0;
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: calc(-9px - var(--nk-stroke));
+  right: calc(-9px - var(--nk-stroke));
+  width: 18px;
+  height: 18px;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary:hover {
+  background: var(--nk-lit) border-box;
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit::after {
+  animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+}
+
+/* 几个选项里不是主按钮的那些：次按钮 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-secondary:hover {
+  background: var(--nk-surface-2);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 取消、关闭这类退出的动作：只有字（总纲 4.2）。写在次按钮后面：这颗按钮同时带着 modal-btn-secondary，旧样子的页面靠它 */
+body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn-ghost, .modal-btn-link) {
+  background: transparent;
+  color: var(--nk-ink-2);
+  border-color: transparent;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn-ghost, .modal-btn-link):hover {
+  background: var(--nk-primary-soft);
+  filter: none;
+  box-shadow: none;
+}
+
+/* 删了找不回来的动作：危险按钮 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+  border-color: transparent;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger:hover {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-danger:active {
+  background: var(--nk-danger-active-bg);
+  color: var(--nk-danger-active-ink, var(--nk-danger));
+  filter: var(--nk-danger-active-filter, var(--nk-hover));
+}
+
+/* 键盘焦点框跟主题走。common_dialogs.js 自带的 .modal-btn:focus 是一圈写死的蓝色光晕，
+   夜间那条全局规则（dark-mode.css）还会把聚焦的按钮和输入框画成天蓝；前面的 :root 是为了盖过它。
+   输入框的焦点已经画在描边和外面那一圈上（上面的 .modal-input:focus），不再另画轮廓 */
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-btn:not(.modal-btn-primary):focus:not(:hover) {
+  box-shadow: none;
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) :is(.modal-btn, .modal-dialog):focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary:focus-visible {
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root body:is(.nk-standalone-page, .nk-dialogs) .modal-input:focus-visible {
+  outline: 0;
+}
+
+/* 带皮肤的两种，只写和通用弹窗不一样的地方 */
+/* 串门自我介绍的页内面板（新窗口被拦下时才出现）：照旧不铺遮罩（遮罩不接鼠标，见 index.css），比通用的宽一点；
+   提示的字用主题自己的警示色（原来写死的橙色在星辉里看不清） */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-overlay.visit-persona-overlay {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.visit-persona {
+  width: min(500px, calc(100vw - 32px));
+  max-width: min(500px, calc(100vw - 32px));
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-warning { color: var(--nk-warn); }
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-success { color: var(--nk-ok); }
+body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-muted { color: var(--nk-ink-3); }
+
+/* 开机自启的询问（autostart-retention 皮肤）：卡片上方 Yui 的托腮贴纸和排版是它自己的（居中、大按钮、右下角一行小字），
+   这里把被通用规则改掉的排版写回来；底、字、按钮跟通用弹窗走。皮肤自己的夜间规则比通用规则写得重，颜色要在这里再点一遍 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-retention {
+  min-width: 0;
+  width: min(620px, calc(100vw - 72px));
+  max-width: min(620px, calc(100vw - 72px));
+  -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-header {
+  padding: 0;
+  border-bottom: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-title {
+  margin: 0 0 10px;
+  color: var(--nk-ink);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-body {
+  padding: 0;
+  color: var(--nk-ink-2);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-note {
+  color: var(--nk-ink-3) !important;
+  font: var(--nk-type-hint);
+  opacity: 1;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-footer {
+  padding: 38px 0 34px;
+  gap: 22px;
+  border-top: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
+  min-width: 168px;
+  min-height: 48px;
+  padding: 6px 28px;
+  font-size: var(--nk-fs-lg);
+  /* 皮肤原来是「不换行 + 超出裁掉」。角上的星要伸到按钮外面，所以不能裁；不裁就得允许换行，
+     不然窄窗口里放不下的字会伸出按钮。短文案照样是一行 */
+  overflow: visible;
+  white-space: normal;
+}
+
+/* 皮肤原来的悬停是往上抬一下；这里和别的按钮一样，只变亮、不位移 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link):is(:hover, :focus-visible) {
+  transform: none;
+  filter: var(--nk-hover);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link):active {
+  transform: scale(var(--nk-press));
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-secondary {
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  border-color: var(--nk-edge);
+  box-shadow: none;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-secondary:hover {
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 右下角那一行小字（「不再提示」）：只有字 */
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link {
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  text-indent: 0;
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:is(:hover, :focus-visible) {
+  background: none;
+  color: var(--nk-ink);
+}
+
+body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:active {
+  transform: none;
+}
+
+@media (max-width: 560px) {
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* 窄窗口里这行小字是靠位移居中的，按下时不能把位移丢掉 */
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-btn-link:active {
+    transform: translateX(50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog {
+    animation: none !important;
+  }
+}
+
+.nk-tip {
+  display: inline-block; padding: 6px 10px; border-radius: 10px;
+  background: var(--nk-ink); color: var(--nk-ink-inverse); font-size: var(--nk-fs-xs); font-weight: 600;
+}
+
+/* 步骤（新手流程）：完成一步亮一颗星 */
+.nk-steps { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.nk-steps > li { display: flex; align-items: center; gap: 8px; color: var(--nk-ink-3); font: 500 var(--nk-fs-sm)/1 var(--nk-font); white-space: nowrap; }
+.nk-steps > li::before {
+  content: ""; width: 14px; height: 14px; background: currentColor; opacity: .55;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat; mask: var(--nk-star-mask) center / contain no-repeat;
+}
+.nk-steps > li + li::after { content: ""; order: -1; width: 28px; height: 1.5px; background: var(--nk-line-strong); border-radius: 2px; }
+.nk-steps > li.is-done { color: var(--nk-ink-2); }
+.nk-steps > li.is-done::before { background: var(--nk-primary); opacity: 1; }
+.nk-steps > li.is-now { color: var(--nk-ink); }
+.nk-steps > li.is-now::before { background: var(--nk-primary); opacity: 1; filter: drop-shadow(0 0 5px var(--nk-primary-soft)); }
+
+/* 空状态 */
+.nk-empty { display: grid; justify-items: center; gap: 10px; padding: 40px 20px; text-align: center; color: var(--nk-ink-2); }
+.nk-empty img { width: 96px; height: auto; opacity: .95; }
+
+/* 行内操作名高亮：说明、引导文案里提及按钮或操作名（如「检查并加载资源」）时使用。
+   遵循晴窗与星辉「少线条、不给非交互行内文字套框」的克制排版：纯主色彩字 + 中等字重 + 轻柔引号，
+   零边框零方盒，不破坏句子呼吸节奏，也不与旁边真正的按钮混淆。
+   配合 NekoUI.highlightActionRefs() 或元素上的 data-nk-highlight-refs 自动标注，不往 locale 文案里塞 HTML。 */
+.nk-action-ref {
+  display: inline;
+  color: var(--nk-primary-ink-base);
+  font-weight: 500;
+}
+.nk-action-ref__q {
+  color: color-mix(in srgb, var(--nk-primary-ink-base) 62%, transparent);
+  font-weight: var(--nk-fw-text);
+}
+.nk-action-ref__label {
+  color: var(--nk-primary-ink-base);
+  font-weight: 500;
+}
+
+/* 对话气泡（她在说话） */
+.nk-bubble {
+  position: relative; display: inline-block; max-width: 420px; padding: 12px 16px;
+  border-radius: 18px 18px 18px 6px;
+  background: var(--nk-surface-solid); color: var(--nk-ink);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-1);
+  font-family: var(--nk-font-voice-hand); font-weight: 400;
+  line-height: 1.6;
+}
+
+/* 她说的话：字体跟着形象走。
+   - 默认（等身形象：Live2D、VRM、MMD，或者画面里没有形象）用手写体；
+   - 说话的是 Q 版小人（PNGTuber）时用圆体：给包住形象和文字的容器写 data-nk-avatar="pngtuber"，
+     或者直接给文字加 .nk-voice--round。
+   气泡 .nk-bubble 自带这套规则；别的地方出现她的话（聊天条里她的那一句、用她口吻写的提示）加 .nk-voice。 */
+.nk-voice { font-family: var(--nk-font-voice-hand); font-weight: 400; }
+[data-nk-avatar="pngtuber"] .nk-voice, [data-nk-avatar="pngtuber"] .nk-bubble,
+.nk-voice.nk-voice--round, .nk-bubble.nk-voice--round { font-family: var(--nk-font-voice-round); }
+
+/* ---------- 8.5 动效 ----------
+   两个主题是两种动作，不是同一种动作调参数（总纲「动效」一节）。从「光从哪来」推：
+     晴窗是「漫」：光从窗外漫进来。慢、连续、大面积、不闪，没有回弹。
+     星辉是「点」：光从她身上点起来。一下就亮，余辉慢慢收；小而亮；有星芒。（黑金沿用星辉。）
+   怎么写成两种：第 1 节里有几个变量放的是动画名（--nk-lit-fx、--nk-disc-fx、--nk-star-fx、--nk-spark-fx、--nk-shell-fx、
+   --nk-title-fx、--nk-rise-extra、--nk-glass-breathe、--nk-star-idle），两个主题各挑各的；组件只写 animation-name: var(--nk-…-fx)。
+   名字可能是 none 的要分开写（animation-name / -duration / …），不能用简写。
+   几个动画动的是登记过的数字变量（下面的 @property），画面跟着这个数字用 calc() 算出来，这样同一条规则在两个主题里都成立：
+     --nk-wash   0 到 1：点亮的渐变从左铺到了哪。平时是 1（铺满）；开关、勾选格把它当状态用（关着是 0），直接给它写过渡
+     --nk-flare  1 到 0：过曝和金光还剩多少。平时是 0
+     --nk-spark  0 到 1：小星点散出去了多远。平时是 0
+     --nk-sheen  0 到 1：那道斜光（或者标题上的流光）走到了哪。平时是 1（已经走出去了）
+   「减少动效」下全部不播，状态直接到位。
+   哪些地方不动：文字、行不动；图标不自己转；没有被操作的东西不动（平时会动的只有三处：晴窗玻璃上折光图的一明一暗、
+   她身边亮着的圆钮的柔光、星辉面板标题旁那颗星隔十几秒闪一下）。
+   悬停：filter: var(--nk-hover)（晴窗慢慢变亮一点；星辉亮一档，边缘再亮起一圈金线 --nk-hover-ring），不位移。
+   按下：缩到 --nk-press，不改圆角；星辉里柔光更亮一下（--nk-press-glow）。
+
+   刚刚被点亮（NekoUI.flash(元素) 给元素加 is-just-lit，播完自己摘掉；只在用户操作的那一刻调，程序设值、面板刚打开时不调）：
+   nk-wash       晴窗。渐变从左往右铺过去，最前面带一道柔光（--nk-wash-front-a / -w），约半秒。
+   nk-bloom      晴窗，圆的东西（档位的圆、圆钮）。从中心漫开。
+   nk-flare      星辉。约 0.1 秒就亮，亮的那一刻过曝（--nk-flare-gain），外面一圈金光散开再慢慢收（--nk-flare-ring / -ring-a，--nk-t-fx）。
+   nk-twinkle    晴窗的星：轻轻转四分之一圈。
+   nk-starburst  星辉的星：放大（--nk-twinkle-scale）、四个尖伸长一下再落回，带一圈金光。
+   nk-sparks     星辉：两三颗小星点从星旁边散开消失（--nk-spark-reach）。
+   面板出现：
+   nk-rise       内容出现。晴窗从下面 --nk-rise-shift 慢慢浮上来加淡入；星辉不位移，晚 --nk-rise-delay 从暗处显出来（叠 nk-ignite）。
+                 只动透明度、位置和亮度，不动尺寸，也不占用 transform（旧的定位代码会在进场期间量弹层的大小，见下面「弹层的进场和离场」）。
+   nk-sheen      晴窗，外壳。一道很宽很淡的斜光横穿整块玻璃一次（--nk-sheen-a / -w，--nk-t-shell），像拉开窗帘。
+   nk-edge-ignite 星辉，外壳。描边那一圈金线从暗到很亮再落回。
+   nk-edge-ignite-inset 星辉，铺满独立窗口的外壳。窗外没有留白时，描边金线亮起并向内散开柔光，不越过窗口边缘。
+   nk-streak     星辉。一道细而亮的流光快速划过标题那一行（--nk-t-title）。
+   用法：给面板加 nk-shell-enter（面板要有定位、有自己的圆角），标题那一行加 nk-streak-enter（要有定位）。
+   平时：
+   nk-breathe    透明度在 --nk-breathe-lo 和 --nk-breathe-hi 之间来回，半个来回 --nk-t-breathe。给玻璃上的折光图（.nk-glass--breathe，晴窗）
+                 和她身边亮着的圆钮的柔光（星辉）。
+   nk-star-blink 星辉：标题旁的星隔 --nk-t-star-idle 自己闪一下。 */
+@property --nk-wash { syntax: "<number>"; inherits: false; initial-value: 1; }
+@property --nk-flare { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --nk-spark { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --nk-sheen { syntax: "<number>"; inherits: false; initial-value: 1; }
+@property --nk-nudge-wash { syntax: "<number>"; inherits: false; initial-value: 0; }
+@keyframes nk-wash { from { --nk-wash: 0; } to { --nk-wash: 1; } }
+@keyframes nk-bloom { from { scale: .15; opacity: 0; } 50% { opacity: 1; } }
+@keyframes nk-flare { from { --nk-flare: 1; } to { --nk-flare: 0; } }
+@keyframes nk-sparks { from { --nk-spark: 0; } to { --nk-spark: 1; } }
+@keyframes nk-sheen { from { --nk-sheen: 0; } to { --nk-sheen: 1; } }
+@keyframes nk-streak { from { --nk-sheen: 0; } to { --nk-sheen: 1; } }
+@keyframes nk-edge-ignite {
+  0% { box-shadow: inset 0 0 0 1.5px transparent, 0 0 0 0 transparent; }
+  22% { box-shadow: inset 0 0 0 1.5px var(--nk-lit-a), 0 0 30px 2px color-mix(in srgb, var(--nk-lit-a) 65%, transparent); }
+  100% { box-shadow: inset 0 0 0 1.5px transparent, 0 0 0 0 transparent; }
+}
+@keyframes nk-edge-ignite-inset {
+  0% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) transparent,
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+  }
+  22% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) var(--nk-lit-a),
+      inset 0 0 12px 0 color-mix(in srgb, var(--nk-lit-a) 55%, transparent),
+      inset 0 0 32px 0 color-mix(in srgb, var(--nk-lit-a) 28%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) transparent,
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+  }
+}
+@keyframes nk-rise { from { opacity: 0; translate: 0 var(--nk-rise-shift, 14px); } }
+/* 下拉菜单 / 折叠内容向下垂落展开：从触发器下沿出发，不反向从下往上飘 */
+@keyframes nk-dropdown-in { from { opacity: 0; translate: 0 var(--nk-drop-shift, -8px); } }
+/* 面板与子区块动态显隐入场：晴窗随 --nk-rise-shift 轻浮淡入，星辉零位移原位显影（不改布局尺寸） */
+@keyframes nk-panel-reveal { from { opacity: 0; translate: 0 var(--nk-rise-shift, 0px); } }
+/* 列表/容器换内容柔和过渡：晴窗随 --nk-rise-shift 轻浮淡入，星辉零位移原位显影（叠 --nk-rise-extra: nk-ignite） */
+@keyframes nk-content-swap { from { opacity: 0; translate: 0 calc(var(--nk-rise-shift, 14px) * .45); } }
+.nk-swap-leaving {
+  opacity: 0 !important;
+  translate: 0 calc(var(--nk-rise-shift, 14px) * .25);
+  pointer-events: none !important;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), translate var(--nk-t-fast) var(--nk-ease) !important;
+}
+.nk-swap-enter {
+  animation-name: nk-content-swap, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease), ease-out;
+  animation-fill-mode: both;
+}
+@keyframes nk-ignite { from { filter: brightness(.3); } }
+@keyframes nk-breathe { from { opacity: var(--nk-breathe-lo, .3); } to { opacity: var(--nk-breathe-hi, 1); } }
+@keyframes nk-twinkle {
+  0% { transform: rotate(var(--nk-twinkle-from, -90deg)) scale(1); filter: drop-shadow(0 0 0 transparent); }
+  45% { transform: rotate(0deg) scale(var(--nk-twinkle-scale, 1)); filter: drop-shadow(0 0 var(--nk-twinkle-glow, 0px) var(--nk-star)); }
+  100% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+}
+@keyframes nk-starburst {
+  0% { transform: scale(.6); filter: brightness(2.2) drop-shadow(0 0 0 transparent); }
+  22% { transform: scale(var(--nk-twinkle-scale, 1.9)); filter: brightness(1.8) drop-shadow(0 0 var(--nk-twinkle-glow, 8px) var(--nk-star)); }
+  100% { transform: scale(1); filter: brightness(1) drop-shadow(0 0 0 transparent); }
+}
+@keyframes nk-star-blink {
+  0%, 91%, 100% { transform: scale(1); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 0 transparent); }
+  95% { transform: scale(1.7); filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 6px var(--nk-star)); }
+}
+/* 原生 <details> 平滑展开收起（Chromium 131+ ::details-content），全站 .nk 容器自动收益。
+   收起目标立即裁剪（overflow 0s），展开目标在尺寸过渡结束后再放开 overflow: visible，
+   避免收起或展开途中内容溢出覆盖后续兄弟元素，同时保证完全展开后的按钮焦点环不被裁切。 */
+.nk details::details-content {
+  block-size: 0;
+  opacity: 0;
+  overflow: clip;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s allow-discrete,
+    content-visibility var(--nk-t-base) allow-discrete;
+}
+.nk details[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete,
+    content-visibility var(--nk-t-base) allow-discrete;
+}
+/* 单按钮待办引导（.nk-nudge）：仅用于页面当前唯一需要用户执行的主按钮（.nk-btn--primary），
+   严格遵守「两个主题用不同种类的动作」：
+   - 晴窗是「漫」：零外环、零发光（守死「晴窗不发光」）、不用旧斜扫光；平时安静停留，周期性地让与 nk-wash 同源的
+     90deg 水平柔光带从左到右轻轻漫过点亮渐变面，右上角四芒星同步按 nk-twinkle 轻轻转四分之一圈（不放大、不发光）。
+   - 星辉是「点」：零漫光、零外扩环；按钮自带的暖金柔光 --nk-lit-glow 原位柔和呼吸（与亮着圆钮同频 4s），
+     右上角金星静歇后按 nk-star-blink 轻闪一下星芒再落回。
+   悬停、聚焦、禁用、加载中、播 is-just-lit 点亮光效或弹窗打开时自动静止，完全让位于原版交互动效。 */
+@keyframes nk-nudge-wash {
+  0%, 72% { --nk-nudge-wash: 0; }
+  95%, 100% { --nk-nudge-wash: 1; }
+}
+@keyframes nk-nudge-twinkle {
+  0%, 72% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+  92%, 100% { transform: rotate(90deg) scale(1); filter: drop-shadow(0 0 0 transparent); }
+}
+@keyframes nk-nudge-glow {
+  0%, 100% { box-shadow: var(--nk-lit-shadow), 0 0 10px color-mix(in srgb, var(--nk-lit-a) 26%, transparent); }
+  50% { box-shadow: var(--nk-lit-shadow), 0 0 22px color-mix(in srgb, var(--nk-lit-a) 58%, transparent); }
+}
+@keyframes nk-nudge-blink {
+  0%, 74%, 100% { transform: scale(1); filter: drop-shadow(0 0 0 transparent); }
+  82% { transform: scale(1.55); filter: brightness(1.4) drop-shadow(0 0 6px var(--nk-star)); }
+}
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-btn--primary.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible) {
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, #fff calc(min(1, var(--nk-nudge-wash) * 6, (1 - var(--nk-nudge-wash)) * 4) * var(--nk-wash-front-a) * 75%), transparent),
+      transparent
+    ),
+    var(--nk-lit);
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100%;
+  background-position: calc(var(--nk-nudge-wash) * 100% + (var(--nk-nudge-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0;
+  background-repeat: no-repeat;
+  background-origin: border-box;
+  animation-name: var(--nk-nudge-fx, nk-nudge-wash);
+  animation-duration: var(--nk-t-nudge, 8s);
+  animation-timing-function: var(--nk-ease);
+  animation-iteration-count: infinite;
+}
+:root:not(:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden]))) .nk-btn--primary.nk-nudge:not(:disabled):not([aria-busy="true"]):not(.is-loading):not(.is-just-lit):not(:hover):not(:focus-visible)::after {
+  animation-name: var(--nk-nudge-star-fx, nk-nudge-twinkle);
+  animation-duration: var(--nk-t-nudge, 8s);
+  animation-timing-function: var(--nk-ease);
+  animation-iteration-count: infinite;
+}
+.nk-nudge:hover,
+.nk-nudge:focus-visible,
+:root:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden])) .nk-nudge {
+  animation-name: none;
+  background-image: var(--nk-lit);
+  background-size: 100% 100%;
+  background-position: 0 0;
+}
+.nk-nudge:hover::after,
+.nk-nudge:focus-visible::after,
+:root:has(dialog[open], .modal-overlay.show, .modal-backdrop:not([hidden])) .nk-nudge::after {
+  animation-name: none;
+}
+/* 旧名字，别处还在引用：原来是「弹一下」，现在不回弹，只是轻轻落定 */
+@keyframes nk-pop { from { transform: scale(.97); } }
+/* 旧名字：扫光。两个主题都不用它了（晴窗是 nk-wash，星辉是 nk-flare），留给还在引用它的地方 */
+@keyframes nk-glint { from { background-position: 100% 0, 0 0; } to { background-position: 0% 0, 0 0; } }
+/* 刚刚被点亮（NekoUI.flash）：元素自己的底是点亮的（background: var(--nk-lit)），比如当前的导航项、主按钮。
+   晴窗：底换成两层，下面是点亮的渐变、宽度跟着 --nk-wash 从 0 铺到满，上面是最前面那道柔光。
+   星辉：--nk-wash 一直是 1（一下就亮），过曝和散开的金光跟着 --nk-flare 走。
+   开关、勾选格、档位的圆各有自己的写法（见各自那一节），不走这一条 */
+.is-just-lit:not(.nk-track > button, .nk-switch, .nk-pawmark, .nk-switch-shim) {
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a) * 100%), transparent), transparent), var(--nk-lit) !important;
+  background-repeat: no-repeat !important;
+  background-size: var(--nk-wash-front-w) 100%, calc(var(--nk-wash) * 100%) 100% !important;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w)) 0, 0 0 !important;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain))) !important;
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring)) color-mix(in srgb, var(--nk-lit-a) calc(var(--nk-flare) * var(--nk-flare-ring-a) * 100%), transparent), var(--nk-lit-shadow), var(--nk-lit-glow) !important;
+  animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx) var(--nk-ease-fx) both;
+  /* 这一下期间只留字色的过渡，而且晚一点开始：晴窗里渐变是从左边铺过来的，字要等它铺到了再变白，不然白字先落在还没点亮的底上看不见
+     （星辉里 --nk-t-lit 只有 90 毫秒，等于立刻）。亮度、柔光不做过渡：它们是跟着 --nk-flare 逐帧算出来的，再套一层过渡会慢半拍 */
+  transition: color calc(var(--nk-t-lit) * .3) ease calc(var(--nk-t-lit) * .4), transform var(--nk-t-fast) var(--nk-ease) !important;
+}
+/* 已经处于点亮态的主按钮被点击时，保留底层完整 --nk-lit 渐变（避免白字短暂落在空白底上），
+   由同源 nk-wash 的 90deg 水平柔光完整漫过按钮表面，星辉则照常走 nk-flare + 迸星芒 + 散开星点。 */
+:root .nk-btn--primary.is-just-lit,
+body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
+  background-size: calc(var(--nk-wash-front-w) * 1.6) 100%, 100% 100% !important;
+  background-position: calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w) * 1.6) 0, 0 0 !important;
+  transition: opacity var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease) !important;
+}
+
+/* 面板的外壳出现时的那一层：盖在面板上面、不接鼠标，播完就看不见了。
+   晴窗：一道很宽很淡的斜光从左到右横穿整块玻璃（背景的位置跟着 --nk-sheen 走）。光画在这一层自己的背景里，圆角跟着面板，不用裁切面板。
+   星辉：这一层的描边亮起来（nk-edge-ignite 动的是它的 box-shadow），那道斜光的亮度是 0。
+   用法：给面板加 nk-shell-enter。面板要有定位（不是 static）、有自己的圆角；::after 已经被占用的面板，照这几行另找一层写。 */
+.nk-shell-enter::after {
+  content: ""; position: absolute; inset: 0; z-index: 5; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(115deg, transparent 0%, rgb(255 255 255 / var(--nk-sheen-a, 0)) 50%, transparent 100%)
+    calc((var(--nk-sheen) * (1 + var(--nk-sheen-w, .6)) - var(--nk-sheen-w, .6)) / (1 - var(--nk-sheen-w, .6)) * 100%) 0 / calc(var(--nk-sheen-w, .6) * 100%) 100% no-repeat;
+  animation: var(--nk-shell-fx, nk-sheen) var(--nk-t-shell) cubic-bezier(.45, 0, .35, 1) both;
+}
+/* 标题那一行上的流光（星辉）：细、亮、快，在内容显出来之后划过去。晴窗里没有（--nk-title-fx 是 none）。分开写：名字可能是 none */
+.nk-streak-enter::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: var(--nk-glint, none) calc(var(--nk-sheen) * 186% - 43%) 0 / 30% 100% no-repeat;   /* 那道光的样子在 --nk-glint 里（跟着配色走） */
+  animation-name: var(--nk-title-fx, none); animation-duration: var(--nk-t-title);
+  animation-timing-function: cubic-bezier(.3, .6, .4, 1); animation-delay: calc(var(--nk-rise-delay, 0ms) + 160ms); animation-fill-mode: both;
+}
+
+/* 一行放不下的文字（NekoUI.attachMarquee）：设备名、窗口标题这类长短不定的字只占一行，放不下用省略号截断；
+   鼠标移到它所在的那一行上时滚动着把后半截露出来，移开回到开头。不许自由折行：一行变两行会把整个面板的排版顶乱。
+   滚动靠 text-indent，文字外面不用另套一层。
+   它不能是滚动容器，所以裁切那两条带 !important，压过调用方写在元素上的 overflow: hidden（旧的语音面板就这么写）：
+   滚动容器里的字只改 text-indent 时，Chrome 在「可滚动的范围」变之前不重画，画面上的字停在原处、
+   跟着别的重画偶尔跳一两像素，等 text-indent 超过溢出的那截才一下跳到位，看起来就是开始滚之前原地抽搐。
+   overflow: clip 不是滚动容器，没有这个问题。 */
+.nk-marquee { display: block; min-width: 0; max-width: 100%; overflow-x: clip !important; overflow-y: visible !important; white-space: nowrap; text-overflow: ellipsis; }   /* 只横着裁：盒子裁矮了的字（.nk-capbox）竖着不能切 */
+.nk-marquee[data-nk-marquee="true"] { text-overflow: clip !important; animation: nk-marquee var(--nk-marquee-duration, 4800ms) linear forwards; }
+@keyframes nk-marquee { from { text-indent: 0; } to { text-indent: calc(-1 * var(--nk-marquee-distance, 0px)); } }
+
+/* 进场时不许闪滚动条。
+   例子：快捷面板里的内容进场时从下面 8px 浮上来，面板自己是会滚动的容器。挪过位置的盒子也算进「内容有多高」，
+   于是内容明明放得下，进场那零点几秒里却比容器多出 2px，滚动条闪一下又消失。
+   规矩：会滚动的容器，只要里面有东西进场时带位移或放大，就给它加 .nk-scroll-settle（或者在它自己的规则里写同一条 animation）：
+   进场这段时间里它按 overflow: hidden 算，播完恢复原样。时长 --nk-scroll-settle 要盖住里面最晚播完的那个进场动效（延迟加时长）。
+   内容真的放不下时，滚动条在进场播完以后才出现；不想让内容跟着挪一下，再给容器加 scrollbar-gutter: stable。
+   门禁：docs/design/ui-overhaul/tools/scroll-flash.cjs 逐帧查每个弹层打开的过程。 */
+.nk-scroll-settle { animation: nk-scroll-settle var(--nk-scroll-settle, 600ms) linear; }
+@keyframes nk-scroll-settle { from, to { overflow: hidden; } }
+
+/* 浮动滚动条：自带的滚动条要占版面的宽度，长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳
+   （居中的内容跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。
+   所以在标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉：滚轮、键盘、触摸板、读屏照常能滚，
+   换成 neko-ui.js 画的一条细圆头（.nk-floatbar）：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳。
+   加载了样式库的页面自动生效（neko-ui.js 在 <html> 上标 float），页面不用写；页面也不再写自己的 ::-webkit-scrollbar、scrollbar-color、
+   scrollbar-width（藏掉的 none 除外）、scrollbar-gutter（槽不再有东西可放，只剩一条空白），design-lint 查这一条。
+   整页只有一条竖的、一条横的，鼠标在哪一块里、用户正在滚哪一块、正在拖哪一块，就画在哪一块的边上；内容放得下就不显示。
+   平时（鼠标在里面）很淡，用户滚的时候深一点，鼠标移到滑块上、拖着的时候换成「鼠标移上去」的颜色（--nk-hover-ink）、宽一点。
+   颜色只用变量，所有配色都成立。
+   范围里想留着自带滚动条的标 data-nk-scrollbar="native"（整页不要的在模板的 <html> 上写）；
+   页面自己写了 scrollbar-width: none 的滚动区（页签条、靠渐隐提示的列表）就是不要滚动条，浮动滑块也不画；
+   原生下拉 <select> 和 Element Plus 自己画了滚动条的 el-scrollbar 不动。
+   藏的那几条带 !important、权重是两个属性加一个元素：压过夜间 dark-mode.css 给所有元素设的 scrollbar-color（带 !important），
+   也压过各页自己写的 scrollbar-width（独立页 neko-page.css 那条是一个类加一个元素） */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select) {
+  scrollbar-width: none !important;
+}
+html[data-nk-scrollbar="float"] { scrollbar-width: none !important; }
+/* 不认 scrollbar-width 的旧内核（Chromium 121 以前）认这个 */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select)::-webkit-scrollbar,
+html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+/* 滚动条本身：脚本把它挂在可滚动元素所在的那一层浮层里（没有就挂 body），position: fixed，位置、长短、z-index 由脚本写。
+   那一溜 14px 宽，自己不接鼠标；只有显示着的滑块接（藏起来时不能只靠透明：透明的东西照样挡住下面的点击，
+   桌面壳的透明窗口也会把它当成「这里能点」）。
+   滑块 6px 宽、离外边 4px；颜色取它所在那块玻璃上「字的第二档」（--nk-floatbar-ink，脚本从那一块上抄过来；没有就用 --nk-ink-2），
+   平时 26%、用户滚的时候 50%；悬停和拖着时是那一块上「鼠标移上去」的颜色（--nk-floatbar-hot，脚本从 --nk-hover-ink 抄过来：
+   晴窗是主色的字 #215f97，星辉是金），宽到 8px */
+.nk-floatbar {
+  position: fixed; left: 0; top: 0; z-index: 1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none;
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+.nk-floatbar--y { width: 14px; }
+.nk-floatbar--x { height: 14px; }
+.nk-floatbar.is-on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.nk-floatbar__thumb {
+  position: absolute; box-sizing: border-box; border-radius: var(--nk-r-pill); pointer-events: none; cursor: default; touch-action: none;
+  background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 26%, transparent);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), width var(--nk-t-fast) var(--nk-ease), height var(--nk-t-fast) var(--nk-ease),
+    right var(--nk-t-fast) var(--nk-ease), bottom var(--nk-t-fast) var(--nk-ease);
+}
+.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; }
+.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; }
+.nk-floatbar.is-on .nk-floatbar__thumb { pointer-events: auto; }
+/* 好抓一点：能按住的范围比看得见的宽，往里多 6px、往外到边 */
+.nk-floatbar__thumb::before { content: ""; position: absolute; }
+.nk-floatbar--y .nk-floatbar__thumb::before { inset: 0 -4px 0 -6px; }
+.nk-floatbar--x .nk-floatbar__thumb::before { inset: -6px 0 -4px 0; }
+.nk-floatbar.is-active .nk-floatbar__thumb { background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 50%, transparent); }
+.nk-floatbar.is-on .nk-floatbar__thumb:hover,
+.nk-floatbar.is-dragging .nk-floatbar__thumb { background: var(--nk-floatbar-hot, var(--nk-hover-ink, var(--nk-primary))); }
+.nk-floatbar--y.is-on .nk-floatbar__thumb:hover, .nk-floatbar--y.is-dragging .nk-floatbar__thumb { right: 3px; width: 8px; }
+.nk-floatbar--x.is-on .nk-floatbar__thumb:hover, .nk-floatbar--x.is-dragging .nk-floatbar__thumb { bottom: 3px; height: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-floatbar, .nk-floatbar__thumb { transition: none !important; }
+}
+
+/* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。
+   用 NekoUI.attachScrollHint(可滚动的元素) 挂上；渐隐的底色用 --nk-scrollhint-bg 指定（默认是面板底色）。
+   不画横线：横线看起来像「内容到这里结束了」，和要表达的意思相反。 */
+/* 浏览器把「粘在底边」算在内容区的底边上（不含下内边距）。可滚动元素有下内边距时，工厂把它量出来写进 --nk-scrollhint-offset，让提示贴到真正的底边。
+   两条铁律：
+   1. 提示自己不能制造溢出。它不占高度，渐隐只往上画；隐藏状态不许带向下的位移，否则刚好放得下的面板会被它撑出几像素，
+      反过来被判成「没到底」。弹性布局里的行间距由工厂用负的上外边距抵掉。
+   2. 能显示全就不提示。藏起来的不到 12px（半行都不到）时不出现：44px 的渐隐盖住的比它提醒的还多。 */
+.nk-scrollhint { position: sticky; bottom: var(--nk-scrollhint-offset, 0px); left: 0; height: 0; flex: none; pointer-events: none; z-index: 6; }
+.nk-scrollhint__fade {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 44px; box-sizing: border-box;
+  display: flex; align-items: flex-end; justify-content: center; padding-bottom: 2px;
+  background: linear-gradient(to bottom, transparent, var(--nk-scrollhint-bg, var(--nk-surface-solid)) 76%);
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--nk-t-base) ease, visibility 0s linear var(--nk-t-base);
+}
+[data-nk-scroll-more="true"] > .nk-scrollhint > .nk-scrollhint__fade { opacity: 1; visibility: visible; transition-delay: 0s; }
+/* 面板刚打开的那一次直接到位（脚本临时加这个标记），跟着面板自己的进场一起出现，不另外渐变 */
+.nk-scrollhint[data-nk-instant="true"] > .nk-scrollhint__fade { transition: none !important; }
+/* 小三角可以点：点一下往下翻大半屏。只有三角周围这一小块接鼠标，渐隐下面的内容照常能点 */
+.nk-scrollhint__more {
+  width: 46px; height: 20px; border-radius: 999px; display: grid; place-items: center;
+  pointer-events: none; cursor: pointer;
+  transition: background-color var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease);
+}
+[data-nk-scroll-more="true"] > .nk-scrollhint .nk-scrollhint__more { pointer-events: auto; }
+.nk-scrollhint__more:hover { background-color: var(--nk-primary-soft); }
+.nk-scrollhint__more:active { transform: scale(var(--nk-press-sm)); transition-duration: var(--nk-t-fast); }
+/* 小三角不自己上下动（没有被操作的东西不动）；鼠标移上去亮一档 */
+.nk-scrollhint__arrow {
+  width: 0; height: 0; border: 5px solid transparent; border-top: 6px solid var(--nk-primary-ink); border-bottom-width: 0;
+  opacity: .75; transition: opacity var(--nk-t-base) ease;
+}
+.nk-scrollhint__more:hover .nk-scrollhint__arrow { opacity: 1; }
+@keyframes nk-scrollhint-bob { from, to { opacity: .75; } }   /* 旧名字，留给还在引用它的地方 */
+
+/* 弹层的进场和离场：窗口、子窗、浮层出现和收起时都要有，不许瞬间出现、瞬间消失。
+   进场：给元素加 .nk-surface-enter（挂进页面时自动播）。
+   离场：自己管摘除的用 NekoUI.playLeave(元素, 播完做什么)；旧代码直接摘掉的用 NekoUI.leaveGhost(元素)，
+   它在原地留一个只给人看的替身淡出，不改旧代码的时序。 */
+/* 分开写，不用 animation 简写：简写里第二个动画的名字可能是 none（晴窗），会被当成 fill-mode 的 none，后面的 both 反倒成了动画名 */
+.nk-surface-enter {
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-slow), var(--nk-t-glow);
+  animation-timing-function: var(--nk-ease), ease-out;
+  animation-delay: var(--nk-rise-delay, 0ms);
+  animation-fill-mode: both;
+}
+.nk-surface-leave { animation: nk-surface-out var(--nk-t-fast) ease-in both !important; pointer-events: none !important; }
+/* 只动透明度和位置，不动尺寸，也不占用 transform：旧的定位代码会在进场期间量弹层的大小（量之前还会把内联 transform 清掉），
+   关键帧里写 transform / scale 会盖过它、让它量到缩小后的尺寸，把弹层压矮一截。 */
+@keyframes nk-surface-in { from { opacity: 0; translate: 0 6px; } }   /* 旧名字：进场现在用 nk-rise，这个留给还在引用它的地方 */
+@keyframes nk-surface-out { to { opacity: 0; translate: 0 4px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .nk-surface-enter, .nk-surface-leave, .nk-swap-enter { animation-duration: 0.01ms !important; }
+  .nk-swap-leaving { transition-duration: 0.01ms !important; }
+  .is-just-lit, .is-just-lit::before, .is-just-lit::after, .is-just-unlit, .is-just-unlit::before, .is-just-unlit::after, .nk-glass--breathe::before,
+  .nk-shell-enter::after, .nk-streak-enter::after, .nk-titlebar__title .nk-star, .nk-star--idle, .nk-nudge, .nk-nudge::after { animation: none !important; }
+  .nk details::details-content,
+  .nk details[open]::details-content { transition-duration: 0.01ms !important; transition-delay: 0s !important; }
+  .nk *, .nk *::before, .nk *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  .nk-switch, .nk-switch::before, .nk-switch::after, .nk-slider, .nk-mutebtn, .nk-volume__value, .nk-btn, .nk-btn::after, .nk-starcorner::after, .nk-tile, .nk-seg > button, .nk-track::after, .nk-track > button, .nk-track > button::before, .nk-track > button::after, .nk-pawmark, .nk-pawmark::after, .nk-check, .nk-scrollhint__fade, .nk-scrollhint__arrow, .nk-scrollhint__more {
+    transition-duration: 0.01ms !important; animation: none !important;
+  }
+  /* 这段文字只有滚起来才读得全，所以「减少动效」下也滚，只是放慢到 1.6 倍 */
+  .nk-marquee[data-nk-marquee="true"] { animation-duration: calc(var(--nk-marquee-duration, 4800ms) * 1.6) !important; }
+}
+
+/* ---------- 9. 行、分组卡、磁贴 ----------
+   她身边的圆钮在 neko-avatar-menu.css 里（它们是旧代码建的元素，要用另一套写法） */
+/* 行：一行一个设置，行与行之间一条细线。右边的控件（开关、滑块）是这一行里唯一的胶囊。
+   类名还叫 pillrow 是历史原因：早先整行是一颗胶囊。 */
+.nk-pillrow {
+  display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 0 8px;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+/* 分组卡：一组设置一张卡，卡头是组名（宋体）。这一组有总开关的话，开关就放在卡头上。
+   卡里的行用细线隔开，不再各自有底。材质和 .nk-card 一样：六成白、一圈极淡的边、一点影子（见第 6 节和 3.2）。 */
+.nk-groupcard { background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 2px 20px 4px; --nk-track-dot: var(--nk-surface-solid); }
+.nk-groupcard + .nk-groupcard { margin-top: 14px; }
+.nk-groupcard__head { display: flex; align-items: center; gap: 14px; min-height: 52px; }
+.nk-groupcard__title { margin: 0; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
+/* 细线键值列表（.nk-kv）：展开详情区内的字段行，行间仅用细线分隔，不再给每个键值单独套一层圆角碎盒 */
+.nk-kv { display: grid; margin: 0; }
+.nk-kv__row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--nk-s-3);
+  padding: 8px 2px; border-top: 1px solid var(--nk-line);
+}
+.nk-kv__row:first-child { border-top: 0; padding-top: 2px; }
+.nk-kv__label { flex: 0 0 auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.nk-kv__value { min-width: 0; text-align: right; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); overflow-wrap: anywhere; }
+.nk-pillrow > .nk-icon { width: 24px; height: 24px; color: var(--nk-ink-2); }
+.nk-pillrow__label { text-box: trim-both cap alphabetic; font-size: var(--nk-fs-lg); font-weight: var(--nk-fw-text); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
+.nk-pillrow__ctl { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nk-pillrow .nk-seg { background: var(--nk-surface-sunken); }
+
+/* 磁贴：一个图标加两个字，去别的地方 */
+:root .nk-tile {
+  position: relative; display: grid; justify-items: center; align-content: center; gap: 10px;
+  aspect-ratio: 5 / 4; padding: 8px 4px;
+  border-radius: var(--nk-r-card);
+  color: var(--nk-ink); font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .24em); text-indent: calc(var(--nk-ls, 1) * .24em);
+  background: none; border: 1px solid transparent;   /* 平时没有框：鼠标移上去才垫一块软底 */
+  transition: transform var(--nk-t-base) var(--nk-ease), border-color var(--nk-t-base), background-color var(--nk-t-base), box-shadow var(--nk-t-base);
+}
+:root .nk-tile .nk-icon { width: 32px; height: 32px; stroke-width: 1.35; }
+:root .nk-tile:hover { background: var(--nk-primary-soft); }
+:root .nk-tile:active { transform: scale(var(--nk-press)); }
+:root .nk-tile.nk-badge::after { top: 12px; right: 14px; }
+
+/* ---------- 10. 各语言的字体 ---------- */
+/* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。
+   字母语言（英、俄、西、葡）用 Source Serif 4 和 Source Sans 3：思源宋体、思源黑体里的拉丁和西里尔字母就是这两款，字形一样，文件小得多。
+   「她说的话」两款字体各自的语言覆盖：
+   - 手写体（悠哉字体）有简体、繁体、日文、拉丁和西里尔字母，只缺韩文，韩文用 Poor Story。
+   - 圆体（寒蝉全圆体）管简体、繁体、日文；它没有韩文，西里尔字母又是全角宽度（一个字母占一个汉字的位置），
+     所以韩文用 Gowun Dodum，字母语言用 Nunito。俄文的回退链里不能出现寒蝉全圆体。 */
+:lang(zh-TW), :lang(zh-HK), :lang(zh-Hant) {
+  --nk-font: "Noto Sans TC", "Source Han Sans TC", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans SC", sans-serif;
+  --nk-font-display: "Noto Serif TC", "Source Han Serif TC", "PMingLiU", "Noto Serif SC", serif;
+}
+:lang(ja) {
+  --nk-font: "Noto Sans JP", "Source Han Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Noto Sans SC", sans-serif;
+  --nk-font-display: "Noto Serif JP", "Source Han Serif JP", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif SC", serif;
+}
+:lang(ko) {
+  --nk-ls: .6;
+  --nk-font: "Noto Sans KR", "Source Han Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --nk-font-display: "Noto Serif KR", "Source Han Serif KR", "AppleMyungjo", "Batang", serif;
+  --nk-font-voice-hand: "Poor Story", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --nk-font-voice-round: "Gowun Dodum", "Noto Sans KR", "Malgun Gothic", sans-serif;
+}
+:lang(en), :lang(ru), :lang(es), :lang(pt) {
+  --nk-ls: .22;
+  --nk-fw-title: 300;
+  --nk-fw-title-strong: 400;
+  --nk-font: "Source Sans 3", "Noto Sans SC", "Source Han Sans SC", "Segoe UI", "Helvetica Neue", sans-serif;
+  --nk-font-display: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Georgia", serif;
+  --nk-font-voice-round: "Nunito", "Source Sans 3", "Noto Sans SC", "Segoe UI", sans-serif;   /* 手写体不用换，悠哉字体自带拉丁和西里尔字母 */
+}

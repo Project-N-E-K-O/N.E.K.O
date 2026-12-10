@@ -12,7 +12,7 @@ from uuid import uuid4
 import anyio
 
 from plugin.logging_config import get_logger
-from plugin.server.domain.model_config import ModelSlot
+from plugin.server.domain.model_config import ModelSlot, wire_protocol
 
 from .errors import ModelGatewayError
 from .observation import AttemptObservation
@@ -27,6 +27,10 @@ _FALLBACK_ERRORS = frozenset({
 # With a fallback slot, the primary may use only this share of the total budget,
 # so a stalled primary still leaves time to switch within the same deadline.
 _PRIMARY_BUDGET_SHARE = 2 / 3
+# Independent cap for post-attempt free quota token recording (outside the model
+# response deadline) so slow disk locking can neither turn a 200 into a 504 nor
+# hang the executor task indefinitely.
+_AFTER_ATTEMPT_TIMEOUT_SECONDS = 10.0
 logger = get_logger("server.model_gateway.execution")
 # (plugin, usage, field) already warned about. Usage ids are each plugin's own
 # names, so the plugin is part of the key: a plugin that sends a dropped field
@@ -75,6 +79,7 @@ class ResolvedModelCall:
     fallback_slot: ModelSlot | None = None
     deadline: float | None = None
     before_attempt: Callable[[str, ModelSlot], Awaitable[None]] | None = None
+    after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -321,6 +326,7 @@ class ModelExecutor:
             "attempts": attempts,
         }
         admitted = False
+        pending_after_attempts: list[tuple[str, ModelSlot, dict]] = []
         try:
             if self._closed:
                 raise ModelGatewayError("model_gateway_unavailable", "Plugin model gateway is shutting down", 503)
@@ -328,13 +334,17 @@ class ModelExecutor:
                 raise ModelGatewayError("model_gateway_busy", "Plugin model gateway request capacity is full", 429)
             self._admitted += 1
             admitted = True
-            deadline = asyncio.timeout_at(call.deadline if call.deadline is not None else started + call.slot.timeout_seconds)
+            remaining_budget = max(
+                0.0,
+                (call.deadline - started) if call.deadline is not None else call.slot.timeout_seconds,
+            )
             try:
-                async with deadline:
-                    async with self._semaphore:
-                        return await self._attempts(call, body, attempts, deadline, stream, started)
+                result = await self._attempts(
+                    call, body, attempts, remaining_budget, stream, started, pending_after_attempts,
+                )
             except TimeoutError as exc:
                 raise _timeout_error() from exc
+            return result
         except BaseException as exc:
             request["status"], request["error_code"] = _failure(exc)
             raise
@@ -344,9 +354,72 @@ class ModelExecutor:
             request["duration_ms"] = round((loop.time() - started) * 1000, 3)
             # Metrics cannot change the model result or prevent resource release.
             # Each owned execution task reaches this once, including cancellation.
+            await self._finalize_after_attempts(call.after_attempt, pending_after_attempts, request)
+
+    async def _run_pending_after_attempts(
+        self,
+        after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]],
+        pending_after_attempts: list[tuple[str, ModelSlot, dict]],
+    ) -> None:
+        """Drain and execute pending post-attempt quota hooks in an independent shielded task."""
+        batch = list(pending_after_attempts)
+        pending_after_attempts.clear()
+        if not batch:
+            return
+
+        async def _run_after_attempts() -> None:
+            for attempt_slot_id, attempt_slot, usage_snapshot in batch:
+                try:
+                    async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
+                        await after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
+                except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - accounting must never alter model outcomes
+                    if isinstance(exc, asyncio.CancelledError):
+                        inner_task = asyncio.current_task()
+                        if inner_task is not None and inner_task.cancelling() > 0:
+                            raise
+                    logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
+
+        # Run post-attempt quota accounting in an independent task outside
+        # ``async with deadline`` and ``self._semaphore`` so neither the model
+        # timeout nor native ``task.cancel()`` can drop token metering, and slow
+        # accounting never consumes the fallback timeout budget or blocks other
+        # requests waiting for a concurrency slot.
+        accounting_task = asyncio.create_task(_run_after_attempts())
+        current_task = asyncio.current_task()
+        cancelled_during_accounting = False
+        while not accounting_task.done():
+            try:
+                await asyncio.shield(accounting_task)
+            except asyncio.CancelledError:
+                if current_task is None or current_task.cancelling() > 0:
+                    cancelled_during_accounting = True
+                elif accounting_task.cancelled():
+                    break
+        with suppress(asyncio.CancelledError):
+            accounting_task.result()
+        if cancelled_during_accounting:
+            raise asyncio.CancelledError
+
+    async def _finalize_after_attempts(
+        self,
+        after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]] | None,
+        pending_after_attempts: list[tuple[str, ModelSlot, dict]],
+        request: dict,
+    ) -> None:
+        """Run shielded post-attempt quota hooks and enqueue the usage record.
+
+        Kept in a dedicated helper outside ``_run``'s ``finally`` block so ``_run``
+        never returns from a ``try`` whose ``finally`` directly contains a ``while``
+        loop (which Nuitka 4.3 miscompiles to return ``None``).
+        """
+        try:
+            if after_attempt is not None and pending_after_attempts:
+                await self._run_pending_after_attempts(after_attempt, pending_after_attempts)
+        finally:
             self._enqueue_record(request)
 
-    async def _attempts(self, call, body, attempts, deadline, stream, started):
+    async def _attempts(self, call, body, attempts, remaining_budget, stream, started, pending_after_attempts):
+        loop = asyncio.get_running_loop()
         slot_id, slot = call.slot_id, call.slot
 
         async def before_attempt(attempt_slot_id: str, attempt_slot: ModelSlot) -> None:
@@ -359,38 +432,70 @@ class ModelExecutor:
                 await call.before_attempt(attempt_slot_id, attempt_slot)
             _warn_dropped_fields(call, body)
 
-        primary_cutoff = None
-        if call.fallback_slot is not None and call.fallback_slot_id is not None:
-            primary_cutoff = started + (deadline.when() - started) * _PRIMARY_BUDGET_SHARE
+        has_fallback = call.fallback_slot is not None and call.fallback_slot_id is not None
+        primary_budget_share = remaining_budget * _PRIMARY_BUDGET_SHARE if has_fallback else None
         for index in range(2):
+            if index == 1 and remaining_budget <= 0:
+                raise _timeout_error()
+            attempt_deadline_at = (
+                (started + remaining_budget) if index == 0 else (loop.time() + remaining_budget)
+            )
+            deadline = asyncio.timeout_at(attempt_deadline_at)
+            primary_cutoff = (
+                (started + primary_budget_share) if (index == 0 and primary_budget_share is not None) else None
+            )
             try:
-                return await self._attempt(
-                    slot_id, slot, body, attempts, deadline, stream, primary_cutoff if index == 0 else None,
-                    before_attempt,
-                )
+                async with deadline:
+                    async with self._semaphore:
+                        if index == 1:
+                            # Materialize a host-follow backup only now: its configuration
+                            # problems must not have rejected the healthy primary earlier.
+                            from plugin.server.infrastructure.host_model_slots import resolve_host_slot
+
+                            fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
+                            if not set(slot.capabilities).issubset(fallback.capabilities):
+                                raise ModelGatewayError(
+                                    "model_capability_mismatch",
+                                    "Fallback slot does not meet the bound slot capabilities",
+                                    409,
+                                    "model",
+                                ) from None
+                            # The lower service prepares the original request again against
+                            # the fallback slot, including protocol-specific validation.
+                            slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
+                        return await self._attempt(
+                            slot_id, slot, body, attempts, deadline, stream, primary_cutoff,
+                            before_attempt, pending_after_attempts,
+                        )
             except ModelGatewayError as exc:
                 if (
                     index != 0 or exc.code not in _FALLBACK_ERRORS
-                    or call.fallback_slot is None or call.fallback_slot_id is None
+                    or not has_fallback
                     or (stream is not None and stream.delivered)
                 ):
                     raise
                 if stream is not None:
                     stream.discard_pending()
-                # Materialize a host-follow backup only now: its configuration
-                # problems must not have rejected the healthy primary earlier.
-                from plugin.server.infrastructure.host_model_slots import resolve_host_slot
+                remaining_budget = max(0.0, attempt_deadline_at - loop.time())
+                # Settle usage reported by the failed primary attempt outside
+                # both ``self._semaphore`` and the model timeout budget before
+                # checking/reserving quota for the fallback slot.
+                if call.after_attempt is not None and pending_after_attempts:
+                    await self._run_pending_after_attempts(call.after_attempt, pending_after_attempts)
+        return None
 
-                fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
-                if not set(slot.capabilities).issubset(fallback.capabilities):
-                    raise ModelGatewayError(
-                        "model_capability_mismatch", "Fallback slot does not meet the bound slot capabilities", 409, "model",
-                    ) from None
-                # The lower service prepares the original request again against
-                # the fallback slot, including protocol-specific validation.
-                slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
-
-    async def _attempt(self, slot_id, slot, body, attempts, deadline, stream, cutoff=None, call_before_attempt=None):
+    async def _attempt(
+        self,
+        slot_id,
+        slot,
+        body,
+        attempts,
+        deadline,
+        stream,
+        cutoff=None,
+        call_before_attempt=None,
+        pending_after_attempts=None,
+    ):
         loop = asyncio.get_running_loop()
         started = loop.time()
 
@@ -398,7 +503,8 @@ class ModelExecutor:
             item = {
                 "attempt_id": uuid4().hex,
                 "slot_id": slot_id,
-                "protocol": slot.protocol,
+                # The usage ledger records the API spoken (chat_template is Chat Completions).
+                "protocol": wire_protocol(slot.protocol),
                 "model": slot.model,
                 "status": "success",
                 "error_code": None,
@@ -413,6 +519,8 @@ class ModelExecutor:
                 "usage_status": observation.usage_status,
                 "usage": observation.usage,
             })
+            if pending_after_attempts is not None and isinstance(observation.usage, dict) and observation.usage:
+                pending_after_attempts.append((slot_id, slot, dict(observation.usage)))
 
         def on_retry(error_code: str) -> None:
             nonlocal attempt, started
@@ -451,6 +559,7 @@ class ModelExecutor:
                     finally:
                         with anyio.CancelScope(shield=True):
                             await upstream.aclose()
+                    return None
             except TimeoutError as exc:
                 if budget.expired() and not deadline.expired():
                     raise ModelGatewayError(

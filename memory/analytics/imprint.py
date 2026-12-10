@@ -42,9 +42,9 @@ from utils.config_manager import get_config_manager
 from utils.logger_config import get_module_logger
 
 try:
-    from memory.embeddings import decode_embedding
+    from memory.embeddings import decode_embedding, get_embedding_service
 except ImportError:
-    from memory.embeddings_fallback import decode_embedding
+    from memory.embeddings_fallback import decode_embedding, get_embedding_service
 
 logger = get_module_logger(__name__, "Memory")
 
@@ -193,15 +193,34 @@ def _entry_subject_scope_key(entry: dict) -> tuple[str, str, str]:
     return (subject_kind, subject_id, scope)
 
 
-def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
-    """Audit embedding coverage, staleness, corruption, and dimension splits."""
+def _current_memory_model_id() -> str | None:
+    """Memory's current vector id once the model is loaded, else None (no version check).
+
+    Never loads the model: before it is ready the audit cannot know which id
+    is current, so staleness falls back to the text fingerprint alone.
+    """
+    try:
+        service = get_embedding_service()
+        return service.model_id() if service.is_available() else None
+    except Exception:  # noqa: BLE001 - an analytics view must not fail on the vector service
+        return None
+
+
+def _inspect_embeddings(
+    items: list[tuple[str, dict]], current_model_id: str | None = None,
+) -> dict[str, Any]:
+    """Audit embedding coverage, staleness, corruption, and dimension splits.
+
+    With ``current_model_id``, a vector stamped with another id (e.g. before
+    the Query/Document prefixes, until the worker re-embeds it) is stale too.
+    """
     total = len(items)
     embedded = 0
     missing = 0
     stale = 0
     corrupt = 0
     dims: dict[int, int] = {}
-    decoded_vectors: list[tuple[str, str, str, str, Any, tuple[str, str, str]]] = []
+    decoded_vectors: list[tuple[str, str, str, str, Any, tuple[str, str, str], str]] = []
 
     for kind, entry in items:
         text = str(entry.get("text") or "").strip()
@@ -221,7 +240,10 @@ def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
         emb_sha = entry.get("embedding_text_sha256")
         emb_legacy_hash = entry.get("embedding_text_hash")
         is_stale = False
-        if text:
+        if current_model_id is not None and entry.get("embedding_model_id") != current_model_id:
+            stale += 1
+            is_stale = True
+        elif text:
             full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
             if emb_sha:
                 if str(emb_sha).strip() != full_sha:
@@ -234,7 +256,10 @@ def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
         # Keep stale vectors in health counts, but exclude them from vector-based
         # duplicate detection so entries fall back to current-text similarity.
         if eid and text and not is_stale:
-            decoded_vectors.append((kind, entity, eid, text, vec, _entry_subject_scope_key(entry)))
+            decoded_vectors.append((
+                kind, entity, eid, text, vec, _entry_subject_scope_key(entry),
+                str(entry.get("embedding_model_id") or ""),
+            ))
 
     primary_dim = max(dims.items(), key=lambda kv: kv[1])[0] if dims else None
     other_dim_count = sum(c for d, c in dims.items() if d != primary_dim)
@@ -254,7 +279,7 @@ def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
 
 
 def _find_near_duplicates(
-    decoded_vectors: list[tuple[str, str, str, str, Any, tuple[str, str, str]]],
+    decoded_vectors: list[tuple[str, str, str, str, Any, tuple[str, str, str], str]],
     fallback_items: list[tuple[str, str, str, str, tuple[str, str, str]]],
     *,
     cosine_threshold: float = 0.90,
@@ -263,17 +288,23 @@ def _find_near_duplicates(
 ) -> list[dict[str, Any]]:
     """Find high-confidence near-duplicate pairs (vector first, bigram fallback)."""
     pairs: list[dict[str, Any]] = []
-    # Prefer vectors in the primary dimension (bounded to 400 items for <10ms runtime).
+    # Prefer vectors in the primary embedding space (bounded to 400 items for
+    # <10ms runtime). A space is the stamped model id plus the dimension:
+    # vectors of two model ids (e.g. before and after the Query/Document
+    # prefixes) are not comparable even at the same dimension.
     if len(decoded_vectors) >= 2:
         try:
             import numpy as np
 
-            dim_counts: dict[int, int] = {}
+            space_counts: dict[tuple[str, int], int] = {}
             for item in decoded_vectors:
-                d = int(item[4].size)
-                dim_counts[d] = dim_counts.get(d, 0) + 1
-            primary_dim = max(dim_counts.items(), key=lambda kv: kv[1])[0]
-            usable = [item for item in decoded_vectors if int(item[4].size) == primary_dim][:400]
+                space = (item[6], int(item[4].size))
+                space_counts[space] = space_counts.get(space, 0) + 1
+            primary_space = max(space_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            usable = [
+                item for item in decoded_vectors
+                if (item[6], int(item[4].size)) == primary_space
+            ][:400]
             if len(usable) >= 2:
                 mat = np.stack([item[4].astype(np.float32) for item in usable])
                 norms = np.linalg.norm(mat, axis=1, keepdims=True)
@@ -442,9 +473,12 @@ def build_memory_overview(
     facts_raw = _read_json_safe(char_dir / "facts.json", [])
     if not isinstance(facts_raw, list):
         facts_raw = []
-    facts_archive_raw = _read_json_safe(char_dir / "facts_archive.json", [])
-    if not isinstance(facts_archive_raw, list):
-        facts_archive_raw = []
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
+    facts_archive_raw = read_fact_archive_sync(
+        str(char_dir), strict=False, identity_fn=_fact_scoped_identity,
+    )
 
     time_stats = _read_timeindex_stats(char_dir / "time_indexed.db")
     recent_turns = _count_recent_turns(char_dir / "recent.json")
@@ -783,6 +817,9 @@ def build_memory_overview(
     for idx, item in enumerate(corrections_raw):
         if not isinstance(item, dict):
             continue
+        status = str(item.get("status") or "").strip()
+        if status == "pending_settle_sync":
+            continue
         old_text = str(item.get("old_text") or "").strip()
         new_text = str(item.get("new_text") or "").strip()
         if not (old_text or new_text):
@@ -793,15 +830,22 @@ def build_memory_overview(
                 "correction_id": str(item.get("correction_id") or "").strip(),
                 "entity": str(item.get("entity") or "master"),
                 "scope": str(item.get("scope") or ""),
+                "status": status,
                 "old_text": old_text,
                 "new_text": new_text,
                 "queued_at": item.get("queued_at") or item.get("created_at"),
                 "reason": str(item.get("reason") or ""),
             }
         )
+    # Rows awaiting gentle proactive clarification (``needs_confirm``) remain
+    # listed for optional manual resolution, but do not penalize memory health
+    # or trigger N1 consistency warnings during their 14-day clarification TTL.
+    actionable_corrections_count = sum(
+        1 for item in pending_corrections if item.get("status") != "needs_confirm"
+    )
 
     # ── Embedding & near-duplicate audit ───────────────────────────
-    emb_audit = _inspect_embeddings(embed_audit_pool)
+    emb_audit = _inspect_embeddings(embed_audit_pool, _current_memory_model_id())
     near_duplicates = _find_near_duplicates(
         emb_audit["_decoded"],
         dedup_fallback_pool,
@@ -822,7 +866,7 @@ def build_memory_overview(
     facts_total = len(facts_raw) + len(facts_archive_raw)
     imprint_persona_count = len(persona_all_non_protected)
     pending_attention_count = (
-        len(pending_corrections) + len(pending_reflections) + len(near_duplicates)
+        actionable_corrections_count + len(pending_reflections) + len(near_duplicates)
     )
 
     # Sort milestones & evolution newest first, cap for crisp presentation.
@@ -846,9 +890,9 @@ def build_memory_overview(
     # ── 6-Dimension Technical Health Diagnostics ───────────────────
     # 1. Consistency
     cons_findings: list[dict[str, Any]] = []
-    if pending_corrections:
+    if actionable_corrections_count:
         cons_findings.append(
-            {"code": "N1", "severity": "warn", "count": len(pending_corrections)}
+            {"code": "N1", "severity": "warn", "count": actionable_corrections_count}
         )
     if negative_evidence_count:
         cons_findings.append(
@@ -859,7 +903,7 @@ def build_memory_overview(
             {"code": "B3", "severity": "info", "count": sub_zero_entries}
         )
     cons_score = max(
-        0, 100 - len(pending_corrections) * 12 - negative_evidence_count * 8
+        0, 100 - actionable_corrections_count * 12 - negative_evidence_count * 8
     )
 
     # 2. Redundancy
@@ -951,7 +995,7 @@ def build_memory_overview(
                 sum(1 for x in cons_findings if x["severity"] == "warn"),
             ),
             "metrics": {
-                "pending_corrections": len(pending_corrections),
+                "pending_corrections": actionable_corrections_count,
                 "negative_evidence": negative_evidence_count,
                 "sub_zero_entries": sub_zero_entries,
             },

@@ -174,7 +174,10 @@ def llm_tool(
     description:
         Free-text description shown to the LLM. Be specific about what
         the tool does and what arguments it expects — the model uses
-        this to decide when to call it.
+        this to decide when to call it. For a foreground action the user
+        is waiting for, the description may suggest a brief spoken
+        acknowledgment before the call and a reply based on the result.
+        Use this guidance per tool. See docs/plugins/character-dialogue.md.
     parameters:
         JSON Schema for the tool's arguments. Should be a JSON-Schema
         object with ``type: "object"`` at the top level. Defaults to
@@ -328,6 +331,9 @@ def collect_llm_tool_methods(instance: Any) -> list[tuple[LlmToolMeta, Callable[
 #                 request could not reach main_server: connect failure or
 #                 no pooled connection), "main_server_error" (HTTP status >= 400),
 #                 "rejected" (register: no role accepted the tool),
+#                 "in_development" (register: the plugin belongs to a
+#                 workbench project in development, whose tools are not
+#                 offered to the main dialogue; nothing was sent),
 #                 "plugin_stopped" (register: the plugin was stopped while
 #                 the register was in flight; what main_server may have
 #                 stored is withdrawn by its registration id on a best-effort

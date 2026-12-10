@@ -27,7 +27,7 @@ If storage selection is blocked, the server can remain in a limited mode until t
 - explicit text (`OmniOfflineClient`) or audio (`OmniRealtimeClient`) model sessions;
 - external TTS worker threads and frontend 48 kHz PCM delivery;
 - HTTP clients for Memory/Agent control plus the Main-owned ZeroMQ sockets;
-- the per-character cross-server stream used by memory persistence and optional monitor mirroring.
+- the per-character cross-server stream used by memory persistence, turn checks, and optional bullet forwarding.
 
 Native realtime audio arrives at 24 kHz on the relevant provider path and is resampled by the session manager to 48 kHz. External TTS workers already return the application's output PCM contract.
 

@@ -40,6 +40,7 @@ from ..shared_state import (
 from utils.tts.providers.elevenlabs import (
     ELEVENLABS_TTS_VOICE_PREFIX,
 )
+from utils.free_route import is_free_mainland_route, is_free_overseas_route
 from utils.config_manager import (
     get_reserved,
 )
@@ -207,7 +208,7 @@ async def _synthesize_step_voice_preview(
     )
     headers = {"Authorization": f"Bearer {audio_api_key or ''}"}
     lang_hint = "ja" if preview_language == "ja" else None
-    is_lanlan_app = "lanlan.app" in tts_url
+    is_lanlan_app = is_free_overseas_route(free_mode, tts_url)
     session_id = ""
     pcm_chunks: list[bytes] = []
     wav_meta: tuple[int, int, int] | None = None
@@ -305,6 +306,36 @@ async def _synthesize_gemini_native_voice_preview(voice_id: str, preview_line: s
     if pcm:
         return _build_wav_payload([pcm], 1, 2, GEMINI_TTS_SAMPLE_RATE)
     raise RuntimeError("Gemini TTS 未返回音频")
+
+
+async def _synthesize_openai_native_voice_preview(
+    voice_id: str,
+    preview_line: str,
+    audio_api_key: str,
+    base_url: str | None = None,
+) -> bytes:
+    """Generate a preview WAV using OpenAI Realtime TTS."""
+    from main_logic.tts_client.workers.openai_realtime import (
+        synthesize_openai_realtime_tts_pcm,
+    )
+    from utils.tts.providers.openai import (
+        OPENAI_REALTIME_TTS_SAMPLE_RATE,
+        normalize_openai_tts_voice,
+    )
+
+    normalized_voice_id, recognized = normalize_openai_tts_voice(voice_id)
+    if not recognized:
+        raise ValueError(f"不支持的 OpenAI 原生音色: {voice_id}")
+
+    pcm = await synthesize_openai_realtime_tts_pcm(
+        preview_line,
+        api_key=audio_api_key,
+        voice_id=normalized_voice_id,
+        base_url=base_url,
+    )
+    if pcm:
+        return _build_wav_payload([pcm], 1, 2, OPENAI_REALTIME_TTS_SAMPLE_RATE)
+    raise RuntimeError("OpenAI Realtime TTS 未返回音频")
 
 
 def _build_free_intl_voice_pins(native_catalog: dict, voice_id_exists=None) -> list[dict]:
@@ -441,12 +472,10 @@ async def get_voices():
             }
         result["native_voices"] = native_catalog
 
-    # Free preset voices work only with core=free, independent of assist; core_url must still target
-    # lanlan.tech free. should_block_free_voice_for_route handles overseas lanlan.app fallback.
+    # Free preset voices work only with core=free, independent of assist, and only on the
+    # mainland free route. should_block_free_voice_for_route handles the overseas fallback.
     # core_config is already available; read CORE_API_TYPE directly, equivalent to is_free_voice(), avoiding another read.
-    # Normalize CORE_URL with or '': .get(k,'') still returns None for present null values,
-    # and `in None` would raise TypeError and return /voices 500.
-    if core_config.get('CORE_API_TYPE') == 'free' and 'lanlan.tech' in (core_config.get('CORE_URL') or ''):
+    if is_free_mainland_route(core_config.get('CORE_API_TYPE') == 'free', core_config.get('CORE_URL')):
         from utils.api_config_loader import get_free_voices
         free_voices = get_free_voices()
         if free_voices:
@@ -983,6 +1012,24 @@ async def get_voice_preview(
                         voice_id=native_voice_id,
                         preview_line=text,
                         audio_api_key=native_audio_api_key,
+                    )
+                elif native_preview_provider == 'openai':
+                    core_config = await _config_manager.aget_core_config()
+                    native_audio_api_key = (core_config or {}).get('CORE_API_KEY', '')
+                    if not native_audio_api_key:
+                        return JSONResponse({
+                            'success': False,
+                            'error': 'TTS_AUDIO_API_KEY_MISSING',
+                            'code': 'TTS_AUDIO_API_KEY_MISSING'
+                        }, status_code=400)
+                    native_base_url = None
+                    if str((core_config or {}).get('CORE_API_TYPE') or '').strip().lower() == 'openai':
+                        native_base_url = (core_config or {}).get('CORE_URL') or None
+                    audio_data = await _synthesize_openai_native_voice_preview(
+                        voice_id=native_voice_id,
+                        preview_line=text,
+                        audio_api_key=native_audio_api_key,
+                        base_url=native_base_url,
                     )
                 else:
                     return JSONResponse({

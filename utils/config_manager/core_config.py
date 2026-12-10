@@ -74,7 +74,10 @@ from utils.steam_state import get_steamworks
 
 from ._shared import _as_bool, logger
 from .json_update import update_json_config
+from .retired_models import migrate_retired_decision_model, migrate_retired_subscription_models
 from .tier_renames import canonical_model_type, migrate_renamed_tier_fields
+from .api_protocol_migration import migrate_custom_slot_protocols
+from .gptsovits_migration import migrate_legacy_gptsovits_provider
 
 # Slots that are another tier unless set up in full on their own. Following it,
 # or a custom / named setting missing its URL or model, hands the whole slot to
@@ -110,12 +113,73 @@ from utils.http.url import same_endpoint
 _warned_invalid_workspace_fields: set[str] = set()
 
 
+def asr_slot_key_book_provider(core_cfg: dict) -> str:
+    """The Key Book provider whose entry the speech-recognition slot sends, or "".
+
+    A named vendor's slot sends that vendor's raw Key Book entry; ``custom``
+    keeps its own ``asrModelApiKey`` and ``follow_core`` / unset sends none.
+    The one answer to "which Key Book entry does the slot read": the snapshot
+    (``ASR_MODEL_API_KEY``) and the Core-switch save rule in
+    ``main_routers/config_router/core_config.py`` both use it, so the slot
+    the save protects is always the slot that runs. Case-insensitive, like
+    the slot resolver (``main_logic/asr_client/slot.py``).
+    """
+    vendor = str(core_cfg.get('asrModelProvider') or '').strip().lower()
+    if vendor in ('', 'custom', 'follow_core'):
+        return ''
+    return vendor
+
+
+# The Core vendor a config without ``coreApi`` runs on.
+_DEFAULT_CORE_API_TYPE = 'qwen'
+
+
+def custom_asr_slot_key(core_cfg: dict) -> str:
+    """The saved key of a custom speech-recognition endpoint.
+
+    Only a missing value means "no key": a hand-edited ``0`` is still sent
+    (``Bearer 0``), as for the other slots' ``*ModelApiKey`` fields. The
+    snapshot and the connectivity test both use it.
+    """
+    raw = core_cfg.get('asrModelApiKey')
+    return '' if raw is None else str(raw).strip()
+
+
+def asr_slot_vendor_key(core_cfg: dict, vendor: str, key_book_field: str) -> str:
+    """The saved key the speech-recognition slot sends to named vendor ``vendor``.
+
+    The vendor's raw Key Book entry (``key_book_field``); without one,
+    ``coreApiKey`` only when the Core itself is that vendor, a missing
+    ``coreApi`` counting as the default Core. Never another vendor's key.
+    The snapshot (``ASR_MODEL_API_KEY``) and the connectivity test both use
+    it, so a test that passes means the running slot finds the same key.
+    """
+    key = str(core_cfg.get(key_book_field) or '').strip() if key_book_field else ''
+    if key or not vendor:
+        return key
+    core_provider = str(core_cfg.get('coreApi') or _DEFAULT_CORE_API_TYPE).strip()
+    if vendor != core_provider:
+        return ''
+    from config import DEFAULT_CORE_API_KEY
+
+    core_key = str(core_cfg.get('coreApiKey') or DEFAULT_CORE_API_KEY or '').strip()
+    return '' if core_key == 'free-access' else core_key
+
+
 def _warn_invalid_workspace_host_once(field: str) -> None:
     """Warn once per field about an invalid stored workspace host (the config is re-read on every lookup)."""
     if field in _warned_invalid_workspace_fields:
         return
     _warned_invalid_workspace_fields.add(field)
     logger.warning("core_config.json 中 %s 格式无效，已忽略（按未填写处理）", field)
+
+
+def _migrate_core_config_fields(core_cfg: dict) -> bool:
+    """Every startup field migration of core_config.json, in order; True when anything changed."""
+    renamed = migrate_renamed_tier_fields(core_cfg)
+    protocols = migrate_custom_slot_protocols(core_cfg)
+    gptsovits = migrate_legacy_gptsovits_provider(core_cfg)
+    return renamed or protocols or gptsovits
 
 
 class CoreConfigMixin:
@@ -163,15 +227,15 @@ class CoreConfigMixin:
             # (resolution ran in a thread), because callers such as memory recall only call
             # the decision client once the slot already resolved to a native protocol.
             from utils.decision_client.openrouter_catalog import (
-                is_openrouter_url,
+                is_openrouter_dialect,
                 schedule_refresh_if_stale,
             )
 
-            if is_openrouter_url(result.get('decision_url') or result.get('base_url')):
+            if is_openrouter_dialect(result.get('api_protocol')):
                 schedule_refresh_if_stale()
         return result
 
-    def _read_core_config_file(self):
+    def _read_core_config_file(self, *, cached: bool = True):
         """Parsed ``core_config.json`` (runtime copy, else the bundled one).
 
         Goes through the in-process read cache (``read_cache``): a chat turn
@@ -179,10 +243,14 @@ class CoreConfigMixin:
         Raises ``FileNotFoundError`` when neither copy exists, like the plain
         read it replaces. With the cache switched off this is exactly the old
         ``get_config_path`` + ``open`` read.
+
+        ``cached=False`` always takes that plain read: the cache answers from
+        memory for a while and only compares the file's metadata, so a file
+        that became unreadable without changing them would still be served.
         """
         from . import read_cache
 
-        if not read_cache.enabled():
+        if not cached or not read_cache.enabled():
             with open(str(self.get_config_path('core_config.json')), 'r', encoding='utf-8') as f:
                 return json.load(f)
         for path in (self.config_dir / 'core_config.json', self.project_config_dir / 'core_config.json'):
@@ -261,8 +329,8 @@ class CoreConfigMixin:
         The read-modify-write goes through ``update_json_config``, the same per-file
         lock every other core_config.json writer takes, so neither a concurrent
         migration nor a /core_api save or memory toggle can be lost in between.
-        That guarantee is in-process only: a second entry point (app/monitor.py has
-        its own __main__) running as a separate process is not covered.
+        That guarantee is in-process only: a second entry point running as a
+        separate process is not covered.
 
         A config that exists but cannot be parsed is left untouched (no retry: the
         retry budget is for transient Windows write failures, not for bad content).
@@ -311,6 +379,10 @@ class CoreConfigMixin:
     def migrate_renamed_tiers(self) -> bool:
         """Persist the emotion -> recognition / summary -> memory field rename, once, at startup.
 
+        The custom-slot protocol choice (api_protocol_migration) and the explicit
+        provider of old address-only GPT-SoVITS setups (gptsovits_migration) are
+        persisted in the same write.
+
         Same shape as migrate_openclaw_url_port: one locked read-modify-write through
         update_json_config, a short retry for Windows sharing locks, and the file left
         untouched when it cannot be parsed or written. Readers migrate in memory too
@@ -319,7 +391,7 @@ class CoreConfigMixin:
         """
         for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
             try:
-                migrated = update_json_config(self, 'core_config.json', migrate_renamed_tier_fields)
+                migrated = update_json_config(self, 'core_config.json', _migrate_core_config_fields)
             except OSError as exc:
                 logger.warning(
                     "自动迁移模型档位改名失败（第 %d/%d 次）: %s",
@@ -340,6 +412,104 @@ class CoreConfigMixin:
             if migrated:
                 logger.info("已把 core_config.json 里的 emotion / summary 档位字段迁移为 recognition / memory")
             return bool(migrated)
+        return False
+
+    def migrate_retired_model_ids(self) -> bool:
+        """Persist the rewrite of vendor-retired model ids the user saved, once, at startup.
+
+        Covers the custom decision slot in core_config.json and subscription tiers
+        in subscriptions.json; the rules live in retired_models.py. Same shape as
+        migrate_renamed_tiers: a locked read-modify-write, a short retry for Windows
+        sharing locks, and files that cannot be parsed or written left untouched.
+        The log names only the slot and the two catalogue ids.
+        """
+        decision = self._migrate_retired_decision_model()
+        subscriptions = self._migrate_retired_subscription_models()
+        return decision or subscriptions
+
+    def _migrate_retired_decision_model(self) -> bool:
+        migrations: list = []
+
+        def _mutate(core_cfg: dict):
+            migrations[:] = migrate_retired_decision_model(core_cfg)
+            return bool(migrations)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                migrated = update_json_config(self, 'core_config.json', _mutate)
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移已下线的决策模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                from utils.cloudsave_runtime import MaintenanceModeError
+
+                if isinstance(exc, MaintenanceModeError):
+                    logger.debug("维护模式下跳过已下线决策模型的迁移")
+                    return False
+                logger.warning("跳过已下线决策模型的迁移（core_config.json 不可改写）: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations if migrated else ():
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrated)
+        return False
+
+    def _migrate_retired_subscription_models(self) -> bool:
+        from filelock import Timeout as FileLockTimeout
+
+        from utils.subscriptions.store import SubscriptionStore
+
+        store = SubscriptionStore(self.local_state_dir / "subscriptions.json")
+        if not store.path.exists():
+            return False
+        # Cheap pre-check on the parsed copy: only take the lock and rewrite
+        # the file when something actually needs it.
+        if not migrate_retired_subscription_models(store.read()):
+            return False
+        migrations: list = []
+
+        def _rewrite_raw_document() -> None:
+            # Work on the raw JSON under the store's file lock, not through
+            # store._change: that path re-parses and normalizes the whole
+            # document (drops unknown fields and tiers, strips values), which
+            # would change saved values this migration has no business with.
+            with store.lock:
+                document = json.loads(store.path.read_text(encoding="utf-8"))
+                migrations[:] = migrate_retired_subscription_models(document)
+                if migrations:
+                    store._write(document)
+
+        for attempt in range(_OPENCLAW_MIGRATION_ATTEMPTS):
+            try:
+                _rewrite_raw_document()
+            except FileNotFoundError:
+                return False
+            except FileLockTimeout:
+                # Another process holds the file lock (the lock wait is already
+                # 30 s): give up at once rather than stall startup across retries.
+                logger.warning("跳过订阅里已下线模型的迁移：subscriptions.json 被占用")
+                return False
+            except OSError as exc:
+                logger.warning(
+                    "自动迁移订阅里已下线的模型失败（第 %d/%d 次）: %s",
+                    attempt + 1, _OPENCLAW_MIGRATION_ATTEMPTS, type(exc).__name__,
+                )
+                if attempt == _OPENCLAW_MIGRATION_ATTEMPTS - 1:
+                    return False
+                time.sleep(_OPENCLAW_MIGRATION_RETRY_DELAY_S * (attempt + 1))
+                continue
+            except Exception as exc:
+                # Unreadable or non-JSON file: leave it for the settings page to surface.
+                logger.warning("跳过订阅里已下线模型的迁移: %s", type(exc).__name__)
+                return False
+            for slot, old, new in migrations:
+                logger.info("已迁移已下线的模型: %s %s -> %s", slot, old, new)
+            return bool(migrations)
         return False
 
     @staticmethod
@@ -1054,8 +1224,15 @@ class CoreConfigMixin:
         # (skip URL, model falls back to CORE_MODEL, key comes from CORE_API_KEY).
         return 'follow_core'
 
-    def get_core_config(self):
-        """Read core config dynamically"""
+    def get_core_config(self, *, strict: bool = False):
+        """Read core config dynamically.
+
+        By default a damaged or unreadable file is logged and read as the
+        defaults. ``strict=True`` raises instead (a missing file still means
+        defaults), for a caller that must not mistake "could not read" for
+        "not configured": the speech-recognition slot is off in the defaults,
+        so a configured slot would be bypassed (``main_logic/asr_client``).
+        """
         # Late-bound through the package facade so existing
         # patch("utils.config_manager.<helper>") dotted-path monkeypatches
         # keep intercepting these call sites.
@@ -1107,7 +1284,7 @@ class CoreConfigMixin:
             'MCP_ROUTER_API_KEY': DEFAULT_MCP_ROUTER_API_KEY,
             'CORE_URL': DEFAULT_CORE_URL,
             'CORE_MODEL': DEFAULT_CORE_MODEL,
-            'CORE_API_TYPE': 'qwen',
+            'CORE_API_TYPE': _DEFAULT_CORE_API_TYPE,
             'OPENROUTER_URL': DEFAULT_OPENROUTER_URL,
             'CONVERSATION_MODEL': DEFAULT_CONVERSATION_MODEL,
             'MEMORY_MODEL': DEFAULT_MEMORY_MODEL,
@@ -1179,12 +1356,26 @@ class CoreConfigMixin:
         core_cfg = deepcopy(DEFAULT_CONFIG_DATA['core_config.json'])
 
         try:
-            file_data = self._read_core_config_file()
+            if strict:
+                # Only the file read holds the update lock (not the region
+                # probe below), so an in-process writer's os.replace cannot
+                # fail it spuriously and a save is never kept waiting. The
+                # read goes to the file itself: "could not read" must be about
+                # the file as it is now, not a copy remembered from earlier.
+                from .json_update import json_config_read_lock
+                with json_config_read_lock('core_config.json'):
+                    file_data = self._read_core_config_file(cached=False)
+            else:
+                file_data = self._read_core_config_file()
             if isinstance(file_data, dict):
                 # Old tier names (emotion / summary) are read under the new ones; startup
                 # persists this, but a file restored or edited later must read the same.
                 # Before merging defaults, so a template value can never shadow a saved one.
                 migrate_renamed_tier_fields(file_data)
+                # Old custom slots get the provider / protocol their address implied (once).
+                migrate_custom_slot_protocols(file_data)
+                # Old address-only GPT-SoVITS setups get the gptsovits provider (once).
+                migrate_legacy_gptsovits_provider(file_data)
                 core_cfg.update(file_data)
                 # Template default assistApi='qwen' fills a value never saved in the file,
                 # hiding absence from the following default-assist-to-free-when-core-is-free logic.
@@ -1192,12 +1383,16 @@ class CoreConfigMixin:
                 # preserve template defaults for other missing-value cases.
                 if 'assistApi' not in file_data and file_data.get('coreApi') == 'free':
                     core_cfg['assistApi'] = 'free'
+            elif strict:
+                raise ValueError("core_config.json top-level value is not a JSON object")
             else:
                 logger.warning("core_config.json 格式异常，使用默认配置。")
 
         except FileNotFoundError:
             logger.info("未找到 core_config.json，使用默认配置。")
         except Exception as e:
+            if strict:
+                raise
             logger.error("Error parsing Core API Key: %s", e)
         finally:
             if not isinstance(core_cfg, dict):
@@ -1251,11 +1446,16 @@ class CoreConfigMixin:
         config['ASSIST_API_KEY_CLAUDE'] = core_cfg.get('assistApiKeyClaude', '') or _fb('claude')
         config['ASSIST_API_KEY_OPENROUTER'] = core_cfg.get('assistApiKeyOpenrouter', '') or _fb('openrouter')
         config['ASSIST_API_KEY_ORCAROUTER'] = core_cfg.get('assistApiKeyOrcarouter', '') or _fb('orcarouter')
-        # Requesty, Opper and Atlas Cloud are assist-only; a realtime core key cannot
+        # Requesty, Opper, Atlas Cloud, Standard Compute, Cheaper Inference,
+        # MartLLM and WorldRouter are assist-only; a realtime core key cannot
         # authenticate their gateways and must not be sent to them.
         config['ASSIST_API_KEY_REQUESTY'] = core_cfg.get('assistApiKeyRequesty', '')
         config['ASSIST_API_KEY_OPPER'] = core_cfg.get('assistApiKeyOpper', '')
         config['ASSIST_API_KEY_ATLASCLOUD'] = core_cfg.get('assistApiKeyAtlascloud', '')
+        config['ASSIST_API_KEY_STANDARDCOMPUTE'] = core_cfg.get('assistApiKeyStandardcompute', '')
+        config['ASSIST_API_KEY_CHEAPERINFERENCE'] = core_cfg.get('assistApiKeyCheaperinference', '')
+        config['ASSIST_API_KEY_MARTLLM'] = core_cfg.get('assistApiKeyMartllm', '')
+        config['ASSIST_API_KEY_WORLDROUTER'] = core_cfg.get('assistApiKeyWorldrouter', '')
         # Bailian workspace hosts end up inside a hostname: a hand-edited invalid
         # value is ignored (treated as unset) instead of being trusted here. A
         # file saved before hosts were stored still has the ID-only field.
@@ -1469,6 +1669,13 @@ class CoreConfigMixin:
                 if _model_provider_prefix == 'omni'
                 else _raw_provider
             )
+        # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
+        # Read only for a slot whose provider is 'custom' (get_model_api_config).
+        from config.providers import API_PROTOCOL_RUNTIME_SLOT_PREFIXES, normalize_api_protocol
+        for _protocol_prefix in API_PROTOCOL_RUNTIME_SLOT_PREFIXES:
+            config[f'{_protocol_prefix}ModelApiProtocol'] = normalize_api_protocol(
+                core_cfg.get(f'{_protocol_prefix}ModelApiProtocol')
+            )
         # **Raw persisted** omniModelUrl, not resolved REALTIME_MODEL_URL: distinguishes
         # an actually hand-entered realtime endpoint from a provider-profile default.
         # Legacy configurations could hand-enter URLs before omniModelProvider existed; keep treating those as local.
@@ -1476,6 +1683,28 @@ class CoreConfigMixin:
         config['ttsModelUrl'] = str(core_cfg.get('ttsModelUrl', '') or '')
         config['ttsModelId'] = str(core_cfg.get('ttsModelId', '') or '')
         config['ttsVoiceId'] = str(core_cfg.get('ttsVoiceId', '') or '')
+
+        # Speech-recognition slot, resolved by main_logic/asr_client/slot.py.
+        # It deliberately stays out of the per-slot LLM derivation loop below:
+        # that loop applies chat-endpoint follow/region rules that mean
+        # nothing for a transcription endpoint. ASR_MODEL_API_KEY is the key
+        # the slot sends: the custom endpoint's own key, or a named vendor's
+        # raw Key Book entry. The derived ASSIST_API_KEY_* fields are not used
+        # because they fall back to coreApiKey for the assist provider too,
+        # which would send one vendor's key to another. coreApiKey is only
+        # accepted when the Core itself is that vendor.
+        for _asr_field in ('asrModelProvider', 'asrModelTransport', 'asrModelUrl', 'asrModelId'):
+            config[_asr_field] = str(core_cfg.get(_asr_field, '') or '').strip()
+        if config['asrModelProvider'].lower() == 'custom':
+            _asr_key = custom_asr_slot_key(core_cfg)
+        else:
+            _asr_book_provider = asr_slot_key_book_provider(core_cfg)
+            _asr_key = asr_slot_vendor_key(
+                core_cfg,
+                _asr_book_provider,
+                assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else '',
+            )
+        config['ASR_MODEL_API_KEY'] = _asr_key
 
         # Disable TTS.
         _raw_disable_tts = core_cfg.get('disableTts', False)
@@ -2133,6 +2362,15 @@ class CoreConfigMixin:
         
         mapping = model_type_mapping[model_type]
 
+        def _api_protocol_field(dialect: str) -> dict:
+            # The request dialect (config.providers.normalize_api_dialect): the
+            # chosen provider key for built-in slots, the stored protocol for
+            # custom ones. Present only when known, so an unknown one resolves
+            # to the dict it resolved to before.
+            from config.providers import normalize_api_dialect
+            dialect = normalize_api_dialect(dialect)
+            return {'api_protocol': dialect} if dialect else {}
+
         # Subscriptions & plans. Precedence: the tier's own per-feature setting when
         # set up in full, then a subscription that takes the tier, then everything
         # below (follow options, general providers). Followers reach the followed
@@ -2151,6 +2389,8 @@ class CoreConfigMixin:
                     'provider_type': subscription['provider_type'],
                     'api_type': None,
                     'subscription': subscription['subscription'],
+                    # Request dialect: the plan's own key (config.providers tables).
+                    **_api_protocol_field(str(subscription['subscription'] or '')),
                 }
 
         def _normalize_provider_type_value(value: object) -> str:
@@ -2171,38 +2411,63 @@ class CoreConfigMixin:
                 return _normalize_provider_type_value(profile.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider_key)
 
-        def _resolved_provider_type_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
+        _slot_prefix_by_type = {
+            'conversation': 'conversation',
+            'memory': 'memory',
+            'game_main': 'gameMain',
+            'game_summary': 'gameSummary',
+            'recognition': 'recognition',
+            'decision': 'decision',
+            'vision': 'vision',
+            'agent': 'agent',
+            'agent_small': 'agentSmall',
+            'agent_advanced': 'agentAdvanced',
+            'game_recognition': 'gameRecognition',
+            'realtime': 'omni',
+            'tts_default': 'tts',
+            'tts_custom': 'tts',
+        }
+
+        def _custom_slot_provider_type(target_model_type: str, effective_url: str = '') -> str:
+            """Wire protocol of a hand-entered slot: its stored ``anthropic`` protocol
+            speaks the Messages API (like the named Claude provider), anything else
+            is OpenAI-compatible.
+
+            Like the dialect, the protocol travels with the endpoint it was chosen
+            for: when ``effective_url`` (where the requesting slot's requests go)
+            is given, it must be the same endpoint as this slot's own URL."""
+            from config.providers import API_PROTOCOL_ANTHROPIC, API_PROTOCOL_RUNTIME_SLOT_PREFIXES, normalize_api_protocol
+
+            prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
+            source = model_type_mapping.get(target_model_type, {})
+            source_url = str(core_config.get(source.get('custom_url', '')) or '').strip()
+            complete = source_url and str(core_config.get(source.get('custom_model', '')) or '').strip()
+            if effective_url and complete and not same_endpoint(source_url, effective_url):
+                return 'openai_compatible'
+            if complete and prefix in API_PROTOCOL_RUNTIME_SLOT_PREFIXES and normalize_api_protocol(
+                core_config.get(f'{prefix}ModelApiProtocol')
+            ) == API_PROTOCOL_ANTHROPIC:
+                return 'anthropic'
+            return 'openai_compatible'
+
+        def _resolved_provider_type_for_model(
+            target_model_type: str, _seen: frozenset[str] = frozenset(), effective_url: str = '',
+        ) -> str:
             if target_model_type in _seen:
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             seen = _seen | frozenset((target_model_type,))
-            prefix_by_type = {
-                'conversation': 'conversation',
-                'memory': 'memory',
-                'game_main': 'gameMain',
-                'game_summary': 'gameSummary',
-                'recognition': 'recognition',
-                'decision': 'decision',
-                'vision': 'vision',
-                'agent': 'agent',
-                'agent_small': 'agentSmall',
-                'agent_advanced': 'agentAdvanced',
-                'game_recognition': 'gameRecognition',
-                'realtime': 'omni',
-                'tts_default': 'tts',
-                'tts_custom': 'tts',
-            }
-            prefix = prefix_by_type.get(target_model_type, target_model_type)
+            prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
             provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
             if provider == 'custom':
-                return 'openai_compatible'
+                return _custom_slot_provider_type(target_model_type, effective_url)
             if provider == 'follow_conversation':
                 if target_model_type == 'conversation':
                     return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('conversation', seen)
+                return _resolved_provider_type_for_model('conversation', seen, effective_url)
             if provider == 'follow_memory':
                 if target_model_type == 'memory':
                     return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('memory', seen)
+                return _resolved_provider_type_for_model('memory', seen, effective_url)
             if provider == 'follow_core':
                 return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
             if provider == 'follow_assist':
@@ -2213,13 +2478,13 @@ class CoreConfigMixin:
                 if fallback_type == 'core':
                     return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
                 if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
+                    return _resolved_provider_type_for_model('conversation', seen, effective_url)
                 if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
+                    return _resolved_provider_type_for_model('memory', seen, effective_url)
                 if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
+                    return _resolved_provider_type_for_model('recognition', seen, effective_url)
                 if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
+                    return _resolved_provider_type_for_model('agent', seen, effective_url)
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
 
             # Named-provider **protocols** likewise apply only when the slot URL truly belongs to that provider.
@@ -2252,15 +2517,183 @@ class CoreConfigMixin:
                 if fallback_type == 'core':
                     return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
                 if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
+                    return _resolved_provider_type_for_model('conversation', seen, effective_url)
                 if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
+                    return _resolved_provider_type_for_model('memory', seen, effective_url)
                 if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
+                    return _resolved_provider_type_for_model('recognition', seen, effective_url)
                 if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
+                    return _resolved_provider_type_for_model('agent', seen, effective_url)
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider)
+
+        def _resolved_api_dialect_for_model(
+            target_model_type: str, effective_url: str = '', _seen: frozenset[str] = frozenset(),
+        ) -> str:
+            """Request dialect of a text slot, resolved along the same chain as its provider type.
+
+            A slot whose provider is 'custom' has its stored protocol
+            (config.providers.API_PROTOCOLS). Any other slot runs on a provider
+            the user chose, and its dialect is that provider's key: a named
+            provider, the core provider (follow_core) or the assist provider
+            (follow_assist, an empty slot falling back to assist). follow_* and
+            empty slots take the dialect of the slot they fall back to, exactly
+            where _resolved_provider_type_for_model takes the provider type from;
+            a named provider whose URL is not one of its own candidates falls back
+            the same way.
+
+            The dialect travels with the endpoint it was chosen for: it applies
+            only while ``effective_url`` (where this slot's requests go) is the
+            same endpoint as the source's own (the custom slot's complete config,
+            the named provider's slot URL, the core / assist provider's URL).
+            Anything else sends nothing provider-specific ('').
+            """
+            from config.providers import (
+                API_PROTOCOL_DEFAULT,
+                API_PROTOCOL_RUNTIME_SLOT_PREFIXES,
+                custom_slot_dialect,
+                normalize_api_protocol,
+            )
+
+            if target_model_type in _seen:
+                return API_PROTOCOL_DEFAULT
+            seen = _seen | frozenset((target_model_type,))
+            prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
+            provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
+
+            def _inherit(source_type: str) -> str:
+                return _resolved_api_dialect_for_model(source_type, effective_url, seen)
+
+            def _on_endpoint(provider_key: str, endpoints: list) -> str:
+                provider_key = str(provider_key or '').strip()
+                if provider_key and any(
+                    str(endpoint or '').strip() and same_endpoint(effective_url, str(endpoint))
+                    for endpoint in endpoints
+                ):
+                    return provider_key
+                return API_PROTOCOL_DEFAULT
+
+            def _assist() -> str:
+                return _on_assist_endpoint(effective_url)
+
+            def _core() -> str:
+                core_key = str(core_config.get('CORE_API_TYPE') or '').strip()
+                core_profile = get_assist_api_profiles().get(core_key)
+                if not isinstance(core_profile, dict):
+                    return API_PROTOCOL_DEFAULT
+                candidates = self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                # On the profile's own address no rewrite is needed (each one can log a
+                # livestream warning); the mainland, non-livestream route stops here.
+                direct = _on_endpoint(core_key, candidates)
+                if direct != API_PROTOCOL_DEFAULT:
+                    return direct
+                # The free profile's lanlan.tech address reaches the slot rewritten for the
+                # user's route (lanlan.app overseas, the livestream prefix): those are still
+                # the core provider's own endpoint. Other hosts are left as they are.
+                routed = [
+                    self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
+                    for c in candidates for overseas in (False, True)
+                ]
+                return _on_endpoint(core_key, routed)
+
+            def _from_fallback() -> str:
+                fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
+                if fallback_type in ('conversation', 'memory', 'recognition', 'agent'):
+                    return _inherit(fallback_type)
+                if fallback_type == 'assist':
+                    return _assist()
+                return API_PROTOCOL_DEFAULT
+
+            if provider == 'custom':
+                source = model_type_mapping.get(target_model_type, {})
+                source_url = str(core_config.get(source.get('custom_url', '')) or '').strip()
+                source_model = str(core_config.get(source.get('custom_model', '')) or '').strip()
+                if not (source_url and source_model):
+                    # Incomplete: the source slot itself runs on what it falls back to.
+                    return _from_fallback()
+                if prefix not in API_PROTOCOL_RUNTIME_SLOT_PREFIXES or not same_endpoint(source_url, effective_url):
+                    return API_PROTOCOL_DEFAULT
+                # No Kimi Code protocol to pick, and the named provider does not offer
+                # every region / model: on its coding endpoint, anthropic is Kimi Code.
+                return custom_slot_dialect(
+                    normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol')), source_url,
+                )
+            if provider == 'follow_conversation':
+                if target_model_type == 'conversation':
+                    return _assist()
+                return _inherit('conversation')
+            if provider == 'follow_memory':
+                if target_model_type == 'memory':
+                    return _assist()
+                return _inherit('memory')
+            if provider == 'follow_core':
+                return _core()
+            if provider == 'follow_assist':
+                return _assist()
+            if not provider:
+                return _from_fallback()
+            # A named provider: its own dialect only while the slot URL belongs to it
+            # (the same check _resolved_provider_type_for_model makes); otherwise the
+            # slot is running on what it falls back to.
+            _slot_url = str(
+                core_config.get(model_type_mapping.get(target_model_type, {}).get('custom_url', '')) or ''
+            ).strip()
+            _profile = get_assist_api_profiles().get(provider)
+            _candidates = (
+                self._provider_url_candidates(_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                if isinstance(_profile, dict)
+                else []
+            )
+            if prefix == 'decision' and isinstance(_profile, dict) and _profile.get('DECISION_URL'):
+                # The provider's own decision route (e.g. Requesty /v1/systemone),
+                # which the settings page fills into a named decision slot.
+                _candidates = [*_candidates, str(_profile['DECISION_URL'])]
+            if not _slot_url or not any(same_endpoint(_slot_url, c) for c in _candidates):
+                return _from_fallback()
+            return _on_endpoint(provider, [_slot_url])
+
+        # Text slots whose requests are shaped by config.providers; the realtime,
+        # TTS and image slots speak other wire protocols and carry no dialect.
+        _TEXT_DIALECT_MODEL_TYPES = frozenset({
+            'conversation', 'memory', 'game_main', 'game_summary', 'recognition', 'decision',
+            'vision', 'agent', 'agent_small', 'agent_advanced', 'game_recognition',
+        })
+
+        def _on_assist_endpoint(url: object) -> str:
+            """The assist provider's key while ``url`` is the assist provider's URL.
+
+            Counterpart of ``_core()``, which takes the profile's own addresses and
+            their route-rewritten forms. OPENROUTER_URL already is the rewritten form,
+            so add the profile's own address where the rewrite changes it (the free
+            ``lanlan.tech`` host): the agent tiers stay there (AGENT_TIER_URL_KEYS
+            exemption in get_core_config) and it is still the assist provider's.
+            """
+            assist_key = str(core_config.get('assistApi') or '').strip()
+            url = str(url or '').strip()
+            if not (assist_key and url):
+                return ''
+
+            def _region_rewritten(candidate: str) -> bool:
+                # Host match, as in _adjust_free_api_url (only lanlan.tech is rewritten).
+                try:
+                    host = (urlparse(candidate).hostname or '').lower()
+                except ValueError:
+                    return False
+                return any(host == h or host.endswith('.' + h) for h in self._REGION_HOSTS_RAW)
+
+            endpoints = [core_config.get('OPENROUTER_URL')]
+            assist_profile = get_assist_api_profiles().get(assist_key)
+            if isinstance(assist_profile, dict):
+                endpoints.extend(
+                    c for c in self._provider_url_candidates(assist_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                    if _region_rewritten(c)
+                )
+            if any(
+                str(endpoint or '').strip() and same_endpoint(url, str(endpoint))
+                for endpoint in endpoints
+            ):
+                return assist_key
+            return ''
 
         def _resolved_realtime_api_type() -> str:
             """Wire dialect for a custom-configured realtime session.
@@ -2393,6 +2826,7 @@ class CoreConfigMixin:
             decision_protocol = infer_decision_protocol(
                 model_name,
                 base_url,
+                dialect=result.get('api_protocol'),
                 profile_protocol=profile_protocol,
                 profile_model=profile_model,
             )
@@ -2488,7 +2922,7 @@ class CoreConfigMixin:
                     # GSV keeps treat_as_custom true (= enable_custom_api or gsv_enabled),
                     # so remains unaffected.
                     'provider_type': (
-                        _resolved_provider_type_for_model(model_type)
+                        _resolved_provider_type_for_model(model_type, effective_url=custom_url)
                         if treat_as_custom
                         else _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
                     ),
@@ -2499,6 +2933,17 @@ class CoreConfigMixin:
                     # their identities; others (follow_core / legacy empty) follow core API.
                     'api_type': (
                         _resolved_realtime_api_type() if model_type == 'realtime' else None
+                    ),
+                    # Request dialect: the stored protocol of a custom slot, the
+                    # chosen provider's key otherwise (text slots only). The agent
+                    # slot reaches this branch without custom API on the assist
+                    # provider's agent URL.
+                    **_api_protocol_field(
+                        ''
+                        if model_type not in _TEXT_DIALECT_MODEL_TYPES
+                        else _resolved_api_dialect_for_model(model_type, custom_url)
+                        if treat_as_custom
+                        else _on_assist_endpoint(custom_url)
                     ),
                 })
         
@@ -2580,6 +3025,11 @@ class CoreConfigMixin:
                 'is_custom': False,
                 'provider_type': _normalize_provider_type_value(
                     core_config.get('PROVIDER_TYPE')
+                ),
+                **_api_protocol_field(
+                    _on_assist_endpoint(core_config.get('OPENROUTER_URL', ''))
+                    if model_type in _TEXT_DIALECT_MODEL_TYPES
+                    else ''
                 ),
             })
 

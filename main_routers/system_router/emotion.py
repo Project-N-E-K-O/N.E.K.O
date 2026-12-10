@@ -35,7 +35,6 @@ from utils.llm_client import (
 from ..shared_state import (
     get_config_manager,
     get_session_manager,
-    get_sync_message_queue,
 )
 from config import (
     EMOTION_ANALYSIS_MAX_TOKENS,
@@ -602,16 +601,9 @@ def _normalize_emotion_label(raw_emotion, raw_confidence=None):
 
 
 def _push_emotion_update(lanlan_name, emotion, confidence):
-    sync_message_queue = get_sync_message_queue()
-    if lanlan_name and lanlan_name in sync_message_queue:
-        sync_message_queue[lanlan_name].put({
-            "type": "json",
-            "data": {
-                "type": "emotion",
-                "emotion": emotion,
-                "confidence": confidence
-            }
-        })
+    # Read-only terminals skip their own emotion request; copy this one to them.
+    from main_routers.terminal_control import mirror_emotion
+    mirror_emotion(lanlan_name, emotion, confidence)
 
 
 # One emoji grapheme, matched whole as an emoji sequence: a keycap, a flag, a
@@ -1148,7 +1140,7 @@ async def emotion_analysis(request: Request):
     - supports overriding the default API key and model name from request parameters for flexibility
     - parses the model response intelligently, tolerating different formats (plain text, markdown code blocks, JSON strings, etc.) for robustness
     - adjusts the emotion class by confidence, setting it to neutral when confidence is low, improving result reliability
-    - pushes the result to the monitor system (when lanlan_name is provided) for realtime interaction and display with the frontend
+    - mirrors the emotion result to read-only terminals (when lanlan_name is provided) for realtime interaction and display with the frontend
     """
     validation_error = _validate_local_mutation_request(request)
     if validation_error is not None:
@@ -1216,6 +1208,7 @@ async def emotion_analysis(request: Request):
                     "base_url": emotion_base_url,
                     "api_key": api_key,
                     "provider_type": emotion_provider_type,
+                    "api_protocol": emotion_config.get('api_protocol'),
                 },
                 config_manager=_config_manager,
             )
@@ -1228,7 +1221,9 @@ async def emotion_analysis(request: Request):
             emotion_base_url,
             api_key,
             provider_type=emotion_provider_type,
-            # Gemini may return Markdown requiring more tokens.
+            api_protocol=emotion_config.get('api_protocol'),
+            # Sized for models that always think as well as for Markdown wrappers
+            # (Gemini); see EMOTION_ANALYSIS_MAX_TOKENS before lowering it.
             max_completion_tokens=EMOTION_ANALYSIS_MAX_TOKENS,
             timeout=30,
         )

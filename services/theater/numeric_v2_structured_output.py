@@ -1,7 +1,6 @@
 """API shape constraints for theater output; semantic and quote checks remain separate."""
 
 from typing import Any, Mapping
-from urllib.parse import urlsplit
 
 
 BOUND_COMPLETION_REJECTION_REASONS = (
@@ -29,16 +28,21 @@ def _fact_candidates() -> dict[str, Any]:
 
 
 
+# Request dialects whose endpoint is DashScope's OpenAI-compatible mode, which
+# honours a strict json_schema response format: the Bailian providers on their
+# /compatible-mode/v1 routes (not the Coding Plan's /v1). Not the custom
+# ``dashscope`` protocol: it also covers relays and the Coding Plan host, which
+# never received this field.
+STRUCTURED_OUTPUT_DIALECTS = frozenset({"qwen", "qwen_intl", "bailian_token_plan"})
+
+
 def response_format_for(config: Mapping[str, Any], name: str, schema: dict[str, Any]) -> dict[str, Any] | None:
-    """Enable this format only for verified compatible Aliyun endpoints."""
+    """Enable this format only for verified compatible Aliyun endpoints (by the slot's dialect)."""
+    from config.providers import normalize_api_dialect
+
     model = str(config.get("model") or "").lower()
-    endpoint = urlsplit(str(config.get("base_url") or ""))
-    host = endpoint.hostname or ""
     if (config.get("provider_type") == "anthropic"
-            or endpoint.scheme != "https"
-            or not endpoint.path.rstrip("/").endswith("/compatible-mode/v1")
-            or not (host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"}
-                    or host.endswith(".maas.aliyuncs.com"))
+            or normalize_api_dialect(config.get("api_protocol")) not in STRUCTURED_OUTPUT_DIALECTS
             or not any(model == base or model.startswith(base + "-") for base in ("qwen3.8-flash", "qwen3.8-omni-flash", "qwen3.8-max"))):
         return None
     return {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
@@ -135,6 +139,8 @@ def actor_output_schema(*, opening_required: bool = False, transition_required: 
             "scene_complete": {"type": "boolean"},
             "metric_changes": _object(changes, optional=combined_metric_ids),
             "fact_candidates": _fact_candidates(),
+            "departure_attempt_quote": {"type": "string"},
+            "player_departure_state": {"type": "string", "enum": ["none", "approaching_exit", "left_scene"]},
             **({"history_query": {"type": "string"}} if combined_history_lookup else {}),
         }, optional=("history_query",))
     return _object(properties, optional=("scene_update",))

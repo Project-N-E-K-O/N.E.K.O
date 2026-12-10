@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
 import authoringMessages from '../authoring/en-US'
 import powerMessages from '../power/en-US'
+import pythonPackageMessages from '../python-packages/en-US'
 
 /**
  * English language pack
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: 'No Data',
     unknown: 'Unknown',
     nA: 'N/A',
-    chooseTheme: 'Choose theme',
-    lightModeNeko: 'Light Mode (N.E.K.O)',
-    lightModePaper: 'Light Mode (Paper)',
-    darkModeNeko: 'Dark Mode (N.E.K.O)',
-    darkModeGraphite: 'Dark Mode (Graphite)',
+    switchToLight: 'Switch to Sunlit Window',
+    switchToDark: 'Switch to Starglow',
     logoutConfirmTitle: 'Notice',
     disconnected: 'Server disconnected',
     languageAuto: 'Auto'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: 'Collapse sidebar',
     expandSidebar: 'Expand sidebar',
-    dashboard: 'Dashboard',
+    familiars: 'Familiars',
+    pluginsSection: 'Plugins',
+    settings: 'Settings',
+    developer: 'Developer center',
     plugins: 'Plugins',
     privacy: 'Privacy',
-    metrics: 'Metrics',
-    logs: 'Logs',
     runs: 'Runs',
     serverLogs: 'Server Logs',
-    adapters: 'Adapters',
     adapterUI: 'Adapter UI',
-    packageManager: 'Package Manager',
+    packageManager: 'Plugin Packaging',
     market: 'Plugin Market',
     knowledge: "Knowledge base",
+  },
+  console: {
+    now: 'Now',
+    rules: 'Rules and notes',
+    installed: 'Installed',
+    marketTab: 'Market',
+    privacyTab: 'Permissions overview',
+    powerOn: 'On',
+    powerOff: 'Off',
+    familiarsStatus: 'They get things done for you and ask when unsure',
+    familiarsStatusOff: 'NekoPower is off, so everyone is asleep',
+    pluginsStatus: '{count} installed, {running} running',
+    pluginsStatusFailed: '{count} installed, {running} running, {failed} stopped by an error',
+    pluginsHaveUpdates: 'updates available',
+    knowledgeStatus: 'What she can look things up in while you chat',
+    settingsStatus: 'How familiars and plugins go about their work',
+    developerStatus: 'Pages for writing plugins and tracking down problems',
   },
   knowledge: {
     title: "Knowledge base",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: 'When on, text chats (including transcribed voice) draw on this pack automatically when the conversation touches its content, without the model having to look it up.',
     remove: 'Remove',
     removeConfirm: 'Remove data pack {name}? Its {count} entries will be deleted.',
+    removeBrokenConfirm: 'Remove unavailable data pack {name}? Its retained entries will be removed from the knowledge base. Original documents and version history are kept.',
     removed: '{name} removed',
     brokenTag: 'Temporarily unavailable',
     brokenHint: 'This data pack is temporarily unavailable. Check the original file and knowledge base capacity, then import it again.',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "Vectors are ready. You can export this pack.",
     exportAutoVersionHint: "Versions are managed automatically. No input needed.",
     exportHistoryTitle: "Exported packages",
+    retainedExportsHint: "Completed exports are retained independently. You can download, publish or delete them here after removing the original pack.",
     exportEmpty: "Completed exports appear here for download or market publication.",
     exportCompleted: "Exported",
     exportTime: "Exported at",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "Export of {name} failed: {reason}",
     exportCancelled: "Export of {name} was cancelled",
     publishMarket: "Publish to market",
+    loginToMarket: "Sign in to the market",
     publishDisclosure: "Publishing makes all text and vectors in this finished pack available to other users. Original attachments and historical versions are not included. Check that you have permission to share the content.",
     publishTitle: "Title",
     publishDescription: "Description",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "The package exceeds capacity limits.",
       package_unsupported_format: "This knowledge package format is not supported.",
       package_embedding_identity_mismatch: "The package vectors do not match the required model specification.",
+      package_unsupported_embedding_spec: "This package's vectors use a model specification that is unsupported or invalid. If it was made by a newer version of the app, update the app first.",
       market_auth_required: "Sign in to the market first.",
       market_not_connected: "Connect to a market before publishing.",
       market_publication_not_confirmed: "Confirm the public sharing scope before publishing.",
@@ -530,7 +550,28 @@ export default {
     updateAll: 'Update all',
     updateAllProgress: 'Updating {done}/{total}',
     updateSucceeded: 'Updated: {name}',
-    manualRequired: 'Update this one from the Plugin Market page',
+    manualRequired: 'Update this one from the Market tab',
+    bundleUpgradeUnavailable: 'The Plugin Market can only upgrade single-plugin packages in place.',
+    previewTitle: 'Upgrade preview',
+    previewVersions: 'Version {from} → {to}',
+    previewPermission: {
+      added: 'New permission declaration: {permission}',
+      removed: 'Removed permission declaration: {permission}',
+      changed: 'Changed permission conditions: {permission}',
+    },
+    previewPermissionsUnchanged: 'Permission IDs and usage conditions are unchanged.',
+    previewPermissionsUnknown: 'Some permission declarations could not be compared.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'For undeclared permissions, the available option is “Only while I use it”.',
+      anytime_available: '“Any time” grants are now available for undeclared permissions.',
+    },
+    previewLockChanged: 'The dependency lockfile changed. The plugin may need to install dependencies the next time it starts.',
+    previewPythonMismatch: 'The new version declares Python {required}. This device runs N.E.K.O on {current}.',
+    previewLockPythonUnknown: 'Could not check the Python requirement in the dependency lockfile.',
+    previewConfirm: 'Confirm upgrade',
+    previewUnavailable: 'This upgrade cannot be previewed. Check its release on the Market tab.',
+    previewExpired: 'The upgrade preview expired. Start the update again to review it.',
+    previewConfirmFailed: 'Could not confirm the upgrade. Check its status and try again.',
   },
   settings: {
     channel: 'Update channel',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: 'No Performance Data',
     failedToLoadServerInfo: 'Failed to load server info',
     startTutorial: 'Tutorial Guide',
-    tutorialHint: 'New to the plugin manager? Tap here and I will show you around.'
+    tutorialHint: 'New to the plugin manager? Tap here and I will show you around.',
+    serviceOnline: 'Service running',
+    serviceOffline: 'Service disconnected',
+    topConsumers: 'Top resource usage',
+    noActiveMetrics: 'No performance data available',
+    attentionTitle: 'Status & quick actions',
+    allRunningWell: 'All active plugins are running smoothly',
+    crashedAlert: '{count} plugin(s) crashed, click to inspect',
+    quickOpenPlugins: 'Manage plugins',
+    quickOpenPrivacy: 'Review privacy & permissions',
+    quickOpenLogs: 'View server logs'
   },
   mirrorSource: {
     title: 'Mirror Source',
-    description: 'Choose how Plugin Market packages and plugin tools (uv and Python) are downloaded from GitHub Release, and how plugin dependencies reach the PyPI index.',
+    description: 'Choose how plugin packages, tools, and dependencies are downloaded',
     close: 'Close mirror source',
     sourceMode: 'Download source',
     direct: 'GitHub Direct',
@@ -583,15 +634,16 @@ export default {
     auto: 'Automatic sources and parallel download',
     specified: 'Choose mirrors',
     source: 'Source',
-    autoPending: 'Routes are selected using the actual package and adjusted during download.',
+    autoPending: 'Routes are selected per package and adjusted during download',
     githubSource: 'GitHub proxy',
     pypiSource: 'PyPI mirror (plugin dependencies)',
+    pypiAuto: 'Auto (measure and pick the fastest)',
     resetHistory: 'Choose sources again on next install',
-    resetSuccess: 'Recent transfer history cleared; the next install will select sources again.',
-    resetFailed: 'Could not clear the recent transfer history.',
-    notice: 'Only github.com release download links are proxied; plugin packages are still verified with the SHA-256 from Market, uv with the SHA-256 pinned in the app, and Python by uv with the SHA-256 built into it.',
-    preferenceNotice: 'Settings affect future tasks. Download progress shows the routes actually in use.',
-    saveFailed: 'Could not save download settings. Please retry.',
+    resetSuccess: 'Recent transfer history cleared; next install will reselect sources',
+    resetFailed: 'Could not clear recent transfer history',
+    notice: 'Only github.com release links are proxied; packages and tools are still SHA-256 verified',
+    preferenceNotice: 'Settings apply to future tasks; download progress shows active routes',
+    saveFailed: 'Could not save download settings, please retry',
     actualSources: 'Downloading from {sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: 'Single',
     layoutDouble: 'Double',
     layoutCompact: 'Compact',
-    openPackageManager: 'Package Manager',
+    openPackageManager: 'Plugin Packaging',
+    closePackageManager: 'Close plugin packaging',
     openMirrorSource: 'Mirror Source',
-    packageManagerOpened: 'Package manager open',
-    packageManagerSyncHint: 'The current filters and selected plugins are synced directly to the package manager panel.',
+    packageManagerOpened: 'Plugin packaging open',
+    packageManagerSyncHint: 'Current filters and selected plugins sync directly to the plugin packaging panel',
     multiSelect: 'Multi-select',
     exitMultiSelect: 'Exit Multi-select',
     moreActions: 'More',
@@ -824,6 +877,8 @@ export default {
       openLogs: 'View logs',
       loadError: 'Failed to load plugin UI',
       noUI: 'This plugin has no custom UI',
+      serviceNotRunningTitle: 'Plugin service is not running',
+      serviceNotRunningDescription: 'Start this plugin to launch its local web service and open this panel.',
       hostedTsxPending: 'Hosted TSX rendering is coming soon',
       markdownPending: 'Markdown guide rendering is coming soon',
       autoPending: 'Auto-generated panels are coming soon',
@@ -837,6 +892,7 @@ export default {
       controlError: 'Plugin UI control error',
       hostedRuntimePending: 'The Vue container recognized this surface. TSX, Markdown, and Auto renderers will be connected in a later phase.',
       parseDocumentConfirm: 'Allow plugin "{plugin}" to parse document "{file}"?',
+      parseDocumentConfirmBatch: 'Allow plugin "{plugin}" to parse the following {count} documents?',
       actionConfirmTitle: 'Confirm action from plugin "{plugin}"',
       actionConfirmDefault: 'Run this action?',
       actionConfirmTimeout: 'The confirmation timed out, so the action was not run.',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: 'Opening local files is only available in the desktop app.',
       openPathFailed: 'Could not open the path: {message}',
       unsafeTargetBlocked: 'Blocked unsafe target URL'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: 'The plugin is not running. Start the plugin before using this action.',
+      renderFailed: 'Plugin UI failed to render',
+      rerender: 'Re-render',
+      copyError: 'Copy error',
+      openLogs: 'View logs'
+    },
+    argsJson: 'Arguments (JSON)',
+    invalidJsonArgs: 'Arguments must be valid JSON',
+    loadFailed: 'Failed to load plugin'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: 'Package operation history',
+      title: 'Plugin packaging history',
       subtitle: 'Showing the latest {count} result(s)'
     },
-    empty: 'Run a package operation to see records here.',
+    empty: 'Run a packaging action to see records here',
     viewDetail: 'View details',
     detail: {
       title: 'Result detail',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: 'Plugin Packaging',
+    history: 'History',
+    summarySelected: 'Selected',
+    summaryBuildable: 'Buildable',
+    summaryTargets: 'Targets',
+    tabBuild: 'Build',
+    tabInspect: 'Inspect',
+    tabInstall: 'Install',
+    tabAnalyze: 'Bundle Analysis',
+    buildMode: 'Build mode',
+    modeSelected: 'Selected',
+    modeSingle: 'Single',
+    modeBundle: 'Bundle',
+    modeAll: 'All',
+    plugin: 'Plugin',
+    selectPlugin: 'Select a plugin',
+    bundleId: 'Bundle ID',
+    bundleIdPlaceholder: 'Auto-generated from plugin IDs by default',
+    bundleName: 'Bundle name',
+    bundleNamePlaceholder: 'Auto-generated by default',
+    bundleDesc: 'Bundle description',
+    optional: 'Optional',
+    bundleVersion: 'Bundle version',
+    bundleVersionPlaceholder: 'Default 0.1.0',
+    advancedOptions: 'Advanced options',
+    outputDir: 'Output folder',
+    outputDirPlaceholder: 'Uses app package folder by default',
+    keepTempDir: 'Keep temporary build folder',
+    keepTempDirHint: 'Turn on to inspect staged files; cleaned automatically by default',
+    buildTargetHint: '{count} plugin(s) to package',
+    runBuild: 'Build packages',
+    packagePathOrName: 'Package path or filename in output folder',
+    packageExample: 'e.g. qq_auto_reply.neko-plugin',
+    inspectPackage: 'Inspect package',
+    verifyPackage: 'Verify package',
+    packagePath: 'Package path',
+    pluginsDir: 'Plugins folder',
+    pluginsDirPlaceholder: 'Uses user plugins folder in Documents by default',
+    runInstall: 'Install package',
+    pluginList: 'Plugins',
+    selectMultiplePlugins: 'Select plugins',
+    currentSdkVersion: 'Current SDK version',
+    sdkExample: 'e.g. 0.1.0',
+    runAnalyze: 'Run analysis',
+    localPackages: 'Local packages',
+    filterPackages: 'Filter local packages',
+    filterAll: 'All',
+    filterPlugin: 'Plugin',
+    filterBundle: 'Bundle',
+    dirLabel: 'Folder',
+    emptyArchives: 'No matching local packages',
+    actionInspect: 'Inspect',
+    actionVerify: 'Verify',
+    actionInstall: 'Install'
+  },
   metrics: {
     title: 'Metrics',
     pluginMetrics: 'Plugin Performance Metrics',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: 'Memory %',
     pendingRequests: 'Pending Requests',
     totalExecutions: 'Total Executions',
-    noData: 'No data'
+    noData: 'No data',
+    memoryMb: 'Memory (MB)',
+    updatedAt: 'Updated At'
   },
   logs: {
     title: 'Logs',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: 'NekoPower',
     titleSuffix: 'N.E.K.O NekoPower'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: 'Here you can check the SDK version, plugin count, and update time to confirm the service is healthy.'
       },
       plugins: {
-        title: 'Plugin List',
-        body: 'Go to Plugin Management on the left to start, stop, configure plugins, or inspect plugin logs.'
+        title: 'Plugins',
+        body: 'Go to Plugins on the left to start, stop, configure plugins, or inspect plugin logs.'
       },
       pluginWorkbench: {
-        title: 'Plugin Workbench',
-        body: 'This is the main workspace for plugins and adapters.'
+        title: 'Installed Plugins',
+        body: 'One card per plugin: its switch decides whether it is used, and the card opens its details.'
       },
       pluginFilters: {
         title: 'Search and Filters',
-        body: 'Filter plugins by name, state, type, or advanced rules when the list gets busy.'
-      },
-      pluginLayout: {
-        title: 'View Layout',
-        body: 'Switch between list, single, double, and compact layouts to fit your screen.'
+        body: 'Search plugins by name, and filter them by state next to it when the list gets busy.'
       },
       pluginContextMenu: {
-        title: 'Right-click Actions',
-        body: 'Right-click a plugin to open details, config, logs, or run common start, stop, and reload actions.'
+        title: 'More Actions',
+        body: 'A card’s “More” button (or a right-click on the card) opens details, config, logs, and starts, stops, or reloads it.'
       },
       packageManager: {
-        title: 'Package Manager',
-        body: 'The package manager reuses your current filters and selections for building, checking, verifying, and installing.'
+        title: 'Packaging',
+        body: 'Pick plugins here to build, inspect, verify, and install plugin packages.'
       },
       packageOperations: {
-        title: 'Package Operations',
+        title: 'Packaging Operations',
         body: 'Choose build modes, inspect packages, install, or analyze bundles here. The guide will not run dangerous actions.'
       },
       pluginDetail: {

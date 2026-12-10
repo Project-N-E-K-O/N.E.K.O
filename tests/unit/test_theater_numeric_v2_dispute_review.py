@@ -233,7 +233,10 @@ async def test_review_cannot_call_the_same_explicit_movement_unauthorized(monkey
 
     async def evaluate(self, **kwargs):
         return evaluator.NumericV2EvaluationResult(
-            (), False, transition_intent='unclear', )
+            (), False, transition_intent='unclear',
+            player_departure_state='left_scene',
+            departure_attempt_quote='我们现在过去',
+        )
 
     async def generate(self, **kwargs):
         generations.append(kwargs)
@@ -325,7 +328,10 @@ async def test_confirmed_departure_drops_conflicting_scene_update_without_actor_
 
     async def evaluate(self, **kwargs):
         return evaluator.NumericV2EvaluationResult(
-            (), False, transition_intent='unclear', )
+            (), False, transition_intent='unclear',
+            player_departure_state='left_scene',
+            departure_attempt_quote=player_input,
+        )
 
     async def generate(self, **kwargs):
         generations.append(kwargs)
@@ -399,7 +405,9 @@ def test_confirmed_departure_does_not_trim_conflict_outside_scene_update():
              'quote': '你重新回到店里。', 'violations': ['player_action']},
         ),
     )
-    projection = workflow.project_player_action_result('（推门离开）明天见。')
+    projection = workflow.project_player_action_result(
+        '（推门离开）明天见。', departure_state='left_scene', departure_quote='推门离开',
+    )
     candidate = {
         'performance': '（惊讶地抬头）你怎么又回来了？',
         'scene_narration': '你重新回到店里。',
@@ -573,6 +581,47 @@ async def test_dispute_model_options_are_local_and_evidence_identical(monkeypatc
     with pytest.raises(evaluator.NumericV2EvaluatorUnavailableError):
         await worker.validate_transition_offer(**kwargs, dispute_review=True)
     assert len(factories) == 3
+
+
+@pytest.mark.asyncio
+async def test_dispute_review_runs_on_a_chat_template_slot_without_a_registered_focus_form(monkeypatch):
+    """A chat_template slot turns thinking on itself; an unregistered model is not a reason to fail."""
+    factories = []
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def ainvoke(self, messages):
+            return SimpleNamespace(content=json.dumps(dict(offer_present=False, valid=False,
+                body_violations=[], unsafe_suggestion_indexes=[], failure_reason='')))
+
+    protocol = {}
+
+    async def config(_):
+        return dict(model='local-gguf', base_url='http://127.0.0.1:8081/v1', **protocol)
+
+    async def factory(*args, **kwargs):
+        factories.append(kwargs)
+        return Client()
+
+    monkeypatch.setattr(evaluator, '_model_config', config)
+    monkeypatch.setattr(evaluator, 'create_chat_llm_async', factory)
+    monkeypatch.setattr(evaluator, 'focus_extra_body', lambda *_: None)
+    engine = _engine()
+    session = engine.create_session(session_id='template', catgirl_binding=_binding(), opening_performance=_opening())
+    worker = evaluator.NumericV2MetricEvaluator(object())
+    kwargs = dict(engine=engine, session=session, message='谢谢。', actor_performance=_opening())
+    # Without a protocol the old explicit failure stays.
+    with pytest.raises(evaluator.NumericV2EvaluatorUnavailableError):
+        await worker.validate_transition_offer(**kwargs, dispute_review=True)
+    assert factories == []
+    protocol['api_protocol'] = 'chat_template'
+    await worker.validate_transition_offer(**kwargs, dispute_review=True)
+    assert factories and all(f['thinking_on'] is True and f['api_protocol'] == 'chat_template' for f in factories)
 
 
 @pytest.mark.asyncio

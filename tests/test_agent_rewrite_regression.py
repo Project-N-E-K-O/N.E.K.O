@@ -300,43 +300,47 @@ def test_home_page_opens_plugin_dashboard_through_backend_redirect_for_handoff()
     assert "var PLUGIN_DASHBOARD_REDIRECT_URL = 'http://127.0.0.1:48916/ui';" not in hud_source
 
 
-def test_standalone_agent_hud_show_hide_keeps_origin_position():
+def test_standalone_agent_hud_fills_its_window_and_hiding_folds_into_the_star():
+    """The standalone /agenthud page draws the task HUD's panel over the whole window; hiding folds the frame into the star."""
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
+    view_source = Path("static/agent-hud/agent-hud-view.js").read_text(encoding="utf-8")
+    css_source = Path("static/css/agent-task-hud.css").read_text(encoding="utf-8")
     show_match = re.search(
         r"window\.AgentHUD\.showAgentTaskHUD = function \([^)]*\) \{(?P<body>[\s\S]*?)\n\};",
         hud_source,
     )
     hide_match = re.search(
-        r"window\.AgentHUD\.hideAgentTaskHUD = function \(\) \{(?P<body>[\s\S]*?)\n\};",
+        r"window\.AgentHUD\.hideAgentTaskHUD = function \([^)]*\) \{(?P<body>[\s\S]*?)\n\};",
         hud_source,
     )
-
-    assert "const STANDALONE_HUD_POSITION = Object.freeze({" in hud_source
-    assert "position = STANDALONE_HUD_POSITION;" in hud_source
     assert show_match is not None
     assert hide_match is not None
-    show_body = show_match.group("body")
+
+    assert "standalone: isStandaloneAgentHudPage()," in hud_source
+    assert "body.agent-hud-standalone-page #agent-task-hud { inset: 0 !important;" in css_source
+    # In the standalone window there is no star, sill, resizing or dragging.
+    assert "if (standalone) return null;" in view_source
+    assert ".nkm[data-standalone=\"true\"] :is(.nkm-star, .nkm-sill, .nkm-grip, .nkm-edge, .nkm-shade) { display: none; }" in css_source
+
+    # Hiding folds the frame into the star (no opacity fade: dark glass over a light desktop turns gray)
+    # and takes it out afterwards; the power-saving crop hides it at once; showing puts it back.
     hide_body = hide_match.group("body")
-
-    for body in (show_body, hide_body):
-        assert "const standaloneAgentHud = isStandaloneAgentHudPage();" in body
-        assert "const savedPos = standaloneAgentHud ? null : localStorage.getItem('agent-task-hud-position');" in body
-        assert "hud.style.left = STANDALONE_HUD_POSITION.left;" in body
-        assert "hud.style.top = STANDALONE_HUD_POSITION.top;" in body
-        assert "hud.style.right = STANDALONE_HUD_POSITION.right;" in body
-        assert "hud.style.transform = STANDALONE_HUD_POSITION.transform;" in body
-
-    assert "translateY(-50%) translateX(0)" in show_body
-    assert "translateY(-50%) translateX(20px)" in hide_body
+    assert "hud.style.opacity = '0';" in hide_body
+    assert "hud.style.display = 'none';" in hide_body
+    assert "this._swingHud(hud, true, finish)" in hide_body
+    assert "transition: opacity" not in css_source.split("#agent-task-hud {", 1)[1].split("}", 1)[0]
+    show_body = show_match.group("body")
+    assert "this._applyHudPresence();" in show_body
 
 
-def test_agent_hud_viewport_clamp_uses_layout_for_non_pixel_positions():
+def test_agent_hud_reads_an_old_saved_position_as_pixels_only():
+    """The position saved by the old HUD (panel corner, CSS strings) is read only where it is in pixels."""
     hud_source = Path("static/common-ui-hud.js").read_text(encoding="utf-8")
 
     assert "function getAgentHudPixelCoordinate(value, fallback)" in hud_source
     assert "normalized.endsWith('px') && Number.isFinite(numeric)" in hud_source
-    assert "const currentLeft = getAgentHudPixelCoordinate(hud.style.left, rect.left);" in hud_source
-    assert "const currentTop = getAgentHudPixelCoordinate(hud.style.top, rect.top);" in hud_source
+    assert "const left = getAgentHudPixelCoordinate(parsed.left, NaN);" in hud_source
+    assert "const top = getAgentHudPixelCoordinate(parsed.top, NaN);" in hud_source
     assert "Number.isFinite(parseFloat(hud.style.top))" not in hud_source
 
 
@@ -1732,7 +1736,7 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "neko-live2d-model-ready" in live2d_model_source
     assert "this._modelLoadState = 'ready';" in live2d_model_source
     operation_run_block = visual_runtime_source.split("async handleOperationRun(event, context) {", 1)[1].split(
-        "async handleCompactToolWheelRotateGalgameIntoCenter",
+        "async handleSettingsTourPlay",
         1,
     )[0]
     assert "let primaryTarget = Object.prototype.hasOwnProperty.call(event, 'primaryTarget')" in operation_run_block
@@ -1962,7 +1966,7 @@ def test_avatar_model_initializers_skip_user_model_when_tutorial_boot_is_predict
         assert "shouldSkipUserModelBoot" in source
         assert "markUserModelBootSkipped" in source
 
-    live2d_inner = live2d_init_source.split("async function _initLive2DModelInner()", 1)[1].split(
+    live2d_inner = live2d_init_source.split("async function _initLive2DModelInner(", 1)[1].split(
         "// 检查是否在 VRM/MMD 模式下",
         1,
     )[0]
@@ -3473,3 +3477,24 @@ async def test_concurrent_turn_checks_match_acks_correctly():
         assert event_ids["req1"] != event_ids["req2"]
     finally:
         bus.set_main_bridge(None)
+
+
+def test_pr4_unified_turn_check_server_wiring_contracts():
+    """Verify main_server and agent_server wire PR 4 turn-check lifecycle and fallback hooks."""
+    main_init_src = Path("app/main_server/__init__.py").read_text(encoding="utf-8")
+    char_rt_src = Path("app/main_server/character_runtime.py").read_text(encoding="utf-8")
+    agent_rt_src = Path("app/agent_server/api_runtime.py").read_text(encoding="utf-8")
+    mount_src = Path("app/agent_server/nekopower_mount.py").read_text(encoding="utf-8")
+
+    shutdown_src = main_init_src[main_init_src.index("async def on_shutdown"):]
+    drain_call = re.search(r"_run_shutdown_step\(\s*aclose_self_settings_turn_check_tasks\b", shutdown_src)
+    llm_close_call = re.search(r"_run_shutdown_step\(\s*aclose_turn_check_llm\b", shutdown_src)
+    defer_guard_pos = shutdown_src.index("if not defer_pool_cleanup:")
+    assert drain_call is not None
+    assert llm_close_call is not None
+    assert drain_call.start() < llm_close_call.start() < defer_guard_pos
+    assert 'event_type == "self_settings_turn_check"' in char_rt_src
+    assert "agent_enabled_provider=" in char_rt_src
+    assert "conversation_id_provider=" in char_rt_src
+    assert 'event_type == "turn_check_external_fallback"' in agent_rt_src
+    assert 'item.kind == "self_settings_turn_check"' in mount_src

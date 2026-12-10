@@ -22,7 +22,7 @@ The runtime locale set is:
 en, ja, ko, zh-CN, zh-TW, ru, pt, es
 ```
 
-A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale group. CI enforces lockstep diffs.
+A user-visible i18n change updates every file in `static/locales/`. Plugin-manager locale changes follow their own synchronized locale groups (`frontend/plugin-manager/src/i18n/locales/` and per-module directories such as `power/` and `authoring/`). CI enforces lockstep diffs. Do not put frontend UI copy or user-facing API error prose into backend Python modules or `config/prompts/prompts_*.py` — return stable structured keys + interpolation params (plus an optional single-language English fallback) from the backend and localize them in the frontend. `scripts/check_prompt_hygiene.py` provides a heuristic CI guardrail covering multi-language dicts outside `config/`, UI naming/HTML in `config/prompts/`, and `HTTPException`/UI payload references to `config.prompts`; plain single-language strings still rely on code review.
 
 ### Privacy-sensitive output
 
@@ -75,7 +75,7 @@ Visits (design record: [Neko visiting infrastructure](/design/visit-infrastructu
   ```
 
 - **Local LiveKit.** Run `livekit-server --dev` (dev key pair, plain `ws://127.0.0.1:7880`), or use the LiveKit deployment template on a host with real domains. That template lives in the private N.E.K.O.Connect repository together with the other server-side visit services, not in this repository. `NEKO_VISIT_DEV_LIVEKIT_URL=ws://127.0.0.1:7880` adds that host to the accepted LiveKit hosts. Plain `ws://` is accepted only for this configured host and only when it is a loopback literal. `NEKO_VISIT_DEV_LIVEKIT_API_KEY` / `_SECRET` are read into `config.visit_settings` but no backend code path signs LiveKit JWTs with them. The room JWT still comes from Servers. Note that `--dev` keeps LiveKit's default automatic room creation, unlike the `auto_create: false` deployment.
-- **Two backends on one machine.** Give each side its own lock directory (`NEKO_RUNTIME_STATE_DIR`), runtime root (`NEKO_STORAGE_SELECTED_ROOT`; set `NEKO_STORAGE_ANCHOR_ROOT` to the same path), Electron profile (`NEKO_USER_DATA_DIR`), and port set (`NEKO_MAIN_SERVER_PORT`, `NEKO_MEMORY_SERVER_PORT`, `NEKO_MONITOR_SERVER_PORT`, `NEKO_COMMENTER_SERVER_PORT`, `NEKO_TOOL_SERVER_PORT`, `NEKO_USER_PLUGIN_SERVER_PORT`). The launcher accepts the storage-root override only when the lock directory is also isolated, so a normal launch cannot accidentally inherit a stale data root. Start each with `uv run python launcher.py`, then open each UI at `http://127.0.0.1:<main port>/`.
+- **Two backends on one machine.** Give each side its own lock directory (`NEKO_RUNTIME_STATE_DIR`), runtime root (`NEKO_STORAGE_SELECTED_ROOT`; set `NEKO_STORAGE_ANCHOR_ROOT` to the same path), Electron profile (`NEKO_USER_DATA_DIR`), and port set (`NEKO_MAIN_SERVER_PORT`, `NEKO_MEMORY_SERVER_PORT`, `NEKO_COMMENTER_SERVER_PORT`, `NEKO_TOOL_SERVER_PORT`, `NEKO_USER_PLUGIN_SERVER_PORT`). The launcher accepts the storage-root override only when the lock directory is also isolated, so a normal launch cannot accidentally inherit a stale data root. Start each with `uv run python launcher.py`, then open each UI at `http://127.0.0.1:<main port>/`.
 
 ### Deployment limits
 

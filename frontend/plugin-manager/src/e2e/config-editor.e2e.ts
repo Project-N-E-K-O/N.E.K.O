@@ -110,6 +110,14 @@ async function stubConfigEditor(page: Page, modelCount = 0, bindingsReady = Prom
       },
     })
   )
+  await page.route('**/plugin/*/config/application-state', (route) =>
+    route.fulfill({
+      json: {
+        plugin_id: PLUGIN_ID,
+        config_state: 'matched',
+      },
+    })
+  )
 }
 
 async function openConfigEditor(page: Page, modelCount = 0) {
@@ -132,6 +140,33 @@ test('keeps every keystroke of a negative decimal number', async ({ page }) => {
   // used to drop the sign and the decimal point instead of keeping them.
   await expect(field).toHaveValue('-1.5')
   await expect(page.locator('.config-footer .status-dot.dirty')).toBeVisible()
+})
+
+test('the configuration view keeps every sidebar entry inside the narrow rail it asks for', async ({ page }) => {
+  // Between 641 and 760px the configuration view narrows the sidebar to a rail on its own (the sidebar
+  // itself collapses only at 640px): the entries and the developer center at its foot show icons only.
+  await page.setViewportSize({ width: 700, height: 700 })
+  await openConfigEditor(page)
+  await expect(page.locator('.sidebar')).not.toHaveClass(/sidebar--collapsed/)
+  await waitForResponsiveLayout(page)
+  const rail = await page.evaluate(() => {
+    const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+    const middle = sidebar.left + sidebar.width / 2
+    // Each icon sits in the middle of the rail, inside its own button (squeezed, it is pushed aside).
+    const offCentre = [...document.querySelectorAll('.sidebar :is(.nav-item__icon, .nav-dev__icon)')].flatMap((icon) => {
+      const box = icon.getBoundingClientRect()
+      const own = icon.parentElement!.getBoundingClientRect()
+      const ok = box.width > 0 && Math.abs(box.left + box.width / 2 - middle) <= 1
+        && box.left >= own.left - 0.5 && box.right <= own.right + 0.5
+      return ok ? [] : [`${icon.parentElement!.getAttribute('data-section')}: icon ${Math.round(box.left)}-${Math.round(box.right)} in ${Math.round(own.left)}-${Math.round(own.right)}`]
+    })
+    const shownLabels = [...document.querySelectorAll('.sidebar :is(.nav-item__label, .nav-dev__label)')]
+      .filter((label) => label.getBoundingClientRect().width > 1).length
+    return { width: Math.round(sidebar.width), offCentre, shownLabels }
+  })
+  expect(rail).toEqual({ width: 64, offCentre: [], shownLabels: 0 })
+  // The names stay with the buttons for screen readers and on hover.
+  await expect(page.locator('.sidebar .nav-dev')).toHaveAccessibleName('开发者中心')
 })
 
 test('normalises an unfinished number when the field loses focus', async ({ page }) => {
@@ -291,6 +326,42 @@ async function expectReachable(control: Locator) {
     .toBe(true)
 }
 
+// Wait for responsive sidebar transitions (e.g. crossing the 640px/760px
+// breakpoints) and the subsequent ResizeObserver + rAF layout measurement.
+// Crossing 640px toggles `.app-sidebar--collapsed` asynchronously via
+// matchMedia + Vue before the CSS width transition starts, so waiting for
+// frames before checking getAnimations() ensures a newly triggered transition
+// is never missed.
+async function waitForResponsiveLayout(page: Page) {
+  await page.evaluate(async () => {
+    const nextFrame = () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const sidebar = document.querySelector<HTMLElement>('.app-sidebar')
+    const finiteAnimations = () =>
+      (sidebar?.getAnimations() ?? []).filter(
+        (animation) => animation.effect?.getComputedTiming().iterations !== Infinity
+      )
+    let previousWidth = sidebar?.getBoundingClientRect().width ?? -1
+    for (let pass = 0; pass < 10; pass++) {
+      await nextFrame()
+      await nextFrame()
+      const animations = finiteAnimations()
+      if (animations.length) {
+        await Promise.allSettled(animations.map((animation) => animation.finished))
+        previousWidth = sidebar?.getBoundingClientRect().width ?? -1
+        continue
+      }
+      const width = sidebar?.getBoundingClientRect().width ?? -1
+      if (pass >= 1 && Math.abs(width - previousWidth) < 0.5) {
+        break
+      }
+      previousWidth = width
+    }
+    await nextFrame()
+    await nextFrame()
+  })
+}
+
 for (const modelCount of [0, 1, 6]) {
   test(`configuration controls remain reachable with ${modelCount} model requirements`, async ({
     page,
@@ -309,13 +380,7 @@ for (const modelCount of [0, 1, 6]) {
       { width: 1440, height: 1000 },
     ]) {
       await page.setViewportSize(size)
-      // Give ResizeObserver and its queued measurement two painting frames.
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-          )
-      )
+      await waitForResponsiveLayout(page)
       await field.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }))
       await expectReachable(field)
       await expect
@@ -381,4 +446,33 @@ test('remeasures when model requirements arrive and disappear after layout', asy
   await expect(editor).not.toHaveClass(/page-scroll/)
   await expect(field).toHaveValue('9')
   await expectReachable(page.getByRole('button', { name: '保存方案', exact: true }))
+})
+
+test('keeps the scrolled save footer reachable while a responsive sidebar transition settles', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 })
+  const field = await openConfigEditor(page, 0)
+  await field.fill('9')
+  const editor = page.locator('.plugin-config-editor')
+  const save = page.getByRole('button', { name: '保存方案', exact: true })
+
+  // Cross the 760px sidebar-collapse breakpoint and immediately scroll to Save
+  // while the sidebar width transition is still running and the field stays focused.
+  await page.setViewportSize({ width: 640, height: 450 })
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
+  await expect(editor).toHaveClass(/page-scroll/)
+  await field.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }))
+  await save.scrollIntoViewIfNeeded()
+  await expectReachable(save)
+
+  // Once the sidebar width transition finishes and fires ResizeObserver, the layout
+  // must not yank scroll back up to the off-screen focused field.
+  await waitForResponsiveLayout(page)
+  await expectReachable(save)
 })

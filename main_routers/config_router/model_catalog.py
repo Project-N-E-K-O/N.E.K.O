@@ -35,14 +35,13 @@ from pydantic import BaseModel
 
 from utils.http.url import same_endpoint
 from utils.config_manager import _as_bool
-from utils.decision_client.openrouter_catalog import is_openrouter_url
+from utils.decision_client.openrouter_catalog import is_openrouter_dialect
 
 
 _MODEL_LIST_TIMEOUT_SECONDS = 15.0
 # Aggregators like OpenRouter have hundreds of models; the frontend needs only IDs, so cap response size.
 _MODEL_LIST_MAX_ITEMS = 2000
-# Gemini's OpenAI-compatible list IDs use models/gemini-2.5-flash; requests use bare names. Preserve other endpoints' IDs.
-_GEMINI_OPENAI_HOST = "generativelanguage.googleapis.com"
+# Gemini's OpenAI-compatible list IDs use models/gemini-2.5-flash; requests use bare names. Preserve other providers' IDs.
 _GEMINI_MODEL_ID_PREFIX = "models/"
 
 
@@ -63,6 +62,8 @@ class ModelListRequest(BaseModel):
     provider_type: Optional[str] = "openai_compatible"
     model_type: Optional[str] = ""
     key_source: Optional[str] = ""
+    # Custom mode only: the slot's interface protocol (config.providers.API_PROTOCOLS).
+    api_protocol: Optional[str] = ""
 
 
 def _failure(error_code: str, error: str) -> dict[str, Any]:
@@ -72,13 +73,6 @@ def _failure(error_code: str, error: str) -> dict[str, Any]:
 def _is_http_url(url: str) -> bool:
     try:
         return urllib.parse.urlsplit(url).scheme.lower() in ("http", "https")
-    except Exception:
-        return False
-
-
-def _is_gemini_openai_url(url: str) -> bool:
-    try:
-        return (urllib.parse.urlsplit(url).hostname or "").lower() == _GEMINI_OPENAI_HOST
     except Exception:
         return False
 
@@ -132,13 +126,30 @@ def _resolve_provider_target(req: ModelListRequest, core_cfg: dict, api_config: 
             api_key = _get_save_provider_api_key(core_cfg, api_config, provider_key)
             if not api_key:
                 return _failure("core_key_required", "语音模型供应商已改变，请重新填写 API Key")
+    elif (req.model_type or "").strip() == "asr":
+        if is_core_config_secret_placeholder(submitted_key):
+            from utils.config_manager.core_config import asr_slot_vendor_key
+
+            registry_entry = (api_config.get("api_key_registry") or {}).get(provider_key)
+            key_book_field = (
+                str(registry_entry.get("config_field") or "")
+                if isinstance(registry_entry, dict)
+                else ""
+            )
+            api_key = asr_slot_vendor_key(core_cfg, provider_key.lower(), key_book_field)
+        else:
+            # Only the mask means "the saved key"; a blank field means cleared in the form,
+            # matching the ASR connectivity test and the running slot.
+            api_key = ""
     else:
         api_key = _get_save_provider_api_key(core_cfg, api_config, provider_key)
 
     return {
         "urls": urls,
         "api_key": api_key,
-        "provider_type": _normalize_provider_type(profile, urls[0]),
+        "provider_type": _normalize_provider_type(profile, provider_key),
+        # Built-in providers speak their own dialect (config.providers tables).
+        "dialect": provider_key,
     }
 
 
@@ -150,30 +161,74 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
     if not _is_http_url(url):
         return _failure("unsupported", "只有 HTTP(S) 端点支持拉取模型列表")
 
+    is_asr = (req.model_type or "").strip() == "asr"
+    if is_asr:
+        from main_logic.asr_client.slot import (
+            custom_asr_models_base_url,
+            normalize_custom_asr_url,
+            saved_custom_asr_key_may_go_to,
+        )
+
+        # The slot accepts a base URL or the full transcription URL; compare
+        # credentials on the normalized request URL so equivalent spellings
+        # share the saved key and different endpoints still never do.
+        url = normalize_custom_asr_url(url)
+        if not url:
+            return _failure("unsupported", "只有 HTTP(S) 端点支持拉取模型列表")
+
     submitted_key = req.api_key if isinstance(req.api_key, str) else ""
     if is_core_config_secret_placeholder(submitted_key):
+        from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols
+        from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
         from utils.config_manager.tier_renames import canonical_model_type, migrate_renamed_tier_fields
         model_type = canonical_model_type((req.model_type or "").strip())
         # A file still under the old tier names (emotion / summary) holds the key there.
         saved = dict(core_cfg)
         migrate_renamed_tier_fields(saved)
+        migrate_custom_slot_protocols(saved)
+        migrate_legacy_gptsovits_provider(saved)
         stored_url = ""
         stored_key = ""
         if model_type in CORE_CONFIG_MODEL_TYPES:
             stored_url = str(saved.get(f"{model_type}ModelUrl") or "").strip()
             stored_key = str(saved.get(f"{model_type}ModelApiKey") or "").strip()
         # Saved keys belong only to their saved endpoints: reusing one after editing the URL would send credentials elsewhere.
-        if not (stored_url and stored_key and same_endpoint(url, stored_url)):
+        if is_asr:
+            # The slot's own rules, shared with saving, the snapshot and the
+            # connectivity test: which saved key it is (a hand-edited 0 is
+            # one), and where that key may go.
+            from utils.config_manager.core_config import custom_asr_slot_key
+
+            stored_key = custom_asr_slot_key(saved)
+            key_may_be_reused = saved_custom_asr_key_may_go_to(stored_url, url)
+        else:
+            key_may_be_reused = bool(stored_url) and same_endpoint(url, stored_url)
+        if not (stored_key and key_may_be_reused):
             return _failure("key_required", "已保存的 Key 只能用于保存时的地址，请重新填写 API Key")
         api_key = stored_key
     else:
         api_key = submitted_key.strip()
 
-    provider_type = _normalize_provider_type({"provider_type": req.provider_type}, url)
+    if is_asr:
+        # /models hangs off the OpenAI-compatible base (.../v1).
+        url = custom_asr_models_base_url(url)
+        if not url:
+            return _failure("unsupported", "只有 HTTP(S) 端点支持拉取模型列表")
+        from main_logic.asr_client.slot import custom_asr_url_for_key
+
+        # Same rule as the slot's own request: its key wins over URL credentials.
+        url = custom_asr_url_for_key(url, api_key)
+
+    from config.providers import custom_slot_dialect
+
+    # The same dialect the slot's real requests use (Kimi Code's endpoint included).
+    dialect = custom_slot_dialect(req.api_protocol, url)
+    provider_type = _normalize_provider_type({"provider_type": req.provider_type}, dialect)
     return {
         "urls": [url],
         "api_key": api_key,
         "provider_type": "anthropic" if provider_type == "anthropic" else "openai_compatible",
+        "dialect": dialect,
     }
 
 
@@ -213,7 +268,8 @@ def _classify_model_list_error(exc: Exception, provider_type: str) -> dict[str, 
     return result
 
 
-async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str, Any]:
+async def _fetch_models(url: str, api_key: str, provider_type: str, dialect: str = "") -> dict[str, Any]:
+    from config.providers import is_gemini_native_dialect
     from utils.llm_client import ChatAnthropic, ChatOpenAI
 
     try:
@@ -226,6 +282,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
                 api_key=api_key or None,
                 timeout=_MODEL_LIST_TIMEOUT_SECONDS,
                 max_retries=0,
+                api_protocol=dialect,
             )
         else:
             client = ChatOpenAI(  # noqa: LLM_OUTPUT_BUDGET  # GET /models only, no completion generation.
@@ -233,6 +290,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
                 api_key=api_key or None,
                 timeout=_MODEL_LIST_TIMEOUT_SECONDS,
                 max_retries=0,
+                api_protocol=dialect,
             )
         try:
             raw_models = await client.alist_models(limit=_MODEL_LIST_MAX_ITEMS)
@@ -241,9 +299,9 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
     except Exception as exc:
         return _classify_model_list_error(exc, provider_type)
 
-    models = _normalize_model_entries(raw_models, strip_gemini_prefix=_is_gemini_openai_url(url))
+    models = _normalize_model_entries(raw_models, strip_gemini_prefix=is_gemini_native_dialect(dialect))
     if not models:
-        return _failure("empty", "上游没有返回任何模型")
+        return {**_failure("empty", "上游没有返回任何模型"), "resolved_url": url}
     return {"success": True, "models": models, "resolved_url": url}
 
 
@@ -277,7 +335,37 @@ def _with_openrouter_decision_models(
     return _tag_decision_models({"success": True, "models": merged, "resolved_url": resolved_url}, resolved_url)
 
 
-def _tag_decision_models(result: dict[str, Any], url: str) -> dict[str, Any]:
+def _tag_asr_models(result: dict[str, Any], vendor: str) -> dict[str, Any]:
+    """Mark the models the vendor's speech-recognition request can use.
+
+    Vendors' /models lists every model (chat, embedding, TTS, and ASR models
+    that need another API) without a capability flag. For a named vendor the
+    slot's own model families are tagged ``asr: true`` and listed first, and
+    the vendor's default model is added when the listing omits it (DashScope
+    does not list ``qwen3-asr-flash``). ``asr_filtered`` tells the picker
+    whether the tags mean anything: a custom server names its models freely,
+    so its list is returned untagged and the picker shows all of it.
+    """
+    from main_logic.asr_client.slot import ASR_SLOT_VENDORS, is_asr_model_candidate
+
+    if not result.get("success"):
+        return result
+    spec = ASR_SLOT_VENDORS.get(str(vendor or "").strip().lower())
+    models = [dict(entry) for entry in result.get("models") or []]
+    if spec is None or not spec.filters_models:
+        return {**result, "models": models, "asr_filtered": False}
+    for entry in models:
+        if is_asr_model_candidate(spec.vendor, entry["id"]):
+            entry["asr"] = True
+    if spec.default_model and not any(
+        entry["id"].lower() == spec.default_model.lower() for entry in models
+    ):
+        models.append({"id": spec.default_model, "asr": True})
+    models.sort(key=lambda entry: (not entry.get("asr"), entry["id"].lower()))
+    return {**result, "models": models, "asr_filtered": True}
+
+
+def _tag_decision_models(result: dict[str, Any], url: str, dialect: str = "") -> dict[str, Any]:
     """Mark models that use a native decision API on *url* with ``decision: true`` and list them first.
 
     Uses the same protocol rule as the runtime decision slot, so a tagged model
@@ -289,7 +377,7 @@ def _tag_decision_models(result: dict[str, Any], url: str) -> dict[str, Any]:
         return result
     models = [dict(entry) for entry in result.get("models") or []]
     for entry in models:
-        if is_native_decision_protocol(infer_decision_protocol(entry["id"], url)):
+        if is_native_decision_protocol(infer_decision_protocol(entry["id"], url, dialect=dialect)):
             entry["decision"] = True
     models.sort(key=lambda entry: (not entry.get("decision"), entry["id"].lower()))
     return {**result, "models": models}
@@ -324,12 +412,12 @@ async def list_models(req: ModelListRequest) -> dict:
     # in its default list. Fetch them alongside, so both share one time budget that
     # stays below the page's request timeout.
     decision_task = None
-    if (req.model_type or "").strip() == "decision" and is_openrouter_url(target["urls"][0]):
+    if (req.model_type or "").strip() == "decision" and is_openrouter_dialect(target.get("dialect")):
         decision_task = asyncio.create_task(_fetch_openrouter_decision_entries())
     try:
         result = await race_candidate_requests(
             target["urls"],
-            lambda url: _fetch_models(url, target["api_key"], target["provider_type"]),
+            lambda url: _fetch_models(url, target["api_key"], target["provider_type"], target.get("dialect", "")),
             timeout=_MODEL_LIST_TIMEOUT_SECONDS,
             prefer_configured_order=True,
             timeout_result=_failure("timeout", "拉取模型列表超时"),
@@ -339,20 +427,37 @@ async def list_models(req: ModelListRequest) -> dict:
         if decision_task is not None:
             result = _with_openrouter_decision_models(result, target["urls"][0], await decision_task)
         elif (req.model_type or "").strip() == "decision":
-            result = _tag_decision_models(result, result.get("resolved_url") or target["urls"][0])
+            result = _tag_decision_models(
+                result, result.get("resolved_url") or target["urls"][0], target.get("dialect", ""),
+            )
+        elif (req.model_type or "").strip() == "asr":
+            vendor = (req.provider_key or "").strip() or "custom"
+            if result.get("success"):
+                result = _tag_asr_models(result, vendor)
+            elif result.get("error_code") == "empty" and (req.provider_key or "").strip():
+                seeded = _tag_asr_models(
+                    {
+                        "success": True,
+                        "models": [],
+                        "resolved_url": result.get("resolved_url") or target["urls"][0],
+                    },
+                    vendor,
+                )
+                if seeded.get("models"):
+                    result = seeded
     finally:
         if decision_task is not None and not decision_task.done():
             decision_task.cancel()
     if result.get("success"):
         logger.info(
             "[ModelList] %s 拉取到 %d 个模型",
-            _identify_provider_label(result["resolved_url"], False),
+            _identify_provider_label(result["resolved_url"], False, target.get("dialect", "")),
             len(result["models"]),
         )
         return result
     logger.info(
         "[ModelList] %s 拉取失败: %s",
-        _identify_provider_label(target["urls"][0], False),
+        _identify_provider_label(target["urls"][0], False, target.get("dialect", "")),
         result.get("error_code", "unknown"),
     )
     return result

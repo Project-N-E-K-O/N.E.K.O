@@ -99,9 +99,22 @@ async def test_normal_reply_facts_and_record_share_frozen_identity(monkeypatch):
     del manager.send_lanlan_response
     manager._fire_task = lambda coro: coro.close()
     _wire(manager, client)
+    replies = []
+    begin_reply = manager._begin_reply_turn
+
+    def remember_reply(**kwargs):
+        reply = begin_reply(**kwargs)
+        replies.append(reply)
+        return reply
+
+    manager._begin_reply_turn = remember_reply
     await core.LLMSessionManager._process_stream_data_internal(
-        manager, {"input_type": "text", "data": "question", "request_id": "r", "_conversation_input_id": "input"},
+        manager,
+        {"input_type": "text", "data": "question", "memory_text": "original question",
+         "request_id": "r", "_conversation_input_id": "input"},
     )
+    reply, = replies
+    assert reply.user_input_text == "original question"
     assert [fact for fact, _ in facts] == ["reply.started", "reply.closed"]
     started, closed = [payload for _, payload in facts]
     assert started["text"] and "hello world".startswith(started["text"])

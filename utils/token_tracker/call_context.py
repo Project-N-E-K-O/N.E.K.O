@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 _current_call_type: ContextVar[str] = ContextVar('_llm_call_type', default='unknown')
+_suppress_token_tracking: ContextVar[bool] = ContextVar('_suppress_token_tracking', default=False)
 
 @contextmanager
 def llm_call_context(call_type: str):
@@ -31,3 +32,21 @@ def llm_call_context(call_type: str):
 def set_call_type(call_type: str):
     """Simply set the current call type (for scenarios where wrapping is inconvenient)."""
     _current_call_type.set(call_type)
+
+@contextmanager
+def suppress_token_tracking():
+    """Suppress automatic SDK-level token tracking inside the block.
+
+    Used by callers (such as the NekoPower runtime subprocess) whose usage is
+    recorded authoritatively at a higher boundary so provider clients never
+    double-count or emit untagged records.
+    """
+    token = _suppress_token_tracking.set(True)
+    try:
+        yield
+    finally:
+        _suppress_token_tracking.reset(token)
+
+def is_token_tracking_suppressed() -> bool:
+    """Return True when automatic SDK-level token tracking is currently suppressed."""
+    return bool(_suppress_token_tracking.get(False))

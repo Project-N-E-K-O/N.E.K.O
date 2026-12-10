@@ -255,6 +255,13 @@ def make_reflection_evidence_handler(reflection_engine):
     return _apply
 
 
+# Terminal / advanced reflection statuses that an older state-change replay
+# must never downgrade back to an earlier active status.
+_TERMINAL_REFLECTION_STATUSES = frozenset({
+    'promoted', 'merged', 'denied', 'promote_blocked', 'archived',
+})
+
+
 def make_reflection_state_changed_handler(reflection_engine):
     """Build the `reflection.state_changed` apply handler.
 
@@ -294,6 +301,32 @@ def make_reflection_state_changed_handler(reflection_engine):
                 text_state = _REWRITE_SUPERSEDED
             if text_state in (_REWRITE_SUPERSEDED, _REWRITE_UNVERIFIABLE):
                 _log_skipped_rewrite(name, 'reflection.state_changed', rid, text_state)
+                return False
+            current_status = str(r.get('status') or 'pending')
+            from_status = payload.get('from')
+            # Guard against replaying an older state transition over an entry
+            # that has already moved on (e.g. pending -> confirmed replayed
+            # after the entry was promoted). Allow replay only when the view
+            # still holds ``from`` (lost save) or already holds ``to``
+            # (idempotent audit-field completion); for legacy events omitting
+            # ``from``, still refuse to downgrade a terminal status.
+            if isinstance(from_status, str) and from_status:
+                if current_status not in (from_status, to_status):
+                    logger.info(
+                        f"[Reconciler] {name}/reflection.state_changed: {rid} "
+                        f"当前状态为 {current_status!r}，与事件 from={from_status!r}→"
+                        f"to={to_status!r} 不匹配，跳过陈旧状态回放"
+                    )
+                    return False
+            elif (
+                current_status in _TERMINAL_REFLECTION_STATUSES
+                and current_status != to_status
+                and to_status not in _TERMINAL_REFLECTION_STATUSES
+            ):
+                logger.info(
+                    f"[Reconciler] {name}/reflection.state_changed: {rid} "
+                    f"已处于终态 {current_status!r}，拒绝降级为 {to_status!r}"
+                )
                 return False
             if r.get('status') != to_status:
                 r['status'] = to_status
@@ -633,11 +666,30 @@ def make_reflection_archive_handler(reflection_engine):
         # Coderabbit PR #934 round-3 Major: if the named shard exists
         # but is corrupt, ``ensure_entry_in_named_shard_sync`` raises
         # ``ShardCorruptError`` instead of silently returning False.
-        # We MUST NOT proceed to step 3 in that case — removing the
+        # We MUST NOT proceed to Step 3 in that case — removing the
         # entry from the active view when we couldn't verify the shard
-        # would lose the only remaining copy. Bail with view intact;
-        # the next reconciler boot will retry once the operator has
-        # repaired (or removed) the corrupt shard.
+        # would lose a surviving copy. Skip Step 3 and return False so
+        # trailing events E2..En continue replaying normally rather than
+        # pausing and risking being orphaned by the next live
+        # ``record_and_save`` (``memory/event_log.py:1157-1180``).
+        #
+        # Note on recovery boundaries (do not assume universal auto-heal):
+        # 1. If the active view still holds the entry, skipping Step 3
+        #    leaves it intact; ``_periodic_archive_sweep_loop`` will only
+        #    re-archive entries matching its sweep criteria (legacy-private,
+        #    ``sub_zero_days`` threshold, etc.) — manual merge archives
+        #    carrying ``merged_keep_id`` are not retried by the sweep, so
+        #    the merge does not take effect during this replay and both
+        #    entries remain intact.
+        # 2. If a crash occurred after ``record_and_save`` already wrote
+        #    the mutated view and before advancing the sentinel, the entry
+        #    is already gone from the active view and ``entry_snapshot`` in
+        #    the event log is its only copy. While the shard remains
+        #    corrupt, ``make_archive_copy_check`` cannot read the shard
+        #    index (returns ``None``) and retains all archive events on
+        #    that side across log compaction; once repaired, retention
+        #    depends on fingerprint matching — matching the live path's
+        #    already-accepted risk when shard append fails.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -653,8 +705,8 @@ def make_reflection_archive_handler(reflection_engine):
                 )
             except ShardCorruptError as e:
                 logger.warning(
-                    f"[ArchiveHandler] {name}: 目标分片损坏，保留 active view "
-                    f"中的 reflection_id={rid} 待人工修复后重放: {e}"
+                    f"[ArchiveHandler] {name}: 目标分片损坏，跳过 active view "
+                    f"移除以保留 reflection_id={rid} 现存状态/日志快照: {e}"
                 )
                 return False
 
@@ -726,8 +778,20 @@ def make_persona_archive_handler(persona_manager):
         # entry_snapshot (round-1 logs).
         #
         # Coderabbit PR #934 round-3 Major (twin of reflection handler):
-        # corrupt target shard raises ``ShardCorruptError`` — bail with
-        # the persona view untouched so the entry isn't lost.
+        # corrupt target shard raises ``ShardCorruptError`` — skip Step 3
+        # and return False so trailing events E2..En continue replaying
+        # normally rather than pausing and risking being orphaned by the
+        # next live ``record_and_save`` (``memory/event_log.py:1157-1180``).
+        # As with the reflection handler, do not assume universal
+        # auto-heal: if the persona view still holds the entry, only
+        # entries matching ``_periodic_archive_sweep_loop`` criteria will
+        # be re-archived automatically; if ``record_and_save`` already
+        # wrote the mutated view before crashing prior to updating the
+        # sentinel, ``entry_snapshot`` in the event log remains the only
+        # copy: while the shard is corrupt, ``make_archive_copy_check``
+        # cannot read the shard index (returns ``None``) and retains all
+        # archive events on that side across log compaction; once
+        # repaired, retention depends on fingerprint matching.
         from memory.archive_shards import (
             ShardCorruptError,
             ensure_entry_in_named_shard_sync,
@@ -743,8 +807,8 @@ def make_persona_archive_handler(persona_manager):
                 )
             except ShardCorruptError as e:
                 logger.warning(
-                    f"[ArchiveHandler] {name}: 目标分片损坏，保留 persona "
-                    f"{entity_key}/{entry_id} 待人工修复后重放: {e}"
+                    f"[ArchiveHandler] {name}: 目标分片损坏，跳过 persona 视图"
+                    f"移除以保留 {entity_key}/{entry_id} 现存状态/日志快照: {e}"
                 )
                 return False
 

@@ -44,15 +44,15 @@ jobs:
             marker: frontend_contract
             pytest_args: "-n 0"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -95,14 +95,16 @@ jobs:
           }
           exit $code
 
+      # The real-model enrollment acceptance (downloads RNNoise / Silero / CAM++,
+      # about four minutes) runs after merge only, like the browser jobs below.
       - name: Prepare pinned models for strict enrollment duration acceptance
-        if: matrix.marker == 'integration_serial'
+        if: matrix.marker == 'integration_serial' && github.event_name != 'pull_request'
         run: |
           uv run scripts/prepare_voice_turn_assets.py
           uv run scripts/prepare_speaker_model.py
 
       - name: Run strict enrollment acceptance with real RNNoise, Silero and CAM++
-        if: matrix.marker == 'integration_serial'
+        if: matrix.marker == 'integration_serial' && github.event_name != 'pull_request'
         run: uv run pytest tests/integration/test_voice_enrollment_duration_real.py -q --basetemp ".codex-tmp\voice-enrollment-duration-real"
 
   # 上面的分片只收集 select_shard_files.py 按文本选出的文件。这里收集一遍整个
@@ -117,15 +119,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -139,12 +141,18 @@ jobs:
       - name: Compare shard selections with a full collection
         run: uv run python scripts/ci/select_shard_files.py audit
 
+  # This job and the five browser / Electron page jobs below run after merge
+  # only (push to main and manual runs), not on pull requests. Each of them used
+  # to start on its own runner for every push to every PR, so one review round
+  # re-ran them again and again. A failure on main is reported by
+  # main-red-reporter.yml, like the shard audit above.
   historical-review-audit:
     name: historical review audit
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # No filter: blob:none here. A partial clone lazily fetches any
           # missing commit too, so the audit would also reach revisions the
@@ -152,12 +160,12 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -208,26 +216,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/react-neko-chat/package-lock.json
+
+      # The click-guide / VRM / Live2D emotion suites below load jsdom through
+      # createRequire(frontend/react-neko-chat/package.json), so they need that
+      # package's node_modules. The react-neko-chat job in unit-tests.yml used to
+      # install it before running them.
+      - name: Install react-neko-chat dependencies
+        working-directory: frontend/react-neko-chat
+        run: npm ci
 
       - name: Run frontend contract tests
         run: |
-          node --test tests/frontend/power_save_model_cat_transition.test.cjs static/yui-guide-avatar-standin.test.cjs
+          node tests/frontend/screen_inspection.mjs
+          node --test tests/frontend/power_save_model_cat_transition.test.cjs static/yui-guide-avatar-standin.test.cjs static/yui-guide-common.test.cjs
           node --test static/voice-identity.test.cjs static/voice-readiness.test.cjs
           node --test tests/frontend/asr_input_delivery_status.test.cjs
           node --test tests/frontend/audio_message_host.test.cjs
           node --test tests/frontend/audio_message_visit.test.cjs
           node --test tests/frontend/mic_recovery_route.test.cjs
           node --test tests/frontend/voice_preparing_toast.test.cjs
+          node --test tests/frontend/pngtuber_tracked_animation.test.cjs
+          node --test tests/frontend/pngtuber_downloads.test.cjs
+          node --test tests/frontend/pngtuber_preview_type_switch_race.test.cjs
           node --test tests/frontend/feedback_devices.test.cjs tests/frontend/feedback_information.test.cjs
           node --test tests/frontend/remote_voice_manager.test.cjs tests/frontend/voice_manager_review.test.cjs tests/frontend/api_key_secret_masking.test.cjs tests/frontend/remote_voice_page_diagnostics.test.cjs
           node --test tests/frontend/voice_preview.test.cjs
           node --test tests/frontend/voice_recovery.test.cjs
           node --test tests/frontend/computer_use_capture_lifecycle.test.cjs
+          node --test tests/frontend/settings_store.test.cjs tests/frontend/settings_desktop_keys.test.cjs tests/frontend/settings_shell_provider.test.cjs tests/frontend/tts_mute_sync.test.cjs tests/frontend/theme_palettes.test.cjs
           node --test tests/frontend/test_game_voice_control_runtime.js
           node tests/frontend/test_storage_error_messages_runtime.js
           node --test tests/frontend/vrm_guided_facing.test.cjs
@@ -235,6 +258,7 @@ jobs:
           node --test tests/frontend/vrm_animation_translation.test.cjs
           node --test tests/frontend/vrm_preferences_persistence.test.cjs
           node --test tests/frontend/vrm_shadow_bounds.test.cjs
+          node --test tests/frontend/avatar_music_listening.test.cjs tests/frontend/avatar_music_groove.test.cjs
           node --test tests/frontend/three_host_model_drag_ownership.test.cjs
           node --test tests/frontend/live2d_lipsync_ownership.test.cjs tests/frontend/live2d_expression_lipsync.test.cjs tests/frontend/live2d_audio_ownership.test.cjs tests/frontend/live2d_guide_lipsync.test.cjs
           # tests/unit/*.test.js 是 pytest 永不收集的 node:test 文件；用 glob
@@ -249,6 +273,7 @@ jobs:
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
+          tests/frontend/cat_playground_drag_collision.test.cjs
           tests/frontend/cat_playground_legacy_consumers.test.cjs
           tests/frontend/cat_playground_basic_interactions.test.cjs
           tests/frontend/cat_playground_stationary_actions.test.cjs
@@ -263,16 +288,33 @@ jobs:
           tests/frontend/cat_mind_scheduler_recheck.test.cjs
           tests/frontend/collision_deformation.test.cjs
 
+      # Moved here from the react-neko-chat job in unit-tests.yml (which now runs
+      # after merge only): plain node scripts, a few seconds. They need the
+      # react-neko-chat dependencies installed above (jsdom).
+      - name: Run click-guide, tutorial, VRM and Live2D emotion regressions
+        run: |
+          node --test --test-force-exit tests/frontend/click-guide.test.cjs tests/frontend/tutorial-seven-day-state.test.cjs
+          node --test tests/frontend/vrm_emotion_manager.test.cjs tests/frontend/vrm_emotion_source.test.cjs
+          node --test tests/frontend/pr23_live2d_emotion_manager.test.cjs
+
+      # Pure Node static guard over Stellar Window stylesheets, UI scripts, and
+      # 8-locale hint copy (no browser, <1s).
+      - name: Run UI design static lint
+        run: node docs/design/ui-overhaul/tools/design-lint.cjs
+
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -286,9 +328,21 @@ jobs:
           assert len(pinned) == len(names), 'Browser test dependencies must be locked'
           subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
           PY
-          python -m playwright install --with-deps chromium
 
-      - name: Run shared cat interactions on the actual page
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # The floating scrollbar layout checks ride along in this existing browser job (no job of
+      # their own). They launch their own browser without --hide-scrollbars: headless Chromium
+      # hides scrollbars and takes away their width by default, so the layout shift they guard
+      # against could not show up otherwise.
+      - name: Run shared cat interactions and floating scrollbar layout on the actual page
         run: >-
           python -m pytest -c /dev/null --confcutdir=tests/frontend
           tests/frontend/test_avatar_ui_buttons_split.py
@@ -297,47 +351,154 @@ jobs:
           tests/frontend/test_cat_playground_small_move.py
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
+          tests/frontend/test_neko_ui_float_scrollbar.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
-  social-hub-presence-browser:
-    name: social hub presence (Chromium actual page)
+  agent-task-hud-motion-browser:
+    name: task HUD motion (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
-      - name: Install Playwright and Chromium
+      - name: Install locked browser test dependencies
         run: |
-          python -m pip install playwright==1.63.0
-          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
+          names = {'pytest', 'pytest-playwright', 'playwright', 'pillow'}
+          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
+          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
+          PY
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # 任务悬浮窗的动效合同：一个气泡、壳连续变形、回答后平滑收起、连点保护、近的先出现、减少动效直接到位、外框包住全部零件
+      # （tests/frontend/test_agent_task_hud_motion.py 开头有说明）。页面用路由从仓库读，不起后端
+      - name: Run task HUD motion contracts on the actual page
+        run: >-
+          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          tests/frontend/test_agent_task_hud_motion.py
+          --browser chromium -q -o cache_dir=${{ runner.temp }}/agent-hud-pytest-cache
+
+  minimized-message-bubble-browser:
+    name: yarn-ball message bubble (Chromium actual page)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install locked browser test dependencies
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
+          names = {'pytest', 'pytest-playwright', 'playwright'}
+          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
+          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
+          PY
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # 毛线球上方的消息气泡：关闭钮和第一行并排、宽度跟着字收、尾巴对着球、贴边不出界、桌面端窗口里的高度和位置、
+      # 长消息的渐隐、日夜两套底色（tests/frontend/test_minimized_message_bubble.py 开头有说明）。页面用路由从仓库读，不起后端
+      - name: Run yarn-ball message bubble layout on the actual page
+        run: >-
+          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          tests/frontend/test_minimized_message_bubble.py
+          --browser chromium -q -o cache_dir=${{ runner.temp }}/minimized-bubble-pytest-cache
+
+  social-hub-presence-browser:
+    name: social hub presence (Chromium actual page)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install Playwright
+        run: python -m pip install playwright==1.63.0
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
 
       - name: Run social hub presence menu browser regressions
         run: python tests/frontend/test_social_hub_presence_browser.py -v
 
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
-      - name: Install Playwright and its Chromium
+      - name: Install Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死：npm ci 与
         # npx --no-install 读的是同一份 node_modules，不会对不上。
         working-directory: frontend/plugin-manager
-        run: |
-          npm ci --no-audit --no-fund
-          npx --no-install playwright install --with-deps chromium
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run actual remote voice manager page
         env:
@@ -357,9 +518,14 @@ jobs:
           NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/voice-recovery-chromium
         run: node tests/frontend/voice_recovery_browser.cjs
 
+      - name: Run UI palette contrast check
+        env:
+          NEKO_TEST_PLAYWRIGHT_MODULE: ${{ github.workspace }}/frontend/plugin-manager/node_modules/playwright
+        run: node docs/design/ui-overhaul/tools/palette-check.cjs
+
       - name: Retain remote voice Chromium diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-chromium-${{ github.run_attempt }}
           path: |
@@ -370,19 +536,29 @@ jobs:
 
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
-      - name: Install fixed Playwright test runtime and Chromium
-        run: |
-          npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
-          "$RUNNER_TEMP/voice-enrollment-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Install fixed Playwright test runtime
+        run: npm install --prefix "$RUNNER_TEMP/voice-enrollment-browser" --no-audit --no-fund --save-exact playwright@1.62.1
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: ${{ runner.temp }}/voice-enrollment-browser/node_modules/.bin/playwright
 
       - name: Run actual enrollment page and AudioWorklet with fixed quiet speech
         env:
@@ -393,12 +569,13 @@ jobs:
 
   voice-readiness-electron:
     name: voice readiness (Electron actual page)
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -445,13 +622,23 @@ jobs:
           node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/voice_recovery_electron.cjs
           if ($LASTEXITCODE -ne 0) { throw "Voice recovery Electron test failed ($LASTEXITCODE)." }
 
+      - name: Run PNGTuber state handoffs with real Electron decoding
+        shell: pwsh
+        env:
+          NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/pngtuber-state-electron
+          NEKO_TEST_ELECTRON_MODULE: ${{ runner.temp }}/voice-readiness-electron/node_modules/electron
+        run: |
+          node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/pngtuber_state_electron.cjs
+          if ($LASTEXITCODE -ne 0) { throw "PNGTuber state handoff Electron test failed ($LASTEXITCODE)." }
+
       - name: Retain remote voice Electron diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: remote-voice-electron-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/remote-voice-electron
             ${{ runner.temp }}/voice-preview-electron
             ${{ runner.temp }}/voice-recovery-electron
+            ${{ runner.temp }}/pngtuber-state-electron
           if-no-files-found: warn

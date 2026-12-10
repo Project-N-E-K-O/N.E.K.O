@@ -1,6 +1,6 @@
 <template>
   <div class="commissions">
-    <header class="page-heading">
+    <header v-if="!embedded" class="page-heading">
       <h1>{{ t('power.commissions.title') }}</h1>
       <p>{{ t('power.commissions.subtitle') }}</p>
     </header>
@@ -44,10 +44,16 @@
           <tr class="row" :class="{ child: row.child, open: opened === row.item.id }" :data-commission="row.item.id" @click="toggle(row.item)">
             <td><span class="state" :class="`state--${row.item.status}`">{{ statusName(row.item.status) }}</span></td>
             <td class="what">
-              <button
-                type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
-                @click.stop="toggle(row.item)"
-              >{{ row.item.title }}</button>
+              <div class="what-cell">
+                <button
+                  type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
+                  @click.stop="toggle(row.item)"
+                >{{ row.item.title }}</button>
+                <button
+                  type="button" class="detail-link" :data-testid="`commission-row-detail-${row.item.id}`"
+                  @click.stop="openDetail(row.item)"
+                >{{ t('power.commissions.openDetail') }} ↗</button>
+              </div>
             </td>
             <td>{{ doer(row.item) }}</td>
             <td>{{ row.item.project || t('power.home.loose') }}</td>
@@ -72,15 +78,35 @@
                 <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-send" @click="tell(row.item)">
                   {{ t('power.space.familiars.send') }}
                 </el-button>
+                <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+                  <el-button :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-redirect" @click="redirect(row.item)">
+                    {{ t('power.space.familiars.redirect') }}
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+                  <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-side-ask" @click="askSide(row.item)">
+                    {{ t('power.space.familiars.sideAsk') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
+              <div v-if="sideAnswer && sideAnswer.commissionId === row.item.id" class="side-answer" data-testid="commission-side-answer">
+                <div class="side-answer-head">
+                  <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+                  <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+                </div>
+                <p class="text">{{ sideAnswer.text }}</p>
               </div>
               <div class="say">
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
                 <span class="grow" />
+                <el-button size="small" type="primary" plain data-testid="commission-open-detail" @click.stop="openDetail(row.item)">
+                  {{ t('power.commissions.openDetail') }} ↗
+                </el-button>
                 <el-button v-if="row.item.session_id" size="small" data-testid="commission-familiar" @click.stop="openFamiliar(row.item)">
                   {{ t('power.commissions.openFamiliar') }}
                 </el-button>
                 <el-button
-                  v-if="!isOver(row.item)" size="small" type="danger" plain :loading="busy === 'stop'" :disabled="busy !== ''"
+                  v-if="!isOver(row.item)" size="small" :loading="busy === 'stop'" :disabled="busy !== ''"
                   data-testid="commission-stop" @click.stop="stop(row.item)"
                 >{{ t('power.space.familiars.stop') }}</el-button>
               </div>
@@ -96,8 +122,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { useRouter } from 'vue-router'
-import { getCommissionUsage, listCommissions, listProjects, stopCommission, tellCommission } from '@/api/console'
+import {
+  askEphemeralCommission, getCommissionUsage, listCommissions, listProjects, redirectCommission, stopCommission,
+  tellCommission,
+} from '@/api/console'
 import type { CommissionRow, CommissionUsage } from '@/api/console'
 import AskBox from '@/components/power/AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '@/components/power/ask'
@@ -113,6 +143,8 @@ const OVER = new Set(['done', 'failed', 'cancelled'])
 const LOOSE = 'loose'
 const POLL_MS = 5000
 const { t, te } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const router = useRouter()
 const items = ref<CommissionRow[]>([])
 const more = ref(false)
@@ -133,6 +165,7 @@ watch(sentence, () => { draft += 1 }, { flush: 'sync' })
 const busy = ref('')
 const note = ref('')
 const answered = ref('')
+const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
 rememberAsks()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
@@ -279,6 +312,42 @@ async function tell(item: CommissionRow) {
   // Only what was sent is taken away: what was typed since, for this one or another, stays.
   if (sent && draft === mine) sentence.value = ''
 }
+async function redirect(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  const sent = await act('redirect', () => redirectCommission(item.id, text), t('power.space.familiars.redirected'))
+  if (sent && draft === mine) sentence.value = ''
+}
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
+async function askSide(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  let replyText = ''
+  const ok = await act('ephemeral', async () => {
+    const res = await askEphemeralCommission(item.id, text)
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
+  if (ok && replyText) {
+    sideAnswer.value = { commissionId: item.id, text: replyText }
+    if (draft === mine) sentence.value = ''
+  }
+}
 async function answer(item: CommissionRow, given: GivenAnswer) {
   // One answer to a question: nothing more is sent while one is on its way.
   if (!saysSomething(given) || busy.value) return
@@ -289,6 +358,10 @@ async function answer(item: CommissionRow, given: GivenAnswer) {
   if (took && lost) answered.value = `${item.title}: ${lost}`
 }
 const stop = (item: CommissionRow) => act('stop', () => stopCommission(item.id), t('power.space.familiars.stopped'))
+
+function openDetail(item: CommissionRow) {
+  void router.push({ path: `/familiars/commissions/${encodeURIComponent(item.id)}` })
+}
 
 function openFamiliar(item: CommissionRow) {
   void router.push({ path: '/familiars/space', query: { project: item.project || undefined, familiar: item.session_id || undefined } })
@@ -315,30 +388,40 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.commissions { max-width: 1200px; margin: 0 auto; padding: var(--spacing-lg, 24px); }
+.commissions { max-width: 1200px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { margin-bottom: 14px; }
-h1 { margin: 0 0 8px; font-size: 26px; }
-.page-heading p { margin: 0; color: var(--el-text-color-secondary); line-height: 1.6; }
+h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
+.page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-.choice { font: inherit; padding: 4px 8px; color: var(--el-text-color-regular); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 6px; }
+.choice { appearance: none; font: 400 var(--nk-fs-sm) / 1.3 var(--nk-font); height: 32px; padding: 0 28px 0 12px; color: var(--nk-ink); background-color: var(--nk-surface-solid); background-image: linear-gradient(45deg, transparent 50%, var(--nk-ink-2) 50%), linear-gradient(135deg, var(--nk-ink-2) 50%, transparent 50%); background-position: right 13px center, right 8px center; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); cursor: pointer; transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
+.choice:hover, .choice:focus-visible { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); outline: none; }
+.choice option { background: var(--nk-surface-solid); color: var(--nk-ink); }
 .block { margin-bottom: 12px; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .pad { padding: 24px 4px; }
-.rows { width: 100%; border-collapse: collapse; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); }
-.rows th, .rows td { text-align: left; padding: 9px 10px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
-.rows th { font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); border-top: 0; }
+.rows { width: 100%; border-collapse: collapse; background: var(--nk-card); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); }
+.rows th, .rows td { text-align: left; padding: 9px 10px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
+.rows th { font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); border-top: 0; }
 .row { cursor: pointer; }
-.row:hover, .row.open { background: var(--el-fill-color-lighter); }
+.row:hover, .row.open { background: var(--nk-surface-2); }
 .row.child .what { padding-left: 28px; }
 .what { overflow-wrap: anywhere; }
+.what-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .title { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
-.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.state { display: inline-block; padding: 0 8px; font-size: 12px; white-space: nowrap; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); }
-.state--working { color: var(--el-color-success); background: var(--el-color-success-light-9); }
-.state--waiting_user { color: var(--el-color-warning); background: var(--el-color-warning-light-9); font-weight: 600; }
-.state--failed, .state--blocked { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
-.detail td { background: var(--el-fill-color-lighter); }
+.detail-link { flex: none; font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-primary-ink); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.detail-link:hover { text-decoration: underline; }
+.num { white-space: nowrap; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
+.state { display: inline-block; padding: 0 8px; font-size: var(--nk-fs-xs); white-space: nowrap; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); }
+.state--working { color: var(--nk-ok); background: var(--nk-ok-soft); }
+.state--waiting_user { color: var(--nk-warn); background: var(--nk-warn-soft); font-weight: 500; }
+.state--failed, .state--blocked { color: var(--nk-danger); background: var(--nk-danger-soft); }
+.detail td { background: var(--nk-surface-2); }
 .text { margin: 0 0 6px; line-height: 1.6; overflow-wrap: anywhere; }
-.say { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.say .el-input { flex: 1; min-width: 180px; }
+.say .el-button + .el-button { margin-left: 0; }
+.side-answer { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
+.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
 .grow { flex: 1; }
 </style>

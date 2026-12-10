@@ -70,15 +70,15 @@ jobs:
     # cutting a slow runner off in the middle of the re-run.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -174,7 +174,7 @@ jobs:
       - name: Upload test durations for PR shard planning
         # Kept on failure too: a red run still measured every file it ran.
         if: always() && github.event_name == 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-durations
           path: ${{ runner.temp }}/unit-junit/full.xml
@@ -232,7 +232,7 @@ jobs:
       count: ${{ steps.select.outputs.count }}
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # The merge-base needs history; blob:none keeps that to commits and
           # trees, since the diff only reads names.
@@ -241,7 +241,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -277,7 +277,7 @@ jobs:
 
       - name: Upload selection
         if: steps.select.outputs.count != '0'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: related-tests
           path: related-tests/
@@ -296,15 +296,15 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.select-related.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -324,7 +324,7 @@ jobs:
         run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
       - name: Download selection
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: related-tests
           path: related-tests
@@ -346,7 +346,7 @@ jobs:
 
       - name: Upload shard report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-junit-related-${{ matrix.shard }}
           path: ${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml
@@ -410,8 +410,18 @@ jobs:
             exit 1
           fi
 
+  # The three frontend jobs below (plugin-manager vitest, plugin-manager boot e2e,
+  # react-neko-chat vitest) run after merge only: push to main and manual runs.
+  # They used to run on every push to every PR, which made a single PR review
+  # trigger them again and again, each on its own runner, while the related
+  # Python tests already cover what a typical PR touches. A failure on main is
+  # reported by main-red-reporter.yml like the full unit suite. The click-guide /
+  # VRM / Live2D `node --test` suites that used to sit at the end of the
+  # react-neko-chat job are plain node scripts and run on PRs in
+  # unit-test-shards.yml (frontend-contract (Node)).
   plugin-manager-vitest:
     name: Plugin manager vitest
+    if: github.event_name != 'pull_request'
     # 前端侧的同一个洞。frontend/plugin-manager 有 36 个 vitest 文件、327 条用例，
     # 在此之前没有任何 npm 脚本或 workflow 会执行它们：`test:hosted` 只覆盖
     # src/components/plugin/hosted，而 build-desktop.yml 只跑 `npm run build-only`。
@@ -420,9 +430,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -459,6 +469,7 @@ jobs:
 
   plugin-manager-e2e:
     name: Plugin manager boot e2e
+    if: github.event_name != 'pull_request'
     # 同一个洞里更深的一层。frontend/plugin-manager/src/e2e/*.e2e.ts（boot 配置：
     # 先 build-only，再由 webServer 起 vite preview 到 4173）此前只有 package.json
     # 里的 `test:boot:e2e` 一条入口，没有任何 workflow 会调用它 —— 连 docs 和
@@ -472,9 +483,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -486,8 +497,14 @@ jobs:
 
       - name: Install Chromium for Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死。
-        working-directory: frontend/plugin-manager
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
@@ -496,6 +513,7 @@ jobs:
 
   react-neko-chat-checks:
     name: React chat typecheck & vitest
+    if: github.event_name != 'pull_request'
     # 和 plugin-manager 一样的洞，只是更深一层：frontend/react-neko-chat 的
     # 17 个 vitest 文件此前没有任何 PR workflow 会执行，而唯一跑过它类型检查的
     # build-desktop.yml 是 `on: workflow_call`，不是 PR 触发。结果是这个包的
@@ -508,9 +526,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -527,14 +545,3 @@ jobs:
       - name: Run react-neko-chat unit suite
         working-directory: frontend/react-neko-chat
         run: npm test
-
-      - name: Run click-guide and seven-day tutorial regression suites
-        run: node --test --test-force-exit tests/frontend/click-guide.test.cjs tests/frontend/tutorial-seven-day-state.test.cjs
-
-      - name: Run VRM emotion load-state regression suites
-        timeout-minutes: 5
-        run: node --test tests/frontend/vrm_emotion_manager.test.cjs tests/frontend/vrm_emotion_source.test.cjs
-
-      - name: Run Live2D emotion manager regression suite
-        timeout-minutes: 5
-        run: node --test tests/frontend/pr23_live2d_emotion_manager.test.cjs

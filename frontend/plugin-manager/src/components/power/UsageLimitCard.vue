@@ -9,7 +9,7 @@
         :aria-label="t('power.limit.title')" data-testid="limit-amount" @keydown="enterKey.down" @keyup.enter="enterKey.up(() => save(false))"
       >
       <span>{{ t('power.limit.unit') }}</span>
-      <el-button type="primary" :loading="saving" :disabled="!changed" data-testid="limit-save" @click="save(false)">{{ t('power.limit.save') }}</el-button>
+      <el-button type="primary" plain :loading="saving" :disabled="!changed" data-testid="limit-save" @click="save(false)">{{ t('power.limit.save') }}</el-button>
       <el-button :disabled="saving || view.set === null" data-testid="limit-default" @click="save(true)">{{ t('power.limit.useDefault') }}</el-button>
       <span v-if="note" class="muted" role="status" data-testid="limit-note">{{ note }}</span>
     </div>
@@ -89,10 +89,11 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.panel { margin-top: 16px; background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
-h2 { margin: 0 0 6px; font-size: 17px; }
-.muted { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.panel { margin-top: 16px; background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
+h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.muted { margin: 6px 0 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
 .block { margin: 8px 0; }
 .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-.amount { width: 110px; font: inherit; padding: 4px 8px; color: var(--el-text-color-regular); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 6px; }
+.amount { width: 110px; font-family: var(--nk-font-num); font-size: var(--nk-fs-sm); padding: 4px 10px; color: var(--nk-ink); background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-edge); border-radius: var(--nk-r-ctl); transition: border-color var(--nk-t-base), box-shadow var(--nk-t-base); }
+.amount:hover, .amount:focus-visible { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); outline: none; }
 </style>

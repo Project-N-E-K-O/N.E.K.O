@@ -45,8 +45,21 @@ from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
 
-from ._shared import _deep_copy_day, _file_lock, _merge_day_stats, logger
-from .call_context import _current_call_type, llm_call_context, set_call_type
+from ._shared import (
+    _deep_copy_day,
+    _file_lock,
+    _merge_day_stats,
+    classify_call_type_module,
+    logger,
+)
+from .call_context import (
+    _current_call_type,
+    _suppress_token_tracking,
+    is_token_tracking_suppressed,
+    llm_call_context,
+    set_call_type,
+    suppress_token_tracking,
+)
 from .telemetry import (
     _CONTROL_PROACTIVE_INTERVAL,
     _DEVICE_HW_CACHE,
@@ -166,10 +179,12 @@ class TokenTracker(_StorageMixin, _RecordingMixin, _ReportingMixin):
 from .hooks import (
     _AsyncStreamWrapper,
     _CACHED_TOKEN_FIELDS,
+    _CACHE_WRITE_TOKEN_FIELDS,
     _NESTED_DETAIL_FIELDS,
     _SyncStreamWrapper,
     _add_to_blocklist,
     _blocklist_lock,
+    _extract_cache_write_tokens,
     _extract_cached_tokens,
     _get_base_url,
     _handle_async_stream,
@@ -193,6 +208,7 @@ def _install_state_proxy() -> None:
 
     owners = {
         "_current_call_type": call_context,
+        "_suppress_token_tracking": call_context,
         "_DEVICE_HW_CACHE": telemetry,
         "_telemetry_branch_cache": telemetry,
         "_stream_options_blocklist": hooks,

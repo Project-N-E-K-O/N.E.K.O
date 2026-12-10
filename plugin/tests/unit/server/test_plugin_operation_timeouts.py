@@ -727,7 +727,7 @@ async def test_the_tool_cleanup_request_honours_the_caller_budget(
             return {"success": True}
 
     class _Client:
-        async def post(self, url, json=None, timeout=None):
+        async def post(self, url, json=None, timeout=None, headers=None):
             seen.append(timeout)
             return _Resp()
 
@@ -765,7 +765,7 @@ async def test_the_tool_cleanup_is_bounded_as_a_whole_not_per_phase(
     from plugin.server.messaging import llm_tool_registry as module
 
     class _Client:
-        async def post(self, url, json=None, timeout=None):
+        async def post(self, url, json=None, timeout=None, headers=None):
             # Every phase stays under its timeout but never finishes overall.
             await asyncio.sleep(5)
             raise AssertionError("should have been cut off")

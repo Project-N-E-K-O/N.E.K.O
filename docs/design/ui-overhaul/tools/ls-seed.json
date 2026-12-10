@@ -1,0 +1,20 @@
+{
+ "neko_avatar_floating_guide_v1": "{\"version\":2,\"firstSeenDate\":\"2026-10-02\",\"completedRounds\":[2,4,6],\"skippedRounds\":[1,3,5,7],\"currentRound\":null,\"pendingRound\":null,\"manualResetRound\":null,\"lastAutoShownRound\":7,\"lastAutoShownDate\":\"2026-10-27\",\"legacyMigrationCompleted\":true,\"updatedAt\":\"2026-11-21T07:59:14.259Z\",\"resetHistory\":[]}",
+ "neko.social.unlock.v1": "2026-10-02",
+ "neko_last_notified_version": "0.9.1",
+ "neko_noise_reduction": "1",
+ "neko-goodbye-resource-suspended": "false",
+ "neko_tutorial_home": "true",
+ "neko_tutorial_model_manager": "true",
+ "neko_tutorial_model_manager_common": "true",
+ "neko_tutorial_model_manager_live2d": "true",
+ "neko_tutorial_model_manager_vrm": "true",
+ "neko_tutorial_model_manager_mmd": "true",
+ "neko_tutorial_parameter_editor": "true",
+ "neko_tutorial_emotion_manager": "true",
+ "neko_tutorial_chara_manager": "true",
+ "neko_tutorial_settings": "true",
+ "neko_tutorial_voice_clone": "true",
+ "neko_tutorial_memory_browser": "true",
+ "neko_tutorial_steam_workshop": "true"
+}

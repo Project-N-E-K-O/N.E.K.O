@@ -37,7 +37,16 @@ const computedDescription = computed(() => props.description || t('common.noData
 
 <style scoped>
 .empty-state {
-  padding: 40px 20px;
+  padding: var(--nk-s-10) var(--nk-s-5);
+}
+
+.empty-state :deep(.el-empty__description p) {
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+.empty-state :deep(.el-empty__image .el-icon) {
+  color: var(--nk-ink-3);
 }
 </style>
 

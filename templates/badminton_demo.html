@@ -539,6 +539,7 @@
   }
   #tutorial-overlay.done { display: none; }
 </style>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body>
 <div id="badminton-loading" role="status" aria-live="polite" aria-atomic="true">
@@ -587,7 +588,7 @@
   <span id="record-label">最远 0.0m</span>
 </div>
 <div id="utility-controls">
-  <div id="game-audio-controls" aria-label="游戏音频">
+  <div id="game-audio-controls" role="group" data-i18n-aria="badminton.audio.controls" aria-label="游戏音频">
     <label>
       <span>BGM</span>
       <input id="game-bgm-volume" type="range" min="0" max="100" step="1">
@@ -3112,7 +3113,7 @@
       }, getConversationLanguagePayload(quickLinesRequestLanguage)), 5000).then(function (res) {
         if (quickLinesRequestSeq !== generatedQuickLinesRequestSeq) return;
         if (quickLinesRequestPrimary !== normalizeRequestLanguagePrimary(getRequestLanguage())) return;
-        if (!res || !res.lines) return;
+        if (!res || res.ok === false || res.fallback === true || !res.lines) return;
         QUICK_LINE_KEYS.forEach(function (key) {
           var pool = (res.lines[key] || []).map(function (v) { return String(v).trim(); }).filter(Boolean).slice(0, 4);
           if (pool.length) {

@@ -33,6 +33,7 @@ from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
+    extract_safety_violation_error_code,
 )
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
@@ -43,9 +44,8 @@ from main_logic.proactive_delivery import (
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
     resolve_callback_delivery_ack,
 )
-from utils.gptsovits_config import is_gsv_disabled_voice_id
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
-from utils.config_manager import _as_bool, ensure_default_yui_voice_for_free_api
+from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.game_route_state import get_active_game_route_generation_identity
 from queue import Empty
@@ -68,6 +68,7 @@ from .callback_render import (
     _build_callback_instruction,
     _render_pending_extra_replies_by_origin,
     _select_callbacks_within_token_budget,
+    call_select_callbacks_within_token_budget,
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -159,16 +160,24 @@ class LifecycleMixin:
             # chat window leaves mgr.websocket pointing at the dead socket until
             # that disconnect's voice handover repoints it, and the silence
             # timeout can fire inside exactly that window.
+            def _timeout_session_current() -> bool:
+                # Re-evaluated after each await below: nothing here holds self.lock.
+                return expected_session is None or (
+                    expected_session is self.session
+                    or expected_session is self.pending_session
+                )
+
             session_for_reason = expected_session or self.session or self.pending_session
+            # The type the session itself enabled the timeout on (the realtime
+            # client still reads an empty type on the lanlan route as free), so
+            # the notice names the same cause. No model-name check of its own here.
             timeout_api_type = str(
-                getattr(session_for_reason, "_api_type", "") or getattr(self, "core_api_type", "") or ""
-            ).lower()
-            timeout_model = str(
-                getattr(session_for_reason, "_model_lower", "")
-                or getattr(session_for_reason, "model", "")
+                getattr(session_for_reason, "_effective_api_type", "")
+                or getattr(session_for_reason, "_api_type", "")
+                or getattr(self, "core_api_type", "")
                 or ""
             ).lower()
-            is_free_timeout = timeout_api_type == "free" or "free" in timeout_model
+            is_free_timeout = timeout_api_type == "free"
             timeout_reason_code = (
                 "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
             )
@@ -195,7 +204,15 @@ class LifecycleMixin:
                 "api_type": timeout_api_type,
                 "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
             }
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
+            # The toast above awaits without self.lock, so a replacement session
+            # can take over meanwhile; the display stops whatever microphone is
+            # live on auto_close_mic, so a stale timeout must not send it there.
+            if (
+                _timeout_session_current()
+                and self.websocket
+                and hasattr(self.websocket, 'client_state')
+                and self.websocket.client_state == self.websocket.client_state.CONNECTED
+            ):
                 try:
                     await self.websocket.send_json(auto_close_payload)
                 except WebSocketDisconnect:
@@ -227,10 +244,7 @@ class LifecycleMixin:
             # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
             # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
             # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = expected_session is None or (
-                expected_session is self.session
-                or expected_session is self.pending_session
-            )
+            session_still_current = _timeout_session_current()
             lease_still_current = voice_lease_identity == getattr(
                 self, "_voice_lease_connection_id", ""
             )
@@ -374,6 +388,10 @@ class LifecycleMixin:
                 status_payload = {"code": status_code}
                 if status_code in CODES_REQUIRING_MSG_DETAIL:
                     status_payload["details"] = {"msg": message_text}
+                elif status_code == "API_POLICY_VIOLATION":
+                    safety_code = extract_safety_violation_error_code(message_text)
+                    if safety_code:
+                        status_payload["details"] = {"finish_reason": safety_code}
                 await self.send_status(json.dumps(status_payload))
         logger.info("💥 Realtime connection recovery requested.")
         # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
@@ -638,6 +656,7 @@ class LifecycleMixin:
         self.pending_session_warmed_up_event = None
         self.pending_session_final_prime_complete_event = None
         self.pending_use_tts = None
+        self._pending_tts_disabled = None
 
         if clear_main_cache:
             self.message_cache_for_new_session = []
@@ -790,6 +809,13 @@ class LifecycleMixin:
             elif 'HTTP 503' in error_str:
                 await self.send_status(json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
                 self._check_start_operation()
+            elif classify_provider_failure_text(error_str) == 'API_POLICY_VIOLATION':
+                safety_code = extract_safety_violation_error_code(error_str)
+                policy_payload = {"code": "API_POLICY_VIOLATION"}
+                if safety_code:
+                    policy_payload["details"] = {"finish_reason": safety_code}
+                await self.send_status(json.dumps(policy_payload))
+                self._check_start_operation()
             elif classify_provider_failure_text(error_str) == 'API_QUOTA_TIME':
                 # Free servers reject a spent quota with a close frame right
                 # after the handshake, which can land inside start_session.
@@ -885,6 +911,11 @@ class LifecycleMixin:
         if task is not None and not task.done():
             task.cancel()
         self._idle_session_reset_task = None
+        # Same for a follower of the TTS switch still in its cooldown.
+        follow = getattr(self, "_tts_switch_follow_task", None)
+        if follow is not None and not follow.done():
+            follow.cancel()
+        self._tts_switch_follow_task = None
 
     def _ensure_idle_session_reset_loop(self) -> None:
         """Lazily start the idle reset background task. Idempotent, safe to call repeatedly."""
@@ -1023,7 +1054,11 @@ class LifecycleMixin:
             asyncio.get_running_loop().time() + FRONTEND_START_SESSION_TIMEOUT_SECONDS
         )
         abandon_epoch = getattr(self, '_user_session_abandon_epoch', 0)
+        start_reload_generation = getattr(self, '_reload_generation', 0)
         if self._session_start_circuit_open:
+            return
+        if getattr(self, "_reload_pending", False):
+            logger.info("[%s] start_session skipped: reload_page pending", self.lanlan_name)
             return
         if await self._start_session_handle_inflight(
             websocket, new, input_mode, user_initiated=user_initiated,
@@ -1032,6 +1067,7 @@ class LifecycleMixin:
             resource_optimization_override=session_resource_override,
             provider_preference_override=session_provider_preference_handshake_override,
             deadline=deadline,
+            start_reload_generation=start_reload_generation,
         ):
             return
         operation, token = self._claim_start_operation(
@@ -1039,6 +1075,12 @@ class LifecycleMixin:
         )
         diag_start = time.time()
         new_dialog_task = None
+        aborted_by_reload = False
+
+        def _mark_reload_abort() -> None:
+            nonlocal aborted_by_reload
+            aborted_by_reload = True
+
         try:
             # Reserve admission before the first handoff await so ingress
             # queues behind this request instead of starting another session.
@@ -1054,6 +1096,13 @@ class LifecycleMixin:
                     await self.send_session_failed(input_mode, request_id=request_id, also_notify=websocket, allow_retired_operation=True)
                 return
             self._check_start_operation()
+            if (
+                getattr(self, "_reload_pending", False)
+                or getattr(self, "_reload_generation", 0) != start_reload_generation
+            ):
+                logger.info("[%s] start_session aborted after handoff: reload_page pending or superseded", self.lanlan_name)
+                aborted_by_reload = True
+                raise asyncio.CancelledError("session start operation retired")
             # The reservation must not take state ownership away from the
             # preceding retirement while its memory/input cleanup is running.
             self._session_generation = operation.generation
@@ -1069,7 +1118,12 @@ class LifecycleMixin:
                 self._ensure_idle_session_reset_loop()
                 self.last_user_activity_time = time.time()
                 realtime_config, core_config = await self._start_session_prepare_runtime(
-                    websocket, input_mode, new, diag_start,
+                    websocket,
+                    input_mode,
+                    new,
+                    diag_start,
+                    start_reload_generation=start_reload_generation,
+                    on_reload_abort=_mark_reload_abort,
                 )
                 await self._start_session_reset_stream_state(input_mode, realtime_config, core_config)
                 mem_start = time.time()
@@ -1118,7 +1172,7 @@ class LifecycleMixin:
             await self._discard_start_reservation_inputs(operation)
             if request_id is not None:
                 await self.send_session_failed(input_mode, request_id=request_id, also_notify=websocket, allow_retired_operation=True)
-            if operation.valid:
+            if operation.valid and not aborted_by_reload:
                 self.request_end_session(by_server=True)
             # An accepted user end revoked this operation. The manager-owned
             # retirement drains its children and releases its resources.
@@ -1152,6 +1206,7 @@ class LifecycleMixin:
         resource_optimization_override,
         provider_preference_override,
         deadline=None,
+        start_reload_generation=None,
     ):
         """Handle a start request that collides with an in-flight start_session.
 
@@ -1289,6 +1344,11 @@ class LifecycleMixin:
             # failed startup's by_server cleanup also increments it, wrongly treating still-awaited
             # audio startup as abandoned and returning to the 15s empty wait (CodeRabbit).
             _abandon_epoch = self._user_session_abandon_epoch
+            _expected_reload_gen = (
+                getattr(self, "_reload_generation", 0)
+                if start_reload_generation is None
+                else start_reload_generation
+            )
             _waited = 0.0
             while self._starting_session_count > 0 and _waited < _core_facade.CROSS_MODE_RESTART_WAIT_SECONDS and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(0.05)
@@ -1309,7 +1369,11 @@ class LifecycleMixin:
                 )
             except Exception:  # noqa: BLE001
                 _param_ws_connected = False
-            _self_ws_ok = self.websocket is websocket or self.websocket is None
+            _self_ws_ok = (
+                not getattr(self, "_reload_pending", False)
+                and getattr(self, "_reload_generation", 0) == _expected_reload_gen
+                and (self.websocket is websocket or self.websocket is None)
+            )
             if self._starting_session_count != 0:
                 logger.warning("⚠️ 跨模式等待 in-flight 启动超时（%.1fs，留余量给重启），放弃改起 %s", _waited, input_mode)
             elif self._user_session_abandon_epoch != _abandon_epoch:
@@ -1373,22 +1437,75 @@ class LifecycleMixin:
         )
 
     @start_phase
-    async def _start_session_prepare_runtime(self, websocket, input_mode, new, diag_start):
+    async def _start_session_prepare_runtime(
+        self,
+        websocket,
+        input_mode,
+        new,
+        diag_start,
+        *,
+        start_reload_generation=None,
+        on_reload_abort=None,
+    ):
         """Bind the websocket, reload config and voice routing, and notify the
         frontend that preparation started (silent window begins).
 
         Returns ``(realtime_config, core_config_snapshot)`` so later phases
         reuse the single config read.
         """
+        expected_reload_gen = (
+            getattr(self, "_reload_generation", 0)
+            if start_reload_generation is None
+            else start_reload_generation
+        )
         # Reclaim leftover hot-swap resources so main + pending + new-main cannot exceed two sessions.
         await self._cleanup_pending_session_resources()
         self._check_start_operation()
         await self._reset_preparation_state(clear_main_cache=False)
         self._check_start_operation()
+        if (
+            getattr(self, "_reload_pending", False)
+            or getattr(self, "_reload_generation", 0) != expected_reload_gen
+        ):
+            logger.info(
+                "[%s] start_session aborted before binding websocket: reload_page pending or superseded",
+                self.lanlan_name,
+            )
+            if callable(on_reload_abort):
+                on_reload_abort()
+            raise asyncio.CancelledError("session start operation retired")
 
         logger.info(f"[语音会话诊断] 开始 start_session: input_mode={input_mode}, new={new}")
         logger.info(f"启动新session: input_mode={input_mode}, new={new}")
+        cur_start_op = self._current_start_request()
+        if new:
+            # Invalidate prior-conversation task_outcome state BEFORE binding
+            # ``self.websocket`` so the websocket setter cannot flush stale
+            # buffered cards from the cleared chat during the config/prepare
+            # awaits below. Mark this start operation so the later
+            # ``_start_session_reset_state_for_new`` phase skips repeating the
+            # generation bump / pending clear within the same ``new=True`` start.
+            schedule_withdraw = getattr(
+                self, "schedule_withdraw_task_outcomes_after_reset", None
+            )
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(
+                    self, "invalidate_staged_task_outcomes_for_reset", None
+                )
+                if callable(invalidate):
+                    invalidate()
+            self._task_outcome_reset_done_for_start_op = (
+                cur_start_op if cur_start_op is not None else "standalone"
+            )
+        else:
+            self._task_outcome_reset_done_for_start_op = None
         self.websocket = websocket
+        if not new:
+            schedule_flush = getattr(self, "_schedule_flush_pending_task_outcomes", None)
+            if callable(schedule_flush):
+                schedule_flush()
         self.input_mode = input_mode
         self._reset_voice_echo_suppression_cache()
 
@@ -1450,17 +1567,11 @@ class LifecycleMixin:
         # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
         if not self.voice_id:
             # core_config is immutable during one start_session (changes use save_core_api -> end_session); reuse the initial snapshot.
-            tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-            # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-            if (
-                tts_voice_id
-                and not is_gsv_disabled_voice_id(tts_voice_id)
-                and (
-                    _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                    or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                )
-            ):
-                self.voice_id = tts_voice_id
+            fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                core_config_snapshot
+            )
+            if fallback_voice_id:
+                self.voice_id = fallback_voice_id
                 logger.info(f"🔄 使用自定义TTS回退音色: '{self.voice_id}'")
                 self._is_free_preset_voice = False
 
@@ -1688,6 +1799,8 @@ class LifecycleMixin:
             vision_api_key=legacy_vision.get('api_key', ''),
             provider_type=conversation_config.get('provider_type'),
             vision_provider_type=legacy_vision.get('provider_type'),
+            api_protocol=conversation_config.get('api_protocol'),
+            vision_api_protocol=legacy_vision.get('api_protocol', '') if legacy_vision else None,
             image_choice=image_choice,
             on_text_delta=self.handle_text_data,
             on_input_transcript=self.handle_text_input_transcript,
@@ -1703,6 +1816,9 @@ class LifecycleMixin:
             user_language_provider=lambda: self.user_language,
             on_tool_call=None,
             tool_definitions=tool_definitions,
+            # Other replies keep the default 3 rounds. One that captured the
+            # screen: recall, overview, selected window, crop, verification.
+            screen_tool_iterations=6,
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
@@ -1763,15 +1879,17 @@ class LifecycleMixin:
         )
         next_context = self._snapshot_next_session_context_messages()
         try:
-            initial_prompt = await self._build_initial_prompt()
-            initial_prompt += await self._start_session_fetch_new_dialog(
+            prompt_parts = await self._build_initial_prompt_parts()
+            memory_text = await self._start_session_fetch_new_dialog(
                 self.lanlan_name,
                 self.memory_server_port,
             )
-            # One call for both slices: a screen chain split across them is
-            # judged as one run (see _convert_cache_to_str).
-            initial_prompt += self._convert_cache_to_str(
-                list(next_context) + list(cached_turns)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                memory_text,
+                # One call for both slices: a screen chain split across them is
+                # judged as one run (see _convert_cache_to_str).
+                self._convert_cache_to_str(list(next_context) + list(cached_turns)),
             )
             self._bind_session_lifecycle_callbacks(candidate)
             await self._connect_owned_session(candidate, initial_prompt, native_audio=False)
@@ -2313,7 +2431,7 @@ class LifecycleMixin:
         # then passes reflexive B==B CAS and overwrites B, creating another orphan.
         guard_max_length = self._get_text_guard_max_length()
         _lang = normalize_sys_prompt_locale(self.user_language)
-        initial_prompt = await self._build_initial_prompt()
+        prompt_parts = await self._build_initial_prompt_parts()
         self._check_start_operation()
         next_session_context_messages = self._snapshot_next_session_context_messages()
         start_prompt_context_owner = object()
@@ -2326,15 +2444,16 @@ class LifecycleMixin:
         try:
             _nd_text = await new_dialog_task
             self._check_start_operation()
-            initial_prompt += (
-                _nd_text
-                + self._convert_cache_to_str(next_session_context_messages)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                _nd_text,
+                self._convert_cache_to_str(next_session_context_messages)
                 # Choose wording for the session's actual mode: text mode previously announced continuing
                 # by voice too, because input_mode branching happened only during client creation
                 # below while this message was assembled unconditionally.
                 + get_context_summary_ready(_lang, input_mode=input_mode).format(
                     name=self.lanlan_name, master=self.master_name,
-                )
+                ),
             )
             logger.info(f"[语音会话诊断] 记忆上下文获取完成 (耗时: {time.time() - mem_start:.2f}秒)")
         except ConnectionError:
@@ -2462,6 +2581,7 @@ class LifecycleMixin:
                 noise_reduction_enabled=nr_enabled,
                 turn_admission_lock=self._voice_proactive_inject_lock,
             )
+            self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
             if hasattr(new_session, '_audio_processor') and new_session._audio_processor:
                 await new_session.set_audio_noise_reduction_enabled(nr_enabled)
@@ -2544,6 +2664,27 @@ class LifecycleMixin:
             self._check_start_operation()
             self.pending_input_data.clear()
             self._clear_pending_context_appends(release_durable_cached=True)
+        # Synchronously bump conversation generation and revoke old staged card
+        # eligibility before dispatching bounded-timeout withdraw frames in the
+        # background so slow WebSockets never stall new-dialog startup. Skip if
+        # ``_start_session_prepare_runtime`` already completed invalidation for
+        # this exact ``start_session(new=True)`` operation.
+        cur_start_op = self._current_start_request()
+        reset_marker = getattr(self, "_task_outcome_reset_done_for_start_op", None)
+        self._task_outcome_reset_done_for_start_op = None
+        already_invalidated = (
+            reset_marker is cur_start_op
+            if cur_start_op is not None
+            else reset_marker == "standalone"
+        )
+        if not already_invalidated:
+            schedule_withdraw = getattr(self, "schedule_withdraw_task_outcomes_after_reset", None)
+            if callable(schedule_withdraw):
+                schedule_withdraw()
+            else:
+                invalidate = getattr(self, "invalidate_staged_task_outcomes_for_reset", None)
+                if callable(invalidate):
+                    invalidate()
 
     @start_phase
     async def _start_session_activate(
@@ -2679,17 +2820,11 @@ class LifecycleMixin:
             # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
             if not self.voice_id:
                 # Reuse this hot-swap preparation's initial snapshot; save_core_api ends the session before modifying core_config.
-                tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-                # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-                if (
-                    tts_voice_id
-                    and not is_gsv_disabled_voice_id(tts_voice_id)
-                    and (
-                        _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                        or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                    )
-                ):
-                    self.voice_id = tts_voice_id
+                fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                    core_config_snapshot
+                )
+                if fallback_voice_id:
+                    self.voice_id = fallback_voice_id
                     logger.info(f"🔄 热切换准备: 使用自定义TTS回退音色: '{self.voice_id}'")
                     self._is_free_preset_voice = False
             
@@ -2705,6 +2840,9 @@ class LifecycleMixin:
                 realtime_config,
                 core_config_snapshot,
                 log_prefix="热切换准备: ",
+            )
+            self._pending_tts_disabled = bool(
+                core_config_snapshot.get('DISABLE_TTS', False)
             )
             
             # Create the pending-session type corresponding to input_mode.
@@ -2797,6 +2935,7 @@ class LifecycleMixin:
                     noise_reduction_enabled=nr_enabled,
                     turn_admission_lock=self._voice_proactive_inject_lock,
                 )
+                self._queue_music_record_for_voice()
                 # Apply user's noise reduction preference to the AudioProcessor
                 if hasattr(self.pending_session, '_audio_processor') and self.pending_session._audio_processor:
                     await self.pending_session.set_audio_noise_reduction_enabled(nr_enabled)
@@ -2806,7 +2945,7 @@ class LifecycleMixin:
                 self.pending_session
             )
 
-            initial_prompt = await self._build_initial_prompt()
+            prompt_parts = await self._build_initial_prompt_parts()
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -2839,11 +2978,12 @@ class LifecycleMixin:
                 for entry in list(next_session_context_messages) + list(initial_cache_snapshot)
             ]
             self._primed_context_snapshot = primed_context
-            initial_prompt += (
-                resp.text
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                resp.text,
                 # One call for both slices: a screen chain split across them
                 # is judged as one run (see _convert_cache_to_str).
-                + self._convert_cache_to_str(primed_context)
+                self._convert_cache_to_str(primed_context),
             )
             self._bind_session_lifecycle_callbacks(self.pending_session)
             await self._connect_owned_session(self.pending_session, initial_prompt, native_audio=not self.pending_use_tts)
@@ -3116,6 +3256,46 @@ class LifecycleMixin:
             # Restoration is best-effort; queue accounting must never interrupt abort cleanup.
             logger.warning(f"Final Swap Sequence: failed to restore undelivered extras: {e}")
 
+    def _swap_prime_spoken_delivery(self) -> bool:
+        """Return whether the hot-swap target session speaks replies aloud."""
+        pending_session = getattr(self, "pending_session", None)
+        pending_use_tts = getattr(self, "pending_use_tts", None)
+        pending_tts_disabled = getattr(self, "_pending_tts_disabled", None)
+        effective_pending_tts = (
+            bool(pending_use_tts) and not bool(pending_tts_disabled)
+            if pending_use_tts is not None and pending_tts_disabled is not None
+            else pending_use_tts
+        )
+        helper = getattr(self, "_is_spoken_callback_delivery", None)
+        if callable(helper):
+            return bool(
+                helper(
+                    self,
+                    session=pending_session,
+                    use_tts=effective_pending_tts,
+                )
+            )
+        if isinstance(pending_session, OmniRealtimeClient):
+            return True
+        if effective_pending_tts is None:
+            if bool(getattr(self, "use_tts", False)):
+                return getattr(self, "_tts_runtime_key", None) != ("disabled",)
+        else:
+            if bool(effective_pending_tts):
+                return True
+        return getattr(self, "input_mode", None) == "audio"
+
+    def _queue_music_record_for_voice(self) -> None:
+        """A new realtime session has no listening tools: queue the track this
+        character is playing as passive background, delivered on the next
+        hot-swap prime like any routine player receipt."""
+        try:
+            from main_logic.music_playback import queue_live_record_for_voice
+
+            queue_live_record_for_voice(self)
+        except Exception as exc:
+            logger.debug("[%s] music record not queued for voice: %s", self.lanlan_name, exc)
+
     def _select_passive_callbacks_for_swap_prime(
         self,
         extras_selected: list = None,
@@ -3194,8 +3374,14 @@ class LifecycleMixin:
                 return [], ""
             from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
             _extras = list(extras_selected or [])
-            selected_all, _ = _select_callbacks_within_token_budget(
-                _extras + candidates, AGENT_CALLBACK_TOTAL_MAX_TOKENS
+            selected_all, _ = call_select_callbacks_within_token_budget(
+                _select_callbacks_within_token_budget,
+                _extras + candidates,
+                AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                lanlan_name=getattr(self, "lanlan_name", "") or "",
+                master_name=getattr(self, "master_name", "") or "",
+                # The announcement and passive context are separate provider writes.
+                plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
             if not selected:
@@ -3210,6 +3396,7 @@ class LifecycleMixin:
                     lanlan_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
                     passive=True,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
             # No await exists between selection and this ownership claim. From
             # here until promote/abort, every queue mutation sees the same
@@ -3273,6 +3460,7 @@ class LifecycleMixin:
             lanlan_name=getattr(self, "lanlan_name", "") or "",
             master_name=getattr(self, "master_name", "") or "",
             passive=True,
+            spoken=self._swap_prime_spoken_delivery(),
         )
 
     @staticmethod
@@ -3310,6 +3498,9 @@ class LifecycleMixin:
             ]
             for cb in removed:
                 resolve_callback_delivery_ack(cb, True)
+            schedule_commit = getattr(self, "_schedule_callback_task_outcome_commit", None)
+            if callable(schedule_commit):
+                schedule_commit(removed, mode="standalone")
             return removed
         except Exception as e:
             logger.warning(f"Final Swap Sequence: passive callback dequeue failed: {e}")
@@ -3477,6 +3668,13 @@ class LifecycleMixin:
                 self.is_hot_swap_imminent = False
                 return True
 
+            # Ban-topic directives are confirmed in the background after a turn
+            # (memory server). One confirmed after the last user-turn entry would
+            # otherwise miss the session this swap starts; pick it up before the
+            # next-session cache is read below. Serialized with the turn-entry
+            # pickup (see _inject_pending_user_directives), so a pickup already
+            # rendering finishes its write first.
+            await self._inject_pending_user_directives()
             next_session_context_messages = getattr(self, "next_session_context_messages", []) or []
             incremental_next_session_context = next_session_context_messages[
                 self.initial_next_session_context_snapshot_len:
@@ -3532,8 +3730,12 @@ class LifecycleMixin:
                 # Budget-aware selection (mirror of the text-mode drain): render
                 # only what fits, keep the rest for the next hot-swap rather than
                 # dropping it after clearing the queue.
-                _selected, _deferred = _select_callbacks_within_token_budget(
-                    list(self.pending_extra_replies), AGENT_CALLBACK_TOTAL_MAX_TOKENS
+                _selected, _deferred = call_select_callbacks_within_token_budget(
+                    _select_callbacks_within_token_budget,
+                    list(self.pending_extra_replies),
+                    AGENT_CALLBACK_TOTAL_MAX_TOKENS,
+                    lanlan_name=getattr(self, "lanlan_name", "") or "",
+                    master_name=getattr(self, "master_name", "") or "",
                 )
                 # Pull-model staleness guard (same contract as the voice/text
                 # delivery points): drop extras whose coalesce_key has a newer
@@ -3577,6 +3779,7 @@ class LifecycleMixin:
                     lang=_lang,
                     lanlan_name=self.lanlan_name,
                     master_name=self.master_name,
+                    spoken=self._swap_prime_spoken_delivery(),
                 )
                 # Passive read callbacks piggyback here only by recording budget references (extras take
                 # priority); defer selection until the unified injection point after main prime, narrowing the stale
@@ -3626,14 +3829,23 @@ class LifecycleMixin:
                     _lang, input_mode=self.input_mode,
                 ).format(name=self.lanlan_name, master=self.master_name)
                 # Passive read piggyback: this branch has no proactive extras,
-                # so passive content gets the whole budget. Non-Gemini uses unified
-                # skipped=True injection after if/else; Gemini merges it here into the branch's only
-                # skipped=True prime. Gemini has no instructions channel and every
-                # prime is a turn; two turns in one swap would be discarded in the wrong order by the global
-                # skip flag (Codex P1), so require one turn: skip-guard discards its response
-                # while content remains in context, preserving read semantics.
-                if (isinstance(self.pending_session, OmniRealtimeClient)
-                        and getattr(self.pending_session, "_is_gemini", False)):
+                # so passive content gets the whole budget. Sessions that support
+                # separate instructions-channel priming use the unified skipped=True
+                # injection after if/else; sessions where every prime opens a turn
+                # merge passive content into this branch's single skipped=True prime
+                # so the skip-guard discards its response while preserving context.
+                supports_separate_passive = getattr(
+                    self.pending_session, "supports_separate_passive_swap_prime", None
+                )
+                can_separate_passive = (
+                    bool(supports_separate_passive())
+                    if callable(supports_separate_passive)
+                    else True
+                )
+                if (
+                    isinstance(self.pending_session, OmniRealtimeClient)
+                    and not can_separate_passive
+                ):
                     _passive_sel, _ = (
                         self._select_passive_callbacks_for_swap_prime(
                             require_media_ready=False,
@@ -3682,23 +3894,33 @@ class LifecycleMixin:
                     await self._reset_preparation_state(clear_main_cache=True)
                     self.is_hot_swap_imminent = False
                     return
-                # Gemini merged piggyback succeeded: prime already contains the passive block; account for it now.
-                # The unified injection point skips _is_gemini, preventing duplicate delivery.
+                # Merged piggyback succeeded: prime already contains the passive block; account for it now.
+                # The unified injection point runs only for sessions supporting separate instructions priming.
                 if _passive_swap_text:
                     _prime_selected_passive_cbs = _passive_sel
 
-            # Unified passive-read piggyback injection point for non-Gemini; Gemini merges a single turn in the
-            # no-extras branch and never piggybacks with extras.
+            # Unified passive-read piggyback injection point for sessions supporting separate
+            # instructions-channel priming; turn-based prime sessions merge a single turn in the
+            # no-extras branch and never piggyback with extras.
             # Select after awaiting main prime: updated same-key cues enqueued during prime
             # retract old queued entries, so selecting now avoids injecting an expired
             # snapshot into the new session (Codex P2). Only this injection's own await
-            # remains, matching extras' accepted residual window. Non-Gemini skipped=True
-            # uses session instructions (Qwen too), creating no
-            # turn and staying physically separate from announcement prime. Once provider invocation begins, errors cannot
-            # prove whether remote writes occurred; abandon and close this pending session,
-            # never promote while retaining cues for future retry and duplicate delivery.
-            if (isinstance(self.pending_session, OmniRealtimeClient)
-                    and not getattr(self.pending_session, "_is_gemini", False)):
+            # remains, matching extras' accepted residual window. Instructions-channel skipped=True
+            # creates no turn and stays physically separate from announcement prime. Once provider
+            # invocation begins, errors cannot prove whether remote writes occurred; abandon and
+            # close this pending session, never promote while retaining cues for future retry.
+            supports_separate_passive = getattr(
+                self.pending_session, "supports_separate_passive_swap_prime", None
+            )
+            can_separate_passive = (
+                bool(supports_separate_passive())
+                if callable(supports_separate_passive)
+                else True
+            )
+            if (
+                isinstance(self.pending_session, OmniRealtimeClient)
+                and can_separate_passive
+            ):
                 _passive_sel, _ = (
                     self._select_passive_callbacks_for_swap_prime(
                         extras_selected=_extras_for_budget,

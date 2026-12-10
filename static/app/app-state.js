@@ -21,6 +21,8 @@
         DEFAULT_SPEAKER_DEVICE_ID: 'default', // Chromium 的系统默认多媒体输出（不是 communications）
         MAX_SPEAKER_VOLUME: 200,             // 扬声器音量上限（200% ≈ +6 dB 增益）
         SPEAKER_VOLUME_KNEE_RATIO: 0.75,     // 100% 锚点落在轨道 75% 处：前 3/4 给 0-100%，后 1/4 给 100-200% 增强区
+        DEFAULT_SFX_VOLUME: 100,             // 系统音效默认音量（猫猫叫声、掉券音效、互动道具的音效）
+        MAX_SFX_VOLUME: 100,                 // 系统音效音量上限：它是各个音效自己音量上的一个倍数，没有增强区
         DEFAULT_SPATIAL_AUDIO_ENABLED: true, // 空间音频默认开启
         SPATIAL_AUDIO_MIN_GAIN: 0.4,         // 副屏远端最低音量保底（防止猫娘飞远后听不见）
         SPATIAL_AUDIO_MAX_PAN: 0.6,          // pan 绝对值上限（防止完全单声道，另一边留 ~31% 信号）
@@ -56,6 +58,9 @@
         animationFrameId: null,
         seqCounter: 0,
         speakerVolume: 100,
+        speakerMuted: false,             // 她的声音静音：音量数值留着，输出压到 0
+        sfxVolume: 100,                  // 系统音效音量（0–100）
+        sfxMuted: false,
         selectedSpeakerId: 'default',
         effectiveSpeakerId: 'default',
         selectedSpeakerAvailable: true,
@@ -109,6 +114,11 @@
         // /api/config/core_api. Tri-state like coreApiSupportsIndependentAsr;
         // only an explicit true offers the local-recognition option.
         localAsrAvailable: null,
+        // Speech-recognition slot from API settings (/api/config/core_api).
+        // When active it overrides the Core route and the panel's ASR choices.
+        asrSlotActive: null,
+        asrSlotProvider: '',
+        asrSlotAvailability: '',
         // 设置是否已"水合"：server GET 合并成功或用户显式改过设置后才为 true。
         // 在此之前两个 true 都只是启动默认值，不代表服务器权威偏好；
         // independentAsrEnabled 尤其不能提前进入会话握手，
@@ -203,6 +213,7 @@
         _lastSessionStartMode: null,
         voiceSessionStartEpoch: 0,
         assistantTurnId: null,
+        assistantTurnRequestId: null,
         assistantTurnStartedAt: 0,
         assistantPendingTurnServerId: null,
         assistantTurnAwaitingBubble: false,
@@ -253,6 +264,7 @@
         videoSenderInterval: null,
 
         // --- 主动搭话 ---
+        activityContextPromptEnabled: true,
         proactiveChatEnabled: true,
         proactiveVisionEnabled: false,
         proactiveVisionChatEnabled: true,
@@ -614,6 +626,7 @@
     // ======================== 向后兼容的全局双向绑定 ========================
     // 使用 defineProperty 使 window.xxx 始终和 S.xxx 同步
     const proactiveKeys = [
+        'activityContextPromptEnabled',
         'proactiveChatEnabled', 'proactiveVisionEnabled', 'proactiveVisionChatEnabled',
         'proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled', 'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled',
         'proactiveMusicEnabled', 'proactiveMemeEnabled', 'proactiveMiniGameInviteEnabled', 'proactiveTheaterInviteEnabled',

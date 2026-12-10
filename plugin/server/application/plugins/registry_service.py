@@ -17,16 +17,22 @@ from plugin.core.registry import (
     _build_plugin_meta,
     _check_plugin_dependency,
     _extract_entries_preview,
+    _extract_plugin_service_config,
     _overlay_entry_declaration,
     _extract_plugin_ui_config,
     _find_missing_python_requirements,
     _parse_single_plugin_config,
-    lock_dependencies_stale,
+    is_builtin_plugin_dir,
     missing_dependencies_error_type,
     _prepare_plugin_import_roots,
     _resolve_plugin_id_conflict,
     register_plugin,
 )
+from plugin.server.application.plugin_lock_dependencies import (
+    dependencies_pending as lock_dependencies_pending,
+    resolve_effective_vendor_dir,
+)
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.infrastructure.autostart_approvals import (
     clear_autostart_pending,
     is_autostart_approved,
@@ -80,6 +86,7 @@ _MANAGED_META_KEYS = {
     "dependencies",
     "i18n",
     "plugin_ui",
+    "service",
     "config_path",
     "entry_point",
     "runtime_enabled",
@@ -171,6 +178,41 @@ def _select_managed_fields(meta: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _catalog_for_roots(
+    roots: tuple[Path, ...],
+    *,
+    read_cache: PathResolutionCache | None = None,
+) -> PluginCodeCatalog:
+    """Build a :class:`PluginCodeCatalog` matching ``roots`` and ``BUILTIN_PLUGIN_CONFIG_ROOT``."""
+    from plugin import settings as _settings
+
+    resolved_roots = tuple(_resolve_config_path(root, read_cache=read_cache) for root in roots)
+    builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    default_roots = tuple(
+        _resolve_config_path(root, read_cache=read_cache)
+        for root in (_settings.USER_PLUGIN_EXEC_ROOT, _settings.BUILTIN_PLUGIN_CONFIG_ROOT)
+    )
+    if (
+        resolved_roots == default_roots
+        and builtin_root == _resolve_config_path(_settings.BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    ):
+        return PluginCodeCatalog()
+
+    if builtin_root in resolved_roots:
+        user_roots = [root for root in resolved_roots if root != builtin_root]
+        user_root = user_roots[0] if user_roots else (builtin_root / ".__no_user__")
+        return PluginCodeCatalog(user_exec_root=user_root, builtin_root=builtin_root)
+
+    if resolved_roots:
+        user_root = resolved_roots[0]
+        return PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=user_root / ".__no_builtin__",
+        )
+    sentinel = builtin_root / ".__empty__"
+    return PluginCodeCatalog(user_exec_root=sentinel, builtin_root=sentinel)
+
+
 def _find_plugin_config_path(
     plugin_id: str,
     roots: tuple[Path, ...],
@@ -181,7 +223,14 @@ def _find_plugin_config_path(
     if not is_valid_plugin_id(normalized_plugin_id):
         return None
 
-    # Roots are declared in effective-source priority order (user, builtin).
+    catalog = _catalog_for_roots(roots, read_cache=read_cache)
+    active_dir = catalog.resolve_active_dir(normalized_plugin_id, include_projects=False)
+    if active_dir is not None:
+        manifest = canonical_read_path(active_dir / "plugin.toml", cache=read_cache)
+        if manifest.is_file():
+            return manifest
+
+    # Fallback for directory-name lookup across configured roots.
     for root in roots:
         resolved_root = canonical_read_path(root, cache=read_cache)
         config_file = canonical_read_path(
@@ -200,7 +249,8 @@ def _source_for_config_path(
     builtin_root = _resolve_config_path(
         BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache
     )
-    return "builtin" if config_path.parent.parent == builtin_root else "user"
+    resolved = _resolve_config_path(config_path, read_cache=read_cache)
+    return "builtin" if resolved.parent.parent == builtin_root else "user"
 
 
 def _select_effective_records(
@@ -366,57 +416,92 @@ def _declared_id_taken_by_another_plugin(
     return owner is not None and owner != resolved
 
 
+def _collect_catalog_manifest_paths_sync(
+    roots: tuple[Path, ...],
+    *,
+    read_cache: PathResolutionCache | None = None,
+) -> list[Path]:
+    """Enumerate managed manifest paths via :class:`PluginCodeCatalog` in priority order."""
+    catalog = _catalog_for_roots(roots, read_cache=read_cache)
+    candidates = catalog.list_all_candidates(include_projects=False)
+    ordered_paths: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        manifest = candidate.manifest_path
+        if read_cache is not None and manifest.is_absolute():
+            read_cache.paths.setdefault((manifest, False), manifest)
+        if manifest in seen:
+            continue
+        seen.add(manifest)
+        ordered_paths.append(manifest)
+
+    # Preserve extra custom roots if caller passed >2 non-builtin roots.
+    builtin_root = _resolve_config_path(BUILTIN_PLUGIN_CONFIG_ROOT, read_cache=read_cache)
+    covered_roots = {
+        _resolve_config_path(catalog.user_exec_root, read_cache=read_cache),
+        _resolve_config_path(catalog.builtin_root, read_cache=read_cache),
+    }
+    for root in roots:
+        resolved_root = _resolve_config_path(root, read_cache=read_cache)
+        if resolved_root in covered_roots or not resolved_root.exists():
+            continue
+        extra_catalog = PluginCodeCatalog(
+            user_exec_root=resolved_root,
+            builtin_root=builtin_root if resolved_root == builtin_root else resolved_root / ".__no_builtin__",
+        )
+        for candidate in extra_catalog.list_all_candidates(include_projects=False):
+            manifest = candidate.manifest_path
+            if read_cache is not None and manifest.is_absolute():
+                read_cache.paths.setdefault((manifest, False), manifest)
+            if manifest in seen:
+                continue
+            seen.add(manifest)
+            ordered_paths.append(manifest)
+    return ordered_paths
+
+
 def _collect_plugin_contexts_from_roots_sync(
     roots: tuple[Path, ...],
     *,
     read_cache: PathResolutionCache | None = None,
 ) -> tuple[list[PluginContext], dict[str, PluginContext]]:
-    # Dependency ordering must use the same effective source as registration.
+    # Dependency ordering must use the same effective source as registration,
+    # discovering active .g/<8hex>/<id> generations, flat user plugins, and builtins
+    # via PluginCodeCatalog.
     candidates: dict[str, list[tuple[PluginContext, str, bool]]] = {}
     pid_to_context: dict[str, PluginContext] = {}
     context_order: list[str] = []
     processed_paths: set[Path] = set()
 
-    for root in roots:
+    for config_path in _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache):
         try:
-            resolved_root = canonical_read_path(root, cache=read_cache)
-        except Exception:
-            resolved_root = root
-
-        if not resolved_root.exists():
+            ctx = _parse_single_plugin_config(
+                config_path,
+                processed_paths,
+                logger,
+                materialize_runtime_config=False,
+                read_cache=read_cache,
+            )
+        except Exception as exc:
+            logger.debug(
+                "plugin context collection skipped failed config {}: err_type={}, err={}",
+                config_path,
+                type(exc).__name__,
+                str(exc),
+            )
             continue
 
-        for config_path in sorted(resolved_root.glob("*/plugin.toml")):
-            if config_path.parent.name.startswith("."):
-                continue
-            try:
-                ctx = _parse_single_plugin_config(
-                    config_path,
-                    processed_paths,
-                    logger,
-                    materialize_runtime_config=False,
-                    read_cache=read_cache,
-                )
-            except Exception as exc:
-                logger.debug(
-                    "plugin context collection skipped failed config {}: err_type={}, err={}",
-                    config_path,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                continue
-
-            if ctx is None:
-                continue
-            if ctx.pid not in candidates:
-                context_order.append(ctx.pid)
-            candidates.setdefault(ctx.pid, []).append(
-                (
-                    ctx,
-                    _source_for_config_path(config_path, read_cache=read_cache),
-                    config_path.parent.name == ctx.pid,
-                )
+        if ctx is None:
+            continue
+        if ctx.pid not in candidates:
+            context_order.append(ctx.pid)
+        candidates.setdefault(ctx.pid, []).append(
+            (
+                ctx,
+                _source_for_config_path(config_path, read_cache=read_cache),
+                config_path.parent.name == ctx.pid,
             )
+        )
 
     for plugin_id in context_order:
         group = candidates[plugin_id]
@@ -559,69 +644,53 @@ def _discover_registry_snapshot_sync(
     failures: list[PluginDiscoveryFailure] = []
     config_paths: set[Path] = set()
 
-    for root in roots:
-        try:
-            resolved_root = canonical_read_path(root, cache=read_cache)
-        except Exception:
-            resolved_root = root
+    found_toml_files = _collect_catalog_manifest_paths_sync(roots, read_cache=read_cache)
+    logger.info(
+        "Found {} plugin.toml files across configured catalog roots",
+        len(found_toml_files),
+    )
+    logger.debug(
+        "plugin.toml files discovered via catalog: {}",
+        [str(path) for path in found_toml_files],
+    )
 
-        if not resolved_root.exists():
-            logger.info("No plugin config directory {}, skipping", resolved_root)
+    for config_path in found_toml_files:
+        config_paths.add(canonical_read_path(config_path, cache=read_cache))
+        try:
+            ctx = _parse_single_plugin_config(
+                config_path,
+                processed_paths,
+                logger,
+                materialize_runtime_config=False,
+                read_cache=read_cache,
+            )
+        except Exception as exc:
+            logger.warning(
+                "plugin discovery failed for {}: err_type={}, err={}",
+                config_path,
+                type(exc).__name__,
+                str(exc),
+            )
+            failures.append(
+                PluginDiscoveryFailure(
+                    plugin_id=config_path.parent.name or None,
+                    config_path=config_path,
+                    error=str(exc),
+                )
+            )
             continue
 
-        found_toml_files = [
-            path
-            for path in sorted(resolved_root.glob("*/plugin.toml"))
-            if not path.parent.name.startswith(".")
-        ]
-        logger.info(
-            "Found {} plugin.toml files in {}",
-            len(found_toml_files),
-            resolved_root,
-        )
-        logger.debug(
-            "plugin.toml files in {}: {}",
-            resolved_root,
-            [str(path) for path in found_toml_files],
-        )
+        if ctx is None:
+            failures.append(
+                PluginDiscoveryFailure(
+                    plugin_id=config_path.parent.name or None,
+                    config_path=config_path,
+                    error="plugin config could not be parsed or validated",
+                )
+            )
+            continue
 
-        for config_path in found_toml_files:
-            config_paths.add(canonical_read_path(config_path, cache=read_cache))
-            try:
-                ctx = _parse_single_plugin_config(
-                    config_path,
-                    processed_paths,
-                    logger,
-                    materialize_runtime_config=False,
-                    read_cache=read_cache,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "plugin discovery failed for {}: err_type={}, err={}",
-                    config_path,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                failures.append(
-                    PluginDiscoveryFailure(
-                        plugin_id=config_path.parent.name or None,
-                        config_path=config_path,
-                        error=str(exc),
-                    )
-                )
-                continue
-
-            if ctx is None:
-                failures.append(
-                    PluginDiscoveryFailure(
-                        plugin_id=config_path.parent.name or None,
-                        config_path=config_path,
-                        error="plugin config could not be parsed or validated",
-                    )
-                )
-                continue
-
-            pending.append((config_path, ctx))
+        pending.append((config_path, ctx))
 
     # Previously a thread pool launched an import subprocess per plugin. Each item now merely reads
     # JSON, so process serially; parallel file reads add no value while thread pools require
@@ -783,6 +852,22 @@ def _packaged_entries_preview(
     return [_normalize_entry_input_schema(entry) for entry in declared]
 
 
+def _effective_python_requirement_paths(
+    ctx: PluginContext,
+    *,
+    plugin_id: str,
+) -> list[Path]:
+    """Include bound external ``.v/<vendor_key>/`` alongside bundled ``vendor/``."""
+    paths = list(ctx.python_requirement_paths)
+    effective_vendor = resolve_effective_vendor_dir(
+        ctx.toml_path.parent,
+        plugin_id=plugin_id,
+    )
+    if effective_vendor is not None and effective_vendor not in paths:
+        paths.insert(0, effective_vendor)
+    return paths
+
+
 def _build_discovery_payload(
     ctx: PluginContext,
     *,
@@ -834,11 +919,22 @@ def _build_discovery_payload(
                     pdata=ctx.pdata,
                 )
             else:
+                effective_req_paths = _effective_python_requirement_paths(
+                    ctx,
+                    plugin_id=plugin_id,
+                )
                 missing_requirements = _find_missing_python_requirements(
                     ctx.python_requirements,
-                    search_paths=ctx.python_requirement_paths,
+                    search_paths=effective_req_paths,
                 )
-                stale = not missing_requirements and lock_dependencies_stale(ctx.toml_path.parent)
+                pending_lock = (
+                    not is_builtin_plugin_dir(ctx.toml_path.parent)
+                    and lock_dependencies_pending(
+                        ctx.toml_path.parent,
+                        plugin_id=plugin_id,
+                    )
+                )
+                stale = not missing_requirements and pending_lock
                 if missing_requirements or stale:
                     error_type = missing_dependencies_error_type(ctx.toml_path.parent)
                     error_message = (
@@ -864,6 +960,7 @@ def _build_discovery_payload(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=plugin_id, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     payload = plugin_meta.model_dump(mode="python")
     payload["config_path"] = str(ctx.toml_path)
@@ -973,7 +1070,10 @@ def _validate_plugin_runtime_source_sync(
             config_path=resolved_config_path,
             conf=ctx.conf,
             pdata=ctx.pdata,
-            python_requirement_paths=ctx.python_requirement_paths,
+            python_requirement_paths=_effective_python_requirement_paths(
+                ctx,
+                plugin_id=plugin_id,
+            ),
         )
     except PluginMetadataScanError as exc:
         phase = "import_class" if exc.error_type == "AttributeError" else "import_module"
@@ -1004,13 +1104,36 @@ def _apply_discovery_record_sync(
     existing_target_path = _resolve_meta_config_path(
         existing_target_meta, read_cache=read_cache
     )
+    resolved_record_path = _resolve_config_path(record.config_path, read_cache=read_cache)
+    catalog = _catalog_for_roots(tuple(PLUGIN_CONFIG_ROOTS), read_cache=read_cache)
+    existing_kind = (
+        catalog.classify_path(existing_target_path.parent)
+        if existing_target_path is not None
+        else "outside"
+    )
+    record_kind = catalog.classify_path(resolved_record_path.parent)
+    generation_switch = (
+        target_plugin_id == record.plugin_id
+        and existing_target_path is not None
+        and existing_target_path != resolved_record_path
+        and (
+            (
+                record_kind == "user_gen"
+                and existing_kind in {"user_gen", "user_legacy_flat", "builtin"}
+            )
+            or (
+                existing_kind == "user_gen"
+                and record_kind in {"user_legacy_flat", "builtin"}
+            )
+        )
+    )
     source_replacement = (
         target_plugin_id == record.plugin_id
         and existing_target_path is not None
-        and existing_target_path
-        != _resolve_config_path(record.config_path, read_cache=read_cache)
+        and existing_target_path != resolved_record_path
         and (
-            bool(record.meta_payload.get("shadowed_builtin_path"))
+            generation_switch
+            or bool(record.meta_payload.get("shadowed_builtin_path"))
             or not existing_target_path.exists()
         )
     )
@@ -1081,6 +1204,7 @@ def _apply_discovery_record_sync(
         sdk_conflicts_list=record.meta_payload.get("sdk_conflicts") if isinstance(record.meta_payload.get("sdk_conflicts"), list) else None,
         dependencies=record.meta_payload.get("dependencies") if isinstance(record.meta_payload.get("dependencies"), list) else None,
         plugin_ui=record.meta_payload.get("plugin_ui") if isinstance(record.meta_payload.get("plugin_ui"), dict) else None,
+        service_config=record.meta_payload.get("service") if isinstance(record.meta_payload.get("service"), dict) else None,
     )
     is_project_source = record.meta_payload.get("source") == PROJECT_SOURCE
     project_id = record.meta_payload.get("project_id")
@@ -1261,17 +1385,43 @@ def _remove_stale_plugin_metadata_sync(
     return removed, kept_running
 
 
-def _collect_missing_plugin_ids_sync(existing_snapshot: dict[str, dict[str, object]]) -> set[str]:
+def _collect_missing_plugin_ids_sync(
+    existing_snapshot: dict[str, dict[str, object]],
+    *,
+    roots: tuple[Path, ...] | None = None,
+    read_cache: PathResolutionCache | None = None,
+) -> set[str]:
+    """Detect registered plugins whose active catalog entry is gone.
+
+    Checks against active :class:`PluginCodeCatalog` entries rather than solely
+    ``not config_path.exists()``, because a superseded or uninstalled ``.g/``
+    generation may briefly remain on disk pending asynchronous GC.
+    """
+    resolved_roots = tuple(PLUGIN_CONFIG_ROOTS) if roots is None else roots
+    catalog = _catalog_for_roots(resolved_roots, read_cache=read_cache)
+    active_paths = set(
+        _collect_catalog_manifest_paths_sync(
+            resolved_roots,
+            read_cache=read_cache,
+        )
+    )
     missing_ids: set[str] = set()
     for plugin_id, meta in existing_snapshot.items():
         config_path_obj = meta.get("config_path")
         if not isinstance(config_path_obj, str) or not config_path_obj:
             continue
-        try:
-            config_path = Path(config_path_obj).resolve()
-        except Exception:
-            config_path = Path(config_path_obj)
+        raw_path = Path(config_path_obj)
+        if raw_path in active_paths and raw_path.exists():
+            continue
+        config_path = _resolve_config_path(raw_path, read_cache=read_cache)
         if not config_path.exists():
+            missing_ids.add(plugin_id)
+            continue
+        if (
+            meta.get("source") != PROJECT_SOURCE
+            and catalog.is_managed_code_path(config_path.parent)
+            and config_path not in active_paths
+        ):
             missing_ids.add(plugin_id)
     return missing_ids
 

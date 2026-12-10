@@ -105,6 +105,7 @@ RESERVED_FIELD_SCHEMA = {
     # get spurious _reserved.voice_id schema errors from validate_reserved_schema on every load.
     "voice_id": (str, dict),
     "system_prompt": str,
+    "persona_prompt_version": str,
     "field_order": list,
     # Stable character ID (32 lowercase hex): generated on creation/import, survives rename; backfill_character_uids fills existing IDs at startup.
     "character_uid": str,
@@ -112,6 +113,7 @@ RESERVED_FIELD_SCHEMA = {
         "preset_id": str,
         "selected_at": str,
         "source": str,
+        "prompt_version": str,
         "prompt_guidance": str,
         "profile": dict,
     },

@@ -78,6 +78,20 @@ _IMAGE_KIND_UNKNOWN = "unknown"
 # Captured automatically from the screen or camera rather than chosen by the user.
 _AUTO_CAPTURED_IMAGE_KINDS = frozenset({_IMAGE_KIND_LIVE, _IMAGE_KIND_AUTO_SCREENSHOT})
 
+# Track why a user message was marked cache_ephemeral in-flight so restoring
+# durability after rewriting (history_replacement_text or stripped live frames)
+# never clears an explicit caller opt-in or another still-active transient reason.
+_CACHE_EPHEMERAL_CALLER_KEY = "_cache_ephemeral_caller"
+_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY = "_cache_ephemeral_history_replace"
+_CACHE_EPHEMERAL_LIVE_FRAMES_KEY = "_cache_ephemeral_live_frames"
+
+
+def _is_live_history_image(kind: str, prefit_kinds) -> bool:
+    """Live screen/camera frame, or unknown in a turn that held a live frame."""
+    return kind == _IMAGE_KIND_LIVE or (
+        kind == _IMAGE_KIND_UNKNOWN and _IMAGE_KIND_LIVE in prefit_kinds
+    )
+
 
 def _is_auto_captured_history_image(kind: str, prefit_kinds) -> bool:
     """Captured automatically, or unknown in a turn that held an automatic capture (fail closed)."""
@@ -309,6 +323,7 @@ class _MediaMixin:
         pending: list | None,
         *,
         turn_id: str | None = None,
+        screen_still_valid=None,
     ):
         """Publish the tool images a just-answered request carried. Best effort.
 
@@ -339,13 +354,40 @@ class _MediaMixin:
             return None
         drained = list(pending)
         pending.clear()
-        return self._fire_bus_task(self._publish_provider_frames(
-            [frame[0] for frame in drained],
-            [_FRAME_SOURCE_PLUGIN] * len(drained),
-            turn_id=turn_id,
-            mimes=[frame[1] for frame in drained],
-            metadatas=[{"tool_name": frame[2]} for frame in drained],
-        ))
+
+        def publish_frames(frames):
+            return self._publish_provider_frames(
+                [frame[0] for frame in frames],
+                [_FRAME_SOURCE_PLUGIN] * len(frames),
+                turn_id=turn_id,
+                mimes=[frame[1] for frame in frames],
+                metadatas=[{"tool_name": frame[2]} for frame in frames],
+            )
+
+        def _is_screen_frame(frame) -> bool:
+            return len(frame) >= 4 and bool(frame[3])
+
+        if screen_still_valid is None or not any(
+            _is_screen_frame(frame) for frame in drained
+        ):
+            return self._fire_bus_task(publish_frames(drained))
+
+        async def publish():
+            frames = drained
+            # ``screen_still_valid`` (async, optional): screen consent checked
+            # again in the task, right before the pixels reach the bus, since
+            # it can be revoked after the drain.
+            try:
+                valid = await screen_still_valid()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                valid = False
+            if not valid:
+                frames = [frame for frame in frames if not _is_screen_frame(frame)]
+            await publish_frames(frames)
+
+        return self._fire_bus_task(publish())
 
     async def _publish_provider_frames(
         self,
@@ -663,11 +705,22 @@ class _MediaMixin:
             keep = [i for i, kind in enumerate(kinds) if not should_strip(kind, prefit)]
             if len(keep) == count:
                 continue
+            new_kinds = [kinds[i] for i in keep]
             msg.content = without_image_pixels(msg.content, keep=keep)
-            msg.metadata = {
-                **metadata,
-                _HISTORY_IMAGE_KINDS_KEY: [kinds[i] for i in keep],
-            }
+            new_meta = dict(metadata)
+            new_meta[_HISTORY_IMAGE_KINDS_KEY] = new_kinds
+            if new_meta.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY) and not any(
+                _is_live_history_image(kind, prefit) for kind in new_kinds
+            ):
+                new_meta.pop(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY, None)
+                if (
+                    not new_meta.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                    and not new_meta.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY)
+                ):
+                    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                    new_meta.pop(CACHE_EPHEMERAL_KEY, None)
+            msg.metadata = new_meta
             stripped += count - len(keep)
         return stripped
 
@@ -679,8 +732,7 @@ class _MediaMixin:
         of pixels rather than a stale screen riding on.
         """
         stripped = self._strip_history_images(
-            lambda kind, prefit: kind == _IMAGE_KIND_LIVE
-            or (kind == _IMAGE_KIND_UNKNOWN and _IMAGE_KIND_LIVE in prefit),
+            _is_live_history_image,
             skip_in_flight=skip_in_flight,
         )
         if stripped:
@@ -736,6 +788,21 @@ class _MediaMixin:
                     stripped += count
         return stripped
 
+    def _rebind_active_user_message(self, old, replacement) -> None:
+        """Transfer active turn references and in-flight tracking to an evicted copy."""
+        if old is replacement:
+            return
+        active_refs = getattr(self, "_active_user_message_refs", None)
+        if active_refs:
+            for ref in list(active_refs.values()):
+                if ref[0] is old:
+                    ref[0] = replacement
+        in_flight = getattr(self, "_in_flight_user_messages", None)
+        if in_flight:
+            for task, msg in list(in_flight.items()):
+                if msg is old:
+                    in_flight[task] = replacement
+
     def _evict_old_images(self, keep_turns: int = 2) -> None:
         keep_turns = max(0, keep_turns)
         # Bound retained image turns; older turns keep text and attachment provenance.
@@ -751,10 +818,23 @@ class _MediaMixin:
         for idx in image_turn_indices[:len(image_turn_indices) - keep_turns]:
             old = self._conversation_history[idx]
             evicted_imgs += image_count(old.content)
-            replacement = replace(old, content=without_image_pixels(old.content))
+            replace_kwargs: dict = {"content": without_image_pixels(old.content)}
+            if isinstance(old.metadata, dict) and old.metadata.get(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY):
+                evicted_meta = dict(old.metadata)
+                evicted_meta.pop(_CACHE_EPHEMERAL_LIVE_FRAMES_KEY, None)
+                if (
+                    not evicted_meta.get(_CACHE_EPHEMERAL_CALLER_KEY)
+                    and not evicted_meta.get(_CACHE_EPHEMERAL_HISTORY_REPLACE_KEY)
+                ):
+                    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+                    evicted_meta.pop(CACHE_EPHEMERAL_KEY, None)
+                replace_kwargs["metadata"] = evicted_meta
+            replacement = replace(old, **replace_kwargs)
             self._conversation_history[idx] = replacement
             # This turn's resident knowledge block follows the replaced message.
             self._rebind_resident_anchor(old, replacement)
+            self._rebind_active_user_message(old, replacement)
 
         logger.info(
             f"🖼️ Evicted {evicted_imgs} image(s) from {len(image_turn_indices) - keep_turns} older turn(s); "

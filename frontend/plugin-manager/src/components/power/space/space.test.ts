@@ -5,7 +5,7 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
-import type { SpaceEntry, SpaceProject } from '@/api/console'
+import type { SpaceEntry, SpaceProject, SpaceStrayTopic } from '@/api/console'
 import FamiliarSpace from '@/views/FamiliarSpace.vue'
 import NotesPane from './NotesPane.vue'
 import PreferencesPane from './PreferencesPane.vue'
@@ -13,11 +13,13 @@ import ReviewsPane from './ReviewsPane.vue'
 import RulesPane from './RulesPane.vue'
 
 const api = vi.hoisted(() => ({
-  listProjects: vi.fn(), setProjectWorkdir: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
+  listProjects: vi.fn(), listStrayTopics: vi.fn(async () => ({ topics: [] as SpaceStrayTopic[] })), setProjectWorkdir: vi.fn(), setProjectPRDelivery: vi.fn(), pickDirectory: vi.fn(), readRules: vi.fn(), writeRules: vi.fn(), readIndex: vi.fn(),
   listEntries: vi.fn(), readEntry: vi.fn(), fileEntry: vi.fn(), editEntry: vi.fn(), deleteEntry: vi.fn(), listRemoved: vi.fn(),
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
   getProjectBoard: vi.fn(), writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), getSessionUsage: vi.fn(), searchTranscript: vi.fn(),
   // What a project's familiars left in worktrees of their own: none here.
   listWorktrees: vi.fn(() => Promise.resolve({ worktrees: [] })), getTemplates: vi.fn(), addMember: vi.fn(), giveLeader: vi.fn(),
@@ -310,6 +312,7 @@ describe('the familiar space page', () => {
       project(),
       project({ name: 'Moving list', archive_year: '2026', directory: 'moving-list', workdir: null, commissions: 2 }),
     ] })
+    api.listStrayTopics.mockResolvedValue({ topics: [] })
     api.readRules.mockResolvedValue({ text: '' })
     api.listEntries.mockResolvedValue({ entries: [] })
     api.listReviews.mockResolvedValue({ reviews: [] })
@@ -340,6 +343,40 @@ describe('the familiar space page', () => {
     expect(tabs).toEqual([
       words.space.familiars.tab, words.space.tabs.activity, words.space.tabs.rules, words.space.tabs.notes, words.space.tabs.reviews,
     ])
+  })
+
+  it('saves and clears GitHub PR delivery for the selected project', async () => {
+    const delivery = { remote: 'upstream', base_branch: 'release' }
+    api.listProjects.mockResolvedValueOnce({ projects: [project(), project({ name: 'Second project' })] })
+    let finishSave!: (value: { project: SpaceProject }) => void
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise<{ project: SpaceProject }>(resolve => { finishSave = resolve }))
+      .mockResolvedValueOnce({ project: project() })
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-pr')?.querySelector('input'))
+    await type('project-delivery-remote', 'upstream')
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', delivery)
+    // The dialog is unmounted before the response when the browser navigates to another project.
+    route.query = { project: 'Second project' }
+    await flush()
+    expect(byTest('space-project')?.querySelector('h2')?.textContent).toBe('Second project')
+    finishSave({ project: project({ pr_delivery: delivery }) })
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
+    route.query = { project: 'Ledger tool' }
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.pr)
+
+    await click(byTest('project-delivery-edit'))
+    await click(byTest('project-delivery-files')?.querySelector('input'))
+    await click(byTest('project-delivery-save'))
+    expect(api.setProjectPRDelivery).toHaveBeenLastCalledWith('Ledger tool', null)
+    expect(byTest('space-project')?.textContent).toContain(words.space.prDelivery.files)
   })
 
   it('names an archived project by its directory and year, and shows it read-only', async () => {
@@ -388,6 +425,46 @@ describe('the familiar space page', () => {
     await mount(FamiliarSpace)
     expect(byTest('space-project')).toBeTruthy()
     expect(byTest('workdir-change')).toBeNull()
+  })
+
+  it.each(['workdir', 'delivery'])('keeps both project settings when the %s response arrives last', async last => {
+    const original = project({ pr_delivery: { remote: 'origin', base_branch: 'main' } })
+    const moved = { ...original, workdir: 'D:/code/ledger-v2' }
+    const delivered = { ...original, pr_delivery: { remote: 'origin', base_branch: 'release' } }
+    api.listProjects.mockResolvedValueOnce({ projects: [original] })
+    let finishWorkdir!: (value: { project: SpaceProject }) => void
+    let finishDelivery!: (value: { project: SpaceProject }) => void
+    api.setProjectWorkdir.mockReturnValueOnce(new Promise(resolve => { finishWorkdir = resolve }))
+    api.setProjectPRDelivery.mockReturnValueOnce(new Promise(resolve => { finishDelivery = resolve }))
+    route.query = { project: 'Ledger tool' }
+    await mount(FamiliarSpace)
+
+    await click(byTest('workdir-change'))
+    await type('workdir-path', 'D:/code/ledger-v2')
+    await click(byTest('workdir-save'))
+    await click(buttonSaying(document.body, 'Cancel'))
+    await click(byTest('project-delivery-edit'))
+    await type('project-delivery-base', 'release')
+    await click(byTest('project-delivery-save'))
+
+    const finish = {
+      workdir: () => finishWorkdir({ project: moved }),
+      delivery: () => finishDelivery({ project: delivered }),
+    }
+    if (last === 'workdir') {
+      finish.delivery()
+      await flush()
+      finish.workdir()
+    } else {
+      finish.workdir()
+      await flush()
+      finish.delivery()
+    }
+    await flush()
+    expect(byTest('space-project')?.textContent).toContain('D:/code/ledger-v2')
+    await click(byTest('project-delivery-edit'))
+    const base = document.querySelector<HTMLInputElement>('[data-testid="project-delivery-base"] input, input[data-testid="project-delivery-base"]')
+    expect(base?.value).toBe('release')
   })
 
   it('goes to the rules from the familiar an address opened on', async () => {
@@ -455,5 +532,79 @@ describe('the familiar space page', () => {
     route.query = { tab: 'reviews' }
     const { container } = await mount(FamiliarSpace)
     expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.rules)
+  })
+
+  it('lists stray topics and opens notes and reviews without project-only controls', async () => {
+    api.listStrayTopics.mockResolvedValue({
+      topics: [
+        { topic: '_general', scope: 'stray:_general', summary: 'General tip', entries: 1, reviews: 1, updated_at: 10 },
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    const { container } = await mount(FamiliarSpace)
+    await click(container.querySelector('[data-scope="stray:python"]'))
+    expect(route.query).toEqual({ project: 'stray:python' })
+    expect(byTest('space-project')).toBeNull()
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
+    const tabs = [...container.querySelectorAll('.el-tabs__item')].map(tab => tab.textContent?.trim())
+    expect(tabs).toEqual([words.space.tabs.notes, words.space.tabs.reviews])
+    expect(container.querySelector('.el-tabs__item.is-active')?.textContent?.trim()).toBe(words.space.tabs.notes)
+
+    // Legacy ?project=_daily links resolve to stray:_general.
+    cleanup?.()
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain(words.space.strayGeneral)
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:_general' })
+
+    // When listStrayTopics fails, show a warning alert and do NOT fall back to global NotesPane for stray:* URLs.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockRejectedValueOnce(refusal('agent_unreachable'))
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')?.textContent).toContain(words.errors.agent_unreachable)
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // When listStrayTopics succeeds without the requested stray topic (e.g. fresh ?project=_daily or pruned topic),
+    // show an explicit not-found notice and still do NOT fall back to global content.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({ topics: [] })
+    route.query = { project: '_daily' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-error')).toBeNull()
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A stray:* URL carrying an unexpected ?year= parameter is treated as unresolved (never opens global notes).
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python', year: '2025', tab: 'notes' }
+    await mount(FamiliarSpace)
+    expect(byTest('stray-not-found')?.textContent).toContain(words.space.strayNotFound)
+    expect(api.listEntries).not.toHaveBeenCalled()
+
+    // A listProjects() failure must not discard strayTopics when listStrayTopics() succeeded.
+    cleanup?.()
+    api.listEntries.mockClear()
+    api.listProjects.mockRejectedValueOnce(refusal('agent_unreachable'))
+    api.listStrayTopics.mockResolvedValueOnce({
+      topics: [
+        { topic: 'python', scope: 'stray:python', summary: 'Use uv run', entries: 2, reviews: 0, updated_at: 20 },
+      ],
+    })
+    route.query = { project: 'stray:python' }
+    await mount(FamiliarSpace)
+    expect(byTest('space-stray-topic')?.textContent).toContain('python')
+    expect(byTest('stray-not-found')).toBeNull()
+    expect(api.listEntries).toHaveBeenLastCalledWith({ project: 'stray:python' })
   })
 })

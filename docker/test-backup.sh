@@ -36,11 +36,13 @@ make_home() {
              "$state/live2d" "$state/vrm" "$state/mmd" "$state/pngtuber" \
              "$state/emote_templates" \
              "$state/avatar_tools" "$state/chat_avatars" "$state/workshop" \
-             "$state/theater" "$state/jukebox" "$state/watch_together" \
+             "$state/theater" "$state/jukebox" "$state/watch_together" "$state/theme_studio" \
              "$state/character_cards" "$state/card_faces" \
              "$state/runtimes" "$state/embedding_models" "$state/state" \
              "$state/cloudsave" "$state/.cloudsave_staging" "$state/cloudsave_backups" \
-             "$state/.neko-plugin-installations/demo/vendor" "$home/ssl"
+             "$state/.neko-plugin-installations/plugins/demo/vendor" \
+             "$state/.neko-plugin-installations/plugins/.v/sharedkey" \
+             "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor" "$home/ssl"
     printf 'core\n'      > "$state/config/core_config.json"
     printf 'sync\n'      > "$state/chat_sync/sync.db"
     printf 'ledger\n'    > "$state/nekopower/ledger.db"
@@ -52,6 +54,8 @@ make_home() {
     printf 'scratch\n'   > "$state/nekopower/task_agents/agent1/secret.txt"
     printf 'tpl\n'       > "$state/emote_templates/tpl.zip"
     printf 'shared\n'    > "$state/plugin_shared/data.json"
+    printf '{"schema_version":1}\n' > "$state/plugin_host_state.json"
+    printf '{"schema_version":1}\n' > "$state/plugin_host_state.0123456789abcdef.json"
     printf 'lock\n'      > "$state/plugins.lock.json"
     printf 'slock\n'     > "$state/plugins.0123456789abcdef.lock.json"
     printf 'cat\n'       > "$state/character_cards/cat.json"
@@ -61,14 +65,21 @@ make_home() {
     printf 'theater\n'   > "$state/theater/scene.json"
     printf 'jukebox\n'   > "$state/jukebox/list.json"
     printf 'watch\n'     > "$state/watch_together/lib.json"
+    printf '{}\n'        > "$state/theme_studio/theme.json"
+    printf 'self-db\n'   > "$state/self_settings_ledger.db"
+    printf 'self-wal\n'  > "$state/self_settings_ledger.db-wal"
     printf 'runtime\n'   > "$state/runtimes/ocr.bin"
     printf 'embed\n'     > "$state/embedding_models/model.bin"
     printf 'recent\n'    > "$state/memory/recent.json"
     printf 'facts\n'     > "$state/memory/facts.json"
     printf 'secret\n'    > "$state/instance_access.key"
     printf 'cert\n'      > "$home/ssl/N.E.K.O.crt"
-    # 可重建的东西：必须被排除
-    printf 'big\n'    > "$state/.neko-plugin-installations/demo/vendor/lib.py"
+    # 插件本体与可重建的 vendor/.v：默认全备，--slim 时仅排除依赖目录
+    printf '[plugin]\nid = "demo"\n' > "$state/.neko-plugin-installations/plugins/demo/plugin.toml"
+    printf 'big\n'    > "$state/.neko-plugin-installations/plugins/demo/vendor/lib.py"
+    printf 'pool\n'   > "$state/.neko-plugin-installations/plugins/.v/sharedkey/pkg.py"
+    printf '[plugin]\nid = "demo"\n' > "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml"
+    printf 'gen\n'    > "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor/genlib.py"
     mkdir -p "$state/memory/__pycache__"
     printf 'noise\n'  > "$state/memory/__pycache__/x.pyc"
     # 不该被打包的东西（不在清单里）
@@ -109,8 +120,15 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/nekopower/storage.json \
                     .local/share/N.E.K.O/nekopower/task_agent_space/rules.md \
                     .local/share/N.E.K.O/plugin_shared/data.json \
+                    .local/share/N.E.K.O/plugin_host_state.json \
+                    .local/share/N.E.K.O/plugin_host_state.0123456789abcdef.json \
                     .local/share/N.E.K.O/plugins.lock.json \
                     .local/share/N.E.K.O/plugins.0123456789abcdef.lock.json \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/plugin.toml \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/vendor/lib.py \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.v/sharedkey/pkg.py \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor/genlib.py \
                     .local/share/N.E.K.O/character_cards/cat.json \
                     .local/share/N.E.K.O/chat_avatars/a.png \
                     .local/share/N.E.K.O/live2d/model.moc3 \
@@ -120,11 +138,14 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/theater/scene.json \
                     .local/share/N.E.K.O/jukebox/list.json \
                     .local/share/N.E.K.O/watch_together/lib.json \
+                    .local/share/N.E.K.O/theme_studio/theme.json \
+                    .local/share/N.E.K.O/self_settings_ledger.db \
+                    .local/share/N.E.K.O/self_settings_ledger.db-wal \
                     .local/share/N.E.K.O/runtimes/ocr.bin \
                     .local/share/N.E.K.O/embedding_models/model.bin \
                     .local/share/N.E.K.O/instance_access.key \
                     ssl/N.E.K.O.crt; do
-            printf '%s\n' "$entries" | grep -qF "$want" || fail "主副本缺失: $want"
+            printf '%s\n' "$entries" | grep -qxF "$want" || fail "主副本缺失: $want"
         done
         printf '%s\n' "$entries" | grep -qF 'nekopower/task_agents/' && fail "nekopower/task_agents 不应被打包" || pass "nekopower/task_agents 已正确排除"
         # 插件 vendor/ 是插件的 Python 依赖，容器启动时不会重建：默认必须备份，
@@ -206,18 +227,21 @@ else
 fi
 
 echo
-echo "== T4d 插件锁文件名含空格时的打包 =="
+echo "== T4d 插件状态/锁文件名含空格时的打包 =="
 make_home "$WORK/t4dhome"
 : > "$WORK/t4dhome/.local/share/N.E.K.O/plugins.my role.lock.json"
+: > "$WORK/t4dhome/.local/share/N.E.K.O/plugin_host_state.my role.json"
 if sh "$BACKUP" --container neko --home "$WORK/t4dhome" --out "$WORK/t4dout" --no-stop >/dev/null 2>&1; then
     t4d_archive=$(ls "$WORK/t4dout"/neko-backup-neko-*.tar.gz 2>/dev/null | head -1)
-    if [ -n "$t4d_archive" ] && tar -tzf "$t4d_archive" | grep -qF '.local/share/N.E.K.O/plugins.my role.lock.json'; then
-        pass "含空格插件锁文件打包成功"
+    if [ -n "$t4d_archive" ] \
+        && tar -tzf "$t4d_archive" | grep -qF '.local/share/N.E.K.O/plugins.my role.lock.json' \
+        && tar -tzf "$t4d_archive" | grep -qF '.local/share/N.E.K.O/plugin_host_state.my role.json'; then
+        pass "含空格插件状态与锁文件打包成功"
     else
-        fail "归档中缺少含空格插件锁文件"
+        fail "归档中缺少含空格插件状态或锁文件"
     fi
 else
-    fail "含空格插件锁文件导致备份失败"
+    fail "含空格插件状态/锁文件导致备份失败"
 fi
 
 echo
@@ -292,15 +316,22 @@ else
 fi
 
 echo
-echo "== T11 --slim 才排除插件 vendor/（默认必须备份）=="
+echo "== T11 --slim 才排除插件 vendor/ 与 .v/（默认必须备份）=="
 make_home "$WORK/t11home"
 sh "$BACKUP" --home "$WORK/t11home" --out "$WORK/t11out" --no-stop --slim >/dev/null 2>&1
 archive=$(ls "$WORK/t11out"/neko-backup-*.tar.gz 2>/dev/null | head -1)
 if [ -n "$archive" ]; then
-    if tar -tzf "$archive" | grep -qF 'vendor'; then
+    slim_entries=$(tar -tzf "$archive")
+    if printf '%s\n' "$slim_entries" | grep -qF 'vendor'; then
         fail "--slim 仍然打进了 vendor/"
+    elif printf '%s\n' "$slim_entries" | grep -qF '/plugins/.v'; then
+        fail "--slim 仍然打进了 .v/"
+    elif ! printf '%s\n' "$slim_entries" | grep -qxF '.local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/plugin.toml'; then
+        fail "--slim 误删了插件本体 plugin.toml"
+    elif ! printf '%s\n' "$slim_entries" | grep -qxF '.local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml'; then
+        fail "--slim 误删了 .g/ 世代插件本体 plugin.toml"
     else
-        pass "--slim 排除了 vendor/（恢复后需重新安装插件依赖）"
+        pass "--slim 排除了 vendor/ 与 .v/ 且保留了插件本体（恢复后需重新安装插件依赖）"
     fi
 else
     fail "--slim 没有生成归档"

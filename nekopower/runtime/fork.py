@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nekopower.runtime.loop.messages import AssistantMessage, ToolResultMessage
-from nekopower.runtime.loop.session import CustomEntry, JsonlSessionStorage, SessionEntry
+from nekopower.runtime.loop.session import CustomEntry, JsonlSessionStorage, MessageEntry, SessionEntry
 from nekopower.runtime.loop.session.jsonl import entries_from_json_lines
 from nekopower.runtime.loop.session.tree import path_to_entry
 from nekopower.runtime.snapshot import SYSTEM_FILE, read_snapshot, write_snapshot
@@ -108,20 +108,32 @@ class _OthersTranscript(JsonlSessionStorage):
     def read_whole(self) -> list[SessionEntry]:
         """Return its entries as they stand; the file is not changed.
 
+        Transparently reads gzip-archived cold transcripts (``transcript.jsonl.gz``)
+        when the raw ``transcript.jsonl`` was compressed after 7 days idle.
         Every entry is one line that ends in a newline. A last line
         without one is an entry that was not written whole: left out
         here, unless it is complete JSON all the same. (The session that
         owns the file removes such a fragment itself when it next writes;
         nobody else does.)
         """
-        if not self.path.is_file():
+        from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, read_transcript_bytes
+
+        archived_path = self.path.with_name(TRANSCRIPT_ARCHIVE_FILE)
+        if not self.path.parent.is_dir():
             # Before the lock is taken, which would make the directory.
             return []
         with self._locked(exclusive=False):
             try:
-                data = self.path.read_bytes()
+                if self.path.is_file():
+                    data = self.path.read_bytes()
+                elif archived_path.is_file() and not archived_path.is_symlink():
+                    data = read_transcript_bytes(archived_path)
+                else:
+                    return []
             except FileNotFoundError:
                 return []
+            except OSError as exc:
+                raise ValueError(f"compressed transcript unreadable: {exc}") from exc
         lines = data.split(b"\n")
         if lines and lines[-1]:
             try:
@@ -183,13 +195,25 @@ def _lock_of(path: Path) -> Path:
     return path.with_name(f".{path.name}.lock")
 
 
-def fork_record(source_dir: Path, target_dir: Path, *, upto: str | None = None) -> ForkResult:
+def fork_record(
+    source_dir: Path,
+    target_dir: Path,
+    *,
+    upto: str | None = None,
+    pending_tool_call_id: str | None = None,
+) -> ForkResult:
     """Copy what was said in the session kept in ``source_dir`` into ``target_dir``. Blocking.
 
-    See the module docstring for what is copied. Raises ``ForkError`` when
-    there is nothing to copy, when ``upto`` is no entry of the
+    See the module docstring for what is copied. When ``pending_tool_call_id``
+    names an in-flight tool call from the parent's latest assistant turn, that
+    assistant message is preserved and deterministic placeholder tool results
+    are synthesized for any unanswered calls in the same batch so the forked
+    subagent keeps a byte-identical prompt-cache prefix. Raises ``ForkError``
+    when there is nothing to copy, when ``upto`` is no entry of the
     conversation, or when ``target_dir`` holds a record already.
     """
+    from config.prompts import prompts_nekopower as texts
+
     try:
         # Where the record is read from, links followed, and named so in
         # the copy's mark: folding a ``link/..`` away without looking
@@ -224,10 +248,66 @@ def fork_record(source_dir: Path, target_dir: Path, *, upto: str | None = None) 
         if end is None:
             raise ForkError(f'the session has no entry "{upto}" in its conversation')
         path = path[: end + 1]
-    path = path[: whole_prefix(path)]
+    synthetic_results: list[SessionEntry] = []
+    if pending_tool_call_id:
+        call_idx = next(
+            (
+                index
+                for index in range(len(path) - 1, -1, -1)
+                if (reply := _reply(path[index]))
+                and any(tc.id == pending_tool_call_id for tc in reply.tool_calls)
+            ),
+            None,
+        )
+        if call_idx is not None:
+            reply = _reply(path[call_idx])
+            assert reply is not None
+            # Keep everything up to the parent's in-flight assistant turn plus
+            # any results already recorded for sibling calls in that batch,
+            # re-linking parent_id when intermediate custom entries were skipped.
+            call_ids = {tc.id for tc in reply.tool_calls}
+            prefix = path[: call_idx + 1]
+            prev_id = prefix[-1].id
+            tail_answered: list[SessionEntry] = []
+            for entry in path[call_idx + 1 :]:
+                if (
+                    entry.type == "message"
+                    and isinstance(entry.message, ToolResultMessage)
+                    and entry.message.tool_call_id in call_ids
+                ):
+                    if entry.parent_id != prev_id:
+                        entry = entry.model_copy(update={"parent_id": prev_id})
+                    tail_answered.append(entry)
+                    prev_id = entry.id
+            path = [*prefix, *tail_answered]
+            answered_ids = _answered(tail_answered)
+            parent_id = prev_id
+            for tc in reply.tool_calls:
+                if tc.id in answered_ids:
+                    continue
+                placeholder = (
+                    texts.FORK_SUBAGENT_SELF_PLACEHOLDER
+                    if tc.id == pending_tool_call_id
+                    else texts.FORK_SUBAGENT_SIBLING_PLACEHOLDER
+                )
+                synth = MessageEntry(
+                    parent_id=parent_id,
+                    message=ToolResultMessage(
+                        tool_call_id=tc.id,
+                        tool_name=tc.name,
+                        content=placeholder,
+                    ),
+                )
+                synthetic_results.append(synth)
+                parent_id = synth.id
+        else:
+            path = path[: whole_prefix(path)]
+    else:
+        path = path[: whole_prefix(path)]
     if not any(entry.type in ("message", "compaction") for entry in path):
         raise ForkError("nothing was said in the session up to there")
     last = path[-1].id
+    marker_parent = synthetic_results[-1].id if synthetic_results else last
     # The other session may be a copy itself, of one whose tool output
     # it reads where that one kept it. Where that is, is said by a mark
     # in its record, which lies behind where this copy ends when the
@@ -244,7 +324,7 @@ def fork_record(source_dir: Path, target_dir: Path, *, upto: str | None = None) 
                 behind.append(kept_there)
     marker = CustomEntry(
         namespace=FORK_NAMESPACE,
-        parent_id=last,
+        parent_id=marker_parent,
         # Whole paths: a session opened from the copy, or from a copy of
         # it, may be one of a process that works somewhere else.
         data={
@@ -261,7 +341,7 @@ def fork_record(source_dir: Path, target_dir: Path, *, upto: str | None = None) 
     # as well: what is left of a copy that failed is never a record.
     partial = target_path.with_name(target_path.name + ".partial")
     partial.unlink(missing_ok=True)
-    _drive(JsonlSessionStorage(partial).append_batch([*path, marker]))
+    _drive(JsonlSessionStorage(partial).append_batch([*path, *synthetic_results, marker]))
     snapshot = read_snapshot(source_dir)
     if snapshot is not None:
         # As the other session begins its requests, so does this one. How

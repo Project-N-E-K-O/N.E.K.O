@@ -1,5 +1,7 @@
 import type { HostApiSource, ModelCapability, ModelProtocol, ModelSlot, ModelSlotInput, ModelSlotSource } from '@/types/model-api'
 
+export const DEFAULT_MODEL_TIMEOUT_SECONDS = 60
+
 export interface ModelSlotForm {
   name: string
   source: ModelSlotSource
@@ -29,7 +31,7 @@ export function modelSlotForm(slot?: ModelSlot): ModelSlotForm {
     api_key: slot?.api_key ? slot.api_key_preview || '******' : '',
     capabilities: [...(slot?.capabilities ?? ['text'])],
     max_output_tokens: slot?.defaults.max_output_tokens ?? undefined,
-    timeout_seconds: slot?.timeout_seconds ?? 60,
+    timeout_seconds: slot?.timeout_seconds ?? DEFAULT_MODEL_TIMEOUT_SECONDS,
     fallback_slot_id: slot?.fallback_slot_id ?? '',
   }
 }
@@ -39,9 +41,12 @@ function endpoint(value: string): string {
   catch { return value.trim().replace(/\/+$/, '') }
 }
 
+// The API a protocol is spoken over: chat_template and dashscope are Chat Completions (as the server's wire_protocol).
+const wireProtocol = (protocol: string) => protocol === 'chat_template' || protocol === 'dashscope' ? 'openai_chat' : protocol
+
 export function needsModelKeyUpdate(form: ModelSlotForm, slot: ModelSlot | null): boolean {
   return Boolean(slot?.source !== 'host_follow' && form.source === 'manual' && slot?.api_key && !form.key_edited
-    && (form.protocol !== slot.protocol || endpoint(form.base_url) !== endpoint(slot.base_url)))
+    && (wireProtocol(form.protocol) !== wireProtocol(slot.protocol) || endpoint(form.base_url) !== endpoint(slot.base_url)))
 }
 
 export function modelSlotPayload(form: ModelSlotForm): ModelSlotInput {

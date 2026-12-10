@@ -257,6 +257,9 @@ async def test_real_plugin_watch_and_reply_detail(observation_runtime):
     assert (await host.trigger("stop_watch", {}, timeout=2)) is True
     count = len(await host.trigger("snapshot", {}, timeout=2))
     ingest(push, token, "m3", "after stop")
+    async with asyncio.timeout(5):
+        while await asyncio.to_thread(runner.get_conversation_message, "m3") is None:
+            await asyncio.sleep(0.02)
     await asyncio.sleep(0.2)
     assert len(await host.trigger("snapshot", {}, timeout=2)) == count
     await host.trigger("restart_watch", {}, timeout=2)
@@ -285,6 +288,22 @@ async def test_real_plugin_watch_and_reply_detail(observation_runtime):
     await host.trigger("restart_watch", {}, timeout=2)
     new_status = await host.trigger("watch_status", {}, timeout=2)
     assert new_status["active"] and new_status["sub_id"] != original_id
+    # Wait for the restarted watcher's initial snapshot refresh before ingesting
+    # m4 and clearing the store, so the empty replace emits an "update" change
+    # instead of racing ahead of initialization and being folded into "initial".
+    await wait_events(
+        host,
+        lambda items: (
+            len(
+                [
+                    x
+                    for x in items
+                    if x["kind"] == "change" and x["value"]["reason"] == "initial"
+                ]
+            )
+            == 3
+        ),
+    )
     ingest(push, token, "m4", "after reset")
     events = await wait_events(
         host,

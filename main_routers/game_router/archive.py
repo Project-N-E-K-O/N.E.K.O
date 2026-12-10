@@ -568,6 +568,7 @@ async def _select_game_archive_memory_highlights(archive: dict) -> dict:
             char_info["base_url"],
             char_info["api_key"],
             provider_type=char_info.get("provider_type"),
+            api_protocol=char_info.get("api_protocol"),
             max_completion_tokens=700,
             timeout=20,
         )
@@ -585,6 +586,7 @@ async def _select_game_archive_memory_highlights(archive: dict) -> dict:
             char_info.get("base_url", ""),
             char_info.get("model", ""),
             char_info.get("api_type", ""),
+            char_info.get("api_protocol", ""),
         )
         return highlights
     except Exception as exc:
@@ -653,7 +655,15 @@ def _game_dialog_item_to_memory_message(item: dict) -> dict | None:
         role = "assistant" if text else ""
     if not role or not text:
         return None
-    return {"role": role, "content": [{"type": "text", "text": text}]}
+    # Marked so fact extraction skips these replayed lines (memory/message_sources.py);
+    # recent memory still shows them.
+    from memory.message_sources import GAME_ARCHIVE_TAIL_SOURCE
+
+    return {
+        "role": role,
+        "content": [{"type": "text", "text": text}],
+        "metadata": {"source": GAME_ARCHIVE_TAIL_SOURCE},
+    }
 
 
 def _build_game_archive_tail_memory_messages(archive: dict, tail_count: int) -> list[dict]:
@@ -810,4 +820,79 @@ async def _submit_game_archive_to_memory(archive: dict) -> dict:
 
     archive["memory_cached"] = bool(result.get("ok"))
     archive["memory_result"] = result
+    if result.get("ok"):
+        await _record_game_shared_experience(archive)
     return result
+
+
+def _archive_time_iso(value: Any) -> str | None:
+    """An archive time (epoch seconds, or an ISO string) as the ISO string the card route takes."""
+    from datetime import datetime
+
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value)).isoformat(timespec="seconds")
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str) and value.strip():
+        try:
+            datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return value.strip()
+    return None
+
+
+async def _record_game_shared_experience(archive: dict) -> None:
+    """Keep the finished round as a shared-experience card (no model call).
+
+    Reached only when the archive itself was written, so the game memory
+    policy has already said yes: a disabled archive, or one a feature owns,
+    returns before the write above. The card is the archive's own
+    ``memory_summary`` (or, without one, the records the archive keeps) and
+    score under ``game:<game_type>:<session_id>``. Written once, right after
+    the archive: the round's exit submits its archive a single time, so a card
+    memory_server could not take then is not asked for again.
+    """
+    try:
+        from config.prompts.prompts_memory import (
+            EXPERIENCE_GAME_SCORE,
+            EXPERIENCE_GAME_TITLE,
+            get_experience_wording,
+        )
+        from utils.shared_experience_client import upsert_shared_experience
+
+        game_type = str(archive.get("game_type") or "").strip()
+        session_id = str(archive.get("session_id") or "").strip()
+        highlights = _normalize_game_archive_memory_highlights(archive.get("memory_highlights"))
+        summary = str(highlights.get("memory_summary") or highlights.get("state_carryback") or "").strip()
+        if not summary:
+            # No summary was selected (the highlight step failed, or the game
+            # reports none): the records the archive itself keeps still say
+            # what the round was.
+            records = highlights.get("important_records") or highlights.get("important_game_events") or []
+            summary = " ".join(str(item).strip() for item in records[:2] if str(item).strip())
+        score_text = _archive_score_text(archive)
+        if not game_type or not session_id or not (summary or score_text):
+            return
+        language = _archive_prompt_language(archive)
+        await upsert_shared_experience(
+            str(archive.get("lanlan_name") or ""),
+            key=f"game:{game_type}:{session_id}",
+            kind="game",
+            source="game_archive",
+            title=get_experience_wording(EXPERIENCE_GAME_TITLE, language).format(game=game_type),
+            status="completed",
+            summary=summary,
+            outcome=get_experience_wording(EXPERIENCE_GAME_SCORE, language).format(score=score_text) if score_text else "",
+            # When the round was played, not when the card happens to be written.
+            event_start_at=_archive_time_iso(archive.get("created_at")),
+            event_end_at=_archive_time_iso(archive.get("ended_at")),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "🎮 游戏共同经历写入失败: game=%s session=%s err=%s",
+            archive.get("game_type"), archive.get("session_id"), type(exc).__name__,
+        )

@@ -54,6 +54,7 @@ from nekopower.host.worktrees import (
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -232,6 +233,8 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> tuple[A
         return False
 
     host.task_agents.families._probe = nowhere
+    # (Asked of the user first, who says yes here: no rule makes a leader by itself.)
+    allow_leaders(host)
     hosts.append(host)
     return host, trees
 
@@ -617,7 +620,11 @@ async def test_a_commission_whose_worktree_is_gone_when_it_is_taken_up_again_get
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool", [("glob", {"pattern": "*.html"}), ("list_agents", {})], ids=["a file tool", "a tool nobody rules on"])
+@pytest.mark.parametrize(
+    "tool",
+    [("glob", {"pattern": "*.html"}), ("more_tools", {"tool": "list_agents", "arguments": {}})],
+    ids=["a file tool", "a tool nobody rules on"],
+)
 async def test_a_landing_waits_until_whoever_works_in_the_directory_is_between_two_steps(hosts, tmp_path, tool):
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
@@ -716,10 +723,14 @@ async def test_after_three_tries_the_changes_stay_in_the_worktree_and_the_user_d
     assert [(item["id"], item["state"], item["title"]) for item in listed] == [(tree.id, "unlanded", stuck.title)]
     # What this process made is not gone through as something an earlier one left.
     assert await host.task_agents.reconcile_trees() == {"removed": [], "kept": []}
-    # What the user is shown is in the language of the dialogue.
-    words = brain_texts.TREE_NOT_LANDED_TEXTS
-    assert set(words) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
-    assert len({frozenset(texts) for texts in words.values()}) == 1 and "猫爪" not in json.dumps(words, ensure_ascii=False)
+    # Frontend locales carry every treeNotLanded key in all 8 languages without legacy branding.
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    expected_keys = frozenset(brain_texts.TREE_NOT_LANDED_FALLBACK_EN)
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        words = bundle["agent"]["hudNotice"]["treeNotLanded"]
+        assert frozenset(words) == expected_keys, lang
+        assert "猫爪" not in json.dumps(words, ensure_ascii=False), lang
 
 
 async def test_the_user_has_a_worktree_landed_once_more_and_its_commission_is_done(hosts, tmp_path):
@@ -1171,6 +1182,38 @@ async def test_a_worktree_left_half_made_is_made_anew_when_its_commission_starts
     first = await host.ledger.get_session((await host.ledger.get(one.commission_id)).session_id)
     assert await host.task_agents._tree_to_work_in(commission, first, str(workdir), True) is None
 
+    project_file = host.space._paths().project_file("Shop site")
+    saved_settings = project_file.read_text(encoding="utf-8")
+    created = trees.creates
+    for invalid_settings in (
+        '{"pr_delivery":',
+        '[{"pr_delivery":{"remote":"origin"}}]',
+        json.dumps({**json.loads(saved_settings), "pr_delivery": {"remote": "--invalid"}}),
+    ):
+        project_file.write_text(invalid_settings, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="delivery settings cannot be read"):
+            await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
+        assert trees.creates == created and not await host.ledger.trees()
+    project = await host.space.get_project("Shop site")
+    assert project.workdir == str(workdir)
+    await host.space.describe_project("Shop site", "Updated description", by="user")
+    assert json.loads(project_file.read_text(encoding="utf-8"))["pr_delivery"] == {"remote": "--invalid"}
+    repaired = await host.space.set_project_pr_delivery("Shop site", None)
+    assert repaired.description == "Updated description" and repaired.invalid_pr_delivery is None
+    assert json.loads(project_file.read_text(encoding="utf-8")).get("pr_delivery") is None
+
+    project_file.write_text('{"description": "legacy",}', encoding="utf-8")
+    local_tree = await host.task_agents._tree_to_work_in(commission, kept, str(workdir), True)
+    assert local_tree is not None and not local_tree.pr_repository
+    await host.task_agents._remove_tree(local_tree)
+    project_file.write_text(saved_settings, encoding="utf-8")
+
+    stray_commission = dataclasses.replace(commission, project="stray:notes")
+    stray_session = dataclasses.replace(kept, project="stray:notes")
+    stray_tree = await host.task_agents._tree_to_work_in(stray_commission, stray_session, str(workdir), True)
+    assert stray_tree is not None and not stray_tree.pr_repository
+    await host.task_agents._remove_tree(stray_tree)
+
     # One left half made under another session's name (the commission went on to this one since),
     # where no other can be made: this session has none, and is not taken for one that works in one.
     await host.ledger.add_tree(
@@ -1348,8 +1391,8 @@ async def test_a_member_that_only_reads_gets_no_worktree_beside_another(hosts, t
     done = await wait_status(host, two.commission_id, "done")
 
     scout = await host.ledger.get_session(done.session_id)
-    # (Made as one that only reads, and on record as that.)
-    assert (scout.preset, scout.seat) == ("scout", "reads") and trees.made == [] and done.workdir == str(workdir)
+    # (Made as one that only reads: in the project's directory, where it is nobody to wait for.)
+    assert (scout.preset, scout.seat) == ("scout", "") and trees.made == [] and done.workdir == str(workdir)
     assert await _events(host, two.commission_id, "tree_not_made") == []
 
 
@@ -1377,14 +1420,25 @@ async def test_what_is_never_carried_over_stays_in_its_worktree_for_the_user(hos
     assert [item["skipped"] for item in landed] == ([list(left)] if merged == "some of it" else [])
     (kept,) = await _events(host, two.commission_id, "not_landed")
     assert (kept["reason"], kept["conflicts"], kept["path"]) == ("skipped", list(left), tree.workdir)
-    # What the user is shown says so in the language of the dialogue.
-    _told, shown = host.task_agents._landed_texts(
+    # Backend returns English fallback plus structured ui_notice; frontend locales cover all 8 languages.
+    _told, shown, ui_notice = host.task_agents._landed_texts(
         tree, "zh", [{"path": "links.txt", "status": "added", "added": 1, "deleted": 0}], 2, ["tools/x.py"], left
     )
-    assert shown.startswith("已合回项目目录：links.txt 等另外 2 个") and "其中在项目目录以外（仓库里别处）：tools/x.py" in shown
-    assert f"有文件没合回（太大，或者本身是一个仓库）：video.mp4, vendor/。它们留在：{tree.workdir}" in shown
-    assert set(brain_texts.TREE_LANDED_TEXTS) == set(brain_texts.TREE_NOT_LANDED_TEXTS)
-    assert len({frozenset(words) for words in brain_texts.TREE_LANDED_TEXTS.values()}) == 1
+    assert shown.startswith("Merged into the project folder: links.txt and 2 more")
+    assert "Of these, outside the project folder (elsewhere in its repository): tools/x.py" in shown
+    assert f"Not merged (too large, or a repository of their own): video.mp4, vendor/. They are kept in: {tree.workdir}" in shown
+    assert ui_notice and [p["key"] for p in ui_notice["parts"]] == [
+        "agent.hudNotice.treeLanded.landed",
+        "agent.hudNotice.treeLanded.outside",
+        "agent.hudNotice.treeLanded.skipped",
+    ]
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    expected_landed_keys = frozenset(brain_texts.TREE_LANDED_FALLBACK_EN)
+    expected_not_landed_keys = frozenset(brain_texts.TREE_NOT_LANDED_FALLBACK_EN)
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        assert frozenset(bundle["agent"]["hudNotice"]["treeLanded"]) == expected_landed_keys, lang
+        assert frozenset(bundle["agent"]["hudNotice"]["treeNotLanded"]) == expected_not_landed_keys, lang
 
     # Tried again at the user's word, what is left is still not carried over: it stays, until it is discarded.
     trees.results = [MergeResult("unchanged", skipped=("video.mp4",))]
@@ -1527,10 +1581,13 @@ async def test_a_session_that_was_its_own_before_it_became_a_projects_stays_wher
 
         # A worktree that holds work not landed keeps the project where it is; one left to the user does not.
         tree = await ledger.add_tree(id="abc", project="Reports", project_dir="p", path="t", workdir="t", state="unlanded")
-        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "discarding")
+        assert TREE_STATES == ("making", "active", "landing", "resolving", "held", "unlanded", "kept", "pr_open", "discarding")
         assert await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
-        assert (await ledger.update_tree(tree.id, state="kept", was=("unlanded",))).state == "kept"
+        await ledger.update_tree(tree.id, state="pr_open", pr_url="https://github.com/org/repo/pull/42")
+        assert await ledger.trees_pending("Reports")
+        assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is None
+        assert (await ledger.update_tree(tree.id, state="kept", was=("pr_open",))).state == "kept"
         assert await ledger.update_tree(tree.id, state="active", was=("unlanded",)) is None
         assert not await ledger.trees_pending("Reports")
         assert await ledger.move_project("Reports", str(tmp_path / "third"), moves=lambda _id, _workdir: True) is not None
@@ -1555,7 +1612,7 @@ async def test_the_board_and_the_timeline_tell_of_landings(hosts, tmp_path):
     card = cards[tree.session_id]
     assert card["state"] == "unlanded" and card["workdir"] == str(workdir)
     assert card["tree"] == {
-        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "rounds": 3, "checks": 0,
+        "id": tree.id, "path": tree.path, "workdir": tree.workdir, "state": "unlanded", "kind": "git", "rounds": 3, "checks": 0,
         "conflicts": ["links.txt"], "reason": "conflict", "project_dir": str(workdir), "commission_id": two.commission_id,
     }
     assert [other["tree"] for other in cards.values() if other["id"] != tree.session_id] == [None, None]
@@ -1693,6 +1750,33 @@ async def test_a_landing_that_waits_for_a_run_goes_by_how_the_commission_said_it
     assert landed == [second]
 
 
+async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
+    from nekopower.host.tree_work import REASON_FAILED, _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    first = _Done(
+        text="ready", reason="the task agent reported ready", delivery=None, sent=1,
+        pr_repository="github.com/example/project", pr_permit=lambda: True,
+    )
+    manager._dones["c1"] = first
+    session = types.SimpleNamespace(commission_id="c1", sent=2, idle=False)
+
+    assert manager._run_over_in_tree(session, {"text": "done with the added work"})
+    latest = manager._dones["c1"]
+    assert latest is not first
+    assert latest.pr_repository == first.pr_repository and latest.pr_permit is None
+    assert latest.run_over.is_set() and session.idle
+
+    async def retain(row, commission, done, reason, *, detail):
+        assert done is latest and reason == REASON_FAILED
+        assert detail == "the latest run did not request PR delivery again"
+        return "retained"
+
+    monkeypatch.setattr(manager, "_not_landed", retain)
+    assert await manager._land_as_task_pr(None, None, types.SimpleNamespace(id="c1"), latest) == "retained"
+
+
 def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any:
     """A step of a run that is over a while after it was told to stop: a second, or when ``gone`` is set."""
 
@@ -1709,21 +1793,53 @@ def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any
     return stubborn
 
 
+def _stops_without_waiting(host: Any) -> None:
+    """Have the session of a task agent another one started closed without waiting until its run is over.
+
+    As with a runtime that answers a close at once and ends the run in its own time (dsh's does):
+    whoever stopped the task agent goes on while it is still on its way out. (The in-process
+    runtime of these tests answers a close once the run is over.)
+    """
+    close = host.task_agents._close_session
+    closing: list[asyncio.Future[Any]] = []
+
+    async def close_session(session: Any) -> None:
+        commission = await host.ledger.get(session.commission_id)
+        if commission is None or commission.parent_id is None:
+            await close(session)
+        else:
+            closing.append(asyncio.ensure_future(close(session)))
+
+    host.task_agents._close_session = close_session
+
+
 async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_what_they_changed_is_merged(hosts, tmp_path):
-    hold = asyncio.Event()
-    helper = ScriptedLLM([[_slow_to_stop(hold), *_write("styles.css", "half")]])
+    hold, gone = asyncio.Event(), asyncio.Event()
+    # Its run is over once ``gone`` is set, not after a time: it is still on its way out when
+    # the one that stopped it says it is done, however long that one takes to say so.
+    helper = ScriptedLLM([[_slow_to_stop(hold, gone), *_write("styles.css", "half")]])
+    still_at_it: list[bool] = []
 
     async def until_it_works() -> None:
         await wait_until(lambda: len(helper.requests) >= 1, what="the task agent it started being at work")
+
+    async def as_it_says_it_is_done() -> None:
+        (child,) = await host.ledger.select(parent_id=two.commission_id)
+        still_at_it.append(host.task_agents._at_it(child.id))
+        gone.set()
 
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started, which is at work, and says then that it is done. (Said with
+            # that one at work, it would be refused.) That one's run is over a while after it was stopped.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            [as_it_says_it_is_done, *_report("links repaired")],
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     seen: dict[str, Any] = {}
     merge_back = trees.merge_back
 
@@ -1736,8 +1852,8 @@ async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_w
     trees.merge_back = merging
     host.release.set()
     await wait_status(host, two.commission_id, "done")
-    # Stopped as the commission said it is done, and out of the worktree before that was read.
-    assert seen == {"status": "cancelled", "at_it": False}
+    # Stopped, and still on its way out as the commission said it is done: out of the worktree before that was read.
+    assert still_at_it == [True] and seen == {"status": "cancelled", "at_it": False}
     hold.set()
 
 
@@ -2266,7 +2382,7 @@ async def test_a_worktree_is_not_the_users_to_decide_on_before_its_commission_is
     await wait_status(host, two.commission_id, "done")
 
 
-@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded"])
+@pytest.mark.parametrize("decision", ["landed", "clashes", "clashes where it was merely left", "discarded", "reviewing"])
 async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_commission_stuck_over_another(
     hosts, tmp_path, decision
 ):
@@ -2288,6 +2404,7 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
     second = await second_held()
 
     # The commission is stuck over the second one: what becomes of the first settles the first alone.
+    requests = 7
     if decision == "landed":
         assert (await host.land_worktree(first.id))["status"] == "landed" and (workdir / "links.txt").exists()
         assert await host.ledger.get_tree(first.id) is None
@@ -2307,10 +2424,24 @@ async def test_what_is_decided_on_a_worktree_the_user_kept_does_not_settle_a_com
         assert (answer["status"], answer["resolving"]) == ("conflict", False)
         left = await host.ledger.get_tree(first.id)
         assert (left.state, left.reason) == ("unlanded", "conflict")
+    elif decision == "reviewing":
+        old_pr = await host.ledger.update_tree(
+            first.id, state="pr_open", pr_repository="github.com/example/demo",
+            pr_url="https://github.com/example/demo/pull/10",
+        )
+        assert not await host.ledger.awaits_project_pr(two.commission_id)
+        members["broken links"].turns.extend([_write("third.txt", "in the second worktree"), _report("updated again")])
+        assert await host.tell(two.commission_id, "one more page")
+        await wait_until(lambda: (Path(second.workdir) / "third.txt").is_file(), what="work resuming in the second tree")
+        await wait_status(host, two.commission_id, "blocked")
+        assert await host.ledger.get_tree(first.id) == old_pr
+        assert (await host.ledger.get(two.commission_id)).workdir == second.workdir
+        second = await second_held()
+        requests = 9
     else:
         assert await host.discard_worktree(first.id) == {"removed": True}
     assert (await host.ledger.get(two.commission_id)).status == "blocked"
-    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == 7
+    assert await host.ledger.get_tree(second.id) == second and len(members["broken links"].requests) == requests
 
     # Landed, the second one does: the commission is done.
     assert (await host.land_worktree(second.id))["status"] == "landed"
@@ -2373,10 +2504,13 @@ async def test_what_a_member_changed_is_not_merged_while_a_task_agent_it_started
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
             _write("links.txt", "repaired"),
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started and says then that it is done; that one's run is not over by then.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            _report("links repaired"),
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     host.release.set()
     stuck = await wait_status(host, two.commission_id, "blocked")
 
@@ -2510,39 +2644,6 @@ async def test_a_project_that_cannot_be_given_another_directory_after_all_says_w
     with pytest.raises(ProjectBusy, match="tree_not_landed"):
         await host.set_project_workdir("Shop site", str(elsewhere))
     assert (await host.space.get_project("Shop site")).workdir == str(workdir)
-
-
-async def test_a_member_made_as_one_that_only_reads_is_on_record_as_that_with_its_session(hosts, tmp_path, monkeypatch):
-    host, trees, workdir, one, two, _members = await _two_members(hosts, tmp_path, second=[_report("links repaired")])
-    host.release.set()
-    await wait_status(host, one.commission_id, "done")
-    await wait_status(host, two.commission_id, "done")
-    manager = host.task_agents
-    answers = [False, True]
-    asked: list[str] = []
-
-    async def check(commission_id: str, _category: str, detail: Any = None) -> Any:
-        asked.append(detail["preset"])
-        return types.SimpleNamespace(allow=answers.pop(0), reason="")
-
-    monkeypatch.setattr(manager._permissions, "check", check)
-    commission = await host.ledger.get(two.commission_id)
-    # One made as a writer, which the user was asked about then (or made before such a record was kept): not asked about.
-    await manager._ask_about_member(commission, await _session_of(host, one.commission_id))
-    assert asked == []
-    # One made as a reader, with nothing else on record of it (the hand-over that made it was cut off): asked about.
-    made = await host.ledger.create_session(
-        name="Shop site/scout", lanlan_name="Lan", kind="line", project="Shop site", workdir=str(workdir),
-        preset="scout", duty="looks things up", seat="reads",
-    )
-    with pytest.raises(RuntimeError, match="did not allow"):
-        await manager._ask_about_member(commission, made)
-    # Refused, it is still one that only reads: asked about again with the next commission, and not after it was allowed.
-    assert (await host.ledger.get_session(made.id)).seat == "reads"
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"] and (await host.ledger.get_session(made.id)).seat == ""
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"]
 
 
 async def test_conflict_markers_are_not_told_of_under_a_run_that_began_meanwhile(hosts, tmp_path, monkeypatch):

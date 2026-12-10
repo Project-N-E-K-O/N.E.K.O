@@ -21,8 +21,7 @@ import asyncio
 from copy import deepcopy
 import hashlib
 import json
-
-
+import math
 import os
 
 
@@ -60,6 +59,17 @@ def _next_text_revision(entry: dict) -> int:
         return int(entry.get('text_revision') or 0) + 1
     except (TypeError, ValueError):
         return 1
+
+
+def _coerce_finite_float(raw, default: float = 0.0) -> float:
+    """Coerce ``raw`` to a finite float, rejecting booleans and NaN/Inf."""
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return value if math.isfinite(value) else default
 
 class FactsMixin:
     @staticmethod
@@ -187,9 +197,8 @@ class FactsMixin:
     ) -> tuple[str | None, str | None]:
         """Returns (rejection_code, conflicting_text) or (None, None) if OK.
 
-        redact_text=True for scoped (group/participant) input: that content
-        is deliberately kept out of the ordinary Memory log, so the
-        rejection line records lengths instead of excerpts."""
+        Rejection logs record text lengths rather than raw excerpts for both
+        private and scoped entries (``redact_text`` marks scoped log prefix)."""
         for existing in section_facts:
             if is_permanently_suppressed(existing):
                 # A retired entry must not absorb a new fact through a
@@ -203,19 +212,12 @@ class FactsMixin:
                 is_card = False
             if self._texts_may_contradict(old_text, text, stop_names=stop_names):
                 if is_card:
-                    if redact_text:
-                        # Scoped input bodies stay out of ordinary Memory logs, matching scoped
-                        # extraction/persistence redaction rules; record lengths only.
-                        logger.info(
-                            f"[Persona] {name}: scoped/常驻区新条目与角色卡矛盾，"
-                            f"无条件拒绝: card_len={len(old_text)} "
-                            f"new_len={len(text)}"
-                        )
-                    else:
-                        logger.info(
-                            f"[Persona] {name}: 新条目与角色卡矛盾，无条件拒绝: "
-                            f"card=\"{old_text[:40]}\" vs new=\"{text[:40]}\""
-                        )
+                    scope_prefix = "scoped/常驻区" if redact_text else ""
+                    logger.info(
+                        f"[Persona] {name}: {scope_prefix}新条目与角色卡矛盾，"
+                        f"无条件拒绝: card_len={len(old_text)} "
+                        f"new_len={len(text)}"
+                    )
                     return self.FACT_REJECTED_CARD, old_text
                 return self.FACT_QUEUED_CORRECTION, old_text
         return None, None
@@ -223,6 +225,7 @@ class FactsMixin:
     def _build_fact_entry(
         self, text: str, source: str, source_id: str | None, *, subject=None,
         speaker_provenance: dict | None = None,
+        initial_evidence: dict | None = None,
     ) -> dict:
         entry = self._normalize_entry(text)
         # Include isolation domains in scoped entry IDs: identical same-section/same-second text in different scopes otherwise collides,
@@ -239,6 +242,37 @@ class FactsMixin:
         entry['source_id'] = source_id
         if subject is not None:
             entry.update(subject.as_entry_fields())
+        if isinstance(initial_evidence, dict):
+            from config import EVIDENCE_REINFORCEMENT_CAP
+
+            now_iso = datetime.now().isoformat()
+            rein = min(
+                _coerce_finite_float(initial_evidence.get('reinforcement'), 0.0),
+                float(EVIDENCE_REINFORCEMENT_CAP),
+            )
+            disp = max(
+                _coerce_finite_float(initial_evidence.get('disputation'), 0.0),
+                0.0,
+            )
+            rein_ts = initial_evidence.get('rein_last_signal_at')
+            if rein != 0.0 and not (isinstance(rein_ts, str) and rein_ts):
+                rein_ts = now_iso
+            disp_ts = initial_evidence.get('disp_last_signal_at')
+            if disp > 0.0 and not (isinstance(disp_ts, str) and disp_ts):
+                disp_ts = now_iso
+            entry['reinforcement'] = rein
+            entry['disputation'] = disp
+            entry['rein_last_signal_at'] = rein_ts if rein != 0.0 else None
+            entry['disp_last_signal_at'] = disp_ts if disp > 0.0 else None
+            raw_count = initial_evidence.get('user_fact_reinforce_count', 0)
+            try:
+                rein_count = (
+                    0 if isinstance(raw_count, bool)
+                    else max(0, int(raw_count or 0))
+                )
+            except (TypeError, ValueError):
+                rein_count = 0
+            entry['user_fact_reinforce_count'] = rein_count
         if speaker_provenance:
             if source.startswith('reflection'):
                 from memory.temporal import explicit_event_window
@@ -273,7 +307,8 @@ class FactsMixin:
 
     def add_fact(self, name: str, text: str, entity: str = 'master',
                  source: str = 'manual', source_id: str | None = None,
-                 subject=None, speaker_provenance: dict | None = None) -> str:
+                 subject=None, speaker_provenance: dict | None = None,
+                 initial_evidence: dict | None = None) -> str:
         """Add a confirmed fact to persona. Checks for contradictions first.
 
         Args:
@@ -336,12 +371,16 @@ class FactsMixin:
                     if isinstance(e, dict) and e.get('text') == old_text
                 ), None),
                 new_speaker_provenance=speaker_provenance,
+                new_source=source,
+                new_source_id=source_id,
+                new_initial_evidence=initial_evidence,
             )
             return self.FACT_QUEUED_CORRECTION
 
         section_facts.append(self._build_fact_entry(
             text, source, source_id, subject=memory_subject,
             speaker_provenance=speaker_provenance,
+            initial_evidence=initial_evidence,
         ))
         self.save_persona(name, persona)
         return self.FACT_ADDED
@@ -350,7 +389,8 @@ class FactsMixin:
                         source: str = 'manual', source_id: str | None = None,
                         subject=None,
                         speaker_provenance: dict | None = None,
-                        fact_source_counts: dict | None = None) -> str:
+                        fact_source_counts: dict | None = None,
+                        initial_evidence: dict | None = None) -> str:
         """P2.a.2: character-level asyncio.Lock serializes add_fact /
         resolve_corrections / record_mentions, preventing persona.json write races.
 
@@ -412,12 +452,16 @@ class FactsMixin:
                         if isinstance(e, dict) and e.get('text') == old_text
                     ), None),
                     new_speaker_provenance=speaker_provenance,
+                    new_source=source,
+                    new_source_id=source_id,
+                    new_initial_evidence=initial_evidence,
                 )
                 return self.FACT_QUEUED_CORRECTION
 
             entry = self._build_fact_entry(
                 text, source, source_id, subject=memory_subject,
                 speaker_provenance=speaker_provenance,
+                initial_evidence=initial_evidence,
             )
             if isinstance(fact_source_counts, dict):
                 entry['fact_source_counts'] = dict(fact_source_counts)
@@ -702,6 +746,8 @@ class FactsMixin:
         suppressed (merging into a retired entry would hide the reflection
         with it, and the caller would still mark it merged).
         """
+        from config import EVIDENCE_REINFORCEMENT_CAP
+        from memory.evidence import effective_disputation
         from memory.event_log import (
             EVT_PERSONA_ENTRY_UPDATED,
             EVT_PERSONA_EVIDENCE_UPDATED,
@@ -737,11 +783,77 @@ class FactsMixin:
             # Compute merged evidence UNDER THE LOCK against the
             # currently-locked target entry — see "Evidence aggregation"
             # block in docstring for the rollback hazard this prevents.
-            merged_reinforcement, merged_disputation = (
+            now = datetime.now()
+            now_iso = now.isoformat()
+            ref_ev = reflection_evidence or {}
+            merged_reinforcement, _ = (
                 ReflectionEngine._compute_merged_evidence(
-                    target_entry, reflection_evidence or {},
+                    target_entry, ref_ev,
                 )
             )
+            merged_reinforcement = min(
+                merged_reinforcement, float(EVIDENCE_REINFORCEMENT_CAP),
+            )
+            merged_rein_ts = (
+                now_iso
+                if merged_reinforcement != 0.0
+                else (
+                    target_entry.get('rein_last_signal_at')
+                    or ref_ev.get('rein_last_signal_at')
+                )
+            )
+
+            # Never stamp `now_iso` onto a decayed target disputation when the
+            # absorbed reflection brings no fresh disputation — doing so would
+            # resurrect old counter-evidence back to full strength. When both
+            # sides carry disputation, keep the side with higher decayed
+            # effective strength along with its own clock.
+            target_disp = max(
+                _coerce_finite_float(target_entry.get('disputation'), 0.0), 0.0,
+            )
+            ref_disp = max(
+                _coerce_finite_float(ref_ev.get('disputation'), 0.0), 0.0,
+            )
+            if target_disp == 0.0 and ref_disp == 0.0:
+                merged_disputation = 0.0
+                merged_disp_ts = target_entry.get('disp_last_signal_at')
+            elif ref_disp == 0.0:
+                merged_disputation = target_disp
+                target_disp_ts = target_entry.get('disp_last_signal_at')
+                merged_disp_ts = (
+                    target_disp_ts
+                    if isinstance(target_disp_ts, str) and target_disp_ts
+                    else now_iso
+                )
+            elif target_disp == 0.0:
+                merged_disputation = ref_disp
+                ref_disp_ts = ref_ev.get('disp_last_signal_at')
+                merged_disp_ts = (
+                    ref_disp_ts
+                    if isinstance(ref_disp_ts, str) and ref_disp_ts
+                    else now_iso
+                )
+            else:
+                eff_target = effective_disputation(target_entry, now)
+                eff_ref = effective_disputation(ref_ev, now)
+                if eff_ref > eff_target or (
+                    eff_ref == eff_target and ref_disp > target_disp
+                ):
+                    merged_disputation = ref_disp
+                    ref_disp_ts = ref_ev.get('disp_last_signal_at')
+                    merged_disp_ts = (
+                        ref_disp_ts
+                        if isinstance(ref_disp_ts, str) and ref_disp_ts
+                        else now_iso
+                    )
+                else:
+                    merged_disputation = target_disp
+                    target_disp_ts = target_entry.get('disp_last_signal_at')
+                    merged_disp_ts = (
+                        target_disp_ts
+                        if isinstance(target_disp_ts, str) and target_disp_ts
+                        else now_iso
+                    )
 
             # Normalize the id we put in event payloads + log lines to the
             # canonical bare form stored on disk. `_find_entry_with_section`
@@ -843,7 +955,6 @@ class FactsMixin:
                 if rid not in new_merged_from:
                     new_merged_from.append(rid)
 
-            now_iso = datetime.now().isoformat()
             new_text_sha = hashlib.sha256(
                 (merged_text or '').encode('utf-8'),
             ).hexdigest()
@@ -863,16 +974,11 @@ class FactsMixin:
                 'text_revision': _next_text_revision(target_entry),
                 'reinforcement': float(merged_reinforcement),
                 'disputation': float(merged_disputation),
-                # Both clocks bumped — the merge IS a fresh signal on this
-                # entry from both sides (rein from the absorbed reflection's
-                # confirmations and disp likewise). RFC section 3.1.1 resets only the touched
-                # side for ordinary aapply_signal, but merge is a
-                # special case: target evidence values are RECOMPUTED from
-                # both contributors via _compute_merged_evidence (max), so
-                # both timestamps reflect the moment that recomputation
-                # happened — semantic-clean, no half-stale clock.
-                'rein_last_signal_at': now_iso,
-                'disp_last_signal_at': now_iso,
+                # Refresh reinforcement clock when positive reinforcement is
+                # carried, while preserving the winning disputation side's
+                # decay clock so merging never resurrects decayed counter-evidence.
+                'rein_last_signal_at': merged_rein_ts,
+                'disp_last_signal_at': merged_disp_ts,
                 # sub_zero_days reset to 0 — the merge brought new positive
                 # signal; archive countdown should restart.
                 'sub_zero_days': 0,
@@ -892,8 +998,8 @@ class FactsMixin:
                 'entry_id': canonical_entry_id,
                 'reinforcement': float(merged_reinforcement),
                 'disputation': float(merged_disputation),
-                'rein_last_signal_at': now_iso,
-                'disp_last_signal_at': now_iso,
+                'rein_last_signal_at': merged_rein_ts,
+                'disp_last_signal_at': merged_disp_ts,
                 'sub_zero_days': 0,
                 'user_fact_reinforce_count':
                     int(target_entry.get('user_fact_reinforce_count', 0) or 0),
@@ -927,8 +1033,8 @@ class FactsMixin:
                 target_entry['text_revision'] = entry_payload['text_revision']
                 target_entry['reinforcement'] = float(merged_reinforcement)
                 target_entry['disputation'] = float(merged_disputation)
-                target_entry['rein_last_signal_at'] = now_iso
-                target_entry['disp_last_signal_at'] = now_iso
+                target_entry['rein_last_signal_at'] = merged_rein_ts
+                target_entry['disp_last_signal_at'] = merged_disp_ts
                 target_entry['sub_zero_days'] = 0
                 target_entry['merged_from_ids'] = new_merged_from
                 if merged_provenance is not None:
@@ -1080,9 +1186,11 @@ class FactsMixin:
 
         When ``skip_pinned=True`` (used by automatic archive sweep), also skips
         entries marked ``user_pinned`` under the persona lock so concurrent pin
-        actions are never overwritten by an in-flight sweep.
+        actions are never overwritten by an in-flight sweep. Permanently
+        suppressed tombstones are always skipped under the lock as well.
 
-        Returns True if archived; False if not found / protected / skipped.
+        Returns True if archived; False if not found / protected / permanently
+        suppressed / skipped.
         """
         from memory.archive_shards import aappend_to_shard, apick_today_shard_path
         from memory.event_log import EVT_PERSONA_FACT_ADDED
@@ -1109,10 +1217,14 @@ class FactsMixin:
                     f"entry_id={entry_id}"
                 )
                 return False
-            if entry.get('protected') or (skip_pinned and entry.get('user_pinned')):
+            if (
+                entry.get('protected')
+                or is_permanently_suppressed(entry)
+                or (skip_pinned and entry.get('user_pinned'))
+            ):
                 logger.debug(
-                    f"[Persona] {name}: aarchive_persona_entry 跳过 protected/pinned "
-                    f"entry_id={entry_id}"
+                    f"[Persona] {name}: aarchive_persona_entry 跳过 "
+                    f"protected/permanently_suppressed/pinned entry_id={entry_id}"
                 )
                 return False
 
@@ -1769,14 +1881,38 @@ class FactsMixin:
                     ]
                     removed_entries = len(entries) - len(kept)
                     entries[:] = kept
+                    handled_cids = section.get('_handled_correction_ids')
+                    if isinstance(handled_cids, dict) and memory_subject.scope in handled_cids:
+                        handled_cids.pop(memory_subject.scope, None)
+                        if not handled_cids:
+                            section.pop('_handled_correction_ids', None)
+                        section_metadata_changed = True
                     section_subject = persona_subject_from_section(
                         section_key, section,
                     )
                     if not section.get('facts'):
+                        has_other_handled = bool(
+                            isinstance(section.get('_handled_correction_ids'), dict)
+                            and section['_handled_correction_ids']
+                        )
                         if (
                             section_subject is not None
                             and section_subject.key == memory_subject.key
                             and section_subject.scope == memory_subject.scope
+                        ):
+                            if not has_other_handled:
+                                persona.pop(section_key, None)
+                                section_dropped = True
+                            else:
+                                for field in memory_subject.as_entry_fields():
+                                    section.pop(field, None)
+                                section.pop('display_name', None)
+                                section_metadata_changed = True
+                        elif (
+                            section_subject is None
+                            and section_metadata_changed
+                            and not has_other_handled
+                            and not section.get('display_name')
                         ):
                             persona.pop(section_key, None)
                             section_dropped = True

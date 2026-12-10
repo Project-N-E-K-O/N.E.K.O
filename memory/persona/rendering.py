@@ -30,6 +30,7 @@ from config import (
     PERSONA_RENDER_PROTECTED_MAX_ENTRIES,
     PERSONA_RENDER_SUPPRESSED_MAX_ENTRIES,
     REFLECTION_RENDER_MAX_TOKENS,
+    SCOPED_NOTES_RENDER_MAX_TOKENS,
     SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
     SCOPED_RENDER_SUBJECT_MIN_TOKENS,
     SCOPED_RENDER_TOTAL_MAX_TOKENS,
@@ -43,7 +44,7 @@ from memory.introspection import (
     is_permanently_suppressed,
     retirement_blocks_restatement,
 )
-from memory.temporal import _parse_iso_safe, to_naive_local
+from memory.temporal import _parse_iso_safe, is_past_for_render, to_naive_local
 
 from ._shared import logger
 
@@ -110,6 +111,8 @@ class _RenderPrep(NamedTuple):
     suppressed_text_set: set
     subject_slots: tuple
     marker_aliases: dict = {}
+    pending_reflection_ids: frozenset[int] = frozenset()
+    scoped_notes: tuple = ()
 
 class RenderingMixin:
     @staticmethod
@@ -122,6 +125,7 @@ class RenderingMixin:
         """Return a shallow, scope-authorized persona view for rendering."""
         from memory.scopes import (
             SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
             normalize_subjects,
             persona_subject_from_section,
             subject_from_entry,
@@ -141,7 +145,22 @@ class RenderingMixin:
                     # legacy-private; fail closed so corrupt metadata cannot leak.
                     continue
                 if include_legacy_private:
-                    view[section_key] = section
+                    facts = section.get('facts')
+                    if isinstance(facts, list):
+                        legacy_facts = [
+                            entry for entry in facts
+                            if isinstance(entry, str)
+                            or (isinstance(entry, dict) and is_legacy_private_entry(entry))
+                        ]
+                        filtered = dict(section)
+                        filtered['facts'] = legacy_facts
+                        view[section_key] = filtered
+                    elif 'facts' not in section:
+                        view[section_key] = section
+                    else:
+                        filtered = dict(section)
+                        filtered['facts'] = []
+                        view[section_key] = filtered
                 continue
             # Authorize entries individually, not whole sections by metadata: section keys contain
             # kind:subject_id without scope. Same kind/ID under distinct custom scopes
@@ -178,7 +197,12 @@ class RenderingMixin:
                     filtered.pop('display_name', None)
                 view[section_key] = filtered
             elif (scoped_subject.key, scoped_subject.scope) in allowed_keys:
-                view[section_key] = section
+                if 'facts' not in section:
+                    view[section_key] = section
+                else:
+                    filtered = dict(section)
+                    filtered['facts'] = []
+                    view[section_key] = filtered
         return view
 
     @staticmethod
@@ -363,14 +387,68 @@ class RenderingMixin:
         entry['embedding_text_sha256'] = None
         entry['embedding_model_id'] = None
 
+    _RECENCY_FIELDS = (
+        'rein_last_signal_at',
+        'updated_at',
+        'confirmed_at',
+        'created_at',
+        'added_at',
+    )
+
+    @classmethod
+    def _entry_recency_key(cls, entry: dict) -> datetime:
+        """Latest parseable activity timestamp for deterministic score tie-breaking."""
+        if not isinstance(entry, dict):
+            return datetime.min
+        latest = datetime.min
+        for field in cls._RECENCY_FIELDS:
+            parsed = to_naive_local(_parse_iso_safe(entry.get(field)))
+            if parsed is not None and parsed > latest:
+                latest = parsed
+        return latest
+
     @staticmethod
-    def _score_trim_sort(entries: list, now: datetime) -> list:
-        """The (evidence_score, importance) DESC ordering both twins use."""
+    def _is_past_reflection(
+        entry: dict,
+        now: datetime,
+        pending_ids: frozenset[int] | set[int] | None = None,
+    ) -> bool:
+        """Return whether a reflection renders into the stale past block."""
+        if not isinstance(entry, dict):
+            return False
+        if entry.get('status') == 'pending':
+            return False
+        if pending_ids and id(entry) in pending_ids:
+            return False
+        return is_past_for_render(entry, now=now)
+
+    @classmethod
+    def _score_trim_sort(
+        cls,
+        entries: list,
+        now: datetime,
+        *,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
+    ) -> list:
+        """Sort entries by (fresh-first if enabled, evidence_score, importance, recency) DESC."""
+        if prioritize_fresh_reflections:
+            return sorted(
+                entries,
+                key=lambda e: (
+                    0 if cls._is_past_reflection(e, now, pending_reflection_ids) else 1,
+                    evidence_score(e, now),
+                    float(e.get('importance', 0) or 0),
+                    cls._entry_recency_key(e),
+                ),
+                reverse=True,
+            )
         return sorted(
             entries,
             key=lambda e: (
                 evidence_score(e, now),
                 float(e.get('importance', 0) or 0),
+                cls._entry_recency_key(e),
             ),
             reverse=True,
         )
@@ -380,6 +458,8 @@ class RenderingMixin:
         cls, entries: list, budget: int, now: datetime,
         *, cache_writeback: bool = True, per_entry_overhead: int = 0,
         gate_budget: int | None = None,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
     ) -> tuple[list, int]:
         """Sync score-trim: sort by (evidence_score, importance) DESC, keep
         entries whose accumulated cost stays within `budget`.
@@ -429,7 +509,12 @@ class RenderingMixin:
         kept = []
         text_total = 0
         rendered_total = 0
-        for e in cls._score_trim_sort(entries, now):
+        for e in cls._score_trim_sort(
+            entries,
+            now,
+            prioritize_fresh_reflections=prioritize_fresh_reflections,
+            pending_reflection_ids=pending_reflection_ids,
+        ):
             text_cost = cls._get_cached_token_count(
                 e, writeback=cache_writeback,
             )
@@ -448,6 +533,8 @@ class RenderingMixin:
         cls, entries: list, budget: int, now: datetime,
         *, cache_writeback: bool = True, per_entry_overhead: int = 0,
         gate_budget: int | None = None,
+        prioritize_fresh_reflections: bool = False,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
     ) -> tuple[list, int]:
         """Async twin of `_score_trim_entries`. Identical math; the only
         difference is `acount_tokens` (worker-thread tiktoken). See the
@@ -456,7 +543,12 @@ class RenderingMixin:
         kept = []
         text_total = 0
         rendered_total = 0
-        for e in cls._score_trim_sort(entries, now):
+        for e in cls._score_trim_sort(
+            entries,
+            now,
+            prioritize_fresh_reflections=prioritize_fresh_reflections,
+            pending_reflection_ids=pending_reflection_ids,
+        ):
             text_cost = await cls._aget_cached_token_count(
                 e, writeback=cache_writeback,
             )
@@ -494,7 +586,10 @@ class RenderingMixin:
         for entity_key, section in persona.items():
             if not isinstance(section, dict):
                 continue
-            for entry in section.get('facts', []):
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
+            for entry in facts:
                 if not isinstance(entry, dict):
                     # Pre-PR-1 schema sometimes stored facts as bare
                     # strings; the legacy render path used to emit them.
@@ -670,16 +765,40 @@ class RenderingMixin:
         (``_suppressed_text_set``). The render, the pre-synthesis dedup pool
         and promotion all ask this one predicate.
         """
-        from memory.scopes import subject_from_entry
+        from memory.scopes import (
+            SCOPED_PERSONA_PREFIX,
+            is_legacy_private_entry,
+            subject_from_entry,
+        )
 
-        def _subject(entry: dict):
+        _LEGACY_PRIVATE = object()
+
+        def _subject(entry: dict, *, allow_legacy: bool = True):
+            if not isinstance(entry, dict):
+                return None
             subject = subject_from_entry(entry)
-            return None if subject is None else (subject.scope, subject.key)
+            if subject is not None:
+                return (subject.scope, subject.key)
+            if allow_legacy and is_legacy_private_entry(entry):
+                return _LEGACY_PRIVATE
+            return None
 
         retired_by_subject: dict = {}
-        for entry in self._collect_all_entries(persona):
-            if isinstance(entry, dict) and is_permanently_suppressed(entry):
-                retired_by_subject.setdefault(_subject(entry), []).append(entry)
+        for section_key, section in (persona or {}).items():
+            if not isinstance(section, dict):
+                continue
+            facts = section.get('facts')
+            if not isinstance(facts, list):
+                continue
+            in_scoped_section = (
+                isinstance(section_key, str)
+                and section_key.startswith(SCOPED_PERSONA_PREFIX)
+            )
+            for entry in facts:
+                if isinstance(entry, dict) and is_permanently_suppressed(entry):
+                    bucket = _subject(entry, allow_legacy=not in_scoped_section)
+                    if bucket is not None:
+                        retired_by_subject.setdefault(bucket, []).append(entry)
         rules = {
             subject: (
                 {e.get('text', '') for e in entries if retirement_blocks_restatement(e)},
@@ -689,7 +808,10 @@ class RenderingMixin:
         }
 
         def hides(reflection: dict) -> bool:
-            rule = rules.get(_subject(reflection))
+            bucket = _subject(reflection)
+            if bucket is None:
+                return False
+            rule = rules.get(bucket)
             if rule is None:
                 return False
             wording, cutoffs = rule
@@ -727,6 +849,8 @@ class RenderingMixin:
         skipped: set | None = None,
         marker_aliases: dict | None = None,
         annotator=None,
+        now: datetime | None = None,
+        trimmed_notes: list[dict] | None = None,
     ) -> str:
         """Phase 3 (RFC §3.6.2): emit markdown sections in stable order.
 
@@ -743,14 +867,20 @@ class RenderingMixin:
         if annotator is not None:
             annotator.bind_persona(persona)
 
-        def _tag(kind: str, entry: dict) -> str:
-            return annotator.tag(kind, entry) if annotator is not None else ""
+        def _tag(kind: str, entry: dict, *, dated: bool = True) -> str:
+            return annotator.tag(kind, entry, dated=dated) if annotator is not None else ""
 
-        master_name = name_mapping.get('human', '主人')
         ai_name = name
-        from config.prompts.prompts_memory import get_persona_section_header
+        from config.prompts.prompts_memory import (
+            get_neutral_human_label,
+            get_persona_section_header,
+        )
         from utils.language_utils import get_global_language_full
         render_lang = get_global_language_full()
+        master_name = (
+            str((name_mapping or {}).get('human') or '').strip()
+            or get_neutral_human_label(render_lang)
+        )
         _headers = {
             section: get_persona_section_header(
                 section,
@@ -824,7 +954,7 @@ class RenderingMixin:
             is_past_for_render as _is_past,
             time_since_label as _time_label,
         )
-        now_for_past = datetime.now()
+        now_for_past = now if now is not None else datetime.now()
         active_confirmed: list[dict] = []
         past_confirmed: list[dict] = []
         for r in trimmed_confirmed_reflections:
@@ -850,6 +980,24 @@ class RenderingMixin:
             return [
                 f"- {_tag(KIND_REFLECTION, r)}{r.get('text', '')}"
                 for r in scoped_impressions.pop(marker, ())
+            ]
+
+        scoped_notes_map: dict = defaultdict(list)
+        for note_entry in (trimmed_notes or ()):
+            if not isinstance(note_entry, dict) or not note_entry.get('text'):
+                continue
+            note_subject = subject_from_entry(note_entry)
+            if note_subject is None:
+                continue
+            scoped_notes_map[
+                self._subject_bucket_marker(note_subject, marker_aliases)
+            ].append(note_entry)
+
+        def _note_lines(marker) -> list[str]:
+            return [
+                f"- {n.get('text', '')}"
+                for n in scoped_notes_map.pop(marker, ())
+                if str(n.get('text') or '').strip()
             ]
 
         # Fold sections that belong to the same PARTICIPANT into one heading.
@@ -897,9 +1045,9 @@ class RenderingMixin:
                     primary_key, section_meta,
                 ) if isinstance(section_meta, dict) else None
                 if section_subject is not None:
-                    lines.extend(_impression_lines(
-                        self._subject_bucket_marker(section_subject, marker_aliases)
-                    ))
+                    sec_marker = self._subject_bucket_marker(section_subject, marker_aliases)
+                    lines.extend(_impression_lines(sec_marker))
+                    lines.extend(_note_lines(sec_marker))
                 if subject_kind in (
                     'group_chat', 'participant', 'group_participant',
                 ):
@@ -934,6 +1082,22 @@ class RenderingMixin:
             # the impressions themselves were written under.
             subject = self._subject_of_marker(marker) or subject_from_entry(impressions[0])
             lines = _impression_lines(marker)
+            lines.extend(_note_lines(marker))
+            if not lines or subject is None:
+                continue
+            from config.prompts.prompts_memory import (
+                get_scoped_persona_section_header,
+            )
+            header = get_scoped_persona_section_header(
+                subject.kind, subject.subject_id, render_lang,
+            )
+            sections.append(f"### {header}\n" + "\n".join(lines))
+
+        # Subjects that only have live unabsorbed messenger notes (no persona or
+        # synthesized reflection yet) still get their own heading immediately.
+        for marker, notes in list(scoped_notes_map.items()):
+            subject = self._subject_of_marker(marker) or subject_from_entry(notes[0])
+            lines = _note_lines(marker)
             if not lines or subject is None:
                 continue
             from config.prompts.prompts_memory import (
@@ -996,7 +1160,8 @@ class RenderingMixin:
                 )
                 label = _time_label(anchor, now=now_for_past, lang=lang)
                 prefix = f"[{label}] " if label else ""
-                past_lines.append(f"- {_tag(KIND_REFLECTION, r)}{prefix}{r.get('text', '')}")
+                # A line with its own "N days ago" label gets no second date in the review.
+                past_lines.append(f"- {_tag(KIND_REFLECTION, r, dated=not prefix)}{prefix}{r.get('text', '')}")
             sections.append(
                 render_past_memory_block(
                     lang=lang,
@@ -1263,8 +1428,14 @@ class RenderingMixin:
                     )
 
     @classmethod
-    def _sort_kept_reflections(cls, kept: list, now: datetime) -> list:
-        """Restore the global `(evidence_score, importance)` DESC order the
+    def _sort_kept_reflections(
+        cls,
+        kept: list,
+        now: datetime,
+        *,
+        pending_reflection_ids: frozenset[int] | set[int] | None = None,
+    ) -> list:
+        """Restore the global fresh-first `(evidence_score, importance, recency)` DESC order the
         reflection sections are read in.
 
         Per-subject allocation hands back one trimmed list per slot and the
@@ -1283,20 +1454,23 @@ class RenderingMixin:
         The legacy path never needed this — it trims one global pool and
         comes out sorted already.
         """
-        return cls._score_trim_sort(kept, now)
+        return cls._score_trim_sort(
+            kept,
+            now,
+            prioritize_fresh_reflections=True,
+            pending_reflection_ids=pending_reflection_ids,
+        )
 
     @classmethod
     def _trim_scoped_by_subject(
         cls, prep: _RenderPrep, now: datetime,
-    ) -> tuple[list, list, set]:
+    ) -> tuple[list, list, list, set]:
         """Sync per-subject allocation under the overall scoped gate.
 
         Each subject gets its own `PERSONA_RENDER_MAX_TOKENS` /
-        `REFLECTION_RENDER_MAX_TOKENS` instead of every subject in the
-        render fighting over one shared pair, and the sum is held down by
-        `SCOPED_RENDER_TOTAL_MAX_TOKENS`. Whatever a subject leaves unspent
-        rolls forward to the next one, in the caller's order — no subject
-        kind gets a reserved slice or otherwise jumps the queue.
+        `REFLECTION_RENDER_MAX_TOKENS` / `SCOPED_NOTES_RENDER_MAX_TOKENS`
+        instead of every subject in the render fighting over one shared pool,
+        and the sum is held down by `SCOPED_RENDER_TOTAL_MAX_TOKENS`.
         """
         aliases = prep.marker_aliases
         persona_buckets = cls._bucket_entries_by_subject(
@@ -1305,26 +1479,23 @@ class RenderingMixin:
         reflection_buckets = cls._bucket_entries_by_subject(
             prep.reflections, aliases,
         )
+        note_buckets = cls._bucket_entries_by_subject(
+            prep.scoped_notes, aliases,
+        )
         kept_persona: list = []
         kept_reflections: list = []
+        kept_notes: list = []
         skipped: set = set()
         remaining = SCOPED_RENDER_TOTAL_MAX_TOKENS
         for subject in prep.subject_slots:
             marker = cls._subject_bucket_marker(subject, aliases)
-            # Pure caller order: whatever the gate still holds, in the
-            # order the caller listed. A subject that wants priority is
-            # listed earlier — that is the whole contract, and it is the
-            # one every caller already follows (group first). An earlier
-            # attempt gave group subjects a reserved slice so they could
-            # outrank members ahead of them; it was dead code for every
-            # shipped and planned caller and each of its interactions
-            # (multiple groups, empty groups, exempt-only groups, unspent
-            # slices flowing to later slots) was its own way to invert the
-            # order it was meant to protect. Deleted rather than patched
-            # a sixth time.
             available = max(0, remaining)
             if available < SCOPED_RENDER_SUBJECT_MIN_TOKENS:
-                if persona_buckets.get(marker) or reflection_buckets.get(marker):
+                if (
+                    persona_buckets.get(marker)
+                    or reflection_buckets.get(marker)
+                    or note_buckets.get(marker)
+                ):
                     # Has budgeted content it cannot afford → drop it whole,
                     # exempt sections included, rather than emit a fragment.
                     cls._log_skipped_subject(subject, available)
@@ -1338,9 +1509,6 @@ class RenderingMixin:
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
             )
-            # Both counters move by the CHARGED cost. Subtracting only the
-            # text from `available` would let the reflection pool spend
-            # tokens the gate has already run out of.
             remaining -= persona_used
             available = max(0, available - persona_used)
             reflection_kept, reflection_used = cls._score_trim_entries(
@@ -1349,20 +1517,41 @@ class RenderingMixin:
                 cache_writeback=False,
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
             remaining -= reflection_used
+            available = max(0, available - reflection_used)
+            notes_kept, notes_used = cls._score_trim_entries(
+                note_buckets.get(marker, ()),
+                SCOPED_NOTES_RENDER_MAX_TOKENS, now,
+                cache_writeback=False,
+                per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
+                gate_budget=available,
+            )
+            remaining -= notes_used
             kept_persona.extend(persona_kept)
             kept_reflections.extend(reflection_kept)
+            kept_notes.extend(notes_kept)
         cls._log_unslotted_buckets(
-            prep.subject_slots, persona_buckets, reflection_buckets,
+            prep.subject_slots, persona_buckets, reflection_buckets, note_buckets,
             aliases=aliases,
         )
-        return kept_persona, cls._sort_kept_reflections(kept_reflections, now), skipped
+        return (
+            kept_persona,
+            cls._sort_kept_reflections(
+                kept_reflections,
+                now,
+                pending_reflection_ids=prep.pending_reflection_ids,
+            ),
+            kept_notes,
+            skipped,
+        )
 
     @classmethod
     async def _atrim_scoped_by_subject(
         cls, prep: _RenderPrep, now: datetime,
-    ) -> tuple[list, list, set]:
+    ) -> tuple[list, list, list, set]:
         """Async twin of `_trim_scoped_by_subject` — same allocation, only
         the token counter differs (worker-thread tiktoken)."""
         aliases = prep.marker_aliases
@@ -1372,32 +1561,25 @@ class RenderingMixin:
         reflection_buckets = cls._bucket_entries_by_subject(
             prep.reflections, aliases,
         )
+        note_buckets = cls._bucket_entries_by_subject(
+            prep.scoped_notes, aliases,
+        )
         kept_persona: list = []
         kept_reflections: list = []
+        kept_notes: list = []
         skipped: set = set()
         remaining = SCOPED_RENDER_TOTAL_MAX_TOKENS
         for subject in prep.subject_slots:
             marker = cls._subject_bucket_marker(subject, aliases)
-            # Pure caller order: whatever the gate still holds, in the
-            # order the caller listed. A subject that wants priority is
-            # listed earlier — that is the whole contract, and it is the
-            # one every caller already follows (group first). An earlier
-            # attempt gave group subjects a reserved slice so they could
-            # outrank members ahead of them; it was dead code for every
-            # shipped and planned caller and each of its interactions
-            # (multiple groups, empty groups, exempt-only groups, unspent
-            # slices flowing to later slots) was its own way to invert the
-            # order it was meant to protect. Deleted rather than patched
-            # a sixth time.
             available = max(0, remaining)
             if available < SCOPED_RENDER_SUBJECT_MIN_TOKENS:
-                if persona_buckets.get(marker) or reflection_buckets.get(marker):
-                    # Has budgeted content it cannot afford → drop it whole,
-                    # exempt sections included, rather than emit a fragment.
+                if (
+                    persona_buckets.get(marker)
+                    or reflection_buckets.get(marker)
+                    or note_buckets.get(marker)
+                ):
                     cls._log_skipped_subject(subject, available)
                     skipped.add(marker)
-                # Nothing budgeted to drop: whatever exempt sections this
-                # slot has cost the gate nothing and still render.
                 continue
             persona_kept, persona_used = await cls._ascore_trim_entries(
                 persona_buckets.get(marker, ()),
@@ -1405,9 +1587,6 @@ class RenderingMixin:
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
             )
-            # Both counters move by the CHARGED cost. Subtracting only the
-            # text from `available` would let the reflection pool spend
-            # tokens the gate has already run out of.
             remaining -= persona_used
             available = max(0, available - persona_used)
             reflection_kept, reflection_used = await cls._ascore_trim_entries(
@@ -1416,15 +1595,36 @@ class RenderingMixin:
                 cache_writeback=False,
                 per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
                 gate_budget=available,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
             remaining -= reflection_used
+            available = max(0, available - reflection_used)
+            notes_kept, notes_used = await cls._ascore_trim_entries(
+                note_buckets.get(marker, ()),
+                SCOPED_NOTES_RENDER_MAX_TOKENS, now,
+                cache_writeback=False,
+                per_entry_overhead=SCOPED_RENDER_ENTRY_MARKUP_TOKENS,
+                gate_budget=available,
+            )
+            remaining -= notes_used
             kept_persona.extend(persona_kept)
             kept_reflections.extend(reflection_kept)
+            kept_notes.extend(notes_kept)
         cls._log_unslotted_buckets(
-            prep.subject_slots, persona_buckets, reflection_buckets,
+            prep.subject_slots, persona_buckets, reflection_buckets, note_buckets,
             aliases=aliases,
         )
-        return kept_persona, cls._sort_kept_reflections(kept_reflections, now), skipped
+        return (
+            kept_persona,
+            cls._sort_kept_reflections(
+                kept_reflections,
+                now,
+                pending_reflection_ids=prep.pending_reflection_ids,
+            ),
+            kept_notes,
+            skipped,
+        )
 
     def _prepare_render(
         self, persona: dict,
@@ -1433,6 +1633,7 @@ class RenderingMixin:
         subjects=None,
         include_legacy_private: bool | None = None,
         participant_groups=None,
+        scoped_notes: list[dict] | None = None,
     ) -> _RenderPrep:
         """Phase 1+2 shared by both render paths — see `_RenderPrep`."""
         persona_view = self._persona_view_for_subjects(
@@ -1451,13 +1652,53 @@ class RenderingMixin:
                 non_protected_entity_index[id(e)] = ek
                 flat_non_protected.append(e)
         suppressed_text_set = self._suppressed_text_set(persona_view)
+        retired_hides = self.retired_persona_hides(persona)
         reflections = self._filter_reflections_for_render(
             (pending_reflections or []) + (confirmed_reflections or []),
             persona_view, suppressed_text_set,
             subjects,
             include_legacy_private,
-            retired_hides=self.retired_persona_hides(persona_view),
+            retired_hides=retired_hides,
         )
+        filtered_notes: list[dict] = []
+        if scoped_notes and subjects:
+            from memory.scopes import filter_entries_for_subjects
+
+            authorized_notes = filter_entries_for_subjects(
+                scoped_notes, subjects, include_legacy_private=False,
+            )
+            for note_entry in authorized_notes:
+                if not isinstance(note_entry, dict):
+                    continue
+                if note_entry.get('source') != 'messenger_note' and note_entry.get('messenger_note') is not True:
+                    continue
+                if note_entry.get('absorbed') is True or note_entry.get('subject_archived_at'):
+                    continue
+                raw_note_text = note_entry.get('text')
+                if not isinstance(raw_note_text, str):
+                    continue
+                note_text = " ".join(raw_note_text.split())
+                if (
+                    not note_text
+                    or raw_note_text in suppressed_text_set
+                    or raw_note_text.strip() in suppressed_text_set
+                    or note_text in suppressed_text_set
+                ):
+                    continue
+                oldest_at = note_entry.get('source_facts_oldest_at') or note_entry.get('created_at')
+                normalized_note = {**note_entry, 'text': note_text}
+                if retired_hides({
+                    **note_entry,
+                    'source_facts_oldest_at': oldest_at,
+                }) or (
+                    note_text != raw_note_text
+                    and retired_hides({
+                        **normalized_note,
+                        'source_facts_oldest_at': oldest_at,
+                    })
+                ):
+                    continue
+                filtered_notes.append(normalized_note)
         return _RenderPrep(
             persona_view=persona_view,
             protected_entries=protected_entries,
@@ -1469,6 +1710,10 @@ class RenderingMixin:
                 subjects, include_legacy_private, participant_groups,
             ),
             marker_aliases=self._subject_marker_aliases(participant_groups),
+            pending_reflection_ids=frozenset(
+                id(r) for r in (pending_reflections or ())
+            ),
+            scoped_notes=tuple(filtered_notes),
         )
 
     def _compose_from_prep(
@@ -1480,6 +1725,8 @@ class RenderingMixin:
         include_legacy_private: bool | None = None,
         skipped: set | None = None,
         annotator=None,
+        now: datetime | None = None,
+        trimmed_notes: list[dict] | None = None,
     ) -> str:
         """Phase 3 shared by both render paths.
 
@@ -1489,10 +1736,6 @@ class RenderingMixin:
         still render and the subject would come out as the two-line
         fragment that `SCOPED_RENDER_SUBJECT_MIN_TOKENS` exists to avoid.
         """
-        # Preserve the score-DESC order produced by the trim. The original
-        # implementation filtered the SOURCE lists by id-membership, which
-        # lost the sort order and emitted reflections in caller-supplied
-        # order (CodeRabbit PR #936 round-4 Minor).
         trimmed_pending, trimmed_confirmed = self._partition_trimmed_reflections(
             trimmed_reflections, pending_reflections, prep.suppressed_text_set,
         )
@@ -1511,6 +1754,8 @@ class RenderingMixin:
             skipped=skipped,
             marker_aliases=prep.marker_aliases,
             annotator=annotator,
+            now=now,
+            trimmed_notes=trimmed_notes,
         )
 
     @classmethod
@@ -1533,6 +1778,7 @@ class RenderingMixin:
         subjects=None,
         include_legacy_private: bool | None = None,
         participant_groups=None,
+        scoped_notes: list[dict] | None = None,
     ) -> str:
         """Sync 3-phase render path. Used by `render_persona_markdown` and
         any test/migration caller that doesn't have an event loop."""
@@ -1540,10 +1786,12 @@ class RenderingMixin:
         prep = self._prepare_render(
             persona, pending_reflections, confirmed_reflections,
             subjects, include_legacy_private, participant_groups,
+            scoped_notes=scoped_notes,
         )
         skipped: set = set()
+        trimmed_notes: list[dict] = []
         if prep.subject_slots:
-            trimmed_non_protected, trimmed_reflections, skipped = (
+            trimmed_non_protected, trimmed_reflections, trimmed_notes, skipped = (
                 self._trim_scoped_by_subject(prep, now)
             )
         else:
@@ -1552,18 +1800,17 @@ class RenderingMixin:
             )
             trimmed_reflections, _ = self._score_trim_entries(
                 prep.reflections, REFLECTION_RENDER_MAX_TOKENS, now,
-                # Reflections have no `_personas`-style in-memory view —
-                # they're always loaded fresh from disk. Writing cache
-                # fields onto the transient dicts would be collected on
-                # render exit and could only pollute reflection.json on
-                # the next save.
                 cache_writeback=False,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
         return self._compose_from_prep(
             name, prep, name_mapping,
             trimmed_non_protected, trimmed_reflections,
             pending_reflections, subjects, include_legacy_private,
             skipped=skipped,
+            now=now,
+            trimmed_notes=trimmed_notes,
         )
 
     @staticmethod
@@ -1598,7 +1845,8 @@ class RenderingMixin:
                                    confirmed_reflections: list[dict] | None = None,
                                    *, subjects=None,
                                    include_legacy_private: bool | None = None,
-                                   participant_groups=None) -> str:
+                                   participant_groups=None,
+                                   scoped_notes: list[dict] | None = None) -> str:
         """Render persona as markdown for LLM context injection.
 
         Suppressed entries are rendered in a separate "暂不主动提及" ("not
@@ -1612,6 +1860,7 @@ class RenderingMixin:
         return self._compose_persona_markdown(
             name, persona, name_mapping, pending_reflections, confirmed_reflections,
             subjects, include_legacy_private, participant_groups,
+            scoped_notes=scoped_notes,
         )
 
     async def arender_persona_markdown(
@@ -1623,6 +1872,7 @@ class RenderingMixin:
         include_legacy_private: bool | None = None,
         participant_groups=None,
         annotator=None,
+        scoped_notes: list[dict] | None = None,
     ) -> str:
         """Async 3-phase render path. Production hot path — uses
         `acount_tokens` so the event loop doesn't stall on tiktoken IO.
@@ -1642,10 +1892,12 @@ class RenderingMixin:
         prep = self._prepare_render(
             persona, pending_reflections, confirmed_reflections,
             subjects, include_legacy_private, participant_groups,
+            scoped_notes=scoped_notes,
         )
         skipped: set = set()
+        trimmed_notes: list[dict] = []
         if prep.subject_slots:
-            trimmed_non_protected, trimmed_reflections, skipped = (
+            trimmed_non_protected, trimmed_reflections, trimmed_notes, skipped = (
                 await self._atrim_scoped_by_subject(prep, now)
             )
         else:
@@ -1654,10 +1906,9 @@ class RenderingMixin:
             )
             trimmed_reflections, _ = await self._ascore_trim_entries(
                 prep.reflections, REFLECTION_RENDER_MAX_TOKENS, now,
-                # See sync twin: reflections have no `_personas`-style
-                # in-memory view, so we compute fresh every render without
-                # writing cache fields back onto the transient dicts.
                 cache_writeback=False,
+                prioritize_fresh_reflections=True,
+                pending_reflection_ids=prep.pending_reflection_ids,
             )
         return self._compose_from_prep(
             name, prep, name_mapping,
@@ -1665,7 +1916,27 @@ class RenderingMixin:
             pending_reflections, subjects, include_legacy_private,
             skipped=skipped,
             annotator=annotator,
+            now=now,
+            trimmed_notes=trimmed_notes,
         )
+
+    def _persona_with_expired_suppressions_lifted(self, persona: dict) -> dict:
+        """Shallow-copy persona sections and lift elapsed temporary cooldowns
+        in memory without mutating cached dicts or writing to disk."""
+        copied: dict = {}
+        for key, section in persona.items():
+            if isinstance(section, dict) and isinstance(section.get('facts'), list):
+                copied[key] = {
+                    **section,
+                    'facts': [
+                        dict(entry) if isinstance(entry, dict) else entry
+                        for entry in section['facts']
+                    ],
+                }
+            else:
+                copied[key] = section
+        self._apply_update_suppressions(copied)
+        return copied
 
     async def arecall_residency(
         self, name: str,
@@ -1675,15 +1946,34 @@ class RenderingMixin:
         """What the private persona render keeps in the system prompt, for recall.
 
         Runs the same selection as the legacy (private) path of
-        ``arender_persona_markdown`` without composing any text. Returns the
-        non-protected persona entries that selection leaves out, each copied
-        with its ``entity`` section key, and the ids of the reflections it
-        keeps. Left-out entries are not in the prompt, so recall may bring
-        them back; kept reflections already are. Suppressed entries never
-        reach either list (they render in their own section, and recall's
-        hard filter drops them anyway); protected entries always render.
+        ``arender_persona_markdown`` without composing any text. Refreshes
+        expired temporary mention cooldowns first (matching
+        ``arender_persona_markdown``) so entries whose cooldown elapsed during
+        a long session are no longer treated as suppressed. Because residency
+        is recomputed against the refreshed view rather than freezing the
+        session-start prompt snapshot, an un-suppressed entry enters
+        ``left_out`` only when persona exceeds its render budget; when under
+        budget it is treated as resident here (and surfaces in the system
+        prompt on the next session). Returns the non-protected persona
+        entries that selection leaves out, each copied with its ``entity``
+        section key, and the ids of the reflections it keeps. Left-out entries
+        are not in the prompt, so recall may bring them back; kept reflections
+        already are. Suppressed entries never reach either list (they render in
+        their own section, and recall's hard filter drops them anyway);
+        protected entries always render.
         """
+        refreshed = False
+        try:
+            await self.aupdate_suppressions(name)
+            refreshed = True
+        except Exception as exc:  # noqa: BLE001 - recall stays available in maintenance/read-only mode
+            logger.debug(
+                "[Persona] %s: arecall_residency suppression refresh skipped (%s)",
+                name, type(exc).__name__,
+            )
         persona = await self.aensure_persona(name)
+        if not refreshed or persona is not self._personas.get(name):
+            persona = self._persona_with_expired_suppressions_lifted(persona)
         now = datetime.now()
         prep = self._prepare_render(persona, pending_reflections, confirmed_reflections)
         kept_persona, _ = await self._ascore_trim_entries(
@@ -1692,6 +1982,8 @@ class RenderingMixin:
         kept_reflections, _ = await self._ascore_trim_entries(
             prep.reflections, REFLECTION_RENDER_MAX_TOKENS, now,
             cache_writeback=False,
+            prioritize_fresh_reflections=True,
+            pending_reflection_ids=prep.pending_reflection_ids,
         )
         kept = {id(entry) for entry in kept_persona}
         left_out = [

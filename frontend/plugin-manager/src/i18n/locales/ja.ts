@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ja'
 import marketFeedbackMessages from '../market-feedback/ja'
 import authoringMessages from '../authoring/ja'
 import powerMessages from '../power/ja'
+import pythonPackageMessages from '../python-packages/ja'
 
 /**
  * 日本語言語パック
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -52,11 +54,8 @@ export default {
     noData: 'データなし',
     unknown: '不明',
     nA: 'N/A',
-    chooseTheme: 'テーマを選択',
-    lightModeNeko: 'ライトモード（N.E.K.O）',
-    lightModePaper: 'ライトモード（和紙）',
-    darkModeNeko: 'ダークモード（N.E.K.O）',
-    darkModeGraphite: 'ダークモード（グラファイト）',
+    switchToLight: '晴れ窓に切り替え',
+    switchToDark: '星明かりに切り替え',
     logoutConfirmTitle: '確認',
     disconnected: 'サーバーとの接続が切断されました',
     languageAuto: '自動'
@@ -64,18 +63,35 @@ export default {
   nav: {
     collapseSidebar: 'サイドバーを折りたたむ',
     expandSidebar: 'サイドバーを展開',
-    dashboard: 'ダッシュボード',
+    familiars: '使い魔',
+    pluginsSection: 'プラグイン',
+    settings: '設定',
+    developer: '開発者センター',
     plugins: 'プラグイン管理',
     privacy: 'プライバシー',
-    metrics: 'パフォーマンス',
-    logs: 'ログ',
     runs: '実行履歴',
     serverLogs: 'サーバーログ',
-    adapters: 'アダプター',
     adapterUI: 'アダプターUI',
-    packageManager: 'パッケージ管理',
+    packageManager: 'パッケージ作成',
     market: 'プラグインマーケット',
     knowledge: "ナレッジベース",
+  },
+  console: {
+    now: 'いま',
+    rules: 'ルールと経験',
+    installed: 'インストール済み',
+    marketTab: 'マーケット',
+    privacyTab: '権限の一覧',
+    powerOn: 'オン',
+    powerOff: 'オフ',
+    familiarsStatus: '代わりに用事を片づけ、迷ったら聞きに来ます',
+    familiarsStatusOff: 'にゃんパワーはオフ。みんな眠っています',
+    pluginsStatus: '{count} 個インストール済み、{running} 個が実行中',
+    pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
+    pluginsHaveUpdates: '更新があります',
+    knowledgeStatus: '会話中に彼女が調べられる資料',
+    settingsStatus: '使い魔とプラグインの働き方',
+    developerStatus: 'プラグイン作りと問題の調査に使うページ',
   },
   knowledge: {
     title: "ナレッジベース",
@@ -183,6 +199,7 @@ export default {
     autoContextHint: 'オンにすると、テキストチャット（音声の文字起こしを含む）でこのパックの内容に触れたとき、モデルが調べなくても自動で参照します。',
     remove: '削除',
     removeConfirm: 'データパック {name} を削除しますか？{count} 件の項目が削除されます。',
+    removeBrokenConfirm: '現在利用できないデータパック {name} を削除しますか？保持されている項目は知識ベースから削除されます。元の文書とバージョン履歴は保持されます。',
     removed: '{name} を削除しました',
     brokenTag: '一時的に利用不可',
     brokenHint: 'このデータパックは一時的に利用できません。元のファイルとナレッジベースの容量を確認してから、再インポートしてください。',
@@ -246,6 +263,7 @@ export default {
     exportReadyHint: "ベクトルの準備が完了しました。書き出せます。",
     exportAutoVersionHint: "バージョンは自動管理されるため、入力は不要です。",
     exportHistoryTitle: "書き出したパック",
+    retainedExportsHint: "完了したエクスポートは個別に保持されます。元のパックを削除した後も、ここからダウンロード、市場への公開、削除ができます。",
     exportEmpty: "書き出しが完了すると、ここからダウンロードやマーケットへの公開ができます。",
     exportCompleted: "書き出し完了",
     exportTime: "書き出し日時",
@@ -263,6 +281,7 @@ export default {
     exportFailed: "{name} の書き出しに失敗しました：{reason}",
     exportCancelled: "{name} の書き出しはキャンセルされました",
     publishMarket: "マーケットに公開",
+    loginToMarket: "マーケットにログイン",
     publishDisclosure: "公開すると、この完成パックの全本文とベクトルを他の利用者が取得できます。元の添付ファイルと過去のバージョンは含みません。共有する権利があることを確認してください。",
     publishTitle: "タイトル",
     publishDescription: "説明",
@@ -286,6 +305,7 @@ export default {
       package_capacity_exceeded: "パックが容量制限を超えています。",
       package_unsupported_format: "このパック形式は未対応です。",
       package_embedding_identity_mismatch: "パックのベクトルが必要なモデル仕様と一致しません。",
+      package_unsupported_embedding_spec: "このパックのベクトルのモデル仕様は未対応か無効です。新しいバージョンのアプリで作られたパックなら、先にアプリを更新してください。",
       market_auth_required: "先にマーケットにログインしてください。",
       market_not_connected: "公開する前にマーケットへ接続してください。",
       market_publication_not_confirmed: "公開範囲への同意が必要です。",
@@ -530,7 +550,28 @@ export default {
     updateAll: 'すべて更新',
     updateAllProgress: '更新中 {done}/{total}',
     updateSucceeded: '更新しました：{name}',
-    manualRequired: 'このプラグインはマーケットページから更新してください',
+    manualRequired: 'このプラグインは「マーケット」タブから更新してください',
+    bundleUpgradeUnavailable: 'マーケットで上書き更新できるのは、プラグインが1つのパッケージだけです。',
+    previewTitle: 'アップグレードのプレビュー',
+    previewVersions: 'バージョン {from} → {to}',
+    previewPermission: {
+      added: '追加された権限宣言：{permission}',
+      removed: '削除された権限宣言：{permission}',
+      changed: '使用条件が変わった権限：{permission}',
+    },
+    previewPermissionsUnchanged: '権限の種類と使用条件に変更はありません。',
+    previewPermissionsUnknown: '一部の権限宣言を比較できませんでした。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '宣言されていない権限は「使用中のみ」許可できます。',
+      anytime_available: '宣言されていない権限も「いつでも」許可できるようになります。',
+    },
+    previewLockChanged: '依存関係のロックファイルが変わりました。更新後の初回起動時に依存関係のインストールが必要な場合があります。',
+    previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
+    previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',
+    previewConfirm: 'アップグレードを確定',
+    previewUnavailable: 'このアップグレードはプレビューできません。「マーケット」タブでリリースを確認できます。',
+    previewExpired: 'プレビューの有効期限が切れました。もう一度更新を開始してください。',
+    previewConfirmFailed: 'アップグレードを確定できませんでした。状態を確認してから再試行してください。',
   },
   settings: {
     channel: '更新チャネル',
@@ -571,11 +612,21 @@ export default {
     noMetricsData: 'パフォーマンスデータなし',
     failedToLoadServerInfo: 'サーバー情報の読み込みに失敗しました',
     startTutorial: 'チュートリアル',
-    tutorialHint: 'プラグイン管理が初めて？ここを押せば案内するにゃ。'
+    tutorialHint: 'プラグイン管理が初めて？ここを押せば案内するにゃ。',
+    serviceOnline: 'サービス稼働中',
+    serviceOffline: 'サービス未接続',
+    topConsumers: 'リソース使用量上位',
+    noActiveMetrics: 'パフォーマンスデータがありません',
+    attentionTitle: '稼働状況とクイック操作',
+    allRunningWell: '有効なプラグインはすべて正常に稼働中',
+    crashedAlert: '{count} 件のプラグインが異常停止しました、クリックで確認',
+    quickOpenPlugins: 'プラグインを管理',
+    quickOpenPrivacy: '権限とプライバシーを確認',
+    quickOpenLogs: 'サーバーログを見る'
   },
   mirrorSource: {
     title: 'ミラーソース',
-    description: 'Plugin Market のパッケージとプラグインツール（uv、Python）を GitHub Release からダウンロードするとき、およびプラグインの依存関係で PyPI インデックスにアクセスするときの接続方法を選択します。',
+    description: 'プラグインやツール、依存関係のダウンロード経路を選択',
     close: 'ミラーソースを閉じる',
     sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
@@ -583,15 +634,16 @@ export default {
     auto: '自動選択と並列ダウンロード',
     specified: 'ミラーを指定',
     source: 'ミラーソース',
-    autoPending: '実際のパッケージで経路を選択し、ダウンロード中も調整します。',
+    autoPending: 'インストール時に最適な経路を選び、ダウンロード中も調整します',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',
+    pypiAuto: '自動（速度を測って最速を選ぶ）',
     resetHistory: '次回のインストールで経路を再選択',
-    resetSuccess: '履歴を消去しました。次回のインストールで経路を再選択します。',
-    resetFailed: '最近の転送履歴を消去できませんでした。',
-    notice: 'github.com の Release ダウンロードリンクだけをプロキシします。プラグインパッケージは引き続き Market 提供の SHA-256 で、uv はアプリに組み込まれた固定の SHA-256 で、Python は uv が内蔵する SHA-256 で検証されます。',
-    preferenceNotice: '設定は次回以降のタスクに適用されます。進捗には実際の使用経路を表示します。',
-    saveFailed: 'ダウンロード設定を保存できません。再試行してください。',
+    resetSuccess: '履歴を消去しました。次回インストール時に経路を再選択します',
+    resetFailed: '最近の転送履歴を消去できませんでした',
+    notice: 'github.com の Release ダウンロードのみプロキシされ、すべて SHA-256 で検証されます',
+    preferenceNotice: '設定は次回以降のタスクに適用され、進捗に実際の経路が表示されます',
+    saveFailed: 'ダウンロード設定を保存できませんでした。再試行してください',
     actualSources: 'ダウンロード元：{sources}',
   },
   plugins: {
@@ -731,10 +783,11 @@ export default {
     layoutSingle: '1列',
     layoutDouble: '2列',
     layoutCompact: 'コンパクト',
-    openPackageManager: 'パッケージ管理',
+    openPackageManager: 'パッケージ作成',
+    closePackageManager: 'パッケージ作成を閉じる',
     openMirrorSource: 'ミラーソース',
-    packageManagerOpened: 'パッケージ管理を表示中',
-    packageManagerSyncHint: '現在のフィルターと選択状態は右側のパッケージ管理パネルにそのまま同期されます。',
+    packageManagerOpened: 'パッケージ作成を表示中',
+    packageManagerSyncHint: '現在のフィルターと選択状態は右側のパッケージ作成パネルにそのまま同期されます',
     multiSelect: '複数選択',
     exitMultiSelect: '複数選択を終了',
     moreActions: 'その他',
@@ -824,6 +877,8 @@ export default {
       openLogs: 'ログを表示',
       loadError: 'プラグインUIの読み込みに失敗しました',
       noUI: 'このプラグインにはカスタムUIがありません',
+      serviceNotRunningTitle: 'プラグインサービスが起動していません',
+      serviceNotRunningDescription: 'このパネルを表示するには、プラグインを起動してローカルWebサービスを開始してください。',
       hostedTsxPending: 'Hosted TSX レンダリングは近日対応予定です',
       markdownPending: 'Markdown チュートリアル表示は近日対応予定です',
       autoPending: '自動生成パネルは近日対応予定です',
@@ -837,6 +892,7 @@ export default {
       controlError: 'プラグイン UI コントロールエラー',
       hostedRuntimePending: 'Vue コンテナはこの Surface を認識しています。TSX/Markdown/Auto レンダラーは後続フェーズで接続されます。',
       parseDocumentConfirm: 'プラグイン「{plugin}」にドキュメント「{file}」の解析を許可しますか？',
+      parseDocumentConfirmBatch: 'プラグイン「{plugin}」に次の {count} 件のドキュメントの解析を許可しますか？',
       actionConfirmTitle: 'プラグイン「{plugin}」の操作を確認',
       actionConfirmDefault: 'この操作を実行しますか？',
       actionConfirmTimeout: '確認がタイムアウトしたため、操作は実行されませんでした。',
@@ -845,7 +901,17 @@ export default {
       openPathNoBridge: 'ローカルファイルを開けるのはデスクトップアプリのみです。',
       openPathFailed: 'パスを開けませんでした：{message}',
       unsafeTargetBlocked: '安全でない遷移先のためブロックしました'
-    }
+    },
+    hostedUi: {
+      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。',
+      renderFailed: 'プラグイン UI のレンダリングに失敗しました',
+      rerender: '再レンダリング',
+      copyError: 'エラーをコピー',
+      openLogs: 'ログを表示'
+    },
+    argsJson: '引数 (JSON)',
+    invalidJsonArgs: '引数は有効な JSON 形式で入力してください',
+    loadFailed: 'プラグインの読み込みに失敗しました'
   },
   package: {
     install: {
@@ -900,10 +966,10 @@ export default {
       }
     },
     dialog: {
-      title: 'パッケージ操作履歴',
+      title: 'パッケージ作成の実行履歴',
       subtitle: '最新の {count} 件の結果を表示中'
     },
-    empty: 'パッケージ操作を実行すると、ここに履歴が表示されます。',
+    empty: 'パッケージ操作を実行すると、ここに履歴が表示されます',
     viewDetail: '詳細を表示',
     detail: {
       title: '結果の詳細',
@@ -998,6 +1064,62 @@ export default {
       }
     }
   },
+  packageManager: {
+    title: 'パッケージ作成',
+    history: '実行履歴',
+    summarySelected: '選択中',
+    summaryBuildable: '作成可',
+    summaryTargets: '対象',
+    tabBuild: 'ビルド',
+    tabInspect: '検査・検証',
+    tabInstall: 'インストール',
+    tabAnalyze: '統合パック分析',
+    buildMode: 'ビルドモード',
+    modeSelected: '選択中',
+    modeSingle: '単体',
+    modeBundle: '統合パック',
+    modeAll: 'すべて',
+    plugin: 'プラグイン',
+    selectPlugin: 'プラグインを選択',
+    bundleId: '統合パック ID',
+    bundleIdPlaceholder: '既定でプラグイン ID から自動生成',
+    bundleName: '統合パック名',
+    bundleNamePlaceholder: '既定で自動生成',
+    bundleDesc: '統合パックの説明',
+    optional: '任意',
+    bundleVersion: '統合パックのバージョン',
+    bundleVersionPlaceholder: '既定 0.1.0',
+    advancedOptions: '詳細オプション',
+    outputDir: '出力フォルダ',
+    outputDirPlaceholder: '既定はアプリのパッケージフォルダ',
+    keepTempDir: '一時ビルドフォルダを残す',
+    keepTempDirHint: '収録内容を確認するときにオン、通常は作成後に自動削除',
+    buildTargetHint: '{count} 件のプラグインを処理',
+    runBuild: 'ビルドを実行',
+    packagePathOrName: 'パッケージのパスまたは出力先のファイル名',
+    packageExample: '例: qq_auto_reply.neko-plugin',
+    inspectPackage: 'パッケージを検査',
+    verifyPackage: 'パッケージを検証',
+    packagePath: 'パッケージパス',
+    pluginsDir: 'プラグインフォルダ',
+    pluginsDirPlaceholder: '既定はドキュメント内のユーザープラグインフォルダ',
+    runInstall: 'インストールを実行',
+    pluginList: 'プラグイン一覧',
+    selectMultiplePlugins: '複数のプラグインを選択',
+    currentSdkVersion: '現在の SDK バージョン',
+    sdkExample: '例: 0.1.0',
+    runAnalyze: '分析を実行',
+    localPackages: 'ローカルパッケージ',
+    filterPackages: 'ローカルパッケージを絞り込む',
+    filterAll: 'すべて',
+    filterPlugin: 'プラグイン',
+    filterBundle: '統合パック',
+    dirLabel: 'フォルダ',
+    emptyArchives: '一致するローカルパッケージがありません',
+    actionInspect: '検査',
+    actionVerify: '検証',
+    actionInstall: '導入'
+  },
   metrics: {
     title: 'パフォーマンス',
     pluginMetrics: 'プラグインパフォーマンス',
@@ -1013,7 +1135,9 @@ export default {
     memoryPercent: 'メモリ割合',
     pendingRequests: '保留中のリクエスト',
     totalExecutions: '合計実行回数',
-    noData: 'データなし'
+    noData: 'データなし',
+    memoryMb: 'メモリ使用量 (MB)',
+    updatedAt: '更新日時'
   },
   logs: {
     title: 'ログ',
@@ -1230,6 +1354,7 @@ export default {
     }
   },
   app: {
+    brand: 'にゃんパワー',
     titleSuffix: 'N.E.K.O にゃんパワー'
   },
   tutorial: {
@@ -1284,31 +1409,27 @@ export default {
         body: 'SDK バージョン、プラグイン数、更新時間を見て、サービスが正常か確認できるよ。'
       },
       plugins: {
-        title: 'プラグイン一覧',
-        body: '起動、停止、設定、ログ確認は左側のプラグイン管理から入ってね。'
+        title: 'プラグイン',
+        body: 'プラグインの起動、停止、設定、ログの確認は、左側の「プラグイン」から入ってね。'
       },
       pluginWorkbench: {
-        title: 'プラグイン管理ワークベンチ',
-        body: 'ここではプラグインとアダプターをまとめて確認できるよ。'
+        title: 'インストール済みのプラグイン',
+        body: 'プラグインごとにカードが1枚。スイッチで使うかどうかを決めて、カードを押すと詳細が開くよ。'
       },
       pluginFilters: {
         title: '検索とフィルター',
-        body: '名前、状態、種類、詳細ルールでプラグインを絞り込めるよ。'
-      },
-      pluginLayout: {
-        title: '表示レイアウト',
-        body: 'リスト、1列、2列、コンパクト表示を画面に合わせて切り替えられるよ。'
+        body: '名前でプラグインを検索できて、その横で状態ごとに絞り込めるよ。数が増えてきたときに便利だにゃ。'
       },
       pluginContextMenu: {
-        title: '右クリック操作',
-        body: '右クリックで詳細、設定、ログを開いたり、起動・停止・再読み込みができるよ。'
+        title: 'その他の操作',
+        body: 'カードの「その他」ボタン（またはカードを右クリック）で、詳細・設定・ログを開いたり、起動・停止・リロードができるよ。'
       },
       packageManager: {
-        title: 'パッケージ管理',
-        body: '現在の絞り込みや選択を使って、ビルド、検査、検証、インストールができるよ。'
+        title: 'パッケージング',
+        body: 'ここでプラグインを選んで、プラグインパッケージのビルド、検査、検証、インストールができるよ。'
       },
       packageOperations: {
-        title: 'パッケージ操作',
+        title: 'パッケージ作成操作',
         body: 'ここでビルドモード、検査、インストール、統合パック分析を選べるよ。このガイドは危険な操作を自動実行しないよ。'
       },
       pluginDetail: {

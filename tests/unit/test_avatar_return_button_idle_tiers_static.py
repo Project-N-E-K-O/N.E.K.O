@@ -1,14 +1,20 @@
+import json
+import shutil
+import subprocess
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
 
+import pytest
 from PIL import Image
 
 from main_routers import pages_router
+from tests.node_harness import run_node_script
+from tests.static_app_parts import read_js_parts
 from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AVATAR_UI_BUTTONS_DIR = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
+IDLE_ASSETS_AND_QUESTION_PATH = AVATAR_UI_BUTTONS_DIR / "idle-assets-and-question.js"
 PLAYGROUND_YARN_ASSET_PATH = (
     PROJECT_ROOT / "static" / "assets" / "neko-idle" / "chat-minimized-yarn-ball-playground.png"
 )
@@ -18,11 +24,30 @@ def _read_avatar_ui_buttons_source() -> str:
     return read_avatar_ui_buttons_source()
 
 
+def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("node not found")
+    return run_node_script(
+        node_path,
+        script,
+        cwd=PROJECT_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
 def test_cat1_playground_yarn_asset_is_centered_square_rgba():
     with Image.open(PLAYGROUND_YARN_ASSET_PATH) as asset:
         rgba = asset.convert("RGBA")
         assert rgba.size == (512, 512)
-        assert rgba.getchannel("A").getbbox() == (62, 62, 450, 450)
+        # 看得见的球是 512 画布四边各内缩 62 的那个圆（物理和桌面 Pet 都按它算）。新画的球比宽略高一点（约 3%），
+        # 左右边比 62 往里几像素；上下贴着 62 / 450，并且居中
+        left, top, right, bottom = rgba.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
+        assert abs(top - 62) <= 1 and abs(bottom - 450) <= 1
+        assert 62 <= left <= 68 and 444 <= right <= 450
+        assert abs((left + right) - 512) <= 2 and abs((top + bottom) - 512) <= 2
 
 
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
@@ -307,7 +332,17 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "collisionDeformationProfile: { strength: 1, renderMode: 'legacy-child' }" in register_block
     assert "collisionDeformationElement: button" in register_block
     assert yarn_attach_block.count("collisionDeformationProfile: { strength: 0.5 }") == 2
-    assert yarn_attach_block.count("mass: _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS") == 2
+    # Both yarn bodies read the user-tunable mass; the reader falls back to the
+    # original constant, so users without the setting keep the original physics.
+    assert yarn_attach_block.count("mass: _readNekoIdleCat1PlaygroundYarnMass()") == 2
+    yarn_mass_reader_block = _source_slice_between(
+        source,
+        "function _readNekoIdleCat1PlaygroundYarnMass()",
+        "function _applyNekoIdleCat1PlaygroundYarnMass(mass)",
+        "cat1 playground yarn mass reader",
+    )
+    assert yarn_mass_reader_block.count("return _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS;") == 1
+    assert "? _NEKO_IDLE_CAT1_PLAYGROUND_YARN_BODY_MASS : value" in yarn_mass_reader_block
     assert yarn_attach_block.count(
         "groundHorizontalDampingAt60Hz: _NEKO_IDLE_CAT1_PLAYGROUND_YARN_GROUND_DAMPING_AT_60HZ"
     ) == 2
@@ -357,7 +392,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     reclamp_block = _source_slice_between(
         source,
         "function _reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange(body)",
-        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)",
+        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})",
         "cat1 playground resize reclamp",
     )
     assert "const wasGrounded = !!body.grounded;" in reclamp_block
@@ -400,8 +435,8 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
         "function _startNekoIdleCat1PlaygroundPhysics(button)",
         "cat1 playground physics tick",
     )
-    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisions(state)" in source
-    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)" in source
+    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisions(state, options = {})" in source
+    assert "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})" in source
     assert "_resolveNekoIdleCat1PlaygroundBodyCollisions(state)" in physics_block
     assert "body.vy += state.gravityPxPerSecond2 * dt;" in physics_block
     assert "_NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_RESTITUTION" in physics_block
@@ -421,7 +456,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "state.bodies.forEach(_reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange);" in resize_listener_block
     collision_tick_block = _source_slice_between(
         source,
-        "if (_resolveNekoIdleCat1PlaygroundBodyCollisions(state)) {",
+        "if (resolvedBodyPairs) {",
         "const catBody = state.bodies.get('cat');",
         "cat1 playground collision tick settling",
     )
@@ -432,7 +467,7 @@ def test_cat1_playground_drop_lifecycle_and_physics_are_centralized():
     assert "_dispatchNekoIdleDesktopChatPairMoveBounds" in source
     collision_block = _source_slice_between(
         source,
-        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null)",
+        "function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(state, first, second, contacts = null, options = {})",
         "function _stepNekoIdleCat1PlaygroundPhysics(button, now)",
         "cat1 playground generic body collision",
     )
@@ -3630,13 +3665,245 @@ def test_sleeping_cat_tiers_schedule_soft_random_sound_once_per_interval():
     assert "function _pickNekoIdleSleepSoundSrc" not in source
     assert "_playNekoIdleSound(" in source
     assert "_getNekoCatVoiceUrl(sleepSlot)" in source
-    assert "audio.volume = Math.max(0, Math.min(1, Number(volume) || 0.2))" in source
-    assert "audio.__nekoIdlePlayStarted = playStarted;" in source
-    assert "audio.dispatchEvent(new Event('error'));" in source
+    sfx_gain_block = _source_slice_between(
+        source,
+        "function _readNekoIdleSfxGain()",
+        "function _prepareNekoIdleSound(state, src, volume)",
+        "idle sound sfx gain helper block",
+    )
+    assert "typeof window.getSfxGain === 'function'" in sfx_gain_block
+    assert "Math.max(0, Math.min(1, sfxGain))" in sfx_gain_block
+    prepare_sound_block = _source_slice_between(
+        source,
+        "function _prepareNekoIdleSound(state, src, volume)",
+        "function _startNekoIdleSound(state, audio)",
+        "prepare idle sound block",
+    )
+    assert "const sfxGain = _readNekoIdleSfxGain();" in prepare_sound_block
+    assert "if (!isNekoIdleCatAudioEnabled() || sfxGain <= 0) {" in prepare_sound_block
+    assert "_stopNekoIdleSoundAudio(state);" in prepare_sound_block
+    assert "audio.__nekoIdleBaseVolume = Math.max(0, Math.min(1, Number(volume) || 0.2));" in prepare_sound_block
+    assert "audio.volume = audio.__nekoIdleBaseVolume * sfxGain;" in prepare_sound_block
+    start_sound_block = _source_slice_between(
+        source,
+        "function _startNekoIdleSound(state, audio)",
+        "function _playNekoIdleSound(state, src, volume)",
+        "start idle sound block",
+    )
+    assert "const sfxGain = _readNekoIdleSfxGain();" in start_sound_block
+    assert "if (sfxGain <= 0) {" in start_sound_block
+    assert "_stopNekoIdleSoundAudio(state);" in start_sound_block
+    assert "if (typeof audio.__nekoIdleBaseVolume === 'number') audio.volume = audio.__nekoIdleBaseVolume * sfxGain;" in start_sound_block
+    assert "audio.__nekoIdlePlayStarted = playStarted;" in start_sound_block
+    assert "audio.dispatchEvent(new Event('error'));" in start_sound_block
     assert "function _scheduleNekoIdleSleepSoundInterval" not in source
     assert "_syncNekoIdleSleepSoundForTier(detail.tier)" in source
     assert "_stopNekoIdleSleepSoundAudio({ reason: 'tier-change' });" in source
     assert "_clearNekoIdleSleepSoundTimer()" in source
+
+
+def test_idle_sound_playback_applies_sfx_gain_and_mute_gates():
+    script = """
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const filePath = __FILE_PATH__;
+const fullSource = fs.readFileSync(filePath, 'utf8');
+const startMarker = 'function _stopNekoIdleSoundAudio(state)';
+const endMarker = 'function _runAfterNekoIdleSoundStarted(state, audio, callback)';
+const startIdx = fullSource.indexOf(startMarker);
+const endIdx = fullSource.indexOf(endMarker, startIdx);
+assert.notEqual(startIdx, -1, 'missing _stopNekoIdleSoundAudio');
+assert.notEqual(endIdx, -1, 'missing _runAfterNekoIdleSoundStarted');
+const snippet = fullSource.slice(startIdx, endIdx);
+
+let catAudioEnabled = true;
+let createdAudios = [];
+let nextPlayBehavior = 'resolve';
+
+class FakeEvent {
+    constructor(type) {
+        this.type = type;
+    }
+}
+
+class FakeAudio {
+    constructor(src) {
+        this.src = src;
+        this.preload = '';
+        this.volume = 1;
+        this.currentTime = 1.5;
+        this.paused = false;
+        this.ended = false;
+        this.pauseCount = 0;
+        this.playCalls = [];
+        this.dispatchedEvents = [];
+        this.listeners = new Map();
+        createdAudios.push(this);
+    }
+    addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+    }
+    dispatchEvent(event) {
+        this.dispatchedEvents.push(event.type);
+        const fns = this.listeners.get(event.type) || [];
+        for (const fn of fns) fn(event);
+    }
+    pause() {
+        this.paused = true;
+        this.pauseCount += 1;
+    }
+    play() {
+        this.playCalls.push({ volume: this.volume });
+        if (nextPlayBehavior === 'reject') {
+            return Promise.reject(new Error('play blocked'));
+        }
+        return Promise.resolve();
+    }
+}
+
+const sandboxWindow = {
+    Audio: FakeAudio,
+};
+
+const sandbox = {
+    window: sandboxWindow,
+    Event: FakeEvent,
+    console,
+    cancelAnimationFrame: () => {},
+    requestAnimationFrame: () => 0,
+    performance: { now: () => 0 },
+    isNekoIdleCatAudioEnabled: () => catAudioEnabled,
+    _buildNekoIdleSoundUrl: (src) => src,
+};
+
+const ctx = vm.createContext(sandbox);
+vm.runInContext(snippet, ctx);
+
+const approxEqual = (actual, expected, msg) => {
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${msg}: expected ${expected}, got ${actual}`);
+};
+
+let completed = false;
+process.on('exit', () => {
+    if (!completed) {
+        console.error('idle sound harness did not complete');
+        process.exitCode = 1;
+    }
+});
+
+async function run() {
+    // 1. Without window.getSfxGain (preview pages), play at clamped base volume with 0.2 fallback.
+    const state = { audio: null, fadeFrame: 0, fadeToken: 0 };
+    const sleepAudio = ctx._playNekoIdleSound(state, '/cat2-sleep1.mp3', 0.06);
+    assert.ok(sleepAudio);
+    approxEqual(sleepAudio.__nekoIdleBaseVolume, 0.06, 'sleep base volume');
+    approxEqual(sleepAudio.volume, 0.06, 'sleep effective volume without getSfxGain');
+    assert.equal(sleepAudio.playCalls.length, 1);
+    approxEqual(sleepAudio.playCalls[0].volume, 0.06, 'volume observed at play()');
+
+    const fallbackAudio = ctx._playNekoIdleSound(state, '/fallback.mp3', undefined);
+    approxEqual(fallbackAudio.__nekoIdleBaseVolume, 0.2, 'fallback base volume');
+    approxEqual(fallbackAudio.volume, 0.2, 'fallback effective volume');
+
+    const clampedHighAudio = ctx._playNekoIdleSound(state, '/high.mp3', 2.5);
+    approxEqual(clampedHighAudio.__nekoIdleBaseVolume, 1, 'upper volume clamp');
+    approxEqual(clampedHighAudio.volume, 1, 'upper effective volume');
+
+    // 2. window.getSfxGain scales effective volume, clamps > 1, and falls back on non-finite values.
+    sandboxWindow.getSfxGain = () => 0.5;
+    const scaledAudio = ctx._playNekoIdleSound(state, '/cat3-sleep1.mp3', 0.06);
+    assert.ok(scaledAudio);
+    approxEqual(scaledAudio.__nekoIdleBaseVolume, 0.06, 'scaled base volume preserved');
+    approxEqual(scaledAudio.volume, 0.03, 'scaled volume at 0.5 gain');
+    approxEqual(scaledAudio.playCalls[0].volume, 0.03, 'scaled volume observed at play()');
+
+    sandboxWindow.getSfxGain = () => 1.8;
+    const highGainAudio = ctx._playNekoIdleSound(state, '/cat3-sleep2.mp3', 0.06);
+    approxEqual(highGainAudio.volume, 0.06, 'gain > 1 clamps to 1');
+
+    sandboxWindow.getSfxGain = () => Number.NaN;
+    const nanGainAudio = ctx._playNekoIdleSound(state, '/cat2-sleep2.mp3', 0.06);
+    approxEqual(nanGainAudio.volume, 0.06, 'non-finite gain falls back to 1');
+
+    // 3. Muted SFX (gain <= 0) stops active audio and skips creating a new Audio instance.
+    const countBeforeMute = createdAudios.length;
+    sandboxWindow.getSfxGain = () => 0;
+    const mutedResult = ctx._prepareNekoIdleSound(state, '/muted.mp3', 0.06);
+    assert.equal(mutedResult, null);
+    assert.equal(state.audio, null);
+    assert.equal(nanGainAudio.pauseCount, 1);
+    assert.equal(nanGainAudio.currentTime, 0);
+    assert.equal(createdAudios.length, countBeforeMute);
+
+    sandboxWindow.getSfxGain = () => -0.25;
+    const negativeGainResult = ctx._prepareNekoIdleSound(state, '/negative.mp3', 0.06);
+    assert.equal(negativeGainResult, null);
+    assert.equal(createdAudios.length, countBeforeMute);
+
+    // 4. Cat audio toggle disabled stops active audio even when SFX gain is 1.
+    sandboxWindow.getSfxGain = () => 1;
+    const activeAudio = ctx._playNekoIdleSound(state, '/active.mp3', 0.06);
+    assert.ok(activeAudio);
+    const countBeforeDisable = createdAudios.length;
+    catAudioEnabled = false;
+    const disabledResult = ctx._prepareNekoIdleSound(state, '/disabled.mp3', 0.06);
+    assert.equal(disabledResult, null);
+    assert.equal(state.audio, null);
+    assert.equal(activeAudio.pauseCount, 1);
+    assert.equal(createdAudios.length, countBeforeDisable);
+    catAudioEnabled = true;
+
+    // 5. Delayed start applies gain at prepare time and recomputes from current getSfxGain before play().
+    sandboxWindow.getSfxGain = () => 0.5;
+    const delayedAudio = ctx._prepareNekoIdleSound(state, '/delayed.mp3', 0.12);
+    assert.ok(delayedAudio);
+    approxEqual(delayedAudio.__nekoIdleBaseVolume, 0.12, 'prepared base volume');
+    approxEqual(delayedAudio.volume, 0.06, 'prepared volume scaled at gain 0.5');
+    sandboxWindow.getSfxGain = () => 0.25;
+    const startedDelayed = ctx._startNekoIdleSound(state, delayedAudio);
+    assert.equal(startedDelayed, delayedAudio);
+    assert.equal(delayedAudio.playCalls.length, 1);
+    approxEqual(delayedAudio.playCalls[0].volume, 0.03, 'recomputed volume before delayed play()');
+    approxEqual(delayedAudio.__nekoIdleBaseVolume, 0.12, 'base volume unchanged after delayed play');
+
+    // 6. Delayed start stops and aborts when SFX gain becomes 0 before start.
+    sandboxWindow.getSfxGain = () => 1;
+    const mutedBeforeStartAudio = ctx._prepareNekoIdleSound(state, '/delayed-mute.mp3', 0.12);
+    assert.ok(mutedBeforeStartAudio);
+    sandboxWindow.getSfxGain = () => 0;
+    const abortedStart = ctx._startNekoIdleSound(state, mutedBeforeStartAudio);
+    assert.equal(abortedStart, null);
+    assert.equal(state.audio, null);
+    assert.equal(mutedBeforeStartAudio.pauseCount, 1);
+    assert.equal(mutedBeforeStartAudio.playCalls.length, 0);
+
+    // 7. Rejected play() clears state.audio and dispatches error event.
+    sandboxWindow.getSfxGain = () => 0.5;
+    nextPlayBehavior = 'reject';
+    const rejectedAudio = ctx._playNekoIdleSound(state, '/rejected.mp3', 0.06);
+    assert.ok(rejectedAudio);
+    assert.ok(rejectedAudio.__nekoIdlePlayStarted && typeof rejectedAudio.__nekoIdlePlayStarted.then === 'function');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(state.audio, null);
+    assert.deepEqual(rejectedAudio.dispatchedEvents, ['error']);
+
+    completed = true;
+    process.stdout.write('ok');
+}
+
+run().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+});
+""".replace("__FILE_PATH__", json.dumps(str(IDLE_ASSETS_AND_QUESTION_PATH)))
+
+    result = _run_node_harness(script)
+    assert result.returncode == 0, f"stdout={result.stdout!r}\nstderr={result.stderr!r}"
+    assert result.stdout.strip() == "ok"
 
 
 def test_cat1_voice_sounds_are_limited_to_non_drag_and_drag_states():

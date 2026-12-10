@@ -647,7 +647,7 @@ ensure_ssl_certificates() {
     return 0
 }
 
-# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, removes the client request body size limit, and validates the resulting configuration.
+# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, bounded request body limits with streaming proxy, and validates the resulting configuration.
 setup_nginx_proxy() {
     echo "🌐 Setting up Nginx reverse proxy..."
     
@@ -808,7 +808,7 @@ migrate_legacy_bootstrap_config() {
     # mount), seed the new runtime root before setup_configuration decides
     # whether a bootstrap file exists.  An explicit force update intentionally
     # wins over this compatibility path.
-    local LEGACY_CONFIG_FILE="/app/config/core_config.json"
+    local LEGACY_CONFIG_FILE="${NEKO_LEGACY_CONFIG_FILE:-/app/config/core_config.json}"
     local CONFIG_ROOT="${NEKO_STORAGE_SELECTED_ROOT:-${XDG_DATA_HOME:-/home/neko/.local/share}/N.E.K.O}"
     local RUNTIME_CONFIG_FILE="$CONFIG_ROOT/config/core_config.json"
     local RUNTIME_CONFIG_DIR="$(dirname "$RUNTIME_CONFIG_FILE")"
@@ -819,7 +819,7 @@ migrate_legacy_bootstrap_config() {
     fi
 
     mkdir -p "$RUNTIME_CONFIG_DIR"
-    if ! TEMP_CONFIG_FILE=$(mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
+    if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
         echo "❌ Failed to create a temporary file for legacy configuration migration"
         return 1
     fi
@@ -828,7 +828,12 @@ migrate_legacy_bootstrap_config() {
         echo "❌ Failed to copy legacy configuration into the persistent runtime root"
         return 1
     fi
-    if ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
+    if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+        rm -f "$TEMP_CONFIG_FILE"
+        echo "❌ Failed to set ownership on migrated configuration file"
+        return 1
+    fi
+    if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
         rm -f "$TEMP_CONFIG_FILE"
         echo "❌ Failed to finalize legacy configuration migration"
         return 1
@@ -848,8 +853,13 @@ setup_configuration() {
     mkdir -p "$CONFIG_DIR"
     
     # 只有在配置文件不存在或强制更新时才生成
-    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE}" ]; then
-        cat > "$CORE_CONFIG_FILE" <<EOF
+    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE:-}" ]; then
+        local TEMP_CONFIG_FILE=""
+        if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$CONFIG_DIR/.core_config.json.XXXXXX"); then
+            echo "❌ Failed to create a temporary configuration file"
+            return 1
+        fi
+        if ! cat > "$TEMP_CONFIG_FILE" <<EOF
 {
   "coreApiKey": "${NEKO_CORE_API_KEY:-}",
   "coreApi": "${NEKO_CORE_API:-qwen}",
@@ -864,8 +874,30 @@ setup_configuration() {
   "mcpToken": "${NEKO_MCP_TOKEN:-}"
 }
 EOF
+        then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to write temporary configuration file"
+            return 1
+        fi
+        if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to set ownership on configuration file"
+            return 1
+        fi
+        if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$CORE_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to install configuration file"
+            return 1
+        fi
         echo "✅ Configuration file created/updated"
     else
+        if [ -f "$CORE_CONFIG_FILE" ] && [ ! -L "$CORE_CONFIG_FILE" ]; then
+            if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to set ownership on existing configuration file; permissions were not tightened: $CORE_CONFIG_FILE"
+            elif ! chmod 600 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to tighten permissions to 600 on existing configuration file: $CORE_CONFIG_FILE"
+            fi
+        fi
         echo "📄 Using existing configuration"
     fi
     
@@ -897,6 +929,10 @@ setup_dependencies() {
     echo "   Installing Python dependencies using uv..."
     
     # 检查是否存在uv.lock
+    local -a uv_dev_args=(--no-dev)
+    if [ "${NEKO_INSTALL_DEV_DEPS:-0}" = "1" ]; then
+        uv_dev_args=()
+    fi
     #
     # 带 --frozen：镜像里的 uv.lock 与 pyproject.toml 是同一个 commit 的，运行时
     # 只需要补齐/校验环境，不该重新解析依赖（那会联网、且可能改掉锁）。缺锁时才
@@ -909,20 +945,20 @@ setup_dependencies() {
         # 锁过期时 --locked 会失败，那不是配置错误，是"源码比锁新"：退回普通
         # sync 重新解析并告警，让容器起得来，而不是把开发挡在门外。
         # 生产镜像里两者一致，这条永不触发。
-        if ! uv sync --locked; then
+        if ! uv sync --locked "${uv_dev_args[@]+"${uv_dev_args[@]}"}"; then
             echo "⚠️ uv sync --frozen 失败：容器里的 pyproject.toml 与 uv.lock 不一致"
             echo "   常见于把源码挂进容器做开发（源码比锁新）。退回普通 uv sync 重新解析依赖。"
             echo "   生产镜像里两者应当一致；若未挂载源码也出现本提示，请检查镜像版本。"
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     else
         # 如果没有锁定文件，尝试初始化
         if [ -f "pyproject.toml" ]; then
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         else
             echo "⚠️ No pyproject.toml found. Initializing project..."
             uv init --non-interactive
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     fi
     
@@ -969,6 +1005,53 @@ ensure_shared_instance_id() {
     export NEKO_INSTANCE_ID="$generated_id"
 }
 
+# One credential per container start for main_server <-> plugin server tool
+# registration. Each of the two processes gets its own copy in a file that it
+# reads and deletes at import; the value is never exported or printed.
+prepare_tool_registration_token_files() {
+    local py_bin="${1:-python3}"
+    local token=""
+    if command -v "$py_bin" >/dev/null 2>&1; then
+        token="$("$py_bin" -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ] && command -v openssl >/dev/null 2>&1; then
+        token="$(openssl rand -hex 32 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ]; then
+        echo "❌ Failed to generate the tool registration credential" >&2
+        return 1
+    fi
+    TOOL_REGISTRATION_TOKEN_DIR="$(mktemp -d)" || return 1
+    chmod 700 "$TOOL_REGISTRATION_TOKEN_DIR"
+    local name
+    for name in main agent; do
+        (umask 077 && printf '%s' "$token" > "$TOOL_REGISTRATION_TOKEN_DIR/$name") || return 1
+    done
+    token=""
+    if id neko >/dev/null 2>&1; then
+        chown -R neko "$TOOL_REGISTRATION_TOKEN_DIR" 2>/dev/null || true
+    fi
+}
+
+# Wait until the server started as PID $2 has read and deleted its credential
+# file $1 (it does so at import). Stops early if that process exits. On
+# failure the credential directory is removed: a server that has not loaded
+# its file would hold a different credential than the other one.
+wait_for_tool_registration_credential() {
+    local file="$TOOL_REGISTRATION_TOKEN_DIR/$1"
+    local pid="$2"
+    local waited=0
+    while [ -e "$file" ] && [ "$waited" -lt 600 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    if [ -e "$file" ]; then
+        rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+        echo "❌ $1 server did not load the tool registration credential" >&2
+        return 1
+    fi
+}
+
 # 7. 服务启动优化
 start_services() {
     echo "🚀 Starting N.E.K.O. services..."
@@ -988,6 +1071,22 @@ start_services() {
     # AUTOSTART_CSRF_TOKEN，导致 plugin server 的 console_proxy 与知识/剧场桥接
     # 转发给主服务的写请求全部因 CSRF 不匹配被 403/502 拒绝 (#4019 P4/R04)。
     ensure_shared_instance_id "$VENV_PYTHON" || return 1
+
+    # Finish or undo a character rename / delete the previous run died in the
+    # middle of, as the desktop launcher does before it starts the servers.
+    # It runs in the foreground and must be done before the memory server
+    # starts: once that server opens a character's database, the character's
+    # directories cannot be moved back. Same user and environment as the
+    # servers, so it resolves the same data root. It never stops the start.
+    # No time limit: normally a few directory renames, but on a slow volume
+    # a `docker stop` meanwhile kills it after the grace period, and each run
+    # cut short counts as one of a journal's three recovery attempts. It logs
+    # how long it took, here and in the main server's log file.
+    echo "   Recovering interrupted character renames / deletes..."
+    runuser -u neko -- "$VENV_PYTHON" -m launcher_core.character_operation_recovery \
+        || echo "⚠️ Character operation recovery did not finish; starting the services anyway"
+
+    prepare_tool_registration_token_files "$VENV_PYTHON" || return 1
     
     # PR #1265: 4 个 server 入口搬进 app/ 子包；这里跟着改成 app/<name>.py
     # PR #2265: agent_server 拆成包（app/agent_server/），存在性检查落在包的
@@ -1010,20 +1109,33 @@ start_services() {
         echo "   Starting $service as neko user..."
         # 启动服务并记录PID（以 neko 用户运行，使用 venv 的 Python）
         if [[ "$service" == "app/agent_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.agent_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/agent" \
+                "$VENV_PYTHON" -m app.agent_server &
         elif [[ "$service" == "app/memory_server/__main__.py" ]]; then
             runuser -u neko -- "$VENV_PYTHON" -m app.memory_server &
         elif [[ "$service" == "app/main_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.main_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/main" \
+                "$VENV_PYTHON" -m app.main_server &
         else
             runuser -u neko -- "$VENV_PYTHON" "$service" &
         fi
         local pid=$!
         PIDS+=("$pid")
         echo "     Started $service with PID: $pid (running as neko)"
+        # Each server deletes its credential file at import. agent_server starts
+        # only after main_server has loaded its copy.
+        if [[ "$service" == "app/main_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential main "$pid" || return 1
+        elif [[ "$service" == "app/agent_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential agent "$pid" || return 1
+        fi
         sleep 5  # 给服务启动留出更多时间
     done
     
+    # Both servers have read their copies by now; nothing of the credential
+    # stays on disk even if a server was skipped.
+    rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+
     # 健康检查
     echo "🔍 Performing health checks..."
     sleep 15
@@ -1155,18 +1267,20 @@ detect_legacy_layout() {
 }
 
 # ── 插件数据持久化边界检测 ────────────────────────────────────
-# 插件数据默认全部落在持久化根内的四个位置：
+# 插件数据默认全部落在持久化根内的以下位置：
 #   <root>/plugins                      插件状态（配置 / 数据）
+#   <root>/plugin_host_state.json       插件控制面状态（权限 / 启停 / 安装记录）
+#   <root>/plugins.lock.json            插件安装锁（plugin_host_state.json 默认落在其同目录）
 #   <root>/.neko-plugin-installations   用户安装的插件代码（含 vendor/ 依赖）
 #   <root>/.neko-plugin-packages        安装包落地（.neko-plugin / .neko-bundle）
 #   <root>/.neko-package-profiles       包 profile
 #
-# 三个旧变量可以把它们挪走。一旦指向挂载之外，插件数据就不会随容器保存 ——
+# 以下环境变量可以把它们挪走。一旦指向挂载之外，插件数据就不会随容器保存 ——
 # 容器重建即丢，而且**没有任何报错**，直到用户发现插件配置和依赖都没了。
 # 这里只检测、不改写，也不阻止启动。
 warn_plugin_roots_outside_mount() {
     local var value
-    for var in PLUGIN_CONFIG_ROOT PLUGIN_PACKAGES_ROOT PACKAGE_PROFILES_ROOT; do
+    for var in PLUGIN_CONFIG_ROOT PLUGIN_PACKAGES_ROOT PACKAGE_PROFILES_ROOT NEKO_PLUGIN_HOST_STATE_PATH NEKO_PLUGIN_INSTALL_LOCK_PATH; do
         value="${!var:-}"
         [ -n "$value" ] || continue
         case "$value" in

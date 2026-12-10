@@ -58,10 +58,34 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   const scriptBytes = scripts.reduce((total, body) => total + body.byteLength, 0)
   const stylesheetBytes = stylesheets.reduce((total, body) => total + body.byteLength, 0)
 
-  // Raised from 820_000 (~763 KB + 7.5% after per-language splits in #4048) to
-  // 885_000 (~820.4 KB measured, +7.9%): the zh-CN fallback and active en-US
-  // packs each grew ~30 KB with the knowledge, disk-storage (#4192), and
-  // privacy-overview (#4214) copy while non-i18n initial code stayed flat.
-  expect(scriptBytes).toBeLessThan(885_000)
-  expect(stylesheetBytes).toBeLessThan(120_000)
+  // Raised from 885_000 (~820.4 KB measured in #4226 after #4192/#4214) to
+  // 905_000 (~891.9 KB measured, +1.5%): the zh-CN fallback and active en-US
+  // packs each grew ~7 KB with the self-settings copy (#4391) plus ~3 KB of
+  // ask metadata helpers, while SettingChangesTab and AskBox stay lazy-loaded.
+  // Raised to 930_000 in #3652 (~916.5 KB measured; ~5.5 KB per pack for
+  // Python package dependency copy), to 940_000 in #4446 (~922 KB combined;
+  // ~3 KB per pack for 12-category remote-unlock & governance approval copy),
+  // and to 950_000 in #4642 (~941.5 KB combined after #4641 added ~1.5 KB of
+  // PR-delivery copy to zh-CN/en-US plus ~2.5 KB for 晴窗/星辉 flash & palette
+  // sync bootstrap), and to 960_000 / 130_000 in Round 3 (~953.0 KB JS and
+  // ~123.1 KB CSS measured after #4650 + grouped sidebar layout state, edge
+  // collapse handle, footer customize button & 8-locale copy; SidebarLayoutEditor
+  // stays lazy-loaded at ~5.5 KB JS + 6.2 KB CSS), and to 966_000 with the team
+  // task list (~963.8 KB measured, +6.1 KB over main at 957.6 KB after #4660:
+  // the activity feed's team split toggle and "only this team" filter, the
+  // colony's team-list button, and the one shared loader of the team views; the
+  // list panel, the split and their 8-locale words stay lazy-loaded, ~0.2 KB per
+  // pack stays eager), and to 972_000 after #4664 (~966.8 KB measured, +3.0 KB
+  // from 5 new @element-plus/icons-vue icons in PluginList.vue landing in the
+  // single shared icons module while all 30 dual-mode card motifs remain
+  // lazy-loaded off the initial route), and to 985_000 with the floating
+  // scrollbars (~979.0 KB measured, +13.1 KB over main at 965.9 KB after
+  // #4734: the floating scrollbar section of static/neko-ui.js, sliced at
+  // build time into virtual:neko-floatbar.js and loaded as its own ~13.0 KB
+  // chunk right after mount, so the entry above only grows by the import
+  // itself), while RemoteUnlockCard, ChannelsTab,
+  // SettingChangesTab, AskBox, and the authoring dependency page stay
+  // lazy-loaded.
+  expect(scriptBytes).toBeLessThan(985_000)
+  expect(stylesheetBytes).toBeLessThan(130_000)
 })

@@ -1,6 +1,6 @@
 # 插件互调调用链与链上能力鉴权：实施计划
 
-> **文档性质：approved proposal（P0–P4 的实施计划）。** P0、P1 随第一个 PR 落地，其余阶段各自另开 PR，落地后在对应小节补「落地说明」。代码和测试是权威；本页和代码对不上时以代码为准。
+> **文档性质：approved proposal（P0–P4 的实施计划），部分实施。** P0、P1 已随 #3780 落地（observe，只记录不拦）；P2–P4 截至 2026-12-03 都没有落地，宿主仍不拒绝任何调用。授权数据来源已从 `plugin_consents.json` 经 `plugin_permissions.json` 收敛至 `plugin_host_state.json`（`HostStateStore`），见文末「2026-12-03 状态」。其余阶段各自另开 PR，落地后在对应小节补「落地说明」。代码和测试是权威；本页和代码对不上时以代码为准。
 >
 > 设计 / 需求方：wislap（插件 SDK 负责人）。设计 v2 的判定规则、粒度、调用链、插件侧视图、Origin、开放问题的结论都是既定方向，本页只把它们落到文件和函数，不重新讨论。
 >
@@ -350,6 +350,24 @@ P2 起如果 SDK 预检的拒绝原因要在界面显示、P3 的待确认通知
 4. **审计写线程的退出**：队列满了丢弃并计数；插件服务关停时在有时限内（1 秒）尽力把队列刷进文件，写线程是守护线程，不会卡住进程退出；`os._exit` 之类的强制退出路径不保证落盘（3.8）。
 6. **复用现成能力、最小实现、范围收敛**（2026-11-18）：审计用标准库的 QueueHandler / QueueListener / RotatingFileHandler；去重和聚合用 dict；P1 不为 P2–P4 预埋代码（错误码常量除外）。自审时考虑过的「调用方超时后记录再保留一段时间」「同一插件两条并发多跳链互相比较」「没有链的放行按插件汇总」「登记表满了单独写审计」都移到 P2 再定。
 5. 环境变量名 `NEKO_PLUGIN_CAPABILITY_POLICY`；`reason` 的优先级 `caller_chain` 在前。
+
+## 2026-12-03 状态
+
+本节只记 P1 之后已合并、改变了本页前提的事。正文按 P1 时的提交点写，行号和 consent 相关描述以本节和代码为准。
+
+**已落地：**
+
+- **授权存储已收敛至 `plugin_host_state.json`（`HostStateStore`）。** #3937 曾新增 `plugin_permissions.json`（`plugin/server/infrastructure/plugin_permissions.py`，`PluginPermissionStore`）并只读导入旧 `plugin_consents.json` 里的决定；现授权存储进一步收敛为统一的 `plugin_host_state.json`（`HostStateStore`，首次加载时由 `legacy_host_state_import` 一次性导入旧 `plugin_permissions.json` / `plugin_consents.json` 并归档，`PluginPermissionStore` 投影读写 `HostStateStore` 并在损坏时进入 `corrupt_locked` fail-closed）。#4074 起，判定入口 `capability_gate.granted_capabilities` 改读这份存储解析后的状态（`permission_service.resolved_states`，和下发给插件进程的是同一份），只有 `granted` 状态算数；读失败时用该插件上次读到的记录、审计标 `consent_unavailable`，5 秒退避不变。consent 弹窗的确认、拒绝、撤销也只写新存储，不再写 `plugin_consents.json` 或 `plugin_permissions.json`。所以 2.6、3.3 和英文摘要里「按 `plugin_consents.json` 的 `approved_capabilities` 判定」已不是现状；`_call_chain.rights` 也按新存储计算。
+- **安装来源变化时授权作废。** #3937 的存储按安装来源绑定，插件换了安装来源（例如从别的来源重新安装）就丢弃授权；#4074 用 `KEPT_ON_SOURCE_CHANGE` 统一规则：之前的批准作废，整插件的拒绝保留，判定入口、`ctx.permissions`、consent 弹窗和自启动都按这条走。
+- **插件可以直接读自己的授权。** #3961 把授权状态推给插件进程，插件用 `ctx.permissions.get` / `on_change` 读取和监听。它和 3.7 的 `ctx.call_chain` 是两套视图，后者只描述当前调用链。
+- **插件可在 `plugin.toml` 声明权限。** #3940 加了 `[permissions]` 表（`plugin/sdk/shared/permissions/declarations.py`），`neko-plugin check -r` 把声明和代码扫描结果对照。
+- **插件进程内 `system.*` 权限的使用也进同一份审计。** #4099 起插件进程上报自己的 `system.*` 使用（`plugin/core/system_audit.py`），宿主经 `capability_gate.record_system_uses` 写进调用审计，同样只记录。#4126、#4164 在此基础上加了权限面板数据、按插件的审计列表和使用汇总。
+- 审计记录（`decision`、`forward`、`allow_summary`）多了 `enforcing` 字段，表示是否真的拒绝了，目前恒为 `False`（#4074）。
+
+**仍未落地：**
+
+- `capability_gate.REFUSES_CALLS = False`：宿主不拒绝任何判定为不允许的使用，P2 的防借道和 P3 的强制自检都没有实现。
+- 第 9 节列的缺口（经消息平面读对话、HTTP `/runs` 互调、宿主不经手的能力）都没有补上：`bus.conversations.get` / `get_message` 仍走消息平面、不经判定入口。#4099 的进程内审计能记到插件发起的网络连接（连本机的打 `loopback` 标记），但看不出连过去做了什么，也不拦。
 
 ---
 

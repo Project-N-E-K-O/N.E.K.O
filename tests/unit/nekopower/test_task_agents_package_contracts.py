@@ -37,7 +37,7 @@ TESTS_DIR = REPO_ROOT / "tests"
 
 FACADE_MODULE_PATH = "nekopower.host.task_agents"
 FACADE_ALIAS = "_task_agents_facade"
-OWNER_SUBMODULES = frozenset({"types"})
+OWNER_SUBMODULES = frozenset({"types", "lifecycle"})
 EXPECTED_MIXIN_MODULES = frozenset({
     "billing_usage",
     "callbacks",
@@ -458,6 +458,7 @@ def test_patch_routing_contract_across_task_agents_package() -> None:
         "_SHUTDOWN_START_WAIT_SECONDS",
         "_begun_in",
         "_lies_in",
+        "_said_in_one_line",
     }
     assert expected_baseline <= set(patched_map), (
         f"AST harvester missed known patch targets: {expected_baseline - set(patched_map)}"

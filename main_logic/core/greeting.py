@@ -59,6 +59,7 @@ from uuid import uuid4
 from ._shared import (
     logger,
     _proactive_expected_sid,
+    _proactive_expected_engagement,
     _reply_observation_owner,
     _proactive_published_text_chunks,
 )
@@ -368,6 +369,8 @@ class GreetingMixin:
 
             async with self.lock:
                 self.current_speech_id = str(uuid4())
+                # A turn she starts herself: the toolkit refuses calls from it.
+                self._assistant_turn_speech_id = self.current_speech_id
                 self._tts_done_queued_for_turn = False
 
             if hasattr(self.session, 'update_max_response_length'):
@@ -717,12 +720,17 @@ class GreetingMixin:
             ),
         )
 
-        async def _record_committed_side_effects() -> None:
+        async def _record_committed_side_effects(spoken_text: str) -> None:
             if surfaced_topic_key:
                 try:
                     surfaced_resp = await _mem_client.post(
                         f"http://127.0.0.1:{greeting_memory_server_port}/record_surfaced/{greeting_name}",
-                        json={"reflection_ids": [surfaced_topic_key]},
+                        # The reflection waits for the user's feedback only
+                        # if the greeting actually brought it up.
+                        json={
+                            "reflection_ids": [surfaced_topic_key],
+                            "spoken_text": spoken_text,
+                        },
                         timeout=5.0,
                     )
                     if not surfaced_resp.is_success:
@@ -818,7 +826,7 @@ class GreetingMixin:
                 )
 
             if surfaced_topic_key or _holiday_token is not None:
-                self._fire_task(_record_committed_side_effects())
+                self._fire_task(_record_committed_side_effects(bookkeeping_text))
 
         logger.debug(
             "[%s] trigger_greeting: instruction built "
@@ -860,6 +868,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -874,7 +884,15 @@ class GreetingMixin:
                         self.lanlan_name,
                     )
                     return
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_anti_repeat_handled_by_caller,
+                )
+
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _ar_token = _ephemeral_anti_repeat_handled_by_caller.set(True)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -921,12 +939,20 @@ class GreetingMixin:
                             on_committed_text=_on_greeting_committed,
                         )
                     finally:
+                        if not greeting_commit_seen and greeting_published_text_chunks:
+                            published_fallback = _strip_nonverbal_directives(
+                                "".join(greeting_published_text_chunks)
+                            ).strip()
+                            if published_fallback:
+                                _on_greeting_committed(published_fallback)
                         greeting_history.release_reservation(
                             greeting_name, greeting_reservation_token
                         )
                 finally:
                     _proactive_published_text_chunks.reset(_published_text_token)
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_anti_repeat_handled_by_caller.reset(_ar_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
@@ -1086,12 +1112,24 @@ class GreetingMixin:
                         logger.info("[%s] trigger_cat_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
                 await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)
                 await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _cat_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _pub_token = _proactive_published_text_chunks.set(_cat_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_cat_published_chunks)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -1108,6 +1146,9 @@ class GreetingMixin:
                     delivered = await session_ref.prompt_ephemeral(instruction)
                 finally:
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 logger.info("[%s] trigger_cat_greeting: delivered=%s", self.lanlan_name, delivered)
         finally:
@@ -1205,6 +1246,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_new_character_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -1213,7 +1256,17 @@ class GreetingMixin:
                 history = getattr(self.session, "_conversation_history", None)
                 if isinstance(history, list):
                     history_len = len(history)
+                from main_logic.omni_offline_client._lifecycle import (
+                    _ephemeral_published_text_chunks,
+                )
+
+                _nc_published_chunks: list[str] = []
                 _sid_token = _proactive_expected_sid.set(proactive_sid)
+                _eng_token = _proactive_expected_engagement.set(
+                    getattr(self, "last_user_engagement_time", None)
+                )
+                _pub_token = _proactive_published_text_chunks.set(_nc_published_chunks)
+                _eph_pub_token = _ephemeral_published_text_chunks.set(_nc_published_chunks)
                 _origin_token = conversation_reply_origin.set({
                     "kind": "system", "is_proactive": True, "plugin_id": None, "task_id": None,
                 })
@@ -1221,6 +1274,9 @@ class GreetingMixin:
                     delivered = await self.session.prompt_ephemeral(instruction)
                 finally:
                     conversation_reply_origin.reset(_origin_token)
+                    _ephemeral_published_text_chunks.reset(_eph_pub_token)
+                    _proactive_published_text_chunks.reset(_pub_token)
+                    _proactive_expected_engagement.reset(_eng_token)
                     _proactive_expected_sid.reset(_sid_token)
                 if history_len is not None and isinstance(history, list) and len(history) > history_len:
                     appended_snapshot = list(history[history_len:])

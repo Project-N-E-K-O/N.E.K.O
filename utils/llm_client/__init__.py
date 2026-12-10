@@ -73,8 +73,18 @@ from .lifecycle import (
 from .cache_control import (
     _CACHE_CONTROL_EPHEMERAL,
     _TEXT_PART_TYPES,
+    CACHE_EPHEMERAL_KEY,
+    CACHE_STATIC_PREFIX_LEN_KEY,
+    CACHE_STATIC_SYSTEM_KEY,
+    StaticPrefixText,
     _attach_cache_control,
+    _extract_cache_hints,
+    _extract_full_cache_hints,
+    _has_openai_cache_control,
     _inject_cache_control,
+    _split_system_prefix_blocks,
+    _split_system_prefix_blocks_with_static,
+    _strip_openai_cache_control,
 )
 from .messages import (
     AIMessage,
@@ -118,7 +128,6 @@ from .anthropic_client import (
     _detect_image_media_type,
     _drop_unanswered_anthropic_tool_uses,
     _is_anthropic_endpoint,
-    _is_kimi_code_anthropic_base_url,
     _merge_anthropic_usage,
     _normalize_anthropic_sdk_base_url,
     _normalize_messages_to_anthropic,

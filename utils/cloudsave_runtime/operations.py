@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
+import time
 from collections.abc import Callable
 from contextlib import nullcontext
 from copy import deepcopy
@@ -62,6 +64,9 @@ from utils.recent_file import (
 from utils import cloudsave_runtime as _facade
 
 from ._shared import (
+    CLOUDSAVE_DELETE_GRACE_SECONDS,
+    CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO,
+    CLOUDSAVE_MAX_DELETES_PER_SYNC,
     CloudsaveOperationError,
     MANAGED_MEMORY_FILENAMES,
     ROOT_MODE_BOOTSTRAP_IMPORTING,
@@ -478,7 +483,284 @@ def _stage_recent_memory_file(
         )
 
 
-def export_cloudsave_character_unit(config_manager, character_name: str, *, overwrite: bool = False) -> dict[str, Any]:
+def _stage_facts_archive_file(
+    stage_root: Path,
+    relative_path: str,
+    character_dir: Path,
+) -> Path | None:
+    """Stage ``facts_archive.json``, materializing sharded ``fact_archive/`` rows when present.
+
+    Steam Cloudsave keeps the flat ``memory/<char>/facts_archive.json`` wire
+    layout for mixed-version compatibility. Shares ``_materialize_facts_archive_bytes``
+    with local snapshot hashing so local and cloud fingerprints match byte-for-byte
+    after flat-to-shard migration without importing layer-2 ``memory``.
+    """
+    from .staging import _list_fact_archive_shard_paths, _materialize_facts_archive_bytes, _stage_bytes_file
+
+    flat_path = character_dir / "facts_archive.json"
+    if not _list_fact_archive_shard_paths(character_dir):
+        if not flat_path.is_file():
+            return None
+        return _stage_memory_file(stage_root, relative_path, flat_path)
+
+    materialized = _materialize_facts_archive_bytes(character_dir)
+    if materialized is None:
+        return None
+    return _stage_bytes_file(stage_root, relative_path, materialized[0])
+
+
+def _logical_managed_memory_delete_key(relative_path: str) -> tuple[str, str] | None:
+    """Map a mirrored cloudsave memory path to ``(character_name, canonical_key)``.
+
+    Both ``memory/<char>/<file>`` and ``characters/<char>/memory/<file>`` share
+    one logical key so grace timers and per-sync deletion quotas treat mirrored
+    copies of the same memory file atomically.
+    """
+    parts = relative_path.split("/")
+    if len(parts) == 3 and parts[0] == "memory" and parts[2] in MANAGED_MEMORY_FILENAMES:
+        return parts[1], f"memory/{parts[1]}/{parts[2]}"
+    if (
+        len(parts) == 4
+        and parts[0] == "characters"
+        and parts[2] == "memory"
+        and parts[3] in MANAGED_MEMORY_FILENAMES
+    ):
+        return parts[1], f"memory/{parts[1]}/{parts[3]}"
+    return None
+
+
+_CHARACTER_DESCRIPTOR_FILENAMES = frozenset({"profile.json", "binding.json", "meta.json"})
+
+
+def _character_descriptor_owner(relative_path: str) -> str | None:
+    """Return the character name when ``relative_path`` is a sharded per-character cloud descriptor.
+
+    Top-level ``bindings/<name>.json`` is deliberately excluded because
+    ``import_local_cloudsave_snapshot`` validates that ``bindings/*.json``,
+    ``catalog/catgirls_index.json``, and ``profiles/characters.json`` share the
+    exact same character set. Keeping ``characters/<name>/(profile|binding|meta).json``
+    is sufficient for ``_load_cloudsave_character_payloads``,
+    ``_load_cloudsave_character_unit``, and single-character restore during the
+    grace window without breaking full-snapshot import consistency.
+    """
+    parts = relative_path.split("/")
+    if len(parts) == 3 and parts[0] == "characters" and parts[2] in _CHARACTER_DESCRIPTOR_FILENAMES:
+        return parts[1]
+    return None
+
+
+def _persist_pending_deletions_only(
+    config_manager,
+    cloud_state: dict[str, Any],
+    pending_deletions: dict[str, float],
+) -> None:
+    """Persist reconciled pending-deletion timers without advancing export sequence state."""
+    updated_state = dict(cloud_state)
+    if pending_deletions:
+        updated_state["pending_local_deletions"] = dict(pending_deletions)
+    else:
+        updated_state.pop("pending_local_deletions", None)
+    config_manager.save_cloudsave_local_state(updated_state)
+
+
+def _evaluate_delete_safety_net(
+    *,
+    stale_relative_paths: set[str],
+    staged_relative_paths: set[str],
+    tombstone_names: set[str],
+    renamed_name_map: dict[str, str] | None = None,
+    cloud_state: dict[str, Any],
+    existing_cloud_characters: set[str] | None = None,
+    live_character_names: set[str] | None = None,
+    scoped_character_name: str | None = None,
+    allow_bulk_delete: bool = False,
+    grace_seconds: float = CLOUDSAVE_DELETE_GRACE_SECONDS,
+    max_deletes_per_sync: int = CLOUDSAVE_MAX_DELETES_PER_SYNC,
+    max_character_delete_ratio: float = CLOUDSAVE_MAX_CHARACTER_DELETE_RATIO,
+    now_ts: float | None = None,
+    operation: str = "export",
+    on_block_pending: Callable[[dict[str, float]], None] | None = None,
+) -> tuple[set[str], set[str], dict[str, float]]:
+    """Apply the local-deletion grace buffer and batch-deletion quota circuit breaker.
+
+    Characters listed in ``tombstone_names`` (explicitly deleted) are fully
+    exempted. Characters in ``renamed_name_map`` (``old_name -> new_name``
+    matched by ``character_uid``) are exempted from the mass-drop character
+    ratio breaker, and each individual managed memory file is exempted only when
+    the corresponding file is actually staged under ``new_name`` (otherwise the
+    missing file still goes through the grace buffer and deletion quota). While
+    any managed memory file of a character is deferred in the grace window, its
+    sharded cloud recovery descriptors (``characters/<name>/profile.json``,
+    ``binding.json``, ``meta.json``) are deferred alongside it so single-character
+    discovery and restore keep working until the grace window expires, while
+    top-level ``profiles/characters.json``, ``catalog/catgirls_index.json``, and
+    ``bindings/*.json`` stay strictly aligned for full-snapshot imports.
+
+    When ``scoped_character_name`` is set (single-character upload), pending
+    deletion timers belonging to other characters are preserved verbatim.
+
+    Returns ``(paths_to_delete, deferred_paths, updated_pending_deletions)``.
+    Raises ``CloudsaveOperationError("CLOUDSAVE_DELETE_QUOTA_EXCEEDED", ...)``
+    when untombstoned mass deletions exceed safety limits and ``allow_bulk_delete``
+    is False; before raising, ``on_block_pending`` (if supplied) is invoked with
+    the reconciled pending map so reappeared files reset their grace timer while
+    unexecuted expired deletions keep their expired timestamps.
+    """
+    current_ts = float(time.time() if now_ts is None else now_ts)
+    tombstones = set(tombstone_names)
+    rename_map = dict(renamed_name_map or {})
+    character_exempt_names = tombstones | set(rename_map)
+
+    def _is_renamed_file_staged(char_name: str, logical_key: str) -> bool:
+        new_name = rename_map.get(char_name)
+        if not new_name:
+            return False
+        parts = logical_key.split("/", 2)
+        if len(parts) != 3:
+            return False
+        filename = parts[2]
+        return (
+            f"memory/{new_name}/{filename}" in staged_relative_paths
+            or f"characters/{new_name}/memory/{filename}" in staged_relative_paths
+        )
+
+    def _is_managed_file_exempt(char_name: str, logical_key: str) -> bool:
+        return char_name in tombstones or _is_renamed_file_staged(char_name, logical_key)
+
+    raw_pending = cloud_state.get("pending_local_deletions")
+    pending: dict[str, float] = {}
+    if isinstance(raw_pending, dict):
+        for key, value in raw_pending.items():
+            if isinstance(key, str) and isinstance(value, (int, float)) and not isinstance(value, bool):
+                pending[key] = float(value)
+    initial_pending = dict(pending)
+
+    def _persist_reconciled_on_block() -> None:
+        if on_block_pending is not None and pending != initial_pending:
+            on_block_pending(dict(pending))
+
+    # Any managed memory file present again locally clears its pending timer.
+    for rel in staged_relative_paths:
+        parsed = _logical_managed_memory_delete_key(rel)
+        if parsed is not None:
+            pending.pop(parsed[1], None)
+
+    # Clear stale timers for tombstoned characters, renamed files present under the
+    # new name, or files no longer in cloud. Never prune other characters' timers
+    # during a single-character upload.
+    scope_prefix = f"memory/{scoped_character_name}/" if scoped_character_name is not None else None
+    active_stale_keys: set[str] = set()
+    for rel in stale_relative_paths:
+        parsed = _logical_managed_memory_delete_key(rel)
+        if parsed is not None:
+            char_name, logical_key = parsed
+            if not _is_managed_file_exempt(char_name, logical_key):
+                active_stale_keys.add(logical_key)
+    for key in list(pending):
+        if scope_prefix is not None and not key.startswith(scope_prefix):
+            continue
+        if key not in active_stale_keys:
+            pending.pop(key, None)
+
+    if not allow_bulk_delete and existing_cloud_characters is not None and live_character_names is not None:
+        dropped_untombstoned = sorted(
+            existing_cloud_characters - live_character_names - character_exempt_names
+        )
+        if (
+            len(existing_cloud_characters) >= 2
+            and dropped_untombstoned
+            and (len(dropped_untombstoned) / len(existing_cloud_characters)) >= max_character_delete_ratio
+        ):
+            _persist_reconciled_on_block()
+            raise CloudsaveOperationError(
+                "CLOUDSAVE_DELETE_QUOTA_EXCEEDED",
+                (
+                    f"cloudsave {operation} blocked: {len(dropped_untombstoned)} of "
+                    f"{len(existing_cloud_characters)} untombstoned characters disappeared locally "
+                    f"({', '.join(dropped_untombstoned[:5])})"
+                ),
+                details={
+                    "operation": operation,
+                    "dropped_characters": dropped_untombstoned,
+                    "existing_character_count": len(existing_cloud_characters),
+                    "max_character_delete_ratio": max_character_delete_ratio,
+                },
+            )
+
+    paths_to_delete: set[str] = set()
+    deferred_paths: set[str] = set()
+    expired_logical_keys: set[str] = set()
+    effective_grace = max(0.0, float(grace_seconds))
+
+    for rel in sorted(stale_relative_paths):
+        parsed = _logical_managed_memory_delete_key(rel)
+        if parsed is None:
+            paths_to_delete.add(rel)
+            continue
+        char_name, logical_key = parsed
+        if allow_bulk_delete or _is_managed_file_exempt(char_name, logical_key):
+            paths_to_delete.add(rel)
+            pending.pop(logical_key, None)
+            continue
+        if effective_grace > 0.0:
+            first_seen = pending.get(logical_key)
+            if first_seen is None:
+                pending[logical_key] = current_ts
+                deferred_paths.add(rel)
+                continue
+            if (current_ts - first_seen) < effective_grace:
+                deferred_paths.add(rel)
+                continue
+        expired_logical_keys.add(logical_key)
+        paths_to_delete.add(rel)
+
+    if not allow_bulk_delete and max_deletes_per_sync >= 0 and len(expired_logical_keys) > max_deletes_per_sync:
+        _persist_reconciled_on_block()
+        raise CloudsaveOperationError(
+            "CLOUDSAVE_DELETE_QUOTA_EXCEEDED",
+            (
+                f"cloudsave {operation} blocked: {len(expired_logical_keys)} managed memory files "
+                f"exceed per-sync deletion quota ({max_deletes_per_sync})"
+            ),
+            details={
+                "operation": operation,
+                "delete_count": len(expired_logical_keys),
+                "max_deletes_per_sync": max_deletes_per_sync,
+                "targets": sorted(expired_logical_keys)[:20],
+            },
+        )
+
+    for logical_key in expired_logical_keys:
+        pending.pop(logical_key, None)
+
+    # Keep recovery descriptors intact for any character that still has deferred
+    # memory files in the grace window so cloudsave UI/import can still find and
+    # restore it until the grace window expires.
+    deferred_characters = {
+        parsed[0]
+        for rel in deferred_paths
+        if (parsed := _logical_managed_memory_delete_key(rel)) is not None
+    }
+    if deferred_characters:
+        for rel in list(paths_to_delete):
+            owner = _character_descriptor_owner(rel)
+            if owner is not None and owner in deferred_characters:
+                paths_to_delete.discard(rel)
+                deferred_paths.add(rel)
+
+    return paths_to_delete, deferred_paths, pending
+
+
+def export_cloudsave_character_unit(
+    config_manager,
+    character_name: str,
+    *,
+    overwrite: bool = False,
+    allow_bulk_delete: bool = False,
+    delete_grace_seconds: float | None = None,
+    max_deletes_per_sync: int | None = None,
+    now_fn: Callable[[], float] | None = None,
+) -> dict[str, Any]:
     if is_cloudsave_disabled():
         _raise_cloudsave_disabled("single_character_upload", character_name=character_name)
     bootstrap_local_cloudsave_environment(config_manager)
@@ -558,6 +840,11 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
                 if staged_path is None:
                     continue
                 staged_entries[relative_path] = staged_path
+            elif filename == "facts_archive.json":
+                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_memory_dir)
+                if staged_path is None:
+                    continue
+                staged_entries[relative_path] = staged_path
             else:
                 if not source_path.is_file():
                     continue
@@ -584,6 +871,23 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
 
         merged_binding_payloads = _collect_cloudsave_binding_payloads(config_manager)
         merged_binding_payloads[character_name] = deepcopy(binding_payload)
+        # Ensure every character included in character_collection.json / catgirls_index.json
+        # also has a matching top-level bindings/<name>.json (e.g. a character retained via
+        # sharded descriptors during a full-export deletion grace window), so subsequent
+        # ``import_local_cloudsave_snapshot`` sees identical profile/catalog/binding sets.
+        extra_binding_targets: set[Path] = set()
+        for merged_name in sorted(merged_cloud_character_map):
+            binding_rel = f"bindings/{merged_name}.json"
+            binding_dest = config_manager.cloudsave_dir / binding_rel
+            if binding_rel in staged_entries or binding_dest.is_file():
+                continue
+            existing_binding = merged_binding_payloads.get(merged_name)
+            staged_entries[binding_rel] = _stage_json_file(
+                stage_root,
+                binding_rel,
+                existing_binding if isinstance(existing_binding, dict) else {"character_name": merged_name},
+            )
+            extra_binding_targets.add(binding_dest)
         updated_catalog_payload = _build_catalog_index_payload(
             character_names=sorted(merged_cloud_character_map),
             characters_payload=cloud_profiles_payload,
@@ -623,6 +927,7 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
             )
             if path.exists()
         }
+        stale_memory_relatives: set[str] = set()
         for base_dir in (existing_cloud_memory_root, existing_cloud_character_root / "memory"):
             if not base_dir.is_dir():
                 continue
@@ -634,7 +939,42 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
                 else:
                     relative_path = f"characters/{character_name}/memory/{child.name}"
                 if relative_path not in staged_entries:
-                    delete_targets.add(child)
+                    stale_memory_relatives.add(relative_path)
+
+        effective_grace = (
+            CLOUDSAVE_DELETE_GRACE_SECONDS
+            if delete_grace_seconds is None
+            else float(delete_grace_seconds)
+        )
+        effective_max_deletes = (
+            CLOUDSAVE_MAX_DELETES_PER_SYNC
+            if max_deletes_per_sync is None
+            else int(max_deletes_per_sync)
+        )
+        approved_memory_deletes, deferred_memory_deletes, updated_pending_deletions = (
+            _evaluate_delete_safety_net(
+                stale_relative_paths=stale_memory_relatives,
+                staged_relative_paths=set(staged_entries),
+                tombstone_names=set(),
+                cloud_state=cloud_state,
+                scoped_character_name=character_name,
+                allow_bulk_delete=allow_bulk_delete,
+                grace_seconds=effective_grace,
+                max_deletes_per_sync=effective_max_deletes,
+                now_ts=now_fn() if now_fn is not None else None,
+                operation="single_character_upload",
+                on_block_pending=lambda p: _persist_pending_deletions_only(config_manager, cloud_state, p),
+            )
+        )
+        for relative_path in approved_memory_deletes:
+            delete_targets.add(config_manager.cloudsave_dir / relative_path)
+        if deferred_memory_deletes:
+            logger.warning(
+                "cloudsave single_character_upload (%s): deferring %d local memory deletion(s) during %.0fs grace window",
+                character_name,
+                len(deferred_memory_deletes),
+                effective_grace,
+            )
 
         mutation_targets = {
             config_manager.cloudsave_profiles_dir / "characters.json",
@@ -648,7 +988,7 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
             config_manager.cloudsave_memory_dir / character_name,
             config_manager.cloudsave_manifest_path,
             config_manager.cloudsave_local_state_path,
-        }
+        } | extra_binding_targets
         backup_records = _snapshot_existing_targets(
             config_manager,
             backup_root,
@@ -673,6 +1013,10 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
             cloud_state["next_sequence_number"] = sequence_number + 1
             cloud_state["last_applied_manifest_fingerprint"] = str(manifest.get("fingerprint") or "")
             cloud_state["last_successful_export_at"] = exported_at
+            if updated_pending_deletions:
+                cloud_state["pending_local_deletions"] = updated_pending_deletions
+            else:
+                cloud_state.pop("pending_local_deletions", None)
             config_manager.save_cloudsave_local_state(cloud_state)
         except Exception:
             _restore_backup_records(
@@ -688,6 +1032,7 @@ def export_cloudsave_character_unit(config_manager, character_name: str, *, over
             "manifest": manifest,
             "local_summary": local_summary,
             "detail": detail,
+            "deferred_deletions": sorted(deferred_memory_deletes),
         }
 
 
@@ -781,6 +1126,7 @@ def import_cloudsave_character_unit(
             expected_memory_filenames.add(filename)
 
         delete_file_targets: set[Path] = set()
+        delete_dir_targets: set[Path] = set()
         target_memory_dir = Path(config_manager.memory_dir) / character_name
         for filename in MANAGED_MEMORY_FILENAMES:
             if filename in expected_memory_filenames:
@@ -788,6 +1134,9 @@ def import_cloudsave_character_unit(
             candidate = target_memory_dir / filename
             if candidate.exists():
                 delete_file_targets.add(candidate)
+        fact_archive_shard_dir = target_memory_dir / "fact_archive"
+        if fact_archive_shard_dir.exists():
+            delete_dir_targets.add(fact_archive_shard_dir)
         # Keyed local bookkeeping must advance/roll back with rewritten memories; retaining it would mark rolled-back writes complete/staged.
         delete_file_targets |= keyed_write_bookkeeping_paths(target_memory_dir)
         # Preserve tombstone fences against pre-clear requests, removing only the erased marker; restored data
@@ -801,7 +1150,7 @@ def import_cloudsave_character_unit(
             )
 
         backup_root = config_manager.cloudsave_backups_dir / f"character-download-{apply_time.replace(':', '').replace('.', '')}" / character_name
-        backup_targets = set(runtime_targets) | delete_file_targets
+        backup_targets = set(runtime_targets) | delete_file_targets | delete_dir_targets
         if backup_before_overwrite or not local_exists:
             backup_targets.add(target_memory_dir)
         recent_target = target_memory_dir / "recent.json"
@@ -852,6 +1201,9 @@ def import_cloudsave_character_unit(
                         retire_recent_keys_before_replace(target_path, None)
                         target_path.unlink()
                         _cleanup_empty_parent_dirs(target_path, Path(config_manager.memory_dir))
+                for target_dir in sorted(delete_dir_targets, key=lambda path: len(path.parts), reverse=True):
+                    if target_dir.exists():
+                        shutil.rmtree(target_dir)
                 detail = build_cloudsave_character_detail(config_manager, character_name)
             except BaseException:
                 try:
@@ -950,6 +1302,10 @@ def _collect_memory_stage_entries(
             relative_path = f"memory/{character_name}/{filename}"
             if filename == "recent.json":
                 staged_path = _stage_recent_memory_file(stage_root, relative_path, source_path)
+                if staged_path is not None:
+                    staged_entries[relative_path] = staged_path
+            elif filename == "facts_archive.json":
+                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_dir)
                 if staged_path is not None:
                     staged_entries[relative_path] = staged_path
             elif source_path.is_file():
@@ -1500,6 +1856,10 @@ def export_local_cloudsave_snapshot(
     config_manager,
     *,
     deadline_monotonic: float | None = None,
+    allow_bulk_delete: bool = False,
+    delete_grace_seconds: float | None = None,
+    max_deletes_per_sync: int | None = None,
+    now_fn: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Export the current local runtime truth into cloudsave/ with manifest-last semantics."""
     if is_cloudsave_disabled():
@@ -1637,6 +1997,59 @@ def export_local_cloudsave_snapshot(
             operation="export",
             stage="finalize_manifest",
         )
+        existing_cloud_files = _list_existing_cloudsave_files(config_manager)
+        existing_cloud_character_map, _existing_cloud_tombstones = _load_cloudsave_character_payloads(
+            config_manager
+        )
+        from utils.config_manager import get_character_uid
+
+        live_character_map = characters_payload.get("猫娘") or {}
+        live_uid_to_name = {
+            uid: live_name
+            for live_name, data in live_character_map.items()
+            if isinstance(data, dict) and (uid := get_character_uid(data))
+        }
+        renamed_name_map = {
+            cloud_name: live_uid_to_name[cloud_uid]
+            for cloud_name, cloud_payload in existing_cloud_character_map.items()
+            if cloud_name not in live_character_map
+            and isinstance(cloud_payload, dict)
+            and (cloud_uid := get_character_uid(cloud_payload))
+            and cloud_uid in live_uid_to_name
+        }
+        stale_candidates = existing_cloud_files - set(staged_entries)
+        effective_grace = (
+            CLOUDSAVE_DELETE_GRACE_SECONDS
+            if delete_grace_seconds is None
+            else float(delete_grace_seconds)
+        )
+        effective_max_deletes = (
+            CLOUDSAVE_MAX_DELETES_PER_SYNC
+            if max_deletes_per_sync is None
+            else int(max_deletes_per_sync)
+        )
+        stale_to_unlink, deferred_deletions, updated_pending_deletions = _evaluate_delete_safety_net(
+            stale_relative_paths=stale_candidates,
+            staged_relative_paths=set(staged_entries),
+            tombstone_names=set(tombstone_names),
+            renamed_name_map=renamed_name_map,
+            cloud_state=cloud_state,
+            existing_cloud_characters=set(existing_cloud_character_map),
+            live_character_names=set(character_names),
+            allow_bulk_delete=allow_bulk_delete,
+            grace_seconds=effective_grace,
+            max_deletes_per_sync=effective_max_deletes,
+            now_ts=now_fn() if now_fn is not None else None,
+            operation="export",
+            on_block_pending=lambda p: _persist_pending_deletions_only(config_manager, cloud_state, p),
+        )
+        if deferred_deletions:
+            logger.warning(
+                "cloudsave export: deferring %d local memory deletion(s) during %.0fs grace window",
+                len(deferred_deletions),
+                effective_grace,
+            )
+
         files = {
             relative_path: {
                 "sha256": _sha256_file(staged_path),
@@ -1644,6 +2057,15 @@ def export_local_cloudsave_snapshot(
             }
             for relative_path, staged_path in sorted(staged_entries.items())
         }
+        # Deferred cloud files remain on disk in cloudsave_dir; record them in the manifest so
+        # subsequent manifest integrity checks stay consistent during the grace window.
+        for relative_path in sorted(deferred_deletions):
+            retained_path = config_manager.cloudsave_dir / relative_path
+            if retained_path.is_file():
+                files[relative_path] = {
+                    "sha256": _sha256_file(retained_path),
+                    "size": retained_path.stat().st_size,
+                }
 
         manifest.update(
             {
@@ -1673,8 +2095,7 @@ def export_local_cloudsave_snapshot(
         for relative_path, staged_path in staged_entries.items():
             _facade._atomic_copy_file(staged_path, config_manager.cloudsave_dir / relative_path)
 
-        stale_files = _list_existing_cloudsave_files(config_manager) - set(staged_entries)
-        for relative_path in sorted(stale_files):
+        for relative_path in sorted(stale_to_unlink):
             target_path = config_manager.cloudsave_dir / relative_path
             if target_path.exists():
                 target_path.unlink()
@@ -1685,11 +2106,16 @@ def export_local_cloudsave_snapshot(
         cloud_state["next_sequence_number"] = sequence_number + 1
         cloud_state["last_applied_manifest_fingerprint"] = manifest["fingerprint"]
         cloud_state["last_successful_export_at"] = exported_at
+        if updated_pending_deletions:
+            cloud_state["pending_local_deletions"] = updated_pending_deletions
+        else:
+            cloud_state.pop("pending_local_deletions", None)
         config_manager.save_cloudsave_local_state(cloud_state)
 
         return {
             "manifest": manifest,
             "staged_file_count": len(staged_entries),
+            "deferred_deletions": sorted(deferred_deletions),
             "name_audit": name_audit,
         }
 
@@ -1940,8 +2366,17 @@ def import_local_cloudsave_snapshot(
             sorted({character_name for character_name, _, _ in memory_entries})
         )
         _raise_for_name_audit(memory_name_audit, context="import memory")
+        applied_character_name_set = set(applied_character_names)
         for character_name, filename, staged_path in memory_entries:
             if character_name in tombstone_names:
+                continue
+            if (
+                snapshot_kind == SNAPSHOT_KIND_FULL_RUNTIME
+                and character_name not in applied_character_name_set
+            ):
+                # Deferred grace-window memory files for characters absent from profiles/characters.json
+                # stay recoverable via single-character cloudsave download without creating orphan dirs
+                # during a full-runtime snapshot import.
                 continue
             runtime_targets[Path(config_manager.memory_dir) / character_name / filename] = staged_path
 
@@ -1963,6 +2398,7 @@ def import_local_cloudsave_snapshot(
 
         delete_file_targets: set[Path] = set()
         delete_dir_targets: set[Path] = set()
+        delete_shard_dir_targets: set[Path] = set()
         for character_name in applied_character_names:
             character_dir = Path(config_manager.memory_dir) / character_name
             for filename in MANAGED_MEMORY_FILENAMES:
@@ -1970,6 +2406,11 @@ def import_local_cloudsave_snapshot(
                 target_path = character_dir / filename
                 if relative_path not in staged_entries and target_path.exists():
                     delete_file_targets.add(target_path)
+            fact_archive_shard_dir = character_dir / "fact_archive"
+            if fact_archive_shard_dir.exists():
+                # Keep shard subdirectories separate from character-level delete_dir_targets
+                # so downstream recent.json cleanup never interprets "fact_archive" as a character name.
+                delete_shard_dir_targets.add(fact_archive_shard_dir)
             # Keyed local bookkeeping advances/rolls back with rewritten memories (see keyed_write_bookkeeping_paths).
             delete_file_targets |= keyed_write_bookkeeping_paths(character_dir)
             stripped_tombstones = keyed_tombstones_without_completion(character_dir)
@@ -2097,7 +2538,7 @@ def import_local_cloudsave_snapshot(
                 # Hold the recent lock across rollback backup, or pre-fence writers can
                 # persist between copy and apply, then be overwritten by stale backup on failure rollback.
                 for target_path in sorted(
-                    set(runtime_targets) | delete_file_targets | delete_dir_targets,
+                    set(runtime_targets) | delete_file_targets | delete_dir_targets | delete_shard_dir_targets,
                     key=lambda path: len(path.parts),
                 ):
                     record = {
@@ -2136,7 +2577,11 @@ def import_local_cloudsave_snapshot(
                         target_path.unlink()
                         _cleanup_empty_parent_dirs(target_path, Path(config_manager.memory_dir))
 
-                for target_path in sorted(delete_dir_targets, key=lambda path: len(path.parts), reverse=True):
+                for target_path in sorted(
+                    delete_dir_targets | delete_shard_dir_targets,
+                    key=lambda path: len(path.parts),
+                    reverse=True,
+                ):
                     # Asked AGAIN, because the answer can change after
                     # enumeration. A cross-device migration that had returned
                     # from mkdtemp() but not yet created and locked its marker

@@ -97,7 +97,9 @@ _EXPECTED_MB_ROUTES: list[tuple[str, tuple[str, ...]]] = [
     ("/market/override-confirmation", ("POST",)),
     ("/market/takeover-confirmation", ("POST",)),
     ("/market/install", ("POST",)),
+    ("/market/upgrade-preview", ("POST",)),
     ("/market/tasks/{task_id}", ("GET",)),
+    ("/market/tasks/{task_id}/confirm-upgrade", ("POST",)),
     ("/market/tasks/{task_id}/cancel", ("POST",)),
     ("/market/installed", ("GET",)),
     ("/market/token-exchange", ("POST",)),
@@ -192,9 +194,9 @@ def test_pr5_split_facade_monkeypatches_and_global_mutations_stay_bound(monkeypa
     started_procs: list[dict] = []
 
     class _FakeProcess:
-        def __init__(self, *, target, args, daemon):
+        def __init__(self, *, target, args, daemon, kwargs=None):
             self.pid = 424242
-            started_procs.append({"target": target, "args": args, "daemon": daemon})
+            started_procs.append({"target": target, "args": args, "daemon": daemon, "kwargs": kwargs})
 
         def start(self):
             started_procs[-1]["started"] = True

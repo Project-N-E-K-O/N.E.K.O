@@ -78,9 +78,21 @@ from utils.cloudsave_runtime import (
 )
 from utils.cloudsave_autocloud import get_cloudsave_manager
 from utils.config_manager import get_config_manager, reset_config_manager_cache
-from utils.storage_layout import clear_storage_layout_env, export_storage_layout_to_env, resolve_storage_layout
-from utils.storage_migration import run_pending_storage_migration
+from utils.storage_layout import (
+    NEKO_STORAGE_ANCHOR_ROOT_ENV,
+    NEKO_STORAGE_SELECTED_ROOT_ENV,
+    build_storage_layout,
+    clear_storage_layout_env,
+    export_storage_layout_to_env,
+    get_runtime_anchor_override,
+    resolve_storage_layout,
+)
+from utils.storage_migration import load_storage_migration, run_pending_storage_migration
 from utils.storage_policy import paths_equal
+from services.character_operation_journal import (
+    carry_pending_character_operations,
+    recover_pending_character_operations,
+)
 
 
 def _configure_multiprocessing_executable(project_dir: str) -> None:
@@ -373,6 +385,55 @@ def emit_frontend_event(event_type: str, payload: dict | None = None):
     print(f"NEKO_EVENT {json.dumps(envelope, ensure_ascii=True, separators=(',', ':'))}", flush=True)
 
 
+def _recover_interrupted_character_operations(config_manager) -> None:
+    """Finish or undo a character rename / delete the previous run died in the middle of.
+
+    Runs here, before any server process or thread exists: nothing holds the
+    character's memory files open yet, and nothing has read the half-changed
+    state. With nothing pending this is one directory listing. It never
+    fails the launch: what cannot be recovered is logged and left in place.
+    """
+    try:
+        reports = recover_pending_character_operations(config_manager)
+    except Exception as exc:
+        print(f"[Launcher] Warning: character operation recovery failed: {exc}", flush=True)
+        return
+    for report in reports:
+        print(f"[Launcher] Character operation recovery: {report}", flush=True)
+
+
+def _carry_character_operation_journals(config_manager, migration_result: dict, **checkpoint_kwargs) -> None:
+    """Move character operation journals a storage migration left in the old root to the new one.
+
+    A journal the recovery could not finish must not stay behind: later
+    launches only look in the root they run from, and cleaning the old root
+    deletes its scratch directory. The move is also tried on later launches,
+    from the checkpoint of the completed migration: the launch that committed
+    it may have died before this ran, or the move may have failed.
+    """
+    try:
+        if migration_result.get("completed") is True:
+            source_root = migration_result.get("source_root")
+            target_root = migration_result.get("target_root")
+        else:
+            checkpoint = load_storage_migration(config_manager, **checkpoint_kwargs) or {}
+            if str(checkpoint.get("status") or "").strip().lower() != "completed":
+                return
+            source_root = checkpoint.get("retained_source_root") or checkpoint.get("source_root")
+            target_root = checkpoint.get("target_root")
+            # Only into the root this launch runs from.
+            if not target_root or not paths_equal(target_root, config_manager.app_docs_dir):
+                return
+        if not source_root or not target_root:
+            return
+        carried = carry_pending_character_operations(source_root, target_root)
+    except Exception as exc:
+        print(f"[Launcher] Warning: carrying character operation journals failed: {exc}", flush=True)
+        return
+    if carried:
+        print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
+
+
 def _resolve_storage_layout_for_launch() -> dict:
     # A normal launch must resolve storage from the committed policy, not from
     # layout variables inherited from a parent process.  An intentionally
@@ -381,26 +442,31 @@ def _resolve_storage_layout_for_launch() -> dict:
     # explicit pairing so two local accounts do not silently share one data
     # root after the launcher clears inherited layout state.
     isolated_runtime_dir = os.environ.get(single_instance.RUNTIME_STATE_DIR_ENV, "").strip()
-    isolated_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
-    isolated_anchor_root = os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip()
-    clear_storage_layout_env()
+    isolated_selected_root = os.environ.get(NEKO_STORAGE_SELECTED_ROOT_ENV, "").strip()
+    isolated_layout = None
     if isolated_runtime_dir and isolated_selected_root:
-        isolated_anchor_root = isolated_anchor_root or isolated_selected_root
-        export_storage_layout_to_env(
-            {
-                "selected_root": isolated_selected_root,
-                "anchor_root": isolated_anchor_root,
-                "cloudsave_root": str(Path(isolated_anchor_root) / "cloudsave"),
-            }
+        # Resolve the inherited state anchor before clearing the layout used to validate it.
+        policy_anchor = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip() or isolated_selected_root
+        isolated_layout = build_storage_layout(
+            selected_root=isolated_selected_root,
+            anchor_root=get_runtime_anchor_override() or policy_anchor,
+            policy_anchor_root=policy_anchor,
+            source="isolated_runtime",
         )
+    clear_storage_layout_env()
+    anchor_kwargs = {}
+    if isolated_layout is not None:
+        export_storage_layout_to_env(isolated_layout)
+        anchor_kwargs["anchor_root"] = isolated_layout["anchor_root"]
     reset_config_manager_cache()
     config_manager = get_config_manager(APP_NAME, migrate=False)
 
+    # Before a pending storage migration: the journal and its backups live in
+    # the scratch directory of this root, which a migration does not copy.
+    _recover_interrupted_character_operations(config_manager)
+
     try:
-        migration_result = run_pending_storage_migration(
-            config_manager,
-            **({"anchor_root": isolated_anchor_root} if isolated_runtime_dir and isolated_selected_root else {}),
-        )
+        migration_result = run_pending_storage_migration(config_manager, **anchor_kwargs)
     except Exception as exc:
         print(f"[Launcher] Warning: pending storage migration processing failed: {exc}", flush=True)
         migration_result = {
@@ -411,24 +477,23 @@ def _resolve_storage_layout_for_launch() -> dict:
 
     reset_config_manager_cache()
     resolved_config_manager = get_config_manager(APP_NAME, migrate=False)
-    if isolated_runtime_dir and isolated_selected_root:
+    _carry_character_operation_journals(
+        resolved_config_manager,
+        migration_result,
+        **anchor_kwargs,
+    )
+    if isolated_layout is not None:
         # The inherited selected-root override intentionally pins an isolated instance,
         # but a migration completed above has just committed a newer selected root.  The
         # cached manager still reflects the old override, so prefer the authoritative
-        # migration target for this launch while retaining the instance's policy anchor.
+        # migration target for this launch while retaining both anchors.
         committed_target = (
             str(migration_result.get("target_root") or "").strip()
             if migration_result.get("completed") is True
             else ""
         )
         selected_root = Path(committed_target or resolved_config_manager.app_docs_dir).resolve(strict=False)
-        anchor_root = Path(isolated_anchor_root or resolved_config_manager.anchor_root).resolve(strict=False)
-        layout = {
-            "selected_root": str(selected_root),
-            "anchor_root": str(anchor_root),
-            "cloudsave_root": str(anchor_root / "cloudsave"),
-            "source": "isolated_runtime",
-        }
+        layout = {**isolated_layout, "selected_root": str(selected_root)}
     else:
         layout = resolve_storage_layout(resolved_config_manager)
     export_storage_layout_to_env(layout)

@@ -46,6 +46,11 @@ def build_request_handlers() -> dict[str, RequestHandler]:
         handle_bus_subscribe,
         handle_bus_unsubscribe,
     )
+    from plugin.server.messaging.handlers.messenger import (
+        handle_messenger_inbound,
+        handle_messenger_outbound_ack,
+        handle_messenger_outbound_pull,
+    )
 
     from plugin.server.application.plugins.capability_gate import (
         CAPABILITY_BY_OPERATION,
@@ -85,6 +90,9 @@ def build_request_handlers() -> dict[str, RequestHandler]:
         # notifications; distinct names so the two delivery paths never mix.
         "LLM_TOOL_REGISTER_REQUEST": handle_llm_tool_register,
         "LLM_TOOL_UNREGISTER_REQUEST": handle_llm_tool_unregister,
+        "MESSENGER_INBOUND": handle_messenger_inbound,
+        "MESSENGER_OUTBOUND_PULL": handle_messenger_outbound_pull,
+        "MESSENGER_OUTBOUND_ACK": handle_messenger_outbound_ack,
     }
     # Every judged operation gets the same decision entry point (one table).
     for operation, capability in CAPABILITY_BY_OPERATION.items():

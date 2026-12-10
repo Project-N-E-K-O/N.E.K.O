@@ -10,6 +10,7 @@ const DOCS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_EXCLUDE = new Set([
   'README_en.md',
   'README_ja.md',
+  'README_ko.md',
   'README_ru.md',
   'README_zh-CN.md',
 ])
@@ -343,7 +344,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: 'Plugin Config (plugin.toml)',
       entries: 'Entries & Parameters', router: 'Router (Code Splitting)',
       sdk: 'Plugin Capabilities & SDK Reference', push: 'Message Delivery', migration: 'v0.9 Migration', dec: 'Decorators & Lifecycle', ex: 'Examples', adv: 'Adapters & Concurrency',
-      hosted: 'Hosted UI', tool: 'LLM Tool Calling', best: 'Best Practices',
+      hosted: 'Hosted UI', themePackages: 'Theme packages', tool: 'LLM Tool Calling', best: 'Best Practices',
     },
     'zh-CN': {
       group: '插件开发', overview: '概览',
@@ -352,7 +353,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: '插件配置 (plugin.toml)',
       entries: '入口与参数', router: 'Router（代码拆分）',
       sdk: '插件能力与 SDK 参考', push: '消息推送与结果投递', migration: 'v0.9 迁移', dec: '装饰器与生命周期', ex: '示例', adv: 'Adapter 与并发编程',
-      hosted: 'Hosted UI', tool: 'LLM Tool Calling', best: '最佳实践',
+      hosted: 'Hosted UI', themePackages: '主题包（英文）', tool: 'LLM Tool Calling', best: '最佳实践',
     },
     ja: {
       group: 'プラグイン開発', overview: '概要',
@@ -361,7 +362,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       toml: 'プラグイン設定 (plugin.toml)',
       entries: 'エントリーとパラメータ', router: 'Router（コード分割）',
       sdk: 'プラグイン機能と SDK リファレンス', push: 'メッセージ配信', migration: 'v0.9 移行', dec: 'デコレーターとライフサイクル', ex: 'サンプル', adv: 'Adapter と並行処理',
-      hosted: 'Hosted UI', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
+      hosted: 'Hosted UI', themePackages: 'テーマパック', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
     },
   }[lang]
   const p = lang === 'en' ? '' : `/${lang}`
@@ -389,7 +390,9 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
         { text: t.dec, link: `${p}/plugins/decorators` },
         { text: t.tool, link: `${p}/plugins/tool-calling` },
         ...(lang === 'ja' ? [] : [{ text: t.hosted, link: `${p}/plugins/hosted-ui` }]),
+        { text: t.themePackages, link: lang === 'ja' ? '/ja/plugins/theme-packages' : '/plugins/theme-packages' },
         ...(lang === 'ja' ? [] : [{ text: lang === 'zh-CN' ? 'HTML 聊天卡片' : 'HTML Chat Cards', link: `${p}/plugins/chat-cards` }]),
+        ...(lang === 'en' ? [{ text: 'Workbench Python dependencies', link: '/plugins/project-python-packages' }] : []),
         { text: t.ex, link: `${p}/plugins/examples` },
         { text: t.adv, link: `${p}/plugins/advanced` },
         { text: t.best, link: `${p}/plugins/best-practices` },
@@ -510,19 +513,19 @@ function contributingSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Contributing', overview: 'Overview', dev: 'Developer Notes',
-      test: 'Testing', code: 'Code Style', road: 'Roadmap', ai: 'AI-Assisted Dev',
+      test: 'Testing', code: 'Code Style', ui: 'UI Changes', road: 'Roadmap', ai: 'AI-Assisted Dev',
       nuitka: 'Nuitka Packaging', docs: 'Documentation Maintenance', miner: 'Natural-Expression Miner',
       dataforseo: 'DataForSEO SEO Monitoring',
     },
     'zh-CN': {
       group: '贡献指南', overview: '概览', dev: '开发者须知',
-      test: '测试', code: '代码风格', road: '路线图', ai: 'AI 辅助开发',
+      test: '测试', code: '代码风格', ui: '界面改动', road: '路线图', ai: 'AI 辅助开发',
       nuitka: 'Nuitka 打包注意事项', docs: '文档维护规范', miner: '自然表达候选挖掘器',
       dataforseo: 'DataForSEO SEO 监控',
     },
     ja: {
       group: 'コントリビュート', overview: '概要', dev: '開発者ノート',
-      test: 'テスト', code: 'コードスタイル', road: 'ロードマップ', ai: 'AI支援開発',
+      test: 'テスト', code: 'コードスタイル', ui: 'UI の変更', road: 'ロードマップ', ai: 'AI支援開発',
       nuitka: 'Nuitka パッケージング', docs: 'ドキュメント保守', miner: '自然表現候補マイナー',
       dataforseo: 'DataForSEO SEO モニタリング',
     },
@@ -543,6 +546,7 @@ function contributingSidebar(lang: 'en' | 'zh-CN' | 'ja') {
         { text: t.ai, link: `${p}/contributing/ai-assisted-dev` },
         { text: t.test, link: `${p}/contributing/testing` },
         { text: t.code, link: `${p}/contributing/code-style` },
+        { text: t.ui, link: `${p}/contributing/ui-changes` },
         { text: t.docs, link: `${p}/contributing/documentation` },
         { text: t.nuitka, link: `${p}/contributing/nuitka-packaging` },
         ...maintainerTools,
