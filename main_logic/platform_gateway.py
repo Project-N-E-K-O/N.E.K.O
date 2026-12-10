@@ -179,14 +179,17 @@ class OwnerDialogueGateway:
                             recognized = [{index: words for index, words in current.items()
                                            if stored.get(index) != words}
                                           for current, stored in zip(recognized, request.stored_transcriptions)]
-                        # A single oversized transcription cannot pass Host's
-                        # writeback schema. Reject deterministically before POST;
-                        # never retry the same invalid payload as session_busy.
-                        if any(len(words) > settings.PLATFORM_CORE_MAX_TEXT_CHARS
-                               for row in recognized for words in row.values()):
-                            return outcome("invalid_core_input")
-                        # Write successful ASR before input rejection or Core can
-                        # start. A failed write is retryable, never metadata fallback.
+                        # Reject oversized speech without losing valid siblings.
+                        # Keep row/index alignment for Host fingerprint validation;
+                        # never mutate the resolver result or truncate sender words.
+                        oversized = any(len(words) > settings.PLATFORM_CORE_MAX_TEXT_CHARS
+                                        for row in recognized for words in row.values())
+                        if oversized:
+                            recognized = [{index: words for index, words in row.items()
+                                           if len(words) <= settings.PLATFORM_CORE_MAX_TEXT_CHARS}
+                                          for row in recognized]
+                        # Write valid ASR before input rejection or Core can start.
+                        # Temporary write failures remain retryable, not fallback.
                         if any(recognized) and self.persist_speech is not None:
                             try:
                                 persisted = await self.persist_speech(request, recognized)
@@ -196,6 +199,8 @@ class OwnerDialogueGateway:
                                 return outcome("session_busy")
                             if persisted is not True:
                                 return outcome("session_busy")
+                        if oversized:
+                            return outcome("invalid_core_input")
                         from utils.tokenize import truncate_to_tokens
                         if len(media["transcripts"]) != len(request.contents):
                             raise ValueError("invalid_media_transcript_count")

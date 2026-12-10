@@ -21,7 +21,10 @@ PLATFORM_AUDIO_GUIDANCE = (
     "Explain that distinction only when those acoustic details are relevant. "
 )
 PLATFORM_CONTENT_LIMITATION = (
-    "[Attachment bodies have NOT been downloaded or read. Only an explicitly "
+    "[Only the attachments listed in the preceding platform input metadata block "
+    "have NOT been downloaded or read. This limitation does not apply to separately "
+    "resolved media evidence or items marked image_attached. For these attachments, "
+    "only an explicitly "
     "provided transcript is available. "
     + PLATFORM_AUDIO_GUIDANCE
     + "Do not infer image/audio/file "

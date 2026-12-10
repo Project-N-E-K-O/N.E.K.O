@@ -664,9 +664,11 @@ async def test_concurrent_verified_overlay_joins_pending_base_artifacts():
         entered.set()
         await release.wait()
         return "fresh ASR"
-    downloader = AsyncMock(return_value=wav())
+    async def download(url, **kwargs):
+        return png() if url == "image" else wav()
+    downloader = AsyncMock(side_effect=download)
     resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
-    contents = [{"attachments": [{"type": "audio", "url": "voice"}]}]
+    contents = [{"attachments": [{"type": "audio", "url": "voice"}, {"type": "image", "url": "image"}]}]
     tasks = [asyncio.create_task(resolver.resolve("cat", contents))]
     try:
         await asyncio.wait_for(entered.wait(), 2)
@@ -676,10 +678,119 @@ async def test_concurrent_verified_overlay_joins_pending_base_artifacts():
         release.set()
         results = await asyncio.wait_for(asyncio.gather(*tasks), 2)
         assert [r["transcripts"] for r in results] == [[["fresh ASR"]], [["durable A"]], [["durable B"]], [["durable A"]]]
-        downloader.assert_awaited_once()
+        assert len(results[0]["images"]) == 1
+        assert all(r["images"] == results[0]["images"] for r in results)
+        assert [call.args[0] for call in downloader.await_args_list] == ["voice", "image"]
     finally:
         release.set()
         for task in tasks:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("seed_with_overlay", [False, True])
+async def test_overlay_recovery_reuses_new_artifacts_without_overwriting_base_speech(seed_with_overlay):
+    async def download(url, **kwargs):
+        return png() if url == "image" else wav()
+    downloader = AsyncMock(side_effect=download)
+    outcomes = ([media.MediaError("ASR_OFFLINE_TIMEOUT"), "recovered B"] if seed_with_overlay else
+                ["fresh A", media.MediaError("ASR_OFFLINE_TIMEOUT"), "recovered B"])
+    transcribe = AsyncMock(side_effect=outcomes)
+    resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
+    contents = [{"attachments": [{"type": "audio", "url": "A"}, {"type": "audio", "url": "B"},
+                                {"type": "image", "url": "image"}]}]
+    overlay = [{"0": "durable A"}]
+    first = await resolver.resolve("cat", contents, **({"verified_transcriptions": overlay} if seed_with_overlay else {}))
+    assert "ASR_OFFLINE_TIMEOUT" in first["media_texts"][0]
+    recovered = await resolver.resolve("cat", contents, verified_transcriptions=overlay)
+    assert recovered["transcripts"] == [["durable A", "recovered B"]]
+    assert recovered["images"] == first["images"]
+    calls = downloader.await_count, transcribe.await_count
+    base = await resolver.resolve("cat", contents)
+    assert base["transcripts"] == [["durable A" if seed_with_overlay else "fresh A", "recovered B"]]
+    assert base["images"] == first["images"]
+    assert (downloader.await_count, transcribe.await_count) == calls
+    assert await resolver.resolve("cat", contents) == base
+    assert await resolver.resolve("cat", contents, verified_transcriptions=overlay) == recovered
+    assert (downloader.await_count, transcribe.await_count) == calls
+
+
+async def test_failed_overlay_task_clears_all_aliases_before_next_base_request(monkeypatch):
+    monkeypatch.setattr(media.settings, "PLATFORM_MEDIA_DOWNLOAD_SECONDS", 0.01)
+    downloader, transcribe = AsyncMock(return_value=wav()), AsyncMock(return_value="fresh words")
+    resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
+    for _ in range(media.settings.PLATFORM_MEDIA_CONCURRENCY):
+        await resolver.slots.acquire()
+    contents = [{"attachments": [{"type": "audio", "url": "voice"}]}]
+    try:
+        with pytest.raises(TimeoutError):
+            await resolver.resolve("cat", contents, verified_transcriptions=[{"0": "saved words"}])
+        assert resolver.entries == {}
+    finally:
+        for _ in range(media.settings.PLATFORM_MEDIA_CONCURRENCY):
+            resolver.slots.release()
+    result = await resolver.resolve("cat", contents)
+    assert result["transcripts"] == [["fresh words"]]
+    downloader.assert_awaited_once()
+    transcribe.assert_awaited_once()
+
+
+async def test_failed_task_cleanup_keeps_replaced_cache_entry(monkeypatch):
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def fail(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        raise TimeoutError("slot unavailable")
+    monkeypatch.setattr(resolver, "_resolve", fail)
+    caller = asyncio.create_task(resolver.resolve("cat", [{"attachments": []}],
+                                                verified_transcriptions=[{}]))
+    replacement = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        key, (failed, created) = next(iter(resolver.entries.items()))
+        resolver.entries["old-alias"] = (failed, created)
+        replacement = asyncio.create_task(asyncio.sleep(0))
+        resolver.entries[key] = (replacement, created)
+        release.set()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(caller, 2)
+        assert set(resolver.entries) == {key} and resolver.entries[key][0] is replacement
+    finally:
+        release.set()
+        for task in (caller, replacement):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*[task for task in (caller, replacement) if task is not None], return_exceptions=True)
+
+
+async def test_failed_aliases_are_cleared_even_after_waiter_cancels(monkeypatch):
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def fail(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        raise TimeoutError("slot unavailable")
+    monkeypatch.setattr(resolver, "_resolve", fail)
+    caller = asyncio.create_task(resolver.resolve("cat", [{"attachments": [{"type": "audio"}]}],
+                                                verified_transcriptions=[{"0": "saved"}]))
+    task = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert len(resolver.entries) == 2
+        task = next(iter(resolver.entries.values()))[0]
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert not task.done()
+        release.set()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(task), 2)
+        assert resolver.entries == {}
+    finally:
+        release.set()
+        for current in (caller, task):
+            if current is not None and not current.done():
+                current.cancel()
+        await asyncio.gather(*[current for current in (caller, task) if current is not None], return_exceptions=True)

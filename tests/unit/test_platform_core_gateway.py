@@ -1535,3 +1535,72 @@ async def test_host_speech_validation_failure_ends_turn_without_generation(store
     assert result["reason"] == "invalid_core_input" and not result["started"]
     persist.assert_awaited_once()
     assert manager.calls == 0
+
+
+@pytest.mark.parametrize("failure", [None, False, RuntimeError("temporarily unavailable")])
+async def test_oversized_asr_preserves_valid_sibling_writeback_before_rejection(monkeypatch, failure):
+    import copy
+    from main_routers import platform_dialogue_router as routes
+    from utils.platform_content import platform_content_fingerprint
+    manager = Manager()
+    contents = [{"attachments": [{"type": "audio", "url": "long"}]},
+                {"attachments": [{"type": "audio", "url": "short"}]}]
+    recognized = [{"0": "x" * 16001}, {"0": "remember I drink tea"}]
+    original = copy.deepcopy(recognized)
+    resolve = AsyncMock(return_value={"transcriptions": recognized,
+        "transcripts": [list(row.values()) for row in recognized], "media_texts": ["", ""], "images": []})
+    authorize = AsyncMock(return_value=True if failure is None else failure)
+    if isinstance(failure, Exception):
+        authorize.side_effect = failure
+    monkeypatch.setattr(routes, "_authorize", authorize)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolve, persist_speech=routes._persist_speech)
+    result = await gateway.submit(request(contents=contents, message_ids=[101, 102]))
+    assert result["reason"] == ("invalid_core_input" if failure is None else "session_busy")
+    assert not result["started"] and manager.calls == 0
+    authorize.assert_awaited_once()
+    assert authorize.await_args.kwargs["speech"] == [{"message_id": 102,
+        "content_hash": platform_content_fingerprint(contents[1]), "transcripts": recognized[1]}]
+    assert recognized == original
+
+
+async def test_valid_speech_in_rejected_batch_reaches_host_memory(tmp_path, monkeypatch):
+    import json
+    from fastapi import FastAPI
+    from app.agent_server import api_platform_adapters as host_routes
+    from main_routers import platform_dialogue_router as routes
+    from config import TOOL_SERVER_PORT
+    from tests.unit.nekopower.test_platform_speech_writeback import setup, prepare, stored, admission
+    from tests.unit.test_platform_media_understanding import wav
+    from utils.platform_media import PlatformMediaResolver
+    async with setup(tmp_path) as state:
+        adapter, long_content, long_mid = await prepare(state)
+        short_content = {"version": 1, "text": "", "attachments": [{"type": "audio", "url": "short"}]}
+        from utils.platform_content import render_platform_content
+        short_mid = await state.seed(render_platform_content("", short_content))
+        await state.ledger.run(lambda c: c.execute(
+            "UPDATE channel_messages SET content_json=?,status='running' WHERE id=?",
+            (json.dumps(short_content), short_mid)))
+        monkeypatch.setattr(host_routes, "instance_key", lambda: "speech-key")
+        monkeypatch.setattr(routes, "instance_key", lambda: "speech-key")
+        app = FastAPI()
+        app.include_router(host_routes.build_platform_internal_router(
+            AsyncMock(return_value=SimpleNamespace(channel_adapter=adapter))))
+        transcribe = AsyncMock(side_effect=["x" * 16001, "remember I drink tea"])
+        resolver = PlatformMediaResolver(transcribe, downloader=AsyncMock(return_value=wav()))
+        manager = Manager()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                    base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
+            monkeypatch.setattr(routes, "get_internal_http_client", lambda: client)
+            gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, routes._authorize,
+                resolve_media=resolver.resolve, persist_speech=routes._persist_speech)
+            result = await gateway.submit(OwnerDialogueRequest(**admission(), request_id="mixed-asr",
+                text="metadata", contents=[long_content, short_content], message_ids=[long_mid, short_mid]))
+        assert result["reason"] == "invalid_core_input" and not result["started"] and manager.calls == 0
+        assert "host_audio_transcripts" not in await stored(state, long_mid)
+        assert (await stored(state, short_mid))["host_audio_transcripts"] == {"0": "remember I drink tea"}
+        assert transcribe.await_count == 2
+        await state.ledger.run(lambda c: c.execute("UPDATE channel_messages SET status='done' WHERE id IN (?,?)",
+                                                  (long_mid, short_mid)))
+        assert (await state.run())["status"] == "consolidated"
+        assert state.memory.extract_calls[0]["messages"] == ["remember I drink tea"]

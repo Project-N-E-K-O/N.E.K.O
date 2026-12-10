@@ -593,3 +593,49 @@ async def test_mentioned_image_reserves_slot_before_chronological_processing(mon
         assert row["media_image_count"] == 1
         assert f'"image_index": {index}' in row["media_text"]
     assert [r["content"] for r in rows] == originals
+
+
+async def test_empty_url_images_do_not_reserve_slots_or_hide_omitted_metadata(monkeypatch):
+    import copy
+    from tests.unit.test_platform_media_understanding import png
+    from utils.platform_media import PlatformMediaResolver
+    from utils.platform_content import render_platform_content
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    downloader = AsyncMock(return_value=png())
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=downloader)
+    async def post(url, **kwargs):
+        result = await resolver.resolve(**kwargs["json"])
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = [{"content": {"attachments": [{"type": "image", "url": "valid"}]}},
+            {"mentioned": True, "content": {"attachments": [
+                {"type": "image", "url": "", "name": f"missing-{i}.png"} for i in range(4)]}}]
+    originals = copy.deepcopy([r["content"] for r in rows])
+    images = await bridge.resolve_batch_media(character="cat", batch=rows)
+    assert len(images) == 1 and rows[0]["media_image_count"] == 1
+    assert '"body_status": "image_attached"' in rows[0]["media_text"]
+    assert [call.args[0] for call in downloader.await_args_list] == ["valid"]
+    assert "media_text" not in rows[1]
+    assert render_platform_content("", rows[1]["content"]).count('"body_status": "not_read"') == 4
+    assert [r["content"] for r in rows] == originals
+
+
+async def test_omitted_video_limitations_are_scoped_away_from_attached_image(monkeypatch):
+    from tests.unit.test_platform_media_understanding import png
+    from utils.platform_media import PlatformMediaResolver
+    from config.prompts.prompts_platform_input import PLATFORM_CONTENT_LIMITATION
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=AsyncMock(return_value=png()))
+    async def post(url, **kwargs):
+        result = await resolver.resolve(**kwargs["json"])
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = [{"content": {"attachments": [{"type": "image", "url": "image", "name": "seen.png"},
+                                        {"type": "video", "name": "unread.mp4"}]}}]
+    images = await bridge.resolve_batch_media(character="cat", batch=rows)
+    assert len(images) == 1 and rows[0]["media_image_count"] == 1
+    text = rows[0]["media_text"]
+    assert '"body_status": "image_attached"' in text
+    assert '"body_status": "not_read"' in text and "unread.mp4" in text
+    assert "[Attachment bodies have NOT been downloaded or read." not in text
+    assert "attachments listed in the preceding platform input metadata block" in PLATFORM_CONTENT_LIMITATION

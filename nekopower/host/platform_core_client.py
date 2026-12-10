@@ -136,7 +136,8 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
         indexes = []
         for position, attachment in enumerate(attachments):
             kind = attachment.get("type", "file")
-            if not attachment_left or kind == "video" or (kind == "image" and not image_left):
+            if (not attachment_left or kind == "video"
+                    or (kind == "image" and (not image_left or not str(attachment.get("url") or "").strip()))):
                 continue
             candidate = {**content, "attachments": [attachments[i] for i in [*indexes, position]]}
             if len(json.dumps([candidate], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:

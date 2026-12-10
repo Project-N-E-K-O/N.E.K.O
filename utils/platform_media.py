@@ -271,7 +271,7 @@ class PlatformMediaResolver:
             key = hashlib.sha256((base_key + "\0" + json.dumps(
                 verified_transcriptions, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()
         entry = self.entries.get(key)
-        seed = self.entries.get(base_key) if overlay and entry is None else None
+        seed = self.entries.get(base_key) if overlay else None
         previous = None
         if entry is not None and entry[0].done() and not entry[0].cancelled():
             if entry[0].exception() is None and entry[0].result().retryable:
@@ -288,6 +288,7 @@ class PlatformMediaResolver:
                 byte_budget=byte_budget, text_budget=text_budget, reusable=previous.reusable if previous else {},
                 verified_transcriptions=verified_transcriptions, seed_task=seed[0] if seed else None))
             task.add_done_callback(_observe_task)
+            task.add_done_callback(self._discard_failed_task)
             self.entries[key] = (task, now)
             # Preserve reusable verified ASR for later rows without an overlay.
             # Alias only within the same bounded cache capacity.
@@ -300,9 +301,16 @@ class PlatformMediaResolver:
             extraction = await asyncio.shield(task)
             return copy.deepcopy(extraction.output)
         except Exception:
-            if self.entries.get(key, (None,))[0] is task:
-                self.entries.pop(key, None)
+            self._discard_failed_task(task)
             raise
+
+    def _discard_failed_task(self, task):
+        # An overlay may alias the base key. Clear every failed alias, including
+        # when its HTTP waiter was cancelled, but never remove a replacement.
+        if task.done() and (task.cancelled() or task.exception() is not None):
+            for key, (current, _) in list(self.entries.items()):
+                if current is task:
+                    self.entries.pop(key, None)
 
     async def _run_cpu(self, function, *args):
         # Cancelling to_thread does NOT stop the worker. Keep timed-out workers
@@ -318,11 +326,14 @@ class PlatformMediaResolver:
 
     async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable,
                        verified_transcriptions=None, seed_task=None):
+        seed_result = None
         if seed_task is not None:
             try:
-                reusable = (await asyncio.shield(seed_task)).reusable
+                seed_result = await asyncio.shield(seed_task)
+                # A previous overlay retry may already have newer successes.
+                reusable = {**seed_result.reusable, **reusable}
             except Exception:
-                reusable = {}
+                pass
         reusable = copy.deepcopy(reusable)
         # Keep image/document successes and logical byte costs, replacing only
         # audio slots whose words have already been verified for this caller.
@@ -353,6 +364,17 @@ class PlatformMediaResolver:
                             # ASR provenance in reusable successes as well as output.
                             cached["item"]["body_status"] = "transcribed"
                             cached["transcript"] = speech
+            if seed_result is not None:
+                # Publish newly recovered artifacts, never this caller's verified
+                # overlay or rendered output. The retryable base result will be
+                # re-rendered from these successes on its next resolve, without
+                # downloading/transcribing them again. Existing base values win.
+                covered = {(row, int(index)) for row, stored in enumerate(verified_transcriptions or [])
+                           for index in stored}
+                for position, artifact in extraction.reusable.items():
+                    if (position not in covered and artifact["item"]["body_status"]
+                            in {"transcribed", "image_attached", "extracted", "platform_transcript"}):
+                        seed_result.reusable.setdefault(position, copy.deepcopy(artifact))
             return extraction
         finally:
             self.slots.release()
