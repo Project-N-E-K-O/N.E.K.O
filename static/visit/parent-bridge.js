@@ -311,10 +311,11 @@
     // Until the main connection says otherwise a page counts as the
     // controller, and recovery may ask for the token first: wait for the
     // role before handing it over (bounded, for a connection that never comes).
-    function terminalRoleConfirmed() {
+    function terminalRoleConfirmed(timeoutMs) {
       var control = win.nekoTerminalControl;
       if (!control || typeof control.confirmRole !== 'function') return Promise.resolve();
-      return Promise.resolve().then(function () { return control.confirmRole(ROLE_CONFIRM_MS); })
+      var limit = timeoutMs > 0 ? timeoutMs : ROLE_CONFIRM_MS;
+      return Promise.resolve().then(function () { return control.confirmRole(limit); })
         .then(null, function () { /* hand over as before */ });
     }
 
@@ -1225,6 +1226,13 @@
       return acquireToken(0, Math.min(now() + RECOVER_TOKEN_WINDOW_MS, cap)).then(function (token) {
         if (!token) return null;
         return fetchSnapshot(lanlanName, token, 0, Math.min(now() + RECOVER_FETCH_WINDOW_MS, cap));
+      }).then(function (snap) {
+        // A visit to recover: know this page's role before the read-only
+        // check below, or a read-only page whose snapshot came first would
+        // set the visit up here (bounded by what is left of the budget).
+        if (!snap || snap === VISIT_UNAVAILABLE || !snap.active) return snap;
+        var left = Math.max(1, Math.min(ROLE_CONFIRM_MS, cap - now()));
+        return terminalRoleConfirmed(left).then(function () { return snap; });
       }).then(function (snap) {
         // 新恢复请求、实时生命周期帧或传输 iframe 变化都会让在途快照作废。
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;

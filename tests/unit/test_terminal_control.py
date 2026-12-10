@@ -1039,6 +1039,34 @@ async def test_visit_starting_during_the_final_check_keeps_the_controller(monkey
 
 
 @pytest.mark.asyncio
+async def test_game_starting_during_the_final_check_leaves_the_voice_session_alone(monkeypatch) -> None:
+    # Refused before the old controller's voice session is ended: control
+    # stays with it, so its voice chat must not be cut for nothing.
+    import utils.game_route_state as game_route_state
+
+    playing = False
+    manager = _Manager()
+    manager.input_mode = "audio"
+    manager.session = SimpleNamespace(_is_responding=False)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    monkeypatch.setattr(game_route_state, "is_game_route_active", lambda _name: playing)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    assert a.control("check")[-1]["phase"] == "final"
+    playing = True
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "game"
+    assert ("end_session", None) not in manager.calls
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_controller_leaving_during_the_switch_is_a_takeover_even_while_busy(monkeypatch) -> None:
     # The final check went unanswered, so its timer runs the switch in a task
     # of its own. The controller closes its page while the switch waits for

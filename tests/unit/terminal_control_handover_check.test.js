@@ -1201,6 +1201,21 @@ test('a role confirmation gives up after its time limit', async () => {
   }
 });
 
+test('a role confirmation without a time limit still waits for the answer', async () => {
+  const { control, stop } = loadModule([]);
+  try {
+    let settled = null;
+    control.confirmRole().then((known) => { settled = known; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(settled, null);
+    control.receive({ event: 'role', role: 'controller' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(settled, true);
+  } finally {
+    stop();
+  }
+});
+
 test('a read-only page is confirmed by the role frame of its admission', async () => {
   const { control, stop, sent } = loadModule([]);
   try {

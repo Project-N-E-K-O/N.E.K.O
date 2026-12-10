@@ -84,8 +84,8 @@ def test_read_only_page_still_bound_to_visits_opens_no_transport_for_a_new_one()
 
 
 _CONFIRM_JS = r"""
-// The page's role arrives on the chat socket on its own schedule: confirmRole
-// stays pending until the test settles it.
+// The page's role arrives on the chat socket on its own schedule: each
+// confirmRole stays pending until the test settles it (the latest one).
 function pendingRole(h, readonly) {
   const pending = { asked: 0, settle: null };
   h.ctx.nekoTerminalControl = {
@@ -94,9 +94,17 @@ function pendingRole(h, readonly) {
   };
   return pending;
 }
-async function frameAsksForToken(h) {
+async function untilAsked(pending, count) {
+  for (let i = 0; i < 50 && pending.asked < count; i += 1) await settle();
+}
+// Recovery's own wait runs out (the chat socket is not up yet), so the frame
+// is built and asks for the token while the role is still unknown.
+async function frameAsksForToken(h, pending) {
   activeVisit(h);
-  await h.bridge.recoverAfterReload('咪咪');
+  const recovered = h.bridge.recoverAfterReload('咪咪');
+  await untilAsked(pending, 1);
+  pending.settle(false);
+  await recovered;
   const frame = h.ctx.document.getElementById('visit-frame');
   frame.contentWindow = h.child;
   h.bridge._onFrameMessage({ source: h.child, origin: h.ctx.location.origin,
@@ -115,7 +123,7 @@ def test_token_waits_until_the_chat_socket_says_the_page_is_read_only():
         const h = makeBridge();
         const readonly = { value: false };
         const pending = pendingRole(h, readonly);
-        await frameAsksForToken(h);
+        await frameAsksForToken(h, pending);
         const whileWaiting = { asked: pending.asked, token: h.child.token };
         readonly.value = true;  // the role frame arrives
         pending.settle(true);
@@ -123,7 +131,7 @@ def test_token_waits_until_the_chat_socket_says_the_page_is_read_only():
         return { whileWaiting, token: h.child.token, frame: !!h.ctx.document.getElementById('visit-frame') };
         """
     )
-    assert out == {"whileWaiting": {"asked": 1, "token": None}, "token": None, "frame": False}
+    assert out == {"whileWaiting": {"asked": 2, "token": None}, "token": None, "frame": False}
 
 
 def test_token_goes_to_a_page_confirmed_as_controller_or_with_no_chat_socket():
@@ -136,7 +144,7 @@ def test_token_goes_to_a_page_confirmed_as_controller_or_with_no_chat_socket():
         for (const known of [true, false]) {
           const h = makeBridge();
           const pending = pendingRole(h, { value: false });
-          await frameAsksForToken(h);
+          await frameAsksForToken(h, pending);
           const before = h.child.token;
           pending.settle(known);
           await settle();
@@ -146,3 +154,47 @@ def test_token_goes_to_a_page_confirmed_as_controller_or_with_no_chat_socket():
         """
     )
     assert out == {"confirmed": {"before": None, "handed": True}, "timedOut": {"before": None, "handed": True}}
+
+
+def test_recovery_waits_for_the_role_before_setting_the_visit_up():
+    # The snapshot can come before the chat socket says the page is read-only:
+    # a read-only page then sets nothing up, a controller recovers as before.
+    out = _run(
+        _CONFIRM_JS
+        + """
+        const runs = {};
+        for (const readonly of [true, false]) {
+          const h = makeBridge();
+          const role = { value: false };
+          const pending = pendingRole(h, role);
+          activeVisit(h);
+          const recovered = h.bridge.recoverAfterReload('咪咪');
+          await untilAsked(pending, 1);
+          const whileWaiting = !!h.ctx.document.getElementById('visit-frame');
+          role.value = readonly;  // the role frame arrives
+          pending.settle(true);
+          const applied = await recovered;
+          runs[readonly ? 'readonly' : 'controller'] = { whileWaiting, applied,
+            frame: !!h.ctx.document.getElementById('visit-frame'), visitId: h.bridge.getVisitId() };
+        }
+        return runs;
+        """
+    )
+    assert out["readonly"] == {"whileWaiting": False, "applied": True, "frame": False, "visitId": ""}
+    assert out["controller"] == {"whileWaiting": False, "applied": True, "frame": True,
+                                 "visitId": "AbCdEfGhIjKlMnOpQrStUv"}
+
+
+def test_recovery_with_no_visit_does_not_ask_for_the_role():
+    # Most page loads: nothing to recover, so nothing more goes to the backend.
+    out = _run(
+        _CONFIRM_JS
+        + """
+        const h = makeBridge();
+        const pending = pendingRole(h, { value: false });
+        h.ctx.fetch = async () => ({ ok: true, json: async () => ({ active: false, enabled: true }) });
+        const applied = await h.bridge.recoverAfterReload('咪咪');
+        return { applied, asked: pending.asked };
+        """
+    )
+    assert out == {"applied": True, "asked": 0}

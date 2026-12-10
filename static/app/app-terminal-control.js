@@ -42,6 +42,7 @@
     var REQUEST_RESET_MS = 10000;
     var SAVE_WAIT_MS = 15000;
     var POLL_MS = 300;
+    var ROLE_CONFIRM_DEFAULT_MS = 5000; // confirmRole() called without a time limit
     var CARD_ID = 'neko-terminal-queue-card';
 
     // ---- Identity (WS URL query) -------------------------------------------
@@ -1184,7 +1185,8 @@
                 if (index >= 0) roleWaiters.splice(index, 1);
                 resolve(known);
             };
-            timer = setTimeout(function () { settle(false); }, Math.max(0, timeoutMs) || 1);
+            timer = setTimeout(function () { settle(false); },
+                timeoutMs > 0 ? timeoutMs : ROLE_CONFIRM_DEFAULT_MS);
             roleWaiters.push(settle);
             // Not open yet: asked when it opens (voice-input-socket-open).
             sendControl('sync');

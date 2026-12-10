@@ -1451,6 +1451,12 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
     try:
         manager = roster.manager()
         if old is not None and old.role == ROLE_CONTROLLER:
+            # Busy since the final check was sent: refuse before ending the
+            # controller's voice session, which would be cut for nothing.
+            reason = _backend_busy_reason(roster) if roster.holder is old else None
+            if reason is not None:
+                _deny_all(roster, reason)
+                return False
             outcome = await _end_old_voice_session(roster, manager, wait_for_reply=roster.take_now, gen=gen)
             if outcome == "abandoned" or roster.handover_gen != gen:
                 return False
