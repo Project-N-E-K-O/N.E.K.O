@@ -1193,8 +1193,25 @@
         });
     }
 
+    // A page shares its composer state (voice, goodbye, cat chat) with its
+    // other windows over BroadcastChannel. In a browser every page is a
+    // terminal of its own, so a state stamped by another page is not this
+    // one's. The desktop shell's windows are one terminal and keep sharing.
+    function stampPage(message) {
+        if (message && typeof message === 'object') message.terminal_pid = pid;
+        return message;
+    }
+
+    function fromOtherTerminal(message) {
+        if (window.__NEKO_MULTI_WINDOW__ === true) return false;
+        var sender = message && message.terminal_pid;
+        return typeof sender === 'string' && sender !== pid;
+    }
+
     window.nekoTerminalControl = {
         urlQuery: urlQuery,
+        stampPage: stampPage,
+        fromOtherTerminal: fromOtherTerminal,
         receive: receive,
         isReadonly: function () { return role === 'readonly'; },
         confirmRole: confirmRole,
