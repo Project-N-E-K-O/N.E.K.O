@@ -367,8 +367,8 @@ def get_tts_worker(
     # GPT-SoVITS (explicit local enablement) precedes vLLM-Omni; both precede cloned voices /
     # assistApi fallback / native TTS (preserving former inline order). Add such providers by
     # registering an entry at this file's end, without inline special cases here. Each adapter prevents credential leakage
-    # (vllm_omni returns empty string, not None, without a key, avoiding fallback to another provider's key),
-    # paired with core.resolve_tts_api_key's provider_key == 'vllm_omni' special case.
+    # (e.g., vllm_omni/custom return empty string, not None, without a key), paired with
+    # tts_client.resolve_tts_api_key honoring any non-None override and allows_default_key_fallback.
     # DispatchContext unifies two selection mechanisms (design §3.1): configuration (vllm/gptsovits)
     # and voice metadata (clones, integrated incrementally). Intentionally do not precompute voice_meta:
     # configuration-selected providers (vllm/gptsovits) do not need it and must short-circuit before any voice_meta lookup

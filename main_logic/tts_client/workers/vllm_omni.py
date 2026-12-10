@@ -812,9 +812,9 @@ def _vllm_omni_resolve(ctx):
     # Credentials remain a resolver-only raw read and never enter the session
     # snapshot; an empty key must still block fallback to another provider's key.
     # Read raw credentials only during resolution, never snapshots; empty keys cannot borrow other providers' credentials.
-    # Return empty strings, not None, for absent keys; core.resolve_tts_api_key's
-    # provider_key=='vllm_omni' exception forbids cross-provider fallback,
-    # as documented in get_tts_worker / PR #1764 review round three #3.
+    # Return empty strings, not None, for absent keys; tts_client.resolve_tts_api_key
+    # honors any non-None override (and vllm_omni sets allows_default_key_fallback=False)
+    # to forbid cross-provider credential fallback.
     vllm_key = (raw.get('ttsModelApiKey') or '').strip()
     worker = partial(
         vllm_omni_tts_worker,

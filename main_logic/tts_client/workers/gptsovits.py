@@ -33,9 +33,10 @@ from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
-GPTSOVITS_END_TIMEOUT_SECONDS = float(
-    TTS_PROVIDER_REGISTRY["gptsovits"].end_timeout_seconds or 30.0
-)
+_GPTSOVITS_END_TIMEOUT_SECONDS = TTS_PROVIDER_REGISTRY["gptsovits"].end_timeout_seconds
+if _GPTSOVITS_END_TIMEOUT_SECONDS is None:
+    raise RuntimeError("TTS_PROVIDER_REGISTRY['gptsovits'].end_timeout_seconds must be configured")
+GPTSOVITS_END_TIMEOUT_SECONDS = float(_GPTSOVITS_END_TIMEOUT_SECONDS)
 
 class CustomTTSVoiceFetchError(Exception):
     """Raised when custom TTS voice list cannot be fetched from provider."""

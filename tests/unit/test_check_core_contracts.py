@@ -3116,8 +3116,10 @@ def test_run_wires_tts_layering_on_core_package(contract_checker, tmp_path) -> N
         "from utils.qwen_token_plan_tts import QWEN_TOKEN_PLAN_TTS_DEFAULT_MODEL\n",
         "from utils.tts.providers.mimo import MIMO_PRESET_CATALOG\n",
         "from main_logic.tts_client import VLLM_OMNI_DEFAULT_BASE_URL\n",
+        "from main_logic.tts_client import is_vllm_omni_tts_enabled\n",
         "from main_logic.tts_client import gptsovits_tts_worker\n",
         "from main_logic import tts_client as tts\ndef f():\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n",
+        "from main_logic import core as _core_facade\ndef f():\n    return _core_facade.VLLM_OMNI_DEFAULT_BASE_URL\n",
         "def f():\n    from main_logic import tts_client as tts\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n",
         (
             "from main_logic import tts_client as tts\n"
@@ -3128,6 +3130,7 @@ def test_run_wires_tts_layering_on_core_package(contract_checker, tmp_path) -> N
         "import main_logic.tts_client\ndef f():\n    return main_logic.tts_client.GPTSOVITS_END_TIMEOUT_SECONDS\n",
         "from main_logic import tts_client as tts\ndef f():\n    return getattr(tts, 'VLLM_OMNI_DEFAULT_MODEL')\n",
         "import importlib\ndef load():\n    return importlib.import_module('main_logic.tts_client.workers.vllm_omni')\n",
+        "import importlib\ndef load(mod_name):\n    return importlib.import_module(mod_name)\n",
         "def f(provider_key):\n    return provider_key == 'vllm_omni'\n",
         "def f(provider_key):\n    return provider_key.lower() == 'vllm_omni'\n",
         "def f(self):\n    return self._tts_active_provider_key != 'local_cosyvoice'\n",

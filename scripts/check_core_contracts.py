@@ -2436,19 +2436,23 @@ _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES = (
     "utils.gptsovits_config",
     "utils.qwen_token_plan_tts",
 )
-_TTS_FORBIDDEN_FACADE_SYMBOL_PREFIXES = (
-    "VLLM_OMNI_",
-    "QWEN_TOKEN_PLAN_",
-    "GPTSOVITS_",
-    "MINIMAX_",
-    "ELEVENLABS_",
-    "MIMO_",
-    "DEEPSEEK_",
-    "DOUBAO_",
-    "COSYVOICE_",
-    "COGTTS_",
-    "GROK_",
+_TTS_FORBIDDEN_FACADE_SYMBOL_SUBSTRINGS = (
+    "vllm_omni",
+    "qwen_token_plan",
 )
+_TTS_FORBIDDEN_FACADE_SYMBOL_TOKENS = frozenset({
+    "gptsovits",
+    "gsv",
+    "minimax",
+    "elevenlabs",
+    "mimo",
+    "deepseek",
+    "doubao",
+    "cosyvoice",
+    "cogtts",
+    "grok",
+})
+_TTS_FACADE_MODULES = frozenset({"main_logic.tts_client", "main_logic.core"})
 _TTS_ALLOWED_CORE_WORKER_IMPORTS = frozenset({"dummy_tts_worker", "get_tts_worker"})
 _TTS_PROVIDER_CONFIG_KEYS = frozenset({"ttsModelProvider", "TTS_PROVIDER", "ttsProvider"})
 
@@ -2462,7 +2466,13 @@ def _contains_non_empty_str_literal(node: ast.AST) -> bool:
 
 
 def _is_forbidden_tts_facade_symbol(sym: str) -> bool:
-    return sym.startswith(_TTS_FORBIDDEN_FACADE_SYMBOL_PREFIXES) or (
+    lowered = sym.lower()
+    if any(part in lowered for part in _TTS_FORBIDDEN_FACADE_SYMBOL_SUBSTRINGS):
+        return True
+    tokens = {tok for tok in lowered.split("_") if tok}
+    if tokens & _TTS_FORBIDDEN_FACADE_SYMBOL_TOKENS:
+        return True
+    return (
         sym.endswith("_worker")
         and sym not in _TTS_ALLOWED_CORE_WORKER_IMPORTS
     )
@@ -2514,16 +2524,20 @@ def _collect_direct_scope_aliases(
     return out
 
 
-def _resolves_to_tts_client(chain: str, scoped_aliases: dict[str, set[str]]) -> bool:
-    if "main_logic.tts_client" in scoped_aliases.get(chain, ()):
-        return True
+def _resolves_to_tts_facade_module(
+    chain: str,
+    scoped_aliases: dict[str, set[str]],
+) -> str | None:
+    for candidate in scoped_aliases.get(chain, ()):
+        if candidate in _TTS_FACADE_MODULES:
+            return candidate
     parts = chain.split(".")
     rest = parts[1:]
     for base in scoped_aliases.get(parts[0], ()):
         resolved = ".".join([base, *rest]) if rest else base
-        if resolved == "main_logic.tts_client":
-            return True
-    return False
+        if resolved in _TTS_FACADE_MODULES:
+            return resolved
+    return None
 
 
 def _is_tts_provider_selector_expr(node: ast.AST) -> bool:
@@ -2603,18 +2617,19 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                                 )
             elif isinstance(node, ast.Attribute):
                 owner_chain = dotted_node_path(node.value)
-                if (
-                    owner_chain is not None
-                    and _resolves_to_tts_client(owner_chain, scoped_aliases)
-                    and _is_forbidden_tts_facade_symbol(node.attr)
-                ):
+                owner_module = (
+                    _resolves_to_tts_facade_module(owner_chain, scoped_aliases)
+                    if owner_chain is not None
+                    else None
+                )
+                if owner_module is not None and _is_forbidden_tts_facade_symbol(node.attr):
                     violations.append(
                         Violation(
                             path,
                             node.lineno,
                             node.col_offset,
                             "TTS_LAYERING",
-                            f"main_logic/core must not access provider-specific TTS symbol '{node.attr}' on main_logic.tts_client",
+                            f"main_logic/core must not access provider-specific TTS symbol '{node.attr}' on {owner_module}",
                         )
                     )
             elif isinstance(node, ast.Call):
@@ -2627,40 +2642,53 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                     and _is_forbidden_tts_facade_symbol(node.args[1].value)
                 ):
                     owner_chain = dotted_node_path(node.args[0])
-                    if (
-                        owner_chain is not None
-                        and _resolves_to_tts_client(owner_chain, scoped_aliases)
-                    ):
+                    owner_module = (
+                        _resolves_to_tts_facade_module(owner_chain, scoped_aliases)
+                        if owner_chain is not None
+                        else None
+                    )
+                    if owner_module is not None:
                         violations.append(
                             Violation(
                                 path,
                                 node.lineno,
                                 node.col_offset,
                                 "TTS_LAYERING",
-                                f"main_logic/core must not access provider-specific TTS symbol '{node.args[1].value}' on main_logic.tts_client",
+                                f"main_logic/core must not access provider-specific TTS symbol '{node.args[1].value}' on {owner_module}",
                             )
                         )
                 targets, dynamic = _dynamic_import_target(node, dynamic_alias_paths)
-                if dynamic and targets:
-                    matched = next(
-                        (
-                            prefix
-                            for target in targets
-                            for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
-                            if target == prefix or target.startswith(f"{prefix}.")
-                        ),
-                        None,
-                    )
-                    if matched is not None:
+                if dynamic:
+                    if targets is None:
                         violations.append(
                             Violation(
                                 path,
                                 node.lineno,
                                 node.col_offset,
                                 "TTS_LAYERING",
-                                f"main_logic/core must not dynamically import provider-specific TTS module '{matched}'",
+                                "dynamic import with a non-literal module name is not allowed in main_logic/core — TTS_LAYERING cannot verify its target",
                             )
                         )
+                    else:
+                        matched = next(
+                            (
+                                prefix
+                                for target in targets
+                                for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
+                                if target == prefix or target.startswith(f"{prefix}.")
+                            ),
+                            None,
+                        )
+                        if matched is not None:
+                            violations.append(
+                                Violation(
+                                    path,
+                                    node.lineno,
+                                    node.col_offset,
+                                    "TTS_LAYERING",
+                                    f"main_logic/core must not dynamically import provider-specific TTS module '{matched}'",
+                                )
+                            )
             elif isinstance(node, ast.Compare):
                 operands = [node.left, *node.comparators]
                 for op, left, right in zip(node.ops, operands, operands[1:]):

@@ -575,7 +575,7 @@ def test_vllm_runtime_key_tracks_raw_runtime_config(monkeypatch):
     assert "Qwen3-TTS-v2" not in key_a
 
 
-def test_vllm_runtime_key_uses_provider_defaults_without_raw_runtime_config():
+def test_vllm_runtime_key_uses_provider_defaults_without_raw_runtime_config(monkeypatch):
     class _CM:
         def get_core_config(self):
             return {
@@ -588,6 +588,9 @@ def test_vllm_runtime_key_uses_provider_defaults_without_raw_runtime_config():
                 "TTS_VOICE_ID": "assistant-voice",
                 "DISABLE_TTS": False,
             }
+
+        def load_json_config(self, _name, default=None):
+            return self.get_core_config()
 
         def get_model_api_config(self, model_type):
             if model_type == "realtime":
@@ -602,8 +605,10 @@ def test_vllm_runtime_key_uses_provider_defaults_without_raw_runtime_config():
         def voice_id_exists_in_any_storage(self, voice_id):
             return False
 
+    cm = _CM()
+    monkeypatch.setattr(tts_client, "get_config_manager", lambda: cm)
     mgr = _make_mgr("")
-    mgr._config_manager = _CM()
+    mgr._config_manager = cm
     key = LLMSessionManager._build_tts_runtime_key(mgr)
 
     assert ("ws://localhost:8091/v1", "Qwen3-TTS", "default") in key
