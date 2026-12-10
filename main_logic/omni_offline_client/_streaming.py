@@ -1969,20 +1969,27 @@ class _StreamingMixin:
                             _withhold_revoked_proactive_image()
                             _attempt_sent_message = user_message_ref[0]
 
-                        _prepare_attempt_request()
-                        tool_stream = self._astream_visible_with_tools(
-                            self._conversation_history,
-                            _tool_image_slots=_turn_tool_image_slots,
-                            _tool_bus_frames=_turn_tool_bus_frames,
-                            _tool_rounds=_turn_tool_rounds,
-                            _response_generation=response_generation,
-                            _instruction=_ephemeral_context,
-                            _before_fallback_request=_prepare_attempt_request,
-                            **_focus_overrides,
-                        )
-                        if lookup_recovery is not None:
+                        def _reply_stream():
+                            evidence = lookup_recovery.evidence if lookup_recovery is not None else None
+                            _prepare_attempt_request()
+                            return self._astream_visible_with_tools(
+                                self._conversation_history,
+                                _tool_image_slots=_turn_tool_image_slots,
+                                _tool_bus_frames=_turn_tool_bus_frames,
+                                _tool_rounds=_turn_tool_rounds,
+                                _response_generation=response_generation,
+                                _instruction=_ephemeral_context,
+                                _before_fallback_request=_prepare_attempt_request,
+                                _finalize_without_tools=evidence is not None,
+                                _lookup_evidence=evidence,
+                                **_focus_overrides,
+                            )
+
+                        tool_stream = _reply_stream()
+                        if lookup_recovery is not None and lookup_recovery.evidence is None:
                             tool_stream = lookup_recovery.stream(
-                                self, tool_stream, self._conversation_history, generation=response_generation,
+                                self, tool_stream, self._conversation_history,
+                                generation=response_generation, recover=_reply_stream,
                             )
                         async for chunk in tool_stream:
                             # The empty chunk a cancelled tool loop hands up is

@@ -1081,6 +1081,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         "text": receipt.text(lang),
         "commission_id": receipt.commission_id,
         "model_calls": receipt.model_calls,
+        **({"lookup_result": receipt.lookup_result} if receipt.lookup_result else {}),
     }
 
 

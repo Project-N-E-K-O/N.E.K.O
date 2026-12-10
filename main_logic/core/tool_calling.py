@@ -486,10 +486,13 @@ class ToolCallingMixin:
                 if call.public_lookup and call.name == DISPATCH_TOOL_NAME:
                     dispatcher = self.tool_registry.get(DISPATCH_TOOL_NAME)
                     if same_turn and dispatcher is not None and dispatcher.metadata.get("source") == "builtin":
-                        text = await self._handle_dispatch_task_call(call.arguments, lookup_only=True)
+                        output = await self._handle_dispatch_task_call(call.arguments, lookup_only=True)
                     else:
-                        text = _loc(TASK_TOOL_UNREACHABLE, _normalize_memory_prompt_lang(self.user_language))
-                    result = ToolResult(call_id=call.call_id, name=call.name, output=text)
+                        output = {
+                            "status": "unreachable",
+                            "message": _loc(TASK_TOOL_UNREACHABLE, _normalize_memory_prompt_lang(self.user_language)),
+                        }
+                    result = ToolResult(call_id=call.call_id, name=call.name, output=output)
                 else:
                     result = await self.tool_registry.execute(call)
             finally:
@@ -1480,7 +1483,7 @@ class ToolCallingMixin:
             return None, True
         return data, True
 
-    async def _handle_dispatch_task_call(self, arguments: dict, *, lookup_only: bool = False) -> str:
+    async def _handle_dispatch_task_call(self, arguments: dict, *, lookup_only: bool = False) -> str | dict[str, str]:
         """Handler for ``dispatch_task``: hand her sentence to the task brain and return its receipt.
 
         The receipt is the conclusion of the task brain's first round (already
@@ -1525,9 +1528,14 @@ class ToolCallingMixin:
             self.lanlan_name, self.input_mode, _lang,
             (data or {}).get("kind") or ("uncertain" if may_have_arrived else "unreachable"),
         )
-        if text:
-            return text
-        return _loc(TASK_TOOL_UNCERTAIN if may_have_arrived else TASK_TOOL_UNREACHABLE, _lang)
+        status = str((data or {}).get("kind") or ("uncertain" if may_have_arrived else "unreachable"))
+        message = text or _loc(TASK_TOOL_UNCERTAIN if may_have_arrived else TASK_TOOL_UNREACHABLE, _lang)
+        if lookup_only:
+            result = (data or {}).get("lookup_result")
+            if isinstance(result, str) and result:
+                return {"status": "completed", "result": result}
+            return {"status": status, "message": message}
+        return message
 
     async def _handle_query_tasks_call(self, arguments: dict) -> str:
         """Handler for ``query_tasks``: ask the task brain what is under way or whether something can be done."""

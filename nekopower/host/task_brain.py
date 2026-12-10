@@ -137,6 +137,7 @@ class Receipt:
     # not dispatched.
     also_new_not_dispatched: bool = False
     result_line: str = ""
+    lookup_result: str = ""
 
     @property
     def first(self) -> Commission | None:
@@ -790,13 +791,13 @@ class TaskBrain:
                 await self._reporter.receipt(
                     lanlan_name,
                     kind=said.kind,
-                    text=said.text(lang),
+                    text=said.lookup_result or said.text(lang),
                     commission=said.first,
                     # Not told in time what it did with the work: she says so
                     # now, as a question it may have answered still waits. So
                     # a stop that left some of a project's work going on: the
                     # user is not to take it all for stopped meanwhile.
-                    urgent=said.unread or bool(said.left_running),
+                    urgent=bool(said.lookup_result) or said.unread or bool(said.left_running),
                 )
 
             self._spawn(tell())
@@ -1203,12 +1204,17 @@ class TaskBrain:
             finished = await self._ledger.get(commission.id)
             if finished is not None and finished.status == "cancelled":
                 return Receipt(kind="stopped", commissions=[finished], model_calls=calls)
-            worker.result()
+            failure_reason = worker.result()
             if finished is not None and finished.status == "failed":
                 return Receipt(
                     kind="no_capability",
-                    reason=await self._no_capability_reason(),
+                    reason=failure_reason or await self._no_capability_reason(),
                     result_line=finished.result_summary or "",
+                )
+            if finished is not None and finished.status == "done" and finished.result_summary:
+                return Receipt(
+                    kind="accepted", commissions=[finished], model_calls=calls,
+                    lookup_result=finished.result_summary,
                 )
         else:
             self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
@@ -1458,8 +1464,8 @@ class TaskBrain:
         *,
         follows: dict[str, Any] | None = None,
         lookup_only: bool = False,
-    ) -> None:
-        """Choose who does a commission, and hand it over.
+    ) -> str | None:
+        """Choose who does a commission and return the reason if it failed.
 
         ``follows`` is where the commission goes on when it adds to one a
         task agent did (the session, the commission, the project). It is
@@ -1470,6 +1476,8 @@ class TaskBrain:
         """
         # Whether a task agent has it: what was kept for one goes otherwise.
         handed_over = False
+        # A lookup failure goes in the first-round reply or its existing late receipt.
+        report_failure = not lookup_only
         try:
             if (commission.pr_delivery_requested or commission.pr_auto_allowed) and follows:
                 prior_id = follows.get("continues")
@@ -1512,8 +1520,7 @@ class TaskBrain:
                 # (The switch, not ``_is_enabled``: a brain that is being
                 # closed hands it over, and the start ends as failed
                 # because the host shut down, to be taken up again.)
-                await self._overturn_switched_off(commission)
-                return
+                return await self._overturn_switched_off(commission, report_failure=report_failure)
             goes_on = bool(follows) and selection.route == "task_agent" and self._task_agents is not None
             if goes_on:
                 values = dict(follows or {})
@@ -1553,13 +1560,16 @@ class TaskBrain:
             if selection.route == "plugin":
                 try:
                     async with call_audit.call(self._ledger, commission.id, "direct", "plugin") as direct:
-                        await self._call_plugin(commission, selection, request, direct)
+                        return await self._call_plugin(
+                            commission, selection, request, direct, lookup_only=lookup_only,
+                        )
                 except call_audit.CommissionEnded:
                     return
                 except call_audit.AuditFull as exc:
                     moved = await self._ledger.transition(commission.id, "failed", reason=str(exc))
-                    if moved.applied:
+                    if report_failure and moved.applied:
                         await self._reporter.correction(commission, reason="no_capability", detail="audit_full", text=str(exc))
+                    return "no_match"
             elif selection.route == "task_agent" and self._task_agents is not None:
                 # Asked once its session is made ready, before it takes a
                 # place: NekoPower may have been switched off meanwhile.
@@ -1580,7 +1590,9 @@ class TaskBrain:
                 await self._overturn_duplicate(commission, selection.duplicate_of)
             else:
                 reason = "pr_delivery_needs_task_agent" if selection.reason == "pr_delivery_needs_task_agent" else None
-                await self._overturn_no_capability(commission, selection.reason, reason=reason)
+                return await self._overturn_no_capability(
+                    commission, selection.reason, reason=reason, report_failure=report_failure,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
@@ -1588,10 +1600,11 @@ class TaskBrain:
             moved = await self._ledger.transition(
                 commission.id, "failed", reason=f"internal error: {type(exc).__name__}"
             )
-            if moved.applied:
+            if report_failure and moved.applied:
                 await self._reporter.correction(
                     commission, reason="no_capability", detail="error", text=self._no_capability_text(commission, "no_match")
                 )
+            return "no_match"
         finally:
             if not handed_over and self._task_agents is not None:
                 self._task_agents.drop_excerpt(commission.id)
@@ -1617,7 +1630,9 @@ class TaskBrain:
     def _no_capability_text(self, commission: Commission, reason: str) -> str:
         return Receipt(kind="no_capability", commissions=[commission], reason=reason).text(commission.lang or "en")
 
-    async def _overturn_no_capability(self, commission: Commission, why: str, *, reason: str | None = None) -> None:
+    async def _overturn_no_capability(
+        self, commission: Commission, why: str, *, reason: str | None = None, report_failure: bool = True,
+    ) -> str:
         """Accepted, yet nothing can do it: fail the commission and tell her.
 
         ``reason`` is what she is told when that is known already
@@ -1628,14 +1643,17 @@ class TaskBrain:
         moved = await self._ledger.transition(
             commission.id, "failed", reason=f"nothing can do this: {why or reason}"
         )
-        if moved.applied:
+        if report_failure and moved.applied:
             await self._reporter.correction(
                 commission, reason="no_capability", detail=reason, text=self._no_capability_text(commission, reason)
             )
+        return reason
 
-    async def _overturn_switched_off(self, commission: Commission) -> None:
-        """Accepted, and NekoPower was switched off before anything had begun it: fail the commission and tell her so."""
-        await self._overturn_no_capability(commission, "NekoPower was switched off meanwhile", reason="disabled")
+    async def _overturn_switched_off(self, commission: Commission, *, report_failure: bool = True) -> str:
+        """Record that NekoPower was switched off before the work could start."""
+        return await self._overturn_no_capability(
+            commission, "NekoPower was switched off meanwhile", reason="disabled", report_failure=report_failure,
+        )
 
     async def _overturn_duplicate(self, commission: Commission, duplicate_of: str) -> None:
         """Accepted, yet it repeats something under way: withdraw it and tell her."""
@@ -1657,14 +1675,17 @@ class TaskBrain:
         return mcp_entry_forbidden(str(selection.plugin_id), entry, await self._denied_mcp())
 
     async def _call_plugin(
-        self, commission: Commission, selection: Selection, request: DecisionRequest, direct: call_audit.Call
-    ) -> None:
+        self, commission: Commission, selection: Selection, request: DecisionRequest, direct: call_audit.Call,
+        *, lookup_only: bool,
+    ) -> str | None:
         """Call the chosen plugin entry and turn its result into the commission's end."""
+        report_failure = not lookup_only
         if await self._permission_store.mode("plugin_entry") == "deny" or await self._mcp_forbidden(selection, request):
             # Forbidden while the model was choosing: nothing is called.
             direct.status, direct.reason = "denied", "settings"
-            await self._overturn_no_capability(commission, "denied")
-            return
+            return await self._overturn_no_capability(
+                commission, "denied", report_failure=report_failure,
+            )
         moved = await self._ledger.transition(
             commission.id,
             "working",
@@ -1703,8 +1724,9 @@ class TaskBrain:
         )
         if capability is None or not capability.available:
             direct.status, direct.reason = "denied", "settings"
-            await self._overturn_no_capability(commission, "unverified plugin capability", reason="denied")
-            return
+            return await self._overturn_no_capability(
+                commission, "unverified plugin capability", reason="denied", report_failure=report_failure,
+            )
         with ExitStack() as cleanup:
             grants = []
             scope = GrantScope(capability.kind, capability.id)
@@ -1719,8 +1741,9 @@ class TaskBrain:
                 if not decision.allow or not decision.grant_id:
                     direct.status = "denied"
                     direct.reason = "user" if decision.reason == DENIED_BY_USER else "settings"
-                    await self._overturn_no_capability(commission, "permission refused", reason="denied")
-                    return
+                    return await self._overturn_no_capability(
+                        commission, "permission refused", reason="denied", report_failure=report_failure,
+                    )
                 grants.append(decision.grant_id)
                 cleanup.callback(self._permissions.release_grant, decision.grant_id)
             direct.grant_id = self._permissions.authorization_ref(grants[-1])
@@ -1754,15 +1777,16 @@ class TaskBrain:
             direct.status = "cancelled"
             # Nothing was called: put down as what it is, and not as a
             # call that failed.
-            await self._overturn_switched_off(commission)
-            return
+            return await self._overturn_switched_off(commission, report_failure=report_failure)
         if outcome.reason == "entry_changed":
             stopped_for = "denied"
         if stopped_for:
             direct.status, direct.reason = "denied", "settings"
-            await self._overturn_no_capability(commission, "plugin unavailable before submission", reason=stopped_for)
-            return
-        await self._finish_direct(commission, request.plugins, entry, outcome)
+            return await self._overturn_no_capability(
+                commission, "plugin unavailable before submission", reason=stopped_for, report_failure=report_failure,
+            )
+        await self._finish_direct(commission, request.plugins, entry, outcome, lookup_only=lookup_only)
+        return None
 
     async def _finish_direct(
         self,
@@ -1770,6 +1794,8 @@ class TaskBrain:
         plugins: list[dict[str, Any]],
         entry: dict[str, Any] | None,
         outcome: RunOutcome,
+        *,
+        lookup_only: bool = False,
     ) -> None:
         from config.nekopower_settings import DEFERRED_COMMISSION_SECONDS, TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
@@ -1803,7 +1829,9 @@ class TaskBrain:
         completed = terminal == "completed"
         failed_text = (detail or str(outcome.error or "")).strip()
         summary = detail if outcome.success else failed_text
-        if outcome.success:
+        if terminal == "failed" and lookup_only:
+            report = None
+        elif outcome.success:
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_PLUGIN,
@@ -1831,6 +1859,11 @@ class TaskBrain:
                 source_name=source_name,
                 delivery_mode=delivery,
             )
+        if lookup_only and completed and summary and report is not None:
+            # The lookup receipt gives the dialogue its completed result. Keep
+            # the existing card without routing the same facts back into the model.
+            report[1]["delivery_mode"] = "silent"
+
         # The status and the report are stored together. When the commission
         # was stopped while the plugin was at work, the stop stands and
         # nothing is reported.

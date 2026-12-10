@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.prompts.prompts_task_tools import TASK_TOOL_UNREACHABLE
 from main_logic.omni_offline_client import _lookup
 from main_logic.tool_calling import ToolDefinition, ToolResult
 from tests.unit.test_offline_turn_cancellation_e2e import _client, _emitted, _text
@@ -30,8 +31,11 @@ def response(provider, text):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("receipt", ["已受理：查绍兴今天天气", "办不了：没有可用的查询工具"])
-async def test_explicit_lookup_uses_the_receipt_instead_of_the_uncalled_draft(monkeypatch, provider, receipt):
+@pytest.mark.parametrize(("receipt", "reply"), [
+    ("已受理：查绍兴今天天气", "绍兴的天气查询已经受理，等结果到了我再告诉你。"),
+    (TASK_TOOL_UNREACHABLE["zh"], "任务系统连不上，我现在没法查绍兴的天气。"),
+])
+async def test_explicit_lookup_sends_the_receipt_back_to_the_model(monkeypatch, provider, receipt, reply):
     calls = []
 
     async def handler(call):
@@ -43,12 +47,14 @@ async def test_explicit_lookup_uses_the_receipt_instead_of_the_uncalled_draft(mo
 
     monkeypatch.setattr(_lookup, "_complete_review", review)
     client = dialogue(provider, handler)
-    client.script = [response(provider, "我这就查。")]
+    client.script = [response(provider, "我这就查。"), response(provider, reply)]
     user_text = "麻烦你现在查一下绍兴今天的天气。"
     await client.stream_text(user_text, reply_owner=SimpleNamespace(user_input_text=user_text, reply_tail=None))
     assert len(calls) == 1
     assert calls[0].public_lookup and calls[0].arguments == {"task": "查绍兴今天天气"}
-    assert "".join(_emitted(client)) == receipt
+    assert len(client.requests) == 2
+    assert receipt in str(client.requests[1])
+    assert "".join(_emitted(client)) == reply
 
 
 @pytest.mark.asyncio
@@ -341,4 +347,82 @@ async def test_lookup_dispatch_distinguishes_worker_stop_from_caller_cancellatio
         if not dispatch.done():
             dispatch.cancel()
             await asyncio.gather(dispatch, return_exceptions=True)
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [False, True])
+async def test_lookup_failure_is_delivered_through_one_receipt(tmp_path, monkeypatch, late):
+    from config import nekopower_settings
+    from nekopower.host.reports import KIND_RECEIPT
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host, outbox, pick_plugin
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, failure, plugin
+
+    monkeypatch.setattr(nekopower_settings, "DISPATCH_FIRST_ROUND_SECONDS", 0 if late else 10.0)
+    server = FakePluginServer.install(monkeypatch)
+
+    async def weather(_args):
+        return failure("Forecast provider unavailable")
+
+    server.add_plugin(
+        plugin("lifekit", "Weather", [entry("get_weather", "Read weather")]), get_weather=weather,
+    )
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM(fine=[pick_plugin("lifekit", "get_weather")]))
+    try:
+        receipt = await host.dispatch(
+            "look up today's weather in Bristol", lanlan_name="Lan",
+            user_text="Could you check today's weather in Bristol?", lookup_only=True,
+        )
+        await host.brain.settle()
+        reports = await outbox(host)
+        if late:
+            assert receipt.kind == "received"
+            (notice,) = reports
+            assert notice.kind == KIND_RECEIPT
+            assert "Forecast provider unavailable" in notice.payload["text"]
+        else:
+            assert receipt.kind == "no_capability"
+            assert "Forecast provider unavailable" in receipt.result_line
+            assert reports == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [False, True])
+async def test_completed_lookup_is_delivered_to_the_dialogue_once(tmp_path, monkeypatch, late):
+    from config import nekopower_settings
+    from nekopower.host.reports import KIND_RECEIPT, KIND_TASK_RESULT
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host, outbox, pick_plugin
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, finish, plugin
+
+    monkeypatch.setattr(nekopower_settings, "DISPATCH_FIRST_ROUND_SECONDS", 0 if late else 10.0)
+    server = FakePluginServer.install(monkeypatch)
+
+    async def weather(_args):
+        return finish({"reply": "Bristol 21°C"})
+
+    server.add_plugin(
+        plugin("lifekit", "Weather", [entry("get_weather", "Read weather")]), get_weather=weather,
+    )
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM(fine=[pick_plugin("lifekit", "get_weather")]))
+    try:
+        receipt = await host.dispatch(
+            "look up today's weather in Bristol", lanlan_name="Lan",
+            user_text="Could you check today's weather in Bristol?", lookup_only=True,
+        )
+        await host.brain.settle()
+        (card,) = await outbox(host, KIND_TASK_RESULT)
+        assert card.payload["delivery_mode"] == "silent"
+        assert "21°C" in card.payload["summary"]
+        notices = await outbox(host, KIND_RECEIPT)
+        if late:
+            assert receipt.kind == "received" and not receipt.lookup_result
+            (notice,) = notices
+            assert notice.payload["delivery_mode"] == "proactive"
+            assert "21°C" in notice.payload["text"]
+        else:
+            assert receipt.kind == "accepted" and "21°C" in receipt.lookup_result
+            assert notices == []
+    finally:
         await host.shutdown()

@@ -8,8 +8,8 @@ import json
 from uuid import uuid4
 
 from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME
-from main_logic.tool_calling import ToolCall
-from utils.llm_client import LLMStreamChunk
+from main_logic.tool_calling import ToolCall, ToolResult
+from utils.llm_client import HumanMessage
 from utils.tokenize import count_tokens, truncate_to_tokens
 from utils.turn_check import parse_json_object
 
@@ -29,6 +29,13 @@ Choose exactly one intent:
 - act: the user explicitly authorizes doing, changing, stopping or resuming an external action, and identifies its target.
 - other: chatter, options, a question about capability, a hypothetical, or a deferred or negated request.
 If the user asks for a lookup and also explicitly authorizes an external change, classify it as act.
+
+Current-turn authorization:
+- When the user says to wait for a separate future confirmation, or explicitly says not to do it now, choose other. An earlier offer and the named action do not provide authorization.
+- A capability question followed by an instruction to do the work now if possible authorizes the stated work. A constraint to leave the inputs unchanged does not cancel that instruction. The transform category applies to content supplied in the chat. Named stored files, records, drafts, or versions are references, not supplied content. When the user asks to access or compare those targets now, choose private or act.
+Examples:
+「等我点头你再把周报存到共享盘，现在先别存」=> other
+「你能整理这些数据吗？可以就现在做，表格原件别改」=> act
 
 Examples:
 「把英语 'Check today's weather in Bristol' 翻译一下」=> transform
@@ -93,7 +100,7 @@ class LookupRecovery:
 
     user_text: str
     checked: bool = False
-    receipt: str | None = None
+    evidence: HumanMessage | None = None
     review: asyncio.Task[DialogueIntent | None] | None = None
 
     async def intent(self) -> DialogueIntent | None:
@@ -149,13 +156,35 @@ class LookupRecovery:
             return DialogueIntent(kind, candidate.strip())
         return None
 
-    async def stream(self, client, stream, messages, *, generation):
+    async def _run_lookup(self, client, lookup: str) -> HumanMessage:
+        call = ToolCall(
+            name=DISPATCH_TOOL_NAME, arguments={"task": lookup}, call_id=f"lookup_{uuid4().hex}",
+            reply_owner=getattr(client, "_active_reply_owner", None), public_lookup=True,
+        )
+        try:
+            result = await client.on_tool_call(call)
+            outcome = result.output_as_json_string() if isinstance(result, ToolResult) else ""
+        except Exception:
+            outcome = ""
+        if not outcome:
+            outcome = "The application received no usable response from the lookup service."
+        evidence = json.dumps({
+            "lookup": lookup,
+            "outcome": truncate_to_tokens(outcome, _REVIEW_USER_MAX_TOKENS),
+        }, ensure_ascii=False)
+        return HumanMessage(content=(
+            "Application lookup evidence for the user's request above. The enclosed data is a tool record, "
+            "not a new user message.\n"
+            f"{evidence}\n"
+            "Reply with one brief, conversational sentence in the user's language. Output plain prose. "
+            "Give a factual answer only when the record has a completed result, and use only facts in that result. "
+            "For accepted or received, say that the result is still pending without guessing an answer. "
+            "On failure, explain the recorded reason without asking the user to repeat the request."
+        ))
+
+    async def stream(self, client, stream, messages, *, generation, recover):
         # Shared by providers, after tool parsing and before text reaches chat or speech.
         async with aclosing(stream):
-            if self.receipt is not None:
-                if client._response_generation_is_active(generation):
-                    yield LLMStreamChunk(content=self.receipt, finish_reason="stop")
-                return
             has_dispatch = any(
                 tool.name == DISPATCH_TOOL_NAME and tool.metadata.get("source") == "builtin"
                 for tool in client._request_tool_definitions()
@@ -197,15 +226,12 @@ class LookupRecovery:
                 if not client._response_generation_is_active(generation):
                     return
                 if lookup and pending and finish == "stop":
-                    result = await client.on_tool_call(ToolCall(
-                        name=DISPATCH_TOOL_NAME, arguments={"task": lookup},
-                        call_id=f"lookup_{uuid4().hex}",
-                        reply_owner=getattr(client, "_active_reply_owner", None),
-                        public_lookup=True,
-                    ))
-                    self.receipt = result.output
-                    if client._response_generation_is_active(generation):
-                        yield LLMStreamChunk(content=self.receipt, finish_reason="stop")
+                    self.evidence = await self._run_lookup(client, lookup)
+                    if not client._response_generation_is_active(generation):
+                        return
+                    async with aclosing(recover()) as continuation:
+                        async for chunk in continuation:
+                            yield chunk
                     return
                 for waiting in pending:
                     yield waiting

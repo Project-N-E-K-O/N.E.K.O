@@ -197,11 +197,15 @@ class _ToolingMixin(_TurnContextMixin):
         if tool_rounds is None:
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
+        lookup_evidence = overrides.pop("_lookup_evidence", None)
 
         def request_view(messages):
-            return self._dialog_messages_for_provider(
+            view = self._dialog_messages_for_provider(
                 messages, instruction=instruction, own_rounds=tool_rounds,
             )
+            if lookup_evidence is not None:
+                view.append(lookup_evidence)
+            return view
         return tool_rounds, instruction, request_view
 
     def _proactive_round_generation(self, message):
@@ -1858,6 +1862,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         tool_rounds, instruction, request_view = self._turn_request_view(overrides)
         response_generation = overrides.pop("_response_generation", None)
+        finalize_without_tools = overrides.pop("_finalize_without_tools", False)
 
         generation_is_active = _generation_check(self, response_generation)
 
@@ -1898,7 +1903,7 @@ class _ToolingMixin(_TurnContextMixin):
         # Rounds a failed Gemini attempt of this same call already ran: the
         # fallback continues their count instead of starting a new budget.
         rounds_before = min(overrides.pop("_tool_rounds_before", 0), round_cap)
-        for tool_iter in range(rounds_before, round_cap):
+        for tool_iter in range(rounds_before, 0 if finalize_without_tools else round_cap):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
@@ -2110,7 +2115,9 @@ class _ToolingMixin(_TurnContextMixin):
             return
         if not generation_is_active():
             return
-        if executed_tool_calls == 0 and not rounds_before:
+        if finalize_without_tools:
+            logger.debug("OmniOfflineClient: finishing recovered lookup")
+        elif executed_tool_calls == 0 and not rounds_before:
             # (Rounds continued from a Gemini attempt did execute tools.)
             # Entered tools but never executed (provider fragments always unnamed,
             # all dropped by collect_tool_calls): particularly diagnostic,

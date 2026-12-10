@@ -559,6 +559,7 @@ class _GenaiMixin:
         if rounds_used is None:
             rounds_used = {}
         response_generation = overrides.pop("_response_generation", None)
+        finalize_without_tools = overrides.pop("_finalize_without_tools", False)
         has_extra_body_override = "extra_body" in overrides
         override_extra_body = overrides.pop("extra_body", None)
         token_limit = overrides.pop("max_completion_tokens", None)
@@ -601,6 +602,8 @@ class _GenaiMixin:
         # The cap that ended the loop, for its log line: the round count at the
         # break, taken then (a later look at the request may see a released image).
         round_cap = getattr(self, "screen_tool_iterations", self.max_tool_iterations)
+        if finalize_without_tools:
+            round_cap = 0
         for tool_iter in range(round_cap):
             rounds_used["count"] = tool_iter
             if not generation_is_active():
@@ -1022,7 +1025,9 @@ class _GenaiMixin:
         rounds_used["count"] = tool_iter + 1 if zero_exec_break else round_cap
         if not generation_is_active():
             return
-        if executed_tool_calls == 0:
+        if finalize_without_tools:
+            logger.debug("OmniOfflineClient(genai): finishing recovered lookup")
+        elif executed_tool_calls == 0:
             # Match OpenAI: tool rounds executing nothing because every call has
             # empty names deserve their own high-value diagnostic.
             logger.warning(
