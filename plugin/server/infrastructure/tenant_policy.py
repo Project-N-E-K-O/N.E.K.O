@@ -702,6 +702,18 @@ class TenantPolicyStore:
     def get_pool(self, pool_id: str) -> PoolPolicy | None:
         return self.snapshot().pools.get(str(pool_id or "").strip())
 
+    def run_with_pool_lock(
+        self,
+        pool_id: str,
+        fn: Callable[[PoolPolicy | None], Any],
+    ) -> Any:
+        """Execute ``fn(policy)`` atomically under ``self._lock`` alongside pool mutations."""
+        pid = str(pool_id or "").strip()
+        with self._lock:
+            snap = self._load_locked()
+            policy = snap.pools.get(pid)
+            return fn(copy.deepcopy(policy) if policy is not None else None)
+
     def create_pool(
         self,
         *,

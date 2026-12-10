@@ -586,6 +586,15 @@ class RuntimeSchedulerService:
                         details={"pool_id": norm_pool_id},
                     ) from exc
 
+                # Re-snapshot live pool membership AFTER policy deletion commits: any concurrent
+                # tenant admission that won TenantPolicyStore._lock just before delete_pool()
+                # is already registered in self._tenants now, while any admission arriving after
+                # delete_pool() sees policy=None and rejects with PoolUnavailableError.
+                post_delete_pool = self.shared_manager.get_pool(norm_pool_id)
+                if post_delete_pool is not None:
+                    live_pool = post_delete_pool
+                    live_members = sorted(set(live_members) | set(post_delete_pool.member_plugin_ids()))
+
                 if delete_cancelled:
                     # Only record new migration pending-drain entries when apply_now=True;
                     # apply_now=False preserves prior pending_drain_ids and relies on live

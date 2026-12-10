@@ -121,9 +121,10 @@ class TenantWatchdogProfile:
     crash_strikes: int = 0
     lingering_threads_last_unload: int = 0
     plugin_version: str = ""
+    install_channel: str = ""
     severe_timestamps: collections.deque[float] = field(default_factory=lambda: collections.deque(maxlen=32))
 
-    def sync_version(self, plugin_version: str) -> None:
+    def sync_version(self, plugin_version: str, *, install_channel: str | None = None) -> None:
         """Reset version-scoped blocking history whenever the loaded plugin version changes."""
         norm = str(plugin_version or "").strip()
         if self.plugin_version and norm != self.plugin_version:
@@ -137,6 +138,10 @@ class TenantWatchdogProfile:
             self.last_event_at = None
         if norm != self.plugin_version:
             self.plugin_version = norm
+        if install_channel is not None:
+            norm_ch = str(install_channel or "").strip().lower()
+            if norm_ch:
+                self.install_channel = norm_ch
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1012,6 +1017,8 @@ class SharedWorkerPool:
         self._owner_loop: asyncio.AbstractEventLoop | None = None
         self._worker_gen: int = 0
         self._tenants: dict[str, SharedPluginHost] = {}
+        self._unloading_tenants: dict[str, SharedPluginHost] = {}
+        self._tenants_lock = threading.RLock()
         self._profiles: dict[str, TenantWatchdogProfile] = {}
         self._crash_strikes: dict[tuple[str, str], int] = {}
         self._demotion_in_progress: set[str] = set()
@@ -1180,10 +1187,12 @@ class SharedWorkerPool:
         return proc is not None and proc.is_alive() and proc.exitcode is None
 
     def member_plugin_ids(self) -> list[str]:
-        return sorted(self._tenants.keys())
+        with self._tenants_lock:
+            return sorted(self._tenants.keys())
 
     def member_count(self) -> int:
-        return len(self._tenants)
+        with self._tenants_lock:
+            return len(self._tenants)
 
     def _pool_policy(self) -> PoolPolicy:
         policy = self._policy_store.get_pool(self.pool_id)
@@ -1203,12 +1212,14 @@ class SharedWorkerPool:
         return profile
 
     def telemetry_snapshot(self) -> dict[str, Any]:
+        with self._tenants_lock:
+            plugin_ids = sorted(self._tenants.keys())
         return {
             "pool_id": self.pool_id,
             "pid": self.pid,
             "alive": self.is_alive(),
-            "plugin_ids": self.member_plugin_ids(),
-            "plugin_count": len(self._tenants),
+            "plugin_ids": plugin_ids,
+            "plugin_count": len(plugin_ids),
             "event_loop_lag_ms_p95": round(self._last_lag_p95_ms, 2),
             "effective_watchdog_sensitivity": self._effective_sensitivity,
             "pending_policy_sync": self._pending_policy_sync,
@@ -1247,18 +1258,21 @@ class SharedWorkerPool:
     ) -> list[SharedPluginHost]:
         """Mark and detach all tenants from a crashed or dead worker before spawning a replacement."""
         affected: list[SharedPluginHost] = []
-        for pid, host in list(self._tenants.items()):
-            if exclude_plugin_id is not None and pid == exclude_plugin_id:
-                continue
-            self._tenants.pop(pid, None)
-            self.clear_cold_start_deadline(pid)
+        with self._tenants_lock:
+            entries = list(self._tenants.items())
+            for pid, host in entries:
+                if exclude_plugin_id is not None and pid == exclude_plugin_id:
+                    continue
+                self._tenants.pop(pid, None)
+                affected.append(host)
+        for host in affected:
+            self.clear_cold_start_deadline(host.plugin_id)
             host._loaded = False
             host._worker_gen = None
             host._crashed_exitcode = exitcode if exitcode is not None else -1
             host._revoke_model_gateway_access()
             host._revoke_service_access()
             host._clear_host_bus_subscriptions()
-            affected.append(host)
         return affected
 
     async def _ensure_worker_started_locked(
@@ -1601,9 +1615,12 @@ class SharedWorkerPool:
 
         if kind == "sustained_blocking":
             profile = self._profile_for(plugin_id)
-            active_host = self._tenants.get(plugin_id)
+            active_host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
             if active_host is not None:
-                profile.sync_version(active_host.plugin_version)
+                profile.sync_version(
+                    active_host.plugin_version,
+                    install_channel=active_host.install_channel,
+                )
             profile.blocking_events_count += 1
             profile.severe_blocking_count += 1
             profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
@@ -1629,9 +1646,12 @@ class SharedWorkerPool:
 
         self._last_worker_heartbeat = time.monotonic()
         profile = self._profile_for(plugin_id)
-        active_host = self._tenants.get(plugin_id)
+        active_host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
         if active_host is not None:
-            profile.sync_version(active_host.plugin_version)
+            profile.sync_version(
+                active_host.plugin_version,
+                install_channel=active_host.install_channel,
+            )
         profile.blocking_events_count += 1
         profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
         profile.last_handler = handler or profile.last_handler
@@ -1676,6 +1696,19 @@ class SharedWorkerPool:
             return False
         return True
 
+    def _resolve_tenant_identity(self, plugin_id: str) -> tuple[str, str]:
+        """Return ``(plugin_version, install_channel)`` even while/after a tenant detaches for unload."""
+        with self._tenants_lock:
+            host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
+        profile = self._profiles.get(plugin_id)
+        if host is not None:
+            version = host.plugin_version or (profile.plugin_version if profile is not None else "")
+            channel = host.install_channel or (profile.install_channel if profile is not None else "")
+            return version, channel
+        if profile is not None:
+            return profile.plugin_version, profile.install_channel
+        return "", ""
+
     def _trigger_auto_demotion(
         self,
         plugin_id: str,
@@ -1684,9 +1717,7 @@ class SharedWorkerPool:
         evidence: dict[str, Any],
         migrate_now: bool,
     ) -> None:
-        host = self._tenants.get(plugin_id)
-        plugin_version = host.plugin_version if host is not None else ""
-        install_channel = host.install_channel if host is not None else ""
+        plugin_version, install_channel = self._resolve_tenant_identity(plugin_id)
 
         async def _persist_and_migrate() -> None:
             try:
@@ -1747,17 +1778,20 @@ class SharedWorkerPool:
             return
         self._recycle_in_progress = True
         try:
+            blamed_version = ""
+            blamed_channel = ""
             async with self._get_lock():
                 if self._stopping_worker:
                     return
-                blamed_host = self._tenants.get(blamed_plugin_id) if blamed_plugin_id else None
+                if blamed_plugin_id:
+                    blamed_version, blamed_channel = self._resolve_tenant_identity(blamed_plugin_id)
                 affected = self._detach_dead_tenants_locked(exitcode=-1)
                 await self._stop_worker_locked(timeout=2.0)
 
             to_recover: list[tuple[str, str]] = []
             if blamed_plugin_id and blamed_reason is not None:
-                plugin_version = blamed_host.plugin_version if blamed_host is not None else ""
-                install_channel = blamed_host.install_channel if blamed_host is not None else ""
+                plugin_version = blamed_version
+                install_channel = blamed_channel
                 if await asyncio.to_thread(self._can_auto_demote, blamed_plugin_id):
                     try:
                         await self._policy_store.arecord_demotion(
@@ -1921,31 +1955,70 @@ class SharedWorkerPool:
         async with self._get_lock():
             if host._startup_aborted:
                 raise asyncio.CancelledError(f"startup aborted before loading '{host.plugin_id}'")
-            if self._retired or self._manager.get_pool(self.pool_id) is not self:
-                raise PoolUnavailableError(host.plugin_id, self.pool_id, "pool_retired")
-            # Hold pool lock only for atomic capacity reservation and worker spawn;
-            # release it before the LOAD_PLUGIN round-trip so slow loads cannot block roommates.
-            policy = await asyncio.to_thread(self._policy_store.get_pool, self.pool_id)
-            if policy is None:
-                if not self._tenants and self._active_unloads == 0 and not self.is_alive():
-                    self._retired = True
-                    self._manager._evict_if_same(self.pool_id, self)
-                raise PoolUnavailableError(host.plugin_id, self.pool_id, "pool_policy_deleted")
-            if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
-                raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
 
-            # Scope crash-suspect strikes to the currently loaded plugin version so
-            # upgrading a plugin resets prior-version strike history.
-            for stale_key in [
-                k for k in self._crash_strikes
-                if k[0] == host.plugin_id and k[1] != host.plugin_version
-            ]:
-                self._crash_strikes.pop(stale_key, None)
-            profile = self._profile_for(host.plugin_id)
-            profile.sync_version(host.plugin_version)
-            profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
+            # Synchronize policy-existence check and tenant slot admission under
+            # TenantPolicyStore._lock so delete_pool() cannot delete the pool policy
+            # between get_pool() and inserting into self._tenants.
+            def _admit_tenant_locked(policy: PoolPolicy | None) -> str | None:
+                if host._startup_aborted:
+                    return "startup_aborted"
+                if self._retired or self._manager.get_pool(self.pool_id) is not self:
+                    return "pool_retired"
+                if policy is None:
+                    with self._tenants_lock:
+                        no_tenants = not self._tenants
+                    if no_tenants and self._active_unloads == 0 and not self.is_alive():
+                        self._retired = True
+                        self._manager._evict_if_same(self.pool_id, self)
+                    return "pool_policy_deleted"
+                with self._tenants_lock:
+                    if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
+                        raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
+                    # Scope crash-suspect strikes and severe-blocking history to the loaded version
+                    # so upgrading a plugin resets prior-version observations.
+                    for stale_key in [
+                        k for k in self._crash_strikes
+                        if k[0] == host.plugin_id and k[1] != host.plugin_version
+                    ]:
+                        self._crash_strikes.pop(stale_key, None)
+                    profile = self._profile_for(host.plugin_id)
+                    profile.sync_version(
+                        host.plugin_version,
+                        install_channel=host.install_channel,
+                    )
+                    profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
+                    self._tenants[host.plugin_id] = host
+                return None
 
-            self._tenants[host.plugin_id] = host
+            admit_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._policy_store.run_with_pool_lock,
+                    self.pool_id,
+                    _admit_tenant_locked,
+                )
+            )
+            admit_cancelled = False
+            while not admit_task.done():
+                try:
+                    await asyncio.shield(admit_task)
+                except asyncio.CancelledError:
+                    admit_cancelled = True
+                    continue
+                except Exception:
+                    break
+            if admit_cancelled:
+                with self._tenants_lock:
+                    if self._tenants.get(host.plugin_id) is host:
+                        self._tenants.pop(host.plugin_id, None)
+                if not admit_task.cancelled():
+                    admit_task.exception()
+                raise asyncio.CancelledError(f"startup aborted during admission for '{host.plugin_id}'")
+            reject_reason = admit_task.result()
+            if reject_reason == "startup_aborted":
+                raise asyncio.CancelledError(f"startup aborted before loading '{host.plugin_id}'")
+            if reject_reason is not None:
+                raise PoolUnavailableError(host.plugin_id, self.pool_id, reject_reason)
+
             try:
                 worker_budget = deadline - time.monotonic()
                 if worker_budget <= 0:
@@ -1966,9 +2039,11 @@ class SharedWorkerPool:
             except BaseException:
                 self.clear_cold_start_deadline(host.plugin_id)
                 host._worker_gen = None
-                if self._tenants.get(host.plugin_id) is host:
-                    self._tenants.pop(host.plugin_id, None)
-                if not self._tenants and self._active_unloads == 0:
+                with self._tenants_lock:
+                    if self._tenants.get(host.plugin_id) is host:
+                        self._tenants.pop(host.plugin_id, None)
+                    no_tenants = not self._tenants
+                if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
                 raise
 
@@ -1977,9 +2052,11 @@ class SharedWorkerPool:
             self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
-                if self._tenants.get(host.plugin_id) is host:
-                    self._tenants.pop(host.plugin_id, None)
-                if not self._tenants and self._active_unloads == 0:
+                with self._tenants_lock:
+                    if self._tenants.get(host.plugin_id) is host:
+                        self._tenants.pop(host.plugin_id, None)
+                    no_tenants = not self._tenants
+                if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
             if host._startup_aborted:
                 raise asyncio.CancelledError(
@@ -1993,18 +2070,22 @@ class SharedWorkerPool:
             self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
-                if self._tenants.get(host.plugin_id) is host:
-                    self._tenants.pop(host.plugin_id, None)
-                if not self._tenants and self._active_unloads == 0:
+                with self._tenants_lock:
+                    if self._tenants.get(host.plugin_id) is host:
+                        self._tenants.pop(host.plugin_id, None)
+                    no_tenants = not self._tenants
+                if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
             raise
         if not result.get("success", False):
             self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
-                if self._tenants.get(host.plugin_id) is host:
-                    self._tenants.pop(host.plugin_id, None)
-                if not self._tenants and self._active_unloads == 0:
+                with self._tenants_lock:
+                    if self._tenants.get(host.plugin_id) is host:
+                        self._tenants.pop(host.plugin_id, None)
+                    no_tenants = not self._tenants
+                if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
         return result
 
@@ -2030,11 +2111,13 @@ class SharedWorkerPool:
             return
         self.clear_cold_start_deadline(host.plugin_id, host._worker_gen)
         async with self._get_lock():
-            if self._tenants.get(host.plugin_id) is host:
-                self._tenants.pop(host.plugin_id, None)
+            with self._tenants_lock:
+                if self._tenants.get(host.plugin_id) is host:
+                    self._tenants.pop(host.plugin_id, None)
+                no_tenants = not self._tenants
             host._worker_gen = None
             if (
-                not self._tenants
+                no_tenants
                 and self._active_unloads == 0
                 and (self._process is not None or self._control_transport is not None)
             ):
@@ -2056,6 +2139,36 @@ class SharedWorkerPool:
         *,
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
     ) -> dict[str, Any] | None:
+        # Shield UNLOAD_PLUGIN plus unclean-unload demotion & worker-recycle recovery
+        # through completion so caller cancellation cannot discard lingering-task
+        # reports or leave a tainted shared worker running for roommates.
+        op_task = asyncio.create_task(
+            self._unload_tenant_impl(host, timeout=timeout),
+            name=f"shared-unload-tenant:{self.pool_id}:{host.plugin_id}",
+        )
+        self._background_tasks.add(op_task)
+        op_task.add_done_callback(self._background_tasks.discard)
+        cancelled = False
+        while not op_task.done():
+            try:
+                await asyncio.shield(op_task)
+            except asyncio.CancelledError:
+                cancelled = True
+                continue
+            except Exception:
+                break
+        if cancelled:
+            if not op_task.cancelled():
+                op_task.exception()
+            raise asyncio.CancelledError()
+        return op_task.result()
+
+    async def _unload_tenant_impl(
+        self,
+        host: SharedPluginHost,
+        *,
+        timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+    ) -> dict[str, Any] | None:
         lingering_count = 0
         unclean_tasks_count = 0
         unload_timed_out = False
@@ -2066,10 +2179,16 @@ class SharedWorkerPool:
 
         # Detach slot under lock and track active unload so concurrent shutdowns run in parallel
         # without stopping the shared worker while a roommate is still running UNLOAD_PLUGIN.
+        # Keep the departing host visible in _unloading_tenants and profile so shutdown-hook
+        # watchdog events still attribute plugin_version and install_channel accurately.
         self.clear_cold_start_deadline(host.plugin_id)
         async with self._get_lock():
-            if self._tenants.get(host.plugin_id) is host:
-                self._tenants.pop(host.plugin_id, None)
+            with self._tenants_lock:
+                if self._tenants.get(host.plugin_id) is host:
+                    self._tenants.pop(host.plugin_id, None)
+                self._unloading_tenants[host.plugin_id] = host
+            profile = self._profile_for(host.plugin_id)
+            profile.sync_version(host.plugin_version, install_channel=host.install_channel)
             host._worker_gen = None
             unload_worker_gen = self._worker_gen
             unload_proc = self._process
@@ -2104,9 +2223,13 @@ class SharedWorkerPool:
                     )
         finally:
             async with self._get_lock():
+                with self._tenants_lock:
+                    if self._unloading_tenants.get(host.plugin_id) is host:
+                        self._unloading_tenants.pop(host.plugin_id, None)
+                    no_tenants = not self._tenants
                 if should_send_unload:
                     self._active_unloads = max(0, self._active_unloads - 1)
-                if not self._tenants and self._active_unloads == 0:
+                if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
 
         if isinstance(result, Mapping):
@@ -2207,7 +2330,8 @@ class SharedWorkerPool:
         return result
 
     def detach_tenant(self, plugin_id: str) -> None:
-        self._tenants.pop(plugin_id, None)
+        with self._tenants_lock:
+            self._tenants.pop(plugin_id, None)
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
         return await self._run_on_owner_loop(
@@ -2368,9 +2492,11 @@ class SharedWorkerPool:
         retire: bool = False,
     ) -> bool:
         async with self._get_lock():
-            for host in list(self._tenants.values()):
+            with self._tenants_lock:
+                hosts_to_stop = list(self._tenants.values())
+                self._tenants.clear()
+            for host in hosts_to_stop:
                 host._mark_locally_stopped()
-            self._tenants.clear()
             exited = await self._stop_worker_locked(timeout=timeout)
             if exited and retire:
                 self._retired = True

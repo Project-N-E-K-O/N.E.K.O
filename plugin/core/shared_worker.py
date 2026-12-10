@@ -26,6 +26,7 @@ import concurrent.futures
 import contextvars
 import copy
 import functools
+import importlib
 import inspect
 import json
 import logging
@@ -57,12 +58,14 @@ from plugin.core.child_runner import (
     _ContextCopyingThreadPoolExecutor,
     _await_within_budget,
     _collect_entry_tables,
+    _evict_plugin_module_tree,
     _find_project_root,
     _handle_config_update_command,
     _import_plugin_module,
     _inherited_host_sockets_closed,
     _initial_entry_tables,
     _iter_plugin_methods,
+    _module_is_loaded_from_plugin_dir,
     _persist_plugin_state,
     _prepare_child_current_plugin_import_root,
     _prepare_child_plugin_import_roots,
@@ -247,6 +250,53 @@ class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
                 break
         remaining_entries = self.active_jobs_for_plugin(plugin_id)
         return sorted(f"shared-executor:{name}" for _fut, name in remaining_entries)
+
+
+def _evict_tenant_modules(
+    plugin_id: str,
+    *,
+    entry_point: str = "",
+    config_path: Path | None = None,
+) -> None:
+    """Evict cached modules for a shared tenant by both plugin_id and its actual entry package."""
+    seen_ids: set[str] = set()
+
+    def _evict_pkg_id(pkg_id: str) -> None:
+        norm = str(pkg_id or "").strip()
+        if not norm or "." in norm or norm in seen_ids:
+            return
+        seen_ids.add(norm)
+        evict_cached_plugin_modules(norm)
+
+    _evict_pkg_id(plugin_id)
+
+    module_path = str(entry_point or "").split(":", 1)[0].strip()
+    if not module_path:
+        return
+    parts = [p for p in module_path.split(".") if p]
+    if len(parts) >= 2 and parts[0] == "plugins":
+        _evict_pkg_id(parts[1])
+        return
+    if len(parts) >= 3 and parts[:2] == ["plugin", "plugins"]:
+        _evict_pkg_id(parts[2])
+        return
+    if config_path is not None and parts:
+        try:
+            plugin_dir = Path(config_path).resolve().parent
+        except OSError:
+            return
+        top_pkg = parts[0]
+        top_mod = sys.modules.get(top_pkg)
+        target_mod = sys.modules.get(module_path)
+        evicted_any = False
+        if top_mod is not None and _module_is_loaded_from_plugin_dir(top_mod, plugin_dir):
+            _evict_plugin_module_tree(top_pkg)
+            evicted_any = True
+        elif target_mod is not None and _module_is_loaded_from_plugin_dir(target_mod, plugin_dir):
+            _evict_plugin_module_tree(module_path)
+            evicted_any = True
+        if evicted_any:
+            importlib.invalidate_caches()
 
 
 async def _await_non_coroutine(awaitable: Any) -> Any:
@@ -1129,7 +1179,7 @@ class _SharedWorkerRuntime:
                 # Best-effort transport close on failed load.
                 pass
             close_tenant_plugin_logging(plugin_id)
-            evict_cached_plugin_modules(plugin_id)
+            _evict_tenant_modules(plugin_id, entry_point=entry_point, config_path=config_path)
             if self._active_watcher_gens.get(plugin_id) == watcher_gen:
                 self._active_watcher_gens.pop(plugin_id, None)
             lingering = sorted(
@@ -2271,7 +2321,11 @@ class _SharedWorkerRuntime:
         except Exception:
             pass
         close_tenant_plugin_logging(tenant.plugin_id)
-        evict_cached_plugin_modules(tenant.plugin_id)
+        _evict_tenant_modules(
+            tenant.plugin_id,
+            entry_point=tenant.entry_point,
+            config_path=tenant.config_path,
+        )
         if watcher_gen_fence is not None and self._active_watcher_gens.get(tenant.plugin_id) == watcher_gen_fence:
             self._active_watcher_gens.pop(tenant.plugin_id, None)
 

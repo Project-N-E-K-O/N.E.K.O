@@ -1474,10 +1474,9 @@ async def test_worker_cleanup_child_tasks_late_watcher_executor_jobs_and_blocked
 
                 self._state_persistence = _FailPersist()
 
-            def __getattr__(self, name: str):
-                if name == "_components_generation":
-                    raise RuntimeError("post-init boom")
-                raise AttributeError(name)
+            @property
+            def _components_generation(self):
+                raise RuntimeError("post-init boom")
 
         class _FailMod:
             P = _FailingPlugin
@@ -1980,7 +1979,7 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         host_stale.transport.close()
 
     # 7. Unload with NO in-flight startup send succeeds cleanly (unclean_tasks_count == 0)
-    #    even when the shared executor is completely saturated by a roommate!
+    #    even when the event loop's default executor is completely saturated by a roommate!
     sat_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     sat_entered = threading.Event()
     sat_release = threading.Event()
@@ -1991,6 +1990,9 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
 
     hog_fut = sat_exec.submit(_hog_executor)
     assert await asyncio.to_thread(sat_entered.wait, 2.0)
+    cur_loop = asyncio.get_running_loop()
+    prev_default_exec = getattr(cur_loop, "_default_executor", None)
+    cur_loop.set_default_executor(sat_exec)
     multi2 = MultiPluginSystemAuditor(project_root=tmp_path)
     runtime2 = _SharedWorkerRuntime(
         pool_id="builtin_shared",
@@ -2001,7 +2003,7 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         project_root=tmp_path,
         worker_logger=MagicMock(),
     )
-    runtime2._loop = asyncio.get_running_loop()
+    runtime2._loop = cur_loop
     runtime2.executor = sat_exec  # type: ignore[assignment]
     try:
         tenant_clean = _SharedPluginTenant(
@@ -2032,6 +2034,7 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         assert unload_clean["data"]["unclean_tasks_count"] == 0
         assert unload_clean["data"]["clean"] is True
     finally:
+        cur_loop.set_default_executor(prev_default_exec)  # type: ignore[arg-type]
         sat_release.set()
         hog_fut.result(timeout=2.0)
         sat_exec.shutdown(wait=False, cancel_futures=True)
@@ -2094,3 +2097,157 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         pool_ver._tenants.pop("ver_block", None)
         host_v1.transport.close()
         host_v2.transport.close()
+
+    # 9. Concurrent delete_pool vs load_tenant admission is serialized by TenantPolicyStore._lock:
+    #    once delete_pool commits while load_tenant is waiting for the lock, load_tenant observes
+    #    policy=None atomically, refuses admission without touching _tenants, and raises PoolUnavailableError.
+    store.create_pool(pool_id="race_del_pool", max_plugins=4)
+    pool_race = mgr.get_or_create_pool("race_del_pool")
+    host_race = SharedPluginHost("race_plug", "x:Y", cfg_r, pool_id="race_del_pool", pool_manager=mgr)
+    real_run_with_lock = store.run_with_pool_lock
+    admit_arrived = threading.Event()
+    delete_committed = threading.Event()
+
+    def _delayed_run_with_pool_lock(pid: str, fn):
+        if pid == "race_del_pool":
+            admit_arrived.set()
+            assert delete_committed.wait(timeout=3.0)
+        return real_run_with_lock(pid, fn)
+
+    monkeypatch.setattr(store, "run_with_pool_lock", _delayed_run_with_pool_lock)
+    try:
+        load_race_task = asyncio.create_task(
+            pool_race.load_tenant(host_race, {"plugin_id": "race_plug"}, timeout=3.0)
+        )
+        assert await asyncio.to_thread(admit_arrived.wait, 2.0)
+        await store.adelete_pool("race_del_pool")
+        delete_committed.set()
+        with pytest.raises(PoolUnavailableError) as race_exc:
+            await asyncio.wait_for(load_race_task, timeout=3.0)
+        assert race_exc.value.unavailable_reason == "pool_policy_deleted"
+        assert pool_race.member_plugin_ids() == []
+        assert mgr.get_pool("race_del_pool") is None
+    finally:
+        delete_committed.set()
+        host_race.transport.close()
+
+    # 10. Cancelled unload_tenant while UNLOAD_PLUGIN is in flight with a roommate still shields
+    #     unload through completion, records demotion, and recycles the tainted worker before re-raising.
+    store.create_pool(pool_id="cancel_unload_pool", max_plugins=4)
+    pool_cu = mgr.get_or_create_pool("cancel_unload_pool")
+    host_cu = SharedPluginHost(
+        "cu_offender",
+        "x:Y",
+        cfg_r,
+        pool_id="cancel_unload_pool",
+        pool_manager=mgr,
+        plugin_version="1.2.0",
+        install_channel="market",
+    )
+    host_cu_rm = SharedPluginHost(
+        "cu_roommate",
+        "x:Y",
+        cfg_r,
+        pool_id="cancel_unload_pool",
+        pool_manager=mgr,
+        plugin_version="1.0.0",
+    )
+    unload_entered = asyncio.Event()
+    unload_release = asyncio.Event()
+    recycled_cu: list[bool] = []
+    pool_cu._worker_gen = 5
+    pool_cu._process = MagicMock(is_alive=lambda: True, exitcode=None)
+    pool_cu._control_transport = MagicMock()
+    pool_cu._tenants["cu_offender"] = host_cu
+    pool_cu._tenants["cu_roommate"] = host_cu_rm
+    host_cu._pool = pool_cu
+    host_cu._loaded = True
+    host_cu._worker_gen = 5
+    host_cu_rm._pool = pool_cu
+    host_cu_rm._loaded = True
+    host_cu_rm._worker_gen = 5
+
+    async def _slow_unclean_unload(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+        del payload, timeout
+        assert cmd_type == "UNLOAD_PLUGIN"
+        unload_entered.set()
+        await unload_release.wait()
+        return {
+            "success": True,
+            "data": {"unloaded": True, "unclean_tasks_count": 1, "lingering_threads": [], "clean": False},
+        }
+
+    async def _stop_cu(*, timeout: float) -> bool:
+        del timeout
+        recycled_cu.append(True)
+        pool_cu._process = None
+        pool_cu._control_transport = None
+        return True
+
+    monkeypatch.setattr(pool_cu, "_send_control_request", _slow_unclean_unload)
+    monkeypatch.setattr(pool_cu, "_stop_worker_locked", _stop_cu)
+    try:
+        t_cu = asyncio.create_task(pool_cu.unload_tenant(host_cu, timeout=1.0))
+        await asyncio.wait_for(unload_entered.wait(), timeout=2.0)
+
+        # 11. Shutdown-hook catastrophic watchdog event arriving AFTER host_cu was detached from
+        #     _tenants must preserve plugin_version='1.2.0' and install_channel='market'!
+        pool_cu._handle_watchdog_event(
+            {
+                "kind": "severe_blocking",
+                "plugin_id": "cu_offender",
+                "duration_ms": 2000.0,
+                "p95_lag_ms": 50.0,
+                "catastrophic": True,
+            }
+        )
+        # Cancel caller mid-unload -> must stay shielded until unload + recycle complete!
+        t_cu.cancel()
+        await asyncio.sleep(0.03)
+        assert not t_cu.done()
+        unload_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t_cu, timeout=2.0)
+        if pool_cu._background_tasks:
+            await asyncio.gather(*list(pool_cu._background_tasks), return_exceptions=True)
+        assert recycled_cu  # Tainted worker was recycled despite caller cancel!
+        dem_cu = store.get_active_demotion("cu_offender", current_version="1.2.0")
+        assert dem_cu is not None
+        assert dem_cu.plugin_version == "1.2.0"
+        # Upgrading to 1.3.0 resets the versioned demotion (would NOT reset if version were empty)!
+        assert store.get_active_demotion("cu_offender", current_version="1.3.0") is None
+        fault_events_cu = store.list_fault_events(plugin_id="cu_offender")
+        assert any(ev.plugin_version == "1.2.0" for ev in fault_events_cu)
+    finally:
+        unload_release.set()
+        host_cu.transport.close()
+        host_cu_rm.transport.close()
+
+    # 12. Evicting a shared tenant whose plugin_id ('demo-plugin') differs from its Python package
+    #     name ('plugins.demo_plugin') evicts the actual loaded package & submodules from sys.modules!
+    import sys
+    import types
+    from plugin.core.shared_worker import _evict_tenant_modules
+
+    pkg_mod = types.ModuleType("plugins.demo_plugin")
+    sub_mod = types.ModuleType("plugins.demo_plugin.helper")
+    alt_mod = types.ModuleType("plugin.plugins.demo_plugin")
+    sys.modules["plugins.demo_plugin"] = pkg_mod
+    sys.modules["plugins.demo_plugin.helper"] = sub_mod
+    sys.modules["plugin.plugins.demo_plugin"] = alt_mod
+    try:
+        _evict_tenant_modules(
+            "demo-plugin",
+            entry_point="plugins.demo_plugin.helper:DemoPlugin",
+            config_path=cfg_r,
+        )
+        assert "plugins.demo_plugin" not in sys.modules
+        assert "plugins.demo_plugin.helper" not in sys.modules
+        assert "plugin.plugins.demo_plugin" not in sys.modules
+    finally:
+        for mod_name in (
+            "plugins.demo_plugin",
+            "plugins.demo_plugin.helper",
+            "plugin.plugins.demo_plugin",
+        ):
+            sys.modules.pop(mod_name, None)
