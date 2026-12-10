@@ -70,10 +70,14 @@ function takeUpWaiting(onError?: (failure: unknown) => void) {
   } catch {
     return
   }
+  /** What each record said as it was read: one its page wrote again since is not this page's to take out. */
+  const read = new Map<string, string | null>()
   for (const key of records) {
     // Each record on its own: one that cannot be read keeps none of the others from being taken over.
     try {
-      const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
+      const text = localStorage.getItem(key)
+      read.set(key, text)
+      const raw: unknown = JSON.parse(text ?? 'null')
       if (raw && typeof raw === 'object') Object.assign(left, raw)
     } catch {
       // Not readable: nothing in it to send.
@@ -86,7 +90,10 @@ function takeUpWaiting(onError?: (failure: unknown) => void) {
   // Their records go only once this page's own holds what was in them (or there was nothing to hold).
   if (!Object.keys(changes).length || keepWaiting()) {
     for (const key of records) {
-      try { localStorage.removeItem(key) } catch { /* left: taken over again next time */ }
+      try {
+        // Written again by its page meanwhile (a move made there since): left, to be taken over next time.
+        if (localStorage.getItem(key) === read.get(key)) localStorage.removeItem(key)
+      } catch { /* left: taken over again next time */ }
     }
   }
 }

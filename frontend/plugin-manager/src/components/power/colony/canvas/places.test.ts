@@ -268,6 +268,31 @@ describe('the places of the groups, kept by the host', () => {
     expect(localStorage.getItem('nk.colony.places.waiting:a')).toBe(JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
   })
 
+  it('leaves a record its page wrote again while it was being taken over', async () => {
+    const first = JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } })
+    const then = JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:channels': { x: 7, y: 7 } })
+    localStorage.setItem('nk.colony.places.waiting:a', first)
+    api.getColonyLayout.mockResolvedValue({ positions: {} })
+    // The other page moves another group right after this one read its record.
+    const getItem = localStorage.getItem
+    let reads = 0
+    Object.defineProperty(localStorage, 'getItem', {
+      configurable: true,
+      value: (key: string) => {
+        const text = getItem.call(localStorage, key)
+        if (key === 'nk.colony.places.waiting:a' && ++reads === 1) localStorage.setItem(key, then)
+        return text
+      },
+    })
+    try {
+      await loadPlaces()
+    } finally {
+      Object.defineProperty(localStorage, 'getItem', { configurable: true, value: getItem })
+    }
+    // Not taken out: what was added there is taken over next time.
+    expect(localStorage.getItem('nk.colony.places.waiting:a')).toBe(then)
+  })
+
   it('starts from nothing again once reset', async () => {
     api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:loose': { x: 1, y: 2 } } })
     const { places, loaded } = useColonyPlaces()
