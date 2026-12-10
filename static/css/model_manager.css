@@ -13,6 +13,7 @@
   --mm-header-h: 58px;
   --mm-sidebar-w: 252px;
   --mm-pad-x: 12px;
+  --mm-slider-inset: 14px;
   --mm-divider: color-mix(in srgb, var(--nk-line) 46%, transparent);
   --mm-ctl-border: color-mix(in srgb, var(--nk-line-strong) 58%, var(--nk-line));
 
@@ -1166,8 +1167,12 @@ body.model-manager-page .mm-page-header {
   font-variant-numeric: tabular-nums;
 }
 
-.lighting-control .nk-slider {
-  width: 100%;
+/* 侧栏内所有滑条左右留白，避免滑轨顶满行宽、滑钮拉到最小/最大值时贴边发紧 */
+:root #sidebar input[type="range"],
+:root #sidebar input[type="range"].nk-slider {
+  display: block;
+  width: calc(100% - var(--mm-slider-inset) * 2);
+  margin: 0 auto;
 }
 
 .mm-native-select {

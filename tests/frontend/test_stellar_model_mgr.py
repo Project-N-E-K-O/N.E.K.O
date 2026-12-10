@@ -556,15 +556,81 @@ def test_model_manager_3d_settings_controls_audit(page: Page, theme: str) -> Non
     page.wait_for_timeout(120)
     controls = page.evaluate(
         """() => {
+            const sidebar = document.getElementById('sidebar');
+            const sr = sidebar.getBoundingClientRect();
             const slider = document.getElementById('ambient-light-slider');
             const toggle = document.getElementById('mmd-outline-toggle');
+            const visibleSliders = Array.from(sidebar.querySelectorAll('input[type="range"]')).filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            });
+            const geometry = visibleSliders.map((el) => {
+                const r = el.getBoundingClientRect();
+                const row = el.closest('.lighting-control') || el.parentElement;
+                const rr = row.getBoundingClientRect();
+                const leftInset = Math.round((r.left - rr.left) * 10) / 10;
+                const rightInset = Math.round((rr.right - r.right) * 10) / 10;
+                return {
+                    id: el.id,
+                    enhanced: el.classList.contains('nk-slider') && el.style.getPropertyValue('--p').endsWith('%'),
+                    leftInset,
+                    rightInset,
+                    symmetric: Math.abs(leftInset - rightInset) <= 1.5,
+                    withinSidebar: r.left >= sr.left + 16 && r.right <= sr.right - 16,
+                };
+            });
+
+            // Exercise min/max bounds to ensure --p updates and horizontal breathing room holds.
+            const origVal = slider.value;
+            slider.value = slider.min;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            const minP = slider.style.getPropertyValue('--p').trim();
+            const minRect = slider.getBoundingClientRect();
+            const rowRect = slider.closest('.lighting-control').getBoundingClientRect();
+            const minInsetOk = (minRect.left - rowRect.left) >= 10 && (rowRect.right - minRect.right) >= 10;
+
+            slider.value = slider.max;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            const maxP = slider.style.getPropertyValue('--p').trim();
+            const maxRect = slider.getBoundingClientRect();
+            const maxInsetOk = (maxRect.left - rowRect.left) >= 10 && (rowRect.right - maxRect.right) >= 10;
+
+            slider.value = origVal;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+
             return {
                 sliderEnhanced: slider.classList.contains('nk-slider') && slider.style.getPropertyValue('--p').endsWith('%'),
                 switchClass: toggle.classList.contains('nk-switch'),
+                visibleSliderIds: geometry.map((g) => g.id),
+                geometry,
+                minP,
+                maxP,
+                minInsetOk,
+                maxInsetOk,
             };
         }"""
     )
-    assert controls == {"sliderEnhanced": True, "switchClass": True}
+    assert controls["sliderEnhanced"] is True
+    assert controls["switchClass"] is True
+    assert set(controls["visibleSliderIds"]) == {
+        "ambient-light-slider",
+        "main-light-slider",
+        "exposure-slider",
+        "vrm-outline-width-slider",
+        "mmd-ambient-intensity-slider",
+        "mmd-directional-intensity-slider",
+        "mmd-exposure-slider",
+    }
+    for item in controls["geometry"]:
+        assert item["enhanced"] is True, item
+        assert item["leftInset"] >= 10, item
+        assert item["rightInset"] >= 10, item
+        assert item["symmetric"] is True, item
+        assert item["withinSidebar"] is True, item
+    assert controls["minP"] == "0%"
+    assert controls["maxP"] == "100%"
+    assert controls["minInsetOk"] is True
+    assert controls["maxInsetOk"] is True
     audit = _audit_typography_and_theme(page, theme=theme)
     assert audit["maxWeight"] <= 500
     assert audit["fontIssues"] == []
@@ -677,13 +743,16 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                 });
                 if (wasCollapsed) document.querySelector('#profiler-mount .profiler-header').click();
 
-                // Verify visible VRM lighting labels do not collide with numeric readouts
+                // Verify visible VRM/MMD lighting labels do not collide and sliders keep >=10px symmetric side insets
                 const vrmSec = document.getElementById('vrm-settings-section');
                 const vrmLight = document.getElementById('vrm-lighting-group');
+                const mmdSec = document.getElementById('mmd-settings-section');
                 const prevVrm = vrmSec.style.display;
                 const prevLight = vrmLight.style.display;
+                const prevMmd = mmdSec.style.display;
                 vrmSec.style.display = 'flex';
                 vrmLight.style.display = 'flex';
+                mmdSec.style.display = 'flex';
                 document.querySelectorAll('#vrm-settings-section .lighting-control:not(.hidden-simplified) .mm-slider-head').forEach((head) => {
                     const lbl = head.querySelector('label');
                     const val = head.querySelector('.mm-slider-val');
@@ -695,8 +764,24 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                         }
                     }
                 });
+                document.querySelectorAll('#sidebar input[type="range"]').forEach((sliderEl) => {
+                    const r = sliderEl.getBoundingClientRect();
+                    if (r.width < 1 || r.height < 1) return;
+                    const row = sliderEl.closest('.lighting-control') || sliderEl.parentElement;
+                    const rr = row.getBoundingClientRect();
+                    const leftInset = r.left - rr.left;
+                    const rightInset = rr.right - r.right;
+                    if (leftInset < 10 || rightInset < 10 || Math.abs(leftInset - rightInset) > 1.5 || r.right > sr.right - 16) {
+                        issues.push({
+                            label: `slider-inset:${sliderEl.id}`,
+                            leftInset: Math.round(leftInset * 10) / 10,
+                            rightInset: Math.round(rightInset * 10) / 10,
+                        });
+                    }
+                });
                 vrmSec.style.display = prevVrm;
                 vrmLight.style.display = prevLight;
+                mmdSec.style.display = prevMmd;
 
                 return { issues };
             }""",

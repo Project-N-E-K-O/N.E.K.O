@@ -8215,15 +8215,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
+    // 情感配置伴生子窗口特征：760×640 轻巧尺寸并适度右偏，避免正居中遮挡父页中央模型
+    function buildEmotionManagerWindowFeatures() {
+        const width = 760;
+        const height = 640;
+        const screenRef = (typeof window !== 'undefined' && window.screen) || (typeof screen !== 'undefined' ? screen : {});
+        const screenW = Math.max(1, Number(screenRef.availWidth || screenRef.width) || 1280);
+        const screenH = Math.max(1, Number(screenRef.availHeight || screenRef.height) || 800);
+        const availLeft = Number.isFinite(screenRef.availLeft) ? screenRef.availLeft : 0;
+        const availTop = Number.isFinite(screenRef.availTop) ? screenRef.availTop : 0;
+        const maxLeft = Math.max(0, screenW - width - 24);
+        const left = availLeft + Math.min(maxLeft, Math.max(24, Math.round(screenW * 0.56)));
+        const maxTop = Math.max(0, screenH - height - 24);
+        const top = availTop + Math.min(maxTop, Math.max(24, Math.round((screenH - height) / 2)));
+        return `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+    }
+
     // 情感配置按钮
     if (emotionConfigBtn) {
         emotionConfigBtn.addEventListener('click', () => {
             // 打开Live2D情感映射管理器页面
-            const width = 900;
-            const height = 800;
-            const left = (screen.width - width) / 2;
-            const top = (screen.height - height) / 2;
-            const features = `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+            const features = buildEmotionManagerWindowFeatures();
             if (typeof window.openOrFocusWindow === 'function') {
                 window.openOrFocusWindow('/live2d_emotion_manager', 'emotionManager', features);
             } else {
@@ -8255,11 +8267,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     const live3dEmotionConfigBtn = document.getElementById('live3d-emotion-config-btn');
     if (live3dEmotionConfigBtn) {
         live3dEmotionConfigBtn.addEventListener('click', () => {
-            const width = 900;
-            const height = 800;
-            const left = (screen.width - width) / 2;
-            const top = (screen.height - height) / 2;
-
             // 根据当前模型类型决定打开哪个情感管理器
             let url = '/vrm_emotion_manager';
             let winName = 'vrmEmotionManager';
@@ -8273,7 +8280,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             }
 
-            const features = `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`;
+            const features = buildEmotionManagerWindowFeatures();
             if (winName === 'vrmEmotionManager') {
                 openVrmEmotionManagerWindow(url, winName, features);
             } else if (typeof window.openOrFocusWindow === 'function') {
