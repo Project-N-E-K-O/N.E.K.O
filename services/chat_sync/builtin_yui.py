@@ -4,7 +4,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from config.character_defaults import CHARACTER_NICKNAME_FIELD_KEYS
+from config.character_defaults import CHARACTER_NICKNAME_FIELD_KEYS, get_character_nickname
 from config.prompts.prompts_chara import detect_default_prompt_info
 from services.chat_sync.profile_protocol import RESERVED_PROFILE_FIELD_KEYS
 from utils.config_manager import get_reserved
@@ -188,14 +188,13 @@ def restore_native(raw, language):
     root = Path(__file__).resolve().parents[2] / "config" / "characters"
     locale = language if language in ("zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru") else "zh-CN"
     seed = json.loads((root / f"{locale}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
-    # A language change may rename the nickname field. Carry its value into the release card.
-    nicknames = {k: raw[k] for k in CHARACTER_NICKNAME_FIELD_KEYS if isinstance(raw.get(k), str)}
+    # Resolve the displayed nickname before the release card replaces any localized aliases.
+    nickname = get_character_nickname(raw)
     for key in _ordinary(raw):
         raw.pop(key)
     raw.update(_ordinary(seed))
     for key in seed.keys() & set(CHARACTER_NICKNAME_FIELD_KEYS):
-        if nicknames:
-            raw[key] = nicknames.get(key, next((v for v in nicknames.values() if v), ""))
+        raw[key] = nickname
     raw.pop("system_prompt", None)
     set_reserved(raw, "system_prompt", "")
     version = get_reserved(raw, "persona_prompt_version")

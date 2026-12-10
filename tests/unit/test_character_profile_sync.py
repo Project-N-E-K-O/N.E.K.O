@@ -2274,3 +2274,19 @@ async def test_renamed_slot_keeps_recovery_proof_after_accepting_custom_postcard
     saved = config.data["猫娘"]["Postcard"]
     assert not get_reserved(saved, "synced_yui_template") and recovery_preview("Postcard", saved)
     assert await adapter.read(UID) == target
+
+@pytest.mark.parametrize(("target_locale", "target_key", "canonical", "expected"), [
+    ("zh-CN", "昵称", "", "Moss"), ("zh-TW", "暱稱", "  ", "Moss"), ("en", "Nickname", "Mint", "Mint"),
+    ("ja", "ニックネーム", "", "Moss"), ("ko", "닉네임", "", "Moss"), ("ru", "Прозвище", "", "Moss"),
+    ("es", "Apodo", "", "Moss"), ("pt", "Apelido", "", "Moss"),
+])
+def test_postcard_recovery_preserves_the_displayed_nickname_across_locales(target_locale, target_key, canonical, expected):
+    from config.character_defaults import get_character_nickname
+    from services.chat_sync.builtin_yui import restore_native
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card.update({"昵称": canonical, "Nickname": "Moss", "Notes": "Keep the blue umbrella postcard."})
+    set_reserved(card, "system_prompt", "")
+    assert get_character_nickname(card) == expected
+    restore_native(card, target_locale)
+    assert get_character_nickname(card) == card[target_key] == expected
