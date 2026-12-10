@@ -1243,6 +1243,20 @@ function normalizeModelPathForMatch(modelPath) {
 // 加载模型（串行排队并合并快速连续切换，保证永远不与 live2dManager 加载锁冲突）
 function loadModel(modelName) {
     if (!modelName) return Promise.resolve();
+    // 空闲时重复选择当前已加载模型（例如兜底原生下拉框触发的同值 change）直接短路，不启动队列
+    if (
+        !activeLoadTask
+        && modelName === lastLoadedModelName
+        && currentModelInfo
+        && currentModelInfo.name === modelName
+        && live2dModel
+    ) {
+        if (modelSelect) {
+            modelSelect.value = modelName;
+            updateModelSelectButtonText();
+        }
+        return Promise.resolve();
+    }
     // 保留同名排队目标：若当前目标成功提交则消费并跳过重载；若当前加载失败则自动保留重试机会
     queuedModelName = modelName;
     if (activeLoadTask) {
@@ -1251,8 +1265,12 @@ function loadModel(modelName) {
         }
         return activeLoadTask;
     }
-    activeLoadTask = processModelLoadQueue();
-    return activeLoadTask;
+    const task = processModelLoadQueue();
+    // 若队列在首次 await 前同步结束，finally 已将 isLoadingModel 置回 false，绝不能再把已完成 Promise 写进 activeLoadTask
+    if (isLoadingModel) {
+        activeLoadTask = task;
+    }
+    return task;
 }
 
 async function processModelLoadQueue() {

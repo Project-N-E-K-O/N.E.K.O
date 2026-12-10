@@ -2736,3 +2736,42 @@ def test_live2d_parameter_editor_category_scroll_respects_reduced_motion(page: P
     normal_behavior = page.evaluate("() => window.__scrollCalls.at(-1)")
     assert normal_behavior == "smooth", normal_behavior
 
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_reselecting_loaded_model_does_not_jam_future_switches(page: Page) -> None:
+    """Re-selecting the already-loaded model (e.g. fallback dropdown same-value change) must not retain a completed queue task and block switching to another model."""
+    _mount_editor(page, theme="light", load_first_model=True)
+    page.evaluate(
+        """() => {
+            const origLoadModel = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.__switchLoads = [];
+            window.live2dManager.loadModel = (cfg, opts) => {
+                const url = cfg && cfg.url ? cfg.url : '';
+                window.__switchLoads.push(url.includes('yui') ? 'yui_stellar' : 'mao_pro');
+                return origLoadModel(cfg, opts);
+            };
+        }"""
+    )
+
+    # Dispatch a same-value change event for the already-loaded mao_pro, then switch to yui_stellar.
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'mao_pro';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_timeout(80)
+    assert page.evaluate("() => window.__switchLoads.slice()") == []
+
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'yui_stellar';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function("() => window.__switchLoads.includes('yui_stellar')", timeout=5000)
+    page.wait_for_function("() => document.getElementById('model-select').value === 'yui_stellar' && !document.getElementById('save-btn').disabled", timeout=5000)
+    assert page.evaluate("() => window.__switchLoads.slice()") == ["yui_stellar"]
+
