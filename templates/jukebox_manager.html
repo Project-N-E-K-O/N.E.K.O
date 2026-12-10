@@ -277,8 +277,10 @@
                 tabs.classList.add('nk-seg');
                 tabs.setAttribute('role', 'tablist');
                 tabs.querySelectorAll('.sam-tab').forEach(function(tab) {
+                    var active = tab.classList.contains('active');
                     tab.setAttribute('role', 'tab');
-                    tab.setAttribute('aria-selected', tab.classList.contains('active') ? 'true' : 'false');
+                    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+                    tab.setAttribute('tabindex', active ? '0' : '-1');
                 });
             }
 

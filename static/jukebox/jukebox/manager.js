@@ -487,21 +487,37 @@ Object.assign(window.Jukebox, {
     },
 
     bindEvents(panel) {
-      const tabs = panel.querySelectorAll('.sam-tab');
-      tabs.forEach(tab => {
-        tab.addEventListener('click', () => {
-          tabs.forEach(t => {
-            t.classList.remove('active');
-            t.setAttribute('aria-selected', 'false');
-          });
-          tab.classList.add('active');
-          tab.setAttribute('aria-selected', 'true');
-
-          const tabName = tab.dataset.tab;
-          panel.querySelectorAll('.sam-panel').forEach(p => p.classList.remove('active'));
-          panel.querySelector(`.${tabName}-panel`).classList.add('active');
-
-          this.renderTab(tabName);
+      const tabs = Array.from(panel.querySelectorAll('.sam-tab'));
+      const activateTab = (tab, { moveFocus = false } = {}) => {
+        if (!tab) return;
+        tabs.forEach(t => {
+          const isCurrent = t === tab;
+          t.classList.toggle('active', isCurrent);
+          t.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+          t.setAttribute('tabindex', isCurrent ? '0' : '-1');
+        });
+        if (moveFocus) {
+          tab.focus();
+        }
+        const tabName = tab.dataset.tab;
+        panel.querySelectorAll('.sam-panel').forEach(p => p.classList.remove('active'));
+        const targetPanel = panel.querySelector(`.${tabName}-panel`);
+        if (targetPanel) targetPanel.classList.add('active');
+        this.renderTab(tabName);
+      };
+      tabs.forEach((tab, index) => {
+        tab.setAttribute('tabindex', tab.classList.contains('active') ? '0' : '-1');
+        tab.addEventListener('click', () => activateTab(tab));
+        tab.addEventListener('keydown', (event) => {
+          if (!tabs.length) return;
+          let nextIndex = null;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          if (nextIndex === null) return;
+          event.preventDefault();
+          activateTab(tabs[nextIndex], { moveFocus: true });
         });
       });
       this.bindButtonTooltips(panel);

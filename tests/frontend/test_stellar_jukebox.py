@@ -922,15 +922,34 @@ def test_jukebox_manager_stellar_tokens_anti_flat_and_tabs(page: Page, theme: st
                 tab: tab.dataset.tab,
                 active: tab.classList.contains('active'),
                 selected: tab.getAttribute('aria-selected'),
+                tabindex: tab.getAttribute('tabindex'),
             }))"""
         )
         for entry in aria_states:
             expected = "true" if entry["tab"] == tab_name else "false"
+            expected_tabindex = "0" if entry["tab"] == tab_name else "-1"
             assert entry["selected"] == expected, f"tab aria-selected mismatch on {tab_name}: {aria_states}"
+            assert entry["tabindex"] == expected_tabindex, f"tab tabindex mismatch on {tab_name}: {aria_states}"
         audit = _audit_typography_and_theme(page, theme=theme, root_selector=".jukebox-sam-panel")
         assert audit["fontIssues"] == [], f"/jukebox/manager[{tab_name}] typography ({theme}/{palette}): {audit['fontIssues']}"
         assert audit["colorIssues"] == [], f"/jukebox/manager[{tab_name}] colors ({theme}/{palette}): {audit['colorIssues']}"
         assert audit["maxWeight"] <= 500
+
+    # Verify roving-tabindex keyboard navigation (ArrowRight/ArrowLeft/Home/End) across tabs.
+    page.locator('.sam-tab[data-tab="songs"]').focus()
+    page.keyboard.press("ArrowRight")
+    assert page.evaluate("() => document.activeElement?.dataset?.tab") == "actions"
+    assert page.locator('.sam-tab[data-tab="actions"]').get_attribute("aria-selected") == "true"
+    assert page.locator('.sam-tab[data-tab="actions"]').get_attribute("tabindex") == "0"
+    assert page.locator('.sam-tab[data-tab="songs"]').get_attribute("tabindex") == "-1"
+    page.keyboard.press("End")
+    assert page.evaluate("() => document.activeElement?.dataset?.tab") == "bindings"
+    assert page.locator('.sam-tab[data-tab="bindings"]').get_attribute("aria-selected") == "true"
+    page.keyboard.press("ArrowLeft")
+    assert page.evaluate("() => document.activeElement?.dataset?.tab") == "actions"
+    page.keyboard.press("Home")
+    assert page.evaluate("() => document.activeElement?.dataset?.tab") == "songs"
+    assert page.locator('.sam-tab[data-tab="songs"]').get_attribute("aria-selected") == "true"
 
     # Return to songs tab and verify anti-flat stage geometry, single primary CTA, and trailing danger action.
     page.locator('.sam-tab[data-tab="songs"]').click()
