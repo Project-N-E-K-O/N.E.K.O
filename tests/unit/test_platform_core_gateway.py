@@ -478,8 +478,11 @@ async def test_live_voice_never_reserves_platform_lane():
 async def test_authority_profile_semantics(monkeypatch, profile, expected):
     from main_routers import platform_dialogue_router as routes
     response = httpx.Response(200, json=profile, request=httpx.Request("GET", "http://test/trust"))
-    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=AsyncMock(return_value=response)))
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-instance-key")
+    post = AsyncMock(return_value=response)
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     assert await routes._authorize(request()) is expected
+    post.assert_awaited_once()
 
 
 async def test_authority_transport_failure_is_unavailable_not_revocation(monkeypatch):
@@ -723,14 +726,25 @@ async def test_live_frames_do_not_fill_backlog_after_platform_releases():
     async with lane.platform():
         await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "first"})
         worker = lane._desktop_worker
-    await entered.wait()
-    assert lane.platform_waiters == 0 and lane.desktop_pending
-    for _ in range(40):
-        await StreamingMixin.stream_data(manager, {"input_type": "screen", "live_share": True, "data": "frame"})
-    await StreamingMixin.stream_data(manager, {"input_type": "screen", "data": "attachment"})
-    await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "last"})
-    release.set()
-    await worker
+    started = asyncio.create_task(entered.wait())
+    try:
+        done, _ = await asyncio.wait({started, worker}, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+        if worker in done:
+            await worker  # Surface the worker's original failure, not a hang.
+        assert started in done and entered.is_set(), "desktop worker did not start delivery"
+        assert lane.platform_waiters == 0 and lane.desktop_pending
+        for _ in range(40):
+            await StreamingMixin.stream_data(manager, {"input_type": "screen", "live_share": True, "data": "frame"})
+        await StreamingMixin.stream_data(manager, {"input_type": "screen", "data": "attachment"})
+        await StreamingMixin.stream_data(manager, {"input_type": "text", "data": "last"})
+        release.set()
+        await asyncio.wait_for(asyncio.shield(worker), timeout=2)
+    finally:
+        release.set()
+        for task in (started, worker):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(started, worker, return_exceptions=True)
     assert received == ["first", "attachment", "last"]
     manager.send_status.assert_not_awaited()
 
@@ -1429,3 +1443,95 @@ async def test_shared_cache_seeded_by_verified_speech_persists_each_inbound_row(
     assert next(iter(resolver.entries.values()))[0] is cached_task
     assert stored[2] == stored[1] and "remember these words" in manager.history[-1]
     assert download.await_count == transcribe.await_count == 1 and contents == original
+
+
+@pytest.mark.parametrize("size", [16001, 32000])
+async def test_oversized_asr_is_terminal_before_host_writeback(size):
+    manager = Manager()
+    words = "x" * size
+    resolve = AsyncMock(return_value={"transcriptions": [{"0": words}], "transcripts": [[words]],
+        "media_texts": [""], "images": [], "guidance": ""})
+    persist = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolve, persist_speech=persist)
+    result = await gateway.submit(request(contents=[{"attachments": [{"type": "audio", "url": "voice"}]}]))
+    assert result["reason"] == "invalid_core_input" and not result["started"]
+    persist.assert_not_awaited()
+    assert manager.calls == 0
+
+
+async def test_gateway_uses_durable_speech_over_conflicting_shared_cache():
+    from tests.unit.test_platform_media_understanding import wav
+    from utils.platform_media import PlatformMediaResolver
+    downloader = AsyncMock(return_value=wav())
+    transcribe = AsyncMock(return_value="fresh different ASR")
+    resolver = PlatformMediaResolver(transcribe, downloader=downloader)
+    contents = [{"attachments": [{"type": "audio", "url": "voice"}]}]
+    await resolver.resolve("cat", contents)
+    manager = Manager()
+    persist = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve, persist_speech=persist)
+    result = await gateway.submit(request(contents=contents, message_ids=[1],
+        stored_transcriptions=[{"0": "durable original ASR"}]))
+    assert result["ok"]
+    assert "durable original ASR" in manager.history[-1] and "fresh different ASR" not in manager.history[-1]
+    # The existing hint is authenticated once; no conflicting fresh write follows.
+    persist.assert_awaited_once()
+    assert persist.await_args.args[1] == [{"0": "durable original ASR"}]
+    transcribe.assert_awaited_once()
+    downloader.assert_awaited_once()
+
+
+async def test_host_settles_invalid_core_input_without_retry_and_accepts_next_message(tmp_path):
+    from nekopower.host.channel import DialogueTurnResult
+    from tests.unit.nekopower.test_platform_owner_memory import setup, send
+    async with setup(tmp_path) as (host, memory, source):
+        core = AsyncMock(side_effect=[DialogueTurnResult(ok=False, fallback=False, tool_used=False,
+            reason="invalid_core_input"), DialogueTurnResult(ok=True, fallback=False, text="next reply", tool_used=True)])
+        host.channel_adapter._owner_core_turn = core
+        await send(host, source, 901)
+        core.assert_awaited_once()
+        row = await host.ledger.run(lambda c: dict(c.execute(
+            "SELECT status, outcome, attempts FROM channel_messages WHERE external_message_id='message-901'"
+        ).fetchone()))
+        assert row["status"] == "done" and row["attempts"] == 1
+        assert row["outcome"] != "delivered"
+        await send(host, source, 902)
+        assert core.await_count == 2
+        import json
+        rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+        assert len(rows) == 1 and json.loads(rows[0]["payload_json"])["text"] == "next reply"
+
+
+@pytest.mark.parametrize("status", [422, 503])
+async def test_speech_writeback_validation_is_distinct_from_unavailability(monkeypatch, status):
+    from main_routers import platform_dialogue_router as routes
+    from main_logic.platform_gateway import PlatformSpeechValidationError
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-instance-key")
+    response = httpx.Response(status, json={"detail": "private provider details"},
+                              request=httpx.Request("POST", "http://test/trust"))
+    post = AsyncMock(return_value=response)
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    if status == 422:
+        with pytest.raises(PlatformSpeechValidationError, match="^invalid_platform_speech$"):
+            await routes._authorize(request(), speech=[{"transcripts": {"0": "words"}}])
+    else:
+        assert await routes._authorize(request(), speech=[{"transcripts": {"0": "words"}}]) is None
+    post.assert_awaited_once()
+
+
+@pytest.mark.parametrize("stored", [False, True])
+async def test_host_speech_validation_failure_ends_turn_without_generation(stored):
+    from main_logic.platform_gateway import PlatformSpeechValidationError
+    manager = Manager()
+    resolve = AsyncMock(return_value={"transcriptions": [{"0": "words"}], "transcripts": [["words"]],
+        "media_texts": [""], "images": [], "guidance": ""})
+    persist = AsyncMock(side_effect=PlatformSpeechValidationError("invalid_platform_speech"))
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolve, persist_speech=persist)
+    result = await gateway.submit(request(contents=[{"attachments": [{"type": "audio"}]}], message_ids=[1],
+        stored_transcriptions=[{"0": "words"}] if stored else []))
+    assert result["reason"] == "invalid_core_input" and not result["started"]
+    persist.assert_awaited_once()
+    assert manager.calls == 0

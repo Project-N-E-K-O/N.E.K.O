@@ -222,7 +222,7 @@ class _MediaExtraction:
 # failures can start another extraction; an in-flight task is always joined.
 _RETRYABLE_MEDIA_ERRORS = frozenset({
     "media_http_error", "media_timeout", "media_read_failed", "media_decoder_busy",
-    "audio_transcript_empty", "audio_transcript_invalid", "media_batch_too_large",
+    "audio_transcript_empty", "audio_transcript_invalid", "media_batch_too_large", "ASR_OFFLINE_TIMEOUT",
 })
 
 
@@ -247,8 +247,8 @@ class PlatformMediaResolver:
         if (type(byte_budget) is not int or not 0 <= byte_budget <= settings.PLATFORM_MEDIA_BATCH_BYTES
                 or type(text_budget) is not int or not 0 <= text_budget <= settings.PLATFORM_MEDIA_TEXT_CHARS):
             raise MediaError("invalid_media_budget")
-        # Cache identity uses immutable attachments. Verified durable speech is
-        # an overlay, never a new URL/content identity that discards read images.
+        # Immutable media identity shares extracted artifacts. Verified speech
+        # has a separate result identity so a cache hit cannot replace it.
         wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
         if verified_transcriptions:
             contents = copy.deepcopy(contents)
@@ -265,7 +265,13 @@ class PlatformMediaResolver:
         for old, (task, created) in list(self.entries.items()):
             if task.done() and now - created > settings.PLATFORM_MEDIA_CACHE_SECONDS:
                 del self.entries[old]
+        base_key = key
+        overlay = bool(verified_transcriptions and any(verified_transcriptions))
+        if overlay:
+            key = hashlib.sha256((base_key + "\0" + json.dumps(
+                verified_transcriptions, ensure_ascii=False, sort_keys=True)).encode()).hexdigest()
         entry = self.entries.get(key)
+        seed = self.entries.get(base_key) if overlay and entry is None else None
         previous = None
         if entry is not None and entry[0].done() and not entry[0].cancelled():
             if entry[0].exception() is None and entry[0].result().retryable:
@@ -280,9 +286,13 @@ class PlatformMediaResolver:
             task = asyncio.create_task(self._resolve(
                 character, contents, allow_images=allow_images, image_offset=image_offset,
                 byte_budget=byte_budget, text_budget=text_budget, reusable=previous.reusable if previous else {},
-                verified_transcriptions=verified_transcriptions))
+                verified_transcriptions=verified_transcriptions, seed_task=seed[0] if seed else None))
             task.add_done_callback(_observe_task)
             self.entries[key] = (task, now)
+            # Preserve reusable verified ASR for later rows without an overlay.
+            # Alias only within the same bounded cache capacity.
+            if overlay and base_key not in self.entries and len(self.entries) < settings.PLATFORM_MEDIA_CACHE_ENTRIES:
+                self.entries[base_key] = (task, now)
         else:
             task = entry[0]
         try:
@@ -307,7 +317,22 @@ class PlatformMediaResolver:
         return await asyncio.shield(task)
 
     async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable,
-                       verified_transcriptions=None):
+                       verified_transcriptions=None, seed_task=None):
+        if seed_task is not None:
+            try:
+                reusable = (await asyncio.shield(seed_task)).reusable
+            except Exception:
+                reusable = {}
+        reusable = copy.deepcopy(reusable)
+        # Keep image/document successes and logical byte costs, replacing only
+        # audio slots whose words have already been verified for this caller.
+        for content_index, stored in enumerate(verified_transcriptions or []):
+            for index, speech in stored.items():
+                cached = reusable.get((content_index, int(index)))
+                if cached is not None:
+                    cached["item"] = {"type": "audio", "name": cached["item"].get("name", ""),
+                                      "body_status": "transcribed", "text": speech, "truncated": False}
+                    cached["transcript"] = speech
         async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
             await self.slots.acquire()
         try:

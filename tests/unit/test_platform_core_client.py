@@ -355,12 +355,12 @@ async def test_scoped_chunked_media_http_keeps_global_image_indices_and_cache(mo
             images = await bridge.resolve_batch_media(character="cat", batch=enriched)
             assert len(images) == settings.PLATFORM_MEDIA_MAX_IMAGES
             assert '"image_index": 1' in enriched[0]["media_text"]
-            assert '"image_index": 2' in enriched[0]["media_text"]
+            assert '"image_index": 2' in enriched[1]["media_text"]
             assert '"image_index": 3' in enriched[1]["media_text"]
             assert '"image_index": 4' in enriched[1]["media_text"]
-            assert '"reason": "image_count_limit"' in enriched[1]["media_text"]
+            assert '"body_status": "not_read"' in enriched[0]["media_text"]
             assert enriched[1]["speech"] == ["keep my speech"]
-            assert [row["media_image_count"] for row in enriched] == [2, 2]
+            assert [row["media_image_count"] for row in enriched] == [1, 3]
             assert rows == original
     # Re-resolving the same chunks does not redownload/rebill successful work.
     assert download.await_count == 4
@@ -372,7 +372,7 @@ async def test_scoped_media_chunk_failure_preserves_other_rows(monkeypatch, bad_
     import copy
     from config import nekopower_settings as settings
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
-    rows = [{"id": i, "content": {"text": str(i), "attachments": [{"type": "video"}]}}
+    rows = [{"id": i, "content": {"text": str(i), "attachments": [{"type": "audio"}]}}
             for i in range(3)]
     original = copy.deepcopy(rows)
     requests = []
@@ -411,7 +411,7 @@ async def test_scoped_media_chunks_share_one_deadline(monkeypatch):
         pytest.fail("total deadline was not enforced")
     post.side_effect = slow_post
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
-    rows = [{"content": {"attachments": [{"type": "video"}]}} for _ in range(3)]
+    rows = [{"content": {"attachments": [{"type": "audio"}]}} for _ in range(3)]
     assert await bridge.resolve_batch_media(character="cat", batch=rows) == []
     post.assert_awaited_once()
     assert all("media_text" not in row for row in rows)
@@ -488,7 +488,7 @@ async def test_scoped_media_rechecks_before_each_chunk_after_signing(monkeypatch
                                                 request=httpx.Request("POST", "http://local")))
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     check = AsyncMock(side_effect=[True, False])
-    batch = [{"content": {"attachments": [{"type": "video"}]}} for _ in range(2)]
+    batch = [{"content": {"attachments": [{"type": "audio"}]}} for _ in range(2)]
     assert await bridge.resolve_batch_media(character="cat", batch=batch, before_request=check) is None
     assert check.await_count == 2
     post.assert_awaited_once()
@@ -515,17 +515,81 @@ async def test_mentioned_voice_precedes_later_full_attachment_row(monkeypatch, l
     from config import nekopower_settings as settings
     from nekopower.host.platform_input import render_content
     monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
-    post = AsyncMock(return_value=httpx.Response(200, json={"media_texts": ["voice evidence"], "images": [],
-        "transcripts": [["heard the mention"]], "transcriptions": [{"0": "heard the mention"}]},
-        request=httpx.Request("POST", "http://local")))
+    async def respond(url, **kwargs):
+        contents = kwargs["json"]["contents"]
+        recognized = [{str(i): "heard the mention" if a.get("url") == "voice" else "later"
+                       for i, a in enumerate(c["attachments"])} for c in contents]
+        return httpx.Response(200, json={"media_texts": ["voice evidence"] * len(contents), "images": [],
+            "transcripts": [list(r.values()) for r in recognized], "transcriptions": recognized},
+            request=httpx.Request("POST", url))
+    post = AsyncMock(side_effect=respond)
     monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     rows = [{"mentioned": True, "content": {"attachments": [{"type": "audio", "url": "voice"}]}},
             {"mentioned": False, "content": {"attachments": [{"type": later_kind}] * 8}}]
     assert await bridge.resolve_batch_media(character="cat", batch=rows) == []
     post.assert_awaited_once()
     payload = post.await_args.kwargs["json"]
-    assert payload["contents"] == [rows[0]["content"]]
+    assert payload["contents"][0] == rows[0]["content"]
+    if later_kind == "video":
+        assert len(payload["contents"]) == 1
+    else:
+        assert len(payload["contents"][1]["attachments"]) == 7
     assert sum(len(c["attachments"]) for c in payload["contents"]) <= settings.PLATFORM_INPUT_MAX_ATTACHMENTS
     assert rows[0]["speech"] == ["heard the mention"]
-    assert "media_text" not in rows[1]
+    if later_kind == "video":
+        assert "media_text" not in rows[1]
+    else:
+        assert rows[1]["speech"] == ["later"] * 7
+        assert '"body_status": "not_read"' in rows[1]["media_text"]
     assert '"body_status": "not_read"' in render_content("", rows[1]["content"])
+
+
+async def test_mixed_videos_do_not_consume_audio_slots_and_indexes_are_restored(monkeypatch):
+    import copy
+    from tests.unit.test_platform_media_understanding import wav
+    from utils.platform_media import PlatformMediaResolver
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    resolver = PlatformMediaResolver(AsyncMock(side_effect=["first voice", "second voice"]),
+                                     downloader=AsyncMock(return_value=wav()))
+    requests = []
+    async def post(url, **kwargs):
+        body = kwargs["json"]
+        requests.append(body)
+        result = await resolver.resolve(**body)
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = [{"mentioned": True, "content": {"attachments": [
+                {"type": "video", "name": f"v{i}.mp4"} for i in range(7)] + [{"type": "audio", "url": "first"}]}},
+            {"content": {"attachments": [{"type": "audio", "url": "second"}]}}]
+    originals = copy.deepcopy([r["content"] for r in rows])
+    assert await bridge.resolve_batch_media(character="cat", batch=rows) == []
+    assert len(requests) == 1
+    assert [c["attachments"] for c in requests[0]["contents"]] == [[originals[0]["attachments"][7]], originals[1]["attachments"]]
+    assert rows[0]["transcriptions"] == {"7": "first voice"}
+    assert rows[1]["transcriptions"] == {"0": "second voice"}
+    assert rows[0]["speech"] == ["first voice"]
+    assert rows[0]["media_text"].count('"body_status": "not_read"') == 7
+    assert [r["content"] for r in rows] == originals
+
+
+async def test_mentioned_image_reserves_slot_before_chronological_processing(monkeypatch):
+    import copy
+    from tests.unit.test_platform_media_understanding import png
+    from utils.platform_media import PlatformMediaResolver
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    downloader = AsyncMock(return_value=png())
+    resolver = PlatformMediaResolver(AsyncMock(), downloader=downloader)
+    async def post(url, **kwargs):
+        result = await resolver.resolve(**kwargs["json"])
+        return httpx.Response(200, json=result, request=httpx.Request("POST", url))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = [{"mentioned": i == 4, "content": {"attachments": [{"type": "image", "url": str(i)}]}} for i in range(5)]
+    originals = copy.deepcopy([r["content"] for r in rows])
+    images = await bridge.resolve_batch_media(character="cat", batch=rows)
+    assert len(images) == 4
+    assert [call.args[0] for call in downloader.await_args_list] == ["1", "2", "3", "4"]
+    assert "media_text" not in rows[0]
+    for index, row in enumerate(rows[1:], 1):
+        assert row["media_image_count"] == 1
+        assert f'"image_index": {index}' in row["media_text"]
+    assert [r["content"] for r in rows] == originals

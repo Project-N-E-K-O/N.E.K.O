@@ -828,7 +828,7 @@ async def test_failed_media_chunk_does_not_discard_later_prefix_image(ingress, m
     await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
                                     authorized=True, lanlan_name="Cat", respond_mode="mention_only")
     for index in range(3):
-        await send(external_message_id=f"m{index}", mentioned=index == 0, attachments=[{"type": "video"}])
+        await send(external_message_id=f"m{index}", mentioned=index == 0, attachments=[{"type": "audio"}, {"type": "image"}])
     calls = []
     async def post(url, **kwargs):
         index = len(calls)

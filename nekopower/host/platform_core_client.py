@@ -12,7 +12,7 @@ from config import nekopower_settings as settings
 from nekopower.host.channel import DialogueTurnResult
 from utils.internal_http_client import get_internal_http_client
 from utils import instance_access
-from utils.platform_content import canonical_platform_words
+from utils.platform_content import canonical_platform_words, render_platform_content
 
 logger = logging.getLogger(__name__)
 
@@ -124,31 +124,32 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
         item["media_image_count"] = 0
     if not any((item.get("content") or {}).get("attachments") for item in batch):
         return []
-    # Select complete rows without splitting the logical mention-gated turn.
-    # Excess/invalid rows retain metadata-only fallback. Bound the sum of all
-    # request reservations, including failed/ambiguous requests and wire splits.
-    selected, attachment_left = [], settings.PLATFORM_INPUT_MAX_ATTACHMENTS
-    # Processable mentioned rows win over later unsupported attachments. Keep
-    # whole rows so durable transcript indexes retain their original meaning.
-    def priority(index):
-        item = batch[index]
-        supported = any(a.get("type", "file") != "video"
-                        and (allow_images or a.get("type") != "image")
-                        for a in (item.get("content") or {}).get("attachments", []))
-        return supported, supported and bool(item.get("mentioned")), index
-
-    selected_indexes = []
-    for index in sorted(range(len(batch)), key=priority, reverse=True):
+    # Allocate attachment AND image slots by mention/recency first, then
+    # submit in message order. Unsupported videos never consume read slots.
+    attachment_left = settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    image_left = settings.PLATFORM_MEDIA_MAX_IMAGES if allow_images else 0
+    selected_rows, sources = {}, {}
+    for index in sorted(range(len(batch)), key=lambda i: (bool(batch[i].get("mentioned")), i), reverse=True):
         item = batch[index]
         content = item.get("content") or {}
-        count = len(content.get("attachments") or [])
-        if not count or count > attachment_left:
-            continue
-        if len(json.dumps([content], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
-            continue
-        selected_indexes.append(index)
-        attachment_left -= count
-    selected = [batch[index] for index in sorted(selected_indexes)]
+        attachments = content.get("attachments") or []
+        indexes = []
+        for position, attachment in enumerate(attachments):
+            kind = attachment.get("type", "file")
+            if not attachment_left or kind == "video" or (kind == "image" and not image_left):
+                continue
+            candidate = {**content, "attachments": [attachments[i] for i in [*indexes, position]]}
+            if len(json.dumps([candidate], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+                continue
+            indexes.append(position)
+            attachment_left -= 1
+            if kind == "image":
+                image_left -= 1
+        if indexes:
+            projected = {**item, "content": {**content, "attachments": [attachments[i] for i in indexes]}}
+            selected_rows[index] = projected
+            sources[id(projected)] = (item, indexes)
+    selected = [selected_rows[index] for index in sorted(selected_rows)]
     chunks = list(_media_chunks(selected))
     total = sum(len(content.get("attachments") or []) for chunk in chunks for _, content in chunk)
     byte_left, text_left = settings.PLATFORM_MEDIA_BATCH_BYTES, settings.PLATFORM_MEDIA_TEXT_CHARS
@@ -222,9 +223,13 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
             ):
                 raise ValueError("invalid_media_image_counts")
             guidance = str(result.get("guidance") or "")
-            for index, ((item, _), text) in enumerate(zip(chunk, texts)):
+            for index, ((projected, _), text) in enumerate(zip(chunk, texts)):
+                item, positions = sources[id(projected)]
+                attachments = item["content"]["attachments"]
+                omitted = [a for i, a in enumerate(attachments) if i not in positions]
+                fallback = render_platform_content("", {"attachments": omitted}) if omitted else ""
                 # Enrich copies only: accepted content/IDs remain immutable.
-                item["media_text"] = (guidance + "\n" if not guidance_added else "") + text
+                item["media_text"] = (guidance + "\n" if not guidance_added else "") + "\n".join(filter(None, [text, fallback]))
                 guidance_added = True
                 if image_counts is not None:
                     item["media_image_count"] = image_counts[index]
@@ -235,7 +240,13 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
                 if speech is not None:
                     item["speech"] = speech[index]
                 if transcriptions is not None:
-                    item["transcriptions"] = {**transcriptions[index], **item.get("transcriptions", {})}
+                    mapped = {str(positions[int(key)]): words for key, words in transcriptions[index].items()}
+                    item["transcriptions"] = {**mapped, **item.get("transcriptions", {})}
+                    if speech is not None:
+                        item["speech"] = [words for position, attachment in enumerate(attachments)
+                                          if attachment.get("type") == "audio"
+                                          and isinstance(words := (attachment.get("transcript") or
+                                              item["transcriptions"].get(str(position))), str) and words.strip()]
             images.extend(chunk_images)
         except Exception:
             # A failed chunk cannot erase successful earlier evidence/images

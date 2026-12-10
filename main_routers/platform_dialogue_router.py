@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from config import TOOL_SERVER_PORT
 from config import nekopower_settings as settings
-from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest
+from main_logic.platform_gateway import OwnerDialogueGateway, OwnerDialogueRequest, PlatformSpeechValidationError
 from main_routers.shared_state import get_session_manager
 from utils.internal_http_client import get_internal_http_client
 from utils.instance_access import instance_key, _internal_service_identity
@@ -75,10 +75,16 @@ async def _authorize(body, *, speech=None):
                   **({"speech": speech} if speech else {})},
             headers={INTERNAL_SERVICE_HEADER: proof}, timeout=5.0,
         )
+        if speech and response.status_code == 422:
+            # Validation is deterministic (including aggregate wire limits),
+            # unlike transport/provider unavailability. Never echo the body.
+            raise PlatformSpeechValidationError("invalid_platform_speech")
         response.raise_for_status()
         result = response.json()
         allowed = result.get("authorized") if isinstance(result, dict) else None
         return allowed if isinstance(allowed, bool) else None
+    except PlatformSpeechValidationError:
+        raise
     except Exception:
         # Unavailable is not revoked; the caller may safely retry before ingress.
         return None

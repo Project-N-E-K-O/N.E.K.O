@@ -309,6 +309,8 @@ async def test_qq_voice_label_reaches_shared_audio_understanding(event_type, pla
         "author": {"user_openid": "user-test", "member_openid": "user-test"},
         "attachments": [attachment],
     }
+    import copy
+    original_attachment = copy.deepcopy(attachment)
     event = connection._convert_event(event_type, payload)
     attachments = normalize_attachments(event["attachments"])
     downloader = AsyncMock(return_value=wav())
@@ -331,7 +333,7 @@ async def test_qq_voice_label_reaches_shared_audio_understanding(event_type, pla
         transcriber.assert_awaited_once_with("cat", bytes([1, 0]) * 16000)
     # No URL is exposed as model evidence and the raw transport input stays intact.
     assert attachment["url"] not in json.dumps(result)
-    assert payload["attachments"][0] == attachment
+    assert payload["attachments"][0] == original_attachment
 
 
 @pytest.mark.parametrize("transcript,reason", [
@@ -612,3 +614,72 @@ async def test_verified_cache_speech_survives_another_rows_partial_retry():
     assert second["transcriptions"] == [{"0": "saved words", "1": "later words"}]
     assert second["transcripts"] == [["saved words", "later words"]]
     assert attempts == ["later", "later"] and transcribe.await_count == 1
+
+
+async def test_provider_asr_timeout_retries_only_failed_audio():
+    async def download(url, **kwargs):
+        return png() if url == "image" else wav()
+    downloader = AsyncMock(side_effect=download)
+    transcribe = AsyncMock(side_effect=["saved", media.MediaError("ASR_OFFLINE_TIMEOUT"), "recovered"])
+    resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
+    contents = [{"attachments": [{"type": "audio", "url": "good"},
+        {"type": "audio", "url": "retry"}, {"type": "image", "url": "image"},
+        {"type": "video", "url": "unsupported"}]}]
+    first = await resolver.resolve("cat", contents)
+    assert 'ASR_OFFLINE_TIMEOUT' in first["texts"][0]
+    second = await resolver.resolve("cat", contents)
+    assert second["transcripts"] == [["saved", "recovered"]]
+    assert second["images"] == first["images"]
+    assert 'video_unsupported' in second["texts"][0]
+    assert [call.args[0] for call in downloader.await_args_list] == ["good", "retry", "image", "retry"]
+    assert transcribe.await_count == 3
+    assert await resolver.resolve("cat", contents) == second
+    assert transcribe.await_count == 3
+
+
+async def test_verified_overlays_do_not_share_cached_speech_or_reread_images():
+    import copy
+    async def download(url, **kwargs):
+        return png() if url == "image" else wav()
+    downloader = AsyncMock(side_effect=download)
+    transcribe = AsyncMock(return_value="fresh ASR")
+    resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
+    contents = [{"attachments": [{"type": "audio", "url": "voice"}, {"type": "image", "url": "image"}]}]
+    original = copy.deepcopy(contents)
+    fresh = await resolver.resolve("cat", contents)
+    for words in ("durable A", "durable B", "durable A"):
+        result = await resolver.resolve("cat", contents, verified_transcriptions=[{"0": words}])
+        assert result["transcripts"] == [[words]]
+        assert result["transcriptions"] == [{"0": words}]
+        assert words in result["media_texts"][0] and "fresh ASR" not in result["media_texts"][0]
+        assert result["images"] == fresh["images"]
+    assert await resolver.resolve("cat", contents) == fresh
+    assert contents == original
+    assert downloader.await_count == 2 and transcribe.await_count == 1
+
+
+async def test_concurrent_verified_overlay_joins_pending_base_artifacts():
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def transcribe(*args):
+        entered.set()
+        await release.wait()
+        return "fresh ASR"
+    downloader = AsyncMock(return_value=wav())
+    resolver = media.PlatformMediaResolver(transcribe, downloader=downloader)
+    contents = [{"attachments": [{"type": "audio", "url": "voice"}]}]
+    tasks = [asyncio.create_task(resolver.resolve("cat", contents))]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        for words in ("durable A", "durable B", "durable A"):
+            tasks.append(asyncio.create_task(resolver.resolve("cat", contents, verified_transcriptions=[{"0": words}])))
+        await asyncio.sleep(0)
+        release.set()
+        results = await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        assert [r["transcripts"] for r in results] == [[["fresh ASR"]], [["durable A"]], [["durable B"]], [["durable A"]]]
+        downloader.assert_awaited_once()
+    finally:
+        release.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

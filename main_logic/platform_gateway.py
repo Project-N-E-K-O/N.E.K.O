@@ -11,6 +11,10 @@ from config import nekopower_settings as settings
 from main_logic.platform_turn import OwnerTurnAccess, PlatformTurnOutput, bind_platform_turn
 
 
+class PlatformSpeechValidationError(ValueError):
+    """Host rejected a speech payload deterministically, before persistence."""
+
+
 @dataclass(frozen=True)
 class OwnerDialogueRequest:
     character: str
@@ -148,6 +152,8 @@ class OwnerDialogueGateway:
                             return outcome("invalid_core_input")
                         try:
                             persisted = await self.persist_speech(request, request.stored_transcriptions)
+                        except PlatformSpeechValidationError:
+                            return outcome("invalid_core_input")
                         except Exception:
                             return outcome("session_busy")
                         if persisted is not True:
@@ -173,11 +179,19 @@ class OwnerDialogueGateway:
                             recognized = [{index: words for index, words in current.items()
                                            if stored.get(index) != words}
                                           for current, stored in zip(recognized, request.stored_transcriptions)]
+                        # A single oversized transcription cannot pass Host's
+                        # writeback schema. Reject deterministically before POST;
+                        # never retry the same invalid payload as session_busy.
+                        if any(len(words) > settings.PLATFORM_CORE_MAX_TEXT_CHARS
+                               for row in recognized for words in row.values()):
+                            return outcome("invalid_core_input")
                         # Write successful ASR before input rejection or Core can
                         # start. A failed write is retryable, never metadata fallback.
                         if any(recognized) and self.persist_speech is not None:
                             try:
                                 persisted = await self.persist_speech(request, recognized)
+                            except PlatformSpeechValidationError:
+                                return outcome("invalid_core_input")
                             except Exception:
                                 return outcome("session_busy")
                             if persisted is not True:
