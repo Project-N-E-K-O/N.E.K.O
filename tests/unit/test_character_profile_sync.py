@@ -1897,7 +1897,7 @@ async def test_authored_card_recovers_its_own_prompt_after_remote_v1(tmp_path, c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response", [404, 503, {}, {"defaultPromptVersion": "v2"}])
+@pytest.mark.parametrize("response", [400, 404, 409, 422, 503, {}, {"defaultPromptVersion": "v2"}])
 async def test_unavailable_selector_keeps_queued_switch_and_publishes_approved_profile(tmp_path, config, response):
     runtime, service, _ = await bound(tmp_path, config)
     try:
@@ -1951,14 +1951,23 @@ async def test_invalid_local_profile_keeps_subsequent_version_polls_eligible(tmp
     runtime, service, _ = await bound(tmp_path, config)
     try:
         key = runtime.state.binding(UID)["binding_id"]
+        from services.chat_sync.ledger import ChatDomain
+        domain = ChatDomain(runtime.state.binding(UID)["owner_id"], UID).key()
+        await runtime.profiles.step(UID, manual=True)
+        before = runtime.scheduler.channel_status(domain)["profile"]["lastSuccessAt"]
+        assert before is not None
         config.data["猫娘"]["Synthetic"]["背景"] = bad_field
         for version in ("v1", "v2"):
             runtime.profiles.store.queue_default_version(key, version)
             with pytest.raises(ValueError, match="invalid_character_profile|character_profile_unsupported_value"):
                 await runtime.profiles.step(UID, manual=True)
             assert service.versions[f"/prototype/chat-sync/characters/{UID}/default-prompt-version"] == version
+            status = runtime.scheduler.channel_status(domain)["profile"]
+            assert status["lastError"] in {"invalid_character_profile", "character_profile_unsupported_value"}
+            assert status["lastSuccessAt"] == before
         del config.data["猫娘"]["Synthetic"]["背景"]
         await runtime.profiles.step(UID, manual=True)
+        assert runtime.scheduler.channel_status(domain)["profile"]["lastError"] is None
         assert service.profile_requests
     finally:
         await runtime.close()

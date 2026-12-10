@@ -442,7 +442,7 @@ class DesktopProfileAdapter:
         except ValueError as error:
             # Defer only a failed selector response. Auth and rate limits still apply to the grant.
             status = getattr(error, "status_code", 0)
-            if status == 404 or 500 <= status < 600 or str(error) == "invalid_chat_sync_response":
+            if status in (400, 404, 409, 422) or 500 <= status < 600 or str(error) == "invalid_chat_sync_response":
                 return
             raise
         if not isinstance(reply, dict) or "defaultPromptVersion" not in reply or reply["defaultPromptVersion"] not in (None, "v1", "v2"):
@@ -893,9 +893,9 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_retry_later")
                 await asyncio.to_thread(scheduler.success, state["domain"], "profile")
                 return await asyncio.to_thread(self.store.status, state["domain"])
-            except LocalProfileExportError:
-                # The selector already ran. Keep normal polling and explicit version taps eligible.
-                await asyncio.to_thread(scheduler.success, domain, "profile", pending=True)
+            except LocalProfileExportError as exc:
+                # Keep the export error visible while allowing the independent selector to keep polling.
+                await asyncio.to_thread(scheduler.profile_export_error, domain, str(exc))
                 raise
             except (ValueError, OSError) as exc:
                 await asyncio.to_thread(scheduler.failure, domain, "profile", binding["generation"], presence, exc)

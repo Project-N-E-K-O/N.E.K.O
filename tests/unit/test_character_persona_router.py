@@ -2782,11 +2782,12 @@ async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
             before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
             assert before_sel["prompt_version"] == "v2"
 
-            with patch("services.chat_sync.runtime.queue_default_prompt_version", side_effect=WriterQuarantined()) as queue:
-                retry_res = await router_module.update_character_persona_prompt_version(
-                    name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-                )
-                queue.assert_awaited_once()
+            for error in (WriterQuarantined(), RuntimeError("sync worker unavailable")):
+                with patch("services.chat_sync.runtime.queue_default_prompt_version", side_effect=error) as queue:
+                    retry_res = await router_module.update_character_persona_prompt_version(
+                        name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+                    )
+                    queue.assert_awaited_once()
             assert config_manager.load_characters()["猫娘"][name]["_reserved"]["default_prompt_version_pending"] is True
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"

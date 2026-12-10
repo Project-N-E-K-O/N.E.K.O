@@ -150,6 +150,14 @@ class ChatSyncScheduler:
                          "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
                          (None if pending else self.clock(), domain, channel))
 
+    def profile_export_error(self, domain, code):
+        """Preserve the last confirmed sync and keep the next profile check eligible."""
+        if code not in {"invalid_character_profile", "character_profile_unsupported_value"}:
+            raise ValueError("invalid_character_profile")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
+                         "blocked_session=NULL,last_error=? WHERE domain=? AND channel='profile'", (code, domain))
+
     def record_long_term_capture_error(self, domain, generation, code):
         """Expose fixed local publication diagnostics without gating transport."""
         channel = 'long_term_capture'
