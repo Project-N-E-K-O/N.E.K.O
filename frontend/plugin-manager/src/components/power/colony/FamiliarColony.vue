@@ -1,24 +1,24 @@
 <template>
   <section class="colony" data-testid="familiar-colony">
-    <p v-if="error" class="notice notice--warn" role="status" data-testid="board-error">{{ error }}</p>
+    <p v-if="error" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="board-error">{{ error }}</p>
     <div v-else-if="loaded && !lands.length" class="notice" data-testid="board-empty">
       <strong>{{ t('power.home.empty') }}</strong>
       <span class="muted">{{ t('power.home.emptyHint') }}</span>
     </div>
 
-    <p v-if="said" class="notice notice--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
+    <p v-if="said" class="notice notice--warn nk-accent-card nk-accent-card--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
     <!-- Whoever waits for the user is said first, and answered from here. -->
     <ul v-if="position === null && (waiting.length || besides.length)" class="waiting" data-testid="colony-waiting">
-      <li v-for="card in waiting" :key="card.id" :data-waiting="card.id">
+      <li v-for="card in waiting" :key="card.id" class="nk-accent-card nk-accent-card--warn" :data-waiting="card.id">
         <span class="who">{{ nameOfCard(card) }}</span>
         <span class="what">{{ card.commission?.ask ? askSummary(card.commission.ask, t, te) : card.commission?.title }}</span>
-        <el-button type="primary" size="small" @click="asking = card.id">{{ t('power.colony.answer') }}</el-button>
+        <el-button type="primary" plain size="small" @click="asking = card.id">{{ t('power.colony.answer') }}</el-button>
       </li>
       <!-- Whether another is to do what waits for a busy one: at no familiar yet, said by the busy one. -->
-      <li v-for="item in besides" :key="item.id" :data-beside="item.id">
+      <li v-for="item in besides" :key="item.id" class="nk-accent-card nk-accent-card--warn" :data-beside="item.id">
         <span class="who">{{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
         <span class="what">{{ askSummary(item.ask, t, te) }}</span>
-        <el-button type="primary" size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
+        <el-button type="primary" plain size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
       </li>
     </ul>
 
@@ -32,19 +32,22 @@
         <el-button size="small" data-testid="colony-tidy" @click="tidy += 1">{{ t('power.colony.tidy') }}</el-button>
       </div>
 
-      <div class="field" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
+      <div class="field nk-card" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
         <ColonyTerritory
           v-for="land in lands"
           :key="land.key"
           :territory="land"
           :links="links"
           :can-dismiss="!land.loose && position === null"
+          :success-enabled="position === null"
           :tidy="tidy"
           :answering="answering"
           :failed="failed"
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
+          :opened-team="shownTeamId"
           @open-ask="openedAsk = $event"
+          @team="toggleTeam"
           @ask-space="reserveAskSpace"
           @open="open(land, $event)"
           @answer="answerAbove"
@@ -56,6 +59,14 @@
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
       <p class="muted hint">{{ t('power.colony.hint') }}</p>
+      <!-- Below the colony, where the name of a team was pressed: the list it shares, as it stands now. -->
+      <Transition name="team-tasks">
+        <TeamTaskPanel
+          v-if="teamLeader"
+          :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+          @close="shownLeader = null"
+        />
+      </Transition>
     </template>
 
     <!-- What happened can be looked at with nobody left as well: those who took part come back while it is replayed. -->
@@ -82,7 +93,7 @@
       <p v-if="gone && position !== null" class="muted" role="status" data-testid="replay-gone">{{ t('power.colony.momentGone') }}</p>
 
       <h2 class="feed-title">{{ t('power.activity.title') }}</h2>
-      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :loading="timelineLoading" @pick="seek" />
+      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :team-now="teamNow" :loading="timelineLoading" @pick="seek" />
     </template>
 
     <!-- Loaded when first needed: what a dialog is drawn with is not part of the first page. -->
@@ -107,11 +118,15 @@ import { sendAnswer, useAskAnswers } from '../useAskAnswers'
 import { describeConsoleError, familiarLook, familiarName } from '../powerFormat'
 import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
+import { useDeliveryCues } from './useDeliveryCues'
+import { originalProfession, professionOf, sourceProfession } from './figure/familiarIdentity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
+import { TeamTaskPanel } from './teamLazy'
+import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
@@ -131,11 +146,12 @@ const { asks: besides, load: loadBesides } = useBesideAsks(board)
 // The card is gone once its question is answered: that the sentence added to it was not taken is said above the colony.
 const { answering, failed, answer: answerOne } = useAskAnswers(() => Promise.all([load(), loadBesides()]), lost => { said.value = lost })
 const {
-  entries, loading: timelineLoading, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
+  entries, loading: timelineLoading, initialized: timelineInitialized, historicalThrough, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
 } = useTimeline(() => null, describe)
 
 // The entry what happened is replayed up to; null: as things stand now.
 const position = ref<number | null>(null)
+const successCues = useDeliveryCues(entries, () => timelineInitialized.value && !timelineLoading.value && position.value === null, () => historicalThrough.value)
 const playing = ref(false)
 const tidy = ref(0)
 const holding = ref(false)
@@ -170,6 +186,10 @@ const cards = computed<BoardCard[]>(() => [
 const byId = computed(() => new Map(cards.value.map(card => [card.id, card])))
 const ghosts = computed(() => ghostsOf(entries.value, new Set(byId.value.keys())))
 const ghostById = computed(() => new Map(ghosts.value.map(ghost => [ghost.id, ghost])))
+const costumes = computed(() => new Map<string, Pick<BoardCard, 'id' | 'avatar' | 'preset' | 'preset_was' | 'parent'>>([
+  ...cards.value.map(card => [card.id, card] as const),
+  ...ghosts.value.map(ghost => [ghost.id, { ...ghost, avatar: ghost.preset }] as const),
+]))
 const seen = computed(() => firstSeen(entries.value, whole.value))
 // From how they stood where the entries begin; once the first of those were let go, that is not where they begin.
 const scene = computed(() => sceneAt(entries.value, position.value ?? entries.value.length - 1, dropped.value ? [] : base.value))
@@ -184,12 +204,12 @@ function nameOf(sessionId: string | null | undefined): string {
 
 function member(card: BoardCard): ColonyMember {
   const at = scene.value.get(card.id)
-  const base = { id: card.id, name: nameOfCard(card), avatar: card.avatar, leader: card.leader, parent: card.parent, team: card.team ?? null }
+  const base = { id: card.id, name: nameOfCard(card), avatar: card.avatar, profession: originalProfession(card, costumes.value), leader: card.leader, parent: card.parent, team: card.team ?? null }
   if (position.value === null) {
     // As it stands now; what it said lately stays above it for a while.
     const fresh = at && clock.value - at.saidAt <= SAID_SECONDS ? at.said : ''
     const waits = card.commission?.status === 'waiting_user' ? card.commission : null
-    return { ...base, look: familiarLook(card), said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
+    return { ...base, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
   }
   // Replayed: as the entries up to the moment leave it. One that comes in later was not
   // there yet; one the entries never name stood by all along, and so does one from the
@@ -214,11 +234,14 @@ const lands = computed<Territory[]>(() => {
     for (const item of besides.value) {
       const land = made.find(each => each.key === `project:${item.project}`)
       if (!land) continue
+      const wanted = typeof item.ask.detail?.preset === 'string' ? item.ask.detail.preset : 'general'
+      const avatar = item.leader ? 'boss' : wanted === 'shadow' ? 'shadow' : professionOf(wanted) ?? 'general'
       land.members.push({
         id: BESIDE_KEY + item.id,
         // The leader the project would get, or the one that would be opened beside a busy one.
         name: item.leader ? t('power.home.presets.boss') : item.member || t('power.home.states.unborn'),
-        avatar: item.leader ? 'boss' : 'general', leader: item.leader,
+        avatar, leader: item.leader,
+        profession: professionOf(avatar) ?? sourceProfession(item.beside, costumes.value),
         parent: land.members.some(each => each.id === item.beside) ? item.beside : null, look: 'unborn', said: '', hidden: false,
       })
     }
@@ -235,7 +258,10 @@ const lands = computed<Territory[]>(() => {
       made.push(land)
     }
     land.members.push({
-      id: ghost.id, name: ghost.name || t('power.activity.someone'), avatar: ghost.preset || 'worker', leader: false,
+      id: ghost.id, name: ghost.name || t('power.activity.someone'), avatar: ghost.preset || 'worker',
+      profession: ghost.preset === 'shadow'
+        ? originalProfession({ id: ghost.id, avatar: 'shadow', preset: 'shadow', parent: ghost.parent }, costumes.value)
+        : professionOf(ghost.preset) ?? 'general', leader: false,
       parent: ghost.parent, look: at.look, said: at.said, hidden: false,
     })
   }
@@ -282,6 +308,33 @@ const momentLabel = computed(() => {
   const entry = entries.value[position.value]
   return entry ? t('power.colony.at', { time: clockTime(entry.at, true) }) : ''
 })
+
+// The team whose list is shown below the colony, by its leader: the list is the leader's, and the team is told by the
+// commission the leader is at, which changes. Gone with the leader, and not back with it.
+const shownLeader = ref<string | null>(null)
+const teamLeader = computed(() => (shownLeader.value ? byId.value.get(shownLeader.value) : undefined))
+const shownTeamId = computed(() => teamLeader.value?.team ?? null)
+watch(teamLeader, leader => { if (!leader) shownLeader.value = null })
+const teamMembers = computed(() => cards.value.filter(card => card.parent === shownLeader.value))
+// The commissions of the team's members: those every team formed for its commission named, and those of the ones on the board.
+const teamMemberCommissions = computed(() => {
+  const team = shownTeamId.value
+  if (!team) return []
+  const found = teamCommissions(entries.value, team)
+  found.delete(team)
+  for (const card of cards.value) if (card.team === team && !card.leader && card.commission?.id) found.add(card.commission.id)
+  return [...found]
+})
+// The moment replayed, when one is: the list is as it stands now all the same, and says so.
+const replayAt = computed(() => {
+  const entry = position.value === null ? undefined : entries.value[position.value]
+  return entry ? clockTime(entry.at, true) : null
+})
+function toggleTeam(_team: string, leader: string) {
+  shownLeader.value = shownLeader.value === leader ? null : leader
+}
+/** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
+const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
 function open(land: Territory, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.
@@ -626,23 +679,26 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.colony { display: flex; flex-direction: column; gap: 10px; min-height: 240px; }
-.notice { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--el-border-color); border-radius: 16px; }
-.notice--warn { padding: 14px 20px; border-style: solid; border-color: var(--el-color-warning); color: var(--el-color-warning); }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
-.waiting { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
-.waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--el-color-warning); border-radius: 10px; background: var(--el-color-warning-light-9); }
-.who { flex: none; font-weight: 600; }
+.colony, .notice, .waiting { display: flex; flex-direction: column; }
+.colony { gap: 10px; min-height: 240px; }
+.notice { align-items: center; gap: 6px; margin: 0; padding: 48px 20px; text-align: center; border: 1px dashed var(--nk-line); border-radius: var(--nk-r-card); color: var(--nk-ink-2); }
+.notice--warn { padding: 14px 20px; border: 0; color: var(--nk-warn); }
+.muted { margin: 0; color: var(--nk-ink-2); font-size: var(--nk-fs-xs); line-height: 1.6; }
+.waiting { margin: 0; padding: 0; list-style: none; gap: 6px; }
+.waiting li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--nk-r-ctl); }
+.who { flex: none; font-weight: 500; }
 .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools, .replay { display: flex; align-items: center; gap: 10px; }
-.tally { display: flex; gap: 18px; color: var(--el-text-color-secondary); font-size: 13px; }
-.tally .loud { color: var(--el-color-warning); font-weight: 600; }
+.tally { display: flex; gap: 18px; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); font-variant-numeric: tabular-nums; }
+.tally .loud { color: var(--nk-warn); font-weight: 500; }
 .grow { flex: 1; }
-.field { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 16px; background: var(--el-bg-color); overflow: hidden; }
-/* Fixed to the window, not to the field: the field can be taller than the window, and a familiar that is held must be able to reach it. */
-.gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: 12px; color: var(--el-color-danger); border: 1.5px dashed var(--el-color-danger); border-radius: 10px; background: var(--el-bg-color); opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+.field { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 18px; padding: 18px 12px; overflow: hidden; }
+.gate { position: fixed; z-index: 5; right: 32px; bottom: 28px; padding: 6px 12px; font-size: var(--nk-fs-xs); color: var(--nk-danger); border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); opacity: 0; pointer-events: none; transition: opacity var(--nk-t-fast); }
 .gate.on { opacity: 1; }
-.replay input { flex: 1; min-width: 80px; }
-.moment { flex: none; min-width: 70px; }
-.feed-title { margin: 6px 0 0; font-size: 14px; }
+.replay input { flex: 1; min-width: 80px; appearance: none; accent-color: var(--nk-primary); height: 6px; border-radius: var(--nk-r-pill); background: var(--nk-groove); cursor: pointer; }
+.replay input:disabled { opacity: .45; cursor: not-allowed; }
+.replay input::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--nk-knob); border: 2px solid var(--nk-primary); box-shadow: var(--nk-lit-glow); }
+.replay input:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 3px; }
+.moment { flex: none; min-width: 70px; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
+.feed-title { margin: 6px 0 0; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 </style>

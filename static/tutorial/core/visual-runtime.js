@@ -112,9 +112,6 @@
             commandRegistry.register('cursor.click', (event, context) => this.handleCursorClick(event, context));
             commandRegistry.register('cursor.wobble', (event, context) => this.handleCursorWobble(event, context));
             commandRegistry.register('operation.run', (event, context) => this.handleOperationRun(event, context));
-            commandRegistry.register('compactToolWheel.rotateGalgameIntoCenter', (event, context) => (
-                this.handleCompactToolWheelRotateGalgameIntoCenter(event, context)
-            ));
             commandRegistry.register('settingsTour.play', (event, context) => this.handleSettingsTourPlay(event, context));
             commandRegistry.register('settingsPanel.close', (event, context) => this.handleSettingsPanelClose(event, context));
             commandRegistry.register('petal.play', (event, context) => this.handlePetalPlay(event, context));
@@ -561,16 +558,6 @@
                 );
             }
             return false;
-        }
-
-        async handleCompactToolWheelRotateGalgameIntoCenter(event, context) {
-            const director = getDirector(context) || this.director;
-            if (!director || typeof director.runDay3GalgameWheelDragScene !== 'function') {
-                return false;
-            }
-            const legacyScene = getLegacyScene(context);
-            const target = await this.resolveTarget(event.target || legacyScene.target || 'chat-galgame');
-            return await director.runDay3GalgameWheelDragScene(legacyScene, target);
         }
 
         async handleSettingsTourPlay(event, context) {

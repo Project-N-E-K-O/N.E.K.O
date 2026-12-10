@@ -261,7 +261,7 @@
         var notice = el('div', standalone ? 'visit-persona-notices' : 'visit-dialog-lines');
         var textarea = el('textarea', standalone
             ? 'visit-persona-editor'
-            : 'modal-input visit-persona-text');
+            : 'modal-input visit-persona-text nk-textarea');   // nk-textarea：样式库的多行输入框（static/css/neko-ui.css）
         textarea.rows = 8;
         textarea.placeholder = t('visit.persona.editHint', '用几句话介绍她自己：性格、爱好、说话的样子');
         var privateBox = el('div', 'visit-persona-private');
@@ -341,6 +341,8 @@
                         ? 'modal-btn-primary'
                         : (b.variant === 'danger' ? 'modal-btn-danger' : 'modal-btn-secondary');
                     btnClass = 'modal-btn ' + modalVariant;
+                    // 关闭是退出的动作：和通用弹窗的「取消」一样只有字（见 common_dialogs.js 的 modal-btn-ghost）
+                    if (b.id === 'close') btnClass += ' modal-btn-ghost';
                 }
                 var btn = el('button', btnClass, b.label);
                 btn.type = 'button';

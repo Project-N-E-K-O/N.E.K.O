@@ -1880,6 +1880,13 @@ async def _handle_agent_event(event: dict):
             # plugin authored the text, indentation included); only the
             # empty-check / log / callback paths use the stripped form.
             text = raw_text.strip()
+            # HUD/chat text can differ from the facts sent to the model.
+            # Only legacy events without fact fields use display text as callback content.
+            cb_summary = str(event.get("summary") or "").strip()
+            cb_detail = str(event.get("detail") or "").strip()
+            spoken_brief = str(event.get("spoken_brief") or "").strip()
+            if not any(field in event for field in ("summary", "detail", "spoken_brief")):
+                cb_summary = cb_detail = text
 
             # v2 push_message: media parts (image/audio/video) ride on the
             # same proactive_message event. Image parts are either injected
@@ -2192,238 +2199,7 @@ async def _handle_agent_event(event: dict):
                     expected_generation=outcome_gen,
                 )
 
-            if text or deferred_callback_images:
-                if event.get("direct_reply"):
-                    detail_text = (event.get("detail") or text).strip()
-                    # Plugin-supplied direct_reply text bypasses the LLM and
-                    # speaks/types verbatim. Plugin authors may write
-                    # ``{MASTER_NAME}``/``{LANLAN_NAME}`` placeholders since
-                    # they don't know which session their text will route to;
-                    # expand here so the placeholder doesn't reach TTS/UI
-                    # literally. (See main_logic.core.apply_role_placeholders
-                    # for the contract — same helper as the LLM-injection path
-                    # so all plugin-text exits share one spelling.)
-                    detail_text = core.apply_role_placeholders(
-                        detail_text,
-                        lanlan_name=getattr(mgr, "lanlan_name", "") or "",
-                        master_name=getattr(mgr, "master_name", "") or "",
-                    )
-                    delivered = False
-                    direct_reply_sid: str | None = None
-                    published_to_sync = False
-                    direct_reply_recorded = False
-                    direct_reply_session = None
-                    ar_name = getattr(mgr, "lanlan_name", "") or lanlan or ""
-
-                    def _can_append_direct_reply_history(sess: Any, hist: list) -> bool:
-                        if bool(getattr(sess, "_is_responding", False)):
-                            return False
-                        if getattr(sess, "_active_response_generation", None) is not None:
-                            return False
-                        if bool(getattr(sess, "_in_flight_user_messages", None)):
-                            return False
-                        if hist:
-                            from utils.llm_client import HumanMessage
-
-                            if isinstance(hist[-1], (HumanMessage, dict)):
-                                return False
-                        return True
-
-                    def _record_direct_reply_commit() -> None:
-                        nonlocal direct_reply_recorded
-                        if direct_reply_recorded:
-                            return
-                        direct_reply_recorded = True
-                        # Keep direct_reply visible in the captured offline session's
-                        # conversation history and anti-repeat corpus synchronously at
-                        # the publish boundary so concurrent turns, session swaps, or
-                        # post-publish WS cancellation cannot misorder or drop it.
-                        if direct_reply_session is not None:
-                            can_clear_shot = False
-                            try:
-                                history = getattr(
-                                    direct_reply_session, "_conversation_history", None
-                                )
-                                if isinstance(history, list) and _can_append_direct_reply_history(
-                                    direct_reply_session, history
-                                ):
-                                    can_clear_shot = True
-                                    from utils.llm_client import AIMessage
-
-                                    history.append(
-                                        AIMessage(
-                                            content=detail_text,
-                                            additional_kwargs={
-                                                "dialog_source": "proactive",
-                                                "proactive_origin": "plugin_direct_reply",
-                                            },
-                                        )
-                                    )
-                            except Exception as _hist_exc:
-                                logger.debug(
-                                    "[EventBus] direct task_result history update skipped: %s",
-                                    type(_hist_exc).__name__,
-                                )
-                            if can_clear_shot:
-                                try:
-                                    clear_shot = getattr(
-                                        direct_reply_session, "set_proactive_screenshot", None
-                                    )
-                                    if callable(clear_shot):
-                                        clear_shot(None)
-                                except Exception as _shot_exc:
-                                    logger.debug(
-                                        "[EventBus] direct task_result screenshot clear skipped: %s",
-                                        type(_shot_exc).__name__,
-                                    )
-                        try:
-                            from memory.anti_repeat import get_anti_repeat_corpus
-
-                            corpus = get_anti_repeat_corpus()
-                            staged_ar = corpus.stage_output(
-                                ar_name,
-                                detail_text,
-                                is_proactive=True,
-                            )
-                            corpus.flush_staged_detached(staged_ar)
-                        except Exception as _ar_exc:
-                            logger.debug(
-                                "[EventBus] direct task_result anti-repeat skipped: %s",
-                                type(_ar_exc).__name__,
-                            )
-
-                    def _mark_direct_reply_published(_ts: float) -> None:
-                        nonlocal published_to_sync
-                        published_to_sync = True
-                        _record_direct_reply_commit()
-                    if detail_text and hasattr(mgr, "send_lanlan_response"):
-                        # Preload the anti-repeat corpus off the event loop before
-                        # entering the synchronous on_published commit boundary.
-                        try:
-                            from memory.anti_repeat import get_anti_repeat_corpus
-
-                            await get_anti_repeat_corpus().apreload(ar_name)
-                        except Exception as _ar_pre_exc:
-                            logger.debug(
-                                "[EventBus] direct task_result anti-repeat preload skipped: %s",
-                                type(_ar_pre_exc).__name__,
-                            )
-                        try:
-                            await mgr.rotate_speech_id_for_response_done()
-                            direct_reply_sid = mgr.current_speech_id
-                            # The reply's turn and session as they were right before
-                            # send_lanlan_response's publish boundary.
-                            direct_reply_engaged = getattr(mgr, "last_user_engagement_time", None)
-                            direct_reply_session = getattr(mgr, "session", None)
-                            ws_sent = bool(
-                                await mgr.send_lanlan_response(
-                                    detail_text,
-                                    True,
-                                    turn_id=direct_reply_sid,
-                                    expected_speech_id=direct_reply_sid,
-                                    on_published=_mark_direct_reply_published,
-                                )
-                            )
-                            delivered = ws_sent or published_to_sync
-                        except Exception as e:
-                            delivered = published_to_sync
-                            logger.warning(
-                                "[EventBus] direct task_result reply failed: %s", e
-                            )
-                    if delivered and not direct_reply_recorded:
-                        # Fallback for test doubles whose send_lanlan_response returns
-                        # True without invoking on_published.
-                        _record_direct_reply_commit()
-                    if delivered and hasattr(mgr, "handle_proactive_complete"):
-                        _cb_kind_token = core._proactive_turn_end_kind.set("agent_callback")
-                        try:
-                            await mgr.handle_proactive_complete(
-                                expected_speech_id=direct_reply_sid,
-                                expected_user_engagement_time=direct_reply_engaged,
-                            )
-                        except Exception as e:
-                            logger.warning(
-                                "[EventBus] direct task_result turn_end failed: %s", e
-                            )
-                        finally:
-                            core._proactive_turn_end_kind.reset(_cb_kind_token)
-                    if delivered:
-                        if (
-                            outcome_block is not None
-                            and not outcome_already_committed
-                            and hasattr(mgr, "commit_task_outcome")
-                        ):
-                            if _task_outcome_generation_matches(mgr, outcome_gen):
-                                sent_direct_outcome = False
-                                failed_ws = getattr(mgr, "websocket", None)
-                                try:
-                                    sent_direct_outcome = await _commit_task_outcome_checked(
-                                        mgr,
-                                        outcome_delivery_id,
-                                        mode="attach" if direct_reply_sid else "standalone",
-                                        turn_id=direct_reply_sid,
-                                        block=outcome_block,
-                                        expected_generation=outcome_gen,
-                                    )
-                                except asyncio.CancelledError:
-                                    _remember_pending_task_outcome_checked(
-                                        mgr,
-                                        outcome_delivery_id,
-                                        outcome_block,
-                                        expected_generation=outcome_gen,
-                                        failed_ws=failed_ws,
-                                        check_ws_switch=True,
-                                    )
-                                    raise
-                                except Exception as e:
-                                    logger.warning(
-                                        "[EventBus] direct task_result task_outcome commit failed: %s",
-                                        e,
-                                    )
-                                if (
-                                    sent_direct_outcome
-                                    and getattr(mgr, "websocket", None) is not failed_ws
-                                ):
-                                    sent_direct_outcome = False
-                                if not sent_direct_outcome:
-                                    if _task_outcome_generation_matches(mgr, outcome_gen):
-                                        _remember_pending_task_outcome_checked(
-                                            mgr,
-                                            outcome_delivery_id,
-                                            outcome_block,
-                                            expected_generation=outcome_gen,
-                                            failed_ws=failed_ws,
-                                            check_ws_switch=True,
-                                        )
-                                    elif outcome_ready:
-                                        try:
-                                            await mgr.commit_task_outcome(
-                                                outcome_delivery_id,
-                                                mode="withdraw",
-                                            )
-                                        except Exception as e:
-                                            logger.debug(
-                                                "[EventBus] stale direct task_result card withdraw failed: %s",
-                                                e,
-                                            )
-                            elif outcome_ready:
-                                try:
-                                    await mgr.commit_task_outcome(
-                                        outcome_delivery_id,
-                                        mode="withdraw",
-                                    )
-                                except Exception as e:
-                                    logger.debug(
-                                        "[EventBus] stale direct task_result card withdraw failed: %s",
-                                        e,
-                                    )
-                        # detail_text is a user-facing response; do not write it to logger.
-                        logger.info(
-                            "[EventBus] direct task_result reply delivered (detail_len=%d)",
-                            len(detail_text),
-                        )
-                        return
-
+            if cb_summary or cb_detail or spoken_brief or deferred_callback_images:
                 # Build structured callback and enqueue for LLM injection
                 # (cb_status and delivery_mode already resolved above, including
                 # the blind -> silent invariant.)
@@ -2472,8 +2248,8 @@ async def _handle_agent_event(event: dict):
                     "channel": _channel,
                     "status": cb_status,
                     "success": bool(event.get("success", True)),
-                    "summary": event.get("summary") or text,
-                    "detail": event.get("detail") or text,
+                    "summary": cb_summary,
+                    "detail": cb_detail,
                     "error_message": event.get("error_message") or "",
                     "source_kind": source_kind,
                     "source_name": source_name,
@@ -2488,9 +2264,8 @@ async def _handle_agent_event(event: dict):
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
                 }
-                raw_spoken_brief = str(event.get("spoken_brief") or "").strip()
-                if raw_spoken_brief:
-                    callback["spoken_brief"] = raw_spoken_brief
+                if spoken_brief:
+                    callback["spoken_brief"] = spoken_brief
                 if outcome_block is not None:
                     callback["_callback_delivery_id"] = outcome_delivery_id
                     callback["_task_outcome_block"] = outcome_block
@@ -2555,121 +2330,14 @@ async def _handle_agent_event(event: dict):
                         "[EventBus] %s delivery=silent: skipping LLM channel (frontend HUD still fires)",
                         event_type,
                     )
-
-                # Visibility, read once for the HUD gate below. Chat
-                # rendering of the plugin's own parts already happened
-                # further up, for every ai_behavior; what is left here is the
-                # orthogonal question of whether a HUD toast also fires, so
-                # visibility=["chat","hud"] lights both sinks and
-                # visibility=["chat"] only the chat one.
-                #
-                # ai_behavior is deliberately NOT read here. It used to be:
-                # a local `_ai_behavior` fed a chat branch gated on
-                # visibility=="chat" AND ai_behavior=="blind", which #2835
-                # removed when chat rendering moved above and stopped caring
-                # about ai_behavior. The variable outlived that branch as a
-                # dead assignment and is now gone. If you find yourself adding
-                # it back, check first whether the thing you want actually
-                # belongs in the chat-render block above -- the HUD gate is
-                # visibility-only by design, and reintroducing an ai_behavior
-                # read here would silently re-couple two axes the v2 schema
-                # defines as orthogonal.
-                _vis_raw = event.get("visibility")
-                _vis_present = isinstance(_vis_raw, list)
-                _vis = _vis_raw if _vis_present else []
-                # Plugin chat output is rendered above, as a system message,
-                # for every ai_behavior. It used to go through
-                # passthrough_to_chat_bubble here, which wore the assistant's
-                # identity AND opened an assistant turn -- hence the turn-end
-                # that used to follow. A system bubble opens no turn, so there
-                # is none to close.
-
-                # v2 visibility contract: HUD agent_notification fires only
-                # when "hud" is in visibility. Why: visibility=["chat"] must
-                # not double-render as both chat bubble AND HUD toast.
-                # Legacy emitters that omit the visibility field entirely
-                # (no v2 plumbing) keep the pre-v2 behavior of firing HUD
-                # by default — checked via _vis_present, not via _vis truthiness,
-                # so an explicit visibility=[] (v2 "no verbatim render") suppresses HUD.
-                _hud_allowed = ("hud" in _vis) if _vis_present else True
-                ws = getattr(mgr, "websocket", None)
-                if not _hud_allowed:
-                    logger.info(
-                        "[EventBus] agent_notification suppressed by visibility=%s (no 'hud') for lanlan=%s",
-                        _vis,
-                        lanlan,
-                    )
-                elif not text:
-                    # The HUD toast renders TEXT and nothing else -- it has no
-                    # image sink. The gate above this block used to be
-                    # ``if text:``; widening it to ``text or
-                    # deferred_callback_images`` was for the LLM delivery
-                    # channel, which genuinely treats images as payload. This
-                    # branch shares that gate but not that property, so an
-                    # image-only push started arriving here and emitting an
-                    # agent_notification whose text is "".
-                    #
-                    # Restoring the precondition locally rather than narrowing
-                    # the shared gate: the callback path must keep accepting
-                    # image-only pushes. The image is not lost either way --
-                    # it rides the proactive callback built above.
-                    logger.debug(
-                        "[EventBus] agent_notification skipped: push carried images but no text",
-                    )
-                elif _is_websocket_connected(ws):
-                    try:
-                        # HUD agent_notification renders verbatim to the user;
-                        # expand role placeholders so plugin authors can write
-                        # ``"Notify {MASTER_NAME}..."`` without the literal token
-                        # showing up in the toast.
-                        notif_text = core.apply_role_placeholders(
-                            text,
-                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
-                            master_name=getattr(mgr, "master_name", "") or "",
-                        )
-                        notif = {
-                            "type": "agent_notification",
-                            "text": notif_text,
-                            "source": "brain",
-                            "status": cb_status,
-                        }
-                        if event.get("task_id"):
-                            notif["task_id"] = str(event["task_id"])
-                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
-                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
-                                event["ui_notice"],
-                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
-                                master_name=getattr(mgr, "master_name", "") or "",
-                            )
-                        err_msg = event.get("error_message") or ""
-                        if err_msg:
-                            notif["error_message"] = err_msg[
-                                :USER_NOTIFICATION_ERROR_MAX_CHARS
-                            ]
-                        await ws.send_json(notif)
-                        # text is the frontend notification body; do not write it to logger.
-                        logger.info(
-                            "[EventBus] agent_notification sent to frontend (text_len=%d)",
-                            len(text),
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            "[EventBus] agent_notification WS send failed: %s", e
-                        )
-                else:
-                    logger.warning(
-                        "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
-                        lanlan,
-                    )
             elif (
                 outcome_block is not None
                 and not outcome_already_committed
                 and delivery_mode != "silent"
                 and hasattr(mgr, "commit_task_outcome")
             ):
-                # Empty-text task_result (e.g. error/diff/media-only) skips the
-                # LLM callback branch above; flush any staged companion card as
-                # standalone immediately so it never lingers uncommitted.
+                # With no callback facts or deferred images, commit the staged
+                # companion card standalone so it never lingers uncommitted.
                 # Passive deliveries already attempted an inline standalone
                 # commit inside ``_stage_task_outcome_for_event``; if that
                 # failed, buffer directly for reconnect/switch flush instead of
@@ -2744,6 +2412,56 @@ async def _handle_agent_event(event: dict):
                             "[EventBus] stale empty-text task_result card withdraw failed: %s",
                             e,
                         )
+            # HUD delivery uses display text and visibility, independently of the callback.
+            # Legacy events without a visibility list show a HUD notification by default.
+            hud_allowed = not isinstance(visibility, list) or "hud" in visibility
+            if text and hud_allowed:
+                ws = getattr(mgr, "websocket", None)
+                if _is_websocket_connected(ws):
+                    try:
+                        # HUD agent_notification renders verbatim to the user;
+                        # expand role placeholders so plugin authors can write
+                        # ``"Notify {MASTER_NAME}..."`` without the literal token
+                        # showing up in the toast.
+                        notif_text = core.apply_role_placeholders(
+                            text,
+                            lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                            master_name=getattr(mgr, "master_name", "") or "",
+                        )
+                        notif = {
+                            "type": "agent_notification",
+                            "text": notif_text,
+                            "source": "brain",
+                            "status": cb_status,
+                        }
+                        if event.get("task_id"):
+                            notif["task_id"] = str(event["task_id"])
+                        if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                            notif["ui_notice"] = _apply_role_placeholders_to_ui_notice(
+                                event["ui_notice"],
+                                lanlan_name=getattr(mgr, "lanlan_name", "") or "",
+                                master_name=getattr(mgr, "master_name", "") or "",
+                            )
+                        err_msg = event.get("error_message") or ""
+                        if err_msg:
+                            notif["error_message"] = err_msg[
+                                :USER_NOTIFICATION_ERROR_MAX_CHARS
+                            ]
+                        await ws.send_json(notif)
+                        # text is the frontend notification body; do not write it to logger.
+                        logger.info(
+                            "[EventBus] agent_notification sent to frontend (text_len=%d)",
+                            len(text),
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "[EventBus] agent_notification WS send failed: %s", e
+                        )
+                else:
+                    logger.warning(
+                        "[EventBus] agent_notification: WebSocket not connected for lanlan=%s",
+                        lanlan,
+                    )
         elif event_type == "agent_notification":
             ws = getattr(mgr, "websocket", None)
             if _is_websocket_connected(ws):

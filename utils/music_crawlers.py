@@ -1462,7 +1462,7 @@ class NeteaseCrawler(BaseMusicCrawler):
             await self._check_vip_status()
 
 
-        logger.info(f"[{self.platform_name}] 正在搜索: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在搜索 (keyword_len={len(keyword or '')})")
         search_url = "https://music.163.com/api/search/get/web"
         search_limit = min(10, max(5, limit * 2))
         data = {'s': keyword, 'type': 1, 'offset': 0, 'limit': search_limit}
@@ -1561,9 +1561,9 @@ class NeteaseCrawler(BaseMusicCrawler):
             return (await self.filter_playable_tracks(final_results))[:limit]
 
         except httpx.TimeoutException:
-            logger.warning(f"[{self.platform_name}] 搜索 '{keyword}' 超时")
+            logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -1678,7 +1678,7 @@ class QQMusicCrawler(BaseMusicCrawler):
             return []
         self._refresh_user_agent()
         self._refresh_cookies_if_needed()
-        logger.info("[%s] 正在搜索: %s", self.platform_name, keyword)
+        logger.info("[%s] 正在搜索 (keyword_len=%d)", self.platform_name, len(keyword or ""))
         payload = {
             self._SEARCH_REQUEST_KEY: {
                 "module": self._SEARCH_REQUEST_KEY,
@@ -1743,9 +1743,9 @@ class QQMusicCrawler(BaseMusicCrawler):
                     break
             return results
         except httpx.TimeoutException:
-            logger.warning("[%s] 搜索 %r 超时", self.platform_name, keyword)
+            logger.warning("[%s] 搜索超时 (keyword_len=%d)", self.platform_name, len(keyword or ""))
         except (httpx.HTTPError, TypeError, ValueError, KeyError) as exc:
-            logger.warning("[%s] 搜索 %r 失败: %s", self.platform_name, keyword, type(exc).__name__)
+            logger.warning("[%s] 搜索失败 (keyword_len=%d): %s", self.platform_name, len(keyword or ""), type(exc).__name__)
         return []
 
 
@@ -1791,7 +1791,7 @@ class SoundCloudCrawler(BaseMusicCrawler):
 
     async def search(self, keyword: str = "lofi", limit: int = 1) -> List[Dict[str, Any]]:
         self._refresh_user_agent()
-        logger.info(f"[{self.platform_name}] 正在搜索: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在搜索 (keyword_len={len(keyword or '')})")
         
         # Retry at most twice to handle sudden token expiry.
         for attempt in range(2):
@@ -1899,7 +1899,7 @@ class SoundCloudCrawler(BaseMusicCrawler):
                 return results # On success, return immediately and leave the retry loop.
 
             except Exception as e:
-                logger.error(f"[{self.platform_name}] 搜索失败: {e}")
+                logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
                 break # Network/parsing failures unrelated to permissions need no retry; exit directly.
         
         return []
@@ -1915,7 +1915,7 @@ class iTunesCrawler(BaseMusicCrawler):
 
     async def search(self, keyword: str = "lofi", limit: int = 1) -> List[Dict[str, Any]]:
         self._refresh_user_agent()
-        logger.info(f"[{self.platform_name}] 正在搜索: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在搜索 (keyword_len={len(keyword or '')})")
         
         try:
             search_url = f"{self.api_base}/search"
@@ -1931,7 +1931,7 @@ class iTunesCrawler(BaseMusicCrawler):
             data = response.json()
             
             if not data or not data.get('results'):
-                logger.warning(f"[{self.platform_name}] 未找到与 '{keyword}' 相关的曲目")
+                logger.warning(f"[{self.platform_name}] 未找到相关曲目 (keyword_len={len(keyword or '')})")
                 return []
 
             results = []
@@ -1964,9 +1964,9 @@ class iTunesCrawler(BaseMusicCrawler):
             return results
 
         except httpx.TimeoutException:
-            logger.warning(f"[{self.platform_name}] 搜索 '{keyword}' 超时")
+            logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -1979,7 +1979,7 @@ class MusopenCrawler(BaseMusicCrawler):
 
     async def search(self, keyword: str = "", limit: int = 1) -> List[Dict[str, Any]]:
         self._refresh_user_agent()
-        logger.info(f"[{self.platform_name}] 正在获取免版权古典音乐... 关键词: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在获取免版权古典音乐... keyword_len={len(keyword or '')}")
         
         # Keyword-to-page mapping.
         raw_keyword_map = {
@@ -2031,9 +2031,9 @@ class MusopenCrawler(BaseMusicCrawler):
                         url = page
                         break
             if url:
-                logger.info(f"[{self.platform_name}] 匹配到关键词 '{keyword}' -> {url}")
+                logger.info(f"[{self.platform_name}] 匹配到关键词 (keyword_len={len(keyword or '')}) -> {url}")
             else:
-                logger.info(f"[{self.platform_name}] 关键词 '{keyword}' 未匹配，返回空结果以触发其他源兜底")
+                logger.info(f"[{self.platform_name}] 关键词未匹配 (keyword_len={len(keyword or '')})，返回空结果以触发其他源兜底")
                 return []
         else:
             url = random.choice(music_pages)
@@ -2157,7 +2157,7 @@ class MusopenCrawler(BaseMusicCrawler):
                 exc.response.status_code,
             )
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 抓取失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 抓取失败: {type(e).__name__}")
         
         return []
 
@@ -2170,7 +2170,7 @@ class FMACrawler(BaseMusicCrawler):
 
     async def search(self, keyword: str = "piano", limit: int = 1) -> List[Dict[str, Any]]:
         self._refresh_user_agent()
-        logger.info(f"[{self.platform_name}] 正在搜索: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在搜索 (keyword_len={len(keyword or '')})")
         
         # Separate the base URL from query parameters.
         search_url = 'https://freemusicarchive.org/search/'
@@ -2189,7 +2189,7 @@ class FMACrawler(BaseMusicCrawler):
             play_items = soup.find_all(attrs={"data-track-info": True})
             
             if not play_items:
-                logger.warning(f"[{self.platform_name}] 未找到与 '{keyword}' 相关的曲目")
+                logger.warning(f"[{self.platform_name}] 未找到相关曲目 (keyword_len={len(keyword or '')})")
                 return []
 
             results = []
@@ -2251,9 +2251,9 @@ class FMACrawler(BaseMusicCrawler):
             return results
 
         except httpx.TimeoutException:
-            logger.warning(f"[{self.platform_name}] 搜索 '{keyword}' 超时")
+            logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -2273,7 +2273,7 @@ class BandcampCrawler(BaseMusicCrawler):
 
     async def search(self, keyword: str = "lofi", limit: int = 1) -> List[Dict[str, Any]]:
         self._refresh_user_agent()
-        logger.info(f"[{self.platform_name}] 正在搜索: {keyword}")
+        logger.info(f"[{self.platform_name}] 正在搜索 (keyword_len={len(keyword or '')})")
         results = []
 
         async def fetch_track(target_url: str):
@@ -2366,7 +2366,7 @@ class BandcampCrawler(BaseMusicCrawler):
             # Search-result links are inside .heading a.
             items = soup.select('.heading a')
             if not items:
-                logger.warning(f"[{self.platform_name}] 未找到与 '{keyword}' 相关的曲目")
+                logger.warning(f"[{self.platform_name}] 未找到相关曲目 (keyword_len={len(keyword or '')})")
                 return []
             
             # Shuffle only the first N candidates to preserve broad search relevance.
@@ -2384,9 +2384,9 @@ class BandcampCrawler(BaseMusicCrawler):
                 if isinstance(track, dict) and len(results) < limit:
                     results.append(track)
         except httpx.TimeoutException:
-            logger.warning(f"[{self.platform_name}] 搜索 '{keyword}' 超时")
+            logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 抓取失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 抓取失败: {type(e).__name__}")
             
         return results
 
@@ -2504,7 +2504,7 @@ async def fetch_music_content(
     """
     source_region = source_region_from_locale(source_locale)
     china = is_china_region() if source_region is None else source_region == "china"
-    logger.info(f"音乐搜索请求: keyword='{keyword}', limit={limit}, is_china_region={china}, source_locale={source_locale}")
+    logger.info(f"音乐搜索请求: keyword_len={len(keyword or '')}, limit={limit}, is_china_region={china}, source_locale={source_locale}")
 
     all_results = []
     deferred_results = []
@@ -2592,18 +2592,18 @@ async def fetch_music_content(
         is_chinese_query = any(kw in kw_lower for kw in chinese_keywords)
         
         if is_classical:
-            logger.info(f"[智能调度] 识别到古典/纯正乐器意图，优先调度 Musopen: {keyword}")
+            logger.info(f"[智能调度] 识别到古典/纯正乐器意图，优先调度 Musopen (keyword_len={len(keyword or '')})")
             primary_tasks.append(all_crawlers['musopen'].search(keyword, limit))
         
         # 2. Mandarin/pop routing: Chinese-language singers or keywords.
         elif is_chinese_query:
-            logger.info(f"[智能调度] 识别到华语检索意图，优先调度网易云: {keyword}")
+            logger.info(f"[智能调度] 识别到华语检索意图，优先调度网易云 (keyword_len={len(keyword or '')})")
             primary_tasks.append(all_crawlers['netease'].search(keyword, limit, allow_unverified=not verify_audio))
             netease_used = True
 
         # 3. Indie/electronic/lofi routing.
         elif any(kw in kw_lower for kw in ROUTING_INDIE_KEYWORDS):
-            logger.info(f"[智能调度] 识别到独立/电子风格意图，优先调度 Bandcamp/SoundCloud: {keyword}")
+            logger.info(f"[智能调度] 识别到独立/电子风格意图，优先调度 Bandcamp/SoundCloud (keyword_len={len(keyword or '')})")
             expanded_keywords = expand_style_keyword(keyword)
             for exp_kw in expanded_keywords[:2]:
                 primary_tasks.append(all_crawlers['bandcamp'].search(exp_kw, limit))
@@ -2652,7 +2652,7 @@ async def fetch_music_content(
                     await asyncio.gather(*primary_task_objs, return_exceptions=True)
                     raise
                 except Exception as e:
-                    logger.warning(f"[智能调度] 第一梯队某源异常: {e}")
+                    logger.warning(f"[智能调度] 第一梯队某源异常: {type(e).__name__}")
                 
         # -- Build the second tier, with bounded fallback. --
         if not all_results:
@@ -2680,7 +2680,7 @@ async def fetch_music_content(
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.warning(f"[智能调度] QQ 音乐备用源异常: {e}")
+                    logger.warning(f"[智能调度] QQ 音乐备用源异常: {type(e).__name__}")
 
             if not all_results:
                 fallback_tasks = [
@@ -2720,7 +2720,7 @@ async def fetch_music_content(
                         await asyncio.gather(*fallback_task_objs, return_exceptions=True)
                         raise
                     except Exception as e:
-                        logger.warning(f"[智能调度] 兜底源异常: {e}")
+                        logger.warning(f"[智能调度] 兜底源异常: {type(e).__name__}")
 
     elif not all_results and not strict_request:
         # Scenario B: background-music recommendations use concurrent blind selection.
@@ -2835,7 +2835,11 @@ async def fetch_music_content(
             strict_title=strict_title,
         )
         if not matched_results:
-            logger.warning("指定歌曲未找到可靠候选: %s - %s", requested_song, requested_artist)
+            logger.warning(
+                "指定歌曲未找到可靠候选: song_len=%d artist_len=%d",
+                len(requested_song or ""),
+                len(requested_artist or ""),
+            )
             return {
                 'success': False,
                 'error': '未能找到指定歌曲',
@@ -2852,7 +2856,7 @@ async def fetch_music_content(
             strict_title=strict_title,
         )
         if not unique_results:
-            logger.warning("指定歌手未找到可靠候选: %s", requested_artist)
+            logger.warning("指定歌手未找到可靠候选: artist_len=%d", len(requested_artist or ""))
             return {
                 'success': False,
                 'error': '未能找到指定歌手的歌曲',
@@ -2891,7 +2895,11 @@ async def fetch_music_content(
         if matched_item in unique_results:
             unique_results.remove(matched_item)
             unique_results.insert(0, matched_item)
-            logger.info(f"[智能调度] 精确匹配项 '{best_match['real_name']}' 已重排至首位")
+            logger.info(
+                "[智能调度] 精确匹配项已重排至首位 (platform=%s, title_len=%d)",
+                matched_item.get("platform") or matched_item.get("source") or "-",
+                len(str(best_match.get("real_name") or "")),
+            )
     
     # Slice the actual data to deliver early.
     final_results = unique_results[:limit]
@@ -2900,10 +2908,10 @@ async def fetch_music_content(
     diversity_info = music_cache.get_diversity_score(final_results)
     logger.info(f"成功下发 {len(final_results)} 首音乐 (候选池总计 {len(unique_results)} 首)，下发队列多样性评分: {diversity_info['score']}% (风格: {diversity_info['style_notes']}, 独立艺术家: {diversity_info['unique_artists']})")
     
-    # Log only delivered songs, at most the first five to avoid flooding.
+    # Log only delivered platforms and counts without raw song titles/artists.
     display_tracks = final_results[:5]
-    log_items = [f"{t.get('name', '未知')[:15]}-{t.get('artist', '未知')[:10]}" for t in display_tracks]
-    logger.info(f"[音乐日志] 实际下发歌曲: {log_items}")
+    platforms = [str(t.get("platform") or t.get("source") or "unknown") for t in display_tracks]
+    logger.info("[音乐日志] 实际下发歌曲: count=%d platforms=%s", len(final_results), platforms)
     
     # Mark actually returned songs played in cache.
     if not personalized:

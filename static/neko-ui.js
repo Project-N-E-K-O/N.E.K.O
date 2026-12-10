@@ -19,8 +19,14 @@
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
- *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
+ *   NekoUI.playLeave(element, done, options)              收起动效播完再做 done，返回可取消句柄 { cancel, done }
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
+ *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
+ *   NekoUI.clearSwapLeave(target)                         主动清理节点或节点列表上挂起的退场态（nk-swap-leaving / inert）
+ *   NekoUI.smoothSwap(container, mutate, options)         同步改 DOM + 自动高度平滑过渡 + 换内容双主题渐入（防瞬切）
+ *   NekoUI.smoothInlineSize(element, mutate)              状态按钮改文案时若宽度变化，用 WAAPI 平滑展开/缩回（带超时兜底清理）
+ *   NekoUI.revealSwap(target)                             重播单个或一批节点的 .nk-swap-enter 渐入动效
+ *   NekoUI.highlightActionRefs(root)                      给说明文案里引用的按钮名（「…」/“…”/«…»/"…"）套 .nk-action-ref
  *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
  *
  * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
@@ -55,7 +61,8 @@
     // ── 刚刚被点亮 ──────────────────────────────────────────
     // 一个东西被点亮的那一刻（拨开开关、选中一档、勾上一格、切到一个导航项、她身边的圆钮亮起来）动一下：
     // 给元素加 is-just-lit，样式库按主题播各自的动画（晴窗是「漫」：铺过去、从中心漫开、星转四分之一圈；
-    // 星辉是「点」：过曝、金光散开、星迸星芒、小星点散开），播完自己摘掉。见 neko-ui.css 的 8.5 节。
+    // 星辉是「点」：过曝、金光散开、星迸星芒、小星点散开），播完自己摘掉；还没播完它就不亮了的当场摘掉（见下面 watchUnlit）。
+    // 见 neko-ui.css 的 8.5 节。
     // 只在用户操作的那一刻调；程序设值、面板刚打开时不调（不要给已经开着的东西都来一遍）。
     // 元素自己的底得是点亮的（background: var(--nk-lit)）。「减少动效」下什么都不做。
     const FLASH_CLASS = 'is-just-lit';
@@ -64,6 +71,57 @@
     function flash(element) { playMoment(element, FLASH_CLASS); }
     // 用户刚取消的那一刻（勾选格：肉垫抬起来）。规矩和 flash 一样：只在用户操作时调
     function flashOff(element) { playMoment(element, UNFLASH_CLASS); }
+    // 状态中途退出（如试听提前停止）时立刻撤销尚未播完的点亮/取消动效，避免高亮残留在空闲态
+    function cancelFlash(element) {
+        if (!element || !element.classList) return;
+        if (typeof element._nekoFlashDone === 'function') element._nekoFlashDone();
+        element.classList.remove(FLASH_CLASS, UNFLASH_CLASS);
+    }
+    // 只收「点亮」那一下；「取消」那一下（is-just-unlit）照常播完
+    function endLitMoment(element) {
+        if (element && element.classList && element.classList.contains(FLASH_CLASS)) cancelFlash(element);
+    }
+    // 这一页的共用弹窗（static/common_dialogs.js）是不是晴窗 / 星辉的样子：body 上带这两个类之一。
+    // 独立窗口页面带 nk-standalone-page，首页和聊天窗带 nk-dialogs。脚本里只有这一份名单，common_dialogs.js 也问这里；
+    // 样式那边是 neko-ui.css「共用弹窗」一节的 body:is(…)，加页面种类时两处一起改。
+    const STELLAR_DIALOG_BODY_CLASSES = ['nk-standalone-page', 'nk-dialogs'];
+    function usesStellarDialogs() {
+        const classList = typeof document !== 'undefined' && document.body ? document.body.classList : null;
+        if (!classList || typeof classList.contains !== 'function') return false;
+        return STELLAR_DIALOG_BODY_CLASSES.some((name) => classList.contains(name));
+    }
+    // 「刚刚被点亮」只对还亮着的东西有意义。这一下还没播完它就不亮了（同组的另一颗被选中、导航切到别的分区、开关又被拨回去），
+    // 这一下当场结束：不然类名还挂着，点亮的底照画（晴窗里还接着往右铺），字色却已经是没选中的，等动画播完底色才一下子没了。
+    // 亮不亮看它自己身上的标记：原生勾选框、单选看 checked；别的看下面这几个属性和类名。
+    // 插件管理页的 frontend/plugin-manager/src/motion/nkFlash.ts 有一份一样的，两边一起改
+    const LIT_ATTRIBUTES = ['aria-pressed', 'aria-selected', 'aria-current', 'aria-checked'];
+    const LIT_CLASSES = ['active', 'is-active', 'is-checked'];
+    function isLitNow(node) {
+        if (node.matches('input[type="checkbox"], input[type="radio"]')) return node.checked;
+        return LIT_ATTRIBUTES.some((name) => {
+            const value = node.getAttribute(name);
+            return value !== null && value !== 'false';
+        }) || LIT_CLASSES.some((name) => node.classList.contains(name));
+    }
+    // 看着 node：亮过之后又不亮了，就调 end。开始时还没亮的（框架下一拍才把选中画上去）等它亮起来再算；
+    // 一直不亮的（主按钮这类没有选中状态的）什么都不做。返回停止看的函数
+    function watchUnlit(node, end) {
+        if (typeof MutationObserver !== 'function') return () => {};
+        let seenLit = isLitNow(node);
+        const check = () => {
+            if (isLitNow(node)) seenLit = true;
+            else if (seenLit) end();
+        };
+        const observer = new MutationObserver(check);
+        observer.observe(node, { attributes: true, attributeFilter: ['class'].concat(LIT_ATTRIBUTES) });
+        // checked 不是属性，上面看不到；单选被同组另一个顶掉时自己连 change 都不发，所以在整页上听
+        const doc = node.matches('input') ? node.ownerDocument : null;
+        if (doc) doc.addEventListener('change', check, true);
+        return () => {
+            observer.disconnect();
+            if (doc) doc.removeEventListener('change', check, true);
+        };
+    }
     function playMoment(element, className) {
         if (!element || !element.classList || !element.isConnected) return;
         if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -73,15 +131,19 @@
         element.classList.add(className);
         let timer = 0;
         let finished = false;
+        let unwatch = null;
         const done = () => {
             if (finished) return;
             finished = true;
             clearTimeout(timer);
+            if (unwatch) unwatch();
             element.classList.remove(className);
             if (element._nekoFlashDone === done) element._nekoFlashDone = null;
         };
         timer = setTimeout(done, FLASH_TIMEOUT);
         element._nekoFlashDone = done;
+        // 只管「点亮」这一下；「取消」那一下（is-just-unlit，勾选格的肉垫抬起来）本来就是在不亮的时候播的
+        if (className === FLASH_CLASS) unwatch = watchUnlit(element, done);
         // 这一下里有好几个动画（元素自己的、星和小星点在伪元素上的），时长各不相同，而且跟着主题变：
         // 等它们全部播完再摘类名。不会结束的（呼吸那一类）不等
         if (typeof element.getAnimations === 'function') {
@@ -103,6 +165,144 @@
         }
     }
 
+    // 等待刚刚触发的点亮动效（is-just-lit，如晴窗 nk-wash / 星辉 nk-flare）亮起来再执行离场、切页或弹窗关闭，
+    // 默认上限跟随当前主题的基础节奏变量 --nk-t-base（晴窗 360ms、星辉 150ms），避免按钮刚点下去就被瞬切也避免久等；
+    // 「减少动效」或当前未播动效时立刻返回。
+    function parseCssMsList(raw) {
+        return String(raw || '').split(',').map((part) => {
+            const trimmed = part.trim();
+            const value = parseFloat(trimmed);
+            if (!Number.isFinite(value)) return 0;
+            return /ms$/i.test(trimmed) ? value : value * 1000;
+        });
+    }
+
+    function parseCssMs(raw, fallback) {
+        const max = parseCssMsList(raw).reduce((acc, cur) => Math.max(acc, cur), 0);
+        return max > 0 ? max : fallback;
+    }
+
+    function computeTransitionTimeoutMs(style, targetProperty) {
+        if (!style) return 0;
+        const durations = parseCssMsList(style.transitionDuration);
+        const delays = parseCssMsList(style.transitionDelay);
+        const props = String(style.transitionProperty || '')
+            .split(',')
+            .map((part) => part.trim().toLowerCase())
+            .filter(Boolean);
+        const wanted = targetProperty ? String(targetProperty).trim().toLowerCase() : '';
+        if (props.length > 0) {
+            if (wanted) {
+                let matchedIndex = -1;
+                for (let index = 0; index < props.length; index += 1) {
+                    if (props[index] === wanted || props[index] === 'all') {
+                        matchedIndex = index;
+                    }
+                }
+                if (matchedIndex === -1) return 0;
+                const dur = durations[matchedIndex % durations.length] || 0;
+                const del = delays[matchedIndex % delays.length] || 0;
+                return dur > 0 || del > 0 ? Math.max(0, dur + del) : 0;
+            }
+            let longest = 0;
+            for (let index = 0; index < props.length; index += 1) {
+                if (props[index] === 'none') continue;
+                const dur = durations[index % durations.length] || 0;
+                const del = delays[index % delays.length] || 0;
+                if (dur > 0 || del > 0) {
+                    longest = Math.max(longest, Math.max(0, dur + del));
+                }
+            }
+            return longest;
+        }
+        return durations.reduce((most, dur, index) => {
+            const del = delays[index % delays.length] || 0;
+            return dur > 0 || del > 0 ? Math.max(most, Math.max(0, dur + del)) : most;
+        }, 0);
+    }
+
+    function readBaseDurationMs(element, fallback) {
+        const targets = [element, typeof document !== 'undefined' ? document.documentElement : null];
+        for (let index = 0; index < targets.length; index += 1) {
+            const target = targets[index];
+            if (!target || typeof window.getComputedStyle !== 'function') continue;
+            try {
+                const ms = parseCssMs(window.getComputedStyle(target).getPropertyValue('--nk-t-base'), 0);
+                if (ms > 0) return ms;
+            } catch (_) {}
+        }
+        return fallback;
+    }
+
+    function waitFlash(element, options) {
+        if (!element || !element.isConnected || prefersReducedMotion()) return Promise.resolve();
+        if (!element.classList || !element.classList.contains(FLASH_CLASS)) return Promise.resolve();
+        const opts = typeof options === 'number' ? { maxMs: options } : (options || {});
+        let maxWait = Number(opts.maxMs);
+        if (!Number.isFinite(maxWait) || maxWait <= 0) {
+            maxWait = readBaseDurationMs(element, 360);
+        }
+        maxWait = Math.max(0, Math.min(maxWait, 900));
+        let own = [];
+        if (typeof element.getAnimations === 'function') {
+            try {
+                own = element.getAnimations({ subtree: false }).filter((animation) => {
+                    const effect = animation.effect;
+                    if (!effect || effect.target !== element || effect.pseudoElement) return false;
+                    const timing = typeof effect.getComputedTiming === 'function' ? effect.getComputedTiming() : null;
+                    return !!timing && Number.isFinite(timing.endTime);
+                });
+            } catch (_) { own = []; }
+            if (!own.length) return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(finish, maxWait);
+            if (own.length) {
+                Promise.all(own.map((animation) => animation.finished.catch(() => {}))).then(finish);
+            }
+        });
+    }
+
+    // 等待元素自身的 CSS transition（如切换内容前的退场淡出）结束，带时长兜底；「减少动效」或时长为 0 时立刻返回。
+    function waitTransition(element, options) {
+        if (!element || !element.isConnected || prefersReducedMotion()) return Promise.resolve();
+        const opts = options || {};
+        let durationMs = Number(opts.fallbackMs);
+        if (!Number.isFinite(durationMs) || durationMs <= 0) {
+            try {
+                const style = getComputedStyle(element);
+                durationMs = computeTransitionTimeoutMs(style, opts.property);
+            } catch (_) { durationMs = 0; }
+        }
+        if (durationMs <= 1) return Promise.resolve();
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                element.removeEventListener('transitionend', onEnd);
+                element.removeEventListener('transitioncancel', onEnd);
+                resolve();
+            };
+            const onEnd = (event) => {
+                if (event.target !== element) return;
+                if (opts.property && event.propertyName !== opts.property) return;
+                finish();
+            };
+            element.addEventListener('transitionend', onEnd);
+            element.addEventListener('transitioncancel', onEnd);
+            const timer = setTimeout(finish, durationMs + 50);
+        });
+    }
+
     // 旧开关和旧勾选格（她身边面板里的「主动搭话」「看屏幕」、设置里的话题格和进阶里的旧开关项）是旧代码建的，
     // 不是工厂建的，没有地方替它们调 flash。在这里统一看着：用户点了一下，点之前它关着、点之后开了，就给它来一下。
     // 程序改它们的状态不会走到这里。工厂建的开关、勾选格在各自的 change 里调，不归这里管。
@@ -110,10 +310,37 @@
     const legacyMark = (host) => host.querySelector('.nk-switch-shim') || (host.matches('.nk-topic, .nk-check[role="switch"]') ? host.querySelector('.nk-pawmark') : null);
     const legacyIsOn = (host, mark) => mark.getAttribute('aria-checked') === 'true' || host.getAttribute('aria-checked') === 'true'
         || (host.matches('.nk-topic') && !!host.querySelector('input:checked'));
+    const segButtonIsActive = (btn) => btn.getAttribute('aria-pressed') === 'true'
+        || btn.getAttribute('aria-selected') === 'true'
+        || btn.classList.contains('active');
     if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('click', (event) => {
             const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
-            const host = target ? target.closest(LEGACY_HOSTS) : null;
+            if (!target) return;
+
+            // 全局点亮态按钮与分段切换动效：只对原版规范中「点亮态」控件（主按钮、星角、分段选中项）
+            // 触发 NekoUI.flash（晴窗 nk-wash+转星 / 星辉 nk-flare+迸星芒+星点）；非主按钮按原版走纯缩放按压。
+            const segBtn = target.closest('.nk-seg > button');
+            if (segBtn && !segBtn.disabled && !segBtn.classList.contains('disabled')) {
+                const wasActive = segButtonIsActive(segBtn);
+                const verifySeg = () => {
+                    if (!segBtn.isConnected) return;
+                    if (!wasActive && segButtonIsActive(segBtn)) flash(segBtn);
+                };
+                if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(verifySeg));
+                else setTimeout(verifySeg, 40);
+            } else {
+                // 共用弹窗（common_dialogs.js）的主按钮：只有弹窗是晴窗 / 星辉样子的页面才点亮
+                const primarySelector = usesStellarDialogs()
+                    ? '.nk-btn--primary, .nk-starcorner, .modal-btn-primary'
+                    : '.nk-btn--primary, .nk-starcorner';
+                const btn = target.closest(primarySelector);
+                if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+                    flash(btn);
+                }
+            }
+
+            const host = target.closest(LEGACY_HOSTS);
             const mark = host ? legacyMark(host) : null;
             if (!mark) return;
             const wasOn = legacyIsOn(host, mark);
@@ -152,8 +379,12 @@
         return {
             element: input,
             input,
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成关的时候点亮那一下要当场收掉：
+            // checked 变了既不改属性也不发 change，样式库自己看不到
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(input);
+            },
             setDisabled(disabled) { input.disabled = !!disabled; }
         };
     }
@@ -207,8 +438,12 @@
             input,
             title,
             hint,   // 没给说明时是 null
-            // 程序改值：不触发 onChange（那是给用户操作用的）
-            setChecked(value) { input.checked = !!value; },
+            // 程序改值：不触发 onChange（那是给用户操作用的）。改成没勾的时候爪印踩下去那一下当场收掉（同开关）；
+            // 用户刚取消、肉垫正在抬起来的那一下不动（保存后再同步一次状态是常见写法）
+            setChecked(value) {
+                input.checked = !!value;
+                if (!input.checked) endLitMoment(mark);
+            },
             setDisabled
         };
     }
@@ -234,6 +469,114 @@
                 if (hint.offsetHeight > 0 && Number.isFinite(line) && line > 0) wide = hint.offsetHeight > line * 1.5;
             }
             cell.classList.toggle('nk-check--wide', wide);
+        });
+    }
+
+    // 同张卡片里的几行档位（.nk-setrow--track .nk-track）：按当前语言实际渲染宽度同步步距（--nk-track-step）和末档右距（--nk-track-end）。
+    // 这样不管哪一种语言的译文长短不同：
+    //   1. 末档常见短语（如英文 Breathing orb、西文 Esfera respirante）不会被卡死在 64px 硬折成两行；
+    //   2. 同一张卡里各行档位共用同一列步距和末档位置，最右圆点及向左对应的各列圆点（含二选一的左星）严丝合缝竖向对齐；
+    //   3. 遇到极长多词译文（如俄文 Без ограничений (VSync)）时按上限封顶，自然折成居中两行而不撑爆卡片。
+    const TRACK_MIN_STEP = 64;
+    const TRACK_MIN_END = 32;
+    const TRACK_MAX_END = 64;
+    const TRACK_PAD = 16;
+    const TRACK_SAFETY = 2;
+    function fitTracks(scope) {
+        if (!scope || !document.body) return;
+        const cards = new Set();
+        if (scope.classList && scope.classList.contains('nk-groupcard')) {
+            cards.add(scope);
+        } else {
+            const enclosing = typeof scope.closest === 'function' ? scope.closest('.nk-groupcard') : null;
+            if (enclosing) cards.add(enclosing);
+            if (typeof scope.querySelectorAll === 'function') {
+                scope.querySelectorAll('.nk-groupcard').forEach((card) => cards.add(card));
+            }
+        }
+        cards.forEach((card) => {
+            if (!card.isConnected || card.getClientRects().length === 0) return;
+            const visible = [];
+            card.querySelectorAll('.nk-setrow--track .nk-track').forEach((track) => {
+                const row = track.closest('.nk-setrow--track');
+                if (!row || track.getClientRects().length === 0 || row.getClientRects().length === 0) return;
+                const stops = Array.from(track.querySelectorAll(':scope > button')).filter((btn) => btn.getClientRects().length > 0);
+                if (stops.length < 2) return;
+                const ctl = track.closest('.nk-setrow__ctl');
+                const rowStyle = getComputedStyle(row);
+                const rowPadX = (parseFloat(rowStyle.paddingLeft) || 0) + (parseFloat(rowStyle.paddingRight) || 0);
+                let availW = Math.floor(row.clientWidth - rowPadX);
+                if (ctl) {
+                    const val = ctl.querySelector(':scope > .nk-setrow__value');
+                    if (val && val.getClientRects().length > 0) {
+                        availW -= Math.ceil(val.getBoundingClientRect().width) + 12;
+                    }
+                }
+                if (availW <= 0) return;
+                visible.push({ track, row, stops, availW });
+            });
+            if (!visible.length) return;
+
+            const probe = document.createElement('span');
+            probe.setAttribute('aria-hidden', 'true');
+            probe.style.cssText = 'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;margin:0;padding:0;border:0;box-sizing:border-box;font-weight:500;';
+            card.appendChild(probe);
+            const measured = [];
+            try {
+                visible.forEach((entry) => {
+                    const style = getComputedStyle(entry.stops[0]);
+                    probe.style.fontFamily = style.fontFamily;
+                    probe.style.fontSize = style.fontSize;
+                    probe.style.fontStyle = style.fontStyle;
+                    probe.style.lineHeight = style.lineHeight;
+                    probe.style.letterSpacing = style.letterSpacing;
+                    const single = [];
+                    const min = [];
+                    entry.stops.forEach((stop) => {
+                        const label = stop.querySelector('span') || stop;
+                        const text = (label.textContent || '').trim();
+                        probe.textContent = text;
+                        probe.style.whiteSpace = 'nowrap';
+                        probe.style.width = 'max-content';
+                        single.push(probe.getBoundingClientRect().width);
+                        probe.style.whiteSpace = 'normal';
+                        probe.style.width = 'min-content';
+                        min.push(probe.getBoundingClientRect().width);
+                    });
+                    measured.push({ track: entry.track, n: entry.stops.length, availW: entry.availW, single, min });
+                });
+            } finally {
+                probe.remove();
+            }
+
+            let cardEnd = TRACK_MIN_END;
+            let cardStep = TRACK_MIN_STEP;
+            const maxLabelCap = TRACK_MAX_END * 2 + TRACK_PAD;
+            measured.forEach((item) => {
+                const last = item.n - 1;
+                const needEnd = Math.min(TRACK_MAX_END, Math.max(TRACK_MIN_END, Math.ceil((item.single[last] + TRACK_SAFETY) / 2)));
+                if (needEnd > cardEnd) cardEnd = needEnd;
+                for (let i = 0; i < item.n; i += 1) {
+                    const minCol = Math.ceil(item.min[i] + TRACK_PAD + TRACK_SAFETY);
+                    const fullCol = Math.ceil(item.single[i] + TRACK_PAD + TRACK_SAFETY);
+                    const needCol = i === last
+                        ? Math.max(minCol, needEnd * 2)
+                        : Math.min(fullCol, Math.max(minCol, maxLabelCap));
+                    if (needCol > cardStep) cardStep = needCol;
+                }
+            });
+            if (cardStep < cardEnd * 2) cardStep = cardEnd * 2;
+            const maxAffordable = Math.min(...measured.map((item) => Math.floor(item.availW / item.n)));
+            if (maxAffordable > 0 && cardStep > maxAffordable) {
+                cardStep = maxAffordable;
+                cardEnd = Math.min(cardEnd, Math.floor(cardStep / 2));
+                if (cardStep >= TRACK_MIN_STEP && cardEnd < TRACK_MIN_END) cardEnd = TRACK_MIN_END;
+            }
+            measured.forEach((item) => {
+                item.track.style.setProperty('--nk-track-step', `${cardStep}px`);
+                item.track.style.setProperty('--nk-track-end', `${cardEnd}px`);
+                item.track.setAttribute('data-nk-fitted', 'true');
+            });
         });
     }
 
@@ -1010,45 +1353,115 @@
     }
 
     // 给元素加上离场的类，播完（或超时兜底）后调 done，done 只会被调一次。
+    // 返回可取消句柄 { cancel, done }：cancel() 会取消兜底定时与事件监听、移除离场类并阻止 done 回调；
+    // done 是 Promise（正常播完 resolve(true)，被取消 resolve(false)）。兼容忽略返回值或只传回调的旧用法。
     // options.className：离场用的类，默认 nk-surface-leave；options.timeout：兜底毫秒数。
     function playLeave(element, done, options) {
-        const opts = options || {};
-        let finished = false;
-        const finish = () => {
-            if (finished) return;
-            finished = true;
+        const callback = typeof done === 'function' ? done : null;
+        const opts = (typeof done === 'object' && done !== null && !options) ? done : (options || {});
+        const leaveClass = opts.className || 'nk-surface-leave';
+        let settled = false;
+        let timer = 0;
+        let expectedNames = [];
+        let trackedAnimations = [];
+        let resolveDone = null;
+        const donePromise = new Promise((resolve) => { resolveDone = resolve; });
+
+        const cleanupListeners = () => {
+            clearTimeout(timer);
             if (element) {
                 element.removeEventListener('animationend', onEnd);
                 element.removeEventListener('animationcancel', onEnd);
+                if (element._nekoLeaveCancel === cancel) element._nekoLeaveCancel = null;
             }
-            if (typeof done === 'function') done();
         };
-        const onEnd = (event) => { if (event.target === element) finish(); };
-        if (!element || !element.isConnected || prefersReducedMotion()) {
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            try {
+                if (callback) callback();
+            } finally {
+                resolveDone(true);
+            }
+        };
+        const cancel = () => {
+            if (settled) return;
+            settled = true;
+            cleanupListeners();
+            if (element && element.classList) {
+                element.classList.remove(leaveClass);
+            }
+            resolveDone(false);
+        };
+        const onEnd = (event) => {
+            if (event.target !== element) return;
+            if (expectedNames.length > 0 && event.animationName && !expectedNames.includes(event.animationName)) return;
+            if (event.type === 'animationcancel' && trackedAnimations.length > 0) {
+                const matching = event.animationName
+                    ? trackedAnimations.filter((anim) => anim.animationName === event.animationName)
+                    : trackedAnimations;
+                const stillActive = matching.some((anim) => anim.playState !== 'idle' && anim.playState !== 'finished');
+                if (stillActive) return;
+            }
             finish();
-            return;
+        };
+        if (!element || !element.isConnected || prefersReducedMotion()) {
+            if (element && typeof element._nekoLeaveCancel === 'function') {
+                element._nekoLeaveCancel();
+            }
+            finish();
+            return { cancel: () => {}, done: donePromise };
         }
-        element.classList.add(opts.className || 'nk-surface-leave');
+        if (typeof element._nekoLeaveCancel === 'function') {
+            element._nekoLeaveCancel();
+            void element.offsetWidth;
+        }
+        element._nekoLeaveCancel = cancel;
+        element.classList.add(leaveClass);
+        let own = null;
+        try {
+            own = window.getComputedStyle(element);
+            expectedNames = String(own.animationName || '')
+                .split(',')
+                .map((part) => part.trim())
+                .filter((part) => part && part !== 'none');
+        } catch (_) {
+            own = null;
+            expectedNames = [];
+        }
+        if (typeof element.getAnimations === 'function' && expectedNames.length > 0) {
+            try {
+                trackedAnimations = element.getAnimations({ subtree: false }).filter((animation) => {
+                    const effect = animation.effect;
+                    if (!effect || effect.target !== element || effect.pseudoElement) return false;
+                    return expectedNames.includes(animation.animationName);
+                });
+            } catch (_) {
+                trackedAnimations = [];
+            }
+        }
+        if (trackedAnimations.length > 0) {
+            Promise.all(trackedAnimations.map((animation) => animation.finished.catch(() => {}))).then(() => {
+                if (!settled) finish();
+            });
+        }
         element.addEventListener('animationend', onEnd);
         element.addEventListener('animationcancel', onEnd);
         // 兜底的定时器按这个元素收起动效实际的时长算（时长是主题变量，晴窗比星辉慢得多；原来写死 280 毫秒，
         // 晴窗的收起要 360 毫秒，播到一多半就被它掐掉了）。读不出来时照旧 280
         let wait = opts.timeout || 0;
         if (!wait) {
-            const seconds = (text) => String(text || '').split(',').map((part) => {
-                const value = parseFloat(part);
-                if (!Number.isFinite(value)) return 0;
-                return /ms\s*$/.test(part.trim()) ? value : value * 1000;
-            });
             try {
-                const own = window.getComputedStyle(element);
-                const durations = seconds(own.animationDuration);
-                const delays = seconds(own.animationDelay);
-                const longest = durations.reduce((most, duration, index) => Math.max(most, duration + (delays[index % delays.length] || 0)), 0);
+                const style = own || window.getComputedStyle(element);
+                const durations = parseCssMsList(style.animationDuration);
+                const delays = parseCssMsList(style.animationDelay);
+                const longest = durations.reduce((most, duration, index) => Math.max(most, Math.max(0, duration + (delays[index % delays.length] || 0))), 0);
                 wait = longest > 0 ? longest + 80 : 280;
             } catch (_) { wait = 280; }
         }
-        setTimeout(finish, wait);
+        timer = setTimeout(finish, wait);
+        return { cancel, done: donePromise };
     }
 
     // 旧代码里有些弹层是直接从页面上摘掉的，后面还跟着一串依赖「已经摘掉」的逻辑，不好改成等动效。
@@ -1081,6 +1494,294 @@
         document.body.appendChild(ghost);
         playLeave(ghost, () => ghost.remove());
         return ghost;
+    }
+
+    // 异步刷新列表或切换容器子视图时的通用防瞬切三件套：
+    // 1. beginSwapLeave(target)：先淡出旧内容并设 inert（与网络请求并行，减少动效/无连接时返回 null 零开销）；
+    // 2. revealSwap(target)：清理旧退场态并重播双主题 .nk-swap-enter（晴窗轻浮漫入、星辉零位移原位显影）；
+    // 3. smoothSwap(container, mutate, options)：同步量高 -> 同步执行 mutate() -> 平滑容器高度 -> 播新内容渐入。
+    function clearSwapLeave(node) {
+        if (!node) return;
+        if (typeof node.length === 'number' && !node.nodeType) {
+            Array.from(node).forEach(clearSwapLeave);
+            return;
+        }
+        if (typeof node._nekoSwapLeaveCancel === 'function') {
+            node._nekoSwapLeaveCancel();
+        } else {
+            if (node.classList) node.classList.remove('nk-swap-leaving');
+            if (node._nekoSwapLeaveWasInert !== undefined) {
+                node.inert = node._nekoSwapLeaveWasInert;
+                delete node._nekoSwapLeaveWasInert;
+            }
+        }
+    }
+
+    function clearSwapLeaveTree(root) {
+        if (!root) return;
+        clearSwapLeave(root);
+        if (typeof root.querySelectorAll === 'function') {
+            root.querySelectorAll('.nk-swap-leaving').forEach(clearSwapLeave);
+        }
+    }
+
+    function beginSwapLeave(target) {
+        if (!target || !target.isConnected || !target.classList || prefersReducedMotion()) return null;
+        if (typeof target._nekoSwapDone === 'function') target._nekoSwapDone();
+        if (target._nekoSwapLeaveWasInert === undefined) {
+            target._nekoSwapLeaveWasInert = Boolean(target.inert);
+        }
+        const alreadyLeaving = target.classList.contains('nk-swap-leaving');
+        target.inert = true;
+        target.classList.add('nk-swap-leaving');
+        const cancel = () => {
+            if (target._nekoSwapLeaveCancel !== cancel) return;
+            target._nekoSwapLeaveCancel = null;
+            target.classList.remove('nk-swap-leaving');
+            if (target._nekoSwapLeaveWasInert !== undefined) {
+                target.inert = target._nekoSwapLeaveWasInert;
+                delete target._nekoSwapLeaveWasInert;
+            }
+        };
+        target._nekoSwapLeaveCancel = cancel;
+        let alreadyFaded = false;
+        if (alreadyLeaving && typeof window.getComputedStyle === 'function') {
+            try { alreadyFaded = parseFloat(window.getComputedStyle(target).opacity) <= 0.05; }
+            catch (_) {}
+        }
+        const done = alreadyFaded ? Promise.resolve() : waitTransition(target, { property: 'opacity' });
+        return { done, cancel };
+    }
+
+    function revealSwap(target) {
+        if (!target) return;
+        const nodes = (typeof target.length === 'number' && !target.nodeType)
+            ? Array.from(target)
+            : [target];
+        const live = nodes.filter((node) => node && node.nodeType === 1 && node.isConnected && node.classList);
+        if (!live.length) return;
+        live.forEach((node) => {
+            clearSwapLeave(node);
+            if (typeof node._nekoSwapDone === 'function') node._nekoSwapDone();
+            node.classList.remove('nk-swap-enter');
+        });
+        if (prefersReducedMotion()) return;
+        // 单次强制重排让同批次所有节点同步从首帧重播，不产生逐节点 layout thrashing
+        void live[0].offsetWidth;
+        live.forEach((node) => {
+            node.classList.add('nk-swap-enter');
+            let pendingNames = new Set();
+            let fallbackMs = 0;
+            try {
+                const style = window.getComputedStyle(node);
+                String(style.animationName || '')
+                    .split(',')
+                    .map((part) => part.trim())
+                    .filter((part) => part && part !== 'none')
+                    .forEach((name) => pendingNames.add(name));
+                fallbackMs = parseCssMs(style.animationDuration, 0);
+            } catch (_) {
+                pendingNames = new Set();
+            }
+            if (!pendingNames.size || fallbackMs <= 1) {
+                node.classList.remove('nk-swap-enter');
+                return;
+            }
+            let finished = false;
+            let timer = 0;
+            const done = () => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                node.removeEventListener('animationend', onEnd);
+                node.removeEventListener('animationcancel', onEnd);
+                node.classList.remove('nk-swap-enter');
+                if (node._nekoSwapDone === done) node._nekoSwapDone = null;
+            };
+            const onEnd = (event) => {
+                if (event.target !== node) return;
+                if (pendingNames.size > 0 && event.animationName) {
+                    pendingNames.delete(event.animationName);
+                    if (pendingNames.size > 0) return;
+                }
+                done();
+            };
+            node.addEventListener('animationend', onEnd);
+            node.addEventListener('animationcancel', onEnd);
+            timer = setTimeout(done, fallbackMs + 80);
+            node._nekoSwapDone = done;
+        });
+    }
+
+    function animateContainerHeight(node, fromHeight, toHeight) {
+        if (!node || !node.isConnected) return;
+        if (Math.abs(toHeight - fromHeight) <= 1 || (fromHeight <= 0 && toHeight <= 0)) return;
+        const prevHeight = node.style.height;
+        const prevBoxSizing = node.style.boxSizing;
+        const prevOverflow = node.style.overflow;
+        const prevTransition = node.style.transition;
+        let durationMs = 360;
+        try {
+            durationMs = parseCssMs(window.getComputedStyle(node).getPropertyValue('--nk-t-base'), 360);
+        } catch (_) {}
+        node.style.transition = 'none';
+        node.style.boxSizing = 'border-box';
+        node.style.height = `${fromHeight}px`;
+        node.style.overflow = 'hidden';
+        void node.offsetHeight;
+        node.style.transition = `height var(--nk-t-base, ${durationMs}ms) var(--nk-ease, ease)`;
+        node.style.height = `${toHeight}px`;
+
+        let finished = false;
+        let timer = 0;
+        const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            node.removeEventListener('transitionend', onEnd);
+            node.style.height = prevHeight;
+            node.style.boxSizing = prevBoxSizing;
+            node.style.overflow = prevOverflow;
+            node.style.transition = prevTransition;
+            if (node._nekoHeightDone === cleanup) node._nekoHeightDone = null;
+        };
+        const onEnd = (event) => {
+            if (event.target !== node || event.propertyName !== 'height') return;
+            cleanup();
+        };
+        node.addEventListener('transitionend', onEnd);
+        timer = setTimeout(cleanup, durationMs + 80);
+        node._nekoHeightDone = cleanup;
+    }
+
+    function smoothSwap(container, mutate, options) {
+        const opts = options || {};
+        const runMutate = typeof mutate === 'function' ? mutate : null;
+        const resolveContent = () => (
+            typeof opts.content === 'function'
+                ? opts.content()
+                : (opts.content !== undefined ? opts.content : container)
+        );
+        if (!container || !container.isConnected || typeof container.getBoundingClientRect !== 'function' || prefersReducedMotion()) {
+            clearSwapLeaveTree(container);
+            if (runMutate) runMutate();
+            if (opts.content !== null) {
+                const rawTarget = resolveContent();
+                if (rawTarget) {
+                    const list = (typeof rawTarget.length === 'number' && !rawTarget.nodeType) ? Array.from(rawTarget) : [rawTarget];
+                    list.forEach(clearSwapLeave);
+                }
+            }
+            return;
+        }
+
+        const animateHeight = opts.animateHeight !== false;
+        let fromHeight = 0;
+        const activeAncestors = [];
+        if (animateHeight) {
+            fromHeight = container.getBoundingClientRect().height;
+            if (typeof container._nekoHeightDone === 'function') container._nekoHeightDone();
+            // 若外层容器正在播高度补间，一并记录其当前帧高度并释放锁高，避免内层展开被外层临时 overflow: hidden 裁切
+            let parent = container.parentElement;
+            while (parent && parent !== document.body && parent !== document.documentElement) {
+                if (typeof parent._nekoHeightDone === 'function') {
+                    activeAncestors.push({ node: parent, fromHeight: parent.getBoundingClientRect().height });
+                    parent._nekoHeightDone();
+                }
+                parent = parent.parentElement;
+            }
+        }
+
+        clearSwapLeaveTree(container);
+        if (runMutate) runMutate();
+
+        if (animateHeight && container.isConnected) {
+            const toHeight = container.getBoundingClientRect().height;
+            const ancestorTargets = activeAncestors.map((item) => ({
+                node: item.node,
+                fromHeight: item.fromHeight,
+                toHeight: item.node.isConnected ? item.node.getBoundingClientRect().height : item.fromHeight
+            }));
+            animateContainerHeight(container, fromHeight, toHeight);
+            ancestorTargets.forEach((item) => animateContainerHeight(item.node, item.fromHeight, item.toHeight));
+        }
+
+        if (opts.content !== null) {
+            const rawTarget = resolveContent();
+            if (rawTarget) {
+                if (opts.animateContent !== false) revealSwap(rawTarget);
+                else {
+                    const list = (typeof rawTarget.length === 'number' && !rawTarget.nodeType) ? Array.from(rawTarget) : [rawTarget];
+                    list.forEach(clearSwapLeave);
+                }
+            }
+        }
+    }
+
+    // 状态按钮文案变更时（如多语言下「预览」<->「Reproduciendo vista previa」），若宽度确实变化，
+    // 通过 WAAPI 从旧实测宽度平滑过渡到新自然宽度，不占用 style.transition，绝不与 .is-just-lit 冲突。
+    function smoothInlineSize(element, mutate) {
+        const runMutate = typeof mutate === 'function' ? mutate : null;
+        if (
+            !element
+            || !element.isConnected
+            || typeof element.getBoundingClientRect !== 'function'
+            || typeof element.animate !== 'function'
+            || prefersReducedMotion()
+        ) {
+            if (element && typeof element._nekoInlineSizeDone === 'function') element._nekoInlineSizeDone();
+            if (runMutate) runMutate();
+            return;
+        }
+        const fromWidth = element.getBoundingClientRect().width;
+        if (typeof element._nekoInlineSizeDone === 'function') element._nekoInlineSizeDone();
+        if (runMutate) runMutate();
+        if (!element.isConnected) return;
+        const toWidth = element.getBoundingClientRect().width;
+        if (Math.abs(toWidth - fromWidth) <= 1 || (fromWidth <= 0 && toWidth <= 0)) return;
+        let durationMs = 360;
+        let easing = 'cubic-bezier(.45, .05, .25, 1)';
+        try {
+            const style = window.getComputedStyle(element);
+            durationMs = parseCssMs(style.getPropertyValue('--nk-t-base'), 360);
+            const rawEase = String(style.getPropertyValue('--nk-ease') || '').trim();
+            if (rawEase) easing = rawEase;
+        } catch (_) {}
+        const prevOverflow = element.style.overflow;
+        const prevBoxSizing = element.style.boxSizing;
+        const prevWidth = element.style.width;
+        element.style.boxSizing = 'border-box';
+        element.style.overflow = 'hidden';
+        let anim = null;
+        let timer = 0;
+        let finished = false;
+        const cleanup = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            if (anim) {
+                anim.onfinish = null;
+                anim.oncancel = null;
+                try { anim.cancel(); } catch (_) {}
+                anim = null;
+            }
+            element.style.overflow = prevOverflow;
+            element.style.boxSizing = prevBoxSizing;
+            element.style.width = prevWidth;
+            if (element._nekoInlineSizeDone === cleanup) element._nekoInlineSizeDone = null;
+        };
+        element._nekoInlineSizeDone = cleanup;
+        timer = setTimeout(cleanup, durationMs + 120);
+        try {
+            anim = element.animate(
+                [{ width: `${fromWidth}px` }, { width: `${toWidth}px` }],
+                { duration: durationMs, easing }
+            );
+            anim.onfinish = cleanup;
+            anim.oncancel = cleanup;
+        } catch (_) {
+            cleanup();
+        }
     }
 
     // ── 输入框 ──────────────────────────────────────────────
@@ -1184,6 +1885,61 @@
         };
     }
 
+    // ── 多行输入框 ──────────────────────────────────────────
+    // 要用户写一段话的地方（自我介绍、备注）。就是一个带 nk-textarea 的 <textarea>：和单行输入框同一种描边、圆角和聚焦光圈，
+    // 没有浏览器自带的拖动把手，高度跟着内容走（最少四行），写多了在框里滚动。现成的 <textarea> 直接加 nk-textarea 这个类也行。
+    // rows：不认「高度跟内容走」的旧内核按它定高，默认 4。maxLength、placeholder、ariaLabel 的写法同单行输入框。
+    // onInput(value)：每敲一下；onCommit(value)：光标离开时，值和上次交出去的不一样才调。回车是换行，不交值。
+    // 返回 { element, input, getValue, setValue, setInvalid, setDisabled }；element 和 input 是同一个节点；程序改值不触发回调。
+    function createTextArea(options) {
+        const opts = options || {};
+        const input = document.createElement('textarea');
+        input.className = 'nk-textarea';
+        addClasses(input, opts.className);
+        input.rows = Number.isFinite(opts.rows) && opts.rows > 0 ? opts.rows : 4;
+        input.spellcheck = false;
+        if (opts.id) input.id = opts.id;
+        if (opts.maxLength) input.maxLength = opts.maxLength;
+        const placeholder = translate(opts.placeholderKey, opts.placeholder);
+        if (placeholder) input.placeholder = placeholder;
+        if (opts.placeholderKey) input.setAttribute('data-i18n-placeholder', opts.placeholderKey);
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) input.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) input.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+
+        const read = () => input.value;
+        const write = (value) => {
+            input.value = value === null || value === undefined ? '' : String(value);
+        };
+        write(opts.value);
+        let committed = read();
+        input.addEventListener('input', () => {
+            if (typeof opts.onInput === 'function') opts.onInput(read(), input);
+        });
+        input.addEventListener('blur', () => {
+            const value = read();
+            if (value === committed) return;
+            committed = value;
+            if (typeof opts.onCommit === 'function') opts.onCommit(value, input);
+        });
+
+        const setInvalid = (invalid) => {
+            input.classList.toggle('is-error', !!invalid);
+            if (invalid) input.setAttribute('aria-invalid', 'true');
+            else input.removeAttribute('aria-invalid');
+        };
+        const setDisabled = (disabled) => { input.disabled = !!disabled; };
+        setDisabled(!!opts.disabled);
+        return {
+            element: input,
+            input,
+            getValue: read,
+            setValue(value) { write(value); committed = read(); },
+            setInvalid,
+            setDisabled
+        };
+    }
+
     // ── 折叠组 ──────────────────────────────────────────────
     // 很少动的一组设置先收着：一行标题（名字、可选的一句说明、右边一个小箭头），点了在下面展开 body。
     // 标题是一个真的 <button>（aria-expanded），键盘和读屏是浏览器自带的。往 body 里放行就行。
@@ -1227,6 +1983,12 @@
             head.setAttribute('aria-expanded', open ? 'true' : 'false');
             root.setAttribute('data-open', open ? 'true' : 'false');
             body.hidden = !open;
+            if (open) {
+                fitChecks(body);
+                fitTracks(body);
+            } else {
+                fitTracks(root);
+            }
         };
         head.addEventListener('click', (event) => {
             event.stopPropagation();
@@ -1421,11 +2183,98 @@
         return { element: root, set };
     }
 
+    // ── 行内操作名高亮 ──────────────────────────────────────
+    // 把引导/说明文案里用引号括起来的按钮名称（「检查并加载资源」、"Start enrollment"、「…」、“…”、«…»）
+    // 安全地包成 <span class="nk-action-ref">，保留原 textContent 不变、不用 innerHTML、切换语言自动重标。
+    const ACTION_REF_PATTERN = /(「[^」]{1,40}」|“[^”]{1,48}”|‘[^’]{1,48}’|«[^»]{1,48}»|"[^"\n]{1,48}")/g;
+    function collectHighlightTextNodes(node, out) {
+        for (let child = node.firstChild; child; child = child.nextSibling) {
+            if (child.nodeType === 3) {
+                out.push(child);
+            } else if (child.nodeType === 1) {
+                if (child.classList && child.classList.contains('nk-action-ref')) continue;
+                const tag = child.tagName;
+                if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'CODE' || tag === 'PRE') continue;
+                collectHighlightTextNodes(child, out);
+            }
+        }
+    }
+
+    function highlightElementActionRefs(el) {
+        if (!el || el.nodeType !== 1) return;
+        const textNodes = [];
+        collectHighlightTextNodes(el, textNodes);
+        textNodes.forEach((textNode) => {
+            const rawText = textNode.nodeValue || '';
+            if (!rawText) return;
+            ACTION_REF_PATTERN.lastIndex = 0;
+            if (!ACTION_REF_PATTERN.test(rawText)) return;
+            ACTION_REF_PATTERN.lastIndex = 0;
+            const frag = document.createDocumentFragment();
+            let lastIndex = 0;
+            let match;
+            while ((match = ACTION_REF_PATTERN.exec(rawText)) !== null) {
+                if (match.index > lastIndex) {
+                    frag.appendChild(document.createTextNode(rawText.slice(lastIndex, match.index)));
+                }
+                const token = match[0];
+                const ref = document.createElement('span');
+                ref.className = 'nk-action-ref';
+                if (token.length >= 3) {
+                    const openQ = document.createElement('span');
+                    openQ.className = 'nk-action-ref__q';
+                    openQ.textContent = token.slice(0, 1);
+                    const label = document.createElement('span');
+                    label.className = 'nk-action-ref__label';
+                    label.textContent = token.slice(1, -1);
+                    const closeQ = document.createElement('span');
+                    closeQ.className = 'nk-action-ref__q';
+                    closeQ.textContent = token.slice(-1);
+                    ref.appendChild(openQ);
+                    ref.appendChild(label);
+                    ref.appendChild(closeQ);
+                } else {
+                    ref.textContent = token;
+                }
+                frag.appendChild(ref);
+                lastIndex = match.index + token.length;
+            }
+            if (lastIndex < rawText.length) {
+                frag.appendChild(document.createTextNode(rawText.slice(lastIndex)));
+            }
+            if (textNode.parentNode) {
+                textNode.parentNode.replaceChild(frag, textNode);
+            }
+        });
+    }
+
+    function highlightActionRefs(root) {
+        const scope = root && root.nodeType ? root : document;
+        if (scope.nodeType === 1 && scope.hasAttribute && scope.hasAttribute('data-nk-highlight-refs')) {
+            highlightElementActionRefs(scope);
+        }
+        if (typeof scope.querySelectorAll === 'function') {
+            scope.querySelectorAll('[data-nk-highlight-refs]').forEach(highlightElementActionRefs);
+        }
+    }
+
+    if (typeof document !== 'undefined') {
+        const refreshActionRefs = () => highlightActionRefs(document);
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', refreshActionRefs, { once: true });
+        } else {
+            refreshActionRefs();
+        }
+        window.addEventListener('localechange', refreshActionRefs);
+    }
+
     window.NekoUI = {
+        usesStellarDialogs,
         icon,
         createSwitch,
         createCheck,
         fitChecks,
+        fitTracks,
         createSlider,
         enhanceSlider,
         createVolume,
@@ -1433,15 +2282,25 @@
         createTrack,
         createSelect,
         createField,
+        createTextArea,
         createDisclosure,
         createKeyRecorder,
         createMeter,
         createEars,
         attachMarquee,
         attachScrollHint,
+        highlightActionRefs,
         flash,
         flashOff,
+        cancelFlash,
+        waitFlash,
+        waitTransition,
         playLeave,
-        leaveGhost
+        leaveGhost,
+        beginSwapLeave,
+        clearSwapLeave,
+        revealSwap,
+        smoothSwap,
+        smoothInlineSize
     };
 })();

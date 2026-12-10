@@ -28,9 +28,9 @@
             <p>{{ displayPlugin.short_description || displayPlugin.description || t('market.noDescription') }}</p>
             <div class="market-plugin-detail__meta">
               <span><el-icon><User /></el-icon>{{ displayPlugin.author.name || t('market.unknownAuthor') }}</span>
-              <span><el-icon><Download /></el-icon>{{ formatCount(displayPlugin.downloads) }}</span>
-              <span v-if="displayPlugin.rating_average !== undefined"><el-icon><Star /></el-icon>{{ formatRating(displayPlugin.rating_average) }}</span>
-              <span v-if="actionablePlugin.version">v{{ actionablePlugin.version }}</span>
+              <span class="nk-num"><el-icon><Download /></el-icon>{{ formatCount(displayPlugin.downloads) }}</span>
+              <span v-if="displayPlugin.rating_average !== undefined" class="nk-num"><el-icon><Star /></el-icon>{{ formatRating(displayPlugin.rating_average) }}</span>
+              <span v-if="actionablePlugin.version" class="nk-mono">v{{ actionablePlugin.version }}</span>
             </div>
           </div>
         </header>
@@ -105,7 +105,7 @@
       <el-button v-if="actionablePlugin.github_repo" @click="openRepository">
         {{ t('market.detailSource') }}
       </el-button>
-      <el-button @click="emit('update:visible', false)">{{ t('common.close') }}</el-button>
+      <el-button text @click="emit('update:visible', false)">{{ t('common.close') }}</el-button>
       <el-button
         v-if="showUpgrade"
         type="primary"
@@ -378,38 +378,39 @@ function rewriteReadmeUrls(html: string): string {
   scrollbar-gutter: stable;
 }
 :global(.market-plugin-detail-dialog .el-dialog__footer) { flex: none; }
-.market-plugin-detail__hero { display: flex; align-items: flex-start; gap: 16px; }
+.market-plugin-detail__hero { display: flex; align-items: flex-start; gap: var(--nk-s-4); }
 .market-plugin-detail__title { min-width: 0; flex: 1; }
-.market-plugin-detail__name-row, .market-plugin-detail__meta, .market-plugin-detail__tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.market-plugin-detail__name-row h2 { margin: 0; font-size: 21px; word-break: break-word; }
-.market-plugin-detail__title > p { margin: 7px 0; color: var(--el-text-color-regular); line-height: 1.55; }
-.market-plugin-detail__meta { font-size: 13px; color: var(--el-text-color-secondary); gap: 12px; }
-.market-plugin-detail__meta span { display: inline-flex; align-items: center; gap: 4px; }
-.market-plugin-detail__tags { margin-top: 16px; }
-.market-plugin-detail__tabs { margin-top: 22px; }
-.market-plugin-detail__load-error { margin-top: 16px; }
+.market-plugin-detail__name-row, .market-plugin-detail__meta, .market-plugin-detail__tags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2); }
+.market-plugin-detail__name-row h2 { margin: 0; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); color: var(--nk-ink); word-break: break-word; }
+.market-plugin-detail__title > p { margin: 7px 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.55; }
+.market-plugin-detail__meta { font-size: var(--nk-fs-sm); color: var(--nk-ink-2); gap: var(--nk-s-3); }
+.market-plugin-detail__meta span { display: inline-flex; align-items: center; gap: var(--nk-s-1); }
+.market-plugin-detail__tags { margin-top: var(--nk-s-4); }
+.market-plugin-detail__tabs { margin-top: var(--nk-s-5); }
+.market-plugin-detail__load-error { margin-top: var(--nk-s-4); }
 .market-plugin-detail__section { margin-top: 18px; }
-.market-plugin-detail__description { margin: 0; white-space: pre-wrap; color: var(--el-text-color-regular); line-height: 1.65; }
-.market-plugin-detail__readme { overflow-wrap: anywhere; color: var(--el-text-color-regular); line-height: 1.7; }
-.market-plugin-detail__readme :deep(h1), .market-plugin-detail__readme :deep(h2), .market-plugin-detail__readme :deep(h3) { margin: 22px 0 10px; color: var(--el-text-color-primary); line-height: 1.3; }
-.market-plugin-detail__readme :deep(h1) { font-size: 30px; }
-.market-plugin-detail__readme :deep(h2) { font-size: 22px; }
-.market-plugin-detail__readme :deep(h3) { font-size: 17px; }
-.market-plugin-detail__readme :deep(p), .market-plugin-detail__readme :deep(ul) { margin: 0 0 12px; }
+.market-plugin-detail__description { margin: 0; white-space: pre-wrap; color: var(--nk-ink-2); line-height: 1.65; }
+.market-plugin-detail__readme { overflow-wrap: anywhere; color: var(--nk-ink-2); line-height: 1.7; }
+.market-plugin-detail__readme :deep(h1), .market-plugin-detail__readme :deep(h2), .market-plugin-detail__readme :deep(h3) { margin: 22px 0 10px; color: var(--nk-ink); font-weight: 500; line-height: 1.3; }
+.market-plugin-detail__readme :deep(h1) { font-size: var(--nk-fs-2xl); }
+.market-plugin-detail__readme :deep(h2) { font-size: var(--nk-fs-xl); }
+.market-plugin-detail__readme :deep(h3) { font-size: var(--nk-fs-lg); }
+.market-plugin-detail__readme :deep(p), .market-plugin-detail__readme :deep(ul) { margin: 0 0 var(--nk-s-3); }
 .market-plugin-detail__readme :deep(ul) { padding-left: 22px; }
-.market-plugin-detail__readme :deep(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 12px; }
-.market-plugin-detail__readme :deep(th), .market-plugin-detail__readme :deep(td) { padding: 7px 10px; border: 1px solid var(--el-border-color-lighter); text-align: left; }
+.market-plugin-detail__readme :deep(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 var(--nk-s-3); }
+.market-plugin-detail__readme :deep(th), .market-plugin-detail__readme :deep(td) { padding: 7px 10px; border: 1px solid var(--nk-line); text-align: left; }
 .market-plugin-detail__readme :deep(img) { max-width: 100%; height: auto; }
 .market-plugin-detail__readme :deep(input[type='checkbox']) { margin-right: 6px; }
-.market-plugin-detail__readme :deep(code) { padding: 2px 5px; border-radius: var(--radius-chip); background: var(--surface-inset); font-family: ui-monospace, monospace; }
-.market-plugin-detail__readme :deep(pre) { overflow-x: auto; padding: 12px; border-radius: var(--radius-panel); background: var(--surface-inset); }
+.market-plugin-detail__readme :deep(code) { padding: 2px 5px; border-radius: var(--nk-r-mark); background: var(--nk-surface-sunken); font-family: var(--nk-font-mono); letter-spacing: 0; }
+.market-plugin-detail__readme :deep(pre) { overflow-x: auto; padding: var(--nk-s-3); border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); font-family: var(--nk-font-mono); letter-spacing: 0; }
 .market-plugin-detail__readme :deep(pre code) { padding: 0; background: transparent; }
-.market-plugin-detail__readme :deep(blockquote) { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--el-border-color); color: var(--el-text-color-secondary); }
-.market-plugin-detail__versions { display: grid; gap: 8px; }
-.market-plugin-detail__version { padding: 10px 12px; border: 1px solid var(--surface-border); border-radius: var(--radius-panel); background: var(--surface-inset); }
+.market-plugin-detail__readme :deep(blockquote) { margin: 0 0 var(--nk-s-3); padding-left: var(--nk-s-3); border-left: 3px solid var(--nk-line-strong); color: var(--nk-ink-2); }
+.market-plugin-detail__versions { display: grid; gap: var(--nk-s-2); }
+.market-plugin-detail__version { padding: 10px var(--nk-s-3); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); }
 .market-plugin-detail__version > div { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.market-plugin-detail__version time { display: block; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
-.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--el-text-color-regular); line-height: 1.5; }
-.market-plugin-detail__facts { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 12px; color: var(--el-text-color-secondary); }
-@media (max-width: 520px) { .market-plugin-detail__hero { gap: 12px; } .market-plugin-detail__hero :deep(.el-avatar) { width: 48px !important; height: 48px !important; } }
+.market-plugin-detail__version strong { font-family: var(--nk-font-mono); letter-spacing: 0; font-weight: 500; color: var(--nk-ink); }
+.market-plugin-detail__version time { display: block; margin-top: var(--nk-s-1); color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
+.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--nk-ink-2); line-height: 1.5; }
+.market-plugin-detail__facts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2) 18px; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
+@media (max-width: 520px) { .market-plugin-detail__hero { gap: var(--nk-s-3); } .market-plugin-detail__hero :deep(.el-avatar) { width: 48px !important; height: 48px !important; } }
 </style>

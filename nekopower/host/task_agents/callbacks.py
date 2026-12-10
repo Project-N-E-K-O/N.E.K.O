@@ -1216,6 +1216,8 @@ class CallbacksMixin:
         # started for it are at work is refused, and no event comes:
         # ``_agents_still_at_work``.)
         await self._agents_still_at_work(session_id, payload)
+        if payload.get("create_pr") is True:
+            await self._authorize_pr_report(session_id, payload)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None
@@ -1226,6 +1228,39 @@ class CallbacksMixin:
         except Exception:  # noqa: BLE001 - the report goes through whatever becomes of the card
             logger.warning("writing what a session says it takes failed", exc_info=True)
             return None
+
+    async def _authorize_pr_report(self, session_id: str, payload: dict[str, Any]) -> None:
+        from nekopower.host.permissions import GrantScope
+
+        commission_id = self._held_by.get(session_id)
+        if commission_id is None or payload.get("status") != "ready":
+            raise RuntimeError("Only the task's own ready report can request PR delivery.")
+        session = self._sessions.get(commission_id)
+        commission = await self._ledger.get(commission_id)
+        tree_id = self._tree_of.get(commission_id)
+        if (
+            session is None or not session.pr_repository or tree_id is None or commission is None
+            or not commission.pr_auto_allowed or commission.parent_id is not None
+        ):
+            raise RuntimeError("This task has no permission to publish its changes as a GitHub PR.")
+
+        current = self._permissions.current_run(commission_id)
+        scope = GrantScope("host:github-pr", tree_id, session.pr_repository)
+        decision = await self._permissions.check(
+            commission_id, "github_pr", scope=scope, hold_once=True,
+            detail={"tool": "publish_pull_request", "path": session.pr_repository},
+            allow_on_auto=lambda: bool(commission.pr_auto_allowed),
+        )
+        if (
+            not decision.allow or not self._permissions.grant_active(decision.grant_id)
+            or not current() or self._held_by.get(session_id) != commission_id or session.closing
+        ):
+            self._permissions.release_grant(decision.grant_id)
+            raise RuntimeError(decision.reason or "Permission to publish this PR is no longer active.")
+        # Transfer this accepted report to the host-owned landing after the run ends.
+        rules = self._permissions.current_rules(commission_id, "github_pr")
+        session.pr_permit = lambda: rules() and self._tree_of.get(commission_id) == tree_id
+        self._permissions.release_grant(decision.grant_id)
 
     async def _own_duty(self, session_id: str, duty: str) -> dict[str, Any] | None:
         """Write what a session says it takes on its card; returns what its task agent is told, if anything.

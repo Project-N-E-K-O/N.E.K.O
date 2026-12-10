@@ -6,7 +6,9 @@
           <el-button :icon="ArrowLeft" @click="router.push('/workbench')">
             {{ t('authoring.title') }}
           </el-button>
-          <h2>{{ t('marketFeedback.title') }}</h2>
+          <h2>
+            <span class="nk-capbox">{{ t('marketFeedback.title') }}</span>
+          </h2>
         </div>
         <el-button :icon="Refresh" :loading="loading" @click="refresh()">
           {{ t('common.refresh') }}
@@ -461,28 +463,46 @@ onBeforeUnmount(() => {
 
 .feedback-heading h2 {
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
+}
+
+.feedback-counts strong {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 .feedback-state {
   text-align: center;
-  padding: 24px;
+  padding: var(--nk-s-6);
 }
 
 .feedback-group {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: var(--radius-card);
-  margin-bottom: 16px;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  overflow: hidden;
+  margin-bottom: var(--nk-s-4);
 }
 
 .feedback-group h3 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
   margin: 0;
-  padding: 14px 16px;
-  background: var(--el-fill-color-lighter);
-  border-radius: inherit;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+  background: var(--nk-surface-sunken);
+  border-radius: var(--nk-r-card) var(--nk-r-card) 0 0;
 }
 
 .feedback-items {
@@ -494,15 +514,20 @@ onBeforeUnmount(() => {
 .feedback-item {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);
-  gap: 12px;
-  padding: 14px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 
 .feedback-item-time {
-  margin-top: 4px;
-  color: var(--el-text-color-secondary);
-  font-size: 0.875rem;
+  margin-top: var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+.feedback-item-time time {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 
 .feedback-item-body {

@@ -23,9 +23,24 @@ export function useConfigEditorLayout(elements: LayoutElements) {
   let frame = 0
   let disposed = false
   let changingMode = false
+  // Only re-reveal a focused field on resize while it has not been explicitly
+  // scrolled out of view (for example, after scrolling down to the Save footer).
+  let keepFocusVisible = false
 
   function scrollContainer() {
     return pageScroll.value ? pageHost.value : elements.content.value
+  }
+
+  function isElementVisible(target: HTMLElement, scroller: HTMLElement): boolean {
+    if (!target.getClientRects().length) return false
+    const bounds = scroller.getBoundingClientRect()
+    const item = target.getBoundingClientRect()
+    const top = scroller === document.scrollingElement ? 0 : bounds.top + (scroller.clientTop || 0)
+    const bottom = top + scroller.clientHeight
+    if (item.height > scroller.clientHeight) {
+      return item.top <= top + 2 && item.bottom >= bottom - 2
+    }
+    return item.top >= top - 2 && item.bottom <= bottom + 2
   }
 
   function scrollToElement(target: HTMLElement, alignStart = false) {
@@ -77,7 +92,7 @@ export function useConfigEditorLayout(elements: LayoutElements) {
       const pane = elements.content.value
       const focused = document.activeElement
       const anchor =
-        focused instanceof HTMLElement && pane?.contains(focused)
+        keepFocusVisible && focused instanceof HTMLElement && pane?.contains(focused)
           ? focused
           : [...(pane?.querySelectorAll<HTMLElement>('[data-config-path]') || [])]
               .filter((row) => !row.querySelector('[data-config-path]'))
@@ -95,7 +110,7 @@ export function useConfigEditorLayout(elements: LayoutElements) {
       if (anchor?.isConnected) scrollToElement(anchor)
       changingMode = false
     }
-    revealFocusedField()
+    if (keepFocusVisible) revealFocusedField()
   }
 
   function scheduleMeasure() {
@@ -121,6 +136,10 @@ export function useConfigEditorLayout(elements: LayoutElements) {
     pageHost.value =
       elements.editor.value?.closest<HTMLElement>('[data-yui-guide-id="plugin-main"]') ||
       (document.scrollingElement as HTMLElement | null)
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && elements.content.value?.contains(focused)) {
+      keepFocusVisible = true
+    }
     scheduleMeasure()
   })
   useResizeObserver(
@@ -137,8 +156,35 @@ export function useConfigEditorLayout(elements: LayoutElements) {
   )
   useEventListener(window, 'resize', scheduleMeasure)
   useEventListener(elements.content, 'focusin', () => {
+    keepFocusVisible = true
     void nextTick(revealFocusedField)
   })
+  useEventListener(elements.content, 'focusout', (event: FocusEvent) => {
+    const next = event.relatedTarget
+    if (!(next instanceof HTMLElement) || !elements.content.value?.contains(next)) {
+      keepFocusVisible = false
+    }
+  })
+  useEventListener(
+    document,
+    'scroll',
+    (event: Event) => {
+      if (disposed || changingMode) return
+      const scroller = scrollContainer()
+      if (!scroller) return
+      const target = event.target
+      const isActiveScroller =
+        target === scroller ||
+        (scroller === document.scrollingElement &&
+          (target === document || target === document.documentElement))
+      if (!isActiveScroller) return
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && elements.content.value?.contains(focused)) {
+        keepFocusVisible = isElementVisible(focused, scroller)
+      }
+    },
+    { capture: true, passive: true }
+  )
   onBeforeUnmount(() => {
     disposed = true
     cancelAnimationFrame(frame)

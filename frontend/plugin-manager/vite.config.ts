@@ -1,10 +1,153 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig, type ProxyOptions } from 'vite'
+import { defineConfig, type Plugin, type ProxyOptions } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueDevTools from 'vite-plugin-vue-devtools'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
+import {
+  extractNekoUiBlackgold,
+  extractNekoUiCore,
+  extractNekoUiPaw,
+} from './src/assets/styles/nekoUiExtract.mjs'
+
+const NEKO_UI_CSS_PATH = fileURLToPath(new URL('../../static/css/neko-ui.css', import.meta.url))
+const NEKO_UI_ASSETS_DIR = fileURLToPath(new URL('../../static/assets/ui', import.meta.url))
+const VIRTUAL_NEKO_UI_ID = 'virtual:neko-ui-core.css'
+const RESOLVED_VIRTUAL_NEKO_UI_ID = `\0${VIRTUAL_NEKO_UI_ID}`
+const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
+const RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID = `\0${VIRTUAL_NEKO_BLACKGOLD_ID}`
+const VIRTUAL_NEKO_PAW_ID = 'virtual:neko-ui-paw.css'
+const RESOLVED_VIRTUAL_NEKO_PAW_ID = `\0${VIRTUAL_NEKO_PAW_ID}`
+
+function nekoUiCorePlugin(): Plugin {
+  return {
+    name: 'neko-ui-core',
+    resolveId(id) {
+      if (id === VIRTUAL_NEKO_UI_ID) return RESOLVED_VIRTUAL_NEKO_UI_ID
+      if (id === VIRTUAL_NEKO_BLACKGOLD_ID) return RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID
+      if (id === VIRTUAL_NEKO_PAW_ID) return RESOLVED_VIRTUAL_NEKO_PAW_ID
+      return null
+    },
+    load(id) {
+      if (
+        id !== RESOLVED_VIRTUAL_NEKO_UI_ID &&
+        id !== RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID &&
+        id !== RESOLVED_VIRTUAL_NEKO_PAW_ID
+      ) {
+        return null
+      }
+      this.addWatchFile(NEKO_UI_CSS_PATH)
+      const source = readFileSync(NEKO_UI_CSS_PATH, 'utf8')
+      if (id === RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID) {
+        return extractNekoUiBlackgold(source)
+      }
+      if (id === RESOLVED_VIRTUAL_NEKO_PAW_ID) {
+        return extractNekoUiPaw(source)
+      }
+      return extractNekoUiCore(source, { assetPrefix: '@neko-ui-assets' })
+    },
+    handleHotUpdate(ctx) {
+      if (ctx.file.replace(/\\/g, '/') !== NEKO_UI_CSS_PATH.replace(/\\/g, '/')) return
+      const invalidated = [
+        RESOLVED_VIRTUAL_NEKO_UI_ID,
+        RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID,
+        RESOLVED_VIRTUAL_NEKO_PAW_ID,
+      ]
+        .map((modId) => ctx.server.moduleGraph.getModuleById(modId))
+        .filter((mod): mod is NonNullable<typeof mod> => Boolean(mod))
+      for (const mod of invalidated) {
+        ctx.server.moduleGraph.invalidateModule(mod)
+      }
+      return invalidated.length ? invalidated : undefined
+    },
+  }
+}
+
+function nekoPawAutoImportPlugin(): Plugin {
+  return {
+    name: 'neko-paw-auto-import',
+    transform(code, id) {
+      if (isVitest || id.includes('node_modules') || !id.endsWith('.vue')) return null
+      // Runs after @vitejs/plugin-vue compiles SFC -> JS; inspect SFC source so
+      // template classes (`nk-pawmark`/`nk-check`) and `<style>` uses (`--nk-paw-mask`)
+      // both auto-load paw styles with zero manual imports.
+      let raw = code
+      try {
+        raw = readFileSync(id, 'utf8')
+      } catch {
+        raw = code
+      }
+      if (/\bnk-(?:pawmark|check)\b/.test(raw)) {
+        // Append ESM imports at EOF (imports hoist) so earlier SFC lines keep 1:1 source-map line numbers.
+        return {
+          code: `${code}\nimport '${VIRTUAL_NEKO_PAW_ID}';\nimport '@/assets/styles/el-skins/pawmark.css';\n`,
+          map: null,
+        }
+      }
+      if (/--nk-paw(?:-shadow)?-mask/.test(raw)) {
+        return {
+          code: `${code}\nimport '${VIRTUAL_NEKO_PAW_ID}';\n`,
+          map: null,
+        }
+      }
+      return null
+    },
+  }
+}
+
+// Element Plus 按需控件皮肤共置表：随 unplugin-vue-components 自动导入的组件样式一起打包，
+// 零手工 import、零 FOUC，同时避免未在首屏使用的控件皮肤拖累冷启动 CSS 预算。
+const NEKO_EL_COMPONENT_SKINS: Record<string, string | string[]> = {
+  ElSwitch: [VIRTUAL_NEKO_PAW_ID, '@/assets/styles/el-skins/switch.css'],
+  ElCheckbox: [VIRTUAL_NEKO_PAW_ID, '@/assets/styles/el-skins/checkbox.css'],
+  ElCheckboxGroup: [VIRTUAL_NEKO_PAW_ID, '@/assets/styles/el-skins/checkbox.css'],
+  ElRadio: '@/assets/styles/el-skins/radio.css',
+  ElRadioGroup: '@/assets/styles/el-skins/radio.css',
+  ElRadioButton: '@/assets/styles/el-skins/segmented.css',
+  ElCheckboxButton: '@/assets/styles/el-skins/segmented.css',
+  ElCard: '@/assets/styles/el-skins/card.css',
+  ElTable: '@/assets/styles/el-skins/table.css',
+  ElTableColumn: '@/assets/styles/el-skins/table.css',
+  ElTabs: '@/assets/styles/el-skins/tabs.css',
+  ElTabPane: '@/assets/styles/el-skins/tabs.css',
+  ElSelect: '@/assets/styles/el-skins/select.css',
+  ElOption: '@/assets/styles/el-skins/select.css',
+  ElDrawer: '@/assets/styles/el-skins/drawer.css',
+  ElTag: '@/assets/styles/el-skins/tag.css',
+  ElAlert: '@/assets/styles/el-skins/alert.css',
+  ElDescriptions: '@/assets/styles/el-skins/descriptions.css',
+  ElDescriptionsItem: '@/assets/styles/el-skins/descriptions.css',
+}
+
+function createNekoElementPlusResolvers() {
+  const baseResolvers = ElementPlusResolver({ importStyle: elementPlusImportStyle })
+  const list = Array.isArray(baseResolvers) ? baseResolvers : [baseResolvers]
+  return list.map((resolver) => {
+    if (typeof resolver !== 'object' || resolver.type !== 'component') return resolver
+    return {
+      ...resolver,
+      async resolve(name: string) {
+        const resolved = await resolver.resolve(name)
+        const skin = NEKO_EL_COMPONENT_SKINS[name]
+        if (!resolved || typeof resolved === 'string' || !skin || !elementPlusImportStyle) {
+          return resolved
+        }
+        const existing = Array.isArray(resolved.sideEffects)
+          ? resolved.sideEffects
+          : resolved.sideEffects
+            ? [resolved.sideEffects]
+            : []
+        const extra = Array.isArray(skin) ? skin : [skin]
+        return {
+          ...resolved,
+          sideEffects: [...existing, ...extra],
+        }
+      },
+    }
+  })
+}
 
 const BACKEND_TARGET = process.env.VITE_BACKEND_URL || 'http://localhost:48916'
 const isVitest = process.env.VITEST === 'true'
@@ -64,7 +207,7 @@ const autoImportComponents = isVitest
   : [
       Components({
         dts: false,
-        resolvers: [ElementPlusResolver({ importStyle: elementPlusImportStyle })],
+        resolvers: createNekoElementPlusResolvers(),
       }),
     ]
 
@@ -76,13 +219,16 @@ export default defineConfig({
     __VITE_PROXY_TARGET_HOSTNAME__: JSON.stringify(PROXY_TARGET_HOSTNAME)
   },
   plugins: [
+    nekoUiCorePlugin(),
     vue(),
+    nekoPawAutoImportPlugin(),
     ...autoImportComponents,
     vueDevTools(),
   ],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@neko-ui-assets': NEKO_UI_ASSETS_DIR,
     },
   },
   build: {
@@ -101,8 +247,13 @@ export default defineConfig({
   server: {
     port: 5173,
     fs: {
-      // Hosted runtime 内嵌共享显示客户端，只额外开放 SDK 目录。
-      allow: ['..', fileURLToPath(new URL('../../static/plugin-ui-sdk', import.meta.url))]
+      // 放行 Hosted runtime 共享 SDK 以及主仓「晴窗与星辉」设计底座与折光材质。
+      allow: [
+        '..',
+        fileURLToPath(new URL('../../static/plugin-ui-sdk', import.meta.url)),
+        fileURLToPath(new URL('../../static/css', import.meta.url)),
+        fileURLToPath(new URL('../../static/assets/ui', import.meta.url)),
+      ],
     },
     proxy: {
       // Hosted surfaces open the main model-settings page through the parent

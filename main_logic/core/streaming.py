@@ -293,6 +293,16 @@ class StreamingMixin:
         user's own utterance. Stopping a share is not a consent revocation.
         """
         self._live_share_stopped_at = time.monotonic()
+        # A screen read's evidence (frames, window list, snapshot ids) may
+        # show the ended share; a share picked next can show another source.
+        # Void it, as for an in-place tab switch, but leave consent and
+        # proactive rounds alone: the revocation epoch does not move.
+        # (Done here rather than with screen_inspection._void_captures, which
+        # first resolves the current owner.)
+        state = getattr(self, "_screen_inspection_state", None)
+        if isinstance(state, dict) and isinstance(state.get("images"), dict):
+            state["images"].clear()
+        self._screen_inspection_scope_epoch = getattr(self, "_screen_inspection_scope_epoch", 0) + 1
         # Independent ASR keeps the latest live frame for the next voice turn.
         self._discard_independent_live_frames()
         discard = getattr(self.session, "discard_live_share_frames", None)
@@ -952,6 +962,7 @@ class StreamingMixin:
                             request_id=text_request_id,
                         )
                         reply_turn.observation_input_id = message.get("_conversation_input_id")
+                        reply_turn.user_input_text = record_data if is_chat_input_source(message_source) else ""
                         reply_turn.observation_audio_expected = bool(self.use_tts)
                         reply_turn.observation_origin = {
                             "kind": "user_interaction" if is_chat_input_source(message_source) else "system",

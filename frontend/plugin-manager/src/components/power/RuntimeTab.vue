@@ -88,7 +88,7 @@
       <p>{{ t('power.runtime.dsh.uninstallText') }}</p>
       <el-checkbox v-model="purge" data-testid="dsh-purge">{{ t('power.runtime.dsh.purge') }}</el-checkbox>
       <template #footer>
-        <el-button @click="uninstalling = false">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="uninstalling = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy" data-testid="dsh-uninstall-confirm" @click="uninstall">{{ t('power.runtime.dsh.uninstall') }}</el-button>
       </template>
     </el-dialog>
@@ -222,22 +222,22 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; margin-bottom: 16px; }
-.panel h2 { margin: 0 0 12px; font-size: 16px; }
+.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; margin-bottom: 16px; }
+.panel h2 { margin: 0 0 12px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .heading { display: flex; align-items: center; gap: 12px; }
 .heading h2 { margin: 0; }
 .choices { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .choices :deep(.el-radio) { height: auto; align-items: flex-start; white-space: normal; margin-right: 0; padding: 4px 0; }
 .choice { display: flex; flex-direction: column; gap: 2px; line-height: 1.5; }
-.choice small, .muted { color: var(--el-text-color-secondary); }
-.muted { margin: 8px 0; line-height: 1.6; font-size: 13px; }
+.choice small, .muted { color: var(--nk-ink-2); }
+.muted { margin: 8px 0; line-height: 1.6; font-size: var(--nk-fs-sm); }
 .progress { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
 .block { margin: 12px 0; }
 .block p { margin: 0 0 6px; }
-.block code { display: block; margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; }
-.facts { margin: 12px 0; font-size: 13px; }
+.block code { display: block; margin-top: 6px; font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); overflow-wrap: anywhere; }
+.facts { margin: 12px 0; font-size: var(--nk-fs-sm); }
 .facts > div { display: flex; gap: 16px; margin: 6px 0; }
-.facts dt { color: var(--el-text-color-secondary); min-width: 140px; }
+.facts dt { color: var(--nk-ink-2); min-width: 140px; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .actions { margin-top: 14px; }
 </style>

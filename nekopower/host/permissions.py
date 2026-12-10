@@ -96,6 +96,7 @@ AUTO_POLICY: dict[str, str] = {
     "headless_browser": "first_ask",
     "plugin_entry": "allow",
     "managed_delivery": "first_ask",
+    "github_pr": "first_ask",
     MCP_SERVER_CATEGORY: "first_ask",
     # Another task agent that can change files, opened beside the ones a
     # project has (``OPEN_SESSION``).
@@ -107,6 +108,18 @@ AUTO_POLICY: dict[str, str] = {
     "plugin_run": "first_ask",
 }
 DEFAULT_MODES = dict.fromkeys(AUTO_POLICY, "auto")
+
+
+def has_github_pr_keyword(user_text: str) -> bool:
+    """Read the user's original words for eligibility, leaving the choice to the task agent."""
+    import re
+    from unicodedata import normalize
+
+    return re.search(
+        r"(?<![a-z0-9_])(?:prs?|github)(?![a-z0-9_])|\bpull[\s-]+requests?\b|"
+        r"拉取请求|拉取請求|合并请求|合併請求|プルリク(?:エスト)?|풀\s*리퀘스트|пулл?[- ]?реквест",
+        normalize("NFKC", user_text), flags=re.IGNORECASE,
+    ) is not None
 
 
 def _effective_mode(category: str, mode: str, *, category_mode: str = "auto") -> str:

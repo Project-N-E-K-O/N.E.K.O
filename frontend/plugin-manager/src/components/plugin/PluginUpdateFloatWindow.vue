@@ -1,43 +1,44 @@
 <template>
-  <div
-    v-if="updates.popupOpen"
-    ref="floatEl"
-    class="update-float"
-    :style="floatStyle"
-    role="dialog"
-    aria-live="polite"
-    data-yui-guide-id="plugin-update-float"
-  >
+  <Transition name="update-float-transition">
     <div
-      class="update-float__header"
-      :class="{ 'update-float__header--dragging': dragging }"
-      :title="t('pluginUpdates.dragHint')"
-      @pointerdown="onDragStart"
+      v-if="updates.popupOpen"
+      ref="floatEl"
+      class="update-float"
+      :style="floatStyle"
+      role="dialog"
+      aria-live="polite"
+      data-yui-guide-id="plugin-update-float"
     >
-      <div class="update-float__title">
-        <el-icon><Top /></el-icon>
-        <span>{{ title }}</span>
+      <div
+        class="update-float__header"
+        :class="{ 'update-float__header--dragging': dragging }"
+        :title="t('pluginUpdates.dragHint')"
+        @pointerdown="onDragStart"
+      >
+        <div class="update-float__title">
+          <el-icon><Top /></el-icon>
+          <span class="nk-capbox">{{ title }}</span>
+        </div>
+        <div class="update-float__actions">
+          <button
+            class="update-float__icon-btn nk-winbtn"
+            type="button"
+            :title="t('pluginUpdates.refresh')"
+            :disabled="updates.busy"
+            @click="updates.check({ force: true })"
+          >
+            <el-icon :class="{ 'is-spinning': updates.checking }"><Refresh /></el-icon>
+          </button>
+          <button
+            class="update-float__icon-btn nk-winbtn nk-winbtn--close"
+            type="button"
+            :title="t('pluginUpdates.close')"
+            @click="updates.closePopup()"
+          >
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
       </div>
-      <div class="update-float__actions">
-        <button
-          class="update-float__icon-btn"
-          type="button"
-          :title="t('pluginUpdates.refresh')"
-          :disabled="updates.busy"
-          @click="updates.check({ force: true })"
-        >
-          <el-icon :class="{ 'is-spinning': updates.checking }"><Refresh /></el-icon>
-        </button>
-        <button
-          class="update-float__icon-btn"
-          type="button"
-          :title="t('pluginUpdates.close')"
-          @click="updates.closePopup()"
-        >
-          <el-icon><Close /></el-icon>
-        </button>
-      </div>
-    </div>
 
     <div class="update-float__body">
       <div v-if="updates.checking && updates.candidates.length === 0" class="update-float__hint">
@@ -81,6 +82,7 @@
           <el-button
             class="update-item__button"
             type="primary"
+            plain
             size="small"
             :loading="candidate.status === 'updating'"
             :disabled="isItemDisabled(candidate)"
@@ -136,6 +138,7 @@
         </p>
         <div class="upgrade-preview__actions">
           <el-button
+            text
             size="small"
             :loading="installTask.cancelling"
             :disabled="installTask.upgradeConfirmation === 'sending' || installTask.task?.cancel_requested"
@@ -178,7 +181,8 @@
         {{ t('pluginUpdates.updateAll') }}
       </el-button>
     </div>
-  </div>
+    </div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
@@ -472,27 +476,51 @@ async function handleUpdateAll(): Promise<void> {
      keeping this popup clear of the titlebar without a separate header row. */
   position: absolute;
   top: calc(100% + 10px);
-  right: 20px;
-  z-index: 2000;
+  right: var(--nk-s-5);
+  z-index: var(--nk-z-sheet);
   display: flex;
   flex-direction: column;
   width: 380px;
   max-width: calc(100% - 40px);
   max-height: min(60vh, 520px);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 16px;
-  background: var(--el-bg-color);
-  box-shadow: var(--shadow-lg);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  color: var(--nk-ink);
   overflow: hidden;
+}
+
+.update-float-transition-enter-active {
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease);
+}
+
+.update-float-transition-leave-active {
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.update-float-transition-enter-from,
+.update-float-transition-leave-to {
+  opacity: 0;
+  transform: translateY(var(--nk-rise-shift, 14px));
+}
+
+.update-float-transition-enter-from {
+  border-color: var(--nk-primary);
 }
 
 .update-float__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 12px 12px 16px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) var(--nk-s-3) var(--nk-s-3) var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
   cursor: grab;
   /* Keep a touch drag from scrolling the page behind the window. */
   touch-action: none;
@@ -506,37 +534,23 @@ async function handleUpdateAll(): Promise<void> {
 .update-float__title {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--el-text-color-primary);
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-md);
+  font-weight: 500;
+  color: var(--nk-ink);
   min-width: 0;
 }
 
 .update-float__actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--nk-s-1);
   flex-shrink: 0;
 }
 
 .update-float__icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 28px;
   height: 28px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--el-text-color-secondary);
-  cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
-}
-
-.update-float__icon-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
-  color: var(--el-color-primary);
 }
 
 .update-float__icon-btn:disabled {
@@ -548,17 +562,17 @@ async function handleUpdateAll(): Promise<void> {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: var(--nk-s-2) 0;
 }
 
 .update-float__hint {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 18px 16px;
-  font-size: 13px;
+  gap: var(--nk-s-2);
+  padding: 18px var(--nk-s-4);
+  font-size: var(--nk-fs-sm);
   line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .update-float__list {
@@ -571,11 +585,11 @@ async function handleUpdateAll(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 10px var(--nk-s-4);
 }
 
 .update-item + .update-item {
-  border-top: 1px solid var(--el-border-color-extra-light);
+  border-top: 1px solid var(--nk-line);
 }
 
 .update-item__info {
@@ -583,13 +597,13 @@ async function handleUpdateAll(): Promise<void> {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--nk-s-1);
 }
 
 .update-item__name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -600,19 +614,25 @@ async function handleUpdateAll(): Promise<void> {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
+}
+
+.update-item__version {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   font-variant-numeric: tabular-nums;
 }
 
 .update-item__version--target {
-  color: var(--el-color-primary);
-  font-weight: 600;
+  color: var(--nk-primary-ink);
+  font-weight: 500;
 }
 
 .update-item__arrow {
-  font-size: 11px;
-  color: var(--el-text-color-placeholder);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-3);
 }
 
 .update-item__channel {
@@ -620,13 +640,13 @@ async function handleUpdateAll(): Promise<void> {
 }
 
 .update-item__note {
-  font-size: 12px;
+  font-size: var(--nk-fs-xs);
   line-height: 1.4;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 
 .update-item__note--error {
-  color: var(--el-color-danger);
+  color: var(--nk-danger);
 }
 
 .update-item__button {
@@ -634,8 +654,8 @@ async function handleUpdateAll(): Promise<void> {
 }
 
 .update-float__progress-panel {
-  padding: 10px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  padding: 10px var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 
 .update-float__progress-panel--preview {
@@ -645,10 +665,10 @@ async function handleUpdateAll(): Promise<void> {
 
 .upgrade-preview {
   display: grid;
-  gap: 8px;
-  font-size: 12px;
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-xs);
   line-height: 1.45;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
   overflow-wrap: anywhere;
 }
 
@@ -659,8 +679,9 @@ async function handleUpdateAll(): Promise<void> {
 }
 
 .upgrade-preview h3 {
-  font-size: 13px;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 .upgrade-preview ul {
@@ -668,26 +689,28 @@ async function handleUpdateAll(): Promise<void> {
 }
 
 .upgrade-preview__warning {
-  color: var(--el-color-warning-dark-2);
+  color: var(--nk-warn);
 }
 
 .upgrade-preview__actions {
   display: flex;
   justify-content: flex-end;
+  gap: var(--nk-s-2);
 }
 
 .update-float__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  gap: var(--nk-s-2);
+  padding: 10px var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 
 .update-float__progress {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -703,6 +726,16 @@ async function handleUpdateAll(): Promise<void> {
 @media (prefers-reduced-motion: reduce) {
   .is-spinning {
     animation: none;
+  }
+
+  .update-float-transition-enter-active,
+  .update-float-transition-leave-active {
+    transition: none;
+  }
+
+  .update-float-transition-enter-from,
+  .update-float-transition-leave-to {
+    transform: none;
   }
 }
 </style>

@@ -465,6 +465,10 @@ export const chatWindowPropsSchema = z.object({
   compactChatState: compactChatStateSchema.optional(),
   onCompactChatStateChange: hostCallback([compactChatStateSchema]).optional(),
   onCompactMinimizeRequest: hostCallback([]).optional(),
+  // 小球换回条时，宿主把小球钉在原地（视口里的中心 x / y）；条从这颗球开始放线，画好第一帧后回调宿主拿掉它。
+  // seq 每次展开递增：同一处位置再展开一次也认得出是新的一次。
+  compactUnfoldFrom: z.object({ x: z.number(), y: z.number(), seq: z.number() }).nullable().optional(),
+  onCompactUnfoldPainted: hostCallback([]).optional(),
   translateEnabled: z.boolean().optional(),
   translateButtonLabel: z.string().optional(),
   translateButtonAriaLabel: z.string().optional(),
@@ -489,7 +493,8 @@ export const chatWindowPropsSchema = z.object({
   // 每点一次截图就往 window 抛一个未捕获错误（debug-health.js 的全局 error 计数会跟着涨）。
   onComposerScreenshot: hostCallback([], z.unknown()).optional(),
   onComposerRemoveAttachment: hostCallback([z.string()]).optional(),
-  onComposerSubmit: hostCallback([composerSubmitSchema]).optional(),
+  // 宿主把发送结果交回来：false（或兑现为 false 的 Promise）表示没发出去
+  onComposerSubmit: hostCallback([composerSubmitSchema], z.unknown()).optional(),
   onAvatarInteraction: hostCallback([avatarInteractionPayloadSchema]).optional(),
   onAvatarToolStateChange: hostCallback([avatarToolStatePayloadSchema]).optional(),
   onJukeboxClick: hostCallback([]).optional(),
@@ -497,7 +502,8 @@ export const chatWindowPropsSchema = z.object({
   onExportConversationClick: hostCallback([]).optional(),
   onTranslateToggle: hostCallback([]).optional(),
   onGalgameModeToggle: hostCallback([]).optional(),
-  onGalgameOptionSelect: hostCallback([galgameOptionSchema]).optional(),
+  // 和 onComposerSubmit 一样：宿主把这句发没发出去交回来
+  onGalgameOptionSelect: hostCallback([galgameOptionSchema], z.unknown()).optional(),
   onTheaterSubmit: hostCallback([z.string()]).optional(),
   onTheaterSuggestedInputSelect: hostCallback([z.string()]).optional(),
   onTheaterEnd: hostCallback([]).optional(),

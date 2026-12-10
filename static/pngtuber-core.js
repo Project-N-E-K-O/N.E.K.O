@@ -5146,7 +5146,7 @@
             if (isModelManagerPage()) return;
             const cfgType = (window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
             if (cfgType !== 'pngtuber') return;
-            if (!document.getElementById('chat-container') || window.isViewerMode) {
+            if ((!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) || window.isViewerMode) {
                 this.isLocked = false;
                 if (this.image) this.image.style.pointerEvents = 'auto';
                 return;
@@ -5462,6 +5462,7 @@
         // await 列表与重新预览）退回默认摆放与占位图。
         cancelInFlightLoad() {
             this._loadGeneration = (Number(this._loadGeneration) || 0) + 1;
+            window.appMutedLipSync?.stopForPNGTuber(this);
             this._latestLifecycleLoadToken = Math.max(
                 Number(this._latestLifecycleLoadToken) || 0,
                 pngtuberLoadSequence
@@ -5479,6 +5480,7 @@
             if (loadToken && loadToken < this._latestLifecycleLoadToken) return false;
             if (loadToken) this._latestLifecycleLoadToken = loadToken;
             const loadGeneration = ++this._loadGeneration;
+            window.appMutedLipSync?.stopForPNGTuber(this);
             this._inFlightLoadGeneration = loadGeneration;
             const isCurrentLoad = () => (
                 loadGeneration === this._loadGeneration

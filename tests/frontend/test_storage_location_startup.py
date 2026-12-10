@@ -5,6 +5,18 @@ import pytest
 from playwright.sync_api import Page, expect
 
 
+@pytest.mark.frontend
+def test_browser_policy_setup_keeps_default_candidates_for_other_managers(clean_user_data_dir):
+    from tests.real_root_isolation import isolated_app_data_root
+    from utils.config_manager import ConfigManager, get_config_manager
+    from utils.storage_policy import get_storage_policy_path
+
+    browser_manager = get_config_manager(migrate=False)
+    assert get_storage_policy_path(browser_manager) == clean_user_data_dir / "N.E.K.O" / "state" / "storage_policy.json"
+    assert get_storage_policy_path(browser_manager).is_file()
+    assert ConfigManager("N.E.K.O")._get_standard_data_directory_candidates() == [isolated_app_data_root()]
+
+
 def _arm_page_config_resolution_probe(page: Page) -> None:
     page.evaluate(
         """

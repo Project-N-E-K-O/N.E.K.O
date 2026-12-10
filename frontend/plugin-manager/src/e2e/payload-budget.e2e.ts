@@ -63,10 +63,24 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // packs each grew ~7 KB with the self-settings copy (#4391) plus ~3 KB of
   // ask metadata helpers, while SettingChangesTab and AskBox stay lazy-loaded.
   // Raised to 930_000 in #3652 (~916.5 KB measured; ~5.5 KB per pack for
-  // Python package dependency copy), and to 940_000 in #4446 (~922 KB combined;
+  // Python package dependency copy), to 940_000 in #4446 (~922 KB combined;
   // ~3 KB per pack for 12-category remote-unlock & governance approval copy),
-  // while RemoteUnlockCard, ChannelsTab, SettingChangesTab, AskBox, and the
-  // authoring dependency page stay lazy-loaded.
-  expect(scriptBytes).toBeLessThan(940_000)
-  expect(stylesheetBytes).toBeLessThan(120_000)
+  // and to 950_000 in #4642 (~941.5 KB combined after #4641 added ~1.5 KB of
+  // PR-delivery copy to zh-CN/en-US plus ~2.5 KB for 晴窗/星辉 flash & palette
+  // sync bootstrap), and to 960_000 / 130_000 in Round 3 (~953.0 KB JS and
+  // ~123.1 KB CSS measured after #4650 + grouped sidebar layout state, edge
+  // collapse handle, footer customize button & 8-locale copy; SidebarLayoutEditor
+  // stays lazy-loaded at ~5.5 KB JS + 6.2 KB CSS), and to 966_000 with the team
+  // task list (~963.8 KB measured, +6.1 KB over main at 957.6 KB after #4660:
+  // the activity feed's team split toggle and "only this team" filter, the
+  // colony's team-list button, and the one shared loader of the team views; the
+  // list panel, the split and their 8-locale words stay lazy-loaded, ~0.2 KB per
+  // pack stays eager), and to 972_000 after #4664 (~966.8 KB measured, +3.0 KB
+  // from 5 new @element-plus/icons-vue icons in PluginList.vue landing in the
+  // single shared icons module while all 30 dual-mode card motifs remain
+  // lazy-loaded off the initial route), while RemoteUnlockCard, ChannelsTab,
+  // SettingChangesTab, AskBox, and the authoring dependency page stay
+  // lazy-loaded.
+  expect(scriptBytes).toBeLessThan(972_000)
+  expect(stylesheetBytes).toBeLessThan(130_000)
 })

@@ -107,13 +107,17 @@ const icon = computed(() => {
 .source-tag__label {
   display: inline-block;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .source-tag {
   max-width: 100%;
+  border-radius: var(--nk-r-pill);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
   overflow: hidden;
 }
 
@@ -129,13 +133,16 @@ const icon = computed(() => {
 .source-tag-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  flex: 0 0 auto;
-  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .source-tag-group :deep(.el-tag) {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .source-tag-group--compact {

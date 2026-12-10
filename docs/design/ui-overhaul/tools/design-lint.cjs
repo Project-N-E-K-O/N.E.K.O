@@ -4,6 +4,7 @@
 //      - 页面自己定义的变量（neko-avatar-menu.css 里的 --nk-orb-* 之类）用的颜色，要离基础色板里某个颜色足够近；
 //        离得远的就是「自己调出来的新颜色」，要报。确实需要时在那一行写注释「色板外：理由」，写了理由的不报。
 //      - 新界面的脚本里不许写死颜色。
+//      - 幽灵按钮（nk-btn--ghost）只许出现在窗口标题栏（.nk-page-header / .nk-titlebar）或取消/关闭/收起等退出动作上，正文里的入口与工具不得用它（见 4.2）。
 //   2. 查真页面（要起后端，加 --page）：能显示全的面板有没有出滚动提示、面板有没有被压矮、亮起状态的图标和底色对比够不够；
 //      再把每个面板里所有元素的颜色扫一遍：夜间是星辉，主色是金，界面里出现天蓝就是有地方没跟着主题换；
 //      日间是品牌蓝，不用金色，出现金色或黄色就报。豁免圆钮亮起时角上的那颗星，
@@ -18,10 +19,23 @@ const path = require('path');
 
 const ROOT = require("path").resolve(__dirname, "..", "..", "..", "..");
 const BASE_CSS = path.join(ROOT, 'static/css/neko-ui.css');
-const PAGE_CSS = ['static/css/neko-avatar-menu.css', 'static/css/neko-avatar-menu-app.css', 'static/css/social-hub.css'].map((f) => path.join(ROOT, f));
+const PAGE_CSS = [
+  'static/css/neko-avatar-menu.css',
+  'static/css/neko-avatar-menu-app.css',
+  'static/css/neko-settings-window.css',
+  'static/css/social-hub.css',
+  'static/css/neko-page.css',
+  'static/css/theater_selector.css',
+  'static/css/cloudsave_manager.css',
+  'static/css/voice_identity.css',
+  'static/css/voice_clone.css',
+  'static/css/agent-task-hud.css',
+  'static/css/agent-plugin-views.css',
+  'static/css/minimized-chat-message.css',
+].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
 const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
-const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/avatar/avatar-ui-icons.js'].map((f) => path.join(ROOT, f));
+const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-window.js', 'static/avatar/avatar-ui-icons.js', 'static/agent-hud/agent-hud-view.js'].map((f) => path.join(ROOT, f));
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];
 const NEAR = 14;      // 和色板里最近的颜色差多少以内算「在色板里」（CIE76 色差）
@@ -168,7 +182,7 @@ async function lintPage(theme) {
     if (url.pathname === '/test' && req.resourceType() === 'document') {
       const resp = await route.fetch();
       let body = await resp.text();
-      body = body.replace('<body class="subtitle-web-host"', '<body class="subtitle-web-host" data-initial-chat-surface-mode="compact"');
+      body = body.replace(/<body class="([^"]*subtitle-web-host[^"]*)"(?![^>]*data-initial-chat-surface-mode)/, '<body class="$1" data-initial-chat-surface-mode="compact"');
       return route.fulfill({ response: resp, body });
     }
     return route.continue();
@@ -492,8 +506,111 @@ function lintCopy() {
   });
 }
 
+// ── 幽灵按钮位置检查（规范 4.2） ──────────────────────────────────────────
+// 只有字的按钮（nk-btn--ghost）只出现在两种地方：
+//   1. 取消、关闭、收起这类退出动作（或显式标 data-nk-ghost-exit）；
+//   2. 窗口最上面标题那一条里的工具（.nk-page-header / .nk-titlebar）。
+// 正文里的入口和工具不能用它，默认用 .nk-btn--secondary。
+const GHOST_EXIT_RE = /\b(cancel|close|closer|dismiss|collapse|back|reset|skip|exit|later)\b/i;
+const VOID_HTML_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+function hasGhostExitSemantics(text) {
+  if (!text) return false;
+  const normalized = String(text)
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[._:/-]+/g, ' ');
+  return GHOST_EXIT_RE.test(normalized);
+}
+function listFiles(dir, ext, recursive = false) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (recursive && entry.name !== 'node_modules') out.push(...listFiles(full, ext, true));
+      continue;
+    }
+    if (entry.name.endsWith(ext) && !entry.name.endsWith('.test.js') && !entry.name.endsWith('.test.cjs')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+function lintGhostButtons() {
+  const htmlFiles = listFiles(path.join(ROOT, 'templates'), '.html');
+  const tagRe = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)(\/?)>/g;
+  for (const file of htmlFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    const stack = [];
+    let match;
+    while ((match = tagRe.exec(src)) !== null) {
+      if (match[0].startsWith('<!--')) continue;
+      const isClose = match[1] === '/';
+      const tagName = match[2].toLowerCase();
+      const attrs = match[3] || '';
+      const selfClose = match[4] === '/' || VOID_HTML_TAGS.has(tagName);
+      if (isClose) {
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          if (stack[i].tagName === tagName) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+      const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+      const classList = classMatch ? (classMatch[1] || classMatch[2] || '').split(/\s+/).filter(Boolean) : [];
+      const inHeader = stack.some((item) => item.isHeader);
+      const isHeader = classList.includes('nk-page-header') || classList.includes('nk-titlebar');
+      if (classList.includes('nk-btn--ghost') && !inHeader && !isHeader) {
+        const hasExplicitExit = /\bdata-nk-ghost-exit\b/i.test(attrs);
+        const attrVals = [];
+        const attrRe = /\b(?:id|class|data-i18n|data-action|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+        let am;
+        while ((am = attrRe.exec(attrs)) !== null) attrVals.push(am[1] || am[2] || '');
+        if (!hasExplicitExit && !hasGhostExitSemantics(attrVals.join(' '))) {
+          const lineNo = src.slice(0, match.index).split('\n').length;
+          const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+          const label = idMatch ? `#${idMatch[1] || idMatch[2]}` : `<${tagName}>`;
+          report(
+            `${rel(file)}:${lineNo}`,
+            `正文非退出按钮 ${label} 使用了 nk-btn--ghost；正文里的入口和工具默认用 nk-btn--secondary，幽灵按钮只给退出动作或 .nk-page-header 标题栏工具（见 4.2）。`
+          );
+        }
+      }
+      if (!selfClose) stack.push({ tagName, isHeader });
+    }
+  }
+
+  const jsFiles = [
+    ...listFiles(path.join(ROOT, 'static/js'), '.js', true),
+    ...listFiles(path.join(ROOT, 'static/avatar'), '.js', true),
+    path.join(ROOT, 'static/common_dialogs.js'),
+  ].filter((f) => fs.existsSync(f));
+  const ghostJsRe = /\bnk-btn--ghost\b|\bvariant\s*:\s*['"]ghost['"]/;
+  const queryOnlyRe = /(?:classList\.(?:contains|remove)|\.matches\(|querySelector(?:All)?\()/;
+  for (const file of jsFiles) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((rawLine, index) => {
+      const code = rawLine.replace(/\/\/.*$/, '');
+      if (!ghostJsRe.test(code) || queryOnlyRe.test(code)) return;
+      const context = lines.slice(Math.max(0, index - 1), Math.min(lines.length, index + 2)).join(' ');
+      const inHeaderCtx = /\bnk-(?:page-header|titlebar)\b/.test(context);
+      const explicitExit = /\bdata-nk-ghost-exit\b/.test(context);
+      if (!inHeaderCtx && !explicitExit && !hasGhostExitSemantics(context)) {
+        report(
+          `${rel(file)}:${index + 1}`,
+          `脚本在正文非退出按钮上使用了幽灵按钮（nk-btn--ghost / variant: 'ghost'）；正文里的入口和工具默认用 nk-btn--secondary（见 4.2）。｜${code.trim().slice(0, 70)}`
+        );
+      }
+    });
+  }
+}
+
 (async () => {
   lintSources();
+  lintGhostButtons();
   lintCopy();
   if (process.argv.includes('--page')) {
     const only = (process.argv.find((a) => a.startsWith('--theme=')) || '').split('=')[1];

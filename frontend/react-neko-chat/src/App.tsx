@@ -13,7 +13,6 @@ import {
   type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useReplyTailPresentation } from './useReplyTailPresentation';
@@ -34,28 +33,30 @@ import AvatarToolVisuals from './avatar-tools/presentation';
 import { useAvatarToolRuntime } from './avatar-tools/runtime';
 import { useLocalAvatarToolCatalog } from './avatar-tools/useLocalAvatarToolCatalog';
 import { useAvatarToolSurfaceSlots } from './avatar-tools/useAvatarToolSurfaceSlots';
+import CompactToolDrawer, { type CompactDrawerTool } from './CompactToolDrawer';
+import { CompactYarnFold } from './compactYarnFold';
+import { NekoIcon } from './NekoIcon';
+import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
 import {
-  COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS,
-  COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC,
-  COMPACT_TOOL_WHEEL_REBOUND_VISUAL_SOFT_INTENSITY,
-  getCompactToolWheelReboundVisualIntensity,
-  getCompactToolWheelReboundVolume,
-  playCompactToolWheelDetentSound,
-  playCompactToolWheelReboundSound,
-  preloadCompactToolWheelSounds,
-  resetCompactToolWheelDetentAudioForTests,
-  useCompactToolWheelAudioPreload,
-} from './compactToolWheelAudio';
-import {
-  createCompactToolWheelForwardedClick,
-  resolveCompactToolWheelPointerHit,
-} from './compactToolWheelGeometry';
+  COMPACT_ATTACHMENT_ROW_HEIGHT,
+  COMPACT_DRAWER_PROPS_LEAD,
+  COMPACT_SPEECH_MAX_ROWS,
+  COMPACT_SURFACE_LINE_HEIGHT,
+  chooseCompactChoicePlacement,
+  chooseCompactDrawerGrowDirection,
+  chooseCompactGrowDirection,
+  getCompactDrawerGrid,
+  getCompactDrawerHeight,
+  getCompactSurfaceGeometry,
+  getNextCompactSpeechPosition,
+  type CompactGrowDirection,
+  type CompactSpeechPosition,
+} from './compactSurfaceLayout';
 import { useFocusGlow } from './useFocusGlow';
 import { useGuideChatButtonLock } from './useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './theaterDraftRestore';
 import CompactExportHistoryPanel, {
   COMPACT_EXPORT_SELECTION_LIMIT,
-  COMPACT_HISTORY_ROUTED_WHEEL_EVENT,
   isCompactExportMessageSelectable,
   type CompactExportActionRequest,
   type CompactExportPreviewResult,
@@ -82,17 +83,6 @@ import {
   type AvatarToolItem,
 } from './avatarTools';
 
-export {
-  COMPACT_TOOL_WHEEL_DETENT_SOUND_SRCS,
-  COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC,
-  getCompactToolWheelReboundVisualIntensity,
-  getCompactToolWheelReboundVolume,
-  preloadCompactToolWheelSounds,
-  playCompactToolWheelDetentSound,
-  playCompactToolWheelReboundSound,
-  resetCompactToolWheelDetentAudioForTests,
-};
-
 export type ChatWindowProps = ChatWindowSchemaProps & {
   audioMessageControl?: import('react').ReactNode;
   audioMessageActive?: boolean;
@@ -100,7 +90,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onComposerImportImage?: () => void;
   onComposerScreenshot?: () => void;
   onComposerRemoveAttachment?: (attachmentId: ComposerAttachment['id']) => void;
-  onComposerSubmit?: (payload: ComposerSubmitPayload) => void;
+  onComposerSubmit?: (payload: ComposerSubmitPayload) => unknown;
   onTheaterSubmit?: (text: string) => void;
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
@@ -108,7 +98,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
-  onGalgameOptionSelect?: (option: GalgameOption) => void;
+  onGalgameOptionSelect?: (option: GalgameOption) => unknown;
   onTheaterSuggestedInputSelect?: (text: string) => void;
   onTheaterEnd?: () => void;
   // ChoicePrompt remains part of ChatWindowSchemaProps. Keep the legacy galgame
@@ -117,6 +107,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onVisitBarAction?: (actionId: string) => void;
   onCompactChatStateChange?: (state: CompactChatState) => void;
   onCompactMinimizeRequest?: () => void;
+  onCompactUnfoldPainted?: () => void;
   // 注：compactMinimizeCancelSeq 在 message-schema.ts 的 chatWindowPropsSchema 里声明
   // （ChatWindowSchemaProps 已含），必须在 schema 里、否则 parse 会 strip 掉（Codex P2）。
 };
@@ -173,7 +164,11 @@ const COMPACT_EXPORT_HISTORY_OPEN_STORAGE_KEY = 'neko.reactChatWindow.compactExp
 // 只停读写、不清理（保留取证窗口），勿把该 key 名挪作他用。
 const COMPACT_HISTORY_HEIGHT_STORAGE_KEY = 'neko.reactChatWindow.compactHistorySlotHeight';
 export const COMPACT_EXPORT_HISTORY_VISIBILITY_ANIMATION_MS = 560;
-const COMPACT_INPUT_TOOL_WHEEL_TOOL_ORDER = [
+// 在毛线球、右边圆钮或玻璃空白处按下后，指针移动超过此像素阈值即视为「拖动聊天条」，
+// 而不是「点一下」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。
+const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
+// 工具抽屉里的顺序（新手引导、宿主的「转到第几个工具」请求都按这个顺序数）
+const COMPACT_DRAWER_TOOL_ORDER = [
   'screenshot',
   'avatar',
   'translate',
@@ -182,62 +177,39 @@ const COMPACT_INPUT_TOOL_WHEEL_TOOL_ORDER = [
   'export',
   'galgame',
 ] as const;
-const COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT = COMPACT_INPUT_TOOL_WHEEL_TOOL_ORDER.length;
-const COMPACT_INPUT_TOOL_WHEEL_DRAG_THRESHOLD = 28;
-const COMPACT_INPUT_TOOL_WHEEL_SCROLL_DEADZONE = 0.5;
-const COMPACT_INPUT_TOOL_WHEEL_DRAG_GUARD_MS = 4000;
-const COMPACT_INPUT_TOOL_WHEEL_FAST_GESTURE_MS = 140;
-const COMPACT_INPUT_TOOL_WHEEL_FAST_ANIMATION_MS = 180;
-const COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO = 0.68;
-const COMPACT_INPUT_TOOL_WHEEL_DETENT_HOLD_RATIO = 0.86;
-const COMPACT_INPUT_TOOL_WHEEL_DETENT_BREAK_RATIO = 1.16;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_TURNS = 3;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_ACTIVE_TURNS = 15;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_STEPS = COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT * COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_TURNS;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS = COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT * COMPACT_INPUT_TOOL_WHEEL_CHARGE_ACTIVE_TURNS;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MIN_STEP_MS = 25;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MID_STEP_MS = 42;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_STEP_MS = 125;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_LOW_CHARGE_MIN_STEP_MS = 25;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_TURNS = COMPACT_INPUT_TOOL_WHEEL_CHARGE_ACTIVE_TURNS;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_TAIL_STEPS = 8;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_WEAK_RATIO = 0.5;
-const COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_STRONG_RATIO = 0.8;
-const COMPACT_INPUT_TOOL_WHEEL_CENTER_X = 116;
-const COMPACT_INPUT_TOOL_WHEEL_CENTER_Y = 116;
-const COMPACT_INPUT_TOOL_WHEEL_HOVER_RADIUS = 116;
-const COMPACT_INPUT_TOOL_WHEEL_ANGLE_MIN_RADIUS = 16;
-const COMPACT_INPUT_TOOL_WHEEL_VIEWPORT_MARGIN = 8;
-const COMPACT_INPUT_TOOL_TOGGLE_HOVER_OUTSET = 14;
-const COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE = 48;
-// 在工具轮盘中心（toggle / fan 原点）按下后，指针移动超过此像素阈值即视为「拖动文本框」
-// 而非「点一下展开/关闭轮盘」。与宿主 surface 拖拽的 CLICK_THRESHOLD(5px) 量级一致。
-const COMPACT_INPUT_TOOL_ORIGIN_DRAG_THRESHOLD = 6;
-const COMPACT_INPUT_TOOL_FAN_INTERACTIVE_DELAY_MS = 220;
-const COMPACT_INPUT_TOOL_FAN_TRANSIENT_CLOSE_DELAY_MS = 360;
-const COMPACT_INPUT_TOOL_FAN_OUTSIDE_CLOSE_DELAY_MS = 650;
-const compactInputToolWheelDefaultVisibleSlots = [
-  { angleDeg: 107.35, scale: 0.86 },
-  { angleDeg: 75.82, scale: 0.98 },
-  { angleDeg: 45, scale: 1.04 },
-  { angleDeg: 14.18, scale: 0.98 },
-  { angleDeg: -17.35, scale: 0.86 },
-] as const;
-const compactInputToolWheelViewportFitVisibleSlots = [
-  { angleDeg: -200, scale: 0.86 },
-  { angleDeg: -170, scale: 0.98 },
-  { angleDeg: -140, scale: 1.04 },
-  { angleDeg: -110, scale: 0.98 },
-  { angleDeg: -80, scale: 0.86 },
-] as const;
-const COMPACT_TOOL_WHEEL_CHARGE_RELEASE_REBOUND_OVERSHOOT_RATIO = 0.18;
-const COMPACT_TOOL_WHEEL_CHARGE_RELEASE_REBOUND_VISUAL_MS = 120;
-const COMPACT_TOOL_WHEEL_DEFAULT_DRAG_ANGLE_STEP_DEG = Math.abs(
-  compactInputToolWheelDefaultVisibleSlots[2].angleDeg - compactInputToolWheelDefaultVisibleSlots[3].angleDeg,
-);
-const COMPACT_TOOL_WHEEL_VIEWPORT_DRAG_ANGLE_STEP_DEG = Math.abs(
-  compactInputToolWheelViewportFitVisibleSlots[2].angleDeg - compactInputToolWheelViewportFitVisibleSlots[3].angleDeg,
-);
+// 一次性的工具：点完抽屉收回。开关型（字幕翻译、选项模式）点了不收；「道具」翻到道具那一排。
+const COMPACT_DRAWER_ONE_SHOT_TOOLS = new Set<string>(['screenshot', 'import', 'export', 'jukebox']);
+// 玻璃离屏幕（桌面端是工作区）底边至少留这么多，往下长才算放得下
+const COMPACT_GROW_EDGE_GAP = 8;
+const COMPACT_GEOMETRY_REFRESH_THROTTLE_MS = 90;
+// 条比这还窄时，打了字以后加号不挪出来（文字区太挤）
+const COMPACT_PLUS_OUT_MIN_WIDTH = 220;
+// 同一次点击被页面和桌面壳各报一次时只算一次
+const COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS = 250;
+// 她说完以后，上沿那行小字再留 3 秒
+const COMPACT_SPEECH_TICKER_LINGER_MS = 3000;
+// 鼠标停在她那一行上多久展开全文、移开多久收回
+const COMPACT_SPEECH_EXPAND_DELAY_MS = 250;
+const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
+const COMPACT_SPEECH_LONG_PRESS_MS = 450;
+// 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
+const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
+// 「是不是同一轮」：同一轮在字幕预览和消息预览里 turnStartId 前缀不同（compact-caption: / assistant-turn:），
+// 优先比原始的 turnId，没有才退回 turnStartId
+function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: string } | null | undefined): string {
+  return preview?.turnId || preview?.turnStartId || '';
+}
+
+// 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
+function readCompactMotionMs(name: string, fallback: number): number {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return fallback;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
+  const raw = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  if (!raw) return fallback;
+  const value = Number.parseFloat(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return raw.endsWith('ms') ? value : raw.endsWith('s') ? value * 1000 : value;
+}
 const COMPACT_SURFACE_RESIZE_MIN_WIDTH = 180;
 // compact 对话条默认/初始宽度（无法从 rect/CSS 量到时的回退值）。与 resize 下限解耦：
 // 减小最短宽度只动 RESIZE_MIN_WIDTH，默认仍是这个值，保证「默认宽度不变」。
@@ -291,77 +263,6 @@ type CompactHistoryResizeState = {
   captureTarget: Element | null;
 };
 
-type CompactToolWheelPointerState = {
-  id: number;
-  x: number;
-  y: number;
-  angle: number | null;
-  angleRemainder: number;
-  dragOffsetRatio: number;
-  didRotate: boolean;
-  captureTarget: Element | null;
-};
-
-type CompactToolWheelChargeState = {
-  direction: 1 | -1 | null;
-  sameDirectionSteps: number;
-  chargeSteps: number;
-};
-
-type CompactToolWheelDragPoint = {
-  x: number;
-  y: number;
-  angle: number | null;
-};
-
-type CompactToolWheelDragInput = {
-  pointerId: number;
-  clientX: number;
-  clientY: number;
-  buttons?: number;
-  pointerType?: string;
-  preventDefault?: () => void;
-};
-
-function normalizeCompactToolWheelAngleDelta(delta: number): number {
-  const fullTurn = Math.PI * 2;
-  return ((((delta + Math.PI) % fullTurn) + fullTurn) % fullTurn) - Math.PI;
-}
-
-function getCompactToolWheelDetentStepCount(offsetRatio: number): number {
-  const absRatio = Math.abs(offsetRatio);
-  if (absRatio < COMPACT_INPUT_TOOL_WHEEL_DETENT_BREAK_RATIO) return 0;
-  return Math.floor(absRatio - COMPACT_INPUT_TOOL_WHEEL_DETENT_BREAK_RATIO) + 1;
-}
-
-function getCompactToolWheelDetentDisplayRatio(offsetRatio: number): number {
-  if (offsetRatio === 0) return 0;
-  const sign = offsetRatio > 0 ? 1 : -1;
-  const absRatio = Math.abs(offsetRatio);
-  if (absRatio <= COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO) {
-    return offsetRatio;
-  }
-  const resistanceSpan = COMPACT_INPUT_TOOL_WHEEL_DETENT_BREAK_RATIO
-    - COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO;
-  const t = clamp(
-    (absRatio - COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO) / resistanceSpan,
-    0,
-    1,
-  );
-  const easedT = 1 - ((1 - t) ** 2);
-  return sign * (
-    COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO
-    + (
-      COMPACT_INPUT_TOOL_WHEEL_DETENT_HOLD_RATIO
-      - COMPACT_INPUT_TOOL_WHEEL_DETENT_RESISTANCE_START_RATIO
-    ) * easedT
-  );
-}
-
-function getCompactToolWheelTimestamp(): number {
-  return window.performance?.now?.() ?? Date.now();
-}
-
 function formatTheaterBlockText(
   type: 'player_action' | 'narration' | 'dialogue' | 'ending',
   text: string,
@@ -375,129 +276,6 @@ function formatTheaterBlockText(
     || (normalized.startsWith('(') && normalized.endsWith(')'))
   );
   return alreadyWrapped ? normalized : `（${normalized}）`;
-}
-
-function createCompactToolWheelChargeState(): CompactToolWheelChargeState {
-  return {
-    direction: null,
-    sameDirectionSteps: 0,
-    chargeSteps: 0,
-  };
-}
-
-function getCompactToolWheelChargeProgressRatio(chargeSteps: number): number {
-  return clamp(chargeSteps / COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS, 0, 1);
-}
-
-function getCompactToolWheelChargeLapAngles(chargeRatio: number): [number, number, number] {
-  const clampedRatio = clamp(chargeRatio, 0, 1);
-  const firstLapRatio = clamp(
-    clampedRatio / COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_WEAK_RATIO,
-    0,
-    1,
-  );
-  const secondLapRatio = clamp(
-    (clampedRatio - COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_WEAK_RATIO)
-    / (
-      COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_STRONG_RATIO
-      - COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_WEAK_RATIO
-    ),
-    0,
-    1,
-  );
-  const thirdLapRatio = clamp(
-    (clampedRatio - COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_STRONG_RATIO)
-    / (1 - COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_STRONG_RATIO),
-    0,
-    1,
-  );
-  return [
-    Math.round(firstLapRatio * 360),
-    Math.round(secondLapRatio * 360),
-    Math.round(thirdLapRatio * 360),
-  ];
-}
-
-function getCompactToolWheelChargeReleaseStepDelayMs(
-  progressRatio: number,
-  chargeProgressRatio: number,
-  remainingSteps: number,
-  releaseSteps: number,
-): number {
-  const clampedProgress = clamp(progressRatio, 0, 1);
-  const clampedChargeProgress = clamp(chargeProgressRatio, 0, 1);
-  const minStepMs = Math.round(
-    COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_LOW_CHARGE_MIN_STEP_MS
-    - (
-      COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_LOW_CHARGE_MIN_STEP_MS
-      - COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MIN_STEP_MS
-    ) * clampedChargeProgress,
-  );
-  const midProgress = clamp((clampedProgress - 0.68) / 0.24, 0, 1);
-  const midDelayMs = minStepMs + (
-    COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MID_STEP_MS
-    - minStepMs
-  ) * (midProgress ** 2);
-  const tailStepCount = Math.min(
-    COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_TAIL_STEPS,
-    Math.max(4, Math.ceil(releaseSteps * 0.08)),
-  );
-  const tailProgress = clamp(
-    (tailStepCount - remainingSteps) / Math.max(1, tailStepCount - 1),
-    0,
-    1,
-  );
-  const easedTailProgress = tailProgress ** 2.25;
-  return Math.round(
-    midDelayMs
-    + (
-      COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_STEP_MS
-      - midDelayMs
-    ) * easedTailProgress,
-  );
-}
-
-function getCompactToolWheelChargeReleaseVisualStepCount(chargeSteps: number, itemCount: number): number {
-  if (chargeSteps <= 0 || itemCount <= 0) return 0;
-  const chargeProgress = getCompactToolWheelChargeProgressRatio(chargeSteps);
-  const releaseTurns = Math.max(1, Math.round(
-    1 + chargeProgress * (COMPACT_INPUT_TOOL_WHEEL_CHARGE_RELEASE_MAX_TURNS - 1),
-  ));
-  return itemCount * releaseTurns;
-}
-
-function normalizeCompactToolWheelStepOffset(stepOffset: number, itemCount: number): number {
-  if (itemCount <= 0) return 0;
-  return ((stepOffset % itemCount) + itemCount) % itemCount;
-}
-
-function getCompactToolWheelSlotForIndex(
-  toolIndex: number,
-  visualIndex: number,
-  itemCount: number,
-): number | null {
-  const forwardDistance = (toolIndex - visualIndex + itemCount) % itemCount;
-  if (forwardDistance <= 2) {
-    return forwardDistance;
-  }
-  if (forwardDistance >= itemCount - 2) {
-    return forwardDistance - itemCount;
-  }
-  return null;
-}
-
-function getCompactToolWheelSlotValueForIndex(
-  toolIndex: number,
-  visualIndex: number,
-  itemCount: number,
-): string {
-  const slot = getCompactToolWheelSlotForIndex(toolIndex, visualIndex, itemCount);
-  if (slot !== null) return String(slot);
-
-  const forwardDistance = (toolIndex - visualIndex + itemCount) % itemCount;
-  if (forwardDistance === 3) return 'hidden-forward';
-  if (forwardDistance === itemCount - 3) return 'hidden-backward';
-  return 'hidden';
 }
 
 type CompactMessagePreview = {
@@ -853,72 +631,6 @@ function getToolItemLabel(item: ToolIconItem): string {
   return getAvatarToolItemLabel(item);
 }
 
-const compactToolWheelControlWheelTargetSelector = [
-  '.compact-input-tool-item',
-  '.composer-icon-popover',
-  '.avatar-tool-quickbar',
-  '.avatar-tool-quickbar-edit',
-].join(', ');
-
-const compactHistoryOpenScrollSelector = [
-  '.compact-export-history-anchor[data-compact-export-history-visibility="open"]:not(.under-choice-prompt)',
-  '.compact-export-history-scroll',
-].join(' ');
-
-type CompactInputToolWheelLayout = 'default' | 'viewport-fit';
-
-function getCompactToolWheelVisualDirectionMultiplier(layout: CompactInputToolWheelLayout): 1 | -1 {
-  return layout === 'viewport-fit' ? -1 : 1;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
-function isPointInElementRect(element: Element, clientX: number, clientY: number): boolean {
-  const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  return clientX >= rect.left
-    && clientX <= rect.right
-    && clientY >= rect.top
-    && clientY <= rect.bottom;
-}
-
-function isCompactToolWheelControlWheelTarget(target: EventTarget | null): boolean {
-  return target instanceof Element
-    && !!target.closest(compactToolWheelControlWheelTargetSelector);
-}
-
-function getCompactHistoryScrollFromElement(element: Element): HTMLDivElement | null {
-  const scrollNode = element.closest<HTMLDivElement>(compactHistoryOpenScrollSelector);
-  return scrollNode instanceof HTMLDivElement ? scrollNode : null;
-}
-
-function getCompactHistoryScrollUnderCompactToolWheel(
-  event: ReactWheelEvent<HTMLDivElement>,
-): HTMLDivElement | null {
-  if (isCompactToolWheelControlWheelTarget(event.target)) return null;
-  const clientX = event.clientX;
-  const clientY = event.clientY;
-  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
-  const fanElement = event.currentTarget;
-  const pointElements = typeof document.elementsFromPoint === 'function'
-    ? document.elementsFromPoint(clientX, clientY)
-    : [];
-
-  for (const element of pointElements) {
-    if (!(element instanceof Element)) continue;
-    if (fanElement === element || fanElement.contains(element)) continue;
-    const scrollNode = getCompactHistoryScrollFromElement(element);
-    if (scrollNode && isPointInElementRect(scrollNode, clientX, clientY)) {
-      return scrollNode;
-    }
-  }
-
-  return Array.from(document.querySelectorAll<HTMLDivElement>(compactHistoryOpenScrollSelector))
-    .find(scrollNode => isPointInElementRect(scrollNode, clientX, clientY)) ?? null;
-}
-
 /**
  * Top-level dispatcher. The host mounts this as the chat window root. It routes
  * the `full` layout to {@link FullChatSurface} and the `compact`/`minimized`
@@ -999,7 +711,8 @@ function CompactChatApp({
   screenshotButtonAriaLabel,
   removeAttachmentButtonAriaLabel = i18n('chat.removePendingImage', 'Remove image'),
   failedStatusLabel = i18n('chat.messageFailed', 'Failed'),
-  jukeboxButtonLabel = i18n('chat.jukeboxLabel', 'Jukebox'),
+  // 抽屉里点歌的名字用更短的 chat.toolDrawerJukebox；这个留给宿主接口兼容
+  jukeboxButtonLabel: _jukeboxButtonLabel = i18n('chat.jukeboxLabel', 'Jukebox'),
   jukeboxButtonAriaLabel = i18n('chat.jukebox', 'Jukebox'),
   translateEnabled = false,
   translateButtonLabel = i18n('subtitle.enable', 'Subtitle Translation'),
@@ -1040,12 +753,13 @@ function CompactChatApp({
   compactHistoryOpenRequest = null,
   onCompactChatStateChange,
   onCompactMinimizeRequest,
+  onCompactUnfoldPainted,
+  compactUnfoldFrom = null,
   rollbackDraft,
   _rollbackKey,
   _avatarToolDeactivationKey,
 }: ChatWindowProps) {
   const { hiddenMessageIds, isMessageHidden } = useChatScreenVisibility();
-  useCompactToolWheelAudioPreload();
   const localAvatarToolCatalog = useLocalAvatarToolCatalog();
   const toolIconItems = localAvatarToolCatalog.registry.items;
 
@@ -1070,23 +784,12 @@ function CompactChatApp({
   const [avatarToolManagerOpen, setAvatarToolManagerOpen] = useState(false);
   const [avatarToolManagerAnchorRect, setAvatarToolManagerAnchorRect] = useState<AvatarToolManagerAnchorRect | null>(null);
   const appShellRef = useRef<HTMLElement | null>(null);
-  const toolMenuRef = useRef<HTMLDivElement | null>(null);
   const compactInputShellRef = useRef<HTMLDivElement | null>(null);
   const compactInputToolToggleRef = useRef<HTMLButtonElement | null>(null);
-  const compactInputToolFanRef = useRef<HTMLDivElement | null>(null);
-  const compactInputToolWheelPointerRef = useRef<CompactToolWheelPointerState | null>(null);
-  const compactInputToolWheelDragActiveRef = useRef(false);
-  const compactInputToolWheelDragGuardTimerRef = useRef<number | null>(null);
-  const compactInputToolWheelFastAnimationTimerRef = useRef<number | null>(null);
-  const compactInputToolWheelChargeReleaseTimerRef = useRef<number | null>(null);
-  const compactInputToolWheelLastRotationAtRef = useRef(0);
-  const compactInputToolWheelChargeRef = useRef<CompactToolWheelChargeState>(createCompactToolWheelChargeState());
-  const compactInputToolWheelChargeReleaseActiveRef = useRef(false);
-  const compactInputToolWheelSuppressClickRef = useRef(false);
-  const compactInputToolWheelHoverPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
-  const compactInputToolWheelHoveredIndexRef = useRef<number | null>(null);
-  // compact surface 控件的「按住拖动对话框」手势追踪。与轮盘旋转
-  // (compactInputToolWheelPointerRef) 互斥：原点按下时不建立旋转 pointer，旋转路径自然 no-op。
+  // 键盘打开抽屉：等格子能点了把焦点放到第一个工具上
+  const compactDrawerFocusFirstToolRef = useRef(false);
+  const compactToggleKeyActivationRef = useRef(false);
+  // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
   const compactToolOriginDragRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -1105,17 +808,8 @@ function CompactChatApp({
     nativeEvent?: Event;
   } | null>(null);
   const compactToolOriginDocumentCleanupRef = useRef<(() => void) | null>(null);
-  // 专用于「拖动文本框后吞掉补发 click」的标志。独立于 compactInputToolWheelSuppressClickRef，
-  // 因为轮盘关闭 effect 会重置后者，无法跨「关闭轮盘 + 随后 click」存活。
+  // 专用于「拖动聊天条后吞掉补发 click」的标志：拖完松手时浏览器补发的那一下不能算成点了圆钮或毛线球。
   const compactToolOriginSuppressClickRef = useRef(false);
-  const compactInputToolFanPositionSyncRef = useRef<(() => void) | null>(null);
-  const compactInputToolFanCloseTimerRef = useRef<number | null>(null);
-  const compactInputToolFanInteractiveTimerRef = useRef<number | null>(null);
-  const compactInputToolFanOpenIntentRef = useRef<'click' | 'hover' | null>(null);
-  const compactInputToolFanOpenRef = useRef(false);
-  const compactInputToolFanHoverInsideRef = useRef(false);
-  const compactInputToolFanSuppressHoverUntilLeaveRef = useRef(false);
-  const compactInputToolFanInteractiveRef = useRef(false);
   const compactInputRef = useRef<HTMLTextAreaElement | null>(null);
   const compactChoiceLayerRef = useRef<HTMLDivElement | null>(null);
   const compactVisitLayerRef = useRef<HTMLDivElement | null>(null);
@@ -1180,20 +874,25 @@ function CompactChatApp({
     turnEnded: boolean;
   } | null>(null);
   const [compactChoiceLayerPlacement, setCompactChoiceLayerPlacement] = useState<'above' | 'below'>('above');
-  const [compactInputToolFanOpen, setCompactInputToolFanOpen] = useState(false);
-  const [compactInputToolFanInteractive, setCompactInputToolFanInteractive] = useState(false);
-  const [compactInputToolWheelLayout, setCompactInputToolWheelLayout] = useState<CompactInputToolWheelLayout>('default');
-  // 环位转角是组件级 state：会话内（组件存活期间）一直延续上次滚到的位置，
-  // 但不持久化到 localStorage —— 页面刷新/组件重挂时会随初值复位到环位 0（默认布局）。
-  const [compactInputToolWheelIndex, setCompactInputToolWheelIndex] = useState(0);
-  const [compactInputToolWheelFastAnimation, setCompactInputToolWheelFastAnimation] = useState(false);
-  const [compactInputToolWheelDragActive, setCompactInputToolWheelDragActive] = useState(false);
-  const [compactInputToolWheelDragOffsetRatio, setCompactInputToolWheelDragOffsetRatio] = useState(0);
-  const [compactInputToolWheelChargeRatio, setCompactInputToolWheelChargeRatio] = useState(0);
-  const [compactInputToolWheelChargeDirection, setCompactInputToolWheelChargeDirection] = useState<1 | -1 | null>(null);
-  const [compactInputToolWheelChargeReleaseActive, setCompactInputToolWheelChargeReleaseActive] = useState(false);
-  const [compactInputToolWheelChargeReleaseVisualStepOffset, setCompactInputToolWheelChargeReleaseVisualStepOffset] = useState(0);
-  const [compactInputToolWheelHoveredIndex, setCompactInputToolWheelHoveredIndex] = useState<number | null>(null);
+  // 工具抽屉（取代原来的工具轮盘）。道具那一页沿用 toolMenuOpen：toolMenuOpen=true 就是抽屉翻到了道具那一排。
+  const [compactToolDrawerOpen, setCompactToolDrawerOpen] = useState(false);
+  const compactToolDrawerOpenRef = useRef(false);
+  // 刚打开的那一小段不接点击：手快点下去会点到正在浮上来的工具
+  const [compactToolDrawerSettling, setCompactToolDrawerSettling] = useState(false);
+  const compactToolDrawerSettleTimerRef = useRef<number | null>(null);
+  const compactToolDrawerPageResetTimerRef = useRef<number | null>(null);
+  // 道具页选好以后滑回工具页的那个定时器：只属于这一次的道具页，收抽屉、重新打开、离开道具页时都取消
+  const compactPropsReturnTimerRef = useRef<number | null>(null);
+  const lastCompactToolDrawerToggleAtRef = useRef(0);
+  // 附件、抽屉往哪边长：从无到有的那一刻定，开着的时候不翻
+  const [compactGrowDirection, setCompactGrowDirection] = useState<CompactGrowDirection>('down');
+  const compactFrameRef = useRef<HTMLDivElement | null>(null);
+  const compactPointerGuardRef = useRef<CompactPointerGuard | null>(null);
+  const [compactPointerGuarded, setCompactPointerGuarded] = useState(false);
+  // 发送那一下：肉垫抬起来再踩下去，踩完圆钮才退回加号
+  const [compactSendStamping, setCompactSendStamping] = useState(false);
+  const compactSendStampTimerRef = useRef<number | null>(null);
+  const [compactSendStampSeq, setCompactSendStampSeq] = useState(0);
   const [compactSurfaceResizeWidth, setCompactSurfaceResizeWidth] = useState<number | null>(null);
   // Focus 凝神: subtle cognition indicator. Driven by the backend `focus_state`
   // ws message (app-websocket.js → 'neko-focus-state' CustomEvent). Inert by
@@ -1216,12 +915,54 @@ function CompactChatApp({
   const [compactExportSelectedIds, setCompactExportSelectedIds] = useState<Set<string>>(() => new Set());
   const [compactExportAutoScrollToBottom, setCompactExportAutoScrollToBottom] = useState(true);
   const compactExportHistoryGeometryStateRef = useRef<{ mounted: boolean; open: boolean } | null>(null);
-  // 折叠进行中：点最小化时置 true → 蓝条（历史区开关）淡出（#2）+ 胶囊右→左擦除收走。mode 切到
-  // minimized 后由下方 useEffect 复位。展开进行中：minimized→compact 时置 true → 胶囊左→右展开 reveal。
-  // 这两个擦除/reveal 类必须由 React state 写进 className（而非 host/preload 用 classList 加）—— 否则
-  // React 重渲染会用 JSX className 覆盖、把类删掉，导致动画被打断、胶囊瞬跳（偶发"展开销毁闪一下"）。
+  // 条和毛线球之间的收起 / 展开（拉线头，见 compactYarnFold.ts）。compactCollapsing = 条里的字、把手、
+  // 小麦克风这些正藏着（往小球收的一路，和从小球放线还没放到头的一路）；历史把手按它淡出（#2）。
+  // 玻璃、线、圈、球的每一帧由控制器直接写 DOM，不经 React 渲染。
   const [compactCollapsing, setCompactCollapsing] = useState(false);
-  const [compactExpanding, setCompactExpanding] = useState(false);
+  const compactBallRef = useRef<HTMLButtonElement | null>(null);
+  const compactBallIconRef = useRef<HTMLSpanElement | null>(null);
+  const compactYarnUnderRef = useRef<SVGSVGElement | null>(null);
+  const compactYarnTailRef = useRef<SVGSVGElement | null>(null);
+  const compactBallHoveredRef = useRef(false);
+  const onCompactMinimizeRequestRef = useRef(onCompactMinimizeRequest);
+  onCompactMinimizeRequestRef.current = onCompactMinimizeRequest;
+  const onCompactUnfoldPaintedRef = useRef(onCompactUnfoldPainted);
+  onCompactUnfoldPaintedRef.current = onCompactUnfoldPainted;
+  const compactYarnFoldRef = useRef<CompactYarnFold | null>(null);
+  if (!compactYarnFoldRef.current) {
+    compactYarnFoldRef.current = new CompactYarnFold({
+      getElements: () => {
+        const shell = compactInputShellRef.current;
+        const frame = compactFrameRef.current;
+        const ball = compactBallRef.current;
+        const icon = compactBallIconRef.current;
+        const under = compactYarnUnderRef.current;
+        const tail = compactYarnTailRef.current;
+        if (!shell || !frame || !ball || !icon || !under || !tail) return null;
+        return { shell, frame, ball, icon, under, tail, orb: compactInputToolToggleRef.current };
+      },
+      desktop: () => typeof document !== 'undefined' && !!document.body?.classList.contains('electron-chat-window'),
+      onFolded: () => {
+        const request = onCompactMinimizeRequestRef.current;
+        if (!request) return false;
+        request();
+        return true;
+      },
+      onContentHidden: (hidden) => setCompactCollapsing(hidden),
+      onUnfoldPainted: () => onCompactUnfoldPaintedRef.current?.(),
+    });
+  }
+  const compactYarnFold = compactYarnFoldRef.current;
+  useEffect(() => {
+    compactYarnFold.attach();
+    return () => compactYarnFold.dispose();
+  }, [compactYarnFold]);
+  useEffect(() => {
+    // 关窗时宿主只藏起聊天窗、不卸 React：收到一半的条不能留到下次打开
+    const onClosed = () => compactYarnFold.reset();
+    window.addEventListener('react-chat-window:closed', onClosed);
+    return () => window.removeEventListener('react-chat-window:closed', onClosed);
+  }, [compactYarnFold]);
   const prevChatSurfaceModeRef = useRef(chatSurfaceMode);
   // 折叠时若历史区是开的，记下「恢复后应重新打开历史区」。配合 closeCompactExportHistory
   // ({persist:false})：折叠只播收回动画、不写偏好，恢复（minimized→compact）时据此重开。
@@ -1373,8 +1114,8 @@ function CompactChatApp({
   const resolvedGalgameAriaLabel = galgameToggleButtonAriaLabel || galgameToggleButtonLabel;
   const compactExportControlsVisible = compactExportHistoryOpen && compactExportControlsOpen;
   const compactExportHistoryToggleLabel = compactExportHistoryOpen
-    ? i18n('chat.compactHistoryToggleClose', 'Hide history')
-    : i18n('chat.compactHistoryToggleOpen', 'Show history');
+    ? i18n('chat.compactHistoryHandleClose', 'Hide chat history')
+    : i18n('chat.compactHistoryHandleOpen', 'Show chat history');
   const compactExportControlsButtonLabel = i18n(
     'chat.compactHistoryExport',
     'Export conversation history',
@@ -1447,10 +1188,13 @@ function CompactChatApp({
   useEffect(() => {
     const input = compactInputRef.current;
     if (!compactTextInputVisible || !input) return;
-    let width = input.clientWidth;
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
+    // 比的是内容框宽度，不是 clientWidth：小加号挪出来时右侧内边距在过渡、输入框本身宽度不变，
+    // clientWidth（含内边距）不变，但能放字的宽度变了，要跟着重量行数
+    let width = -1;
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
+      const next = entries[entries.length - 1]?.contentRect.width ?? input.clientWidth;
+      if (next === width) return;
+      width = next;
       measureCompactInputRows();
     });
     observer?.observe(input);
@@ -1721,12 +1465,9 @@ function CompactChatApp({
   useEffect(() => () => {
     clearCompactExportHistoryUnmountTimer();
   }, [clearCompactExportHistoryUnmountTimer]);
-  // 展开 reveal：minimized → compact（恢复）时置 compactExpanding → 胶囊左→右展开（React state 写
-   // className，不被覆盖）。~340ms 后复位。prev ref 仅在此 effect（deps 只 mode）更新，准确跟踪模式变化。
-   // 用 useLayoutEffect 而非 useEffect：passive effect 在首帧绘制后才置 compactExpanding，胶囊会先
-   // 无 mask 全显一帧再重启擦除（Codex P2）。Electron 路径有壳侧 opacity-0 稳定门挡着看不出，但 web
-   // compact 路径没有那道门，layout effect 让首帧绘制前就挂上 mask，消除 web 端首帧闪。仅提前 1 帧，
-   // 340ms 擦除时长不变，prev ref 无其它时序读者 → 无竞态。
+  // 从小球展开（minimized → compact）：条从小球的样子开始放线。用 useLayoutEffect：第一帧绘制前就摆成小球的样子，
+  // 不会先闪一下整条。宿主在换回条之前把小球钉在原地（compactUnfoldFrom），条画好第一帧后回调它拿掉。
+  // 离开 compact（收成了小球、切到 full、关窗）时把控制器复位，什么都不留。
   useLayoutEffect(() => {
     const prev = prevChatSurfaceModeRef.current;
     prevChatSurfaceModeRef.current = chatSurfaceMode;
@@ -1740,67 +1481,40 @@ function CompactChatApp({
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
-    // 方向性 reveal 擦除只在毛线球 minimized→compact 恢复时播（full→compact 不播）。~340ms 后复位。
-    // useLayoutEffect 让首帧绘制前就挂 mask，消除 web 端首帧闪（壳侧有 opacity-0 门、Electron 看不出）。
-    if (prev === 'minimized' && chatSurfaceMode === 'compact') {
-      setCompactExpanding(true);
-      const t = window.setTimeout(() => setCompactExpanding(false), 340);
-      return () => window.clearTimeout(t);
+    if (chatSurfaceMode !== 'compact') {
+      compactYarnFold.reset();
+      return;
     }
-    return undefined;
-  }, [chatSurfaceMode, openCompactExportHistory]);
-  // 折叠完成（mode→minimized）后复位 compactCollapsing：此刻蓝条/胶囊已随 isCompactSurface 卸载，
-  // 复位无视觉副作用，只为下次恢复干净。
+    if (prev === 'minimized') {
+      compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);
+    }
+    // compactUnfoldFrom 只在模式变化的这一刻读：它跟着同一次渲染进来
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold]);
+  // 往小球收到一半又点回来（条没收成小球）：折叠时临时关掉的历史区照旧开回来
+  useEffect(() => {
+    if (compactCollapsing || chatSurfaceMode !== 'compact' || !compactHistoryReopenAfterRestoreRef.current) return;
+    compactHistoryReopenAfterRestoreRef.current = false;
+    openCompactExportHistory({ persist: false });
+  }, [compactCollapsing, chatSurfaceMode, openCompactExportHistory]);
+  // 收成小球（mode→minimized）后复位 compactCollapsing：此刻条已随 isCompactSurface 卸载，只为下次恢复干净。
   useEffect(() => {
     if (chatSurfaceMode === 'minimized' && compactCollapsing) {
       setCompactCollapsing(false);
     }
   }, [chatSurfaceMode, compactCollapsing]);
-  // 展开被打断时复位 compactExpanding：展开 reveal 是「minimized→compact 置 expanding→true，340ms
-  // 后复位」。若这 340ms 内 mode 又被切走（如公开 setChatSurfaceMode('full') / setViewProps），上面
-  // 展开 effect 的 cleanup 取消了那次 setCompactExpanding(false)，而该转换不是从这里发起 → expanding
-  // 残留 true 带进后续 compact 渲染，令 full→compact 重放/保留展开 mask（Codex P2）。离开 compact 即复位。
-  useEffect(() => {
-    if (chatSurfaceMode !== 'compact' && compactExpanding) {
-      setCompactExpanding(false);
-    }
-  }, [chatSurfaceMode, compactExpanding]);
-  // 安全兜底：折叠流程是「compact 态置 collapsing→true，host 等擦除结束后把 mode 切 minimized，
-  // 上面的 minimized 复位 effect 清掉 collapsing」。但若这 280ms 内窗口被关闭 / 折叠被取消，
-  // mode 永远到不了 minimized，collapsing 会卡在 true；而 host 的 closeWindow 是隐藏而非卸载
-  // React 树，重开时复用同一组件 → 胶囊带着 neko-compact-collapsing 的 mask 卡在不可见末态
-  // （Codex P2）。这里的超时长于宿主等待擦除开始和结束的两个 380ms 超时：正常折叠会在
-  // mode→minimized 时先复位、cleanup 清掉本超时（永不触发）；仅在取消场景兜底，此时窗口已隐藏，
-  // 复位无可见副作用。
-  useEffect(() => {
-    if (!compactCollapsing) return undefined;
-    const t = window.setTimeout(() => {
-      setCompactCollapsing(false);
-      // 折叠被取消（mode 没到 minimized，故正常的 minimized→compact 重开路径不会触发）→ 若折叠时
-      // 用 persist:false 关掉了历史区，这里把它恢复回开，否则历史区会被一次未完成的折叠永久收起、
-      // 而持久化偏好其实仍是开的（Codex P2）。openCompactExportHistory 在非 compact 态仅置状态、
-      // 不渲染（受 isCompactSurface 门控），无副作用。正常折叠走 minimized→compact 重开、不到这里。
-      if (compactHistoryReopenAfterRestoreRef.current) {
-        compactHistoryReopenAfterRestoreRef.current = false;
-        openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
-      }
-    }, 850);
-    return () => window.clearTimeout(t);
-  }, [compactCollapsing, openCompactExportHistory]);
-  // host 折叠取消序号变化 = 一次进行中的折叠被取消（如 280ms 折叠延时内 closeWindow）。host 关窗
-  // 只隐藏 overlay、React 树与 state 存活；重开时该 prop 携新值到达。用 useLayoutEffect 在重开
-  // 首帧绘制前立即复位 compactCollapsing 并恢复历史区——否则要等上面的兜底超时，快速「关→重开」
-  // 会让 compact 表面带着擦除 mask 的不可见 forwards 末态 + 历史区临时关闭重新出现（Codex P2）。
-  // 兜底超时仍处理取消后一直没重开的情况。
+  // host 折叠取消序号变化 = 宿主取消了一次收起（如关窗）。host 关窗只隐藏 overlay、React 树与 state 存活；
+  // 重开时该 prop 携新值到达：条回到展开的样子，并恢复折叠时临时关掉的历史区（Codex P2）。
   useLayoutEffect(() => {
     if (compactMinimizeCancelSeq === prevCompactMinimizeCancelSeqRef.current) return;
     prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
+    compactYarnFold.reset();
     setCompactCollapsing(false);
     if (compactHistoryReopenAfterRestoreRef.current) {
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
-  }, [compactMinimizeCancelSeq, openCompactExportHistory]);
+  }, [compactMinimizeCancelSeq, openCompactExportHistory, compactYarnFold]);
   const handleCompactHistoryVisibilityToggle = useCallback(() => {
     if (theaterActive) return;
     if (compactExportHistoryOpen) {
@@ -2131,10 +1845,20 @@ function CompactChatApp({
     draftRef.current = visibleDraft;
   }, [visibleDraft]);
 
+  // 等她回复：发出去时记下当时条上是哪一轮（baselineTurn）。
+  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
+  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  const compactAwaitingReplySeqRef = useRef(0);
+  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
+  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
+    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
+
   useReplyTailPresentation(
     messages,
     chatSurfaceMode === 'compact',
-    compactMessagePreview?.turnId,
+    // 旧话藏起来时条上没有她那一轮的字幕：不认领，迟到的回复尾巴走历史里的原消息
+    compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId,
     compactCaptionState?.isEnded === true
       || (compactAssistantStreamingGap?.turnId === compactMessagePreview?.turnId
         && compactAssistantStreamingGap?.turnEnded === true),
@@ -2755,31 +2479,6 @@ function CompactChatApp({
   }, []);
 
   useEffect(() => {
-    const textNode = compactPreviewTextRef.current;
-    if (!textNode) return;
-    if (!isCompactSurface || !compactPreviewAllowsScroll) {
-      textNode.scrollLeft = 0;
-      return;
-    }
-    textNode.scrollLeft = textNode.scrollWidth;
-  }, [compactPreviewAllowsScroll, compactPreviewDisplayText, isCompactSurface]);
-
-  const handleCompactPreviewWheel = useCallback((event: ReactWheelEvent<HTMLSpanElement>) => {
-    const textNode = event.currentTarget;
-    const maxScrollLeft = Math.max(0, textNode.scrollWidth - textNode.clientWidth);
-    if (maxScrollLeft <= 0) return;
-
-    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      ? event.deltaX
-      : event.deltaY;
-    if (delta === 0) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-    textNode.scrollLeft = Math.max(0, Math.min(maxScrollLeft, textNode.scrollLeft + delta));
-  }, []);
-
-  useEffect(() => {
     if (!isCompactSurface) return;
     if (effectiveCompactChatState !== 'input') return;
     if (composerDisabled) return;
@@ -2891,6 +2590,23 @@ function CompactChatApp({
       };
     };
 
+    // 选项贴着玻璃：玻璃往下长了（附件、抽屉）就贴着玻璃的底边；在上方时要让开上沿那行小字
+    const unionWithGlass = (rect: { left: number; top: number; width: number; height: number }) => {
+      let top = rect.top;
+      let bottom = rect.top + rect.height;
+      const frameRect = compactFrameRef.current?.getBoundingClientRect();
+      if (frameRect && frameRect.height > 0) {
+        top = Math.min(top, frameRect.top);
+        bottom = Math.max(bottom, frameRect.bottom);
+      }
+      const speechNode = compactSpeechRef.current;
+      if (speechNode?.getAttribute('data-speech-position') === 'ticker') {
+        const labelRect = speechNode.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
+        if (labelRect && labelRect.height > 0) top = Math.min(top, labelRect.top);
+      }
+      return { left: rect.left, top, width: rect.width, height: bottom - top, right: rect.left + rect.width, bottom };
+    };
+
     const updatePlacement = (desktopLayoutOverride?: DesktopCompactChoicePlacementLayout | null) => {
       const nextShellNode = compactInputShellRef.current;
       const nextLayerNode = compactChoiceLayerRef.current;
@@ -2900,7 +2616,7 @@ function CompactChatApp({
       const desktopForcedPlacement = desktopLayout?.compactChoicePlacement;
       const shellRect = nextShellNode.getBoundingClientRect();
       const desktopLayoutSurfaceRect = getDesktopLayoutSurfaceRect(desktopLayout);
-      const surfaceRect = desktopLayoutSurfaceRect ?? shellRect;
+      const surfaceRect = unionWithGlass(desktopLayoutSurfaceRect ?? shellRect);
       syncChoiceLayerSurfaceVars(surfaceRect, nextLayerNode);
       const layerRect = nextLayerNode.getBoundingClientRect();
       const layerHeight = Math.max(layerRect.height, nextLayerNode.scrollHeight);
@@ -2923,41 +2639,31 @@ function CompactChatApp({
           : availableBelow - gap;
         nextLayerNode.style.setProperty('--compact-choice-available-block-size', `${Math.max(0, Math.floor(available))}px`);
       };
+      // 选项在上方时，历史整体让到选项上面：桌面壳指定位置和自己判断的两条路都要写
+      const setAboveReserve = (placement: 'above' | 'below') => {
+        document.documentElement.style.setProperty(
+          '--compact-choice-above-reserve',
+          placement === 'above' ? `${Math.ceil(layerHeight) + 12}px` : '0px',
+        );
+      };
       if (desktopForcedPlacement === 'above' || desktopForcedPlacement === 'below') {
         setAvailableBlockSize(desktopForcedPlacement);
+        setAboveReserve(desktopForcedPlacement);
         setCompactChoiceLayerPlacement(current => (current === desktopForcedPlacement ? current : desktopForcedPlacement));
         return;
       }
-      const nextPlacement: 'above' | 'below' = availableBelow >= requiredBelow
-        ? 'below'
-        : availableAbove >= requiredAbove
-          ? 'above'
-          : availableBelow - gap >= availableAbove - gap - visitReserve
-            ? 'below'
-            : 'above';
+      // 优先在条的下方；下方放不下才到上方（夹在条和历史之间）。带迟滞，在边界上不来回翻
       setCompactChoiceLayerPlacement((current) => {
-        let placement = nextPlacement;
-        if (current === nextPlacement) {
-          setAvailableBlockSize(current);
-          return current;
-        }
-        if (
-          current === 'above'
-          && nextPlacement === 'below'
-          && availableAbove >= requiredAbove
-          && availableBelow < requiredBelow + COMPACT_CHOICE_PLACEMENT_HYSTERESIS
-        ) {
-          placement = current;
-        }
-        if (
-          current === 'below'
-          && nextPlacement === 'above'
-          && availableBelow >= requiredBelow
-          && availableAbove < requiredAbove + COMPACT_CHOICE_PLACEMENT_HYSTERESIS
-        ) {
-          placement = current;
-        }
+        const placement = chooseCompactChoicePlacement({
+          current,
+          availableBelow,
+          availableAbove,
+          requiredBelow,
+          requiredAbove,
+          hysteresis: COMPACT_CHOICE_PLACEMENT_HYSTERESIS,
+        });
         setAvailableBlockSize(placement);
+        setAboveReserve(placement);
         return placement;
       });
     };
@@ -3001,6 +2707,15 @@ function CompactChatApp({
       });
       observer.observe(shellNode);
       observer.observe(layerNode);
+      // 玻璃往下长（附件、抽屉）时外框不变高，要看玻璃本身
+      if (compactFrameRef.current) observer.observe(compactFrameRef.current);
+      // 她那一行在条外面（上沿小字）展开、收起时，外框和玻璃都不变：要看那一行自己，选项在上方时跟着让开
+      const speechNode = compactSpeechRef.current;
+      if (speechNode) {
+        observer.observe(speechNode);
+        const speechLabel = speechNode.querySelector('.compact-chat-speech-label');
+        if (speechLabel) observer.observe(speechLabel);
+      }
       const visitLayerNode = compactVisitLayerRef.current;
       if (visitBarVisible && visitLayerNode) observer.observe(visitLayerNode);
     }
@@ -3015,6 +2730,7 @@ function CompactChatApp({
       visualViewport?.removeEventListener('resize', schedulePlacementUpdate);
       visualViewport?.removeEventListener('scroll', schedulePlacementUpdate);
       observer?.disconnect();
+      document.documentElement.style.removeProperty('--compact-choice-above-reserve');
     };
   }, [compactChoiceLayerOpen, galgameOptions.length, galgameOptionsLoading, isCompactSurface, choicePrompt, visitBarVisible]);
 
@@ -3181,7 +2897,6 @@ function CompactChatApp({
       captureTarget: event.currentTarget,
     };
     applyCompactSurfaceResizeWidthVar(startWidth);
-    compactInputToolFanPositionSyncRef.current?.();
     if (!isDesktopCompactSurfaceLayoutActive()) {
       setCompactSurfaceResizeWidth(startWidth);
     }
@@ -3227,7 +2942,6 @@ function CompactChatApp({
       resizeState.startWidth = nextWidth;
     }
     applyCompactSurfaceResizeWidthVar(nextWidth);
-    compactInputToolFanPositionSyncRef.current?.();
     if (!isDesktopCompactSurfaceLayoutActive()) {
       setCompactSurfaceResizeWidth(nextWidth);
     }
@@ -3513,289 +3227,6 @@ function CompactChatApp({
     };
   }, [applyCompactSurfaceResizeWidthVar, getClampedCompactSurfaceResizeWidth, isCompactSurface]);
 
-  const clearCompactInputToolFanCloseTimer = useCallback(() => {
-    if (compactInputToolFanCloseTimerRef.current === null) return;
-    window.clearTimeout(compactInputToolFanCloseTimerRef.current);
-    compactInputToolFanCloseTimerRef.current = null;
-  }, []);
-
-  const clearCompactInputToolFanInteractiveTimer = useCallback(() => {
-    if (compactInputToolFanInteractiveTimerRef.current === null) return;
-    window.clearTimeout(compactInputToolFanInteractiveTimerRef.current);
-    compactInputToolFanInteractiveTimerRef.current = null;
-  }, []);
-
-  const clearCompactInputToolWheelDragGuardTimer = useCallback(() => {
-    if (compactInputToolWheelDragGuardTimerRef.current === null) return;
-    window.clearTimeout(compactInputToolWheelDragGuardTimerRef.current);
-    compactInputToolWheelDragGuardTimerRef.current = null;
-  }, []);
-
-  const clearCompactInputToolWheelFastAnimationTimer = useCallback(() => {
-    if (compactInputToolWheelFastAnimationTimerRef.current === null) return;
-    window.clearTimeout(compactInputToolWheelFastAnimationTimerRef.current);
-    compactInputToolWheelFastAnimationTimerRef.current = null;
-  }, []);
-
-  const clearCompactInputToolWheelChargeReleaseTimer = useCallback(() => {
-    if (compactInputToolWheelChargeReleaseTimerRef.current !== null) {
-      window.clearTimeout(compactInputToolWheelChargeReleaseTimerRef.current);
-      compactInputToolWheelChargeReleaseTimerRef.current = null;
-    }
-    compactInputToolWheelChargeReleaseActiveRef.current = false;
-    setCompactInputToolWheelChargeReleaseActive(false);
-    setCompactInputToolWheelChargeReleaseVisualStepOffset(0);
-    setCompactInputToolWheelDragOffsetRatio(0);
-  }, []);
-
-  const resetCompactInputToolWheelCharge = useCallback(() => {
-    compactInputToolWheelChargeRef.current = createCompactToolWheelChargeState();
-    setCompactInputToolWheelChargeRatio(0);
-    setCompactInputToolWheelChargeDirection(null);
-  }, []);
-
-  const dispatchCompactToolWheelDragState = useCallback((active: boolean, pointerId?: number) => {
-    setCompactInputToolWheelDragActive(active);
-    window.dispatchEvent(new CustomEvent('neko:compact-tool-wheel-drag-state-change', {
-      detail: {
-        active,
-        pointerId,
-        timestamp: Date.now(),
-      },
-    }));
-  }, []);
-
-  // Tell the desktop shell to keep the whole wheel region solid while the fan is
-  // open, so mouse-wheel scrolling responds across the entire circle (not only
-  // over the icon buttons). Released when the fan closes. See preload
-  // neko:compact-tool-fan-open-state-change.
-  const dispatchCompactToolFanOpenState = useCallback((open: boolean) => {
-    window.dispatchEvent(new CustomEvent('neko:compact-tool-fan-open-state-change', {
-      detail: {
-        open,
-        timestamp: Date.now(),
-      },
-    }));
-  }, []);
-
-  const scheduleCompactInputToolWheelDragGuardRelease = useCallback(() => {
-    clearCompactInputToolWheelDragGuardTimer();
-    compactInputToolWheelDragGuardTimerRef.current = window.setTimeout(() => {
-      compactInputToolWheelDragGuardTimerRef.current = null;
-      compactInputToolWheelDragActiveRef.current = false;
-      compactInputToolWheelPointerRef.current = null;
-      setCompactInputToolWheelDragOffsetRatio(0);
-      dispatchCompactToolWheelDragState(false);
-    }, COMPACT_INPUT_TOOL_WHEEL_DRAG_GUARD_MS);
-  }, [clearCompactInputToolWheelDragGuardTimer, dispatchCompactToolWheelDragState]);
-
-  const setCompactInputToolFanInteractiveState = useCallback((interactive: boolean) => {
-    compactInputToolFanInteractiveRef.current = interactive;
-    setCompactInputToolFanInteractive(interactive);
-  }, []);
-
-  const resetCompactInputToolFanHoverBlock = useCallback(() => {
-    compactInputToolFanHoverInsideRef.current = false;
-    compactInputToolFanSuppressHoverUntilLeaveRef.current = false;
-  }, []);
-
-  const setCompactInputToolWheelHoveredIndexState = useCallback((toolIndex: number | null) => {
-    if (compactInputToolWheelHoveredIndexRef.current === toolIndex) return;
-    compactInputToolWheelHoveredIndexRef.current = toolIndex;
-    setCompactInputToolWheelHoveredIndex(current => (
-      current === toolIndex ? current : toolIndex
-    ));
-  }, []);
-
-  const clearCompactInputToolWheelPointerHover = useCallback(() => {
-    compactInputToolWheelHoverPointerRef.current = null;
-    setCompactInputToolWheelHoveredIndexState(null);
-  }, [setCompactInputToolWheelHoveredIndexState]);
-
-  const recordCompactInputToolWheelPointerPosition = useCallback((clientX: number, clientY: number) => {
-    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
-    compactInputToolWheelHoverPointerRef.current = { clientX, clientY };
-  }, []);
-
-  const resolveCompactInputToolWheelLayout = useCallback((): CompactInputToolWheelLayout => {
-    const desktopLayout = (window as typeof window & {
-      __nekoDesktopCompactLayout?: {
-        windowBounds?: { x?: number; y?: number; width?: number; height?: number } | null;
-        workArea?: { x?: number; y?: number; width?: number; height?: number } | null;
-      } | null;
-    }).__nekoDesktopCompactLayout;
-    const windowX = Number(desktopLayout?.windowBounds?.x);
-    const windowY = Number(desktopLayout?.windowBounds?.y);
-    const workAreaX = Number(desktopLayout?.workArea?.x);
-    const workAreaY = Number(desktopLayout?.workArea?.y);
-    const workAreaWidth = Number(desktopLayout?.workArea?.width);
-    const workAreaHeight = Number(desktopLayout?.workArea?.height);
-    const hasDesktopWorkArea = isDesktopCompactSurfaceLayoutActive()
-      && Number.isFinite(windowX)
-      && Number.isFinite(windowY)
-      && Number.isFinite(workAreaX)
-      && Number.isFinite(workAreaY)
-      && Number.isFinite(workAreaWidth)
-      && workAreaWidth > 0
-      && Number.isFinite(workAreaHeight)
-      && workAreaHeight > 0;
-    const fanElement = compactInputToolFanRef.current;
-    const fanRect = fanElement?.getBoundingClientRect();
-    if (!fanElement || !fanRect || fanRect.width <= 0 || fanRect.height <= 0) return 'default';
-
-    const visualViewport = window.visualViewport;
-    const viewportLeft = hasDesktopWorkArea ? workAreaX - windowX : (visualViewport?.offsetLeft ?? 0);
-    const viewportTop = hasDesktopWorkArea ? workAreaY - windowY : (visualViewport?.offsetTop ?? 0);
-    const viewportWidth = hasDesktopWorkArea ? workAreaWidth : (visualViewport?.width ?? window.innerWidth);
-    const viewportHeight = hasDesktopWorkArea ? workAreaHeight : (visualViewport?.height ?? window.innerHeight);
-    if (!Number.isFinite(viewportWidth) || viewportWidth <= 0 || !Number.isFinite(viewportHeight) || viewportHeight <= 0) {
-      return 'default';
-    }
-
-    const fanStyle = window.getComputedStyle ? window.getComputedStyle(fanElement) : null;
-    const readFanPixelVar = (name: string, fallback: number) => {
-      const rawValue = fanStyle?.getPropertyValue(name).trim() || '';
-      const parsedValue = Number.parseFloat(rawValue);
-      return Number.isFinite(parsedValue) ? parsedValue : fallback;
-    };
-
-    const centerX = fanRect.left + readFanPixelVar('--compact-tool-wheel-center-x', COMPACT_INPUT_TOOL_WHEEL_CENTER_X);
-    const centerY = fanRect.top + readFanPixelVar('--compact-tool-wheel-center-y', COMPACT_INPUT_TOOL_WHEEL_CENTER_Y);
-    const orbitRadius = readFanPixelVar('--compact-tool-wheel-orbit-radius', 80);
-    const buttonSize = readFanPixelVar('--compact-tool-button-size', 38);
-    const viewportMargin = hasDesktopWorkArea ? 0 : COMPACT_INPUT_TOOL_WHEEL_VIEWPORT_MARGIN;
-    const minX = viewportLeft + viewportMargin;
-    const minY = viewportTop + viewportMargin;
-    const maxX = viewportLeft + viewportWidth - viewportMargin;
-    const maxY = viewportTop + viewportHeight - viewportMargin;
-
-    let prefersViewportFitFromBottomGap = false;
-    if (hasDesktopWorkArea) {
-      const workAreaBottom = workAreaY + workAreaHeight;
-      const wheelCenterScreenY = windowY + centerY;
-      const bottomGap = workAreaBottom - wheelCenterScreenY;
-      const bottomFlipThreshold = Math.max(
-        COMPACT_INPUT_TOOL_WHEEL_HOVER_RADIUS,
-        orbitRadius + (buttonSize / 2),
-      );
-      prefersViewportFitFromBottomGap = bottomGap < bottomFlipThreshold;
-    }
-
-    const getWheelLayoutViewportOverflow = (
-      slots: ReadonlyArray<{ angleDeg: number; scale: number }>,
-      options?: { axis?: 'both' | 'horizontal' },
-    ) => slots.reduce((totalOverflow, { angleDeg, scale }) => {
-      const angle = angleDeg * (Math.PI / 180);
-      const itemCenterX = centerX + (Math.cos(angle) * orbitRadius);
-      const itemCenterY = centerY + (Math.sin(angle) * orbitRadius);
-      const halfSize = (buttonSize * scale) / 2;
-      const horizontalOverflow = Math.max(0, minX - (itemCenterX - halfSize))
-        + Math.max(0, (itemCenterX + halfSize) - maxX);
-      if (options?.axis === 'horizontal') return totalOverflow + horizontalOverflow;
-      const verticalOverflow = Math.max(0, minY - (itemCenterY - halfSize))
-        + Math.max(0, (itemCenterY + halfSize) - maxY);
-      return totalOverflow + horizontalOverflow + verticalOverflow;
-    }, 0);
-
-    const defaultOverflow = getWheelLayoutViewportOverflow(compactInputToolWheelDefaultVisibleSlots);
-    const viewportFitOverflow = getWheelLayoutViewportOverflow(compactInputToolWheelViewportFitVisibleSlots);
-
-    if (
-      prefersViewportFitFromBottomGap
-      && getWheelLayoutViewportOverflow(compactInputToolWheelViewportFitVisibleSlots, { axis: 'horizontal' }) === 0
-      && viewportFitOverflow <= defaultOverflow
-    ) {
-      return 'viewport-fit';
-    }
-    if (defaultOverflow === 0) return 'default';
-    if (viewportFitOverflow === 0) return 'viewport-fit';
-    if (!hasDesktopWorkArea && viewportFitOverflow < defaultOverflow) return 'viewport-fit';
-    return 'default';
-  }, []);
-
-  const syncCompactInputToolWheelLayout = useCallback(() => {
-    const nextLayout = resolveCompactInputToolWheelLayout();
-    setCompactInputToolWheelLayout(currentLayout => (
-      currentLayout === nextLayout ? currentLayout : nextLayout
-    ));
-  }, [resolveCompactInputToolWheelLayout]);
-
-  const closeCompactInputToolFan = useCallback((options?: {
-    afterClose?: () => void;
-    deferDesktopAction?: boolean;
-  }) => {
-    clearCompactInputToolFanCloseTimer();
-    clearCompactInputToolFanInteractiveTimer();
-    clearCompactInputToolWheelDragGuardTimer();
-    clearCompactInputToolWheelFastAnimationTimer();
-    clearCompactInputToolWheelChargeReleaseTimer();
-    compactInputToolFanOpenIntentRef.current = null;
-    compactInputToolWheelDragActiveRef.current = false;
-    compactInputToolWheelPointerRef.current = null;
-    setCompactInputToolWheelDragOffsetRatio(0);
-    dispatchCompactToolWheelDragState(false);
-    compactInputToolWheelLastRotationAtRef.current = 0;
-    resetCompactInputToolWheelCharge();
-    setCompactInputToolWheelFastAnimation(false);
-    setCompactInputToolWheelLayout('default');
-    clearCompactInputToolWheelPointerHover();
-    setCompactInputToolFanInteractiveState(false);
-    compactInputToolFanPositionSyncRef.current?.();
-    compactInputToolFanOpenRef.current = false;
-    setCompactInputToolFanOpen(false);
-    setToolMenuOpen(false);
-    dispatchCompactToolFanOpenState(false);
-    if (!options?.afterClose) return;
-    const desktopWindow = window as Window & {
-      __nekoDesktopCompactLayout?: {
-        windowBounds?: unknown;
-      } | null;
-    };
-    if (options.deferDesktopAction && desktopWindow.__nekoDesktopCompactLayout?.windowBounds) {
-      window.setTimeout(options.afterClose, 220);
-      return;
-    }
-    options.afterClose();
-  }, [
-    clearCompactInputToolFanCloseTimer,
-    clearCompactInputToolFanInteractiveTimer,
-    clearCompactInputToolWheelDragGuardTimer,
-    clearCompactInputToolWheelFastAnimationTimer,
-    clearCompactInputToolWheelChargeReleaseTimer,
-    clearCompactInputToolWheelPointerHover,
-    dispatchCompactToolWheelDragState,
-    dispatchCompactToolFanOpenState,
-    resetCompactInputToolWheelCharge,
-    setCompactInputToolFanInteractiveState,
-  ]);
-
-  const updateCompactInputToolFanPosition = useCallback(() => {}, []);
-
-  const scheduleCompactInputToolFanTransientClose = useCallback((options?: {
-    delayMs?: number;
-    force?: boolean;
-    keepExistingTimer?: boolean;
-  }) => {
-    if (!compactInputToolFanOpenRef.current) return;
-    if (!options?.force && compactInputToolFanOpenIntentRef.current !== 'hover') return;
-    if (
-      compactInputToolWheelDragActiveRef.current
-      || compactInputToolWheelPointerRef.current
-      || compactInputToolWheelChargeReleaseActiveRef.current
-    ) return;
-    if (options?.keepExistingTimer && compactInputToolFanCloseTimerRef.current !== null) return;
-    clearCompactInputToolFanCloseTimer();
-    compactInputToolFanCloseTimerRef.current = window.setTimeout(() => {
-      compactInputToolFanCloseTimerRef.current = null;
-      if (
-        compactInputToolWheelDragActiveRef.current
-        || compactInputToolWheelPointerRef.current
-        || compactInputToolWheelChargeReleaseActiveRef.current
-      ) return;
-      closeCompactInputToolFan();
-    }, options?.delayMs ?? COMPACT_INPUT_TOOL_FAN_TRANSIENT_CLOSE_DELAY_MS);
-  }, [clearCompactInputToolFanCloseTimer, closeCompactInputToolFan]);
-
   useEffect(() => {
     if (!isCompactSurface) return;
     const frameId = window.requestAnimationFrame(() => {
@@ -3804,491 +3235,171 @@ function CompactChatApp({
     return () => window.cancelAnimationFrame(frameId);
   }, [
     activeAvatarToolId,
-    compactInputToolFanInteractive,
-    compactInputToolFanOpen,
-    compactInputToolWheelIndex,
+    compactGrowDirection,
+    compactToolDrawerOpen,
     effectiveCompactChatState,
     isCompactSurface,
     toolMenuOpen,
   ]);
 
-  useLayoutEffect(() => {
-    if (!compactInputToolFanOpen) {
-      setCompactInputToolWheelLayout('default');
-      return undefined;
-    }
-
-    syncCompactInputToolWheelLayout();
-    const frameId = window.requestAnimationFrame(syncCompactInputToolWheelLayout);
-    let desktopLayoutFrameId = 0;
-    const syncAfterDesktopCompactLayoutChange = () => {
-      syncCompactInputToolWheelLayout();
-      if (desktopLayoutFrameId) window.cancelAnimationFrame(desktopLayoutFrameId);
-      desktopLayoutFrameId = window.requestAnimationFrame(() => {
-        desktopLayoutFrameId = 0;
-        syncCompactInputToolWheelLayout();
-      });
+  // 玻璃往上、往下长高的整段过渡里，可点的范围跟着变：节流着让宿主重新收集上报的矩形（桌面端靠它判断哪里能点）。
+  useEffect(() => {
+    const frame = compactFrameRef.current;
+    if (!isCompactSurface || !frame || typeof ResizeObserver === 'undefined') return undefined;
+    let lastAt = 0;
+    let trailingTimer = 0;
+    const refresh = () => {
+      lastAt = Date.now();
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
     };
-    window.addEventListener('resize', syncCompactInputToolWheelLayout);
-    window.addEventListener('neko:compact-interaction-geometry-change', syncCompactInputToolWheelLayout);
-    window.addEventListener('neko:desktop-compact-layout-change', syncAfterDesktopCompactLayoutChange);
-    window.visualViewport?.addEventListener('resize', syncCompactInputToolWheelLayout);
-    window.visualViewport?.addEventListener('scroll', syncCompactInputToolWheelLayout);
-
+    const observer = new ResizeObserver(() => {
+      const elapsed = Date.now() - lastAt;
+      if (elapsed >= COMPACT_GEOMETRY_REFRESH_THROTTLE_MS) {
+        refresh();
+        return;
+      }
+      if (trailingTimer) return;
+      trailingTimer = window.setTimeout(() => {
+        trailingTimer = 0;
+        refresh();
+      }, COMPACT_GEOMETRY_REFRESH_THROTTLE_MS - elapsed);
+    });
+    observer.observe(frame);
+    // 她那一行在条外面（上沿小字）展开、收起时外框和玻璃都不变：也要盯着它
+    const speechNode = compactSpeechRef.current;
+    if (speechNode) observer.observe(speechNode);
     return () => {
-      window.cancelAnimationFrame(frameId);
-      if (desktopLayoutFrameId) window.cancelAnimationFrame(desktopLayoutFrameId);
-      window.removeEventListener('resize', syncCompactInputToolWheelLayout);
-      window.removeEventListener('neko:compact-interaction-geometry-change', syncCompactInputToolWheelLayout);
-      window.removeEventListener('neko:desktop-compact-layout-change', syncAfterDesktopCompactLayoutChange);
-      window.visualViewport?.removeEventListener('resize', syncCompactInputToolWheelLayout);
-      window.visualViewport?.removeEventListener('scroll', syncCompactInputToolWheelLayout);
+      observer.disconnect();
+      if (trailingTimer) window.clearTimeout(trailingTimer);
     };
-  }, [
-    compactInputToolFanOpen,
-    compactSurfaceResizeWidth,
-    effectiveCompactChatState,
-    syncCompactInputToolWheelLayout,
-  ]);
+  }, [isCompactSurface]);
 
-  const openCompactInputToolFan = useCallback((intent: 'click' | 'hover', options?: { ignoreDisabled?: boolean }) => {
-    if (catLocalTextOnly || (!options?.ignoreDisabled && composerDisabled) || compactInputHasPayload) return false;
-    if (compactInputToolFanOpenRef.current) {
-      clearCompactInputToolFanCloseTimer();
-      if (compactInputToolFanOpenIntentRef.current !== 'click') {
-        compactInputToolFanOpenIntentRef.current = intent;
-      }
-      updateCompactInputToolFanPosition();
-      return true;
+  // ── 工具抽屉（取代原来的工具轮盘） ──────────────────────────────────────
+  // 点右边的加号（打了字以后是圆钮左边那颗小加号），同一块玻璃往下（下方放不下就往上）长出一行；只能点开，悬停不展开。
+  // 抽屉是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
+  // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
+  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
+  const measureCompactSpaceBelow = useCallback(() => {
+    const anchorRect = compactFrameRef.current
+      ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
+      ?.getBoundingClientRect();
+    const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
+    if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
+    const layout = (window as typeof window & {
+      __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
+    }).__nekoDesktopCompactLayout;
+    const windowY = Number(layout?.windowBounds?.y);
+    const workAreaY = Number(layout?.workArea?.y);
+    const workAreaHeight = Number(layout?.workArea?.height);
+    if (Number.isFinite(windowY) && Number.isFinite(workAreaY) && Number.isFinite(workAreaHeight) && workAreaHeight > 0) {
+      return workAreaY + workAreaHeight - (windowY + rect.bottom) - COMPACT_GROW_EDGE_GAP;
     }
-    // 展开时延续上次轮盘中心索引（compactInputToolWheelIndex 是组件级 state，会话内常驻）：
-    // hover 抖动重入或重新打开都不主动把用户刚滚到的位置弹回默认位。复位只随页面刷新/组件
-    // 重挂发生（useState 初值为环位 0）。取舍脉络：#1697 曾在此「每次展开复位 index=0」，
-    // #1703 改为 localStorage 持久化记忆，本次去掉持久化、只保留会话内记忆 + 刷新复位。
-    // 因此这里不要再加 setCompactInputToolWheelIndex(0)，也不要重新引入 localStorage 持久化。
-    clearCompactInputToolFanCloseTimer();
-    clearCompactInputToolFanInteractiveTimer();
-    compactInputToolFanOpenIntentRef.current = intent;
-    setCompactInputToolWheelLayout('default');
-    setCompactInputToolFanInteractiveState(false);
-    updateCompactInputToolFanPosition();
-    compactInputToolFanOpenRef.current = true;
-    setCompactInputToolFanOpen(true);
-    dispatchCompactToolFanOpenState(true);
-    compactInputToolFanInteractiveTimerRef.current = window.setTimeout(() => {
-      compactInputToolFanInteractiveTimerRef.current = null;
-      if (!compactInputToolFanOpenIntentRef.current) return;
-      setCompactInputToolFanInteractiveState(true);
-    }, COMPACT_INPUT_TOOL_FAN_INTERACTIVE_DELAY_MS);
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+    return viewportHeight - rect.bottom - COMPACT_GROW_EDGE_GAP;
+  }, []);
+
+  const clearCompactToolDrawerTimers = useCallback(() => {
+    if (compactToolDrawerSettleTimerRef.current !== null) {
+      window.clearTimeout(compactToolDrawerSettleTimerRef.current);
+      compactToolDrawerSettleTimerRef.current = null;
+    }
+    if (compactToolDrawerPageResetTimerRef.current !== null) {
+      window.clearTimeout(compactToolDrawerPageResetTimerRef.current);
+      compactToolDrawerPageResetTimerRef.current = null;
+    }
+    if (compactPropsReturnTimerRef.current !== null) {
+      window.clearTimeout(compactPropsReturnTimerRef.current);
+      compactPropsReturnTimerRef.current = null;
+    }
+  }, []);
+
+  const closeCompactToolDrawer = useCallback(() => {
+    if (!compactToolDrawerOpenRef.current) {
+      setToolMenuOpen(false);
+      return;
+    }
+    clearCompactToolDrawerTimers();
+    compactDrawerFocusFirstToolRef.current = false;
+    // 焦点还在抽屉里（键盘在里面走）：收起后那些格子都点不了，焦点交回现在露着的开关
+    const drawer = document.getElementById('compact-input-tool-drawer');
+    const focused = document.activeElement;
+    if (drawer && focused instanceof HTMLElement && drawer.contains(focused)) {
+      const plusOut = compactInputShellRef.current?.querySelector<HTMLButtonElement>('.compact-input-tool-plus[data-out="true"]');
+      (plusOut ?? compactInputToolToggleRef.current)?.focus();
+    }
+    compactToolDrawerOpenRef.current = false;
+    setCompactToolDrawerOpen(false);
+    setCompactToolDrawerSettling(false);
+    // 道具那一页等抽屉收完再翻回工具，收的路上不横着滑
+    compactToolDrawerPageResetTimerRef.current = window.setTimeout(() => {
+      compactToolDrawerPageResetTimerRef.current = null;
+      if (!compactToolDrawerOpenRef.current) setToolMenuOpen(false);
+    }, readCompactMotionMs('--nk-t-base', 360));
+  }, [clearCompactToolDrawerTimers]);
+
+  // 道具页有几格（渲染时更新）：打开抽屉时要按工具页、道具页里较高的那个定方向
+  const compactDrawerPropsCountRef = useRef(2);
+  const openCompactToolDrawer = useCallback((options?: { ignoreDisabled?: boolean }) => {
+    if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;
+    if (!options?.ignoreDisabled && composerDisabled) return false;
+    if (compactToolDrawerOpenRef.current) return true;
+    clearCompactToolDrawerTimers();
+    setToolMenuOpen(false);
+    // 往哪边长在点开的那一刻定：已经有附件的话附件和抽屉一起算，放不下就整块往上（附件跟着翻）；
+    // 工具页、道具页取较高的那个，开着时翻页不用再换方向
+    const width = compactInputShellRef.current?.getBoundingClientRect().width || COMPACT_SURFACE_DEFAULT_WIDTH;
+    setCompactGrowDirection(chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
+      attachmentsVisible: composerAttachments.length > 0,
+      drawerGrids: [
+        getCompactDrawerGrid(width, COMPACT_DRAWER_TOOL_ORDER.length),
+        getCompactDrawerGrid(width, compactDrawerPropsCountRef.current, COMPACT_DRAWER_PROPS_LEAD),
+      ],
+    }));
+    compactToolDrawerOpenRef.current = true;
+    setCompactToolDrawerOpen(true);
+    setCompactToolDrawerSettling(true);
+    compactToolDrawerSettleTimerRef.current = window.setTimeout(() => {
+      compactToolDrawerSettleTimerRef.current = null;
+      setCompactToolDrawerSettling(false);
+    }, readCompactMotionMs('--nk-t-base', 360));
     return true;
   }, [
-    clearCompactInputToolFanCloseTimer,
-    clearCompactInputToolFanInteractiveTimer,
     catLocalTextOnly,
-    compactInputHasPayload,
+    clearCompactToolDrawerTimers,
+    composerAttachments.length,
     composerDisabled,
-    dispatchCompactToolFanOpenState,
-    setCompactInputToolFanInteractiveState,
-    updateCompactInputToolFanPosition,
+    composerHidden,
+    isCompactSurface,
+    measureCompactSpaceBelow,
+    theaterActive,
   ]);
 
-  const shouldOpenCompactToolFanOnHover = useCallback((pointerType: string) => {
-    return pointerType === 'mouse' || pointerType === '';
-  }, []);
-
-  const isCompactInputToolPointerInToggleHoverRegion = useCallback((clientX: number, clientY: number, relatedTarget?: EventTarget | null) => {
-    if (relatedTarget instanceof Node && compactInputToolToggleRef.current?.contains(relatedTarget)) return true;
-    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
-    const toggleRect = compactInputToolToggleRef.current?.getBoundingClientRect();
-    if (!toggleRect || toggleRect.width <= 0 || toggleRect.height <= 0) return false;
-    const centerX = toggleRect.left + (toggleRect.width / 2);
-    const centerY = toggleRect.top + (toggleRect.height / 2);
-    const radius = (Math.max(toggleRect.width, toggleRect.height) / 2) + COMPACT_INPUT_TOOL_TOGGLE_HOVER_OUTSET;
-    return Math.hypot(clientX - centerX, clientY - centerY) <= radius;
-  }, []);
-
-  const getCompactInputToolFanCircularHoverRegion = useCallback(() => {
-    const fanElement = compactInputToolFanRef.current;
-    const fanRect = fanElement?.getBoundingClientRect();
-    if (!fanRect || fanRect.width <= 0 || fanRect.height <= 0) return null;
-    const fanStyle = fanElement && window.getComputedStyle ? window.getComputedStyle(fanElement) : null;
-    const readFanPixelVar = (name: string, fallback: number) => {
-      const rawValue = fanStyle?.getPropertyValue(name).trim() || '';
-      const parsedValue = Number.parseFloat(rawValue);
-      return Number.isFinite(parsedValue) ? parsedValue : fallback;
-    };
-    const centerX = fanRect.left + readFanPixelVar('--compact-tool-wheel-center-x', COMPACT_INPUT_TOOL_WHEEL_CENTER_X);
-    const centerY = fanRect.top + readFanPixelVar('--compact-tool-wheel-center-y', COMPACT_INPUT_TOOL_WHEEL_CENTER_Y);
-    const radius = readFanPixelVar('--compact-tool-wheel-hover-radius', COMPACT_INPUT_TOOL_WHEEL_HOVER_RADIUS);
-    if (!Number.isFinite(radius) || radius <= 0) return null;
-    return { centerX, centerY, radius };
-  }, []);
-
-  const isCompactInputToolPointerInHoverRegion = useCallback((clientX: number, clientY: number, relatedTarget?: EventTarget | null) => {
-    if (relatedTarget instanceof Node) {
-      if (compactInputToolToggleRef.current?.contains(relatedTarget)) return true;
-      if (compactInputToolFanRef.current?.contains(relatedTarget)) return true;
-    }
-    if (isCompactInputToolPointerInToggleHoverRegion(clientX, clientY, relatedTarget)) return true;
-    const fanRegion = getCompactInputToolFanCircularHoverRegion();
-    if (!fanRegion) return false;
-    return Math.hypot(clientX - fanRegion.centerX, clientY - fanRegion.centerY) <= fanRegion.radius;
-  }, [
-    getCompactInputToolFanCircularHoverRegion,
-    isCompactInputToolPointerInToggleHoverRegion,
-  ]);
-
-  const handleCompactInputToolHoverEnter = useCallback((event: ReactPointerEvent) => {
-    if (!shouldOpenCompactToolFanOnHover(event.pointerType)) return;
-    if (compactInputToolFanSuppressHoverUntilLeaveRef.current) return;
-    if (compactInputToolFanHoverInsideRef.current && compactInputToolFanOpenRef.current) return;
-    compactInputToolFanHoverInsideRef.current = true;
-    openCompactInputToolFan('hover');
-  }, [openCompactInputToolFan, shouldOpenCompactToolFanOnHover]);
-
-  const handleCompactInputToolHoverLeave = useCallback((event: ReactPointerEvent) => {
-    if (compactInputToolWheelDragActiveRef.current || compactInputToolWheelPointerRef.current) return;
-    if (isCompactInputToolPointerInHoverRegion(event.clientX, event.clientY, event.relatedTarget)) return;
-    resetCompactInputToolFanHoverBlock();
-    scheduleCompactInputToolFanTransientClose();
-  }, [isCompactInputToolPointerInHoverRegion, resetCompactInputToolFanHoverBlock, scheduleCompactInputToolFanTransientClose]);
-
-  const closeCompactInputToolFanFromUserClick = useCallback(() => {
-    compactInputToolFanSuppressHoverUntilLeaveRef.current = true;
-    closeCompactInputToolFan();
-    window.requestAnimationFrame(() => {
-      compactInputToolToggleRef.current?.focus({ preventScroll: true });
-    });
-  }, [closeCompactInputToolFan]);
-
-  const clearActiveAvatarToolAndCloseCompactFan = useCallback(() => {
-    clearActiveAvatarToolSelection({ insideHostWindow: true });
-    closeCompactInputToolFanFromUserClick();
-  }, [clearActiveAvatarToolSelection, closeCompactInputToolFanFromUserClick]);
-
-  const closeCompactInputToolFanFromDesktopOutside = useCallback(() => {
-    resetCompactInputToolFanHoverBlock();
-    scheduleCompactInputToolFanTransientClose({
-      delayMs: COMPACT_INPUT_TOOL_FAN_OUTSIDE_CLOSE_DELAY_MS,
-      force: true,
-      keepExistingTimer: true,
-    });
-  }, [
-    resetCompactInputToolFanHoverBlock,
-    scheduleCompactInputToolFanTransientClose,
-  ]);
-
-  const toggleCompactInputToolFanByClick = useCallback(() => {
-    if (compactInputToolFanOpenRef.current) {
-      closeCompactInputToolFanFromUserClick();
+  const toggleCompactToolDrawer = useCallback((options?: { keyboard?: boolean }) => {
+    lastCompactToolDrawerToggleAtRef.current = Date.now();
+    if (compactToolDrawerOpenRef.current) {
+      closeCompactToolDrawer();
       return;
     }
-    compactInputToolFanSuppressHoverUntilLeaveRef.current = false;
-    openCompactInputToolFan('click');
-  }, [closeCompactInputToolFanFromUserClick, openCompactInputToolFan]);
+    // 键盘（Enter / 空格）打开：抽屉在页面顺序上排在开关前面，往后 Tab 走不进去，焦点直接放进去；鼠标点开不动焦点
+    if (openCompactToolDrawer() && options?.keyboard) compactDrawerFocusFirstToolRef.current = true;
+  }, [closeCompactToolDrawer, openCompactToolDrawer]);
 
-  const rotateCompactInputToolWheel = useCallback((direction: 1 | -1) => {
-    setCompactInputToolWheelIndex(current => (
-      (current + direction + COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT) % COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT
-    ));
-  }, []);
+  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
+  const previousCompactAttachmentCountRef = useRef(0);
+  useLayoutEffect(() => {
+    const previous = previousCompactAttachmentCountRef.current;
+    previousCompactAttachmentCountRef.current = composerAttachments.length;
+    if (previous > 0 || composerAttachments.length === 0 || compactToolDrawerOpenRef.current) return;
+    setCompactGrowDirection(chooseCompactGrowDirection(measureCompactSpaceBelow(), COMPACT_ATTACHMENT_ROW_HEIGHT));
+  }, [composerAttachments.length, measureCompactSpaceBelow]);
 
-  const markCompactInputToolWheelMotion = useCallback((stepCount: number, options?: { forceFast?: boolean }) => {
-    const now = getCompactToolWheelTimestamp();
-    const elapsed = compactInputToolWheelLastRotationAtRef.current > 0
-      ? now - compactInputToolWheelLastRotationAtRef.current
-      : Number.POSITIVE_INFINITY;
-    compactInputToolWheelLastRotationAtRef.current = now;
-    if (!options?.forceFast && stepCount <= 1 && elapsed > COMPACT_INPUT_TOOL_WHEEL_FAST_GESTURE_MS) return;
-
-    clearCompactInputToolWheelFastAnimationTimer();
-    setCompactInputToolWheelFastAnimation(true);
-    compactInputToolWheelFastAnimationTimerRef.current = window.setTimeout(() => {
-      compactInputToolWheelFastAnimationTimerRef.current = null;
-      setCompactInputToolWheelFastAnimation(false);
-    }, COMPACT_INPUT_TOOL_WHEEL_FAST_ANIMATION_MS);
-  }, [clearCompactInputToolWheelFastAnimationTimer]);
-
-  const rotateCompactInputToolWheelSteps = useCallback((direction: 1 | -1, stepCount: number, options?: { forceFast?: boolean }) => {
-    if (stepCount <= 0) return;
-    markCompactInputToolWheelMotion(stepCount, options);
-    for (let step = 0; step < stepCount; step += 1) {
-      rotateCompactInputToolWheel(direction);
-      playCompactToolWheelDetentSound();
-    }
-  }, [markCompactInputToolWheelMotion, rotateCompactInputToolWheel]);
-
-  const recordCompactInputToolWheelCharge = useCallback((direction: 1 | -1, stepCount: number): CompactToolWheelChargeState => {
-    const previous = compactInputToolWheelChargeRef.current;
-    if (stepCount <= 0) return previous;
-    let nextDirection: 1 | -1 | null = direction;
-    let sameDirectionSteps = previous.direction === direction ? previous.sameDirectionSteps + stepCount : stepCount;
-    let chargeSteps = 0;
-
-    if (previous.chargeSteps > 0) {
-      if (previous.direction === direction) {
-        chargeSteps = Math.min(COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS, previous.chargeSteps + stepCount);
-        sameDirectionSteps = COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_STEPS + chargeSteps;
-      } else {
-        const remainingChargeSteps = previous.chargeSteps - stepCount;
-        if (remainingChargeSteps > 0) {
-          nextDirection = previous.direction;
-          chargeSteps = remainingChargeSteps;
-          sameDirectionSteps = COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_STEPS + remainingChargeSteps;
-        } else {
-          const leftoverSteps = Math.abs(remainingChargeSteps);
-          if (leftoverSteps <= 0) {
-            nextDirection = null;
-            sameDirectionSteps = 0;
-            chargeSteps = 0;
-          } else {
-            nextDirection = direction;
-            sameDirectionSteps = leftoverSteps;
-            chargeSteps = Math.min(
-              COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS,
-              Math.max(0, leftoverSteps - COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_STEPS),
-            );
-          }
-        }
-      }
-    } else {
-      chargeSteps = Math.min(
-        COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS,
-        Math.max(0, sameDirectionSteps - COMPACT_INPUT_TOOL_WHEEL_CHARGE_START_STEPS),
-      );
-    }
-
-    compactInputToolWheelChargeRef.current = {
-      direction: nextDirection,
-      sameDirectionSteps,
-      chargeSteps,
-    };
-    setCompactInputToolWheelChargeRatio(chargeSteps / COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS);
-    setCompactInputToolWheelChargeDirection(chargeSteps > 0 ? nextDirection : null);
-    return compactInputToolWheelChargeRef.current;
-  }, []);
-
-  const startCompactInputToolWheelChargeRelease = useCallback((
-    direction: 1 | -1,
-    chargeSteps: number,
-    reboundVisualIntensity: number | null,
-  ) => {
-    const releaseSteps = getCompactToolWheelChargeReleaseVisualStepCount(
-      Math.round(chargeSteps),
-      COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-    );
-    const chargeProgressRatio = getCompactToolWheelChargeProgressRatio(chargeSteps);
-    clearCompactInputToolWheelChargeReleaseTimer();
-    if (releaseSteps <= 0) {
-      return;
-    }
-
-    let completedSteps = 0;
-    compactInputToolWheelChargeReleaseActiveRef.current = true;
-    setCompactInputToolWheelChargeReleaseActive(true);
-    setCompactInputToolWheelChargeReleaseVisualStepOffset(0);
-
-    const finishRelease = (playRebound: boolean) => {
-      compactInputToolWheelChargeReleaseTimerRef.current = null;
-      compactInputToolWheelChargeReleaseActiveRef.current = false;
-      setCompactInputToolWheelChargeReleaseActive(false);
-      setCompactInputToolWheelChargeReleaseVisualStepOffset(0);
-      if (playRebound) {
-        setCompactInputToolWheelDragOffsetRatio(
-          direction * COMPACT_TOOL_WHEEL_CHARGE_RELEASE_REBOUND_OVERSHOOT_RATIO,
-        );
-        compactInputToolWheelChargeReleaseTimerRef.current = window.setTimeout(() => {
-          compactInputToolWheelChargeReleaseTimerRef.current = null;
-          setCompactInputToolWheelDragOffsetRatio(0);
-        }, COMPACT_TOOL_WHEEL_CHARGE_RELEASE_REBOUND_VISUAL_MS);
-        playCompactToolWheelReboundSound(
-          COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC,
-          reboundVisualIntensity ?? COMPACT_TOOL_WHEEL_REBOUND_VISUAL_SOFT_INTENSITY,
-        );
-      }
-    };
-
-    const runReleaseStep = () => {
-      if (!compactInputToolFanOpenRef.current || completedSteps >= releaseSteps) {
-        finishRelease(false);
-        return;
-      }
-
-      completedSteps += 1;
-      markCompactInputToolWheelMotion(1, { forceFast: true });
-      setCompactInputToolWheelChargeReleaseVisualStepOffset(
-        normalizeCompactToolWheelStepOffset(
-          direction * completedSteps,
-          COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-        ),
-      );
-      playCompactToolWheelDetentSound();
-      if (completedSteps >= releaseSteps) {
-        finishRelease(true);
-        return;
-      }
-      compactInputToolWheelChargeReleaseTimerRef.current = window.setTimeout(
-        runReleaseStep,
-        getCompactToolWheelChargeReleaseStepDelayMs(
-          completedSteps / releaseSteps,
-          chargeProgressRatio,
-          releaseSteps - completedSteps,
-          releaseSteps,
-        ),
-      );
-    };
-
-    compactInputToolWheelChargeReleaseTimerRef.current = window.setTimeout(runReleaseStep, 0);
-  }, [clearCompactInputToolWheelChargeReleaseTimer, markCompactInputToolWheelMotion]);
-
-  const getCompactInputToolWheelNormalizedDelta = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-    const rawDelta = Math.abs(event.deltaY) >= Math.abs(event.deltaX)
-      ? event.deltaY
-      : event.deltaX;
-    if (!Number.isFinite(rawDelta) || rawDelta === 0) return 0;
-    if (event.deltaMode === 1) {
-      return rawDelta * 16;
-    }
-    if (event.deltaMode === 2) {
-      return rawDelta * Math.max(window.innerHeight || 1, 1);
-    }
-    return rawDelta;
-  }, []);
-
-  const routeCompactToolWheelScrollToHistory = useCallback((
-    event: ReactWheelEvent<HTMLDivElement>,
-    normalizedDelta: number,
-  ) => {
-    if (!compactExportHistoryOpen) return false;
-    if (compactInputToolWheelDragActiveRef.current || compactInputToolWheelPointerRef.current) return false;
-    const scrollNode = getCompactHistoryScrollUnderCompactToolWheel(event);
-    if (!scrollNode) return false;
-
-    const maxScrollTop = Math.max(0, scrollNode.scrollHeight - scrollNode.clientHeight);
-    if (maxScrollTop <= 0) return false;
-
-    const nextScrollTop = clamp(scrollNode.scrollTop + normalizedDelta, 0, maxScrollTop);
-    if (nextScrollTop === scrollNode.scrollTop) return false;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    scrollNode.scrollTop = nextScrollTop;
-    scrollNode.dispatchEvent(new CustomEvent(COMPACT_HISTORY_ROUTED_WHEEL_EVENT, { bubbles: true }));
-    return true;
-  }, [compactExportHistoryOpen]);
-
-  const rotateCompactInputToolWheelByScroll = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-    recordCompactInputToolWheelPointerPosition(event.clientX, event.clientY);
-    const normalizedDelta = getCompactInputToolWheelNormalizedDelta(event);
-    if (Math.abs(normalizedDelta) < COMPACT_INPUT_TOOL_WHEEL_SCROLL_DEADZONE) return;
-
-    if (routeCompactToolWheelScrollToHistory(event, normalizedDelta)) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    setCompactInputToolWheelHoveredIndexState(null);
-    const visualDirectionMultiplier = getCompactToolWheelVisualDirectionMultiplier(compactInputToolWheelLayout);
-    const direction: 1 | -1 = normalizedDelta * visualDirectionMultiplier > 0 ? 1 : -1;
-    rotateCompactInputToolWheelSteps(direction, 1, { forceFast: true });
-  }, [
-    compactInputToolWheelLayout,
-    getCompactInputToolWheelNormalizedDelta,
-    recordCompactInputToolWheelPointerPosition,
-    rotateCompactInputToolWheelSteps,
-    routeCompactToolWheelScrollToHistory,
-    setCompactInputToolWheelHoveredIndexState,
-  ]);
-
-  const getCompactToolWheelBoundedDragPoint = useCallback((clientX: number, clientY: number): CompactToolWheelDragPoint => {
-    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
-      return { x: clientX, y: clientY, angle: null };
-    }
-    const fanElement = compactInputToolFanRef.current;
-    const fanRect = fanElement?.getBoundingClientRect();
-    if (!fanRect || fanRect.width <= 0 || fanRect.height <= 0) {
-      return { x: clientX, y: clientY, angle: null };
-    }
-    const fanStyle = fanElement && window.getComputedStyle ? window.getComputedStyle(fanElement) : null;
-    const readFanPixelVar = (name: string, fallback: number) => {
-      const rawValue = fanStyle?.getPropertyValue(name).trim() || '';
-      const parsedValue = Number.parseFloat(rawValue);
-      return Number.isFinite(parsedValue) ? parsedValue : fallback;
-    };
-    const centerX = fanRect.left + readFanPixelVar('--compact-tool-wheel-center-x', COMPACT_INPUT_TOOL_WHEEL_CENTER_X);
-    const centerY = fanRect.top + readFanPixelVar('--compact-tool-wheel-center-y', COMPACT_INPUT_TOOL_WHEEL_CENTER_Y);
-    const radius = Math.max(
-      centerX - fanRect.left,
-      fanRect.right - centerX,
-      centerY - fanRect.top,
-      fanRect.bottom - centerY,
-    );
-    if (!Number.isFinite(radius) || radius <= 0) {
-      return { x: clientX, y: clientY, angle: null };
-    }
-    const deltaX = clientX - centerX;
-    const deltaY = clientY - centerY;
-    const distance = Math.hypot(deltaX, deltaY);
-    if (distance <= 0) {
-      return { x: clientX, y: clientY, angle: null };
-    }
-    const angle = distance >= COMPACT_INPUT_TOOL_WHEEL_ANGLE_MIN_RADIUS
-      ? Math.atan2(deltaY, deltaX)
-      : null;
-    if (distance <= radius) {
-      return { x: clientX, y: clientY, angle };
-    }
-    const scale = radius / distance;
-    return {
-      x: centerX + deltaX * scale,
-      y: centerY + deltaY * scale,
-      angle,
-    };
-  }, []);
-
-  const isCompactToolFanOriginPoint = useCallback((clientX: number, clientY: number) => {
-    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
-    const toggleRect = compactInputToolToggleRef.current?.getBoundingClientRect();
-    if (toggleRect && toggleRect.width > 0 && toggleRect.height > 0) {
-      return clientX >= toggleRect.left
-        && clientX <= toggleRect.right
-        && clientY >= toggleRect.top
-        && clientY <= toggleRect.bottom;
-    }
-    const fanRect = compactInputToolFanRef.current?.getBoundingClientRect();
-    if (!fanRect) return false;
-    if (fanRect.width <= 0 || fanRect.height <= 0) return false;
-    const localX = clientX - fanRect.left;
-    const localY = clientY - fanRect.top;
-    return localX >= 0
-      && localY >= 0
-      && localX <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE
-      && localY <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE;
-  }, []);
-
-  const shouldSuppressCompactToolClick = useCallback((event?: ReactMouseEvent) => {
-    if (compactInputToolWheelSuppressClickRef.current) {
-      compactInputToolWheelSuppressClickRef.current = false;
-      return true;
-    }
-    if (event && isCompactToolFanOriginPoint(event.clientX, event.clientY)) {
-      closeCompactInputToolFanFromUserClick();
-      return true;
-    }
-    if (compactInputToolFanOpen && !compactInputToolFanInteractiveRef.current) {
-      return true;
-    }
-    return false;
-  }, [closeCompactInputToolFanFromUserClick, compactInputToolFanOpen, isCompactToolFanOriginPoint]);
-
-  const markCompactToolFanOriginClickSuppressed = useCallback(() => {
-    compactInputToolWheelSuppressClickRef.current = true;
-    window.setTimeout(() => {
-      compactInputToolWheelSuppressClickRef.current = false;
-    }, 120);
-    closeCompactInputToolFanFromUserClick();
-  }, [closeCompactInputToolFanFromUserClick]);
+  useEffect(() => () => clearCompactToolDrawerTimers(), [clearCompactToolDrawerTimers]);
+  // 道具页不管从哪条路离开（返回钮、Esc、宿主请求、收抽屉），上一次选好以后的回跳定时器都作废
+  useEffect(() => {
+    if (toolMenuOpen || compactPropsReturnTimerRef.current === null) return;
+    window.clearTimeout(compactPropsReturnTimerRef.current);
+    compactPropsReturnTimerRef.current = null;
+  }, [toolMenuOpen]);
 
   // ── compact surface 控件「按住拖动对话框」手势 ────────────────────────────
   // 在 toggle / fan 中心 / 毛球 / 胶囊按下后移动超阈值 → 把 surface
@@ -4297,8 +3408,7 @@ function CompactChatApp({
   // 点按（无移动）语义保持原样：toggle 展开/关闭，fan 原点收起，毛球折叠，胶囊进入 input，
   // textarea、input 与 contenteditable 正常聚焦/选择。文本编辑控件中的指针移动始终留给光标与文本选择，
   // 不能被父层冒泡的 pointer 事件重新解释为窗口拖拽。
-  // 用独立的 compactToolOriginSuppressClickRef 抑制拖动后补发的 click——不能复用
-  // compactInputToolWheelSuppressClickRef，因为关闭轮盘的 effect 会把它清掉（见下方 fan 关闭 effect）。
+  // 用 compactToolOriginSuppressClickRef 抑制拖动后补发的 click。
   const clearCompactToolOriginDocumentListeners = useCallback(() => {
     const cleanup = compactToolOriginDocumentCleanupRef.current;
     compactToolOriginDocumentCleanupRef.current = null;
@@ -4366,8 +3476,6 @@ function CompactChatApp({
     // 一直 armed 到那次 click 被消费（或下次原点/轮盘按下清零）——不能用定时器，慢速拖拽
     // 往往远超任何固定时长，定时器会在 release click 之前清掉、导致拖完轮盘被误开关。
     compactToolOriginSuppressClickRef.current = true;
-    // 拖动是「移动对话框」手势而非工具/输入手势，收起轮盘。
-    closeCompactInputToolFan();
     // 把 surface 拖拽交给宿主，锚点用按下点（而非当前点），同时带上当前点。
     // Wayland 下宿主优先用 renderer client delta，避免 screenX/screenY 在合成器下不可靠。
     window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-grab', {
@@ -4383,7 +3491,7 @@ function CompactChatApp({
         currentScreenY: event.screenY,
       },
     }));
-  }, [closeCompactInputToolFan, dispatchCompactToolOriginDragMove]);
+  }, [dispatchCompactToolOriginDragMove]);
 
   const dispatchCompactToolOriginDragPrime = useCallback((event: ReactPointerEvent) => {
     window.dispatchEvent(new CustomEvent('neko:compact-surface-drag-prime', {
@@ -4408,6 +3516,8 @@ function CompactChatApp({
   ) => {
     const state = compactToolOriginDragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
+    // 松手不一定落回球上（拖出去松、被挡住）：在这里也把条里的球松开，不然一直捏扁、动画也停不下来
+    compactYarnFoldRef.current?.press(false);
     dispatchCompactToolOriginDragEnd(event, event.type);
     if (!state.primeEnded) {
       state.primeEnded = true;
@@ -4431,6 +3541,8 @@ function CompactChatApp({
   ]);
 
   const cancelCompactToolOriginDrag = useCallback((reason: string) => {
+    // 任务栏上松手（pointerup 到不了窗口）、被新的按下替掉、卸载：条里的球也松开
+    compactYarnFoldRef.current?.press(false);
     const state = compactToolOriginDragRef.current;
     if (!state) {
       clearCompactToolOriginDocumentListeners();
@@ -4468,6 +3580,8 @@ function CompactChatApp({
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const eventTarget = event.target instanceof Element ? event.target : null;
     if (eventTarget?.closest('textarea, input, [contenteditable]:not([contenteditable="false"])')) return;
+    // 附件那一行在玻璃里：在缩略图上按下、横着滑是翻看附件（触屏尤其如此），不是拖动聊天条
+    if (eventTarget?.closest('.composer-attachment-viewport')) return;
     const existing = compactToolOriginDragRef.current;
     // 毛线球和外壳都会收到同一次按下。任务栏上松手时 pointerup 到不了窗口，
     // 鼠标 pointerId 仍是上一次的，必须把新的按下当成新拖动，否则第一下会被吞掉。
@@ -4539,310 +3653,18 @@ function CompactChatApp({
 
   useEffect(() => () => {
     cancelCompactToolOriginDrag('unmount');
-    clearCompactInputToolFanCloseTimer();
-    clearCompactInputToolFanInteractiveTimer();
-    clearCompactInputToolWheelDragGuardTimer();
-    clearCompactInputToolWheelFastAnimationTimer();
-    clearCompactInputToolWheelChargeReleaseTimer();
-  }, [
-    cancelCompactToolOriginDrag,
-    clearCompactInputToolFanCloseTimer,
-    clearCompactInputToolFanInteractiveTimer,
-    clearCompactInputToolWheelDragGuardTimer,
-    clearCompactInputToolWheelFastAnimationTimer,
-    clearCompactInputToolWheelChargeReleaseTimer,
-  ]);
-
-  useEffect(() => {
-    if (!isCompactSurface || composerHidden) {
-      resetCompactInputToolFanHoverBlock();
-      return;
-    }
-
-    const handlePointerMove = (event: PointerEvent) => {
-      // 工具轮盘原点拖拽进行中时不跑悬停展开/收起逻辑，避免拖动文本框时悬停又把轮盘弹开。
-      if (compactToolOriginDragRef.current) return;
-      const pointerInHoverRegion = isCompactInputToolPointerInHoverRegion(event.clientX, event.clientY, event.target);
-      if (compactInputToolFanSuppressHoverUntilLeaveRef.current) {
-        if (!pointerInHoverRegion) {
-          resetCompactInputToolFanHoverBlock();
-        }
-        return;
-      }
-      if (pointerInHoverRegion) {
-        compactInputToolFanHoverInsideRef.current = true;
-        clearCompactInputToolFanCloseTimer();
-      }
-      if (
-        !compactInputHasPayload
-        && !composerDisabled
-        && shouldOpenCompactToolFanOnHover(event.pointerType)
-        && isCompactInputToolPointerInToggleHoverRegion(event.clientX, event.clientY, event.target)
-      ) {
-        if (!compactInputToolFanOpenRef.current) {
-          openCompactInputToolFan('hover');
-        }
-        return;
-      }
-      if (
-        compactInputToolFanOpenRef.current
-        && !pointerInHoverRegion
-        && !compactInputToolWheelDragActiveRef.current
-        && !compactInputToolWheelPointerRef.current
-      ) {
-        resetCompactInputToolFanHoverBlock();
-        scheduleCompactInputToolFanTransientClose();
-      }
-    };
-
-    window.addEventListener('pointermove', handlePointerMove, true);
-    return () => {
-      window.removeEventListener('pointermove', handlePointerMove, true);
-    };
-  }, [
-    clearCompactInputToolFanCloseTimer,
-    compactInputHasPayload,
-    composerHidden,
-    composerDisabled,
-    isCompactInputToolPointerInHoverRegion,
-    isCompactInputToolPointerInToggleHoverRegion,
-    isCompactSurface,
-    openCompactInputToolFan,
-    resetCompactInputToolFanHoverBlock,
-    scheduleCompactInputToolFanTransientClose,
-    shouldOpenCompactToolFanOnHover,
-  ]);
-
-  const finishCompactToolWheelPointer = useCallback((event?: { pointerId: number }) => {
-    const pointerState = compactInputToolWheelPointerRef.current;
-    if (!pointerState) return;
-    if (event && pointerState.id !== event.pointerId) return;
-
-    const captureTarget = pointerState.captureTarget;
-    if (captureTarget && typeof captureTarget.releasePointerCapture === 'function') {
-      try {
-        if (captureTarget.hasPointerCapture?.(pointerState.id)) {
-          captureTarget.releasePointerCapture(pointerState.id);
-        }
-      } catch (_) {}
-    }
-
-    if (pointerState.didRotate) {
-      compactInputToolWheelSuppressClickRef.current = true;
-      window.setTimeout(() => {
-        compactInputToolWheelSuppressClickRef.current = false;
-      }, 0);
-    }
-    const reboundVisualIntensity = getCompactToolWheelReboundVisualIntensity(pointerState.dragOffsetRatio);
-    const chargeState = compactInputToolWheelChargeRef.current;
-    const releaseDirection = chargeState.direction === null
-      ? null
-      : (chargeState.direction === 1 ? -1 : 1);
-    const releaseSteps = chargeState.chargeSteps;
-    resetCompactInputToolWheelCharge();
-    clearCompactInputToolWheelDragGuardTimer();
-    compactInputToolWheelPointerRef.current = null;
-    compactInputToolWheelDragActiveRef.current = false;
-    setCompactInputToolWheelDragOffsetRatio(0);
-    dispatchCompactToolWheelDragState(false, pointerState.id);
-    if (releaseDirection !== null && releaseSteps > 0) {
-      startCompactInputToolWheelChargeRelease(releaseDirection, releaseSteps, reboundVisualIntensity);
-    } else if (reboundVisualIntensity !== null) {
-      playCompactToolWheelReboundSound(COMPACT_TOOL_WHEEL_REBOUND_SOUND_SRC, reboundVisualIntensity);
-    }
-  }, [
-    clearCompactInputToolWheelDragGuardTimer,
-    dispatchCompactToolWheelDragState,
-    resetCompactInputToolWheelCharge,
-    startCompactInputToolWheelChargeRelease,
-  ]);
-
-  const updateCompactInputToolWheelDrag = useCallback((input: CompactToolWheelDragInput) => {
-    const pointerState = compactInputToolWheelPointerRef.current;
-    if (!pointerState || pointerState.id !== input.pointerId) return false;
-    dispatchCompactToolWheelDragState(true, input.pointerId);
-    scheduleCompactInputToolWheelDragGuardRelease();
-    if (input.pointerType === 'mouse' && input.buttons === 0) {
-      finishCompactToolWheelPointer({ pointerId: input.pointerId });
-      return true;
-    }
-
-    const dragPoint = getCompactToolWheelBoundedDragPoint(input.clientX, input.clientY);
-    if (pointerState.angle !== null && dragPoint.angle !== null) {
-      const angleStepRad = (
-        compactInputToolWheelLayout === 'viewport-fit'
-          ? COMPACT_TOOL_WHEEL_VIEWPORT_DRAG_ANGLE_STEP_DEG
-          : COMPACT_TOOL_WHEEL_DEFAULT_DRAG_ANGLE_STEP_DEG
-      ) * (Math.PI / 180);
-      const visualDirectionMultiplier = getCompactToolWheelVisualDirectionMultiplier(compactInputToolWheelLayout);
-      const angleDelta = normalizeCompactToolWheelAngleDelta(dragPoint.angle - pointerState.angle);
-      const totalDelta = pointerState.angleRemainder + angleDelta;
-      const visualOffsetRatio = totalDelta / angleStepRad;
-      const logicalOffsetRatio = visualOffsetRatio * visualDirectionMultiplier;
-      const stepCount = getCompactToolWheelDetentStepCount(logicalOffsetRatio);
-      pointerState.x = dragPoint.x;
-      pointerState.y = dragPoint.y;
-      pointerState.angle = dragPoint.angle;
-      if (stepCount <= 0) {
-        pointerState.angleRemainder = totalDelta;
-        const dragOffsetRatio = clamp(
-          getCompactToolWheelDetentDisplayRatio(visualOffsetRatio),
-          -0.98,
-          0.98,
-        );
-        pointerState.dragOffsetRatio = dragOffsetRatio;
-        setCompactInputToolWheelDragOffsetRatio(dragOffsetRatio);
-        return true;
-      }
-
-      input.preventDefault?.();
-      const direction: 1 | -1 = logicalOffsetRatio > 0 ? 1 : -1;
-      rotateCompactInputToolWheelSteps(direction, stepCount);
-      const chargeState = recordCompactInputToolWheelCharge(direction, stepCount);
-      pointerState.angleRemainder = totalDelta - (
-        direction * visualDirectionMultiplier * stepCount * angleStepRad
-      );
-      const remainingOffsetRatio = pointerState.angleRemainder / angleStepRad;
-      const dragOffsetRatio = clamp(
-        getCompactToolWheelDetentDisplayRatio(remainingOffsetRatio),
-        -0.98,
-        0.98,
-      );
-      pointerState.dragOffsetRatio = dragOffsetRatio;
-      setCompactInputToolWheelDragOffsetRatio(dragOffsetRatio);
-      pointerState.didRotate = true;
-      if (chargeState.chargeSteps >= COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS) {
-        finishCompactToolWheelPointer({ pointerId: input.pointerId });
-      }
-      return true;
-    }
-
-    const deltaX = dragPoint.x - pointerState.x;
-    const deltaY = dragPoint.y - pointerState.y;
-    const useVerticalDelta = Math.abs(deltaY) >= Math.abs(deltaX);
-    const primaryDelta = useVerticalDelta ? deltaY : deltaX;
-    const directionalDelta = useVerticalDelta ? primaryDelta : -primaryDelta;
-    const visualDirectionMultiplier = getCompactToolWheelVisualDirectionMultiplier(compactInputToolWheelLayout);
-    const visualOffsetRatio = directionalDelta / COMPACT_INPUT_TOOL_WHEEL_DRAG_THRESHOLD;
-    const logicalOffsetRatio = visualOffsetRatio * visualDirectionMultiplier;
-    const stepCount = getCompactToolWheelDetentStepCount(logicalOffsetRatio);
-    if (stepCount <= 0) {
-      pointerState.angle = dragPoint.angle;
-      if (dragPoint.angle !== null) {
-        pointerState.angleRemainder = 0;
-      }
-      const dragOffsetRatio = clamp(
-        getCompactToolWheelDetentDisplayRatio(visualOffsetRatio),
-        -0.98,
-        0.98,
-      );
-      pointerState.dragOffsetRatio = dragOffsetRatio;
-      setCompactInputToolWheelDragOffsetRatio(dragOffsetRatio);
-      return true;
-    }
-
-    input.preventDefault?.();
-    const direction: 1 | -1 = logicalOffsetRatio > 0 ? 1 : -1;
-    rotateCompactInputToolWheelSteps(direction, stepCount);
-    const chargeState = recordCompactInputToolWheelCharge(direction, stepCount);
-    const consumedDelta = direction * visualDirectionMultiplier * stepCount * COMPACT_INPUT_TOOL_WHEEL_DRAG_THRESHOLD;
-    const remainingDelta = directionalDelta - consumedDelta;
-    if (useVerticalDelta) {
-      pointerState.x = dragPoint.x;
-      pointerState.y += consumedDelta;
-    } else {
-      pointerState.x -= consumedDelta;
-      pointerState.y = dragPoint.y;
-    }
-    pointerState.angle = dragPoint.angle;
-    pointerState.angleRemainder = 0;
-    const remainingOffsetRatio = remainingDelta / COMPACT_INPUT_TOOL_WHEEL_DRAG_THRESHOLD;
-    const dragOffsetRatio = clamp(
-      getCompactToolWheelDetentDisplayRatio(remainingOffsetRatio),
-      -0.98,
-      0.98,
-    );
-    pointerState.dragOffsetRatio = dragOffsetRatio;
-    setCompactInputToolWheelDragOffsetRatio(dragOffsetRatio);
-    pointerState.didRotate = true;
-    if (chargeState.chargeSteps >= COMPACT_INPUT_TOOL_WHEEL_CHARGE_MAX_STEPS) {
-      finishCompactToolWheelPointer({ pointerId: input.pointerId });
-    }
-    return true;
-  }, [
-    dispatchCompactToolWheelDragState,
-    finishCompactToolWheelPointer,
-    getCompactToolWheelBoundedDragPoint,
-    compactInputToolWheelLayout,
-    recordCompactInputToolWheelCharge,
-    rotateCompactInputToolWheelSteps,
-    scheduleCompactInputToolWheelDragGuardRelease,
-  ]);
-
-  useEffect(() => {
-    const handleGlobalPointerMove = (event: PointerEvent) => {
-      updateCompactInputToolWheelDrag({
-        pointerId: event.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        buttons: event.buttons,
-        pointerType: event.pointerType,
-        preventDefault: () => event.preventDefault(),
-      });
-    };
-
-    const handleGlobalPointerEnd = (event: PointerEvent) => {
-      const pointerState = compactInputToolWheelPointerRef.current;
-      if (!pointerState || pointerState.id !== event.pointerId) return;
-      finishCompactToolWheelPointer({ pointerId: event.pointerId });
-    };
-
-    const handleGlobalMouseUp = () => {
-      if (!compactInputToolWheelDragActiveRef.current) return;
-      finishCompactToolWheelPointer();
-    };
-
-    const handleWindowBlur = () => {
-      if (!compactInputToolWheelDragActiveRef.current && !compactInputToolWheelPointerRef.current) return;
-      scheduleCompactInputToolWheelDragGuardRelease();
-    };
-
-    window.addEventListener('pointermove', handleGlobalPointerMove, true);
-    window.addEventListener('pointerup', handleGlobalPointerEnd, true);
-    window.addEventListener('pointercancel', handleGlobalPointerEnd, true);
-    window.addEventListener('mouseup', handleGlobalMouseUp, true);
-    window.addEventListener('blur', handleWindowBlur);
-    return () => {
-      window.removeEventListener('pointermove', handleGlobalPointerMove, true);
-      window.removeEventListener('pointerup', handleGlobalPointerEnd, true);
-      window.removeEventListener('pointercancel', handleGlobalPointerEnd, true);
-      window.removeEventListener('mouseup', handleGlobalMouseUp, true);
-      window.removeEventListener('blur', handleWindowBlur);
-    };
-  }, [finishCompactToolWheelPointer, scheduleCompactInputToolWheelDragGuardRelease, updateCompactInputToolWheelDrag]);
-
-  useEffect(() => {
-    compactInputToolFanPositionSyncRef.current = () => updateCompactInputToolFanPosition();
-    return () => {
-      compactInputToolFanPositionSyncRef.current = null;
-    };
-  }, [updateCompactInputToolFanPosition]);
-
-  useEffect(() => () => {
-    clearCompactInputToolFanCloseTimer();
-  }, [clearCompactInputToolFanCloseTimer]);
+  }, [cancelCompactToolOriginDrag]);
 
   const audioMessageActiveRef = useRef(audioMessageActive);
   useLayoutEffect(() => {
     audioMessageActiveRef.current = audioMessageActive;
   }, [audioMessageActive]);
 
-  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean; ignoreToolFan?: boolean }) => {
+  const collapseCompactInputIfEmpty = useCallback((options?: { ignoreFocusedShell?: boolean }) => {
     // A blur can queue this callback before the microphone click starts recording.
     if (audioMessageActiveRef.current) return;
     if (!isCompactSurface) return;
     if (effectiveCompactChatState !== 'input') return;
-    if (!options?.ignoreToolFan && compactInputToolFanOpen) return;
     if (draftRef.current.trim().length > 0) return;
     if (!theaterActive && composerAttachments.length > 0) return;
     // Native guide controls live in another window, so focus cannot identify them.
@@ -4863,7 +3685,6 @@ function CompactChatApp({
     }
     requestCompactChatState('default');
   }, [
-    compactInputToolFanOpen,
     composerAttachments.length,
     effectiveCompactChatState,
     isCompactSurface,
@@ -4892,7 +3713,6 @@ function CompactChatApp({
       target instanceof Node
       && (
         !!compactInputShellRef.current?.contains(target)
-        || !!compactInputToolFanRef.current?.contains(target)
         || !!compactChoiceLayerRef.current?.contains(target)
         || !!compactVisitLayerRef.current?.contains(target)
         || (
@@ -4909,6 +3729,8 @@ function CompactChatApp({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // 抽屉开着：这一下先收抽屉（见抽屉那段），不同时把输入态收回
+      if (compactToolDrawerOpenRef.current) return;
       scheduleForcedCompactInputCollapse();
     };
 
@@ -4941,81 +3763,61 @@ function CompactChatApp({
     };
   }, [collapseCompactInputIfEmpty, effectiveCompactChatState, isCompactSurface, scheduleForcedCompactInputCollapse]);
 
+  // 抽屉用不了的时候收起来（打了字照样能开，不因为有字就收）
   useEffect(() => {
-    if (!compactInputToolFanOpen) return;
+    if (!compactToolDrawerOpen) return;
     const shouldCloseForDisabled = composerDisabled && !toolMenuOpen;
-    if (!isCompactSurface || composerHidden || shouldCloseForDisabled || compactInputHasPayload) {
-      closeCompactInputToolFan();
+    if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive || audioMessageActive || shouldCloseForDisabled) {
+      closeCompactToolDrawer();
     }
   }, [
-    closeCompactInputToolFan,
-    compactInputHasPayload,
-    compactInputToolFanOpen,
+    audioMessageActive,
+    catLocalTextOnly,
+    closeCompactToolDrawer,
+    compactToolDrawerOpen,
     composerDisabled,
     composerHidden,
     isCompactSurface,
+    theaterActive,
     toolMenuOpen,
   ]);
 
   useEffect(() => {
+    if (!compactToolDrawerOpen) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // 道具那一页先翻回工具，再按一次才收
+      if (toolMenuOpen) {
+        setToolMenuOpen(false);
+        return;
+      }
+      closeCompactToolDrawer();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [closeCompactToolDrawer, compactToolDrawerOpen, toolMenuOpen]);
+
+  useEffect(() => {
     if (!catLocalTextOnly) return;
-    closeCompactInputToolFan();
+    closeCompactToolDrawer();
     setToolMenuOpen(false);
     setAvatarToolManagerOpen(false);
     setCompactExportControlsOpen(false);
     setCompactExportPreviewOpen(false);
     clearActiveAvatarToolSelection();
-  }, [catLocalTextOnly, clearActiveAvatarToolSelection, closeCompactInputToolFan]);
+  }, [catLocalTextOnly, clearActiveAvatarToolSelection, closeCompactToolDrawer]);
 
   useEffect(() => {
     if (!catLocalTextOnly) setCatDraft('');
   }, [catLocalTextOnly]);
 
   useEffect(() => {
-    if (compactInputToolFanOpen) return;
-    clearCompactInputToolFanCloseTimer();
-    clearCompactInputToolWheelDragGuardTimer();
-    clearCompactInputToolWheelFastAnimationTimer();
-    clearCompactInputToolWheelChargeReleaseTimer();
-    compactInputToolFanOpenIntentRef.current = null;
-    compactInputToolWheelPointerRef.current = null;
-    compactInputToolWheelDragActiveRef.current = false;
-    compactInputToolWheelSuppressClickRef.current = false;
-    setCompactInputToolWheelDragOffsetRatio(0);
-    compactInputToolWheelLastRotationAtRef.current = 0;
-    resetCompactInputToolWheelCharge();
-    setCompactInputToolWheelFastAnimation(false);
-    clearCompactInputToolWheelPointerHover();
-    dispatchCompactToolWheelDragState(false);
-  }, [
-    clearCompactInputToolFanCloseTimer,
-    clearCompactInputToolWheelDragGuardTimer,
-    clearCompactInputToolWheelFastAnimationTimer,
-    clearCompactInputToolWheelChargeReleaseTimer,
-    clearCompactInputToolWheelPointerHover,
-    compactInputToolFanOpen,
-    dispatchCompactToolWheelDragState,
-    resetCompactInputToolWheelCharge,
-  ]);
-
-  useEffect(() => {
     if (!isCompactSurface) return;
 
     const handleDesktopCompactPointerOutside = () => {
       if (document.querySelector('.click-guide-layer.click-guide-native')) return;
-      if (
-        compactInputToolWheelDragActiveRef.current
-        || compactInputToolWheelPointerRef.current
-        || compactInputToolWheelChargeReleaseActiveRef.current
-      ) return;
-      closeCompactInputToolFanFromDesktopOutside();
-      if (compactInputToolFanOpenRef.current) {
-        window.setTimeout(() => {
-          collapseCompactInputIfEmpty({ ignoreFocusedShell: true, ignoreToolFan: true });
-        }, COMPACT_INPUT_TOOL_FAN_OUTSIDE_CLOSE_DELAY_MS);
-        return;
-      }
-      collapseCompactInputIfEmpty({ ignoreFocusedShell: true, ignoreToolFan: true });
+      // 抽屉是聊天条的一部分，点外面不收；空着的输入态照旧收回
+      collapseCompactInputIfEmpty({ ignoreFocusedShell: true });
     };
 
     window.addEventListener('neko:desktop-compact-pointer-outside', handleDesktopCompactPointerOutside);
@@ -5024,37 +3826,8 @@ function CompactChatApp({
     };
   }, [
     collapseCompactInputIfEmpty,
-    closeCompactInputToolFanFromDesktopOutside,
     isCompactSurface,
   ]);
-
-  useEffect(() => {
-    if (!compactInputToolFanOpen) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (compactInputToolToggleRef.current && target instanceof Node && compactInputToolToggleRef.current.contains(target)) {
-        return;
-      }
-      if (compactInputToolFanRef.current && target instanceof Node && compactInputToolFanRef.current.contains(target)) {
-        return;
-      }
-      closeCompactInputToolFan();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeCompactInputToolFan();
-      }
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [closeCompactInputToolFan, compactInputToolFanOpen]);
 
   useEffect(() => {
     if (!isCompactSurface) {
@@ -5118,91 +3891,62 @@ function CompactChatApp({
   }, [composerAttachments.length, effectiveCompactChatState, isCompactSurface, requestCompactChatState, theaterActive]);
 
   useEffect(() => {
-    if (!toolMenuOpen) return;
-
-    const closeMenuOnOutsideClick = (event: MouseEvent) => {
-      const menuNode = toolMenuRef.current;
-      if (!menuNode) return;
-      if (menuNode.contains(event.target as Node)) return;
-      if (compactInputToolFanRef.current?.contains(event.target as Node)) return;
-      const target = event.target as Element | null;
-      if (target?.closest('.avatar-tool-manager-overlay, .avatar-tool-manager-dialog')) return;
-      setToolMenuOpen(false);
-    };
-
-    const closeMenuOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setToolMenuOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', closeMenuOnOutsideClick);
-    document.addEventListener('keydown', closeMenuOnEscape);
-    return () => {
-      document.removeEventListener('mousedown', closeMenuOnOutsideClick);
-      document.removeEventListener('keydown', closeMenuOnEscape);
-    };
-  }, [toolMenuOpen]);
-
-  useEffect(() => {
     const request = avatarToolMenuOpenRequest;
     if (!request || !request.id || request.id === lastAvatarToolMenuOpenRequestIdRef.current) return;
     const requestId = request.id;
     lastAvatarToolMenuOpenRequestIdRef.current = requestId;
     if (request.open) {
-      const opened = openCompactInputToolFan('click', { ignoreDisabled: true });
+      const opened = openCompactToolDrawer({ ignoreDisabled: true });
       if (!opened) return;
       if (activeAvatarToolIds.length === 0) {
         restoreDefaultsInMemory();
       }
       clearActiveAvatarToolSelection();
-      setToolMenuOpen(opened);
+      setToolMenuOpen(true);
       return;
     }
     setToolMenuOpen(false);
-  }, [activeAvatarToolIds.length, avatarToolMenuOpenRequest, clearActiveAvatarToolSelection, openCompactInputToolFan, restoreDefaultsInMemory]);
+  }, [activeAvatarToolIds.length, avatarToolMenuOpenRequest, clearActiveAvatarToolSelection, openCompactToolDrawer, restoreDefaultsInMemory]);
 
+  // 宿主、新手引导、桌面壳发来的「打开工具」请求。抽屉只能点开：
+  //   桌面壳围着圆钮发的请求（desktop-compact-tool-toggle 开头）只认点击（-click），其余一律不理——
+  //   壳的悬停那条路没带原因时默认就叫 desktop-compact-tool-toggle，后缀也不止 pointerover / pointermove / mousemove / hover 几种；
+  //   壳在 Niri 下把圆钮的点击转成请求（desktop-compact-tool-toggle-click），当成点了一下：开着就收、收着就开；
+  //   壳紧跟着补发的同一次点击（:input-ready）不再算一次。其余来源（引导等）就是「打开」。
   useEffect(() => {
     const request = compactToolFanOpenRequest;
     if (!request || !request.id || request.id === lastCompactToolFanOpenRequestIdRef.current) return;
     lastCompactToolFanOpenRequestIdRef.current = request.id;
-    if (request.open) {
-      lastCompactToolFanOpenRequestIdRef.current = request.id;
-      const requestReason = typeof request.reason === 'string' ? request.reason : '';
-      const requestIntent = requestReason.startsWith('desktop-compact-tool-toggle') ? 'hover' : 'click';
-      const opened = openCompactInputToolFan(requestIntent, { ignoreDisabled: true });
-      if (!opened) return;
+    const reason = typeof request.reason === 'string' ? request.reason : '';
+    if (!request.open) {
+      closeCompactToolDrawer();
       return;
     }
-    closeCompactInputToolFan();
-  }, [closeCompactInputToolFan, compactToolFanOpenRequest, openCompactInputToolFan]);
+    if (reason.endsWith(':input-ready')) return;
+    if (reason.startsWith('desktop-compact-tool-toggle') && !reason.startsWith('desktop-compact-tool-toggle-click')) return;
+    if (/pointerover|pointermove|mousemove|hover/.test(reason)) return;
+    if (reason.startsWith('desktop-compact-tool-toggle-click')) {
+      if (Date.now() - lastCompactToolDrawerToggleAtRef.current < COMPACT_TOOL_DRAWER_TOGGLE_DEDUPE_MS) return;
+      toggleCompactToolDrawer();
+      return;
+    }
+    openCompactToolDrawer({ ignoreDisabled: true });
+  }, [closeCompactToolDrawer, compactToolFanOpenRequest, openCompactToolDrawer, toggleCompactToolDrawer]);
 
+  // 「转到第几个工具」「转几格」是轮盘时代的请求，抽屉里所有工具都摆着：
+  //   「转到第几个」只是恢复轮盘的位置（引导结束时会发），不做事；「转几格」是要让人看到某个工具，当成「打开抽屉」。
   useEffect(() => {
     const request = compactToolWheelIndexRequest;
-    if (!request || !request.id || request.id === lastCompactToolWheelIndexRequestIdRef.current) return;
+    if (!request || !request.id) return;
     lastCompactToolWheelIndexRequestIdRef.current = request.id;
-    clearCompactInputToolWheelFastAnimationTimer();
-    clearCompactInputToolWheelChargeReleaseTimer();
-    resetCompactInputToolWheelCharge();
-    setCompactInputToolWheelFastAnimation(false);
-    setCompactInputToolWheelIndex(request.index);
-  }, [
-    clearCompactInputToolWheelChargeReleaseTimer,
-    clearCompactInputToolWheelFastAnimationTimer,
-    compactToolWheelIndexRequest,
-    resetCompactInputToolWheelCharge,
-  ]);
+  }, [compactToolWheelIndexRequest]);
 
   useEffect(() => {
     const request = compactToolWheelRotateRequest;
     if (!request || !request.id || request.id === lastCompactToolWheelRotateRequestIdRef.current) return;
     lastCompactToolWheelRotateRequestIdRef.current = request.id;
-    const opened = openCompactInputToolFan('click', { ignoreDisabled: true });
-    if (!opened) return;
-    rotateCompactInputToolWheelSteps(request.direction, request.stepCount, {
-      forceFast: request.forceFast !== false,
-    });
-  }, [compactToolWheelRotateRequest, openCompactInputToolFan, rotateCompactInputToolWheelSteps]);
+    openCompactToolDrawer({ ignoreDisabled: true });
+  }, [compactToolWheelRotateRequest, openCompactToolDrawer]);
 
   function restoreCompactExportHistoryToBottomForOutgoingMessage() {
     if (compactExportHistoryOpen) {
@@ -5235,14 +3979,14 @@ function CompactChatApp({
     if (!text && (theaterActive || catLocalTextOnly || composerAttachments.length === 0)) return;
     // 小剧场激活时不能回退到普通聊天；宿主回调尚未就绪时保留草稿等待重试。
     if (theaterActive && !onTheaterSubmit) return;
-    closeCompactInputToolFan();
     submittingRef.current = true;
     let shouldRefocusCompactInput = false;
     try {
+      let hostResult: unknown;
       if (theaterActive) {
         onTheaterSubmit?.(text);
       } else {
-        onComposerSubmit?.({ text, submitMethod });
+        hostResult = onComposerSubmit?.({ text, submitMethod });
       }
       if (theaterActive) {
         setTheaterDraft('');
@@ -5252,6 +3996,7 @@ function CompactChatApp({
         setDraft('');
       }
       restoreCompactExportHistoryToBottomForOutgoingMessage();
+      noteCompactSubmit({ stamp: true, hostResult });
       shouldRefocusCompactInput = refocusCompactInput
         && isCompactSurface
         && effectiveCompactChatState === 'input'
@@ -5286,690 +4031,1031 @@ function CompactChatApp({
     return { draftBeforeEnter, shouldRestoreDraft, shouldSubmit };
   }
 
-  const compactFanRunAction = (action: (() => void) | undefined) => (event: ReactMouseEvent) => {
-    if (shouldSuppressCompactToolClick(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    compactInputToolFanOpenIntentRef.current = 'click';
-    clearCompactInputToolFanCloseTimer();
-    action?.();
-  };
-
-  const compactFanToggleOnAction = (action: (() => void) | undefined) => (event: ReactMouseEvent) => {
-    if (shouldSuppressCompactToolClick(event)) {
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    compactInputToolFanOpenIntentRef.current = 'click';
-    clearCompactInputToolFanCloseTimer();
-    action?.();
-  };
-
-  const compactInputToolWheelVisualIndex = (
-    compactInputToolWheelIndex
-    + compactInputToolWheelChargeReleaseVisualStepOffset
-    + COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT
-  ) % COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT;
-
-  const getCompactToolWheelSlot = (toolIndex: number): number | null => {
-    return getCompactToolWheelSlotForIndex(
-      toolIndex,
-      compactInputToolWheelVisualIndex,
-      COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-    );
-  };
-
-  const getCompactToolWheelTabIndex = (toolIndex: number): number => {
-    const slot = getCompactToolWheelSlot(toolIndex);
-    return compactInputToolFanOpen && slot !== null && Math.abs(slot) <= 2 ? 0 : -1;
-  };
-
-  const isCompactToolWheelActionable = (toolIndex: number): boolean => {
-    const slot = getCompactToolWheelSlot(toolIndex);
-    // Every rendered wheel button is a real action. Treating the faded edge
-    // slots as visual-only makes their pixels fall through to the drag layer,
-    // which looks like an Electron/Niri hit-region failure to users.
-    return compactInputToolFanOpen && slot !== null && Math.abs(slot) <= 2;
-  };
-
-  const getCompactToolWheelAriaHidden = (toolIndex: number): 'true' | 'false' => {
-    const slot = getCompactToolWheelSlot(toolIndex);
-    return compactInputToolFanOpen && slot !== null && Math.abs(slot) <= 2 ? 'false' : 'true';
-  };
-
-  const getCompactToolWheelSlotValue = (toolIndex: number): string => {
-    return getCompactToolWheelSlotValueForIndex(
-      toolIndex,
-      compactInputToolWheelVisualIndex,
-      COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-    );
-  };
-
-  const compactInputToolFanActionsDisabled = composerDisabled
-    || !compactInputToolFanOpen
-    || !compactInputToolFanInteractive
-    || compactInputToolWheelChargeReleaseActive;
-  const isCompactToolWheelActionDisabled = (toolIndex: number): boolean => (
-    compactInputToolFanActionsDisabled || !isCompactToolWheelActionable(toolIndex)
-  );
-  const compactAvatarToolActionsDisabled = isCompactToolWheelActionDisabled(1);
-  const renderCompactInputToolTooltip = (label: string) => (
-    <span className="compact-input-tool-tooltip" aria-hidden="true">{label}</span>
-  );
-  const [
-    compactInputToolWheelChargeFirstLapAngle,
-    compactInputToolWheelChargeSecondLapAngle,
-    compactInputToolWheelChargeThirdLapAngle,
-  ] = getCompactToolWheelChargeLapAngles(compactInputToolWheelChargeRatio);
-  const compactInputToolWheelChargeRattleLevel = compactInputToolWheelChargeReleaseActive
-    ? 'none'
-    : compactInputToolWheelChargeRatio >= COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_STRONG_RATIO
-      ? 'strong'
-      : compactInputToolWheelChargeRatio >= COMPACT_INPUT_TOOL_WHEEL_CHARGE_RATTLE_WEAK_RATIO
-        ? 'weak'
-        : 'none';
-  const compactInputToolWheelVisualChargeDirection = compactInputToolWheelChargeDirection === null
-    ? null
-    : compactInputToolWheelChargeDirection * getCompactToolWheelVisualDirectionMultiplier(compactInputToolWheelLayout) as 1 | -1;
-  const compactInputToolWheelChargeStyle = {
-    '--compact-tool-wheel-charge-first-angle': `${compactInputToolWheelChargeFirstLapAngle}deg`,
-    '--compact-tool-wheel-charge-second-angle': `${compactInputToolWheelChargeSecondLapAngle}deg`,
-    '--compact-tool-wheel-charge-third-angle': `${compactInputToolWheelChargeThirdLapAngle}deg`,
-  } as CSSProperties;
-  const compactInputToolWheelDragAngleStep = compactInputToolWheelLayout === 'viewport-fit'
-    ? COMPACT_TOOL_WHEEL_VIEWPORT_DRAG_ANGLE_STEP_DEG
-    : COMPACT_TOOL_WHEEL_DEFAULT_DRAG_ANGLE_STEP_DEG;
-  const compactInputToolWheelDragAngle = compactInputToolWheelDragOffsetRatio * compactInputToolWheelDragAngleStep;
-  const compactInputToolWheelVisibleSlots = compactInputToolWheelLayout === 'viewport-fit'
-    ? compactInputToolWheelViewportFitVisibleSlots
-    : compactInputToolWheelDefaultVisibleSlots;
-  const compactInputToolWheelSelectionTargetIndex = compactInputToolWheelHoveredIndex !== null
-    && !isCompactToolWheelActionDisabled(compactInputToolWheelHoveredIndex)
-      ? compactInputToolWheelHoveredIndex
-      : compactInputToolWheelVisualIndex;
-  const compactInputToolWheelSelectionTargetSlot = getCompactToolWheelSlotForIndex(
-    compactInputToolWheelSelectionTargetIndex,
-    compactInputToolWheelVisualIndex,
-    COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-  );
-  const compactInputToolWheelSelectionTargetVisual = (
-    compactInputToolWheelSelectionTargetSlot !== null
-      ? compactInputToolWheelVisibleSlots[compactInputToolWheelSelectionTargetSlot + 2]
-      : undefined
-  ) ?? compactInputToolWheelVisibleSlots[2];
-  const compactInputToolWheelSelectionAngle = compactInputToolWheelSelectionTargetVisual.angleDeg
-    + compactInputToolWheelDragAngle;
-  const compactInputToolWheelDragStyle = {
-    '--compact-tool-wheel-drag-angle': `${compactInputToolWheelDragAngle}deg`,
-    '--compact-tool-wheel-drag-counter-angle': `${-compactInputToolWheelDragAngle}deg`,
-    '--compact-tool-wheel-selection-angle': `${compactInputToolWheelSelectionAngle}deg`,
-  } as CSSProperties;
-  const syncCompactInputToolWheelPointerHover = useCallback((nextPointer?: { clientX: number; clientY: number }) => {
-    const pointer = nextPointer ?? compactInputToolWheelHoverPointerRef.current;
-    if (
-      !pointer
-      || compactInputToolFanActionsDisabled
-    ) {
-      setCompactInputToolWheelHoveredIndexState(null);
-      return;
-    }
-
-    const visibleSlots = compactInputToolWheelLayout === 'viewport-fit'
-      ? compactInputToolWheelViewportFitVisibleSlots
-      : compactInputToolWheelDefaultVisibleSlots;
-    setCompactInputToolWheelHoveredIndexState(resolveCompactToolWheelPointerHit({
-      fanElement: compactInputToolFanRef.current,
-      clientX: pointer.clientX,
-      clientY: pointer.clientY,
-      itemCount: COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-      dragAngleDeg: compactInputToolWheelDragAngle,
-      visibleSlots,
-      centerFallbackX: COMPACT_INPUT_TOOL_WHEEL_CENTER_X,
-      centerFallbackY: COMPACT_INPUT_TOOL_WHEEL_CENTER_Y,
-      getSlot: toolIndex => getCompactToolWheelSlotForIndex(
-        toolIndex,
-        compactInputToolWheelVisualIndex,
-        COMPACT_INPUT_TOOL_WHEEL_ITEM_COUNT,
-      ),
-    }));
-  }, [
-    compactInputToolFanActionsDisabled,
-    compactInputToolFanInteractive,
-    compactInputToolFanOpen,
-    compactInputToolWheelDragAngle,
-    compactInputToolWheelLayout,
-    compactInputToolWheelVisualIndex,
-    setCompactInputToolWheelHoveredIndexState,
-  ]);
-
-  useLayoutEffect(() => {
-    syncCompactInputToolWheelPointerHover();
-  }, [syncCompactInputToolWheelPointerHover]);
-
+  // ── 防误触（见 compactPointerGuard.ts）─────────────────────────────────
+  const compactSpeechRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!isCompactSurface || composerHidden) return undefined;
-    const handleHoverMove = (event: PointerEvent | MouseEvent) => {
-      if (compactToolOriginDragRef.current || !compactInputToolFanOpenRef.current) return;
-      if ('pointerType' in event && event.pointerType && event.pointerType !== 'mouse') return;
-      // 触屏抬手后 Chromium 会补发没有 pointerType 的 mousemove，坐标仍在刚点过的按钮上。
-      const touchCompatMouse = !('pointerType' in event)
-        && Boolean((event as MouseEvent & {
-          sourceCapabilities?: { firesTouchEvents?: boolean };
-        }).sourceCapabilities?.firesTouchEvents);
-      if (touchCompatMouse) return;
-      recordCompactInputToolWheelPointerPosition(event.clientX, event.clientY);
-      syncCompactInputToolWheelPointerHover({
-        clientX: event.clientX,
-        clientY: event.clientY,
+    if (!isCompactSurface) return undefined;
+    const inRect = (element: Element | null | undefined, x: number, y: number) => {
+      if (!element) return false;
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0
+        && x >= rect.left - 6 && x <= rect.right + 6 && y >= rect.top - 6 && y <= rect.bottom + 6;
+    };
+    const guard = createCompactPointerGuard({
+      isInScope: ({ x, y }) => [
+        compactFrameRef.current,
+        compactChoiceLayerRef.current,
+        compactSpeechRef.current,
+        document.querySelector('.compact-export-history-anchor'),
+        document.querySelector('.compact-history-visibility-handle'),
+      ].some(element => inRect(element, x, y)),
+      isSoftScopeTarget: target => target instanceof Node && (
+        !!compactInputShellRef.current?.contains(target)
+        || !!compactChoiceLayerRef.current?.contains(target)
+        || (target instanceof Element && !!target.closest('.compact-export-history-anchor, .compact-history-visibility-handle'))
+      ),
+      onGuardChange: setCompactPointerGuarded,
+    });
+    compactPointerGuardRef.current = guard;
+    return () => {
+      guard.dispose();
+      if (compactPointerGuardRef.current === guard) compactPointerGuardRef.current = null;
+      setCompactPointerGuarded(false);
+    };
+  }, [isCompactSurface]);
+  const guardCompactPointerHard = useCallback((only?: (point: { x: number; y: number }) => boolean) => {
+    compactPointerGuardRef.current?.guardHard(only);
+  }, []);
+  const guardCompactPointerSoft = useCallback(() => {
+    compactPointerGuardRef.current?.guardSoft();
+  }, []);
+
+  // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
+  // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
+  const compactChoicesClickable = compactChoiceLayerOpen
+    && !composerDisabled
+    && (choicePromptHasOptions || (visibleGalgameStyleOptions.length > 0 && !visibleGalgameStyleLoading));
+  const previousCompactChoicesClickableRef = useRef(compactChoicesClickable);
+  useEffect(() => {
+    const wasClickable = previousCompactChoicesClickableRef.current;
+    previousCompactChoicesClickableRef.current = compactChoicesClickable;
+    if (wasClickable || !compactChoicesClickable) return undefined;
+    // 选项层的位置下一帧才摆好（见上面的 updatePlacement），之后还要从条边上依次浮出来：
+    // 只在某一帧看一次的话，它那时可能还没浮到鼠标底下。浮出来的这一段里每帧看一次，真落到鼠标底下才挡上
+    // （鼠标停在条上别处、选项没碰到它时不挡，照常能点输入框和圆钮）
+    const startedAt = performance.now();
+    const watchMs = readCompactMotionMs('--nk-t-slow', 560) + 240;
+    // 选项层里能点的东西都算：选项模式、破冰的选项按钮，小游戏邀请的接受 / 拒绝按钮
+    const underChoices = ({ x, y }: { x: number; y: number }) => {
+      const options = compactChoiceLayerRef.current?.querySelectorAll('button');
+      return !!options && Array.from(options).some((option) => {
+        const rect = option.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0
+          && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
       });
     };
-    // 触摸输入层盖住轮盘时，未按下的移动常常只以 mousemove 进页面，而且打不中
-    // pointer-events:none 的轮盘节点。气泡只认几何悬停，所以在 window 上补记。
-    window.addEventListener('pointermove', handleHoverMove, true);
-    window.addEventListener('mousemove', handleHoverMove, true);
-    return () => {
-      window.removeEventListener('pointermove', handleHoverMove, true);
-      window.removeEventListener('mousemove', handleHoverMove, true);
+    let frame = 0;
+    const check = () => {
+      frame = 0;
+      guardCompactPointerHard(underChoices);
+      if (compactPointerGuardRef.current?.isGuarded()) return;
+      if (performance.now() - startedAt > watchMs) return;
+      frame = window.requestAnimationFrame(check);
     };
-  }, [
-    composerHidden,
-    isCompactSurface,
-    recordCompactInputToolWheelPointerPosition,
-    syncCompactInputToolWheelPointerHover,
-  ]);
-
-  const forwardCompactToolWheelBackgroundClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.button !== 0) return;
-    const eventTarget = event.target instanceof Element ? event.target : null;
-    if (eventTarget?.closest('.compact-input-tool-item')) return;
-
-    // Chromium can occasionally paint the compositor-animated wheel item at
-    // its new transform while hit-testing the old transform. In that case the
-    // real pointer event reaches the fan background even though the pointer is
-    // visibly over a button. Resolve the same geometry used by hover feedback
-    // and forward only an exact visible-button hit. A real wheel rotation still
-    // wins because onClickCapture suppresses this click before it reaches here.
-    syncCompactInputToolWheelPointerHover({
-      clientX: event.clientX,
-      clientY: event.clientY,
+    frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(check);
     });
-    const toolIndex = compactInputToolWheelHoveredIndexRef.current;
-    if (toolIndex === null || isCompactToolWheelActionDisabled(toolIndex)) return;
-    const slot = getCompactToolWheelSlot(toolIndex);
-    if (slot === null || Math.abs(slot) > 2) return;
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [compactChoicesClickable, guardCompactPointerHard]);
 
-    const item = compactInputToolFanRef.current?.querySelector<HTMLElement>(
-      `.compact-input-tool-item[data-compact-tool-wheel-slot="${slot}"]`,
+  // 最后一张图删掉：附件那一行收起，鼠标底下换了东西
+  const previousCompactAttachmentPresenceRef = useRef(composerAttachments.length > 0);
+  useEffect(() => {
+    const had = previousCompactAttachmentPresenceRef.current;
+    previousCompactAttachmentPresenceRef.current = composerAttachments.length > 0;
+    if (had && composerAttachments.length === 0) guardCompactPointerHard();
+  }, [composerAttachments.length, guardCompactPointerHard]);
+
+  // 键盘走过来（Tab）才画清楚的焦点框；鼠标点进去不画
+  const [compactKeyboardModality, setCompactKeyboardModality] = useState(false);
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') setCompactKeyboardModality(true);
+    };
+    const handlePointerDown = () => setCompactKeyboardModality(false);
+    document.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [isCompactSurface]);
+  const [compactInputFocused, setCompactInputFocused] = useState(false);
+  const [compactFocusWithin, setCompactFocusWithin] = useState(false);
+
+  // 条有多宽（抽屉按宽度折行）
+  const [compactSurfaceMeasuredWidth, setCompactSurfaceMeasuredWidth] = useState(COMPACT_SURFACE_DEFAULT_WIDTH);
+  useLayoutEffect(() => {
+    const shell = compactInputShellRef.current;
+    if (!isCompactSurface || !shell) return undefined;
+    const sync = () => {
+      const width = shell.getBoundingClientRect().width;
+      if (width > 0) setCompactSurfaceMeasuredWidth(current => (Math.abs(current - width) < 0.5 ? current : width));
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(sync);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [isCompactSurface]);
+
+  // ── 发送：肉垫抬起来再踩下去（样式库的踩爪印变量），踩完圆钮才退回加号 ──
+  const [compactSendSettled, setCompactSendSettled] = useState(false);
+  const compactSendPointerLockUntilRef = useRef(0);
+  const startCompactSendStamp = useCallback(() => {
+    const pawMs = readCompactMotionMs('--nk-t-paw', 480);
+    if (pawMs <= 0) return;
+    if (compactSendStampTimerRef.current !== null) window.clearTimeout(compactSendStampTimerRef.current);
+    setCompactSendSettled(false);
+    setCompactSendStamping(true);
+    setCompactSendStampSeq(seq => seq + 1);
+    const totalMs = Math.max(pawMs * 1.5, (pawMs * 1.2) + readCompactMotionMs('--nk-t-paw-press', 260)) + 40;
+    compactSendPointerLockUntilRef.current = Date.now() + totalMs;
+    compactSendStampTimerRef.current = window.setTimeout(() => {
+      compactSendStampTimerRef.current = null;
+      setCompactSendStamping(false);
+      setCompactSendSettled(true);
+    }, totalMs);
+  }, []);
+  useEffect(() => () => {
+    if (compactSendStampTimerRef.current !== null) window.clearTimeout(compactSendStampTimerRef.current);
+  }, []);
+
+  // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
+  // （等她回复的状态 compactAwaitingReply 在前面、回复尾巴那里就要用）
+  const [compactAfterSend, setCompactAfterSend] = useState(false);
+  const compactAfterSendTimerRef = useRef<number | null>(null);
+  // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
+  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean; hostResult?: unknown }) => {
+    if (!isCompactSurface) return;
+    guardCompactPointerHard();
+    if (options?.stamp) startCompactSendStamp();
+    if (options?.awaitReply === false) return;
+    if (theaterActive || catLocalTextOnly || composerHidden) return;
+    // 宿主说没发出去（图片处理失败、会话没起来等）就不等她回；宿主异步才知道结果的，先亮三个点，结果是没发出去再收掉这一次的
+    const hostResult = options?.hostResult;
+    if (hostResult === false) return;
+    compactAwaitingReplySeqRef.current += 1;
+    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: getCompactPreviewTurnKey(compactMessagePreview), since: Date.now() };
+    setCompactAwaitingReply(awaiting);
+    if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
+      // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动
+      const dropIfStillThisSend = () => setCompactAwaitingReply(current => (current?.id === awaiting.id ? null : current));
+      (hostResult as PromiseLike<unknown>).then(sent => {
+        if (sent === false) dropIfStillThisSend();
+      }, dropIfStillThisSend);
+    }
+    setCompactAfterSend(true);
+    if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
+    compactAfterSendTimerRef.current = window.setTimeout(() => {
+      compactAfterSendTimerRef.current = null;
+      setCompactAfterSend(false);
+    }, Math.round(readCompactMotionMs('--nk-t-base', 360) * 0.75));
+  }, [
+    catLocalTextOnly,
+    compactMessagePreview?.turnStartId,
+    composerHidden,
+    guardCompactPointerHard,
+    isCompactSurface,
+    startCompactSendStamp,
+    theaterActive,
+  ]);
+  useEffect(() => () => {
+    if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
+  }, []);
+  // 她开口了（新的一轮有字了）就不再是三个点；已经停了的等待，换了新的一轮就不用再藏旧话
+  useEffect(() => {
+    if (!compactAwaitingReply || !compactMessagePreview) return;
+    if (getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn) return;
+    if (!compactAwaitingReply.settled) {
+      if (!compactPreviewDisplayText) return;
+      if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
+    }
+    setCompactAwaitingReply(null);
+  }, [
+    compactAwaitingReply,
+    compactMessagePreview,
+    compactPreviewDisplayText,
+  ]);
+  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉，旧话不回来
+  const settleCompactAwaitingReply = (current: typeof compactAwaitingReply) => (
+    current && !current.settled ? { ...current, settled: true } : current
+  );
+  useEffect(() => {
+    if (!compactAssistantStreamingGap?.turnEnded) return;
+    const endedTurn = compactAssistantStreamingGap.turnId;
+    // 结束的是发送前那一轮（她还没说完你就发了）：还在等新的一轮，三个点不收
+    setCompactAwaitingReply(current => (
+      current && current.baselineTurn && current.baselineTurn === endedTurn ? current : settleCompactAwaitingReply(current)
+    ));
+  }, [compactAssistantStreamingGap]);
+  useEffect(() => {
+    if (!compactAwaitingReply || compactAwaitingReply.settled) return undefined;
+    const timer = window.setTimeout(() => setCompactAwaitingReply(settleCompactAwaitingReply), COMPACT_AWAITING_REPLY_MAX_MS);
+    return () => window.clearTimeout(timer);
+  }, [compactAwaitingReply]);
+  useEffect(() => {
+    if (theaterActive || catLocalTextOnly || composerHidden || !isCompactSurface) setCompactAwaitingReply(null);
+  }, [catLocalTextOnly, composerHidden, isCompactSurface, theaterActive]);
+
+  // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
+  const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
+  // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
+  // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
+  // 你打字时上沿那行小字永远不淡出。
+  const compactSpeechRevealPending = compactPreviewIsStreaming
+    && compactSpeechVisibleLength < compactPreviewText.length;
+  const compactSpeechSpeaking = compactSpeechDots || (
+    compactPreviewIsStreaming
+    && !compactAwaitingReply
+    && (!!compactMessagePreview?.isStreaming || compactSpeechRevealPending)
+  );
+  // 说完以后停 3 秒。「刚说完」要在说完的同一次渲染里就算上（渲染时比对上一次），
+  // 放到 effect 里补的话中间会有一帧既不在说也不在停，上沿的小字当场就淡掉了
+  const [compactSpeechLingering, setCompactSpeechLingering] = useState(false);
+  const [compactSpeechWasSpeaking, setCompactSpeechWasSpeaking] = useState(compactSpeechSpeaking);
+  if (compactSpeechWasSpeaking !== compactSpeechSpeaking) {
+    setCompactSpeechWasSpeaking(compactSpeechSpeaking);
+    setCompactSpeechLingering(!compactSpeechSpeaking);
+  }
+  useEffect(() => {
+    if (!compactSpeechLingering) return undefined;
+    const timer = window.setTimeout(() => setCompactSpeechLingering(false), COMPACT_SPEECH_TICKER_LINGER_MS);
+    return () => window.clearTimeout(timer);
+  }, [compactSpeechLingering]);
+  const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
+  const compactUserTyping = compactTextInputVisible && visibleDraft.length > 0;
+  const compactSpeechShowsEmptyState = !compactSpeechDots && (compactSpeechHidesOldTurn
+    ? !!compactEmptyStateText
+    : (!!compactPreviewText
+      && compactPreviewText === compactEmptyStateText
+      && !compactMessagePreview?.text));
+  const compactSpeechBlocked = composerHidden || audioMessageActive || compactTextEntryLocked;
+  const [compactSpeechExpanded, setCompactSpeechExpanded] = useState(false);
+  const [compactSpeechRows, setCompactSpeechRows] = useState(1);
+  const [compactSpeechOverflowing, setCompactSpeechOverflowing] = useState(false);
+  const [compactSpeechPosition, setCompactSpeechPosition] = useState<CompactSpeechPosition>('inline');
+  const compactSpeechPositionRef = useRef<CompactSpeechPosition>('inline');
+  useLayoutEffect(() => {
+    if (!isCompactSurface) return;
+    const step = getNextCompactSpeechPosition(compactSpeechPositionRef.current, {
+      typing: compactUserTyping,
+      live: compactSpeechLive,
+      speaking: compactSpeechSpeaking,
+      afterSend: compactAfterSend,
+      expanded: compactSpeechExpanded,
+    });
+    if (step.snapFrom) {
+      // 先不带过渡地摆到起点，再连续地移过去（例如上沿的小字已经淡掉时，她的话在条里原地淡入，不从上面飞回来）
+      const node = compactSpeechRef.current;
+      if (node) {
+        node.setAttribute('data-speech-snap', 'true');
+        node.setAttribute('data-speech-position', step.snapFrom);
+        void node.offsetWidth;
+        node.removeAttribute('data-speech-snap');
+      }
+    }
+    if (step.position === compactSpeechPositionRef.current && !step.snapFrom) return;
+    compactSpeechPositionRef.current = step.position;
+    setCompactSpeechPosition(step.position);
+  }, [compactAfterSend, compactSpeechExpanded, compactSpeechLive, compactSpeechSpeaking, compactUserTyping, isCompactSurface]);
+  const compactSpeechTone = compactSpeechShowsEmptyState
+    ? 'empty'
+    : (compactInputFocused && !compactSpeechLive ? 'dim' : 'normal');
+  // 逐字出来的时候（她在说，或者新手引导的台词）单行那一层显示句尾，新出来的字看得见；
+  // 她说完（停的那 3 秒过去）以后回到句首，和体验页一样
+  const compactSpeechView = !compactSpeechDots && (compactSpeechLive || !!compactMessagePreview?.isGuide)
+    ? 'tail'
+    : 'head';
+  const compactSpeechExpandable = isCompactSurface
+    && !compactSpeechBlocked
+    && !compactSpeechDots
+    && !compactSpeechShowsEmptyState
+    && compactSpeechOverflowing
+    && (
+      (compactSpeechPosition === 'inline' && !compactUserTyping && !compactAfterSend)
+      || compactSpeechPosition === 'ticker'
     );
-    const actionButton = item instanceof HTMLButtonElement
-      ? item
-      : item?.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)');
-    if (!actionButton || actionButton.disabled) return;
-    actionButton.dispatchEvent(createCompactToolWheelForwardedClick(actionButton, {
-      clientX: event.clientX,
-      clientY: event.clientY,
-      screenX: event.screenX,
-      screenY: event.screenY,
-    }));
+  const compactSpeechShownRows = compactSpeechExpanded ? Math.min(COMPACT_SPEECH_MAX_ROWS, compactSpeechRows) : 1;
+
+  // 量她的话：一行放不放得下（放不下才能展开看全文）、折行有几行、句尾要往左挪多少
+  useLayoutEffect(() => {
+    const node = compactSpeechRef.current;
+    if (!isCompactSurface || !node) return;
+    const wrap = node.querySelector<HTMLElement>('.compact-chat-speech-wrap');
+    const line = node.querySelector<HTMLElement>('.compact-chat-capsule-text');
+    const view = node.querySelector<HTMLElement>('.compact-chat-speech-view');
+    if (!wrap || !line || !view) return;
+    const wrapHeight = wrap.offsetHeight;
+    const overflowing = wrapHeight > COMPACT_SURFACE_LINE_HEIGHT + 1;
+    setCompactSpeechOverflowing(current => (current === overflowing ? current : overflowing));
+    const rows = Math.max(1, Math.round(wrapHeight / COMPACT_SURFACE_LINE_HEIGHT));
+    setCompactSpeechRows(current => (current === rows ? current : rows));
+    if (compactSpeechExpanded) {
+      view.style.setProperty('--compact-speech-fade-l', '0px');
+      view.style.setProperty('--compact-speech-fade-r', '0px');
+      // 展开着、她还在说：跟着往下长、滚到最新；多出 6 行在里面滚，上下沿渐隐
+      const scroll = node.querySelector<HTMLElement>('.compact-chat-speech-scroll');
+      if (scroll) {
+        if (compactSpeechSpeaking) scroll.scrollTop = scroll.scrollHeight;
+        const over = scroll.scrollHeight - scroll.clientHeight > 1;
+        view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
+        view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
+      }
+      return;
+    }
+    view.style.setProperty('--compact-speech-fade-t', '0px');
+    view.style.setProperty('--compact-speech-fade-b', '0px');
+    const over = line.scrollWidth - view.clientWidth;
+    if (over > 1) {
+      const tail = compactSpeechView === 'tail';
+      line.style.setProperty('--compact-speech-shift', tail ? `${-over}px` : '0px');
+      view.style.setProperty('--compact-speech-fade-l', tail ? '22px' : '0px');
+      view.style.setProperty('--compact-speech-fade-r', tail ? '0px' : '28px');
+    } else {
+      line.style.setProperty('--compact-speech-shift', '0px');
+      view.style.setProperty('--compact-speech-fade-l', '0px');
+      view.style.setProperty('--compact-speech-fade-r', '0px');
+    }
+  });
+
+  const compactSpeechExpandedRef = useRef(false);
+  const compactSpeechExpandableRef = useRef(false);
+  const compactSpeechKeyboardExpandRef = useRef(false);
+  compactSpeechExpandedRef.current = compactSpeechExpanded;
+  compactSpeechExpandableRef.current = compactSpeechExpandable;
+  const setCompactSpeechExpandedState = useCallback((expanded: boolean, options?: { quiet?: boolean }) => {
+    if (expanded === compactSpeechExpandedRef.current) return;
+    if (expanded && !compactSpeechExpandableRef.current) return;
+    compactSpeechExpandedRef.current = expanded;
+    setCompactSpeechExpanded(expanded);
+    const scroll = compactSpeechRef.current?.querySelector<HTMLElement>('.compact-chat-speech-scroll');
+    if (scroll) {
+      window.requestAnimationFrame(() => {
+        scroll.scrollTop = expanded && compactSpeechLive ? scroll.scrollHeight : 0;
+      });
+    }
+    // 收回时玻璃变矮、上方的选项和历史往下落：鼠标底下可能换成别的东西（只拦换上来的新东西）
+    if (!expanded && !options?.quiet) guardCompactPointerSoft();
+  }, [compactSpeechLive, guardCompactPointerSoft]);
+  useEffect(() => {
+    if (compactSpeechExpanded && !compactSpeechExpandable) setCompactSpeechExpandedState(false, { quiet: true });
+  }, [compactSpeechExpandable, compactSpeechExpanded, setCompactSpeechExpandedState]);
+
+  // 鼠标停在她那一行上约 0.25 秒展开，移开约 0.3 秒收回；停在历史把手上不算
+  const compactSpeechZoneRef = useRef<(x: number, y: number) => boolean>(() => false);
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    let enterTimer = 0;
+    let leaveTimer = 0;
+    let lastPoint: { x: number; y: number } | null = null;
+    const onHandle = (x: number, y: number) => {
+      const handle = document.querySelector('.compact-history-visibility-handle');
+      const rect = handle?.getBoundingClientRect();
+      return !!rect && rect.width > 0 && x >= rect.left - 4 && x <= rect.right + 4 && y >= rect.top - 2 && y <= rect.bottom + 2;
+    };
+    const clearEnter = () => {
+      if (enterTimer) window.clearTimeout(enterTimer);
+      enterTimer = 0;
+    };
+    const clearLeave = () => {
+      if (leaveTimer) window.clearTimeout(leaveTimer);
+      leaveTimer = 0;
+    };
+    const handleMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      if (event.movementX === 0 && event.movementY === 0) return;
+      if (compactPointerGuardRef.current?.isGuarded()) return;
+      if (compactToolOriginDragRef.current?.moved || compactSurfaceResizeStateRef.current) return;
+      lastPoint = { x: event.clientX, y: event.clientY };
+      const inZone = compactSpeechZoneRef.current(event.clientX, event.clientY);
+      if (inZone && onHandle(event.clientX, event.clientY) && !compactSpeechExpandedRef.current) {
+        clearEnter();
+        return;
+      }
+      if (inZone) {
+        clearLeave();
+        if (!compactSpeechExpandedRef.current && compactSpeechExpandableRef.current && !enterTimer) {
+          enterTimer = window.setTimeout(() => {
+            enterTimer = 0;
+            if (!lastPoint) return;
+            if (compactSpeechZoneRef.current(lastPoint.x, lastPoint.y) && !onHandle(lastPoint.x, lastPoint.y)) {
+              setCompactSpeechExpandedState(true);
+            }
+          }, COMPACT_SPEECH_EXPAND_DELAY_MS);
+        }
+        return;
+      }
+      clearEnter();
+      if (compactSpeechExpandedRef.current && !leaveTimer && !compactSpeechKeyboardExpandRef.current) {
+        leaveTimer = window.setTimeout(() => {
+          leaveTimer = 0;
+          if (lastPoint && compactSpeechZoneRef.current(lastPoint.x, lastPoint.y)) return;
+          setCompactSpeechExpandedState(false);
+        }, COMPACT_SPEECH_COLLAPSE_DELAY_MS);
+      }
+    };
+    // 触屏：长按展开，点别处收回
+    let longPressTimer = 0;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return;
+      const point = { x: event.clientX, y: event.clientY };
+      if (compactSpeechZoneRef.current(point.x, point.y)) {
+        if (longPressTimer) window.clearTimeout(longPressTimer);
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = 0;
+          setCompactSpeechExpandedState(true, { quiet: true });
+        }, COMPACT_SPEECH_LONG_PRESS_MS);
+        return;
+      }
+      if (compactSpeechExpandedRef.current) setCompactSpeechExpandedState(false, { quiet: true });
+    };
+    const cancelLongPress = () => {
+      if (longPressTimer) window.clearTimeout(longPressTimer);
+      longPressTimer = 0;
+    };
+    document.addEventListener('pointermove', handleMove, true);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('pointerup', cancelLongPress, true);
+    document.addEventListener('pointercancel', cancelLongPress, true);
+    return () => {
+      clearEnter();
+      clearLeave();
+      cancelLongPress();
+      document.removeEventListener('pointermove', handleMove, true);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('pointerup', cancelLongPress, true);
+      document.removeEventListener('pointercancel', cancelLongPress, true);
+    };
+  }, [isCompactSurface, setCompactSpeechExpandedState]);
+
+  // ── 几何：玻璃多高、往哪边长、文字区右缘让开几颗钮 ────────────────────
+  const compactAttachmentsInGlass = isCompactSurface
+    && !theaterActive
+    && !catLocalTextOnly
+    && !composerHidden
+    && !audioMessageActive
+    && composerAttachments.length > 0;
+  const compactToolDrawerBlocked = composerHidden || audioMessageActive || catLocalTextOnly || theaterActive;
+  const compactDrawerToolGrid = getCompactDrawerGrid(compactSurfaceMeasuredWidth, COMPACT_DRAWER_TOOL_ORDER.length);
+  const compactQuickToolCount = activeAvatarToolIds.filter(toolId => toolIconItems.some(tool => tool.id === toolId)).length;
+  compactDrawerPropsCountRef.current = Math.max(1, compactQuickToolCount) + 1;
+  const compactDrawerPropsGrid = getCompactDrawerGrid(
+    compactSurfaceMeasuredWidth,
+    Math.max(1, compactQuickToolCount) + 1,
+    COMPACT_DRAWER_PROPS_LEAD,
+  );
+  const compactDrawerGrid = toolMenuOpen ? compactDrawerPropsGrid : compactDrawerToolGrid;
+  const compactDrawerOpenHeight = getCompactDrawerHeight(compactDrawerGrid, compactGrowDirection);
+  // 抽屉往下开着时，条被拖窄（或道具变多、加了附件）格子多折出几行，或者条被挪动、窗口变小：
+  // 往下已经放不下就整块翻到上面；还放得下就不动
+  useLayoutEffect(() => {
+    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
+    const fitsBelow = () => chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
+      attachmentsVisible: composerAttachments.length > 0,
+      drawerGrids: [compactDrawerToolGrid, compactDrawerPropsGrid],
+    }) === 'down';
+    if (!fitsBelow()) {
+      setCompactGrowDirection('up');
+      return undefined;
+    }
+    let frameId = 0;
+    const scheduleRecheck = () => {
+      if (frameId) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        if (!fitsBelow()) setCompactGrowDirection('up');
+      });
+    };
+    const visualViewport = window.visualViewport;
+    window.addEventListener('resize', scheduleRecheck);
+    window.addEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+    window.addEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+    visualViewport?.addEventListener('resize', scheduleRecheck);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      window.removeEventListener('resize', scheduleRecheck);
+      window.removeEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+      window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+      visualViewport?.removeEventListener('resize', scheduleRecheck);
+    };
+    // 只在行数、附件、开合、方向变了时重新挂；格子对象每次渲染都是新的
+  }, [
+    compactDrawerPropsGrid.rows,
+    compactDrawerToolGrid.rows,
+    compactGrowDirection,
+    compactToolDrawerOpen,
+    composerAttachments.length,
+    measureCompactSpaceBelow,
+  ]);
+  const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;
+  // 键盘在抽屉里翻页（道具 ↔ 工具）：离开的那一页都点不了了，焦点跟到新的一页上——进道具页落在「返回工具」，
+  // 回工具页落在「道具」。焦点不在抽屉里（鼠标点的，焦点还在输入框）就不动
+  const previousCompactToolMenuOpenRef = useRef(toolMenuOpen);
+  useLayoutEffect(() => {
+    const previous = previousCompactToolMenuOpenRef.current;
+    previousCompactToolMenuOpenRef.current = toolMenuOpen;
+    if (previous === toolMenuOpen || !compactDrawerShown) return;
+    const drawer = document.getElementById('compact-input-tool-drawer');
+    const focused = document.activeElement;
+    if (!drawer || !(focused instanceof HTMLElement) || !drawer.contains(focused)) return;
+    const target = toolMenuOpen
+      ? drawer.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-back')
+      : drawer.querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
+    target?.focus();
+  }, [compactDrawerShown, toolMenuOpen]);
+  useEffect(() => {
+    if (!compactDrawerShown || !compactDrawerFocusFirstToolRef.current) return;
+    compactDrawerFocusFirstToolRef.current = false;
+    document.getElementById('compact-input-tool-drawer')
+      ?.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-page-tools button:not(:disabled)')
+      ?.focus();
+  }, [compactDrawerShown]);
+  // 收起时抽屉不挪，只是被玻璃盖掉：位置按它最后开着时的高度算
+  const lastCompactDrawerHeightRef = useRef(compactDrawerOpenHeight);
+  if (compactDrawerShown) lastCompactDrawerHeightRef.current = compactDrawerOpenHeight;
+  const compactDrawerLayoutHeight = lastCompactDrawerHeightRef.current;
+  const compactGeometry = getCompactSurfaceGeometry({
+    inputRows: compactTextInputVisible ? compactInputRows : 1,
+    speechExpandedRows: compactSpeechExpanded && compactSpeechPosition === 'inline' ? compactSpeechShownRows : 0,
+    attachmentsVisible: compactAttachmentsInGlass,
+    drawerHeight: compactDrawerShown ? compactDrawerOpenHeight : 0,
+    direction: compactGrowDirection,
+  });
+  const compactNarrow = compactSurfaceMeasuredWidth < 300;
+  const compactHasPayloadForButtons = compactInputHasPayload || compactSendStamping;
+  // 打了字：加号缩小挪到圆钮左边（太窄时不挪出来）
+  const compactPlusOut = compactHasPayloadForButtons
+    && !compactSpeechBlocked
+    && !theaterActive
+    && !catLocalTextOnly
+    && compactSurfaceMeasuredWidth >= COMPACT_PLUS_OUT_MIN_WIDTH;
+  // 小麦克风：点进去以后在圆钮左边；窄的时候打了字先藏它（加号优先）
+  const compactMicShown = !!audioMessageControl
+    && !composerHidden
+    && (audioMessageActive || (
+      (compactFocusWithin || visibleDraft.length > 0 || compactInputHasPayload)
+      && !compactSpeechBlocked
+      && !(compactNarrow && compactPlusOut)
+    ));
+  // 麦克风藏起来的时候（没聚焦、条窄在打字）也退出 Tab 顺序，免得 Tab 到一个看不见的按钮开始录音；
+  // 录音中它一直在（停止、取消、发送都要够得着）
+  useLayoutEffect(() => {
+    if (!isCompactSurface) return;
+    const composer = compactFrameRef.current?.querySelector(':scope > .audio-message-composer');
+    if (!composer) return;
+    if (compactMicShown && !compactCollapsing) composer.removeAttribute('inert');
+    else composer.setAttribute('inert', '');
+  });
+  // 收放中（字、把手藏着）：藏着的输入框和附件、圆钮、加号、拖边、她那一行也退出 Tab 顺序、不接点击
+  // （不然 Tab 到看不见的圆钮按空格就把草稿发出去了）；球不在里面，照常能点来掉头
+  useLayoutEffect(() => {
+    if (!isCompactSurface) return;
+    compactInputShellRef.current
+      ?.querySelectorAll('.compact-chat-surface-clip, .compact-input-tool-plus, .compact-input-tool-toggle, .compact-chat-resize-handle, .compact-chat-speech')
+      .forEach((element) => element.toggleAttribute('inert', compactCollapsing));
+  });
+  const compactTextRightPad = compactPlusOut
+    ? (compactMicShown ? 130 : 94)
+    : (compactMicShown ? 94 : 58);
+  const compactTickerLift = compactSpeechPosition === 'ticker'
+    ? (compactSpeechShownRows * COMPACT_SURFACE_LINE_HEIGHT * 13 / 17) + 17
+    : 0;
+  const compactDrawerOffset = compactGrowDirection === 'down'
+    ? -compactGeometry.attachmentHeight - compactDrawerLayoutHeight
+    : compactGeometry.sectionHeight + compactGeometry.attachmentHeight;
+  const compactSurfaceGeometryStyle = {
+    '--compact-frame-h': `${compactGeometry.frameHeight}px`,
+    '--compact-down': `${compactGeometry.down}px`,
+    '--compact-text-h': `${compactGeometry.textHeight}px`,
+    '--compact-sec-h': `${compactGeometry.sectionHeight}px`,
+    '--compact-att-h': `${compactGeometry.attachmentHeight}px`,
+    '--compact-att-y': `${compactGeometry.attachmentOffset}px`,
+    '--compact-drawer-h': `${compactDrawerLayoutHeight}px`,
+    '--compact-drawer-y': `${compactDrawerOffset}px`,
+    '--compact-text-pr': `${compactTextRightPad}px`,
+    '--compact-speech-h': `${compactSpeechShownRows * COMPACT_SURFACE_LINE_HEIGHT}px`,
+    '--compact-ticker-lift': `${compactTickerLift.toFixed(1)}px`,
+  } as CSSProperties;
+  // 上方的东西（历史、音乐条、选项在上方时）要让开上沿的小字
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    document.documentElement.style.setProperty('--compact-speech-ticker-lift', `${compactTickerLift.toFixed(1)}px`);
+    return () => {
+      document.documentElement.style.removeProperty('--compact-speech-ticker-lift');
+    };
+  }, [compactTickerLift, isCompactSurface]);
+
+  // 她那一行的「区域」：条里那一行是整行高（文字区左缘到右边按钮之前），上沿小字是它那块小签
+  compactSpeechZoneRef.current = (x: number, y: number) => {
+    const node = compactSpeechRef.current;
+    const frame = compactFrameRef.current;
+    if (!node || !frame) return false;
+    if (compactSpeechPositionRef.current === 'ticker') {
+      const label = node.querySelector('.compact-chat-speech-label')?.getBoundingClientRect();
+      return !!label && x >= label.left && x <= label.right && y >= label.top && y <= label.bottom;
+    }
+    if (compactSpeechPositionRef.current !== 'inline') return false;
+    const frameRect = frame.getBoundingClientRect();
+    const speechRect = node.getBoundingClientRect();
+    const anchor = frameRect.bottom - compactGeometry.down;
+    return x >= frameRect.left + 64 - 6
+      && x <= frameRect.right - compactTextRightPad + 4
+      && y >= Math.min(speechRect.top, anchor - 54) - 2
+      && y <= anchor;
   };
 
-  const getCompactToolWheelPointerHoveredValue = (toolIndex: number): 'true' | 'false' => (
-    compactInputToolWheelHoveredIndex === toolIndex
-    && !isCompactToolWheelActionDisabled(toolIndex)
-      ? 'true'
-      : 'false'
-  );
+  // 多行：打字框立刻换高度（底边钉住），里面的字从原来的位置连续挪过去，和玻璃长高用同一条曲线
+  const previousCompactTextHeightRef = useRef(compactGeometry.textHeight);
+  useLayoutEffect(() => {
+    const previous = previousCompactTextHeightRef.current;
+    previousCompactTextHeightRef.current = compactGeometry.textHeight;
+    const input = compactInputRef.current;
+    if (!input || previous === compactGeometry.textHeight || !input.value) return;
+    if (typeof input.animate !== 'function') return;
+    const duration = readCompactMotionMs('--nk-t-base', 360);
+    if (duration <= 0) return;
+    const delta = compactGeometry.textHeight - previous;
+    let from = delta;
+    const running = input.getAnimations?.().find(animation => animation.id === 'compact-input-rows');
+    if (running) {
+      const translate = window.getComputedStyle(input).translate || '';
+      from = delta + (Number.parseFloat(translate.split(' ')[1] || '0') || 0);
+      running.cancel();
+    }
+    const easing = window.getComputedStyle(document.documentElement).getPropertyValue('--nk-ease').trim() || 'ease';
+    const animation = input.animate([{ translate: `0 ${from}px` }, { translate: '0 0' }], { duration, easing });
+    animation.id = 'compact-input-rows';
+  }, [compactGeometry.textHeight]);
+
+  // 打字框滚动时上下沿渐隐
+  const updateCompactInputScrollMask = useCallback(() => {
+    const input = compactInputRef.current;
+    if (!input) return;
+    const over = input.scrollHeight - input.clientHeight > 1;
+    input.toggleAttribute('data-scroll-top', over && input.scrollTop > 1);
+    input.toggleAttribute('data-scroll-bottom', over && input.scrollTop + input.clientHeight < input.scrollHeight - 1);
+  }, []);
+  useLayoutEffect(() => {
+    updateCompactInputScrollMask();
+  }, [compactInputRows, updateCompactInputScrollMask, visibleDraft]);
+
+  // ── 工具抽屉里的七样工具 ───────────────────────────────────────────────
+  // 一次性的工具点完抽屉收回（鼠标底下换成了附件或文字区：动过之前不收第二下）；开关型的不收；「道具」翻到道具那一排
+  const runCompactDrawerTool = (toolId: string, action: (() => void) | undefined) => () => {
+    if (compactToolOriginSuppressClickRef.current) {
+      compactToolOriginSuppressClickRef.current = false;
+      return;
+    }
+    const inputWasFocused = document.activeElement === compactInputRef.current;
+    action?.();
+    if (!COMPACT_DRAWER_ONE_SHOT_TOOLS.has(toolId)) return;
+    closeCompactToolDrawer();
+    guardCompactPointerHard();
+    if (inputWasFocused || toolId === 'import' || toolId === 'screenshot') {
+      window.requestAnimationFrame(() => {
+        const input = compactInputRef.current;
+        if (input && !input.disabled) input.focus({ preventScroll: true });
+      });
+    }
+  };
+  const openCompactDrawerPropsPage = () => {
+    if (compactToolOriginSuppressClickRef.current) {
+      compactToolOriginSuppressClickRef.current = false;
+      return;
+    }
+    setToolMenuOpen(true);
+    // 这一页横着滑走、道具那一排滑进来：鼠标底下换成了另一颗
+    guardCompactPointerHard();
+  };
+  const backToCompactDrawerTools = () => {
+    if (compactPropsReturnTimerRef.current !== null) {
+      window.clearTimeout(compactPropsReturnTimerRef.current);
+      compactPropsReturnTimerRef.current = null;
+    }
+    setToolMenuOpen(false);
+    guardCompactPointerHard();
+  };
+  const compactDrawerTools: CompactDrawerTool[] = [
+    {
+      id: 'screenshot',
+      icon: 'screenshot',
+      label: i18n('chat.toolDrawerScreenshot', 'Screenshot'),
+      ariaLabel: resolvedScreenshotAriaLabel,
+      disabled: composerDisabled,
+      onClick: runCompactDrawerTool('screenshot', onComposerScreenshot),
+    },
+    {
+      id: 'avatar',
+      icon: 'props',
+      label: i18n('chat.toolDrawerProps', 'Props'),
+      ariaLabel: i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'),
+      pressed: !!activeToolItem,
+      disabled: composerDisabled,
+      onClick: openCompactDrawerPropsPage,
+      trailing: activeToolItem ? (
+        <button
+          className="composer-tool-clear-btn"
+          type="button"
+          aria-label={clearAvatarToolAriaLabel}
+          data-neko-tooltip={clearAvatarToolAriaLabel}
+          disabled={composerDisabled || !compactDrawerShown}
+          tabIndex={compactDrawerShown && !toolMenuOpen ? 0 : -1}
+          data-compact-hit-region={compactDrawerShown && !toolMenuOpen ? 'true' : undefined}
+          data-compact-hit-region-id="input:tool:avatar-clear"
+          data-compact-hit-region-kind="input-tool"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            clearActiveAvatarToolSelection({ insideHostWindow: true });
+          }}
+        >
+          <span className="composer-tool-clear-icon" aria-hidden="true" />
+        </button>
+      ) : null,
+    },
+    {
+      id: 'translate',
+      icon: 'translate',
+      label: i18n('chat.toolDrawerTranslate', 'Translate'),
+      ariaLabel: resolvedTranslateAriaLabel,
+      pressed: translateEnabled,
+      disabled: composerDisabled,
+      extraClassName: 'composer-translate-btn',
+      onClick: runCompactDrawerTool('translate', onTranslateToggle),
+    },
+    {
+      id: 'jukebox',
+      icon: 'music',
+      label: i18n('chat.toolDrawerJukebox', 'Music'),
+      ariaLabel: jukeboxButtonAriaLabel,
+      disabled: composerDisabled,
+      onClick: runCompactDrawerTool('jukebox', onJukeboxClick),
+    },
+    {
+      id: 'import',
+      icon: 'image-add',
+      label: i18n('chat.toolDrawerImport', 'Import image'),
+      ariaLabel: resolvedImportImageAriaLabel,
+      disabled: composerDisabled,
+      onClick: runCompactDrawerTool('import', onComposerImportImage),
+    },
+    {
+      id: 'export',
+      icon: 'export',
+      label: i18n('chat.toolDrawerExport', 'Export chat'),
+      ariaLabel: compactExportControlsButtonLabel,
+      pressed: compactExportControlsVisible,
+      disabled: composerDisabled,
+      onClick: runCompactDrawerTool('export', handleCompactExportControlsToggle),
+    },
+    {
+      id: 'galgame',
+      icon: 'choices',
+      label: i18n('chat.toolDrawerChoices', 'Reply options'),
+      ariaLabel: resolvedGalgameAriaLabel,
+      pressed: galgameModeEnabled,
+      disabled: composerDisabled,
+      extraClassName: 'composer-galgame-btn',
+      onClick: runCompactDrawerTool('galgame', onGalgameModeToggle),
+    },
+  ];
+  // 有开关型的工具开着、抽屉收着：加号角上一个小圆点
+  const compactToolHeldIndicator = !compactDrawerShown && (translateEnabled || galgameModeEnabled || !!activeToolItem);
+  // ── 右边圆钮：同一颗钮在加号、叉（抽屉开着，整颗亮起）、肉垫（能发送，整颗点亮）之间变 ──
   const compactToolToggleActsAsSubmit = effectiveCompactChatState === 'input' && compactInputHasPayload;
   const compactToolToggleVisible = isCompactSurface
     && !composerHidden
-    && (!theaterActive || compactToolToggleActsAsSubmit)
-    && (!catLocalTextOnly || compactToolToggleActsAsSubmit);
+    && (!theaterActive || compactToolToggleActsAsSubmit || compactSendStamping)
+    && (!catLocalTextOnly || compactToolToggleActsAsSubmit || compactSendStamping);
+  const compactToolToggleFace: 'plus' | 'close' | 'send' = compactTextEntryLocked && !compactToolToggleActsAsSubmit
+    ? 'plus'
+    : compactSendStamping || compactToolToggleActsAsSubmit
+      ? 'send'
+      : compactDrawerShown
+        ? 'close'
+        : 'plus';
+  // 踩完以后还停在肉垫（又打了字）：不再重播点亮那一下
+  useEffect(() => {
+    if (compactToolToggleFace !== 'send') setCompactSendSettled(false);
+  }, [compactToolToggleFace]);
+  const compactToolDrawerCloseLabel = i18n('chat.toolDrawerClose', 'Hide tools');
+  const compactToolToggleLabel = compactToolToggleFace === 'send'
+    ? sendButtonLabel
+    : compactToolToggleFace === 'close'
+      ? compactToolDrawerCloseLabel
+      : overflowMenuAriaLabel;
+  const compactToolToggleSubmits = compactToolToggleFace === 'send' && !compactSendStamping;
+  // 键盘打开抽屉：Enter / 空格按在开关上，接着来的那一下 click 才算。不能只看 click 的 detail 为 0——
+  // 新手引导用脚本 .click() 开抽屉，那一下的 detail 也是 0，焦点不该被挪进抽屉
+  const noteCompactToggleKey = (event: { key: string }) => {
+    compactToggleKeyActivationRef.current = event.key === 'Enter' || event.key === ' ';
+  };
+  const releaseCompactToggleKey = () => {
+    // 空格是抬起时才 click：等这一下 click 过去再清
+    window.setTimeout(() => { compactToggleKeyActivationRef.current = false; }, 0);
+  };
+  const takeCompactToggleKeyActivation = (event: { detail: number }) => {
+    const keyboard = compactToggleKeyActivationRef.current && event.detail === 0;
+    compactToggleKeyActivationRef.current = false;
+    return keyboard;
+  };
   const compactInputToolToggleButton = compactToolToggleVisible ? (
     <button
-      className={`send-button-circle compact-input-tool-toggle${compactInputToolFanOpen ? ' is-open' : ''}`}
+      key="compact-input-tool-toggle"
+      className={`send-button-circle compact-input-tool-toggle${compactDrawerShown ? ' is-open' : ''}${
+        compactSendStamping ? ' is-stamping' : ''}${compactSendSettled ? ' is-settled' : ''}`}
       ref={compactInputToolToggleRef}
-      type={compactToolToggleActsAsSubmit ? 'submit' : 'button'}
+      // 发送那一下肉垫还在踩的时候不再接一次发送
+      type={compactToolToggleSubmits ? 'submit' : 'button'}
+      data-face={compactToolToggleFace}
+      data-stamp-seq={compactSendStamping ? compactSendStampSeq : undefined}
       data-compact-no-drag="true"
       data-compact-hit-region="true"
       data-compact-hit-region-id="input:tool-toggle"
       data-compact-hit-region-kind="input-tool-toggle"
-      aria-label={compactToolToggleActsAsSubmit ? sendButtonLabel : overflowMenuAriaLabel}
-      aria-haspopup={compactToolToggleActsAsSubmit ? undefined : 'true'}
-      aria-expanded={compactToolToggleActsAsSubmit ? undefined : compactInputToolFanOpen}
-      disabled={compactToolToggleActsAsSubmit ? !canSubmit : composerDisabled}
-      onPointerEnter={compactToolToggleActsAsSubmit ? undefined : handleCompactInputToolHoverEnter}
-      onPointerLeave={compactToolToggleActsAsSubmit ? undefined : handleCompactInputToolHoverLeave}
-      onPointerDown={compactToolToggleActsAsSubmit ? undefined : beginCompactToolOriginDrag}
-      onPointerMove={compactToolToggleActsAsSubmit ? undefined : updateCompactToolOriginDrag}
-      onPointerUp={compactToolToggleActsAsSubmit ? undefined : endCompactToolOriginDrag}
-      onPointerCancel={compactToolToggleActsAsSubmit ? undefined : endCompactToolOriginDrag}
-      onFocus={compactToolToggleActsAsSubmit ? undefined : clearCompactInputToolFanCloseTimer}
-      onBlur={compactToolToggleActsAsSubmit ? scheduleCompactInputCollapse : () => {
-        scheduleCompactInputToolFanTransientClose();
-        scheduleCompactInputCollapse();
+      aria-label={compactToolToggleLabel}
+      aria-expanded={compactToolToggleFace === 'send' ? undefined : compactDrawerShown}
+      aria-controls={compactToolToggleFace === 'send' ? undefined : 'compact-input-tool-drawer'}
+      // 发送：悬停提示里写「回车发送，Shift+回车换行」（这句不再占着中间那一行）
+      data-neko-tooltip={compactToolToggleFace === 'send' ? inputPlaceholder : compactToolToggleLabel}
+      data-neko-tooltip-placement="top"
+      disabled={compactToolToggleFace === 'send' ? !canSubmit && !compactSendStamping : composerDisabled}
+      onPointerDown={compactToolToggleSubmits ? undefined : beginCompactToolOriginDrag}
+      onPointerMove={compactToolToggleSubmits ? undefined : updateCompactToolOriginDrag}
+      onPointerUp={compactToolToggleSubmits ? undefined : endCompactToolOriginDrag}
+      onPointerCancel={compactToolToggleSubmits ? undefined : endCompactToolOriginDrag}
+      onMouseDown={(event) => {
+        // 用鼠标点圆钮不拿焦点：不把光标从打字框里抢走，没点进去时也不因为焦点落在圆钮上就冒出小麦克风
+        event.preventDefault();
       }}
-      onClick={compactToolToggleActsAsSubmit ? (event) => {
+      onBlur={scheduleCompactInputCollapse}
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
+      onClick={compactToolToggleSubmits ? (event) => {
         // A real pointer click is explicit user intent to send, even if an IME
         // composition is still active. Implicit keyboard submits have detail=0.
         composerExplicitPointerSubmitRef.current = event.detail > 0;
-      } : () => {
-        // 拖动文本框后补发的 click 已在 origin-drag 里置位抑制，这里消费掉，避免误展开/收起轮盘。
+        if (event.detail > 0 && Date.now() < compactSendPointerLockUntilRef.current) {
+          event.preventDefault();
+        }
+      } : (event) => {
+        // 拖动聊天条后补发的 click 已在 origin-drag 里置位抑制，这里消费掉，避免误开关抽屉。
         if (compactToolOriginSuppressClickRef.current) {
           compactToolOriginSuppressClickRef.current = false;
           return;
         }
-        toggleCompactInputToolFanByClick();
+        if (compactSendStamping) {
+          event.preventDefault();
+          return;
+        }
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
       }}
     >
-      <span className="compact-input-tool-toggle-face compact-input-tool-toggle-face-tools" aria-hidden="true">
-        <img className="compact-input-tool-toggle-icon" src="/static/icons/dropdown_arrow.png" alt="" />
+      <span className="compact-orb-disc" aria-hidden="true">
+        <span className="compact-orb-face" />
+        <span className="compact-orb-litbox"><span className="compact-orb-lit" /></span>
+        <span className="compact-orb-glow" />
+        <span className="compact-orb-icons"><span className="compact-orb-paw" /></span>
       </span>
-      <span className="compact-input-tool-toggle-face compact-input-tool-toggle-face-send" aria-hidden="true">
-        <img src="/static/icons/send_new_icon.png" alt="" />
-      </span>
+      <span className="compact-orb-star" aria-hidden="true" />
+    </button>
+  ) : null;
+  // 加号是同一个记号：平时坐在圆钮正中（不接鼠标，圆钮接），抽屉开着转 45° 成叉；
+  // 打了字以后连续地缩小、挪到圆钮左边成为一颗小钮，点它一样开关抽屉。
+  const compactInputToolPlusButton = compactToolToggleVisible && !catLocalTextOnly && !theaterActive ? (
+    <button
+      key="compact-input-tool-plus"
+      className="compact-input-tool-plus"
+      type="button"
+      data-out={compactPlusOut ? 'true' : undefined}
+      data-open={compactDrawerShown ? 'true' : undefined}
+      data-held={compactToolHeldIndicator ? 'true' : undefined}
+      data-compact-no-drag="true"
+      data-compact-hit-region={compactPlusOut ? 'true' : undefined}
+      data-compact-hit-region-id="input:tool-plus"
+      data-compact-hit-region-kind="input-tool-toggle"
+      aria-hidden={compactPlusOut ? undefined : 'true'}
+      aria-label={compactDrawerShown ? compactToolDrawerCloseLabel : overflowMenuAriaLabel}
+      aria-expanded={compactPlusOut ? compactDrawerShown : undefined}
+      aria-controls={compactPlusOut ? 'compact-input-tool-drawer' : undefined}
+      data-neko-tooltip={compactPlusOut ? (compactDrawerShown ? compactToolDrawerCloseLabel : overflowMenuAriaLabel) : undefined}
+      data-neko-tooltip-placement="top"
+      tabIndex={compactPlusOut ? 0 : -1}
+      disabled={composerDisabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
+      onClick={(event) => {
+        if (!compactPlusOut) return;
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
+      }}
+    >
+      <NekoIcon name="plus" className="compact-input-tool-plus-icon" />
+      <span className="compact-input-tool-plus-dot" aria-hidden="true" />
     </button>
   ) : null;
 
-  // compact 输入框/胶囊左侧毛绒球：点按=折叠为 minimized（毛绒球小窗口），按住拖>6px=拖动整个 surface。
-  // 复用与右侧工具轮盘原点对偶的 origin-drag 手势：data-compact-no-drag 让宿主被动 hit-test 不重复起拖，
+  // 聊天条左边的毛线球：点一下收成小球（拉线头，见 compactYarnFold.ts），收到一半再点就掉头；按住拖>6px=拖动整条。
+  // 复用与右侧圆钮对偶的 origin-drag 手势：data-compact-no-drag 让宿主被动 hit-test 不重复起拖，
   // 真正拖拽经 neko:compact-surface-drag-grab 交宿主接管（web: startDrag / Electron: preload 原生窗口拖拽）。
-  const compactMinimizeLabel = i18n('chat.reactWindowMinimize', 'Minimize');
+  // 球本身的小动作：鼠标真的移上来时滚小半圈，按住捏扁一点，拖着整条走时朝拖的方向倾。
+  const compactMinimizeLabel = i18n('chat.compactCollapseToBall', 'Collapse into a ball');
   const compactMinimizeButton = (
     <button
       type="button"
       className="compact-chat-minimize-ball"
+      ref={compactBallRef}
       aria-label={compactMinimizeLabel}
-      data-neko-tooltip={compactMinimizeLabel}
+      // 收放中不挂提示：球从小球放回条里时停在没动过的鼠标底下，浏览器会补一次移入，不能因此冒出「收成小球」
+      data-neko-tooltip={compactCollapsing ? undefined : compactMinimizeLabel}
       data-neko-tooltip-variant="compact-tool"
       data-neko-tooltip-placement="top"
       data-compact-no-drag="true"
       data-compact-hit-region="true"
       data-compact-hit-region-id="input:minimize"
       data-compact-hit-region-kind="input-minimize"
-      onPointerDown={beginCompactToolOriginDrag}
-      onPointerMove={updateCompactToolOriginDrag}
-      onPointerUp={endCompactToolOriginDrag}
-      onPointerCancel={endCompactToolOriginDrag}
+      onPointerDown={(event) => {
+        // 先接上这次拖动（它会先了结上一次没收到松手的，顺带松开球），再捏
+        beginCompactToolOriginDrag(event);
+        if (event.pointerType !== 'mouse' || event.button === 0) compactYarnFold.press(true);
+      }}
+      onLostPointerCapture={() => compactYarnFold.press(false)}
+      onPointerMove={(event) => {
+        // 鼠标真的动了才算「移上来」：条从小球展开回来、球停在没动过的鼠标底下时不自己滚
+        if (event.pointerType === 'mouse' && !event.buttons && (event.movementX || event.movementY)
+          && !compactBallHoveredRef.current) {
+          compactBallHoveredRef.current = true;
+          compactYarnFold.hover();
+        }
+        updateCompactToolOriginDrag(event);
+      }}
+      onPointerLeave={() => { compactBallHoveredRef.current = false; }}
+      onPointerUp={(event) => {
+        compactYarnFold.press(false);
+        endCompactToolOriginDrag(event);
+      }}
+      onPointerCancel={(event) => {
+        compactYarnFold.press(false);
+        endCompactToolOriginDrag(event);
+      }}
       onClick={() => {
-        // 拖动后补发的 click 已在 origin-drag 里置位抑制，这里消费掉；仅「无拖动的纯点按」折叠。
+        // 拖动后补发的 click 已在 origin-drag 里置位抑制，这里消费掉；仅「无拖动的纯点按」收放。
         if (compactToolOriginSuppressClickRef.current) {
           compactToolOriginSuppressClickRef.current = false;
           return;
         }
-        // onCompactMinimizeRequest 是可选 prop：真正把 surfaceMode 切到 'minimized'
-        // 的是宿主回调，切回 minimized 后才会复位 compactCollapsing。宿主没传回调时
-        // 若仍 setCompactCollapsing(true)，模式永不变、collapsing 永不复位，蓝条/胶囊
-        // 会一直卡在折叠样式（CodeRabbit Major）。所以缺回调时直接早退、不进折叠态。
+        // onCompactMinimizeRequest 是可选 prop：真正把 surfaceMode 切到 'minimized' 的是宿主。
+        // 宿主没传回调时不收（不然条会卡在收了一半的样子，CodeRabbit Major）。
         if (!onCompactMinimizeRequest) {
           return;
         }
-        clearActiveAvatarToolSelection();
-        // #3 折叠时若历史区已开，异步触发其收回动画（与折叠并行，不阻塞）。
-        // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开，
-        // 这样 minimize→恢复后历史区按折叠前状态重新打开（不把临时折叠误当偏好变更）。
-        if (compactExportHistoryOpen) {
-          compactHistoryReopenAfterRestoreRef.current = true;
-          closeCompactExportHistory({ persist: false });
-        }
-        // #2 折叠时蓝条（历史区开关）淡出。compactCollapsing→true 给蓝条加 is-collapsing。
-        setCompactCollapsing(true);
-        onCompactMinimizeRequest();
+        // 真要开始收时才收工具、收历史区：被当成双击第二下丢掉的那一下什么都不动
+        compactYarnFold.toggle(() => {
+          clearActiveAvatarToolSelection();
+          closeCompactToolDrawer();
+          // #3 折叠时若历史区已开，触发其收回动画（与折叠并行，不阻塞）。
+          // 用 persist:false：只播收回动画、不把「关闭」写进偏好；并记下恢复后重开。
+          if (compactExportHistoryOpen) {
+            compactHistoryReopenAfterRestoreRef.current = true;
+            closeCompactExportHistory({ persist: false });
+          }
+        });
       }}
     >
       <span
         className="compact-chat-minimize-ball-icon"
+        ref={compactBallIconRef}
         aria-hidden="true"
       />
+      <svg className="compact-chat-minimize-ball-tail" ref={compactYarnTailRef} aria-hidden="true" focusable="false" width="1" height="1" />
     </button>
   );
 
-  const compactInputToolFanNode = compactToolToggleVisible && !catLocalTextOnly ? (
-    <div
-      ref={compactInputToolFanRef}
-      className="compact-input-tool-fan"
-      style={compactInputToolWheelDragStyle}
-      role="group"
-      aria-label={overflowMenuAriaLabel}
-      data-compact-geometry-item="toolFan"
-      data-compact-geometry-owner="surface"
-      data-compact-no-drag="true"
-      data-compact-input-tool-fan-open={compactInputToolFanOpen ? 'true' : 'false'}
-      data-compact-input-tool-fan-interactive={compactInputToolFanInteractive ? 'true' : 'false'}
-      data-compact-tool-wheel-layout={compactInputToolWheelLayout}
-      data-compact-tool-wheel-fast-animation={compactInputToolWheelFastAnimation ? 'true' : 'false'}
-      data-compact-tool-wheel-drag-active={compactInputToolWheelDragActive ? 'true' : 'false'}
-      data-compact-tool-wheel-charge-active={compactInputToolWheelChargeRatio > 0 ? 'true' : 'false'}
-      data-compact-tool-wheel-charge-rattle={compactInputToolWheelChargeRattleLevel}
-      data-compact-tool-wheel-charge-direction={compactInputToolWheelVisualChargeDirection === 1 ? 'forward' : compactInputToolWheelVisualChargeDirection === -1 ? 'backward' : 'none'}
-      data-compact-tool-wheel-charge-release-active={compactInputToolWheelChargeReleaseActive ? 'true' : 'false'}
-      data-compact-tool-wheel-charge-release-offset={compactInputToolWheelChargeReleaseVisualStepOffset}
-      aria-hidden={compactInputToolFanOpen ? 'false' : 'true'}
-      onPointerEnter={(event) => {
-        recordCompactInputToolWheelPointerPosition(event.clientX, event.clientY);
-        syncCompactInputToolWheelPointerHover({ clientX: event.clientX, clientY: event.clientY });
-        handleCompactInputToolHoverEnter(event);
-      }}
-      onPointerLeave={(event) => {
-        if (event.pointerType === 'mouse') {
-          // 鼠标命中测试离开轮盘时，指针可能仍停在视觉按钮上。按坐标重算，避免气泡被清掉。
-          recordCompactInputToolWheelPointerPosition(event.clientX, event.clientY);
-          syncCompactInputToolWheelPointerHover({ clientX: event.clientX, clientY: event.clientY });
-        } else {
-          // 触屏抬手的 pointerleave 坐标仍落在刚点过的按钮上，按坐标重算会把气泡挂住。
-          clearCompactInputToolWheelPointerHover();
-        }
-        handleCompactInputToolHoverLeave(event);
-      }}
-      onFocus={() => {
-        clearCompactInputToolFanCloseTimer();
-      }}
-      onBlur={() => {
-        scheduleCompactInputToolFanTransientClose();
-      }}
-      onClickCapture={(event) => {
-        if (
-          compactInputToolWheelSuppressClickRef.current
-          || compactToolOriginSuppressClickRef.current
-          || (compactInputToolFanOpen && !compactInputToolFanInteractiveRef.current)
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-        forwardCompactToolWheelBackgroundClick(event);
-      }}
-      onPointerDownCapture={(event) => {
-        if (event.pointerType === 'mouse' && event.button !== 0) return;
-        const fanRect = event.currentTarget.getBoundingClientRect();
-        const localX = event.clientX - fanRect.left;
-        const localY = event.clientY - fanRect.top;
-        const toggleRect = compactInputToolToggleRef.current?.getBoundingClientRect();
-        const isOriginClick = toggleRect && toggleRect.width > 0 && toggleRect.height > 0
-          ? (
-            event.clientX >= toggleRect.left
-            && event.clientX <= toggleRect.right
-            && event.clientY >= toggleRect.top
-            && event.clientY <= toggleRect.bottom
-          )
-          : (
-            localX >= 0
-            && localY >= 0
-            && localX <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE
-            && localY <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE
-          );
-        if (!isOriginClick) return;
-        // 按在轮盘中心：保持原有「即时收起 + 抑制随后 click」语义（既有命中测试依赖此路径），
-        // 同时额外开启原点拖拽追踪——setPointerCapture 让 fan 关闭后仍能收到 pointermove/up，
-        // 以便检测是否要拖动文本框。stopPropagation 阻止冒泡 onPointerDown 启动轮盘旋转。
-        event.preventDefault();
-        event.stopPropagation();
-        markCompactToolFanOriginClickSuppressed();
-        beginCompactToolOriginDrag(event);
-      }}
-      onPointerDown={(event) => {
-        if (event.pointerType === 'mouse' && event.button !== 0) return;
-        const fanRect = event.currentTarget.getBoundingClientRect();
-        const localX = event.clientX - fanRect.left;
-        const localY = event.clientY - fanRect.top;
-        const toggleRect = compactInputToolToggleRef.current?.getBoundingClientRect();
-        const isOriginClick = toggleRect && toggleRect.width > 0 && toggleRect.height > 0
-          ? (
-            event.clientX >= toggleRect.left
-            && event.clientX <= toggleRect.right
-            && event.clientY >= toggleRect.top
-            && event.clientY <= toggleRect.bottom
-          )
-          : (
-            localX >= 0
-            && localY >= 0
-            && localX <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE
-            && localY <= COMPACT_INPUT_TOOL_FAN_ORIGIN_CLOSE_SIZE
-          );
-        if (isOriginClick) {
-          // 防御：通常 onPointerDownCapture 已 stopPropagation 接管原点；这里兜底维持原收起语义。
-          event.preventDefault();
-          event.stopPropagation();
-          markCompactToolFanOriginClickSuppressed();
-          return;
-        }
-        const captureTarget = event.target instanceof Element ? event.target : event.currentTarget;
-        const dragPoint = getCompactToolWheelBoundedDragPoint(event.clientX, event.clientY);
-        clearCompactInputToolWheelChargeReleaseTimer();
-        resetCompactInputToolWheelCharge();
-        setCompactInputToolWheelDragOffsetRatio(0);
-        compactInputToolWheelSuppressClickRef.current = false;
-        // 清掉可能残留的原点拖拽抑制（上次原点拖拽若无补发 click），避免误吞这次轮盘按钮 click。
-        compactToolOriginSuppressClickRef.current = false;
-        compactInputToolWheelDragActiveRef.current = true;
-        dispatchCompactToolWheelDragState(true, event.pointerId);
-        clearCompactInputToolFanCloseTimer();
-        scheduleCompactInputToolWheelDragGuardRelease();
-        compactInputToolWheelPointerRef.current = {
-          id: event.pointerId,
-          x: dragPoint.x,
-          y: dragPoint.y,
-          angle: dragPoint.angle,
-          angleRemainder: 0,
-          dragOffsetRatio: 0,
-          didRotate: false,
-          captureTarget,
-        };
-        try {
-          captureTarget.setPointerCapture?.(event.pointerId);
-        } catch (_) {}
-      }}
-      onPointerMove={(event) => {
-        recordCompactInputToolWheelPointerPosition(event.clientX, event.clientY);
-        syncCompactInputToolWheelPointerHover({ clientX: event.clientX, clientY: event.clientY });
-        if (compactToolOriginDragRef.current) {
-          updateCompactToolOriginDrag(event);
-          return;
-        }
-        updateCompactInputToolWheelDrag({
-          pointerId: event.pointerId,
-          clientX: event.clientX,
-          clientY: event.clientY,
-          buttons: event.buttons,
-          pointerType: event.pointerType,
-          preventDefault: () => event.preventDefault(),
-        });
-      }}
-      onWheel={rotateCompactInputToolWheelByScroll}
-      onPointerUp={(event) => {
-        if (compactToolOriginDragRef.current) {
-          endCompactToolOriginDrag(event);
-          return;
-        }
-        finishCompactToolWheelPointer(event);
-      }}
-      onPointerCancel={(event) => {
-        if (compactToolOriginDragRef.current) {
-          endCompactToolOriginDrag(event);
-          return;
-        }
-        finishCompactToolWheelPointer(event);
-      }}
-    >
-      <div className="compact-input-tool-fan-hit-region" aria-hidden="true" />
-      <div
-        className="compact-input-tool-wheel-charge"
-        style={compactInputToolWheelChargeStyle}
-        aria-hidden="true"
-      />
-      <div className="compact-input-tool-wheel-selection-pointer" aria-hidden="true" />
-      <button
-        className="composer-tool-btn compact-input-tool-item compact-input-tool-item-import"
-        type="button"
-        aria-label={resolvedImportImageAriaLabel}
-        disabled={isCompactToolWheelActionDisabled(4)}
-        tabIndex={getCompactToolWheelTabIndex(4)}
-        aria-hidden={getCompactToolWheelAriaHidden(4)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(4)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(4)}
-        onClick={compactFanRunAction(onComposerImportImage)}
-      >
-        <img src="/static/icons/import_image_icon.png" alt="" aria-hidden="true" />
-        {renderCompactInputToolTooltip(importImageButtonLabel)}
-      </button>
-      <button
-        className="composer-tool-btn compact-input-tool-item compact-input-tool-item-screenshot"
-        type="button"
-        aria-label={resolvedScreenshotAriaLabel}
-        disabled={isCompactToolWheelActionDisabled(0)}
-        tabIndex={getCompactToolWheelTabIndex(0)}
-        aria-hidden={getCompactToolWheelAriaHidden(0)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(0)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(0)}
-        onClick={compactFanRunAction(onComposerScreenshot)}
-      >
-        <img src="/static/icons/screenshot_new_icon.png" alt="" aria-hidden="true" />
-        {renderCompactInputToolTooltip(screenshotButtonLabel)}
-      </button>
-      <button
-        className={`composer-tool-btn composer-galgame-btn compact-input-tool-item compact-input-tool-item-galgame${galgameModeEnabled ? ' is-active' : ''}`}
-        type="button"
-        aria-label={resolvedGalgameAriaLabel}
-        aria-pressed={galgameModeEnabled}
-        disabled={isCompactToolWheelActionDisabled(6)}
-        tabIndex={getCompactToolWheelTabIndex(6)}
-        aria-hidden={getCompactToolWheelAriaHidden(6)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(6)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(6)}
-        data-compact-tool-active={galgameModeEnabled ? 'true' : 'false'}
-        onClick={compactFanToggleOnAction(onGalgameModeToggle)}
-      >
-        <span className="composer-galgame-btn-glyph" aria-hidden="true">G</span>
-        {renderCompactInputToolTooltip(galgameToggleButtonLabel)}
-      </button>
-      <button
-        className={`composer-tool-btn composer-translate-btn compact-input-tool-item compact-input-tool-item-translate${translateEnabled ? ' is-active' : ''}`}
-        type="button"
-        aria-label={resolvedTranslateAriaLabel}
-        aria-pressed={translateEnabled}
-        disabled={isCompactToolWheelActionDisabled(2)}
-        tabIndex={getCompactToolWheelTabIndex(2)}
-        aria-hidden={getCompactToolWheelAriaHidden(2)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(2)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(2)}
-        data-compact-tool-active={translateEnabled ? 'true' : 'false'}
-        onClick={compactFanToggleOnAction(onTranslateToggle)}
-      >
-        <img src="/static/icons/translate_icon.png" alt="" aria-hidden="true" />
-        {renderCompactInputToolTooltip(translateButtonLabel)}
-      </button>
-      <button
-        className="composer-tool-btn compact-input-tool-item compact-input-tool-item-jukebox"
-        type="button"
-        aria-label={jukeboxButtonAriaLabel}
-        disabled={isCompactToolWheelActionDisabled(3)}
-        tabIndex={getCompactToolWheelTabIndex(3)}
-        aria-hidden={getCompactToolWheelAriaHidden(3)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(3)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(3)}
-        onClick={compactFanRunAction(onJukeboxClick)}
-      >
-        <img src="/static/icons/jukebox_icon.png" alt="" aria-hidden="true" />
-        {renderCompactInputToolTooltip(jukeboxButtonLabel)}
-      </button>
-      <button
-        className={`composer-tool-btn compact-input-tool-item compact-input-tool-item-export${compactExportControlsVisible ? ' is-active' : ''}`}
-        type="button"
-        aria-label={compactExportControlsButtonLabel}
-        aria-pressed={compactExportControlsVisible}
-        disabled={isCompactToolWheelActionDisabled(5)}
-        tabIndex={getCompactToolWheelTabIndex(5)}
-        aria-hidden={getCompactToolWheelAriaHidden(5)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(5)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(5)}
-        data-compact-tool-active={compactExportControlsVisible ? 'true' : 'false'}
-        onClick={compactFanRunAction(handleCompactExportControlsToggle)}
-      >
-        <svg viewBox="0 0 1024 1024" width="24" height="24" fill="currentColor" aria-hidden="true">
-          <path d="M855.467 501.333c-17.067 0-32 14.934-32 32v198.4c0 70.4-59.734 130.134-130.134 130.134H356.267c-83.2 0-151.467-66.134-151.467-149.334V358.4c0-64 53.333-117.333 117.333-117.333h168.534c17.066 0 32-14.934 32-32s-14.934-32-32-32H322.133c-100.266 0-181.333 81.066-181.333 181.333v352c0 117.333 96 213.333 215.467 213.333h337.066c106.667 0 194.134-87.466 194.134-194.133V533.333c0-17.066-14.934-32-32-32zM680.533 256H761.6L458.667 569.6A30.933 30.933 0 0 0 480 622.933c8.533 0 17.067-4.266 23.467-10.666l305.066-313.6v89.6c0 17.066 14.934 32 32 32s32-14.934 32-32v-147.2c0-27.734-23.466-51.2-51.2-51.2h-140.8c-17.066 0-32 14.933-32 32s14.934 34.133 32 34.133z" />
-        </svg>
-        {renderCompactInputToolTooltip(compactExportControlsButtonLabel)}
-      </button>
-      <div
-        className="composer-tool-menu compact-input-tool-item compact-input-tool-item-avatar"
-        ref={toolMenuRef}
-        aria-hidden={getCompactToolWheelAriaHidden(1)}
-        data-compact-tool-wheel-slot={getCompactToolWheelSlotValue(1)}
-        data-compact-tool-pointer-hovered={getCompactToolWheelPointerHoveredValue(1)}
-        data-compact-tool-active={toolMenuOpen || activeToolItem ? 'true' : 'false'}
-      >
-        <button
-          className={`composer-tool-btn composer-emoji-btn${toolMenuOpen || activeToolItem ? ' is-active' : ''}`}
-          type="button"
-          aria-label={i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools')}
-          aria-controls={toolMenuOpen ? 'composer-avatar-tool-quickbar' : undefined}
-          aria-expanded={toolMenuOpen}
-          disabled={compactAvatarToolActionsDisabled}
-          tabIndex={getCompactToolWheelTabIndex(1)}
-          onClick={(event) => {
-            if (shouldSuppressCompactToolClick(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
-            if (activeToolItem) {
-              event.stopPropagation();
-              clearActiveAvatarToolAndCloseCompactFan();
-              return;
-            }
-            compactInputToolFanOpenIntentRef.current = 'click';
-            clearCompactInputToolFanCloseTimer();
-            setToolMenuOpen(open => !open);
-          }}
-        >
-          <img
-            src="/static/icons/emoji_icon.png"
-            alt=""
-            aria-hidden="true"
-          />
-        </button>
-        {renderCompactInputToolTooltip(i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools'))}
-        {activeToolItem ? (
-          <button
-            className="composer-tool-clear-btn"
-            type="button"
-            aria-label={clearAvatarToolAriaLabel}
-            data-neko-tooltip={clearAvatarToolAriaLabel}
-            disabled={compactAvatarToolActionsDisabled}
-            tabIndex={getCompactToolWheelTabIndex(1)}
-            onClick={(event) => {
-              if (shouldSuppressCompactToolClick(event)) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-              }
-              event.stopPropagation();
-              clearActiveAvatarToolAndCloseCompactFan();
-            }}
-          >
-            <span className="composer-tool-clear-icon" aria-hidden="true" />
-          </button>
-        ) : null}
-      </div>
-      {toolMenuOpen && compactInputToolFanOpen ? (
+  const compactToolDrawerNode = isCompactSurface && !catLocalTextOnly && !theaterActive ? (
+    <CompactToolDrawer
+      open={compactDrawerShown}
+      page={toolMenuOpen ? 'props' : 'tools'}
+      direction={compactGrowDirection}
+      grid={compactDrawerToolGrid}
+      settling={compactToolDrawerSettling}
+      tools={compactDrawerTools}
+      ariaLabel={i18n('chat.toolDrawerAriaLabel', 'Tools')}
+      backLabel={i18n('chat.toolDrawerBack', 'Back to tools')}
+      propsGridColumns={compactDrawerPropsGrid.cols}
+      onBack={backToCompactDrawerTools}
+      propsContent={(
         <AvatarToolQuickbar
           activeToolIds={activeAvatarToolIds}
           activeAvatarToolId={activeAvatarToolId}
           availableTools={toolIconItems}
-          disabled={compactAvatarToolActionsDisabled}
+          disabled={composerDisabled || !compactDrawerShown || !toolMenuOpen}
+          showLabels
+          hitRegionIdPrefix="input:prop"
           getToolVariant={(toolId) => (
             activeAvatarToolId === toolId ? effectiveAvatarToolVariant : 'primary'
           )}
           onToolClick={(item, event) => {
-            if (shouldSuppressCompactToolClick(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              return;
-            }
             handleAvatarQuickbarToolClick(item, event);
-            closeCompactInputToolFanFromUserClick();
+            // 选好了：道具那一排滑回工具（定时器归这一次的道具页，中途收抽屉、离开道具页就取消）
+            if (compactPropsReturnTimerRef.current !== null) window.clearTimeout(compactPropsReturnTimerRef.current);
+            compactPropsReturnTimerRef.current = window.setTimeout(() => {
+              compactPropsReturnTimerRef.current = null;
+              if (compactToolDrawerOpenRef.current) backToCompactDrawerTools();
+            }, readCompactMotionMs('--nk-t-fast', 200));
           }}
           onEditClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
@@ -5984,7 +5070,81 @@ function CompactChatApp({
             setAvatarToolManagerOpen(true);
           }}
         />
-      ) : null}
+      )}
+    />
+  ) : null;
+
+  // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
+  // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。
+  const compactSpeechTickerInteractive = compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
+  // 她那一行变成能点 / 展开（带上几何标记），或者不再能点：宿主上报的可点范围要加上或去掉它
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    const frameId = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [compactSpeechExpanded, compactSpeechTickerInteractive, isCompactSurface]);
+  const compactSpeechNode = isCompactSurface ? (
+    <div
+      ref={compactSpeechRef}
+      className="compact-chat-speech nk-voice"
+      data-speech-position={compactSpeechPosition}
+      data-speech-tone={compactSpeechTone}
+      data-speech-content={compactSpeechDots ? 'dots' : 'text'}
+      data-speech-view={compactSpeechView}
+      data-speech-expanded={compactSpeechExpanded ? 'true' : undefined}
+      data-compact-geometry-owner={compactSpeechTickerInteractive || compactSpeechExpanded ? 'surface' : undefined}
+      data-compact-geometry-item={compactSpeechTickerInteractive || compactSpeechExpanded ? 'speech' : undefined}
+      data-compact-no-drag={compactSpeechExpanded ? 'true' : undefined}
+      tabIndex={compactSpeechTickerInteractive ? 0 : -1}
+      onMouseDown={(event) => {
+        // 展开着的时候点一下仍然是「点进去打字」
+        if (compactSpeechPositionRef.current !== 'inline') return;
+        event.preventDefault();
+        if (compactTextEntryLocked || composerHidden) return;
+        if (effectiveCompactChatState === 'input') compactInputRef.current?.focus({ preventScroll: true });
+        else requestCompactChatState('input');
+      }}
+      onFocus={() => {
+        compactSpeechKeyboardExpandRef.current = true;
+        setCompactSpeechExpandedState(true, { quiet: true });
+      }}
+      onBlur={() => {
+        compactSpeechKeyboardExpandRef.current = false;
+        setCompactSpeechExpandedState(false, { quiet: true });
+      }}
+    >
+      <span className="compact-chat-speech-label" aria-hidden="true" />
+      <span className="compact-chat-speech-view">
+        <span className="compact-chat-speech-line">
+          <span
+            ref={compactPreviewTextRef}
+            className="compact-chat-capsule-text"
+            data-reply-tail-caption-turn-id={compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId}
+            data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
+            data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
+          >
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayContent}
+          </span>
+        </span>
+        <span
+          className="compact-chat-speech-scroll"
+          onScroll={(event) => {
+            const scroll = event.currentTarget;
+            const view = scroll.parentElement;
+            if (!view) return;
+            const over = scroll.scrollHeight - scroll.clientHeight > 1;
+            view.style.setProperty('--compact-speech-fade-t', over && scroll.scrollTop > 1 ? '10px' : '0px');
+            view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
+          }}
+        >
+          <span className="compact-chat-speech-wrap" aria-hidden="true">
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayText}
+          </span>
+        </span>
+      </span>
+      <span className="compact-chat-speech-dots" aria-hidden="true"><i /><i /><i /></span>
     </div>
   ) : null;
   const composerAttachmentPreviewNode = !theaterActive && !catLocalTextOnly && composerAttachments.length > 0 ? (
@@ -6089,6 +5249,8 @@ function CompactChatApp({
                     key={`${index}-${option.label}`}
                     type="button"
                     className="composer-galgame-option"
+                    // 离条最近的先出来：在上方时最下面那个离条最近
+                    style={{ '--compact-choice-order': compactChoiceLayerPlacement === 'above' ? Math.min(3, visibleGalgameStyleOptions.length) - 1 - index : index } as CSSProperties}
                     disabled={composerDisabled || visibleGalgameStyleLoading}
                     tabIndex={compactChoiceLayerOpen && galgameStyleOptionsVisible ? 0 : -1}
                     onMouseEnter={prepareComposerOptionMarquee}
@@ -6100,34 +5262,37 @@ function CompactChatApp({
                       submittingRef.current = true;
                       try {
                         restoreCompactExportHistoryToBottomForOutgoingMessage();
+                        let hostResult: unknown;
                         if (theaterOptionsVisible) {
                           // 小剧场推荐输入是“点击即提交”的快捷动作，不写入胶囊输入框草稿。
                           onTheaterSuggestedInputSelect?.(option.text);
                         } else {
-                          onGalgameOptionSelect?.(option);
+                          hostResult = onGalgameOptionSelect?.(option);
                         }
+                        noteCompactSubmit({ hostResult });
                         requestCompactChatState('default');
                       } finally {
                         requestAnimationFrame(() => { submittingRef.current = false; });
                       }
                     }}
                   >
-                    <span className="composer-galgame-option-label" aria-hidden="true">{option.label}.</span>
+                    <span className="composer-galgame-option-label" aria-hidden="true">{option.label}</span>
                     <span className="composer-galgame-option-text">
                       <span className="composer-galgame-option-text-inner">{option.text}</span>
                     </span>
                   </button>
                 ))
               : visibleGalgameStyleLoading
-                ? ['A', 'B', 'C'].map((label) => (
+                ? ['A', 'B', 'C'].map((label, index) => (
                     <button
                       key={label}
                       type="button"
                       className="composer-galgame-option is-placeholder"
+                      style={{ '--compact-choice-order': compactChoiceLayerPlacement === 'above' ? 2 - index : index } as CSSProperties}
                       disabled
                       tabIndex={-1}
                     >
-                      <span className="composer-galgame-option-label" aria-hidden="true">{label}.</span>
+                      <span className="composer-galgame-option-label" aria-hidden="true">{label}</span>
                       <span className="composer-galgame-option-text">
                         <span className="composer-galgame-option-text-inner">{galgameLoadingLabel}</span>
                       </span>
@@ -6153,6 +5318,7 @@ function CompactChatApp({
                   restoreCompactExportHistoryToBottomForOutgoingMessage();
                   recordInviteResolution({ prompt: choicePrompt, option, messages, settled: true });
                   onChoiceSelect?.(option, 'mini_game_invite');
+                  noteCompactSubmit({ awaitReply: false });
                   requestCompactChatState('default');
                 } finally {
                   requestAnimationFrame(() => { submittingRef.current = false; });
@@ -6181,6 +5347,7 @@ function CompactChatApp({
                   try {
                     restoreCompactExportHistoryToBottomForOutgoingMessage();
                     onChoiceSelect?.(option, choicePrompt.source);
+                    noteCompactSubmit();
                     requestCompactChatState('default');
                   } finally {
                     requestAnimationFrame(() => { submittingRef.current = false; });
@@ -6273,7 +5440,8 @@ function CompactChatApp({
       autoScrollToBottom={compactExportAutoScrollToBottom}
       previewOpen={compactExportPreviewOpen}
       controlsOpen={compactExportControlsOpen}
-      choiceLayerAbove={compactChoiceLayerOpen && compactChoiceLayerPlacement === 'above'}
+      // 选项被迫在上方时，历史整体让到选项上面（--compact-choice-above-reserve），不再被选项盖住
+      choiceLayerAbove={false}
       visibilityState={compactExportHistoryOpen ? 'open' : 'closing'}
       thinking={theaterActive ? theaterReplyPending : focusThinking}
       thinkingLabel={theaterActive ? i18n('theater.waitingReply', 'Preparing the next reply…') : undefined}
@@ -6314,7 +5482,8 @@ function CompactChatApp({
       onPointerCancel={handleCompactHistoryVisibilityPointerCancel}
       onClick={handleCompactHistoryVisibilityClick}
     >
-      <span className="compact-history-visibility-handle-triangle" aria-hidden="true" />
+      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-left" aria-hidden="true" />
+      <span className="compact-history-visibility-handle-seg compact-history-visibility-handle-seg-right" aria-hidden="true" />
     </button>
   ) : null;
   // 音乐条可见性与「聊天历史折叠」解耦：只要有音乐内容就常显（空态由 CSS `:empty { display:none }`
@@ -6372,7 +5541,7 @@ function CompactChatApp({
       data-compact-export-preview-open={isCompactSurface && compactExportPreviewOpen ? 'true' : 'false'}
       data-compact-export-selected-count={isCompactSurface ? compactExportSelectedCount : 0}
       data-compact-export-auto-scroll={isCompactSurface && compactExportAutoScrollToBottom ? 'true' : 'false'}
-      data-compact-tool-layer-open={isCompactSurface && compactInputToolFanOpen ? 'true' : 'false'}
+      data-compact-tool-layer-open={isCompactSurface && compactDrawerShown ? 'true' : 'false'}
       data-focus-active={focusActive ? 'true' : 'false'}
     >
       {focusActive ? (
@@ -6458,18 +5627,28 @@ function CompactChatApp({
             }}>
               {isCompactSurface ? (
                 <div
-                  className={`compact-chat-surface-shell${
-                    compactCollapsing
-                      ? ' neko-compact-collapsing'
-                      : compactExpanding
-                        ? ' neko-compact-expanding'
-                        : ''
-                  }`}
+                  className="compact-chat-surface-shell"
                   ref={compactInputShellRef}
                   data-compact-chat-state={effectiveCompactChatState}
-                  data-compact-tool-layer-open={compactToolToggleVisible && compactInputToolFanOpen ? 'true' : 'false'}
-                  style={compactSurfaceShellStyle}
-                  onBlurCapture={effectiveCompactChatState === 'input' ? scheduleCompactInputCollapse : undefined}
+                  data-compact-tool-layer-open={compactDrawerShown ? 'true' : 'false'}
+                  data-compact-grow-direction={compactGrowDirection}
+                  data-compact-tall={compactGeometry.tall ? 'true' : undefined}
+                  data-compact-focused={compactInputFocused ? 'true' : undefined}
+                  data-compact-keyboard-focus={compactInputFocused && compactKeyboardModality ? 'true' : undefined}
+                  data-compact-has-mic={compactMicShown ? 'true' : undefined}
+                  data-compact-narrow={compactNarrow ? 'true' : undefined}
+                  data-compact-guarded={compactPointerGuarded ? 'true' : undefined}
+                  data-compact-locked={compactTextEntryLocked ? 'true' : undefined}
+                  data-compact-voice={composerHidden ? 'true' : undefined}
+                  style={{ ...compactSurfaceShellStyle, ...compactSurfaceGeometryStyle }}
+                  onFocusCapture={() => setCompactFocusWithin(true)}
+                  onBlurCapture={() => {
+                    window.setTimeout(() => {
+                      const shell = compactInputShellRef.current;
+                      setCompactFocusWithin(!!shell && document.activeElement instanceof Node && shell.contains(document.activeElement));
+                    }, 0);
+                    if (effectiveCompactChatState === 'input') scheduleCompactInputCollapse();
+                  }}
                 >
                   <div
                     className="compact-chat-resize-handle compact-chat-resize-handle-left"
@@ -6499,13 +5678,14 @@ function CompactChatApp({
                   />
                   <div
                     className="compact-chat-surface-frame"
+                    ref={compactFrameRef}
                     data-compact-geometry-item={effectiveCompactChatState === 'input' ? 'input' : 'capsule'}
                     data-compact-geometry-owner="surface"
                     data-compact-drag-surface="true"
                     data-audio-message-active={audioMessageActive ? 'true' : undefined}
                     data-compact-chat-state={effectiveCompactChatState}
                     data-compact-input-multiline={compactTextInputVisible && compactInputRows > 1 ? 'true' : undefined}
-                    style={compactTextInputVisible ? { '--compact-input-rows': compactInputRows } as CSSProperties : undefined}
+                    data-compact-tall={compactGeometry.tall ? 'true' : undefined}
                     data-compact-geometry-part={effectiveCompactChatState === 'input' ? 'inputBody' : 'capsuleBody'}
                     data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}
                     data-compact-tool-toggle-visible={compactToolToggleVisible ? 'true' : 'false'}
@@ -6519,13 +5699,15 @@ function CompactChatApp({
                     onPointerCancel={endCompactToolOriginDrag}
                     onClickCapture={suppressCompactToolOriginClickAfterDrag}
                   >
-                    <div className="compact-chat-refraction" aria-hidden="true">
-                      <span className="compact-chat-refraction-rose" />
-                      <span className="compact-chat-refraction-violet" />
-                      <span className="compact-chat-refraction-blue" />
-                    </div>
-                    {/* 点按毛绒球折叠，拖动毛绒球移动紧凑窗。 */}
-                    {compactMinimizeButton}
+                    {/* 玻璃里会被圆角裁掉的那一层：附件、抽屉、打字框（往上、往下长时由玻璃把它们露出来） */}
+                    <span className="compact-chat-surface-refract" aria-hidden="true" />
+                    {/* 收放时晴窗玻璃鼓开的那一道斜光（星辉里 --nk-sheen-a 是 0，看不见） */}
+                    <span className="compact-chat-fold-sheen" aria-hidden="true" />
+                    {/* 收放时的线、线头末端的小圈、玻璃的描边（在球下面；每帧由 compactYarnFold 画） */}
+                    <svg className="compact-chat-yarn-fold" ref={compactYarnUnderRef} aria-hidden="true" focusable="false" width="1" height="1" />
+                    <div className="compact-chat-surface-clip">
+                    {composerAttachmentPreviewNode}
+                    {compactToolDrawerNode}
                     {effectiveCompactChatState === 'input' ? (
                       <>
                         <textarea
@@ -6541,6 +5723,15 @@ function CompactChatApp({
                           value={visibleDraft}
                           readOnly={compactTextEntryLocked}
                           disabled={composerDisabled}
+                          onScroll={updateCompactInputScrollMask}
+                          onFocus={() => {
+                            setCompactInputFocused(true);
+                            // Tab 走到这一行：她的话放不下时同样展开
+                            if (compactKeyboardModality) {
+                              compactSpeechKeyboardExpandRef.current = true;
+                              setCompactSpeechExpandedState(true, { quiet: true });
+                            }
+                          }}
                           onChange={(event) => {
                             if (compactTextEntryLocked) return;
                             if (theaterActive) {
@@ -6549,9 +5740,6 @@ function CompactChatApp({
                               setCatDraft(event.target.value);
                             } else {
                               setDraft(event.target.value);
-                            }
-                            if (event.target.value.trim().length > 0) {
-                              closeCompactInputToolFan();
                             }
                           }}
                           onInput={(event) => {
@@ -6685,6 +5873,11 @@ function CompactChatApp({
                             }
                           }}
                           onBlur={() => {
+                            setCompactInputFocused(false);
+                            if (compactSpeechKeyboardExpandRef.current) {
+                              compactSpeechKeyboardExpandRef.current = false;
+                              setCompactSpeechExpandedState(false, { quiet: true });
+                            }
                             const {
                               draftBeforeEnter,
                               shouldRestoreDraft,
@@ -6716,12 +5909,14 @@ function CompactChatApp({
                       </>
                     ) : (
                       <>
+                        {/* 「点进去打字」：盖在她那一行上的透明按钮。她的话本身画在玻璃外面那一层（compactSpeechNode），这样能移到条的上沿外面 */}
                         <button
                           className="compact-chat-capsule-button"
                           type="button"
                           data-compact-hit-region="true"
                           data-compact-hit-region-id="capsule:text"
                           data-compact-hit-region-kind="capsule-text"
+                          aria-label={(compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewText) || inputPlaceholder}
                           disabled={compactTextEntryLocked}
                           onClick={() => {
                             if (composerHidden) return;
@@ -6729,28 +5924,26 @@ function CompactChatApp({
                             requestCompactChatState('input');
                           }}
                         >
-                          <span
-                            ref={compactPreviewTextRef}
-                            className="compact-chat-capsule-text"
-                            data-reply-tail-caption-turn-id={compactMessagePreview?.turnId}
-                            data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
-                            data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
-                            onWheel={handleCompactPreviewWheel}
-                          >
-                            {compactPreviewDisplayContent}
-                          </span>
-                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText ? (
+                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText
+                            && !compactSpeechHidesOldTurn ? (
                             <ScreenObservationExposure messages={messages} turnId={compactMessagePreview.turnId}
                               onAction={onMessageAction} />
                           ) : null}
                         </button>
                       </>
                     )}
+                    </div>
+                    {/* 点按毛线球收成小球，按住拖动整条。 */}
+                    {compactMinimizeButton}
+                    <span className="compact-chat-ball-divider" aria-hidden="true" />
                     {!composerHidden && audioMessageControl}
                     {compactInputToolToggleButton}
+                    {compactInputToolPlusButton}
+                    {composerHidden ? (
+                      <span className="compact-voice-listen" aria-hidden="true"><i /><i /><i /></span>
+                    ) : null}
                   </div>
-                  {composerAttachmentPreviewNode}
-                  {compactInputToolFanNode}
+                  {compactSpeechNode}
                 </div>
               ) : null}
             </form>

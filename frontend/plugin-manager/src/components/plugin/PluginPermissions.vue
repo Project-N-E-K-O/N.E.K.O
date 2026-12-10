@@ -8,7 +8,7 @@
     </div>
     <template v-else>
       <header v-if="!noPermission" class="perm-summary" data-test="summary">
-        <strong>
+        <strong class="perm-summary__text nk-capbox">
           <span>{{ t('pluginConsent.tab.summary.granted') }}</span>
           <span class="perm-summary__count">{{ panel.counts.granted }} / {{ panel.counts.total }}</span>
           <template v-if="panel.counts.undecided">
@@ -25,6 +25,7 @@
           v-if="nextDialog"
           class="perm-summary__decide"
           type="primary"
+          plain
           data-test="decide-items"
           @click="openDialog(nextDialog)"
         >
@@ -53,12 +54,10 @@
       </div>
 
       <p v-for="notice in notices" :key="notice.key" class="perm-notice" :data-test="notice.key">
-        {{ notice.text }}
+        <span>{{ notice.text }}</span>
         <el-button
           v-if="notice.rescan"
           size="small"
-          text
-          type="primary"
           :loading="rescanning"
           data-test="rescan"
           @click="rescan"
@@ -82,7 +81,7 @@
           <div class="perm-head__mark" />
           <div class="perm-head__cell">
             <strong>{{ t('pluginConsent.tab.scannedHeader') }}</strong>
-            <a href="#" data-test="expand-all" @click.prevent="toggleAll">
+            <a href="#" class="perm-link" data-test="expand-all" @click.prevent="toggleAll">
               {{ allExpanded ? t('pluginConsent.tab.collapseAll') : t('pluginConsent.tab.expandAll') }} ›
             </a>
           </div>
@@ -186,6 +185,7 @@
                   <el-button
                     size="small"
                     :type="row.state === 'granted' ? 'primary' : undefined"
+                    :plain="row.state === 'granted'"
                     :disabled="busy !== null"
                     :data-test="`allow-${row.permission}`"
                     @click="decide(row, 'granted')"
@@ -196,6 +196,7 @@
                     v-if="refusable(row)"
                     size="small"
                     :type="row.state === 'denied' ? 'primary' : undefined"
+                    :plain="row.state === 'denied'"
                     :disabled="busy !== null"
                     :data-test="`refuse-${row.permission}`"
                     @click="decide(row, 'denied')"
@@ -253,7 +254,10 @@
           <p class="perm-safe">{{ t('pluginConsent.tab.safe') }}</p>
           <div v-if="showSpots" class="perm-spots" data-test="blind-spots">
             <div class="perm-spots__title">
-              <strong>⚠ {{ t('pluginConsent.tab.blindSpots.title', { n: spotFiles.length }) }}</strong>
+              <strong class="perm-spots__heading">
+                <el-icon class="perm-spots__icon" aria-hidden="true"><Warning /></el-icon>
+                <span class="nk-capbox">{{ t('pluginConsent.tab.blindSpots.title', { n: spotFiles.length }) }}</span>
+              </strong>
               <span class="perm-muted">{{ t('pluginConsent.tab.blindSpots.subtitle') }}</span>
             </div>
             <ul class="perm-spots__list">
@@ -272,39 +276,41 @@
           <strong>{{ t('pluginConsent.tab.developer.title') }}</strong>
         </summary>
         <div class="perm-dev__body">
-          <table class="perm-dev__table">
-            <thead>
-              <tr>
-                <th>{{ t('pluginConsent.tab.developer.name') }}</th>
-                <th>{{ t('pluginConsent.tab.developer.id') }}</th>
-                <th>{{ t('pluginConsent.tab.developer.declaration') }}</th>
-                <th>{{ t('pluginConsent.tab.developer.scan') }}</th>
-                <th>{{ t('pluginConsent.tab.developer.state') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in panel.rows" :key="row.permission">
-                <td>{{ label(row.permission) }}</td>
-                <td><code>{{ row.permission }}</code></td>
-                <td>
-                  {{
-                    row.declared
-                      ? [row.declared.level, row.declared.background ? 'background' : null].filter(Boolean).join(' · ')
-                      : t('pluginConsent.tab.developer.scanFound')
-                  }}
-                </td>
-                <td :data-test="`dev-scan-${row.permission}`">
-                  {{ row.scan ? t('pluginConsent.tab.scanSummary', { files: row.scan.files, sites: row.scan.sites }) : '—' }}
-                </td>
-                <td :data-test="`dev-state-${row.permission}`">
-                  {{ [row.state, row.condition].filter(Boolean).join(' · ') }}
-                  <span v-if="row.condition && hasConditionLine(row)" class="perm-tag">
-                    {{ t('pluginConsent.tab.condition.selfReported') }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="perm-dev__table-wrap">
+            <table class="perm-dev__table">
+              <thead>
+                <tr>
+                  <th>{{ t('pluginConsent.tab.developer.name') }}</th>
+                  <th>{{ t('pluginConsent.tab.developer.id') }}</th>
+                  <th>{{ t('pluginConsent.tab.developer.declaration') }}</th>
+                  <th>{{ t('pluginConsent.tab.developer.scan') }}</th>
+                  <th>{{ t('pluginConsent.tab.developer.state') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in panel.rows" :key="row.permission">
+                  <td>{{ label(row.permission) }}</td>
+                  <td><code>{{ row.permission }}</code></td>
+                  <td>
+                    {{
+                      row.declared
+                        ? [row.declared.level, row.declared.background ? 'background' : null].filter(Boolean).join(' · ')
+                        : t('pluginConsent.tab.developer.scanFound')
+                    }}
+                  </td>
+                  <td :data-test="`dev-scan-${row.permission}`">
+                    {{ row.scan ? t('pluginConsent.tab.scanSummary', { files: row.scan.files, sites: row.scan.sites }) : '—' }}
+                  </td>
+                  <td :data-test="`dev-state-${row.permission}`">
+                    {{ [row.state, row.condition].filter(Boolean).join(' · ') }}
+                    <span v-if="row.condition && hasConditionLine(row)" class="perm-tag">
+                      {{ t('pluginConsent.tab.condition.selfReported') }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
           <div class="perm-dev__side">
             <pre v-if="manifestText" class="perm-dev__toml">{{ manifestText }}</pre>
             <p v-else class="perm-muted">{{ t('pluginConsent.tab.developer.manifestNone') }}</p>
@@ -346,6 +352,7 @@ import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
+import { Warning } from '@element-plus/icons-vue'
 import '@/assets/styles/permissionPalette.css'
 import {
   clearPermission,
@@ -863,25 +870,27 @@ const RowFacts = defineComponent({
             },
             [
               h('span', t('pluginConsent.tab.condition.label')),
-              h(
-                'select',
-                {
-                  value: row.condition ?? 'in_use',
-                  // Only "any time" is locked: narrowing to "while in use" stays possible.
-                  disabled: !editable || busy.value !== null,
-                  'aria-label': `${label(row.permission)} · ${t('pluginConsent.tab.condition.label')}`,
-                  'data-test': `condition-select-${row.permission}`,
-                  onChange: (event: Event) =>
-                    decide(row, 'granted', (event.target as HTMLSelectElement).value as PermissionCondition),
-                },
-                (['in_use', 'anytime'] as const).map((value) =>
-                  h(
-                    'option',
-                    { value, disabled: value === 'anytime' && lock !== null },
-                    t(`pluginConsent.tab.condition.${value}`),
+              h('span', { class: 'perm-select-wrap' }, [
+                h(
+                  'select',
+                  {
+                    value: row.condition ?? 'in_use',
+                    // Only "any time" is locked: narrowing to "while in use" stays possible.
+                    disabled: !editable || busy.value !== null,
+                    'aria-label': `${label(row.permission)} · ${t('pluginConsent.tab.condition.label')}`,
+                    'data-test': `condition-select-${row.permission}`,
+                    onChange: (event: Event) =>
+                      decide(row, 'granted', (event.target as HTMLSelectElement).value as PermissionCondition),
+                  },
+                  (['in_use', 'anytime'] as const).map((value) =>
+                    h(
+                      'option',
+                      { value, disabled: value === 'anytime' && lock !== null },
+                      t(`pluginConsent.tab.condition.${value}`),
+                    ),
                   ),
                 ),
-              ),
+              ]),
               // "While in use" is what the plugin reports: said next to the choice.
               h(
                 'span',
@@ -938,29 +947,53 @@ const RowFacts = defineComponent({
 <style scoped>
 .perm-tab {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
+  color: var(--nk-ink);
+}
+.perm-tab code {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
 }
 .perm-tab__state {
   display: flex;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
 }
 .perm-summary {
+  position: relative;
+  overflow: hidden;
   display: flex;
-  gap: 10px;
+  gap: var(--nk-s-3);
   align-items: center;
   /* As tall as with its buttons: one going away after a decision moves nothing. */
   box-sizing: border-box;
   min-height: 58px;
-  padding: 12px 16px;
-  border: 1px solid var(--perm-summary-border);
-  border-radius: 8px;
-  background: var(--perm-summary-bg);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
+  color: var(--nk-ink);
+}
+.perm-summary::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
+}
+.perm-summary__text {
+  min-width: 0;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
 }
 .perm-summary__count {
-  margin-left: 4px;
-  color: var(--perm-summary-count);
+  margin-left: var(--nk-s-1);
+  color: var(--nk-warn);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 .perm-summary__decide,
 .perm-summary__stop {
@@ -970,17 +1003,34 @@ const RowFacts = defineComponent({
   margin-left: 0;
 }
 .perm-notice {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
   margin: 0;
-  padding: 8px 14px;
-  border-left: 3px solid var(--perm-medium);
-  background: var(--perm-medium-bg);
-  font-size: 13px;
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+.perm-notice::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--nk-warn);
+  pointer-events: none;
 }
 .perm-table {
-  border: 1px solid var(--perm-line);
-  border-radius: 8px;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
   overflow: hidden;
-  background: var(--el-bg-color);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
 }
 .perm-head,
 .perm-row {
@@ -989,22 +1039,22 @@ const RowFacts = defineComponent({
 }
 .perm-head {
   padding: 10px 0;
-  border-bottom: 1px solid var(--perm-line);
-  background: var(--el-fill-color-lighter);
+  border-bottom: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
 }
 .perm-head__cell {
   display: flex;
-  gap: 12px;
+  gap: var(--nk-s-3);
   justify-content: space-between;
-  padding: 0 16px;
-  font-size: 13px;
+  padding: 0 var(--nk-s-4);
+  font-size: var(--nk-fs-sm);
 }
 .perm-none {
   display: grid;
-  gap: 4px;
-  padding: 14px 16px;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  gap: var(--nk-s-1);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-none p {
   margin: 0;
@@ -1017,9 +1067,9 @@ const RowFacts = defineComponent({
   display: flex;
   gap: 6px;
   align-items: center;
-  padding: 10px 16px 6px;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  padding: 10px var(--nk-s-4) 6px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-tier__dot {
   width: 8px;
@@ -1030,32 +1080,39 @@ const RowFacts = defineComponent({
 .perm-folded {
   display: block;
   width: 100%;
-  padding: 8px 16px 12px;
+  padding: var(--nk-s-2) var(--nk-s-4) var(--nk-s-3);
   border: 0;
-  background: none;
-  color: var(--el-text-color-secondary);
+  background: transparent;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease);
+}
+.perm-folded:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
 }
 /* The tier colour stays on the tier title and the bar on the left only. */
 .perm-row {
   border-left: 3px solid var(--perm-tier-color);
-  border-top: 1px solid var(--perm-line);
+  border-top: 1px solid var(--nk-line);
 }
 .perm-cell {
   display: grid;
-  gap: 4px;
+  gap: var(--nk-s-1);
   align-content: start;
   min-width: 0;
-  padding: 12px 16px;
+  padding: var(--nk-s-3) var(--nk-s-4);
 }
 .perm-cell--empty {
-  color: var(--el-text-color-placeholder);
-  font-size: 13px;
+  color: var(--nk-ink-3);
+  font-size: var(--nk-fs-sm);
   background: repeating-linear-gradient(
     135deg,
     transparent 0 8px,
-    rgba(0, 0, 0, 0.03) 8px 16px
+    color-mix(in srgb, var(--nk-ink-3) 6%, transparent) 8px 16px
   );
 }
 .perm-cell__title {
@@ -1068,19 +1125,27 @@ const RowFacts = defineComponent({
 .perm-cell__buttons {
   margin-left: auto;
 }
+.perm-cell__buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.perm-cell__buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .perm-tab :deep(.perm-cell__line) {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
   line-height: 20px;
-  color: var(--el-text-color-regular);
+  color: var(--nk-ink-2);
 }
 .perm-tab :deep(.perm-cell__note) {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-3);
 }
 .perm-cell__warn {
   margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 /* Keeps its place without being seen or read out. */
 .perm-tab :deep(.perm-hidden) {
@@ -1088,51 +1153,55 @@ const RowFacts = defineComponent({
 }
 .perm-cell__scan {
   display: flex;
-  gap: 8px;
+  gap: var(--nk-s-2);
   justify-content: space-between;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
 }
 .perm-mark {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: var(--nk-fs-lg);
+  font-weight: 500;
 }
 .perm-mark[data-mark='='] {
-  color: var(--el-color-success);
+  color: var(--nk-ok);
 }
 .perm-mark[data-mark='≠'] {
-  color: var(--perm-high);
+  color: var(--nk-danger);
 }
 .perm-mark[data-mark='?'] {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-3);
 }
 .perm-tab :deep(.perm-tag) {
   display: inline-block;
   padding: 0 6px;
-  border-radius: 4px;
-  background: var(--el-fill-color);
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  border-radius: var(--nk-r-mark);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   line-height: 20px;
-  font-weight: normal;
+  font-weight: 400;
   vertical-align: top;
 }
 .perm-tab :deep(.perm-tag--tier) {
-  background: var(--perm-tier-tag, var(--el-fill-color));
-  color: var(--perm-tier-color, var(--el-text-color-secondary));
+  background: var(--perm-tier-tag, var(--nk-surface-sunken));
+  color: var(--perm-tier-color, var(--nk-ink-2));
 }
 .perm-tab :deep(.perm-cell__line .perm-tag) {
   margin-left: 6px;
 }
 .perm-tab :deep(.perm-muted) {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .perm-link {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   white-space: nowrap;
+  text-decoration: none;
+}
+.perm-link:hover {
+  text-decoration: underline;
 }
 .perm-files,
 .perm-spots__list,
@@ -1141,113 +1210,175 @@ const RowFacts = defineComponent({
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 4px;
-  font-size: 13px;
+  gap: var(--nk-s-1);
+  font-size: var(--nk-fs-sm);
 }
 .perm-files li,
 .perm-spots__list li {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
 }
+.perm-tab :deep(.perm-select-wrap) {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.perm-tab :deep(.perm-select-wrap::after) {
+  content: "";
+  position: absolute;
+  right: 9px;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  background: var(--nk-ink-2);
+  mask: var(--nk-caret-mask) center / contain no-repeat;
+}
+.perm-tab :deep(.perm-condition.is-off .perm-select-wrap::after) {
+  opacity: 0.45;
+}
 .perm-tab :deep(.perm-condition select) {
-  padding: 2px 6px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 4px;
-  background: var(--el-bg-color);
-  color: var(--el-text-color-primary);
-  font: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 26px 0 10px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm) / 1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  cursor: pointer;
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+.perm-tab :deep(.perm-condition select:not(:disabled):hover),
+.perm-tab :deep(.perm-condition select:not(:disabled):focus-visible) {
+  border-color: var(--nk-primary);
+  box-shadow: var(--nk-hover-ring), 0 0 0 4px var(--nk-primary-soft);
+  outline: none;
 }
 .perm-tab :deep(.perm-condition) {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
   width: fit-content;
-  margin-top: 4px;
-  padding: 4px 10px;
-  border-radius: 6px;
-  background: var(--el-fill-color-lighter);
-  font-size: 13px;
+  margin-top: var(--nk-s-1);
+  padding: var(--nk-s-1) 10px;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-tab :deep(.perm-condition.is-off) {
-  color: var(--el-text-color-placeholder);
+  color: var(--nk-ink-3);
 }
 .perm-tab :deep(.perm-condition select:disabled) {
-  color: var(--el-text-color-placeholder);
-  background: var(--el-fill-color-light);
+  color: var(--nk-ink-3);
+  background: var(--nk-surface-2);
+  border-color: var(--nk-line);
+  opacity: 0.65;
   cursor: not-allowed;
 }
 .perm-tab :deep(.perm-facts) {
   display: grid;
-  gap: 4px;
+  gap: var(--nk-s-1);
 }
 .perm-foot {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
-  padding: 12px 16px;
-  border-top: 1px solid var(--perm-line);
+  gap: var(--nk-s-4);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
 }
 .perm-safe {
   margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .perm-spots {
   display: grid;
   gap: 6px;
-  padding: 10px 14px;
-  border: 1px solid var(--perm-line);
-  border-radius: 8px;
+  padding: 10px var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-left: 3px solid var(--nk-warn);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
 }
 .perm-spots__title {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: baseline;
 }
+.perm-spots__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--nk-warn);
+}
+.perm-spots__icon {
+  color: var(--nk-warn);
+  flex-shrink: 0;
+}
 .perm-dev {
-  border: 1px solid var(--perm-line);
-  border-radius: 8px;
-  background: var(--el-bg-color);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  box-shadow: var(--nk-card-shadow);
 }
 .perm-dev summary {
-  padding: 10px 16px;
+  padding: 10px var(--nk-s-4);
   cursor: pointer;
+  color: var(--nk-ink);
 }
 .perm-dev__body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
-  padding: 0 16px 12px;
+  gap: var(--nk-s-4);
+  padding: 0 var(--nk-s-4) var(--nk-s-3);
+}
+.perm-dev__table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+.perm-dev__side {
+  min-width: 0;
 }
 .perm-dev__table {
+  width: 100%;
+  table-layout: auto;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--nk-fs-sm);
+  overflow-wrap: anywhere;
 }
 .perm-dev__table th,
 .perm-dev__table td {
-  padding: 6px 8px;
-  border: 1px solid var(--perm-line);
+  padding: 6px var(--nk-s-2);
+  border: 1px solid var(--nk-line);
   text-align: left;
   vertical-align: top;
 }
 .perm-dev__toml {
-  margin: 0 0 8px;
+  margin: 0 0 var(--nk-s-2);
   padding: 10px;
-  border: 1px solid var(--perm-line);
-  border-radius: 6px;
-  font-size: 12px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink);
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-all;
 }
 .perm-dev__footer {
   grid-column: 1 / -1;
   margin: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 @media (max-width: 1100px) {
   .perm-head,
@@ -1256,11 +1387,17 @@ const RowFacts = defineComponent({
   }
   .perm-mark {
     justify-content: flex-start;
-    padding: 0 16px;
+    padding: 0 var(--nk-s-4);
   }
   .perm-foot,
   .perm-dev__body {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .perm-folded,
+  .perm-tab :deep(.perm-condition select) {
+    transition: none;
   }
 }
 </style>

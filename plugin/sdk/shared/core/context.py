@@ -468,13 +468,12 @@ class SdkContext:
         ``reply`` is the deprecated bool alias (``True``→proactive,
         ``False``→silent). When both are provided ``delivery`` wins.
 
-        Role-aware text contract: ``data['summary']`` / ``data['detail']``
-        (and any text field that flows into the dialog channel) MAY contain
-        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders. The host
-        substitutes them at the LLM-injection boundary (and at verbatim
-        ``direct_reply`` exits), per session. Plugin code can't pick the
-        right name itself — visibility filtering decides which session
-        receives the text, so substitution has to happen host-side. Prefer
+        ``data['summary']`` and ``data['detail']`` may contain
+        ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In callbacks to the
+        conversation model, the host expands each token whose corresponding
+        name is set. Other tokens remain literal. Task-agent tool results,
+        task HUD summaries and card highlights can show the literal tokens.
+        In conversation callback facts, prefer
         the placeholders over hardcoded ``\"用户\"`` / ``\"master\"`` /
         ``\"主人\"``. See docs/plugins/push-message.md (\"Role-aware
         text\") for details.
@@ -521,9 +520,9 @@ class SdkContext:
         Two orthogonal axes drive the host's downstream behaviour:
 
         * ``visibility`` (``list[\"chat\" | \"hud\"]``, default ``[]``) — where
-          the user sees the *plugin's* parts rendered verbatim.  Empty
-          list means the user does not see the parts directly; if AI also
-          responds, only the AI's reply is visible.
+          the user sees the *plugin's* parts using that surface's formatting.
+          An empty list hides the parts from the user, who may still see
+          the AI's reply.
         * ``ai_behavior`` (``\"respond\" | \"read\" | \"blind\"``, default
           ``\"respond\"``) — how the LLM treats the parts: generate a turn
           immediately, ingest into context for natural mention later, or

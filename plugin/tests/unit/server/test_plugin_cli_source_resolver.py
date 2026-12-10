@@ -168,3 +168,43 @@ def test_bulk_resolution_reuses_projects_only_within_each_call(tmp_path):
     _write_plugin(policy.builtin_plugins_root, "builtin_demo", "builtin_demo")
     resolver.resolve_many(refs=[{"root_id": "builtin", "directory_name": "builtin_demo"}])
     assert len(reads) == 2
+
+
+def test_generation_install_resolved_by_ref_string_and_absolute_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    policy = _make_policy(tmp_path)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    active_gen = _write_plugin(policy.user_plugins_root / ".g" / "a1b2c3d4", "gen_demo", "gen_demo")
+    stale_gen = _write_plugin(policy.user_plugins_root / ".g" / "deadbeef", "gen_demo", "gen_demo")
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/a1b2c3d4/gen_demo")
+        ] = {
+            "root_id": "user",
+            "rel_code_path": ".g/a1b2c3d4/gen_demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "plugin_id": "gen_demo",
+            "removed": False,
+        }
+        enqueue_pending_gc_in_draft(draft, ".g/deadbeef/gen_demo", kind="code_gen")
+
+    store.mutate(_seed)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(store.path))
+
+    resolver = PluginSourceResolver(policy)
+    listed = resolver.list_plugins()
+    assert [item.plugin_dir for item in listed] == [active_gen.resolve()]
+    assert resolver.resolve_plugin_ref({"root_id": "user", "directory_name": "gen_demo"}).plugin_dir == active_gen.resolve()
+    assert resolver.resolve_string("gen_demo").plugin_dir == active_gen.resolve()
+    assert resolver.resolve_string(str(active_gen.resolve())).plugin_dir == active_gen.resolve()
+    assert stale_gen.resolve() not in {item.plugin_dir for item in listed}

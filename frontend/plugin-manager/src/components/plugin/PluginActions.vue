@@ -3,41 +3,37 @@
     <el-button
       v-if="uiAction"
       type="primary"
-      plain
+      :plain="!openUiPrimary"
       :icon="Monitor"
       @click="handleOpenUi"
       :disabled="uiDisabled"
     >
       {{ uiActionLabel }}
     </el-button>
-    <el-button-group>
-      <el-button
-        v-if="status !== 'running'"
-        type="success"
-        :icon="VideoPlay"
-        @click="handleStart"
-        :loading="busy"
-      >
-        {{ t('plugins.start') }}
-      </el-button>
-      <el-button
-        v-if="status === 'running'"
-        type="warning"
-        :icon="VideoPause"
-        @click="handleStop"
-        :loading="busy"
-      >
-        {{ t('plugins.stop') }}
-      </el-button>
-      <el-button
-        type="primary"
-        :icon="Refresh"
-        @click="handleReload"
-        :loading="busy"
-      >
-        {{ t('plugins.reload') }}
-      </el-button>
-    </el-button-group>
+    <el-button
+      v-if="status !== 'running'"
+      type="primary"
+      :icon="VideoPlay"
+      @click="handleStart"
+      :loading="busy"
+    >
+      {{ t('plugins.start') }}
+    </el-button>
+    <el-button
+      v-if="status === 'running'"
+      :icon="VideoPause"
+      @click="handleStop"
+      :loading="busy"
+    >
+      {{ t('plugins.stop') }}
+    </el-button>
+    <el-button
+      :icon="Refresh"
+      @click="handleReload"
+      :loading="busy"
+    >
+      {{ t('plugins.reload') }}
+    </el-button>
   </div>
 </template>
 
@@ -85,6 +81,7 @@ const uiDisabled = computed(() => {
   if (uiAction.value.requires_running && status.value !== 'running') return true
   return false
 })
+const openUiPrimary = computed(() => status.value === 'running' && !uiDisabled.value)
 // label 可能是 string 或 locale-keyed dict（与 backend list_action contract
 // 对齐，见 utils/i18nLabel.ts）。直接 `{{ uiAction.label }}` 在 dict 时会
 // 渲染成 "[object Object]"，必须先按当前 locale 解析。
@@ -220,6 +217,10 @@ async function handleReload() {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
+}
+
+.plugin-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

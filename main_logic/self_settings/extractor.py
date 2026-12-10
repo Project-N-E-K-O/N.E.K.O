@@ -47,6 +47,7 @@ from utils.tokenize import truncate_to_tokens
 logger = get_module_logger(__name__, "Main")
 
 _VALID_ACTIONS = frozenset({"list", "get", "set", "undo"})
+_VALID_CLAIM_OPERATIONS = frozenset({"set", "undo", "restore_default"})
 
 # Hard LLM input/output token budgets and latency cap (v5.2 §3 ④ / §8.4 #2).
 SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS = 128
@@ -91,6 +92,8 @@ class TurnCheckExtractionResult:
     used_llm: bool = False
     claimed_value: Any = None
     claimed_value_provided: bool = False
+    operation_kind: str = "set"
+    operation_kind_explicit: bool = False
 
 
 def extract_fast_path(
@@ -191,6 +194,7 @@ async def _call_extractor_llm(
     action_hint: str,
     clean_req: str,
     raw_user_text: str = "",
+    raw_reply_text: str = "",
     voices_hint: str = "",
     presets_hint: str = "",
     config_manager: Any = None,
@@ -219,6 +223,8 @@ async def _call_extractor_llm(
     normalized_raw_user_text = (raw_user_text or "").strip()
     bounded_user = truncate_to_tokens(normalized_raw_user_text, SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS)
     user_text_truncated = bool(normalized_raw_user_text) and (bounded_user != normalized_raw_user_text)
+    bounded_reply = truncate_to_tokens((raw_reply_text or "").strip(), SELF_SETTINGS_EXTRACTOR_INPUT_MAX_TOKENS)
+    reply_section = f"Assistant reply: {bounded_reply}\n" if bounded_reply else ""
     bounded_voices = truncate_to_tokens((voices_hint or "").strip(), SELF_SETTINGS_EXTRACTOR_HINTS_MAX_TOKENS)
     bounded_presets = truncate_to_tokens((presets_hint or "").strip(), SELF_SETTINGS_EXTRACTOR_HINTS_MAX_TOKENS)
 
@@ -226,6 +232,7 @@ async def _call_extractor_llm(
         action=action_hint,
         request_text=bounded_request,
         user_text=bounded_user or "(empty)",
+        reply_section=reply_section,
         voices_hint=bounded_voices or "(none)",
         presets_hint=bounded_presets or "(none)",
     )
@@ -369,6 +376,8 @@ async def extract_turn_check_lookup_intent(
     *,
     request: str,
     raw_user_text: str = "",
+    raw_reply_text: str = "",
+    classify_claim_operation: bool = False,
     voices_hint: str = "",
     presets_hint: str = "",
     hints_provider: Callable[[], Awaitable[tuple[str, str]]] | None = None,
@@ -378,14 +387,21 @@ async def extract_turn_check_lookup_intent(
 
     Never mutates, never requires ``"value"``, and separates ``matched``,
     ``no_setting_match`` (eligible for external fallback), and ``unavailable``
-    (never falls back to external).
+    (never falls back to external). For ``claimed_done`` checks, also parses
+    ``operation_kind`` (``"set"`` / ``"undo"`` / ``"restore_default"``) from
+    the same single LLM call.
     """
     clean_req = (request or "").strip()
     if not clean_req:
         return TurnCheckExtractionResult(status=EXTRACTION_STATUS_UNAVAILABLE, reason="empty_request")
 
+    needs_claim_classification = bool(
+        classify_claim_operation and ((raw_user_text or "").strip() or (raw_reply_text or "").strip())
+    )
     exact_spec = resolve_exact_canonical_key(clean_req)
-    if exact_spec is not None:
+    # Non-writable (guided/denied) keys never depend on operation_kind, so keep
+    # their 0-LLM exact-key fast path even when classify_claim_operation=True.
+    if exact_spec is not None and (not exact_spec.is_writable or not needs_claim_classification):
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_MATCHED,
             intent=ExtractedIntent(
@@ -414,6 +430,7 @@ async def extract_turn_check_lookup_intent(
         action_hint="get",
         clean_req=clean_req,
         raw_user_text=raw_user_text,
+        raw_reply_text=raw_reply_text,
         voices_hint=resolved_voices_hint,
         presets_hint=resolved_presets_hint,
         config_manager=config_manager,
@@ -421,6 +438,7 @@ async def extract_turn_check_lookup_intent(
     if parsed is None:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason=err_reason or "unavailable",
             used_llm=err_reason in ("llm_call_failed", "invalid_json"),
         )
@@ -428,6 +446,7 @@ async def extract_turn_check_lookup_intent(
     if "key" not in parsed:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="missing_key",
             used_llm=True,
         )
@@ -435,16 +454,18 @@ async def extract_turn_check_lookup_intent(
     if raw_key is not None and not isinstance(raw_key, str):
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="invalid_key_type",
             used_llm=True,
         )
     if isinstance(raw_key, str) and not raw_key.strip():
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="missing_key",
             used_llm=True,
         )
-    spec = resolve_setting_spec(raw_key)
+    spec = resolve_setting_spec(raw_key) or exact_spec
     if spec is None:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_NO_SETTING_MATCH,
@@ -452,14 +473,28 @@ async def extract_turn_check_lookup_intent(
             used_llm=True,
         )
 
-    # Action hint="get" uses the fixed 5-key JSON schema, so ordinary claimed_done
-    # lookups without a stated target value also emit `"value": null` (locked by
-    # test_r2_3). Keep claimed_value_provided=False for null; explicit reset-to-default
-    # and follow-system-default claims are verified in turn_check.py via
-    # _looks_like_restore_default_claim + service.resolve_default_reset_value (covering
-    # value: null, default strings, and omitted value uniformly).
+    # Ordinary claimed_done lookups without a stated target value still emit
+    # `"value": null` (locked by test_r2_3). Keep claimed_value_provided=False
+    # for null; explicit undo and reset-to-default claims are distinguished by
+    # the structured `operation_kind` field returned by the same LLM call.
     raw_claimed = parsed.get("value") if "value" in parsed else None
     claimed_provided = "value" in parsed and raw_claimed is not None
+    raw_op = parsed.get("operation_kind")
+    op_explicit = False
+    if raw_op is None or (isinstance(raw_op, str) and not raw_op.strip()):
+        op_kind = "set"
+    elif isinstance(raw_op, str) and raw_op.strip().lower() in _VALID_CLAIM_OPERATIONS:
+        op_kind = raw_op.strip().lower()
+        op_explicit = True
+    else:
+        if classify_claim_operation and spec.is_writable:
+            return TurnCheckExtractionResult(
+                status=EXTRACTION_STATUS_UNAVAILABLE,
+                reason="invalid_operation_kind",
+                setting_key=spec.key,
+                used_llm=True,
+            )
+        op_kind = "set"
     return TurnCheckExtractionResult(
         status=EXTRACTION_STATUS_MATCHED,
         intent=ExtractedIntent(
@@ -476,6 +511,8 @@ async def extract_turn_check_lookup_intent(
         used_llm=True,
         claimed_value=raw_claimed if claimed_provided else None,
         claimed_value_provided=claimed_provided,
+        operation_kind=op_kind,
+        operation_kind_explicit=op_explicit,
     )
 
 

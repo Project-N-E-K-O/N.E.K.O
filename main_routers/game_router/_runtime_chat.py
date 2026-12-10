@@ -1229,10 +1229,16 @@ async def _run_game_chat(
         # cannot collide with this private slot.
         result['_postgame_entry'] = entry
         result['_postgame_cache_session_id'] = chat_session_id
+    event_kind = event.get("kind") if isinstance(event, dict) else ""
     _rt.logger.info(
-        "🎮 [%s:%s] LLM耗时=%sms 后端总耗时=%sms 事件=%s → 台词=%s",
-        game_type, session_id, llm_elapsed_ms, total_elapsed_ms,
-        event_text[:80], result['line'][:60],
+        "🎮 [%s:%s] LLM耗时=%sms 后端总耗时=%sms 事件类型=%s 事件长度=%d 台词长度=%d",
+        game_type,
+        session_id,
+        llm_elapsed_ms,
+        total_elapsed_ms,
+        event_kind or "-",
+        len(event_text),
+        len(str(result.get("line") or "")),
     )
     _rt._append_game_session_debug_log(
         game_type,

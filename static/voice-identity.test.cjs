@@ -162,6 +162,7 @@ function createHarness({
     runtimeMode = 'enforce',
     readinessController = null,
     workletFlushGate,
+    nekoUi = null,
 } = {}) {
     const elementIds = [
         'voice-identity-status-dot',
@@ -181,18 +182,22 @@ function createHarness({
         'voice-identity-finish',
         'voice-identity-cancel',
         'voice-identity-profile-controls',
+        'voice-identity-wake-section',
+        'voice-identity-profile-manage',
         'voice-identity-profile-actions',
         'voice-identity-reenroll',
         'voice-identity-delete',
         'voice-identity-filter',
         'voice-identity-retry',
         'voice-identity-eyebrow',
-        'voice-identity-processing-location',
         'voice-identity-actions',
         'voice-identity-result',
         'voice-identity-result-title',
         'voice-identity-match-percent',
         'voice-identity-result-status',
+        'voice-identity-result-next',
+        'voice-identity-result-close',
+        'voice-identity-result-done',
     ];
     const elements = new Map(elementIds.map(id => [id, createElement()]));
     const progressSteps = Array.from({ length: 4 }, () => createElement());
@@ -656,6 +661,7 @@ function createHarness({
     window.AudioWorkletNode = MockAudioWorkletNode;
     window.performance = context.performance;
     if (readinessController) window.createVoiceIdentityReadiness = () => readinessController;
+    if (nekoUi) window.NekoUI = nekoUi;
     if (manualRouteRecovery) context.Date = { now: () => fakeNow };
 
     vm.runInNewContext(source, context, { filename: path.join(__dirname, 'js/voice_identity.js') });
@@ -769,7 +775,6 @@ test('mutation controls stay disabled until CSRF and canonical status resolve', 
 test('one click records three reference segments and one five-second verification segment', async () => {
     const harness = createHarness({ showConfirm: async () => true });
     await harness.initialize();
-    assert.equal(harness.elements.get('voice-identity-processing-location').hidden, false);
 
     await harness.emit('voice-identity-start');
 
@@ -824,7 +829,6 @@ test('one click records three reference segments and one five-second verificatio
     assert.equal(harness.elements.get('voice-identity-match-percent').hidden, false);
     assert.equal(harness.elements.get('voice-identity-match-percent').textContent, '86%');
     assert.equal(harness.elements.get('voice-identity-eyebrow').hidden, true);
-    assert.equal(harness.elements.get('voice-identity-processing-location').hidden, true);
     assert.equal(harness.elements.get('voice-identity-step-title').hidden, true);
     assert.equal(harness.elements.get('voice-identity-step-body').hidden, true);
     assert.equal(harness.elements.get('voice-identity-actions').hidden, true);
@@ -832,7 +836,6 @@ test('one click records three reference segments and one five-second verificatio
     assert.equal(harness.progressSteps.every(step => step.classList.contains('completed')), true);
     await harness.emit('voice-identity-delete');
     assert.equal(harness.elements.get('voice-identity-result').hidden, true);
-    assert.equal(harness.elements.get('voice-identity-processing-location').hidden, false);
 });
 
 test('the first prompt is visible before recording starts', async () => {
@@ -2765,22 +2768,23 @@ test('pending cancellation prevents route polling from taking over a new epoch',
     assert.equal(harness.pendingRouteRecoveryTimers(), 0);
 });
 
-test('the one-click page keeps complete dark-theme overrides', () => {
+test('the one-click page delegates light and dark palettes to the shared design tokens', () => {
     for (const token of [
-        '--voice-ink: #e8f5fb',
-        '--voice-muted: #afc5d1',
-        '--voice-blue-dark: #8edcff',
-        '--voice-border: rgba(91, 215, 255, 0.28)',
-        '--voice-panel: rgba(27, 39, 48, 0.96)',
-        '--voice-danger: #ff8d9b',
-        '--voice-focus: #8edcff',
+        'var(--nk-ink)',
+        'var(--nk-ink-2)',
+        'var(--nk-primary-ink-base)',
+        'var(--nk-line)',
+        'var(--nk-card)',
+        'var(--nk-danger)',
+        'var(--nk-lit)',
     ]) {
         assert.match(stylesheet, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
-    assert.match(stylesheet, /\[data-theme="dark"\] \.secondary-button/);
-    assert.match(stylesheet, /\[data-theme="dark"\] \.danger-button/);
-    assert.match(darkModeStylesheet, /html\[data-theme="dark"\]/);
-    assert.match(template, /static\/css\/dark-mode\.css/);
+    assert.match(stylesheet, /\.secondary-button/);
+    assert.match(stylesheet, /\.danger-button/);
+    assert.match(template, /static\/css\/neko-ui\.css/);
+    assert.match(template, /static\/css\/neko-page\.css/);
+    assert.match(template, /static\/theme-manager\.js/);
 });
 
 test('old five-step endpoints and DOM contracts do not return', () => {
@@ -2794,4 +2798,356 @@ test('old five-step endpoints and DOM contracts do not return', () => {
     ]) {
         assert.equal(source.includes(retired) || template.includes(retired), false, retired);
     }
+});
+
+test('active enrollment keeps eyebrow/body hidden and renders paw-ready completed steps without checkmarks', async () => {
+    const harness = createHarness({ initialEnrollmentNextSegment: 2 });
+    await harness.initialize();
+
+    assert.equal(harness.elements.get('voice-identity-eyebrow').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-step-body').hidden, true);
+    assert.equal(harness.progressSteps[0].classList.contains('completed'), true);
+    assert.equal(harness.progressSteps[0].textContent, '');
+    assert.equal(harness.progressSteps[1].classList.contains('current'), true);
+    assert.equal(harness.progressSteps[1].textContent, '2');
+    assert.equal(harness.progressSteps[2].classList.contains('active'), false);
+    assert.equal(harness.progressSteps[2].textContent, '3');
+});
+
+test('filter switch upgrades via NekoUI.createSwitch while preserving ARIA attributes and change handling', async () => {
+    const filterSwitchAttrs = new Map();
+    const upgradedInput = createElement();
+    upgradedInput.classList.add('nk-switch');
+    upgradedInput.setAttribute = (name, value) => filterSwitchAttrs.set(name, value);
+    upgradedInput.getAttribute = name => (filterSwitchAttrs.has(name) ? filterSwitchAttrs.get(name) : null);
+    let createSwitchCalls = 0;
+    const nekoUi = {
+        createSwitch(opts) {
+            createSwitchCalls += 1;
+            upgradedInput.id = opts.id;
+            upgradedInput.checked = Boolean(opts.checked);
+            upgradedInput.disabled = Boolean(opts.disabled);
+            return { element: upgradedInput, input: upgradedInput };
+        },
+        cancelFlash() {},
+    };
+    const harness = createHarness({ initialProfile: true, initialRequested: false, nekoUi });
+    const oldFilter = harness.elements.get('voice-identity-filter');
+    const attrs = new Map([
+        ['aria-labelledby', 'voice-filter-title'],
+        ['aria-describedby', 'voice-filter-help'],
+    ]);
+    oldFilter.id = 'voice-identity-filter';
+    oldFilter.getAttribute = name => (attrs.has(name) ? attrs.get(name) : null);
+    let replacedWith = null;
+    const wrapper = {
+        parentNode: {},
+        replaceWith(node) {
+            replacedWith = node;
+        },
+    };
+    oldFilter.closest = selector => (selector === 'label.switch' ? wrapper : null);
+
+    await harness.initialize();
+
+    assert.equal(createSwitchCalls, 1);
+    assert.equal(replacedWith, upgradedInput);
+    assert.equal(upgradedInput.id, 'voice-identity-filter');
+    assert.equal(upgradedInput.getAttribute('aria-labelledby'), 'voice-filter-title');
+    assert.equal(upgradedInput.getAttribute('aria-describedby'), 'voice-filter-help');
+    assert.equal(upgradedInput.checked, false);
+
+    upgradedInput.checked = true;
+    await upgradedInput.emit('change');
+    const filterPut = harness.fetchCalls.find(call => call.url === `${API_ROOT}/filter`);
+    assert.ok(filterPut);
+    assert.equal(JSON.parse(filterPut.options.body).enabled, true);
+
+    assert.match(template, /class="brand-star nk-star nk-star--mark nk-star--idle"/);
+    assert.equal(template.includes('brand-cat-paw'), false);
+    assert.equal(template.includes('card-cat-paw'), false);
+    assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-guide-open"/);
+    assert.match(template, /nk-btn--secondary nk-btn--sm" id="voice-identity-input-settings"/);
+    assert.equal(stylesheet.includes('nk-status-pulse'), false);
+});
+
+test('usage guide note bold leads survive en -> zh-CN -> ja locale switches without leaking stale prefixes', async () => {
+    const locales = {
+        en: {
+            'voiceIdentity.recordingRule': 'Recording tips: Use your everyday mic at a natural volume.',
+            'voiceIdentity.processingLocation': 'How it works: The first 3 samples learn your voice.',
+        },
+        'zh-CN': {
+            'voiceIdentity.recordingRule': '录音贴士：用平时聊天的麦克风自然朗读。',
+            'voiceIdentity.processingLocation': '识别原理：前 3 段提取你的声音特征。',
+        },
+        ja: {
+            'voiceIdentity.recordingRule': '録音のヒント：普段のマイクで自然に読み上げてください。',
+            'voiceIdentity.processingLocation': '仕組み：最初の 3 回で声の特徴を学習します。',
+        },
+        plain: {
+            'voiceIdentity.recordingRule': 'Speak naturally without any lead colon',
+            'voiceIdentity.processingLocation': 'Processed locally on this computer',
+        },
+    };
+    let activeLocale = 'en';
+
+    function createGuideParagraph(key, initialText) {
+        let children = [{ nodeType: 3, nodeValue: initialText }];
+        return {
+            getAttribute(name) {
+                return name === 'data-i18n' ? key : null;
+            },
+            replaceChildren(...nodes) {
+                children = nodes;
+            },
+            get childNodes() {
+                return children;
+            },
+            get textContent() {
+                return children.map(node => (node.nodeType === 3 ? node.nodeValue : node.textContent)).join('');
+            },
+            set textContent(value) {
+                children = [{ nodeType: 3, nodeValue: String(value) }];
+            },
+            // Simulate i18n-i18next.js setI18nPlainText preserving <strong> while replacing the trailing text node.
+            simulateSetI18nPlainText(text) {
+                const textNode = children.find(node => node.nodeType === 3 && String(node.nodeValue || '').trim().length > 0);
+                if (children.some(node => node.nodeType === 1) && textNode) {
+                    textNode.nodeValue = text;
+                } else {
+                    children = [{ nodeType: 3, nodeValue: text }];
+                }
+            },
+        };
+    }
+
+    const ruleP = createGuideParagraph('voiceIdentity.recordingRule', locales.en['voiceIdentity.recordingRule']);
+    const procP = createGuideParagraph('voiceIdentity.processingLocation', locales.en['voiceIdentity.processingLocation']);
+    const guideDialog = createElement();
+    guideDialog.open = false;
+    guideDialog.showModal = () => { guideDialog.open = true; };
+    guideDialog.close = () => { guideDialog.open = false; };
+    const guideOpen = createElement();
+    const guideClose = createElement();
+    const guideConfirm = createElement();
+
+    const elements = new Map([
+        ['voice-identity-guide', guideDialog],
+        ['voice-identity-guide-open', guideOpen],
+        ['voice-identity-guide-close', guideClose],
+        ['voice-identity-guide-confirm', guideConfirm],
+    ]);
+    const windowListeners = new Map();
+    const docListeners = new Map();
+    const windowObj = {
+        t(key) {
+            return locales[activeLocale][key] || key;
+        },
+        addEventListener(type, fn) {
+            const list = windowListeners.get(type) || [];
+            list.push(fn);
+            windowListeners.set(type, list);
+        },
+        dispatchEvent(event) {
+            (windowListeners.get(event.type) || []).forEach(fn => fn(event));
+        },
+        setInterval() { return 1; },
+        clearInterval() {},
+        setTimeout() { return 1; },
+        clearTimeout() {},
+        requestAnimationFrame(cb) { cb(); },
+    };
+    const documentObj = {
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, createElement());
+            return elements.get(id);
+        },
+        querySelectorAll(selector) {
+            if (selector === '.voice-identity-guide-notes-body p') return [ruleP, procP];
+            return [];
+        },
+        createElement(tag) {
+            return { nodeType: 1, tagName: String(tag).toUpperCase(), className: '', textContent: '' };
+        },
+        createTextNode(value) {
+            return { nodeType: 3, nodeValue: String(value) };
+        },
+        addEventListener(type, fn) {
+            docListeners.set(type, fn);
+        },
+    };
+    vm.runInNewContext(source, {
+        window: windowObj,
+        document: documentObj,
+        navigator: {},
+        fetch: async () => jsonResponse({ has_profile: false, runtime_mode: 'enforce', autostart_csrf_token: 'tok' }),
+        Headers: MockHeaders,
+        performance: { now: () => 0 },
+        console: { log() {}, warn() {}, error() {} },
+        Uint8Array, Int16Array, ArrayBuffer, AbortController, Promise, Error, JSON, Math,
+    }, { filename: path.join(__dirname, 'js/voice_identity.js') });
+
+    docListeners.get('DOMContentLoaded')();
+    await new Promise(setImmediate);
+
+    assert.equal(ruleP.childNodes[0].tagName, 'STRONG');
+    assert.equal(ruleP.childNodes[0].textContent, 'Recording tips:');
+    assert.equal(ruleP.textContent, locales.en['voiceIdentity.recordingRule']);
+    assert.equal(procP.childNodes[0].textContent, 'How it works:');
+
+    function switchLocale(nextLocale) {
+        activeLocale = nextLocale;
+        for (const [p, key] of [[ruleP, 'voiceIdentity.recordingRule'], [procP, 'voiceIdentity.processingLocation']]) {
+            p.simulateSetI18nPlainText(locales[nextLocale][key]);
+            assert.equal(typeof p._updateLabelText, 'function');
+            p._updateLabelText();
+        }
+        windowObj.dispatchEvent({ type: 'localechange' });
+    }
+
+    switchLocale('zh-CN');
+    assert.equal(ruleP.childNodes[0].textContent, '录音贴士：');
+    assert.equal(ruleP.textContent, locales['zh-CN']['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('Recording tips:'), false);
+    assert.equal(procP.childNodes[0].textContent, '识别原理：');
+    assert.equal(procP.textContent, locales['zh-CN']['voiceIdentity.processingLocation']);
+    assert.equal(procP.textContent.includes('How it works:'), false);
+
+    switchLocale('ja');
+    assert.equal(ruleP.childNodes[0].textContent, '録音のヒント：');
+    assert.equal(ruleP.textContent, locales.ja['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('录音贴士：'), false);
+    assert.equal(procP.childNodes[0].textContent, '仕組み：');
+    assert.equal(procP.textContent, locales.ja['voiceIdentity.processingLocation']);
+    assert.equal(procP.textContent.includes('识别原理：'), false);
+
+    switchLocale('plain');
+    assert.equal(ruleP.childNodes.length, 1);
+    assert.equal(ruleP.childNodes[0].nodeType, 3);
+    assert.equal(ruleP.textContent, locales.plain['voiceIdentity.recordingRule']);
+    assert.equal(ruleP.textContent.includes('録音のヒント：'), false);
+});
+
+test('completion result moves card in DOM order, guides mic re-enable, and restores DOM order on dismiss', async () => {
+    const harness = createHarness();
+    const statusCard = createElement();
+    const profileControls = harness.elements.get('voice-identity-profile-controls');
+    const resourceCard = createElement();
+    const enrollment = harness.elements.get('voice-identity-enrollment');
+    const siblings = [statusCard, profileControls, resourceCard, enrollment];
+    const container = {
+        get lastElementChild() {
+            return siblings[siblings.length - 1] || null;
+        },
+        insertBefore(node, refNode) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            const idx = siblings.indexOf(refNode);
+            if (idx >= 0) siblings.splice(idx, 0, node);
+            else siblings.push(node);
+            return node;
+        },
+        appendChild(node) {
+            const existing = siblings.indexOf(node);
+            if (existing >= 0) siblings.splice(existing, 1);
+            siblings.push(node);
+            return node;
+        },
+    };
+    for (const node of siblings) {
+        node.parentNode = container;
+        Object.defineProperty(node, 'nextElementSibling', {
+            configurable: true,
+            get() {
+                const idx = siblings.indexOf(node);
+                return idx >= 0 ? (siblings[idx + 1] || null) : null;
+            },
+        });
+    }
+
+    await harness.initialize();
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+
+    await harness.emit('voice-identity-start');
+
+    const result = harness.elements.get('voice-identity-result');
+    const resultNext = harness.elements.get('voice-identity-result-next');
+    const resultClose = harness.elements.get('voice-identity-result-close');
+    const resultDone = harness.elements.get('voice-identity-result-done');
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+
+    assert.equal(result.hidden, false);
+    assert.deepEqual(siblings, [statusCard, enrollment, profileControls, resourceCard]);
+    assert.match(resultNext.textContent, /麦克风|microphone/i);
+    assert.equal(resultClose.classList.contains('nk-btn--primary'), true);
+    assert.equal(resultDone.classList.contains('nk-btn--secondary'), true);
+    assert.equal(profileManage.open, false);
+
+    // Dismissing completion card restores trailing DOM order, collapses enrollment panel, and reveals enrolled management view.
+    await harness.emit('voice-identity-result-done');
+    assert.equal(result.hidden, true);
+    assert.deepEqual(siblings, [statusCard, profileControls, resourceCard, enrollment]);
+    assert.equal(enrollment.hidden, true);
+    assert.equal(profileControls.hidden, false);
+    assert.equal(harness.elements.get('voice-identity-message').textContent, '');
+});
+
+test('guideReenroll auto-opens profileManage once and respects user manual collapse on subsequent renders', async () => {
+    let reenrollReady = false;
+    const readinessController = {
+        initialize: async () => {},
+        refreshResources: async () => {},
+        isPending: () => false,
+        canStart: () => true,
+        canResume: () => true,
+        canOpenInputSetup: () => true,
+        isReenrollReady: () => reenrollReady,
+        startHintKey: () => 'voiceIdentity.enrollmentReady',
+        controls: () => {},
+        teardown: () => {},
+    };
+    const harness = createHarness({
+        initialProfile: true,
+        initialRequested: true,
+        readinessController,
+    });
+    await harness.initialize();
+    const profileManage = harness.elements.get('voice-identity-profile-manage');
+    profileManage.open = false;
+
+    // Entering guideReenroll opens profileManage once.
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+
+    // User manually collapses profileManage; subsequent renders/focus refreshes must keep it closed.
+    profileManage.open = false;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, false);
+
+    // Leaving and re-entering guideReenroll allows one fresh auto-open.
+    reenrollReady = false;
+    harness.dispatch('localechange');
+    reenrollReady = true;
+    harness.dispatch('localechange');
+    assert.equal(profileManage.open, true);
+});
+
+test('wake section stays hidden when requested_enabled is true without an available profile', async () => {
+    const harness = createHarness({
+        initialProfile: false,
+        initialRequested: true,
+        initialEffectiveReason: 'profile_incompatible',
+    });
+    await harness.initialize();
+
+    assert.equal(harness.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(harness.elements.get('voice-identity-wake-section').hidden, true);
+    assert.equal(harness.elements.get('voice-identity-profile-manage').hidden, true);
+
+    const enrolled = createHarness({ initialProfile: true, initialRequested: true });
+    await enrolled.initialize();
+    assert.equal(enrolled.elements.get('voice-identity-profile-controls').hidden, false);
+    assert.equal(enrolled.elements.get('voice-identity-wake-section').hidden, false);
 });

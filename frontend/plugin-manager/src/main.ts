@@ -1,12 +1,13 @@
+import 'virtual:neko-ui-core.css'
 import './assets/main.css'
 
 import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
-import 'element-plus/theme-chalk/dark/css-vars.css'
 import App from './App.vue'
 import { initDarkMode } from './composables/useDarkMode'
+import { initNkInteractionFlash } from './motion/nkFlash'
 import { i18n, initializeLocale } from './i18n'
 import router from './router'
 import { useConnectionStore } from './stores/connection'
@@ -42,6 +43,7 @@ function initNativeDragGuard() {
 
 initNativeDragGuard()
 initScrollHoverGuard()
+initNkInteractionFlash()
 initPowerDeepLinkBridge(router)
 
 const app = createApp(App)

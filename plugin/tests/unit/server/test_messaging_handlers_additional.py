@@ -139,13 +139,13 @@ async def test_plugin_config_scope_and_payload_validation(monkeypatch: pytest.Mo
     await _invoke(plugin_config_module.handle_plugin_config_effective_get, {'from_plugin': 'p1', 'request_id': 'r3', 'profile_name': ' '}, send)
     assert send.calls[-1][3]["message"] == "Invalid profile_name"
 
-    async def _get_config(*, plugin_id: str) -> dict[str, object]:
+    def _get_config(plugin_id: str) -> dict[str, object]:
         assert plugin_id == "p1"
         return {"config": {"k": 1}}
 
     monkeypatch.setattr(
-        plugin_config_module.config_query_service,
-        "get_plugin_config",
+        plugin_config_module,
+        "load_plugin_config",
         _get_config,
     )
     await _invoke(plugin_config_module.handle_plugin_config_get, {'from_plugin': 'p1', 'request_id': 'r4'}, send)
@@ -157,46 +157,56 @@ async def test_plugin_config_scope_and_payload_validation(monkeypatch: pytest.Mo
 async def test_plugin_config_update_returns_memory_only_payload_before_persistence_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    send = _Recorder()
-    started = asyncio.Event()
+    import threading
+    from plugin.server.application.config import command_service as command_service_mod
+    from plugin.server.infrastructure.config_storage import ConfigCommitGuard
 
-    async def _stuck_update(
-        *,
+    send = _Recorder()
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+
+    def _stuck_update(
         plugin_id: str,
-        updates: object,
-        commit_guard: object,
+        updates: dict[str, object],
+        *,
+        commit_guard: ConfigCommitGuard | None = None,
     ) -> dict[str, object]:
         assert plugin_id == "p1"
         assert updates == {"feature": {"enabled": True}}
         assert commit_guard is not None
         started.set()
-        await asyncio.sleep(10)
-        return {"config": {"feature": {"enabled": True}}}
+        try:
+            release.wait(timeout=1.0)
+            return commit_guard.commit(lambda: {"config": {"feature": {"enabled": True}}})
+        finally:
+            done.set()
 
     monkeypatch.setattr(
-        plugin_config_module.config_command_service,
-        "update_plugin_config",
+        command_service_mod,
+        "infrastructure_update_plugin_config",
         _stuck_update,
     )
 
-    await asyncio.wait_for(
-        _invoke(plugin_config_module.handle_plugin_config_update, {'from_plugin': 'p1', 'request_id': 'r-timeout', 'updates': {'feature': {'enabled': True}}, 'timeout': 0.05}, send),
-        timeout=0.5,
-    )
+    try:
+        await asyncio.wait_for(
+            _invoke(plugin_config_module.handle_plugin_config_update, {'from_plugin': 'p1', 'request_id': 'r-timeout', 'updates': {'feature': {'enabled': True}}, 'timeout': 0.05}, send),
+            timeout=0.5,
+        )
+    finally:
+        release.set()
+        await asyncio.to_thread(done.wait, 1.0)
 
     assert started.is_set()
     to_plugin, request_id, result, error, timeout = send.calls[-1]
     assert to_plugin == "p1"
     assert request_id == "r-timeout"
-    assert error is None
+    assert result is None
     assert timeout == 0.05
-    assert result == {
-        "success": False,
-        "plugin_id": "p1",
-        "config": {"feature": {"enabled": True}},
-        "requires_reload": False,
-        "persisted": False,
-        "message": "Config persistence timed out; update is applied in plugin memory only",
+    assert error == {
+        "code": "PERSISTENCE_TIMEOUT",
+        "message": "Config persistence timed out; update was not applied",
+        "details": None,
     }
 
 
@@ -205,13 +215,15 @@ async def test_plugin_config_update_returns_memory_only_payload_before_persisten
 async def test_plugin_config_replace_uses_replace_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from plugin.server.application.config import command_service as command_service_mod
+
     send = _Recorder()
 
-    async def _replace(
-        *,
+    def _replace(
         plugin_id: str,
-        config: object,
-        commit_guard: object,
+        config: dict[str, object],
+        *,
+        commit_guard: object = None,
     ) -> dict[str, object]:
         assert plugin_id == "p1"
         assert config == {"replacement": {"enabled": True}}
@@ -219,14 +231,26 @@ async def test_plugin_config_replace_uses_replace_command(
         return {"config": config}
 
     monkeypatch.setattr(
-        plugin_config_module.config_command_service,
-        "replace_plugin_config",
+        command_service_mod,
+        "infrastructure_replace_plugin_config",
         _replace,
+    )
+    monkeypatch.setattr(
+        plugin_config_module,
+        "resolve_plugin_config",
+        lambda _plugin_id, **_kwargs: {
+            "effective_config": {"replacement": {"enabled": True}},
+        },
     )
 
     await _invoke(plugin_config_module.handle_plugin_config_replace, {'from_plugin': 'p1', 'request_id': 'r-replace', 'config': {'replacement': {'enabled': True}}}, send)
 
-    assert send.calls[-1][2] == {"config": {"replacement": {"enabled": True}}}
+    res = send.calls[-1][2]
+    assert isinstance(res, dict)
+    assert res["config"] == {"replacement": {"enabled": True}}
+    assert res["full_config"] == {"replacement": {"enabled": True}}
+    assert isinstance(res["config_fingerprint"], str) and res["config_fingerprint"].startswith("sha256:")
+    assert res["fingerprint"] == res["config_fingerprint"]
     assert send.calls[-1][3] is None
 
 
@@ -258,21 +282,31 @@ async def test_plugin_config_profile_write_handlers_enforce_scope_and_delegate(
     )
     assert send.calls[-1][3]["code"] == "PERMISSION_DENIED"
 
-    async def _upsert(**kwargs: object) -> dict[str, object]:
+    from plugin.server.application.config import command_service as command_service_mod
+
+    def _upsert(**kwargs: object) -> dict[str, object]:
         assert kwargs.get("commit_guard") is not None
         return {"upserted": {k: v for k, v in kwargs.items() if k != "commit_guard"}}
 
-    async def _delete(**kwargs: object) -> dict[str, object]:
+    def _delete(**kwargs: object) -> dict[str, object]:
         assert kwargs.get("commit_guard") is not None
         return {"removed": True, "profile": kwargs["profile_name"]}
 
-    async def _activate(**kwargs: object) -> dict[str, object]:
+    def _activate(**kwargs: object) -> dict[str, object]:
         assert kwargs.get("commit_guard") is not None
         return {"config_profiles": {"active": kwargs["profile_name"]}}
 
-    monkeypatch.setattr(plugin_config_module.config_command_service, "upsert_plugin_profile_config", _upsert)
-    monkeypatch.setattr(plugin_config_module.config_command_service, "delete_plugin_profile_config", _delete)
-    monkeypatch.setattr(plugin_config_module.config_command_service, "set_plugin_active_profile", _activate)
+    monkeypatch.setattr(command_service_mod, "infrastructure_upsert_profile_config", _upsert)
+    monkeypatch.setattr(command_service_mod, "infrastructure_delete_profile_config", _delete)
+    monkeypatch.setattr(command_service_mod, "infrastructure_set_active_profile", _activate)
+    monkeypatch.setattr(
+        plugin_config_module,
+        "resolve_plugin_config",
+        lambda _plugin_id, **_kwargs: {
+            "effective_config": {"k": 1},
+            "config_fingerprint": "sha256:resolved",
+        },
+    )
 
     await _invoke(
         plugin_config_module.handle_plugin_config_profile_upsert,
@@ -285,6 +319,8 @@ async def test_plugin_config_profile_write_handlers_enforce_scope_and_delegate(
         "config": {"k": 1},
         "make_active": True,
     }
+    assert send.calls[-1][2]["full_config"] == {"k": 1}
+    assert send.calls[-1][2]["config_fingerprint"] == "sha256:resolved"
 
     await _invoke(
         plugin_config_module.handle_plugin_config_profile_delete,
@@ -298,7 +334,9 @@ async def test_plugin_config_profile_write_handlers_enforce_scope_and_delegate(
         {"from_plugin": "p1", "request_id": "r6", "profile_name": "home"},
         send,
     )
-    assert send.calls[-1][2] == {"config_profiles": {"active": "home"}}
+    assert send.calls[-1][2]["config_profiles"] == {"active": "home"}
+    assert send.calls[-1][2]["full_config"] == {"k": 1}
+    assert send.calls[-1][2]["config_fingerprint"] == "sha256:resolved"
 
 
 @pytest.mark.plugin_unit
@@ -328,34 +366,48 @@ async def test_plugin_config_profile_handlers_reject_path_traversal_names(
 async def test_plugin_config_profile_handlers_cancel_on_deadline_and_return_persistence_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import threading
     import time
+    from plugin.server.application.config import command_service as command_service_mod
+    from plugin.server.infrastructure.config_storage import ConfigCommitGuard
 
     send = _Recorder()
+    release = threading.Event()
+    done = threading.Event()
 
-    async def _stuck_profile_op(**kwargs: object) -> dict[str, object]:
+    def _stuck_profile_op(**kwargs: object) -> dict[str, object]:
         commit_guard = kwargs["commit_guard"]
-        assert commit_guard is not None
-        await asyncio.sleep(10)
-        return {}
+        assert isinstance(commit_guard, ConfigCommitGuard)
+        try:
+            release.wait(timeout=1.0)
+            return commit_guard.commit(lambda: {})
+        finally:
+            done.set()
 
-    monkeypatch.setattr(plugin_config_module.config_command_service, "upsert_plugin_profile_config", _stuck_profile_op)
-    monkeypatch.setattr(plugin_config_module.config_command_service, "delete_plugin_profile_config", _stuck_profile_op)
-    monkeypatch.setattr(plugin_config_module.config_command_service, "set_plugin_active_profile", _stuck_profile_op)
+    monkeypatch.setattr(command_service_mod, "infrastructure_upsert_profile_config", _stuck_profile_op)
+    monkeypatch.setattr(command_service_mod, "infrastructure_delete_profile_config", _stuck_profile_op)
+    monkeypatch.setattr(command_service_mod, "infrastructure_set_active_profile", _stuck_profile_op)
 
     for req_id, handler, extra in (
         ("r-t1", plugin_config_module.handle_plugin_config_profile_upsert, {"config": {"k": 1}}),
         ("r-t2", plugin_config_module.handle_plugin_config_profile_delete, {}),
         ("r-t3", plugin_config_module.handle_plugin_config_profile_activate, {}),
     ):
-        await _invoke(
-            handler,
-            {
-                "from_plugin": "p1",
-                "request_id": req_id,
-                "profile_name": "work",
-                "_request_deadline_monotonic": time.monotonic() + 0.05,
-                **extra,
-            },
-            send,
-        )
-        assert send.calls[-1][3]["code"] == "PERSISTENCE_TIMEOUT"
+        release.clear()
+        done.clear()
+        try:
+            await _invoke(
+                handler,
+                {
+                    "from_plugin": "p1",
+                    "request_id": req_id,
+                    "profile_name": "work",
+                    "_request_deadline_monotonic": time.monotonic() + 0.05,
+                    **extra,
+                },
+                send,
+            )
+            assert send.calls[-1][3]["code"] == "PERSISTENCE_TIMEOUT"
+        finally:
+            release.set()
+            await asyncio.to_thread(done.wait, 1.0)

@@ -20,11 +20,14 @@
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
     <!-- 「星辉」设计变量和通用组件（开关、滑块、按钮）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
+    <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
+    <link rel="stylesheet" href="/static/css/chat-yarn-ball.css?v={{ react_chat_asset_version }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/libs/APlayer.min.css?v={{ static_asset_version }}">
     <script src="/static/libs/APlayer.min.js?v={{ static_asset_version }}"></script>
@@ -241,10 +244,8 @@
             position: relative !important;
             z-index: 15 !important;
         }
-        /* 输入框描边加粗 */
-        .composer-input-shell {
-            border: 1.5px solid rgba(127, 144, 170, 0.25) !important;
-        }
+        /* 输入框描边：full 形态的输入框外壳已换成晴窗 / 星辉（react-neko-chat styles.css 里
+           footer.composer-panel.chat-surface-mode-full 那一节），描边由那里的变量决定，这里不再用 !important 压一条日间灰蓝的边。 */
         /* placeholder 样式：淡色小字 */
         .composer-input::placeholder {
             color: var(--nts-input-placeholder, rgba(102, 117, 141, 0.5)) !important;
@@ -449,7 +450,7 @@
         }
     </style>
 </head>
-<body class="electron-chat-window subtitle-web-host"
+<body class="electron-chat-window subtitle-web-host nk-dialogs"
       data-chat-host-kind="{{ initial_chat_host_kind|default('compact', true) }}"
       data-initial-chat-surface-mode="{{ initial_chat_surface_mode|default('compact', true) }}">
 
@@ -706,6 +707,7 @@
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-plugin-views.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
@@ -728,11 +730,14 @@
          在 app-react-chat-window 之前加载，与 index.html 同序。 -->
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
+    <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
+    <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/geometry-and-messages.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimize-and-idle-dock.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/minimized-yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-view.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
@@ -767,7 +772,9 @@
         var wrap = document.getElementById('chat-content-wrapper');
         var tia = document.getElementById('text-input-area');
         var rh  = document.getElementById('neko-resize-handle');
-        if (!box) return;
+        var hasVisibleLegacyBox = !!(
+            box && (typeof window.getComputedStyle !== 'function' || window.getComputedStyle(box).display !== 'none')
+        );
 
         // BALL: 折叠态毛线球窗口总尺寸（CSS .minimized 51px 内容 + 32px Electron 窗口边框/透明余量）
         var BALL = 83;
@@ -855,11 +862,11 @@
             return wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 60;
         }
         function scrollToBottom(instant) {
-            if (!wrap || !wasNearBottom) return;
+            if (!hasVisibleLegacyBox || !wrap || !wasNearBottom) return;
             wrap.scrollTo({ top: wrap.scrollHeight, behavior: instant ? 'instant' : 'smooth' });
             wasNearBottom = true;
         }
-        if (wrap) {
+        if (hasVisibleLegacyBox && wrap) {
             wrap.addEventListener('scroll', function() {
                 wasNearBottom = isNearBottom();
             });
@@ -1005,18 +1012,20 @@
         var _ballSX = 0, _ballSY = 0;
         var CLICK_THRESH = 5;
 
-        box.addEventListener('mousedown', function(e) {
-            if (!collapsed || animating) return;
-            e.preventDefault();
-            _ballDragging = true;
-            _ballMoved = false;
-            _ballSX = e.screenX;
-            _ballSY = e.screenY;
-            // 拖拽期间禁用呼吸动画等昂贵效果，大幅减少透明窗口 setBounds 的重绘开销
-            box.classList.add('dragging');
-            // 将 mousedown 时刻的精确 screen 坐标传给主进程，消除 IPC 延迟偏差
-            W.dragStart(e.screenX, e.screenY);
-        });
+        if (box) {
+            box.addEventListener('mousedown', function(e) {
+                if (!collapsed || animating) return;
+                e.preventDefault();
+                _ballDragging = true;
+                _ballMoved = false;
+                _ballSX = e.screenX;
+                _ballSY = e.screenY;
+                // 拖拽期间禁用呼吸动画等昂贵效果，大幅减少透明窗口 setBounds 的重绘开销
+                box.classList.add('dragging');
+                // 将 mousedown 时刻的精确 screen 坐标传给主进程，消除 IPC 延迟偏差
+                W.dragStart(e.screenX, e.screenY);
+            });
+        }
 
         document.addEventListener('mousemove', function(e) {
             if (!_ballDragging) return;
@@ -1032,7 +1041,7 @@
         document.addEventListener('mouseup', function() {
             if (!_ballDragging) return;
             _ballDragging = false;
-            box.classList.remove('dragging');
+            if (box) box.classList.remove('dragging');
             W.dragStop();
             if (!_ballMoved && collapsed && !animating) {
                 expandChat();
@@ -1047,6 +1056,11 @@
             W.getBounds().then(function(b) {
                 if (!b) { animating = false; return; }
                 savedWH = { w: b.width, h: b.height };
+
+                if (!box) {
+                    doCollapse(b);
+                    return;
+                }
 
                 // 启动缩小 + 淡出动画
                 box.classList.add('neko-collapsing');
@@ -1072,8 +1086,8 @@
             collapsed = true;
 
             // 隐藏内容区
-            hdr.style.display = 'none';
-            wrap.style.display = 'none';
+            if (hdr) hdr.style.display = 'none';
+            if (wrap) wrap.style.display = 'none';
             if (tia) tia.style.display = 'none';
             if (rh) rh.style.display = 'none';
 
@@ -1093,8 +1107,10 @@
                     if (shown) return;
                     shown = true;
                     window.removeEventListener('resize', showBall);
-                    box.classList.remove('neko-collapsing');
-                    box.classList.add('minimized');
+                    if (box) {
+                        box.classList.remove('neko-collapsing');
+                        box.classList.add('minimized');
+                    }
                     animating = false;
                 };
                 window.addEventListener('resize', showBall);
@@ -1133,13 +1149,19 @@
 
                         collapsed = false;
 
+                        if (hdr) hdr.style.display = '';
+                        if (wrap) wrap.style.display = '';
+                        if (tia) tia.style.display = '';
+                        if (rh) rh.style.display = '';
+
+                        if (!box) {
+                            finishExpand();
+                            return;
+                        }
+
                         // 移除 minimized，设置展开起始态（缩小 + 透明）
                         box.classList.remove('minimized');
                         box.classList.add('neko-expand-start');
-                        hdr.style.display = '';
-                        wrap.style.display = '';
-                        if (tia) tia.style.display = '';
-                        if (rh) rh.style.display = '';
 
                         // 强制 reflow 提交起始态，再切换到展开动画
                         void box.offsetHeight;
@@ -1165,7 +1187,7 @@
         }
 
         function finishExpand() {
-            box.classList.remove('neko-expanding');
+            if (box) box.classList.remove('neko-expanding');
             animating = false;
             scrollToBottom(false);
         }

@@ -1823,6 +1823,9 @@ class LifecycleMixin:
             user_language_provider=lambda: self.user_language,
             on_tool_call=None,
             tool_definitions=tool_definitions,
+            # Other replies keep the default 3 rounds. One that captured the
+            # screen: recall, overview, selected window, crop, verification.
+            screen_tool_iterations=6,
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
@@ -3390,6 +3393,8 @@ class LifecycleMixin:
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                 lanlan_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
+                # The announcement and passive context are separate provider writes.
+                plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
             if not selected:

@@ -62,7 +62,7 @@ async function setup(page: Page) {
   )
 }
 
-test('registered artwork keeps the original hit boxes, shows distinct work actions, and retains SVG fallback', async ({
+test('registered artwork keeps the original hit boxes, shows distinct work actions, and uses independent formal-art fallback', async ({
   page,
 }) => {
   await setup(page)
@@ -111,7 +111,7 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     const figure = page.locator(`[data-cat="${role}"] .figure`)
     const size = await figure.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
     expect(size).toEqual({ width: role === 'boss' ? 54 : 42, height: role === 'boss' ? 54 : 42 })
-    for (const selector of ['.body-motion', '.visual-stack', '[data-layer="base"]']) {
+    for (const selector of ['.visual-stack']) {
       const innerSize = await figure
         .locator(selector)
         .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
@@ -123,6 +123,14 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     })
     expect(rendered.width).toBeGreaterThan(0)
     expect(rendered.height).toBeGreaterThan(0)
+    // Cat buttons must stack figure + tag tightly without inline baseline descender
+    // whitespace, which otherwise shrinks clearance below the leader's inline bubble.
+    const catSlack = await page.locator(`[data-cat="${role}"]`).evaluate((cat) => {
+      const figureBox = cat.querySelector('.figure')!.getBoundingClientRect()
+      const tagBox = cat.querySelector('.tag')!.getBoundingClientRect()
+      return cat.getBoundingClientRect().height - (figureBox.height + tagBox.height)
+    })
+    expect(catSlack).toBeLessThanOrEqual(2)
     expect(
       await figure
         .locator('.visual-stack')
@@ -143,7 +151,27 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     )
     .toBe('none')
   await page.locator('[data-cat="worker"] img').first().dispatchEvent('error')
-  await expect(page.locator('[data-cat="worker"] svg.cat-svg')).toBeVisible()
+  await expect(page.locator('[data-cat="worker"] [data-fallback="formal"]')).toBeVisible()
+  for (const [id, size] of [['boss', 54], ['scout', 42]] as const) {
+    const cat = page.locator(`[data-cat="${id}"]`)
+    const before = await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))
+    await cat.locator('img').first().dispatchEvent('error')
+    const fallback = cat.locator('[data-fallback="formal"]')
+    await expect(fallback).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+    expect(await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))).toEqual(before)
+    await fallback.locator('img').dispatchEvent('error')
+    await expect(fallback.locator('.silhouette')).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+  }
 })
 
 test('questions start as labels, expand one across territories, close with Escape, and use the real answer endpoint', async ({
@@ -411,7 +439,7 @@ test('an open reply survives later obstruction without replacing it with a dialo
     await route.fulfill({
       json: {
         success: true,
-        positions: { one: { x: 50, y: 85 }, a: { x: 20, y: 20 }, b: { x: 80, y: 20 } },
+        positions: { one: { x: 50, y: 65 }, a: { x: 20, y: 20 }, b: { x: 80, y: 20 } },
       },
     })
   })
@@ -424,11 +452,11 @@ test('an open reply survives later obstruction without replacing it with a dialo
   releaseLayout()
   await expect
     .poll(() => page.locator('[data-cat="one"]').evaluate((el: HTMLElement) => el.style.top))
-    .toBe('85%')
+    .toBe('65%')
   await expect(input).toHaveValue('Keep this unfinished reply')
   await waitForPlacementSample(page)
   const before = await relativeCardRect(page, 'one')
-  await moveFamiliars(page, { a: { x: 0.5, y: 0.5 }, b: { x: 0.5, y: 0.85 } })
+  await moveFamiliars(page, { a: { x: 0.5, y: 0.35 }, b: { x: 0.5, y: 0.85 } })
   await expect.poll(() => availableCardSpot(page, 'one')).toBeNull()
   await waitForPlacementSample(page)
   expect(await relativeCardRect(page, 'one')).toEqual(before)

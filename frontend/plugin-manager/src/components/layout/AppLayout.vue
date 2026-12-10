@@ -1,10 +1,16 @@
 <template>
-  <div class="app-root">
+  <div
+    class="app-root"
+    :class="{
+      'app-root--sidebar-collapsed': sidebarCollapsed,
+      'app-root--focused': workspaceFocused,
+    }"
+  >
     <component :is="displayDialogComponent" v-if="displayDialogComponent" />
-    <div class="window-titlebar">
+    <header class="window-titlebar nk-titlebar nk-streak-enter">
       <div class="titlebar-left">
-        <img src="@/assets/paw.png" alt="" class="titlebar-paw" draggable="false" />
-        <span class="titlebar-text">{{ t('app.titleSuffix') }}</span>
+        <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
+        <span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span>
       </div>
       <div class="titlebar-actions">
         <Header />
@@ -12,7 +18,7 @@
           <button
             v-if="pinAvailable"
             class="titlebar-control titlebar-control--pin"
-            :class="{ 'is-pinned': isPinned }"
+            :class="['nk-winbtn', { 'is-pinned': isPinned }]"
             type="button"
             :title="pinLabel"
             :aria-label="pinLabel"
@@ -20,10 +26,13 @@
             :disabled="pinPending"
             @click="togglePin"
           >
-            <span class="titlebar-pin-icon" aria-hidden="true"></span>
+            <svg class="titlebar-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M8 3h8l-1 6 3 4H6l3-4-1-6Z"/>
+              <path d="M12 13v8"/>
+            </svg>
           </button>
           <button
-            class="titlebar-control"
+            class="titlebar-control nk-winbtn"
             type="button"
             :title="t('common.minimize')"
             :aria-label="t('common.minimize')"
@@ -32,7 +41,7 @@
             <span class="titlebar-minimize-icon" aria-hidden="true"></span>
           </button>
           <button
-            class="titlebar-control"
+            class="titlebar-control nk-winbtn"
             type="button"
             :title="maximizeLabel"
             :aria-label="maximizeLabel"
@@ -41,19 +50,19 @@
             <span class="titlebar-maximize-icon" :class="{ 'is-restored': isMaximized }" aria-hidden="true"></span>
           </button>
           <button
-            class="titlebar-control titlebar-control--close"
+            class="titlebar-control titlebar-control--close nk-winbtn nk-winbtn--close"
             type="button"
             :title="t('common.close')"
             :aria-label="t('common.close')"
             @click="closeWindow"
           >
-            <svg class="titlebar-close-icon" viewBox="0 0 10 10" fill="none" aria-hidden="true" focusable="false">
-              <path d="M1 1L9 9M9 1L1 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <svg class="titlebar-close-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">
+              <path d="M1.5 1.5L10.5 10.5M10.5 1.5L1.5 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
             </svg>
           </button>
         </div>
       </div>
-    </div>
+    </header>
 
     <div class="app-shell" :class="{ 'app-shell--focused': workspaceFocused }">
       <aside
@@ -65,8 +74,8 @@
       </aside>
 
       <div class="app-body">
-        <div v-if="connectionStore.disconnected" class="connection-banner">
-          <div class="connection-banner__inner">
+        <div v-if="connectionStore.disconnected" class="connection-banner" role="alert">
+          <div class="connection-banner__inner nk-accent-card nk-accent-card--danger">
             {{ t('common.disconnected') }}
           </div>
         </div>
@@ -97,6 +106,7 @@ import Header from './Header.vue'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
 import { useConnectionStore } from '@/stores/connection'
+import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
@@ -133,7 +143,7 @@ const PluginUpdateFloatWindow = defineAsyncComponent(
 )
 const updateFloatWindowLoaded = ref(false)
 let stopUpdatePopupWatch: WatchStopHandle | null = null
-let updateCheckTimer: number | null = null
+let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
 let updateCheckDisposed = false
 
 async function startUpdateCheck(): Promise<void> {
@@ -156,51 +166,38 @@ const pinAvailable = ref(false)
 const isPinned = ref(false)
 const pinPending = ref(false)
 let pinRequestGeneration = 0
-let pinRetryTimer: number | null = null
+let pinRetryTimer: ReturnType<typeof setTimeout> | null = null
 let pinDisposed = false
+let stopBootPaletteWait: (() => void) | null = null
+const getWindowControl = () => window.nekoWindowControl
+const isStalePinGeneration = (generation: number) => pinDisposed || generation !== pinRequestGeneration
 const pinLabel = computed(() => isPinned.value ? t('common.unpinWindow') : t('common.pinWindow'))
 const maximizeLabel = computed(() => isMaximized.value ? t('common.restore') : t('common.maximize'))
 
-function getWindowControlApi() {
-  return window.nekoWindowControl
-}
-
 async function refreshMaximizeState() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.isMaximized !== 'function') return
-  try {
-    isMaximized.value = !!(await api.isMaximized())
-  } catch {
-    // 非桌面窗口环境下忽略状态查询失败
-  }
+  const api = getWindowControl()
+  if (typeof api?.isMaximized !== 'function') return
+  try { isMaximized.value = !!(await api.isMaximized()) } catch {}
 }
 
 function applyPinState(state: NekoWindowControlResult | null | undefined) {
-  if (!state) {
-    pinAvailable.value = false
-    isPinned.value = false
-    return
-  }
+  if (!state) { pinAvailable.value = isPinned.value = false; return }
   pinAvailable.value = !!state.available
   isPinned.value = !!state.pinned
 }
 
 function clearPinStateRetry() {
   if (pinRetryTimer === null) return
-  window.clearTimeout(pinRetryTimer)
+  clearTimeout(pinRetryTimer)
   pinRetryTimer = null
 }
 
 function schedulePinStateRetry(generation: number, retryIndex: number) {
-  if (
-    pinDisposed
-    || generation !== pinRequestGeneration
-    || retryIndex >= PIN_STATE_RETRY_DELAYS_MS.length
-  ) return
+  if (isStalePinGeneration(generation) || retryIndex >= PIN_STATE_RETRY_DELAYS_MS.length) return
   clearPinStateRetry()
-  pinRetryTimer = window.setTimeout(() => {
+  pinRetryTimer = setTimeout(() => {
     pinRetryTimer = null
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     void refreshPinState({ generation, retryIndex: retryIndex + 1 })
   }, PIN_STATE_RETRY_DELAYS_MS[retryIndex])
 }
@@ -215,28 +212,27 @@ async function refreshPinState(retryContext?: { generation: number; retryIndex: 
   if (!isRetry) clearPinStateRetry()
   const generation = isRetry ? retryContext.generation : ++pinRequestGeneration
   const retryIndex = isRetry ? retryContext.retryIndex : 0
-  const api = getWindowControlApi()
-  if (!api || typeof api.getPinState !== 'function') {
+  const api = getWindowControl()
+  if (!api?.getPinState) {
     if (generation === pinRequestGeneration) applyPinState(null)
     schedulePinStateRetry(generation, retryIndex)
     return
   }
   try {
     const state = await api.getPinState()
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     applyPinState(state)
-    if (!state || !state.available) schedulePinStateRetry(generation, retryIndex)
+    if (!state?.available) schedulePinStateRetry(generation, retryIndex)
   } catch {
-    if (pinDisposed || generation !== pinRequestGeneration) return
+    if (isStalePinGeneration(generation)) return
     applyPinState(null)
     schedulePinStateRetry(generation, retryIndex)
   }
 }
 
 async function togglePin() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.togglePin !== 'function') return
-  if (pinPending.value) return
+  const api = getWindowControl()
+  if (!api?.togglePin || pinPending.value) return
   clearPinStateRetry()
   pinPending.value = true
   const generation = ++pinRequestGeneration
@@ -253,32 +249,22 @@ async function togglePin() {
 }
 
 async function minimizeWindow() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.minimize !== 'function') return
   try {
-    await api.minimize()
-  } catch {
-    // 非桌面窗口环境下忽略最小化失败
-  }
+    await getWindowControl()?.minimize?.()
+  } catch {}
 }
 
 async function toggleMaximize() {
-  const api = getWindowControlApi()
-  if (!api || typeof api.maximize !== 'function') return
+  const api = getWindowControl()
+  if (!api?.maximize) return
   try {
     const result = await api.maximize()
-    if (result && result.ok && typeof result.isMaximized === 'boolean') {
+    if (result?.ok && typeof result.isMaximized === 'boolean') {
       isMaximized.value = result.isMaximized
       return
     }
     await refreshMaximizeState()
-  } catch {
-    // 非桌面窗口环境下忽略最大化失败
-  }
-}
-
-function handleWindowResize() {
-  void refreshMaximizeState()
+  } catch {}
 }
 
 function handleWindowFocus() {
@@ -286,18 +272,19 @@ function handleWindowFocus() {
 }
 
 function closeWindow() {
-  window.close()
+  close()
 }
 
+const removeBootShell = () => document.getElementById(PLUGIN_MANAGER_BOOT_SHELL_ID)?.remove()
 onMounted(() => {
-  document.getElementById(PLUGIN_MANAGER_BOOT_SHELL_ID)?.remove()
+  stopBootPaletteWait = waitForPendingPaletteBoot(removeBootShell)
   void refreshPinState()
   void refreshMaximizeState()
-  window.addEventListener('resize', handleWindowResize)
-  window.addEventListener('focus', handleWindowFocus)
+  addEventListener('resize', refreshMaximizeState)
+  addEventListener('focus', handleWindowFocus)
   // Once per panel window; silent on failure and hidden when nothing is
   // outdated, so it can never block the panel from being used.
-  updateCheckTimer = window.setTimeout(() => {
+  updateCheckTimer = setTimeout(() => {
     updateCheckTimer = null
     startUpdateCheck().catch((err: unknown) => {
       console.warn('[plugin-updates] boot check could not start', err)
@@ -306,304 +293,72 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopBootPaletteWait?.()
+  stopBootPaletteWait = null
+  removeBootShell()
   pinDisposed = true
   pinRequestGeneration += 1
   clearPinStateRetry()
   pinPending.value = false
-  window.removeEventListener('resize', handleWindowResize)
-  window.removeEventListener('focus', handleWindowFocus)
+  removeEventListener('resize', refreshMaximizeState)
+  removeEventListener('focus', handleWindowFocus)
   updateCheckDisposed = true
-  if (updateCheckTimer !== null) window.clearTimeout(updateCheckTimer)
+  if (updateCheckTimer !== null) clearTimeout(updateCheckTimer)
   stopUpdatePopupWatch?.()
 })
 </script>
 
 <style scoped>
-.app-root {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
+.app-root { position: relative; height: 100vh; display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: var(--header-height) minmax(0, 1fr); overflow: hidden; isolation: isolate; background: var(--nk-glass-ice); color: var(--nk-ink); }
+.app-root::before { content: ""; position: relative; grid-column: 1; grid-row: 1 / -1; z-index: -1; pointer-events: none; background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal; box-shadow: 1px 0 0 var(--nk-nav-edge); }
+.app-root::after { content: ""; position: relative; grid-column: 2; grid-row: 1 / -1; z-index: -1; pointer-events: none; background: linear-gradient(90deg, var(--nk-nav-shade), transparent) left / 16px 100% no-repeat, var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); --nk-breathe-lo: calc(var(--nk-refract-opacity, 0) * var(--nk-breathe-depth, .3)); --nk-breathe-hi: var(--nk-refract-opacity, 0); animation-name: var(--nk-glass-breathe, none); animation-duration: var(--nk-t-breathe, 4s); animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate-reverse; }
+.app-root--focused { grid-template-columns: 0 minmax(0, 1fr); }
+.app-root--focused::before { display: none; }
+.app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
-/* Shared surfaces keep the titlebar consistent with the panel theme. */
-.window-titlebar {
-  padding: 0 6px 0 12px;
-  height: 38px;
-  min-height: 38px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  -webkit-app-region: drag;
-  user-select: none;
-  z-index: 9999;
-  background: linear-gradient(135deg,
-    color-mix(in srgb, var(--surface-inset) 94%, var(--el-color-primary)),
-    var(--surface-card)
-  );
-  border-bottom: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
-}
+.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
+.titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
+.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
+.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
+.app-root--focused .titlebar-star { color: var(--nk-icon); }
+.titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
+.titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
+.titlebar-controls { display: flex; align-items: center; gap: 6px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
+.titlebar-controls::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 14px; transform: translateY(-50%); background: var(--nk-line); }
+.titlebar-control { -webkit-app-region: no-drag; position: relative; }
+.titlebar-control:disabled { opacity: .45; pointer-events: none; }
+.titlebar-control--pin.is-pinned { background: var(--nk-primary-soft); color: var(--nk-primary-ink-base); }
+.titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-primary-ink-base); }
 
-.titlebar-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-right: 12px;
-}
+@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg) translateY(-1px); } }
+.titlebar-pin-icon { display: block; width: 16px; height: 16px; transform: rotate(-40deg); transform-origin: 50% 68%; transition: transform var(--nk-t-base) var(--nk-ease); }
+.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg) translateY(-1px); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
+.titlebar-minimize-icon { width: 13px; height: 1.5px; border-radius: var(--nk-r-pill); background: currentColor; }
+.titlebar-maximize-icon { position: relative; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 2.5px; }
+.titlebar-maximize-icon.is-restored { width: 10px; height: 10px; transform: translate(1.5px, 1.5px); }
+.titlebar-maximize-icon.is-restored::before { content: ""; position: absolute; left: -4.5px; top: -4.5px; width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2.5px; }
+.titlebar-close-icon { width: 12px; height: 12px; }
 
-.titlebar-paw {
-  width: 20px;
-  height: 16px;
-  object-fit: contain;
-  flex-shrink: 0;
-  filter: brightness(0);
-  opacity: 0.4;
-}
-
-.titlebar-text {
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--el-text-color-primary);
-  letter-spacing: 0.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.titlebar-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-  -webkit-app-region: no-drag;
-}
-
-.titlebar-controls {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-left: 12px;
-  border-left: 1px solid var(--surface-border);
-  -webkit-app-region: no-drag;
-}
-
-.titlebar-control {
-  -webkit-app-region: no-drag;
-  background: transparent;
-  border: none;
-  color: var(--el-text-color-regular);
-  cursor: pointer;
-  width: 30px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  transition:
-    background 0.18s ease,
-    color 0.18s ease,
-    box-shadow 0.18s ease;
-}
-
-.titlebar-control:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 10%, var(--surface-card));
-  color: var(--el-color-primary);
-}
-
-.titlebar-control:active {
-  background: color-mix(in srgb, var(--el-color-primary) 16%, var(--surface-card));
-}
-
-.titlebar-control--close:hover {
-  background: color-mix(in srgb, var(--el-color-danger) 10%, var(--surface-card));
-  color: var(--el-color-danger);
-}
-
-.titlebar-control--pin {
-  color: var(--el-text-color-regular);
-}
-
-.titlebar-control--pin.is-pinned {
-  background: color-mix(in srgb, var(--el-color-primary) 12%, var(--surface-card));
-  color: var(--el-color-primary);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 28%, var(--surface-border));
-}
-
-.titlebar-control--pin.is-pinned:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 18%, var(--surface-card));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 40%, var(--surface-border));
-}
-
-.titlebar-control:focus-visible {
-  outline: 2px solid var(--el-color-primary);
-  outline-offset: 2px;
-}
-
-.titlebar-pin-icon {
-  position: relative;
-  display: block;
-  width: 16px;
-  height: 16px;
-  background-color: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23000'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M8%203h8l-1%206%203%204H6l3-4-1-6Z'%2F%3E%3Cpath%20d='M12%2013v8'%2F%3E%3C%2Fsvg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke='%23000'%20stroke-width='1.8'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cpath%20d='M8%203h8l-1%206%203%204H6l3-4-1-6Z'%2F%3E%3Cpath%20d='M12%2013v8'%2F%3E%3C%2Fsvg%3E") center / contain no-repeat;
-  transform: rotate(-40deg);
-  transform-origin: 50% 68%;
-  filter: drop-shadow(0 1px 1px rgba(15, 58, 82, 0.2));
-  transition:
-    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.2s ease;
-}
-
-@keyframes neko-plugin-pin-lock {
-  0% {
-    transform: rotate(-40deg) translateY(0) scale(0.96);
-  }
-  68% {
-    transform: rotate(5deg) translateY(-1px) scale(1.06);
-  }
-  100% {
-    transform: rotate(0deg) translateY(-1px) scale(1);
-  }
-}
-
-.titlebar-control--pin.is-pinned .titlebar-pin-icon {
-  transform: rotate(0deg) translateY(-1px);
-  filter: drop-shadow(0 2px 2px rgba(15, 58, 82, 0.26));
-  animation: neko-plugin-pin-lock 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .titlebar-pin-icon {
-    transition: none;
-  }
-
-  .titlebar-control--pin.is-pinned .titlebar-pin-icon {
-    animation: none;
-  }
-}
-
-.titlebar-minimize-icon {
-  width: 12px;
-  height: 1.5px;
-  border-radius: 999px;
-  background: currentColor;
-  transform: translateY(4px);
-}
-
-.titlebar-maximize-icon {
-  position: relative;
-  width: 11px;
-  height: 11px;
-  border: 1.5px solid currentColor;
-  border-radius: 2px;
-}
-
-.titlebar-maximize-icon.is-restored {
-  transform: translate(1.5px, 1.5px);
-}
-
-.titlebar-maximize-icon.is-restored::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: -4px;
-  width: 11px;
-  height: 11px;
-  border: 1.5px solid currentColor;
-  border-radius: 2px;
-}
-
-.titlebar-close-icon {
-  width: 10px;
-  height: 10px;
-}
-
-/* 主体布局 */
-.app-shell {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-  overflow: hidden;
-  gap: var(--shell-spacing);
-  padding: var(--shell-spacing);
-  background: var(--surface-page);
-}
-
-.app-sidebar {
-  position: relative;
-  z-index: 901;
-  width: var(--sidebar-width);
-  flex-shrink: 0;
-  min-height: 0;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius-card);
-  background: var(--surface-workspace);
-  box-shadow: var(--surface-shadow);
-  transition: width var(--motion-duration-normal) var(--motion-ease-standard);
-}
-
+.app-shell { display: contents; }
+.app-sidebar { grid-column: 1; grid-row: 2; position: relative; z-index: 10; width: var(--sidebar-width); min-height: 0; transition: width var(--nk-t-base) var(--nk-ease); --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); }
 .app-sidebar--collapsed { width: var(--sidebar-collapsed-width); }
-
-.app-shell--focused {
-  gap: 0;
-  padding: 0;
-}
-
-.app-body {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border-radius: var(--radius-card);
-  background: var(--surface-workspace);
-}
-
-.update-float-anchor {
-  position: relative;
-  z-index: 900;
-  flex-shrink: 0;
-}
-
-.app-main {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  /* Reading pages scroll here. Fill workbenches own their inner scrolling;
-     their page-level minimum height keeps controls reachable in short windows. */
-  overflow-y: auto;
-}
-
-/* 连接状态提示 */
-.connection-banner {
-  flex-shrink: 0;
-  padding: var(--spacing-sm) var(--content-padding) 0;
-}
-
-.connection-banner__inner {
-  padding: 8px 14px;
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--el-color-danger) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--el-color-danger) 20%, var(--el-border-color));
-  color: var(--el-color-danger);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-:global(html.dark .titlebar-paw) {
-  filter: brightness(0) invert(1);
-  opacity: 0.65;
-}
+.app-body { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.update-float-anchor { position: relative; z-index: 900; flex-shrink: 0; }
+.app-main { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
+.connection-banner { flex-shrink: 0; padding: var(--nk-s-2) var(--content-padding) 0; }
+.connection-banner__inner { padding: 9px 14px; border-radius: var(--nk-r-ctl); color: var(--nk-danger); font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); }
 
 @media (max-width: 640px) {
   .app-sidebar { width: var(--sidebar-collapsed-width); }
-  .connection-banner { padding-inline: 8px; }
+  .app-root:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+  .app-root:not(.app-root--focused) .titlebar-text { display: none; }
+  .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .app-sidebar { transition: none; }
+  .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
+  .app-sidebar, .titlebar-left, .titlebar-pin-icon { transition: none; }
 }
 </style>

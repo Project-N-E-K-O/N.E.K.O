@@ -51,7 +51,7 @@ vi.mock('@/api/console', () => api)
 import AskBox from './AskBox.vue'
 import AskBubble from './colony/AskBubble.vue'
 import BuiltinTab from './BuiltinTab.vue'
-import ColonyFigure from './colony/ColonyFigure.vue'
+import FamiliarFigure from './colony/figure/FamiliarFigure.vue'
 import ColonyTerritory from './colony/ColonyTerritory.vue'
 import FamiliarColony from './colony/FamiliarColony.vue'
 import CronTab from './CronTab.vue'
@@ -244,11 +244,11 @@ describe('NekoPower console gaps UI', () => {
     expect(api.getRoleModels).toHaveBeenCalledWith('Demo')
   })
 
-  it('ColonyFigure renders custom inline SVG for all 7 familiar roles plus shadow', async () => {
+  it('FamiliarFigure renders formal layers for all 7 familiar roles plus shadow', async () => {
     for (const avatar of ['boss', 'general', 'worker', 'scout', 'planner', 'inspector', 'messenger', 'shadow']) {
-      const root = mountComp(ColonyFigure, { avatar, look: 'working', leader: avatar === 'boss' })
+      const root = mountComp(FamiliarFigure, { avatar, look: 'working', leader: avatar === 'boss' })
       await flush()
-      expect(root.querySelector(`svg.cat-svg`)).toBeTruthy()
+      expect(root.querySelector('[data-layer="base"]')).toBeTruthy()
       expect(root.querySelector(`[data-avatar="${avatar}"]`)).toBeTruthy()
       expect(root.querySelector('.figure--working')).toBeTruthy()
       mounted?.unmount()
@@ -294,10 +294,10 @@ describe('NekoPower console gaps UI', () => {
     expect(note).toContain('pending')
   })
 
-  it('ColonyFigure falls back to general for unknown avatar keys', async () => {
-    const root = mountComp(ColonyFigure, { avatar: 'mystery-role', look: 'idle', leader: false })
+  it('FamiliarFigure uses the formal general for unknown avatar keys', async () => {
+    const root = mountComp(FamiliarFigure, { avatar: 'mystery-role', look: 'idle', leader: false })
     await flush()
-    expect(root.querySelector('svg.cat-svg')).toBeTruthy()
+    expect(root.querySelector('[data-layer="base"]')).toBeTruthy()
     expect(root.querySelector('[data-avatar="general"]')).toBeTruthy()
   })
 

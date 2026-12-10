@@ -16,7 +16,7 @@ from plugin.server.application.install_source import (
     PluginDirectoryScanner,
     set_global_manager,
 )
-from plugin.server.application.plugins import source_switch
+from plugin.server.application.plugins.installation_transactions import transaction as replacement_transaction
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
 from plugin.core.state import state
@@ -374,11 +374,20 @@ async def test_disabled_builtin_override_with_invalid_entry_rolls_back(
     set_global_manager(manager)
 
     async def refresh_registry() -> dict[str, object]:
-        effective = user_root / plugin_id if (user_root / plugin_id).is_dir() else builtin
+        from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=builtin_root,
+            host_state_store=manager.host_state_store,
+        )
+        active = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        promoted = active is not None and catalog.classify_path(active) != "builtin"
+        effective = active if promoted and active is not None else builtin
         with state.acquire_plugins_write_lock():
             state.plugins[plugin_id] = {
                 "config_path": str(effective / "plugin.toml"),
-                "runtime_enabled": not (user_root / plugin_id).is_dir(),
+                "runtime_enabled": not promoted,
             }
         return {"ok": True}
 
@@ -389,11 +398,11 @@ async def test_disabled_builtin_override_with_invalid_entry_rolls_back(
         _ = strict
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", no_op)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", no_op)
     monkeypatch.setattr(
-        source_switch,
-        "start_plugin_for_source_switch",
+        replacement_transaction,
+        "start_plugin",
         no_op,
     )
 
@@ -408,10 +417,11 @@ async def test_disabled_builtin_override_with_invalid_entry_rolls_back(
                 ),
             )
 
-        assert exc_info.value.stage == "validate_promoted_source"
+        assert exc_info.value.stage == "post_commit_validate"
         assert exc_info.value.rollback_code == "override_rollback_completed"
         assert "AttributeError during import_class" in str(exc_info.value.cause)
         assert not (user_root / plugin_id).exists()
+        assert not list((user_root / ".g").glob(f"*/{plugin_id}"))
         assert (builtin / "plugin.toml").is_file()
         assert manager.find_active_market_entry(plugin_id) is None
         assert f"plugins.{plugin_id}" not in sys.modules
@@ -486,8 +496,23 @@ async def test_market_builtin_override_switches_or_restores_without_touching_sta
     set_global_manager(manager)
     start_calls: list[str] = []
 
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_root,
+        builtin_root=builtin_root,
+        host_state_store=manager.host_state_store,
+    )
+
+    def _active_user_dir() -> Path | None:
+        active = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        if active is not None and catalog.classify_path(active) != "builtin":
+            return active
+        return None
+
     async def refresh_registry() -> dict[str, object]:
-        effective = user_root / plugin_id if (user_root / plugin_id).is_dir() else builtin
+        active = _active_user_dir()
+        effective = active if active is not None else builtin
         with state.acquire_plugins_write_lock():
             state.plugins[plugin_id] = {
                 "config_path": str(effective / "plugin.toml"),
@@ -503,13 +528,13 @@ async def test_market_builtin_override_switches_or_restores_without_touching_sta
 
     async def start(_plugin_id: str) -> None:
         start_calls.append(_plugin_id)
-        if fail_market_start and len(start_calls) == 1 and (user_root / plugin_id).exists():
+        if fail_market_start and len(start_calls) == 1 and _active_user_dir() is not None:
             raise RuntimeError("market start failed")
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
-    monkeypatch.setattr(source_switch, "start_plugin_for_source_switch", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
 
     try:
         service = PluginCliService()
@@ -537,7 +562,7 @@ async def test_market_builtin_override_switches_or_restores_without_touching_sta
                 )
             assert exc_info.value.code == "override_start_failed"
             assert exc_info.value.rollback_code == "override_rollback_completed"
-            assert not (user_root / plugin_id).exists()
+            assert _active_user_dir() is None
             assert (builtin / "plugin.toml").is_file()
             assert start_calls == [plugin_id, plugin_id]
         else:
@@ -555,11 +580,15 @@ async def test_market_builtin_override_switches_or_restores_without_touching_sta
                 True if payload_metadata == "valid" else None
             )
             assert result["restarted"] is True
-            assert (user_root / plugin_id / "plugin.toml").is_file()
+            installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+            assert installed_dir.name == plugin_id
+            assert installed_dir.parent.parent == user_root / ".g"
+            assert (installed_dir / "plugin.toml").is_file()
             assert (builtin / "plugin.toml").is_file()
             entry = manager.find_active_market_entry(plugin_id)
             assert entry is not None
-            assert entry.directory_name == plugin_id
+            assert entry.directory_name == result["rel_code_path"]
+            assert Path(entry.directory_name).name == plugin_id
             assert start_calls == [plugin_id]
         after_hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in state_files}
         assert after_hashes == before_hashes
@@ -749,8 +778,8 @@ async def test_market_builtin_override_rejects_read_only_lock_before_staging_or_
     async def stop(_plugin_id: str) -> None:
         runtime_calls.append("stop")
 
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
     service = PluginCliService()
 
     def stage_override(**_kwargs: object) -> None:
@@ -1074,13 +1103,17 @@ async def test_market_replaces_existing_builtin_override_after_backup(
 
         assert result["install"]["version"] == "0.1.7"
         assert result["install"]["previous_version"] == "0.1.6"
+        installed_dir = Path(result["unpack"]["installed_plugins"][0]["target_dir"])
+        assert installed_dir.name == plugin_id
+        assert installed_dir.parent.parent == user_root / ".g"
         assert 'version = "0.1.7"' in (
-            user_root / plugin_id / "plugin.toml"
+            installed_dir / "plugin.toml"
         ).read_text(encoding="utf-8")
         entry = manager.find_active_market_entry(plugin_id)
         assert entry is not None
         assert entry.root_id == "user"
-        assert entry.directory_name == plugin_id
+        assert Path(entry.directory_name).name == plugin_id
+        assert entry.directory_name.startswith(".g/")
     finally:
         set_global_manager(None)
         with state.acquire_plugins_write_lock():
@@ -1142,8 +1175,16 @@ async def test_market_builtin_override_with_locked_dependencies_stays_installed_
     start_calls: list[str] = []
 
     async def refresh_registry() -> dict[str, object]:
-        promoted = (user_root / plugin_id).is_dir()
-        effective = user_root / plugin_id if promoted else builtin
+        from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=builtin_root,
+            host_state_store=manager.host_state_store,
+        )
+        active = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        promoted = active is not None and catalog.classify_path(active) != "builtin"
+        effective = active if promoted and active is not None else builtin
         meta: dict[str, object] = {"config_path": str(effective / "plugin.toml"), "status": "stopped"}
         if promoted:  # what discovery records for a lock-only plugin
             meta.update(runtime_load_state="failed", runtime_load_error_type="PythonDependenciesPending",
@@ -1162,9 +1203,9 @@ async def test_market_builtin_override_with_locked_dependencies_stays_installed_
         start_calls.append(_plugin_id)
 
     monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
-    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
-    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
-    monkeypatch.setattr(source_switch, "start_plugin_for_source_switch", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
     try:
         result = await PluginCliService().install_builtin_override(
             package=str(package),
@@ -1174,7 +1215,9 @@ async def test_market_builtin_override_with_locked_dependencies_stays_installed_
         assert result["operation"] == "override_builtin"
         assert result["restarted"] is False
         assert start_calls == []  # no start, so no refusal and no rollback
-        installed = user_root / plugin_id
+        installed = Path(result["installed_plugins"][0]["target_dir"])
+        assert installed.name == plugin_id
+        assert installed.parent.parent == user_root / ".g"
         assert (installed / "uv.lock").is_file() and not (installed / "vendor").exists()
         assert manager.find_active_market_entry(plugin_id) is not None
         from plugin.server.application.plugin_lock_dependencies import dependencies_pending
