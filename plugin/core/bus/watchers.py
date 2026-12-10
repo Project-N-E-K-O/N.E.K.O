@@ -284,7 +284,9 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             raw_gen = getattr(self._ctx, "_shared_watcher_gen", None)
             if isinstance(raw_gen, int) and raw_gen > 0:
                 gen = raw_gen
-        _watcher_set(sub_id, self, plugin_id=owner, generation=gen)
+        registered = _watcher_set(sub_id, self, plugin_id=owner, generation=gen)
+        if not registered:
+            raise RuntimeError("Plugin bus watcher registration fenced during teardown")
 
     def _watcher_pop(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop

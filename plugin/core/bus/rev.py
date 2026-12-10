@@ -101,6 +101,7 @@ def _watcher_set(
     *,
     plugin_id: str | None = None,
     generation: int | None = None,
+    close_on_reject: bool = True,
 ) -> bool:
     owner = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
     eff_gen: int | None = generation if isinstance(generation, int) and generation > 0 else None
@@ -123,7 +124,8 @@ def _watcher_set(
             else:
                 _WATCHER_OWNERS.pop(sub_id, None)
     if rejected:
-        _close_watcher_sink_best_effort(watcher)
+        if close_on_reject:
+            _close_watcher_sink_best_effort(watcher)
         return False
     return True
 

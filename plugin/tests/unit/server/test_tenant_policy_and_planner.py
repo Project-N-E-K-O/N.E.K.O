@@ -930,3 +930,69 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
         assert isinstance(host_ok, SharedPluginHost)
     finally:
         host_ok.transport.close()
+
+    # 5. Strict profile read propagates active profile path resolution failure (resolve_profile_path -> None)
+    #    instead of silently falling back to base auto config!
+    import plugin.server.infrastructure.config_profiles as cp_mod
+
+    bad_path_toml = _make_plugin(
+        tmp_path,
+        "bad_prof_path",
+        extra_toml=(
+            '\n[plugin_runtime]\nisolation = "auto"\n'
+            '\n[plugin.config_profiles]\nactive = "bad_link"\n'
+            '\n[plugin.config_profiles.files]\nbad_link = "bad_link.toml"\n'
+        ),
+    )
+    monkeypatch.setattr(cp_mod, "resolve_profile_path", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="could not be resolved"):
+        resolve_effective_plugin_config_sync("bad_prof_path", bad_path_toml)
+    host_bad_path = lc_mod.create_plugin_host(
+        plugin_id="bad_prof_path",
+        entry_point="plugins.bad_prof_path:Demo",
+        config_path=bad_path_toml,
+    )
+    try:
+        assert isinstance(host_bad_path, PluginProcessHost)
+    finally:
+        host_bad_path.transport.close()
+    monkeypatch.undo()
+
+    # 6. Strict registry read propagates FileNotFoundError if a discovered state-dir profiles.toml
+    #    disappears before open instead of falling back to install-dir registry!
+    state_dir = tmp_path / "state_prof_dir"
+    state_dir.mkdir()
+    install_dir = tmp_path / "install_prof_dir"
+    install_dir.mkdir()
+    state_profiles = state_dir / "profiles.toml"
+    state_profiles.write_text('active = "isolated"\n[files]\nisolated = "isolated.toml"\n', encoding="utf-8")
+    (install_dir / "profiles.toml").write_text('active = "base"\n[files]\nbase = "base.toml"\n', encoding="utf-8")
+
+    # Simulate disappearance right after initial existence check discovers state_profiles.
+    real_load_from_dir = cp_mod._load_profiles_cfg_from_dir
+
+    def _unlink_then_load(
+        plugin_id: str,
+        base_dir: _Path,
+        *,
+        strict: bool = False,
+        require_exists: bool = False,
+    ):
+        if base_dir == state_dir and state_profiles.exists():
+            state_profiles.unlink()
+        return real_load_from_dir(
+            plugin_id,
+            base_dir,
+            strict=strict,
+            require_exists=require_exists,
+        )
+
+    monkeypatch.setattr(cp_mod, "_load_profiles_cfg_from_dir", _unlink_then_load)
+    with pytest.raises(FileNotFoundError):
+        cp_mod._resolve_profiles_source(
+            plugin_id="prof_vanish",
+            config_path=install_dir / "plugin.toml",
+            base_config={},
+            state_config_dir=state_dir,
+            strict_profile_read=True,
+        )

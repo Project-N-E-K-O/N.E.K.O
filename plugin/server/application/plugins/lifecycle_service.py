@@ -1733,16 +1733,25 @@ class PluginLifecycleService:
                     startup_failure=startup_failure_policy,
                 )
             except PluginLifecycleError as exc:
-                from plugin.core.shared_host import PoolCapacityFullError
+                from plugin.core.shared_host import PoolCapacityFullError, PoolUnavailableError
 
-                if not isinstance(exc, PoolCapacityFullError):
+                if not isinstance(exc, (PoolCapacityFullError, PoolUnavailableError)):
                     raise
-                logger.info(
-                    "Shared pool '{}' reached capacity during concurrent startup; "
-                    "falling back plugin '{}' to dedicated host",
-                    exc.pool_id,
-                    current_plugin_id,
-                )
+                if isinstance(exc, PoolCapacityFullError):
+                    logger.info(
+                        "Shared pool '{}' reached capacity during concurrent startup; "
+                        "falling back plugin '{}' to dedicated host",
+                        exc.pool_id,
+                        current_plugin_id,
+                    )
+                else:
+                    logger.info(
+                        "Shared pool '{}' became unavailable ({}) during concurrent startup; "
+                        "falling back plugin '{}' to dedicated host",
+                        exc.pool_id,
+                        exc.unavailable_reason,
+                        current_plugin_id,
+                    )
                 from plugin.core.host import PluginProcessHost
 
                 fallback_host: PluginHostContract = PluginProcessHost(

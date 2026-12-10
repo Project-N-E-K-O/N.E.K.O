@@ -607,8 +607,9 @@ class PluginContext:
             models.close()
 
     def _register_conversation_watcher(self, sub_id: str, watcher: object) -> None:
-        from plugin.core.bus.rev import _watcher_set
+        from plugin.core.bus.rev import _close_watcher_sink_best_effort, _watcher_set
 
+        rejected = False
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
@@ -619,10 +620,18 @@ class PluginContext:
                 watcher,
                 plugin_id=self.plugin_id,
                 generation=watcher_gen,
+                close_on_reject=False,
             )
             if not registered:
-                raise RuntimeError("Plugin tenant watcher registration fenced during teardown")
-            self._conversation_watchers[sub_id] = watcher
+                rejected = True
+            else:
+                self._conversation_watchers[sub_id] = watcher
+        if rejected:
+            # Close outside _runtime_lock so _on_host_closed() -> unregister_watcher()
+            # never deadlocks on the non-reentrant _runtime_lock, then raise so the
+            # SDK's rollback path unsubscribes on the host.
+            _close_watcher_sink_best_effort(watcher)
+            raise RuntimeError("Plugin tenant watcher registration fenced during teardown")
 
     def _unregister_conversation_watcher(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop

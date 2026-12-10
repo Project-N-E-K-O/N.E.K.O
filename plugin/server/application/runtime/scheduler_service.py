@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,10 @@ from plugin.server.application.plugins.lifecycle_service import (
     _resolve_bound_vendor_key_sync,
     plugin_in_development,
     plugin_needs_hot_reload_recovery,
+)
+from plugin.server.application.plugins.operation_lock import (
+    PluginOperationBusy,
+    _wait_deadline,
 )
 from plugin.server.application.runtime.tenant_planner import (
     TenantPlanner,
@@ -28,6 +33,7 @@ from plugin.server.infrastructure.tenant_policy import (
     WatchdogSensitivity,
     get_tenant_policy_store,
 )
+from plugin.utils.cross_loop_lock import CrossLoopLock
 
 if TYPE_CHECKING:
     from plugin.core.shared_host import SharedHostManager
@@ -68,6 +74,82 @@ def _get_cached_capability_report_sync(
     )
 
 
+class _PoolLockEntry:
+    """Reference-counted per-pool CrossLoopLock entry."""
+
+    __slots__ = ("lock", "refs")
+
+    def __init__(self, pool_id: str) -> None:
+        self.lock = CrossLoopLock(
+            timeout_error_factory=lambda: PluginOperationBusy(
+                f"another pool lifecycle operation is holding pool '{pool_id}'"
+            ),
+        )
+        self.refs = 0
+
+
+class _PoolLockGuard:
+    """Ref-counted per-pool lock guard honoring ``bounded_operation_wait``.
+
+    Plain async context manager class (not ``@asynccontextmanager``) so raised
+    ``ServerDomainError`` instances propagate without ``__traceback__`` mutation.
+    """
+
+    __slots__ = ("_registry", "_registry_lock", "_pool_id", "_entry", "_acquired")
+
+    def __init__(
+        self,
+        registry: dict[str, _PoolLockEntry],
+        registry_lock: threading.Lock,
+        pool_id: str,
+    ) -> None:
+        self._registry = registry
+        self._registry_lock = registry_lock
+        self._pool_id = pool_id
+        self._entry: _PoolLockEntry | None = None
+        self._acquired = False
+
+    def _release_ref(self) -> None:
+        entry = self._entry
+        if entry is None:
+            return
+        self._entry = None
+        with self._registry_lock:
+            entry.refs = max(0, entry.refs - 1)
+            if entry.refs == 0 and self._registry.get(self._pool_id) is entry:
+                self._registry.pop(self._pool_id, None)
+
+    async def __aenter__(self) -> None:
+        with self._registry_lock:
+            entry = self._registry.get(self._pool_id)
+            if entry is None:
+                entry = _PoolLockEntry(self._pool_id)
+                self._registry[self._pool_id] = entry
+            entry.refs += 1
+        self._entry = entry
+        try:
+            await entry.lock.acquire(deadline=_wait_deadline())
+            self._acquired = True
+        except BaseException:
+            self._release_ref()
+            raise
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> bool:
+        entry = self._entry
+        try:
+            if self._acquired and entry is not None:
+                self._acquired = False
+                entry.lock.release()
+        finally:
+            self._release_ref()
+        return False
+
+
 class RuntimeSchedulerService:
     """Coordinate tenant policy mutations, eligibility queries, and live pool migrations."""
 
@@ -87,17 +169,39 @@ class RuntimeSchedulerService:
         self._lifecycle_service = lifecycle_service or PluginLifecycleService()
         self._pending_pool_drains: dict[str, set[str]] = {}
         self._draining_pools: set[str] = set()
-        self._pool_lifecycle_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+        self._pool_lifecycle_locks: dict[str, _PoolLockEntry] = {}
+        self._pool_lifecycle_locks_guard = threading.Lock()
 
-    def _get_pool_lock(self, pool_id: str) -> asyncio.Lock:
-        """Return a per-pool asyncio.Lock bound to the currently running event loop."""
-        loop = asyncio.get_running_loop()
-        entry = self._pool_lifecycle_locks.get(pool_id)
-        if entry is None or entry[0] is not loop:
-            lock = asyncio.Lock()
-            self._pool_lifecycle_locks[pool_id] = (loop, lock)
-            return lock
-        return entry[1]
+    def _pool_lock(self, pool_id: str) -> _PoolLockGuard:
+        """Return a ref-counted per-pool async lock guard respecting operation wait budgets."""
+        return _PoolLockGuard(
+            self._pool_lifecycle_locks,
+            self._pool_lifecycle_locks_guard,
+            pool_id,
+        )
+
+    async def _shutdown_pool_shielded(self, norm_pool_id: str) -> tuple[bool, bool]:
+        """Wait shielded for ``shared_manager.shutdown_pool`` to finish; returns ``(exited, cancelled)``."""
+        shutdown_task = asyncio.create_task(self.shared_manager.shutdown_pool(norm_pool_id))
+        cancelled = False
+        while not shutdown_task.done():
+            try:
+                await asyncio.shield(shutdown_task)
+            except asyncio.CancelledError:
+                cancelled = True
+                continue
+            except Exception:
+                break
+        if shutdown_task.cancelled():
+            return False, True
+        exc = shutdown_task.exception()
+        if exc is not None:
+            if cancelled:
+                return False, True
+            raise exc
+        raw_res = shutdown_task.result()
+        exited = True if raw_res is None else bool(raw_res)
+        return exited, cancelled
 
     @property
     def policy_store(self) -> TenantPolicyStore:
@@ -290,28 +394,42 @@ class RuntimeSchedulerService:
                     "draining": True,
                 },
             )
-        async with self._get_pool_lock(norm_pool_id):
+        async with self._pool_lock(norm_pool_id):
             pending_drains = set(self._pending_pool_drains.get(norm_pool_id) or ())
             live_pool = self.shared_manager.get_pool(norm_pool_id)
             live_members = live_pool.member_plugin_ids() if live_pool is not None else []
-            live_orphan_members: list[str] = []
-            if live_members:
+            live_pool_alive = live_pool is not None and live_pool.is_alive() is True
+            existing_policy = None
+            if live_pool is not None:
                 existing_policy = await asyncio.to_thread(self.policy_store.get_pool, norm_pool_id)
-                if existing_policy is None:
-                    live_orphan_members = list(live_members)
-            if norm_pool_id in self._draining_pools or pending_drains or live_orphan_members:
+            live_orphan_members = (
+                list(live_members) if (live_members and existing_policy is None) else []
+            )
+            live_orphan_worker = bool(live_pool_alive and existing_policy is None)
+            if (
+                norm_pool_id in self._draining_pools
+                or pending_drains
+                or live_orphan_members
+                or live_orphan_worker
+            ):
                 raise ServerDomainError(
                     code="POOL_DRAIN_PENDING",
                     message=(
-                        f"Pool '{norm_pool_id}' still has pending tenant migrations or live members "
+                        f"Pool '{norm_pool_id}' still has pending tenant migrations or a live worker "
                         "from a prior delete; drain it before recreating"
                     ),
                     status_code=409,
                     details={
                         "pool_id": norm_pool_id,
                         "pending_plugins": sorted(pending_drains | set(live_orphan_members)),
+                        "live_worker": live_orphan_worker,
                     },
                 )
+            if live_pool is not None and existing_policy is None and not live_members and not live_pool_alive:
+                # Retire any idle empty pool object left behind by a prior delete before recreating.
+                _, evict_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
+                if evict_cancelled:
+                    raise asyncio.CancelledError()
             try:
                 pool = await self.policy_store.acreate_pool(
                     pool_id=norm_pool_id,
@@ -346,16 +464,30 @@ class RuntimeSchedulerService:
         description: str | None = None,
     ) -> dict[str, Any]:
         norm_pool_id = str(pool_id or "").strip()
-        async with self._get_pool_lock(norm_pool_id):
-            try:
-                pool = await self.policy_store.aupdate_pool(
+        async with self._pool_lock(norm_pool_id):
+            update_task = asyncio.create_task(
+                self.policy_store.aupdate_pool(
                     norm_pool_id,
                     max_plugins=max_plugins,
                     watchdog_sensitivity=watchdog_sensitivity,
                     auto_demote=auto_demote,
                     description=description,
                 )
+            )
+            cancelled = False
+            while not update_task.done():
+                try:
+                    await asyncio.shield(update_task)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    continue
+                except Exception:
+                    break
+            try:
+                pool = update_task.result()
             except KeyError as exc:
+                if cancelled:
+                    raise asyncio.CancelledError() from exc
                 raise ServerDomainError(
                     code="POOL_NOT_FOUND",
                     message=str(exc),
@@ -363,13 +495,28 @@ class RuntimeSchedulerService:
                     details={"pool_id": norm_pool_id},
                 ) from exc
             except ValueError as exc:
+                if cancelled:
+                    raise asyncio.CancelledError() from exc
                 raise ServerDomainError(
                     code="INVALID_POOL_CONFIG",
                     message=str(exc),
                     status_code=400,
                     details={"pool_id": norm_pool_id},
                 ) from exc
-            sync_result = await self.shared_manager.sync_pool_policy(pool)
+            sync_task = asyncio.create_task(self.shared_manager.sync_pool_policy(pool))
+            while not sync_task.done():
+                try:
+                    await asyncio.shield(sync_task)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    continue
+                except Exception:
+                    break
+            if cancelled:
+                if not sync_task.cancelled():
+                    sync_task.exception()
+                raise asyncio.CancelledError()
+            sync_result = sync_task.result()
             live_sync_applied = bool(sync_result.get("applied", True)) if isinstance(sync_result, dict) else True
             pending_policy_sync = bool(sync_result.get("pending_sync", False)) if isinstance(sync_result, dict) else False
             payload: dict[str, Any] = {
@@ -385,7 +532,7 @@ class RuntimeSchedulerService:
 
     async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
         norm_pool_id = str(pool_id or "").strip()
-        async with self._get_pool_lock(norm_pool_id):
+        async with self._pool_lock(norm_pool_id):
             self._draining_pools.add(norm_pool_id)
             migrated: list[str] = []
             failed_migrations: list[dict[str, str]] = []
@@ -394,6 +541,7 @@ class RuntimeSchedulerService:
             try:
                 live_pool = self.shared_manager.get_pool(norm_pool_id)
                 live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+                live_pool_alive = live_pool is not None and live_pool.is_alive() is True
                 pending_drain_ids = set(self._pending_pool_drains.get(norm_pool_id, ()))
                 already_deleted = False
                 delete_task = asyncio.create_task(self.policy_store.adelete_pool(norm_pool_id))
@@ -410,9 +558,12 @@ class RuntimeSchedulerService:
                     affected = delete_task.result()
                     policy_deleted = True
                 except KeyError as exc:
-                    if (live_pool is not None and live_members) or pending_drain_ids:
-                        # Allow retrying drain/migration when policy entry was already deleted
-                        # in a previous attempt that left live tenants or failed restarts behind.
+                    if (
+                        (live_pool is not None and (live_members or live_pool_alive))
+                        or pending_drain_ids
+                    ):
+                        # Allow retrying drain/migration/shutdown when policy entry was already deleted
+                        # in a previous attempt that left live tenants, a stubborn worker, or failed restarts behind.
                         affected = []
                         already_deleted = True
                         policy_deleted = True
@@ -436,18 +587,27 @@ class RuntimeSchedulerService:
                     ) from exc
 
                 if delete_cancelled:
-                    targets = sorted(
-                        (set(affected) | set(live_members) | pending_drain_ids)
-                        if apply_now
-                        else (set(live_members) | pending_drain_ids)
-                    )
-                    if policy_deleted and targets:
-                        self._pending_pool_drains[norm_pool_id] = (
-                            set(self._pending_pool_drains.get(norm_pool_id, ())) | set(targets)
-                        )
+                    # Only record new migration pending-drain entries when apply_now=True;
+                    # apply_now=False preserves prior pending_drain_ids and relies on live
+                    # pool members / live worker to block premature recreation.
+                    if policy_deleted and apply_now:
+                        targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
+                        if targets:
+                            self._pending_pool_drains[norm_pool_id] = (
+                                set(self._pending_pool_drains.get(norm_pool_id, ())) | set(targets)
+                            )
+                    elif (
+                        policy_deleted
+                        and not apply_now
+                        and live_pool is not None
+                        and not live_members
+                    ):
+                        await self._shutdown_pool_shielded(norm_pool_id)
                     raise asyncio.CancelledError()
 
                 pool_shutdown = False
+                shutdown_attempted = False
+                shutdown_cancelled = False
                 if apply_now:
                     targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
                     still_pending: set[str] = set()
@@ -467,8 +627,8 @@ class RuntimeSchedulerService:
                     current_pool = self.shared_manager.get_pool(norm_pool_id)
                     remaining = current_pool.member_plugin_ids() if current_pool is not None else []
                     if not failed_migrations and not remaining:
-                        await self.shared_manager.shutdown_pool(norm_pool_id)
-                        pool_shutdown = True
+                        shutdown_attempted = True
+                        pool_shutdown, shutdown_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
                 else:
                     if already_deleted and pending_drain_ids and not live_members:
                         # Explicit apply_now=False on an already-deleted pool with no live members
@@ -477,15 +637,20 @@ class RuntimeSchedulerService:
                     current_pool = self.shared_manager.get_pool(norm_pool_id)
                     remaining = current_pool.member_plugin_ids() if current_pool is not None else []
                     if not remaining and current_pool is not None:
-                        await self.shared_manager.shutdown_pool(norm_pool_id)
-                        pool_shutdown = True
+                        shutdown_attempted = True
+                        pool_shutdown, shutdown_cancelled = await self._shutdown_pool_shielded(norm_pool_id)
+
+                if shutdown_cancelled:
+                    raise asyncio.CancelledError()
 
                 current_pool_after = self.shared_manager.get_pool(norm_pool_id)
                 live_remaining = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
+                pool_alive_after = current_pool_after is not None and current_pool_after.is_alive() is True
                 remaining_after = sorted(set(live_remaining) | set(self._pending_pool_drains.get(norm_pool_id, ())))
-                pending_drain = bool(failed_migrations or remaining_after)
+                shutdown_failed = shutdown_attempted and not pool_shutdown
+                pending_drain = bool(failed_migrations or remaining_after or shutdown_failed or pool_alive_after)
                 return {
-                    "success": len(failed_migrations) == 0,
+                    "success": len(failed_migrations) == 0 and not shutdown_failed,
                     "pool_id": norm_pool_id,
                     "already_deleted": already_deleted,
                     "affected_plugins": affected,

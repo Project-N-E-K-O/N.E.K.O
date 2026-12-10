@@ -89,6 +89,19 @@ class PoolCapacityFullError(PluginLifecycleError):
         )
 
 
+class PoolUnavailableError(PluginLifecycleError):
+    """Raised when a target shared worker pool policy was deleted or its pool instance retired."""
+
+    def __init__(self, plugin_id: str, pool_id: str, reason: str = "pool_unavailable") -> None:
+        self.pool_id = pool_id
+        self.unavailable_reason = str(reason or "pool_unavailable")
+        super().__init__(
+            plugin_id,
+            "startup",
+            f"Shared worker pool '{pool_id}' is unavailable ({self.unavailable_reason})",
+        )
+
+
 @dataclass
 class TenantWatchdogProfile:
     """Host-side aggregated runtime telemetry and watchdog state for one shared plugin."""
@@ -107,7 +120,23 @@ class TenantWatchdogProfile:
     spawned_threads: int = 0
     crash_strikes: int = 0
     lingering_threads_last_unload: int = 0
+    plugin_version: str = ""
     severe_timestamps: collections.deque[float] = field(default_factory=lambda: collections.deque(maxlen=32))
+
+    def sync_version(self, plugin_version: str) -> None:
+        """Reset version-scoped blocking history whenever the loaded plugin version changes."""
+        norm = str(plugin_version or "").strip()
+        if self.plugin_version and norm != self.plugin_version:
+            self.severe_timestamps.clear()
+            self.blocking_events_count = 0
+            self.severe_blocking_count = 0
+            self.soft_warnings_count = 0
+            self.max_blocking_ms = 0.0
+            self.lingering_threads_last_unload = 0
+            self.last_handler = None
+            self.last_event_at = None
+        if norm != self.plugin_version:
+            self.plugin_version = norm
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -360,12 +389,21 @@ class SharedPluginHost:
             else time.monotonic() + _WORKER_START_TIMEOUT_SECONDS
         )
 
-        pool = self._pool_manager.get_or_create_pool(pool_id)
-        self._pool = pool
+        pool: SharedWorkerPool | None = None
+        self._pool = None
         self._remote_load_dispatched = False
         self._startup_aborted = False
 
         try:
+            active_policy = await asyncio.to_thread(
+                self._pool_manager.policy_store.get_pool,
+                pool_id,
+            )
+            if active_policy is None:
+                raise PoolUnavailableError(self.plugin_id, pool_id, "pool_policy_deleted")
+            pool = self._pool_manager.get_or_create_pool(pool_id)
+            self._pool = pool
+
             from config.network import resolve_user_plugin_base
 
             self._model_gateway_starting = True
@@ -444,7 +482,7 @@ class SharedPluginHost:
 
             self._loaded = True
             self._loaded_at = time.monotonic()
-        except PoolCapacityFullError:
+        except (PoolCapacityFullError, PoolUnavailableError):
             self._startup_aborted = True
             await self._abort_startup_after_failure(
                 timeout=PLUGIN_SHUTDOWN_TIMEOUT,
@@ -532,7 +570,8 @@ class SharedPluginHost:
             await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
             raise PluginLifecycleError(self.plugin_id, "startup", str(exc)) from exc
         finally:
-            pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
+            if pool is not None:
+                pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
 
     async def _abort_startup_after_failure(
         self,
@@ -987,12 +1026,13 @@ class SharedWorkerPool:
         self._monitor_task: asyncio.Task[Any] | None = None
         self._stopping_worker = False
         self._starting_worker = False
+        self._retired = False
         self._last_lag_p95_ms: float = 0.0
         self._last_worker_heartbeat: float = 0.0
         self._effective_thresholds: dict[str, float | int] = dict(WATCHDOG_THRESHOLDS["standard"])
         self._effective_sensitivity: str = "standard"
         self._pending_policy_sync: bool = False
-        self._pending_policy: PoolPolicy | None = None
+        self._pending_policy: tuple[int, PoolPolicy] | None = None
         self._policy_sync_version: int = 0
         self._applied_policy_version: int = 0
         self._cold_start_lock = threading.Lock()
@@ -1082,6 +1122,7 @@ class SharedWorkerPool:
             owner_task_holder.append(task)
 
             def _on_done(done_task: asyncio.Task[Any]) -> None:
+                settled.set()
                 if cfut.done():
                     return
                 if done_task.cancelled():
@@ -1305,7 +1346,12 @@ class SharedWorkerPool:
             )
 
             _refresh_child_storage_layout_env(self.logger)
-            deadline = time.monotonic() + max(0.05, float(timeout))
+            raw_worker_timeout = float(timeout)
+            if raw_worker_timeout <= 0:
+                raise TimeoutError(
+                    f"Shared worker pool '{self.pool_id}' startup deadline expired before launch"
+                )
+            deadline = time.monotonic() + raw_worker_timeout
             start_task = asyncio.create_task(
                 asyncio.to_thread(
                     process_creation.start,
@@ -1346,16 +1392,19 @@ class SharedWorkerPool:
             latest_policy = await asyncio.to_thread(self._pool_policy)
             deferred_policy: PoolPolicy | None = None
             deferred_version: int | None = None
-            if self._pending_policy_sync and self._pending_policy is not None:
-                deferred_policy = self._pending_policy
-                deferred_version = self._policy_sync_version
+            pending = self._pending_policy
+            if self._pending_policy_sync and pending is not None:
+                pending_ver, pending_pol = pending
+                if pending_ver == self._policy_sync_version:
+                    deferred_version = pending_ver
+                    deferred_policy = pending_pol
             elif latest_policy.watchdog_sensitivity != self._effective_sensitivity:
                 self._policy_sync_version += 1
                 deferred_policy = latest_policy
                 deferred_version = self._policy_sync_version
             if deferred_policy is not None and deferred_version is not None:
                 self._pending_policy_sync = True
-                self._pending_policy = deferred_policy
+                self._pending_policy = (deferred_version, deferred_policy)
                 self._starting_worker = False
                 self._spawn_background_task(
                     self._apply_policy_update_on_owner_loop(
@@ -1427,7 +1476,7 @@ class SharedWorkerPool:
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending_control[req_id] = fut
         wire = {"type": cmd_type, "req_id": req_id, **payload}
-        budget = max(0.05, raw_timeout)
+        budget = raw_timeout
         try:
             async with asyncio.timeout(budget):
                 await transport.send_command(wire)
@@ -1552,6 +1601,9 @@ class SharedWorkerPool:
 
         if kind == "sustained_blocking":
             profile = self._profile_for(plugin_id)
+            active_host = self._tenants.get(plugin_id)
+            if active_host is not None:
+                profile.sync_version(active_host.plugin_version)
             profile.blocking_events_count += 1
             profile.severe_blocking_count += 1
             profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
@@ -1577,6 +1629,9 @@ class SharedWorkerPool:
 
         self._last_worker_heartbeat = time.monotonic()
         profile = self._profile_for(plugin_id)
+        active_host = self._tenants.get(plugin_id)
+        if active_host is not None:
+            profile.sync_version(active_host.plugin_version)
         profile.blocking_events_count += 1
         profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
         profile.last_handler = handler or profile.last_handler
@@ -1866,9 +1921,16 @@ class SharedWorkerPool:
         async with self._get_lock():
             if host._startup_aborted:
                 raise asyncio.CancelledError(f"startup aborted before loading '{host.plugin_id}'")
+            if self._retired or self._manager.get_pool(self.pool_id) is not self:
+                raise PoolUnavailableError(host.plugin_id, self.pool_id, "pool_retired")
             # Hold pool lock only for atomic capacity reservation and worker spawn;
             # release it before the LOAD_PLUGIN round-trip so slow loads cannot block roommates.
-            policy = await asyncio.to_thread(self._pool_policy)
+            policy = await asyncio.to_thread(self._policy_store.get_pool, self.pool_id)
+            if policy is None:
+                if not self._tenants and self._active_unloads == 0 and not self.is_alive():
+                    self._retired = True
+                    self._manager._evict_if_same(self.pool_id, self)
+                raise PoolUnavailableError(host.plugin_id, self.pool_id, "pool_policy_deleted")
             if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
                 raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
 
@@ -1880,6 +1942,7 @@ class SharedWorkerPool:
             ]:
                 self._crash_strikes.pop(stale_key, None)
             profile = self._profile_for(host.plugin_id)
+            profile.sync_version(host.plugin_version)
             profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
 
             self._tenants[host.plugin_id] = host
@@ -2154,11 +2217,14 @@ class SharedWorkerPool:
     async def _refresh_telemetry_on_owner_loop(self, *, timeout: float = 2.0) -> dict[str, Any]:
         if not self.is_alive() or self._control_transport is None:
             return self.telemetry_snapshot()
-        if self._pending_policy_sync and self._pending_policy is not None:
-            await self._apply_policy_update_on_owner_loop(
-                self._pending_policy,
-                sync_version=self._policy_sync_version,
-            )
+        pending = self._pending_policy
+        if self._pending_policy_sync and pending is not None:
+            pending_ver, pending_pol = pending
+            if pending_ver == self._policy_sync_version:
+                await self._apply_policy_update_on_owner_loop(
+                    pending_pol,
+                    sync_version=pending_ver,
+                )
         try:
             reply = await self._send_control_request("GET_TELEMETRY", {}, timeout=timeout)
             data = reply.get("data") if isinstance(reply, Mapping) else None
@@ -2208,6 +2274,10 @@ class SharedWorkerPool:
         if sync_version is None:
             self._policy_sync_version += 1
             target_version = self._policy_sync_version
+            # Replace any stale failed/deferred policy record immediately so a concurrent
+            # telemetry refresh can never retry an older policy under this newer version.
+            self._pending_policy_sync = True
+            self._pending_policy = (target_version, policy)
         else:
             target_version = sync_version
             if target_version < self._policy_sync_version:
@@ -2222,7 +2292,7 @@ class SharedWorkerPool:
             # until ready so the API does not falsely claim it was applied.
             if target_version == self._policy_sync_version:
                 self._pending_policy_sync = True
-                self._pending_policy = policy
+                self._pending_policy = (target_version, policy)
             return {
                 "applied": False,
                 "live_worker": False,
@@ -2271,7 +2341,7 @@ class SharedWorkerPool:
             self.logger.debug("Failed to push watchdog config to pool '{}': {}", self.pool_id, err)
         if target_version == self._policy_sync_version:
             self._pending_policy_sync = True
-            self._pending_policy = policy
+            self._pending_policy = (target_version, policy)
         return {
             "applied": False,
             "live_worker": True,
@@ -2279,25 +2349,40 @@ class SharedWorkerPool:
             "error": err,
         }
 
-    async def shutdown(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
-        return await self._run_on_owner_loop(
-            lambda: self._shutdown_on_owner_loop(timeout=timeout)
+    async def shutdown(
+        self,
+        *,
+        timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+        retire: bool = False,
+    ) -> bool:
+        return bool(
+            await self._run_on_owner_loop(
+                lambda: self._shutdown_on_owner_loop(timeout=timeout, retire=retire)
+            )
         )
 
-    async def _shutdown_on_owner_loop(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+    async def _shutdown_on_owner_loop(
+        self,
+        *,
+        timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+        retire: bool = False,
+    ) -> bool:
         async with self._get_lock():
             for host in list(self._tenants.values()):
                 host._mark_locally_stopped()
             self._tenants.clear()
-            await self._stop_worker_locked(timeout=timeout)
+            exited = await self._stop_worker_locked(timeout=timeout)
+            if exited and retire:
+                self._retired = True
         if self._background_tasks:
             for task in list(self._background_tasks):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*list(self._background_tasks), return_exceptions=True)
             self._background_tasks.clear()
+        return exited
 
-    async def _stop_worker_locked(self, *, timeout: float) -> None:
+    async def _stop_worker_locked(self, *, timeout: float) -> bool:
         self._stopping_worker = True
         if self._stop_event is not None:
             try:
@@ -2313,7 +2398,7 @@ class SharedWorkerPool:
                 )
             except Exception:
                 pass
-        await self._cleanup_worker_resources_locked(join_timeout=timeout)
+        return await self._cleanup_worker_resources_locked(join_timeout=timeout)
 
     @staticmethod
     def _is_process_exited(proc: Any) -> bool:
@@ -2459,21 +2544,36 @@ class SharedHostManager:
             return {"applied": True, "live_worker": False, "pending_sync": False}
         return await pool.apply_policy_update(policy)
 
-    async def shutdown_pool(self, pool_id: str, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+    def _evict_if_same(self, pool_id: str, pool: SharedWorkerPool) -> None:
+        pid = str(pool_id or "").strip()
         with self._lock:
-            pool = self._pools.pop(str(pool_id or "").strip(), None)
-        if pool is not None:
-            await pool.shutdown(timeout=timeout)
+            if self._pools.get(pid) is pool:
+                self._pools.pop(pid, None)
+
+    async def shutdown_pool(self, pool_id: str, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> bool:
+        pid = str(pool_id or "").strip()
+        with self._lock:
+            pool = self._pools.get(pid)
+        if pool is None:
+            return True
+        exited = await pool.shutdown(timeout=timeout, retire=True)
+        if exited:
+            self._evict_if_same(pid, pool)
+        return exited
 
     async def shutdown_all(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         with self._lock:
-            pools = list(self._pools.values())
-            self._pools.clear()
-        if pools:
-            await asyncio.gather(
-                *(pool.shutdown(timeout=timeout) for pool in pools),
-                return_exceptions=True,
-            )
+            items = list(self._pools.items())
+        if not items:
+            return
+        results = await asyncio.gather(
+            *(pool.shutdown(timeout=timeout, retire=True) for _, pool in items),
+            return_exceptions=True,
+        )
+        with self._lock:
+            for (pid, pool), exited in zip(items, results):
+                if exited is True and self._pools.get(pid) is pool:
+                    self._pools.pop(pid, None)
 
     def clear_inherited_references_after_fork(self) -> None:
         """Scrub all inherited shared pool/tenant references & secrets in a forked child."""
@@ -2518,6 +2618,7 @@ def get_shared_host_manager() -> SharedHostManager:
 
 __all__ = [
     "PoolCapacityFullError",
+    "PoolUnavailableError",
     "SharedHostManager",
     "SharedPluginHost",
     "SharedWorkerPool",

@@ -409,6 +409,7 @@ class _SharedPluginTenant:
     startup_task: asyncio.Task[Any] | None = None
     startup_send_lock: threading.Lock = field(default_factory=threading.Lock)
     startup_send_cancelled: bool = False
+    startup_send_waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
     stop_requested: bool = False
     unloading: bool = False
     cleanup_done: bool = False
@@ -899,15 +900,25 @@ class _SharedWorkerRuntime:
             "data": startup_data,
             "error": startup_error,
         }
-        with tenant.startup_send_lock:
-            if self._is_tenant_startup_cancelled(tenant, load_gen):
-                return False
-            try:
-                tenant.res_sender.put(payload, timeout=10.0)
-                return True
-            except Exception:
-                tenant.logger.exception("[SharedWorker] Failed to send startup result")
-                return False
+        try:
+            with tenant.startup_send_lock:
+                if self._is_tenant_startup_cancelled(tenant, load_gen):
+                    return False
+                try:
+                    tenant.res_sender.put(payload, timeout=10.0)
+                    return True
+                except Exception:
+                    tenant.logger.exception("[SharedWorker] Failed to send startup result")
+                    return False
+        finally:
+            waiter = tenant.startup_send_waiter
+            if waiter is not None:
+                w_loop, w_ev = waiter
+                if not w_loop.is_closed() and w_loop.is_running():
+                    try:
+                        w_loop.call_soon_threadsafe(w_ev.set)
+                    except RuntimeError:
+                        pass
 
     async def _run_tenant_with_downlink(
         self,
@@ -2093,21 +2104,33 @@ class _SharedWorkerRuntime:
         watcher_gen_fence = tenant.watcher_gen if tenant.watcher_gen > 0 else None
 
         try:
-            # Ensure any already-running startup result sender thread sees the cancel fence
-            # before we tear down tasks/transport (offloaded so the event loop never blocks).
+            # Non-blocking fast path: if no startup put() currently holds startup_send_lock,
+            # mark cancelled immediately without touching the shared executor (so roommate
+            # executor saturation can never falsely flag this tenant unclean).
             fence_budget = max(0.1, min(deadline - time.monotonic(), 2.0))
-            try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(self._fence_tenant_startup_send, tenant),
-                    timeout=fence_budget,
-                )
-            except TimeoutError:
-                # An in-flight startup put() exceeded the fence budget; flag unload unclean
-                # so the host recycles the tainted worker process.
-                unclean_tasks_count += 1
-            except Exception:
-                # Best-effort startup sender fence during unload.
-                pass
+            if tenant.startup_send_lock.acquire(blocking=False):
+                try:
+                    tenant.startup_send_cancelled = True
+                finally:
+                    tenant.startup_send_lock.release()
+            else:
+                fence_ev = asyncio.Event()
+                tenant.startup_send_waiter = (asyncio.get_running_loop(), fence_ev)
+                try:
+                    if tenant.startup_send_lock.acquire(blocking=False):
+                        try:
+                            tenant.startup_send_cancelled = True
+                        finally:
+                            tenant.startup_send_lock.release()
+                    else:
+                        try:
+                            await asyncio.wait_for(fence_ev.wait(), timeout=fence_budget)
+                        except TimeoutError:
+                            # An in-flight startup put() exceeded the fence budget; flag unload unclean
+                            # so the host recycles the tainted worker process.
+                            unclean_tasks_count += 1
+                finally:
+                    tenant.startup_send_waiter = None
 
             current = asyncio.current_task()
             to_cancel: list[asyncio.Task[Any]] = []

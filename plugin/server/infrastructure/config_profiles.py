@@ -149,12 +149,14 @@ def _load_profiles_cfg_from_dir(
     profiles_dir: Path,
     *,
     strict: bool = False,
+    require_exists: bool = False,
 ) -> dict[str, object] | None:
     profiles_path = profiles_dir / "profiles.toml"
 
-    exists = _path_exists_strict(profiles_path) if strict else profiles_path.exists()
-    if not exists:
-        return None
+    if not require_exists:
+        exists = _path_exists_strict(profiles_path) if strict else profiles_path.exists()
+        if not exists:
+            return None
 
     if tomllib is None:
         logger.warning(
@@ -290,6 +292,7 @@ def _resolve_profiles_source(
                 plugin_id,
                 resolved_state_dir,
                 strict=strict_profile_read,
+                require_exists=strict_profile_read,
             )
             if state_cfg is not None:
                 return state_cfg, resolved_state_dir, state_profiles_path, True
@@ -305,6 +308,7 @@ def _resolve_profiles_source(
             plugin_id,
             installed_dir,
             strict=strict_profile_read,
+            require_exists=strict_profile_read,
         )
         if installed_cfg is not None:
             return installed_cfg, installed_dir, installed_profiles_path, True
@@ -425,6 +429,10 @@ def apply_user_config_profiles(
 
     profile_path = resolve_profile_path(raw_path, active_base_dir)
     if profile_path is None:
+        if strict_profile_read:
+            raise ValueError(
+                f"Active user profile path '{raw_path}' for plugin '{plugin_id}' could not be resolved"
+            )
         return base_config
 
     profile_exists = (

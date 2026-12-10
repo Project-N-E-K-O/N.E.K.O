@@ -112,13 +112,16 @@ async def list_fault_events(
 @mutation_router.post("/pools")
 async def create_runtime_pool(body: CreatePoolRequest) -> dict[str, object]:
     try:
-        return await runtime_scheduler_service.create_pool(
-            pool_id=body.pool_id,
-            max_plugins=body.max_plugins,
-            watchdog_sensitivity=body.watchdog_sensitivity,
-            auto_demote=body.auto_demote,
-            description=body.description,
-        )
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_scheduler_service.create_pool(
+                pool_id=body.pool_id,
+                max_plugins=body.max_plugins,
+                watchdog_sensitivity=body.watchdog_sensitivity,
+                auto_demote=body.auto_demote,
+                description=body.description,
+            )
+    except PluginOperationBusy:
+        raise _busy_response()
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
 
@@ -126,13 +129,16 @@ async def create_runtime_pool(body: CreatePoolRequest) -> dict[str, object]:
 @mutation_router.put("/pools/{pool_id}")
 async def update_runtime_pool(pool_id: str, body: UpdatePoolRequest) -> dict[str, object]:
     try:
-        return await runtime_scheduler_service.update_pool(
-            pool_id,
-            max_plugins=body.max_plugins,
-            watchdog_sensitivity=body.watchdog_sensitivity,
-            auto_demote=body.auto_demote,
-            description=body.description,
-        )
+        with bounded_operation_wait(_OPERATION_WAIT_BUDGET_SECONDS):
+            return await runtime_scheduler_service.update_pool(
+                pool_id,
+                max_plugins=body.max_plugins,
+                watchdog_sensitivity=body.watchdog_sensitivity,
+                auto_demote=body.auto_demote,
+                description=body.description,
+            )
+    except PluginOperationBusy:
+        raise _busy_response()
     except ServerDomainError as error:
         raise_http_from_domain(error, logger=logger)
 
