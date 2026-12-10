@@ -34,6 +34,7 @@ const PAGE_CSS = [
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',
   'static/css/visit_persona_window.css',
+  'static/css/card_maker.css',
   'static/css/music_ui.css',
   'static/css/jukebox_window.css',
   'static/css/jukebox_manager.css',

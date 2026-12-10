@@ -1435,10 +1435,38 @@
         I.compactMinimizeBallTargetAnchor = null;
     }
     I.handleCompactMinimizeRequest = function handleCompactMinimizeRequest() {
-        if (I.isMinimizeTransitioning) return;
-        if (I.getCurrentChatSurfaceMode() !== 'compact') return;
+        if (I.isMinimizeTransitioning) return false;
+        if (I.getCurrentChatSurfaceMode() !== 'compact') return false;
         I.rememberCompactMinimizeBallTargetAnchor();
+        var desktopHandoff = window.__nekoDesktopCompactBallHandoff;
+        if (I.isElectronChatWindow()
+            && desktopHandoff
+            && typeof desktopHandoff.requestCollapseHandoff === 'function') {
+            var cancelSeq = I.compactMinimizeCancelSeq;
+            var handled = false;
+            try {
+                handled = desktopHandoff.requestCollapseHandoff({
+                    commit: function (options) {
+                        if (I.compactMinimizeCancelSeq !== cancelSeq) return;
+                        if (I.getCurrentChatSurfaceMode() !== 'compact') return;
+                        var takenOver = !(options && options.fallbackToLegacy === true);
+                        I.setChatSurfaceMode('minimized', {
+                            skipShellCollapseAnimation: true,
+                            fromCompactMinimizeButton: true,
+                            desktopBallAlreadyTakenOver: takenOver
+                        });
+                    }
+                }) === true;
+            } catch (err) {
+                if (typeof console !== 'undefined' && console.warn) {
+                    console.warn('[ReactChat] requestCollapseHandoff failed, falling back to legacy minimize:', err);
+                }
+                handled = false;
+            }
+            if (handled) return true;
+        }
         I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
+        return true;
     }
 
     function handleMiniGameInviteChoice(option) {
