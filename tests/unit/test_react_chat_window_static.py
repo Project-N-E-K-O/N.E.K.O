@@ -2209,9 +2209,14 @@ def test_compact_minimize_does_not_replay_full_shell_collapse_animation():
         "function handleMiniGameInviteChoice(option)",
         1,
     )[0]
+    # React 已经把条收成了小球（拉线头）才调这里：宿主当场换成小球，没有要等的擦除、没有兜底定时器
     assert request_block.count(
         "setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });"
-    ) == 2
+    ) == 1
+    assert "rememberCompactMinimizeBallTargetAnchor();" in request_block
+    assert "setTimeout" not in request_block
+    assert "animationend" not in request_block
+    assert "neko-minimize-ball-pressing" not in script
 
     set_mode_block = script.split("function setChatSurfaceMode(nextMode)", 1)[1].split(
         "function cycleChatSurfaceMode()",
@@ -2264,20 +2269,23 @@ def test_web_compact_restore_does_not_replay_full_shell_expand_animation():
     assert "shell.classList.remove('is-mobile-content-capped', 'is-minimized');" in compact_restore
     assert "syncCompactSurfaceAnchor();" in compact_restore
     assert "scheduleMobileContentLayout();" in compact_restore
-    assert "COMPACT_EXPAND_WIPE_MS + COMPACT_EXPAND_TRANSITION_BUFFER_MS" in compact_restore
+    # 条自己从小球放线（compactYarnFold.ts）：宿主等它画出第一帧（onCompactUnfoldPainted）就放开形态锁，没等到按兜底时长放
+    assert "finishCompactUnfoldTakeover = finishCompactExpand;" in compact_restore
+    assert "COMPACT_UNFOLD_TAKEOVER_FALLBACK_MS" in compact_restore
     assert "shell.classList.add('is-expanding');" not in compact_restore
     assert "scale(" not in compact_restore
 
-    host_duration = re.search(r"var COMPACT_EXPAND_WIPE_MS = (\d+);", script)
-    css_duration = re.search(
-        r"\.compact-chat-surface-shell\.neko-compact-expanding\s*\{[^}]*"
-        r"animation:\s*neko-compact-expand-wipe\s+(\d+)ms",
-        styles,
-        re.DOTALL,
-    )
-    assert host_duration is not None
-    assert css_duration is not None
-    assert host_duration.group(1) == css_duration.group(1)
+    # 换回条之前先把小球钉在原地，告诉条从哪颗球放线；条画好第一帧回调宿主拿掉它
+    assert set_mode_block.index("pinMinimizedYarnGhost()") < set_mode_block.index("renderWindow();")
+    assert "compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };" in set_mode_block
+    painted = script.split("handleCompactUnfoldPainted = function handleCompactUnfoldPainted()", 1)[1].split("};", 1)[0]
+    assert "releaseMinimizedYarnGhost()" in painted
+    assert "finishCompactUnfoldTakeover()" in painted
+    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    assert "compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);" in app_source
+    # 旧的左右擦除不再有
+    assert "neko-compact-expand-wipe" not in styles
+    assert "COMPACT_EXPAND_WIPE_MS" not in script
 
 
 def test_queued_surface_mode_preserves_compact_transition_options():
@@ -3380,3 +3388,51 @@ def test_composer_submit_hands_the_host_send_result_back_to_react():
     )[0]
     assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
     assert "return submitResult;" in galgame_block
+
+
+def test_yarn_ball_new_reply_light_is_its_own_not_the_old_cyan_glow():
+    # 新回复那一下，毛线球只有自己那一套（拽线头、一圈光、未读小星）；index.css 里给小球图标套的青光不能再叠上去
+    index_css = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
+    yarn_css = (STATIC_INDEX_CSS_PATH.parent / "chat-yarn-ball.css").read_text(encoding="utf-8")
+    unread_icon_selectors = [
+        selector.strip()
+        for selector in re.findall(r"([^{}]+)\{", re.sub(r"/\*.*?\*/", "", index_css, flags=re.S))
+        if "[data-minimized-message-unread]" in selector and ".react-chat-minimized-icon" in selector
+    ]
+    assert len(unread_icon_selectors) >= 2
+    for selector in unread_icon_selectors:
+        assert ':not([data-neko-yarn-skin="yarn"])' in selector, selector
+    assert "animation: neko-yarn-ping" in yarn_css
+
+
+def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
+    # 网页小球的球身偏左上（右下留给线头）：气泡摆放和尾巴按球身算，不按 51px 外框的中心
+    preview = (STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js").read_text(encoding="utf-8")
+    place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
+    assert "I.getMinimizedBallAnchorRect(handle)" in place
+    assert "ballCenter" in place
+
+
+def _css_rules(css: str) -> list[tuple[str, str]]:
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_only_the_yarn_skin_waits_to_hide_while_it_rolls_into_the_cat():
+    # 只有毛线球皮会滚进猫怀里：别的皮（旧 full 形态的呼吸灯球）收到「猫在玩毛线」立刻藏
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    delayed = [sel for sel, body in rules if "--neko-yarn-roll-in" in body]
+    assert delayed
+    for sel in delayed:
+        assert '[data-neko-yarn-skin="yarn"]' in sel, sel
+        assert '[data-neko-cat1-play-hidden="true"]' in sel, sel
+
+
+def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
+    # 默认定位的选择器带着 [data-kind]:not([data-kind=""])：旧呼吸灯球那条也要带上，才压得过它（贴右上角）
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    default = [sel for sel, body in rules if ".react-chat-minimized-ask-badge" in sel and "left: 27px" in body]
+    legacy = [sel for sel, body in rules if ".is-legacy-full-ball" in sel and ".react-chat-minimized-ask-badge" in sel and "right: -2px" in body]
+    assert default and legacy
+    for sel in default + legacy:
+        assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel

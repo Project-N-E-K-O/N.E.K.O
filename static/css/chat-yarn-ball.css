@@ -1,0 +1,132 @@
+/* 网页上收起以后的毛线球（脚本：static/app/app-react-chat-window/minimized-yarn-ball.js）。
+   和聊天条左边那颗是同一颗球：球身是不带线头的那张图，线头是矢量，能甩、能被拽、能收进去。
+   球不分主题（晴窗、星辉都是同一颗蓝球），主题的差别只在光：新回复那一圈光、未读的小星。
+   球身摆在哪、多大由脚本按 yarn-ball.js 里的 SPEC 写成 --neko-yarn-body-*；光的颜色取毛线本色（--neko-yarn-glow，同样由脚本写）。
+   别的皮（游乐场里的球、旧 full 形态的呼吸灯球）照旧撑满 51px，不画线头。 */
+
+.react-chat-minimized-tail,
+.react-chat-minimized-ping,
+.react-chat-minimized-star {
+    display: none;
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-neko-yarn-skin] .react-chat-minimized-icon {
+    position: absolute;
+    left: var(--neko-yarn-body-left);
+    top: var(--neko-yarn-body-top);
+    width: var(--neko-yarn-body-size);
+    height: var(--neko-yarn-body-size);
+    max-width: none;
+    object-fit: fill;
+    transform-origin: 50% 50%;
+}
+
+/* 拖着小球走：球朝拖的方向倾、线头甩在后面，不再给整个外框套那一大圈拖动阴影 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-dragging[data-neko-yarn-skin="yarn"] {
+    box-shadow: none;
+}
+
+/* 球不分主题：dark-mode.css 给所有 *-icon 压的那层 brightness（[data-theme] [class*="-icon"]）不压在球上。
+   不写主题名，靠 id 压过它。index.css 里新消息那层青光不落在毛线球上，毛线球的新回复只有下面那圈光、拽线头和未读小星 */
+#react-chat-window-shell .react-chat-minimized-icon:not([src*="expand_icon"]) {
+    filter: none;
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"] .react-chat-minimized-tail {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+/* 新回复那一下：一圈光从球边漫出去。晴窗漫出 --nk-rise-shift 那么远；星辉的 --nk-rise-shift 是 0，不扩，只亮一下再收 */
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"] .react-chat-minimized-ping {
+    display: block;
+    position: absolute;
+    left: var(--neko-yarn-body-left);
+    top: var(--neko-yarn-body-top);
+    width: var(--neko-yarn-body-size);
+    height: var(--neko-yarn-body-size);
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+}
+
+#react-chat-window-shell.is-minimized .react-chat-minimized-ping.is-pinging {
+    animation: neko-yarn-ping var(--nk-t-shell, 1300ms) var(--nk-ease, ease) both;
+}
+
+@keyframes neko-yarn-ping {
+    from {
+        opacity: 1;
+        box-shadow: 0 0 0 0 var(--neko-yarn-glow), 0 0 6px 1px var(--neko-yarn-glow);
+    }
+    to {
+        opacity: 0;
+        box-shadow: 0 0 0 calc(var(--nk-rise-shift, 14px) * 1.1) transparent, 0 0 0 0 transparent;
+    }
+}
+
+/* 看过之前，球的左上角留一颗小星（样式库的星；出来那一下晴窗轻轻转四分之一圈，星辉迸一下） */
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"] .react-chat-minimized-star {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0.5px;
+    width: 10px;
+    height: 10px;
+    background: var(--nk-star-corner);
+    scale: var(--nk-star-scale, 1);
+    -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+    mask: var(--nk-star-mask) center / contain no-repeat;
+    filter: drop-shadow(0 0 .7px var(--nk-star-rim, transparent)) drop-shadow(0 0 .7px var(--nk-star-rim, transparent));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--nk-t-base, 360ms) var(--nk-ease, ease);
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-minimized-message-unread] .react-chat-minimized-star {
+    opacity: 1;
+    animation: var(--nk-star-fx, none) var(--nk-t-glow, 900ms) var(--nk-ease, ease) both;
+}
+
+/* 条接手之前钉在原地的那一颗（见 pinMinimizedYarnGhost）：和小球一模一样，条画好同一颗球就拿掉 */
+.react-chat-minimized-ghost {
+    position: fixed;
+    z-index: 100002;
+    pointer-events: none;
+}
+
+.react-chat-minimized-ghost__body {
+    position: absolute;
+    left: var(--neko-yarn-body-left);
+    top: var(--neko-yarn-body-top);
+    width: var(--neko-yarn-body-size);
+    height: var(--neko-yarn-body-size);
+    max-width: none;
+    transform-origin: 50% 50%;
+}
+
+.react-chat-minimized-ghost .react-chat-minimized-tail {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #react-chat-window-shell.is-minimized .react-chat-minimized-ping.is-pinging,
+    #react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-minimized-message-unread] .react-chat-minimized-star {
+        animation: none;
+    }
+    #react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"] .react-chat-minimized-star {
+        transition: none;
+    }
+}

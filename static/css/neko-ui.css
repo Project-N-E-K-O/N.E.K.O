@@ -1833,7 +1833,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-w
 body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-success { color: var(--nk-ok); }
 body:is(.nk-standalone-page, .nk-dialogs) .visit-persona .visit-dialog-line.is-muted { color: var(--nk-ink-3); }
 
-/* 开机自启的询问（autostart-retention 皮肤）：小猫和排版是它自己的（居中、大按钮、右下角一行小字），
+/* 开机自启的询问（autostart-retention 皮肤）：卡片上方 Yui 的托腮贴纸和排版是它自己的（居中、大按钮、右下角一行小字），
    这里把被通用规则改掉的排版写回来；底、字、按钮跟通用弹窗走。皮肤自己的夜间规则比通用规则写得重，颜色要在这里再点一遍 */
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-retention {
   min-width: 0;
@@ -1844,7 +1844,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog.modal-dialog-autostart-r
 }
 
 body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .modal-header {
-  padding: 22px 0 0;
+  padding: 0;
   border-bottom: 0;
 }
 

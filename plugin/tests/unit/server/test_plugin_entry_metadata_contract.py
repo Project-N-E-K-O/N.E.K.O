@@ -1060,15 +1060,18 @@ def test_a_pre_router_handler_v4_artifact_is_rescanned_once_and_rewritten(
         conf=config,
         pdata=config["plugin"],
     )
-    assert json.loads(meta_path.read_text(encoding="utf-8"))["schema_version"] == 5
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["schema_version"] == 4
+    cache_path = packaged_metadata._local_packaged_metadata_path(plugin_dir, stale)
+    assert cache_path is not None and cache_path.is_file()
+    assert json.loads(cache_path.read_text(encoding="utf-8"))["schema_version"] == 5
 
     loaded = load()
     assert loaded is not None
     metadata_scanner.install_isolated_plugin_metadata("contract", loaded)
     assert state.event_handlers["contract.slow"].meta.timeout == 100
-    assert lifecycle_service._snapshot_package_tree_for_rebuild(
-        config_path, plugin_id="contract", conf=config, pdata=config["plugin"]
-    ) is None
+    # Shipped plugin.meta.json stays untouched; subsequent starts hit host meta-cache directly.
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["schema_version"] == 4
+    assert load() == loaded
 
 
 def test_lifekit_router_entries_list_the_same_from_handlers_as_from_preview(isolated_registry):

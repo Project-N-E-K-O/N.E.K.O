@@ -75,7 +75,7 @@
                 <div class="voice-mode-grid">
                     <div class="field-row" id="voiceSourceRow">
                         <label data-i18n="voice.voiceSource">Voice Source</label>
-                        <div class="clone-method-toggle voice-source-toggle nk-seg" role="tablist" aria-label="声音来源选择">
+                        <div class="clone-method-toggle voice-source-toggle nk-seg" role="tablist" data-i18n-aria="voice.voiceSource" aria-label="声音来源选择">
                             <button type="button" class="clone-method-btn active" id="btnVoiceSourceClone" onclick="switchVoiceSource('clone')"
                                 role="tab" aria-selected="true" aria-controls="cloneInputContainer" tabindex="0">
                                 <span data-i18n="voice.sourceClone">声音克隆</span>
@@ -89,7 +89,7 @@
                     <!-- 克隆方式切换 -->
                     <div class="field-row" id="cloneMethodRow">
                         <label data-i18n="voice.cloneMethod">克隆方式</label>
-                        <div class="clone-method-toggle nk-seg" role="tablist" aria-label="克隆方式选择">
+                        <div class="clone-method-toggle nk-seg" role="tablist" data-i18n-aria="voice.cloneMethod" aria-label="克隆方式选择">
                             <button type="button" class="clone-method-btn active" id="btnFileClone" onclick="switchCloneMethod('file')"
                                 role="tab" aria-selected="true" aria-controls="fileCloneSection" tabindex="0">
                                 <span data-i18n="voice.cloneMethodFile">本地文件</span>

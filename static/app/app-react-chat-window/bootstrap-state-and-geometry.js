@@ -74,8 +74,10 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     installChatFontPresetSync();
     I.GALGAME_HISTORY_LIMIT = 6;
     I.EVENT_PREFIX = 'react-chat-window:';
-    I.CHAT_MINIMIZED_BALL_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png';
-    I.CHAT_MINIMIZED_BALL_ICON_SRCSET = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png 1x, /static/assets/neko-idle/chat-minimized-yarn-ball-232.png 2x';
+    // The web minimized ball draws its body from the tail-less drawing (128px covers 3x) and its tail as a
+    // vector (minimized-yarn-ball.js), so the tail can swing and be tugged like the one the bar folds into.
+    I.CHAT_MINIMIZED_BALL_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-body.png';
+    I.CHAT_MINIMIZED_BALL_ICON_SRCSET = '';
     I.CHAT_MINIMIZED_BALL_PLAYGROUND_ICON_SRC = '/static/assets/neko-idle/chat-minimized-yarn-ball-playground.png';
     // Frozen legacy `full` keeps its era's minimized orb — the glowing "breathing
     // light" ball (old icon + box-shadow pulse from full-chat-minimize.css) —

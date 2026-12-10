@@ -16,6 +16,10 @@ from plugin.core import capability_analysis
 from plugin.sdk.shared.permissions import catalog
 from plugin.server.application.plugins import call_audit, permission_panel, permission_service
 from plugin.server.application.plugins.permission_usage import UsageIndex
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    HostStateStore,
+)
 from plugin.server.infrastructure.plugin_permissions import (
     GRANTS_RESET,
     LEGACY_DENIED,
@@ -44,21 +48,11 @@ MANUAL = PluginSource("manual")
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
-class ConfigManager:
-    def __init__(self, root: Path):
-        self.root = root
-
-    def get_runtime_config_path(self, name):
-        return self.root / name
-
-    def save_json_config(self, name, data):
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
-
-
 @pytest.fixture
 def store(tmp_path):
-    return PluginPermissionStore(ConfigManager(tmp_path / "config"))
+    return PluginPermissionStore(
+        HostStateStore(path=tmp_path / "config" / HOST_STATE_FILENAME)
+    )
 
 
 def _ts(delta: timedelta = timedelta()) -> str:

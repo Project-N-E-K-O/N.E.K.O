@@ -113,6 +113,7 @@ nekopower/colony_layout.json
 nekopower/task_agent_space
 plugins
 plugin_shared
+plugin_host_state.json
 plugins.lock.json
 Pictures
 live2d
@@ -154,11 +155,11 @@ for item in $MUST_LIST; do
         missing="$missing $item"
     fi
 done
-for _scoped_lock in "$state"/plugins.*.lock.json; do
-    [ -e "$_scoped_lock" ] || continue
-    found="$found $(basename -- "$_scoped_lock")"
+for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
+    [ -e "$_scoped_state" ] || continue
+    found="$found $(basename -- "$_scoped_state")"
 done
-unset _scoped_lock
+unset _scoped_state
 
 echo "backup: 数据目录 $home_dir"
 echo "backup: 将打包:$found"
@@ -177,7 +178,11 @@ EXCLUDES="
 --exclude=.DS_Store
 "
 if [ "$SLIM" = "1" ]; then
-    EXCLUDES="--exclude=*/.neko-plugin-installations/*/vendor $EXCLUDES"
+    EXCLUDES="
+--exclude=*/.neko-plugin-installations/plugins/.v
+--exclude=*/.neko-plugin-installations/plugins/*/vendor
+--exclude=*/.neko-plugin-installations/plugins/.g/*/*/vendor
+$EXCLUDES"
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
@@ -400,11 +405,11 @@ for item in $MUST_LIST; do
     [ -n "$item" ] || continue
     [ -e "$state/$item" ] && set -- "$@" ".local/share/N.E.K.O/$item"
 done
-for _scoped_lock in "$state"/plugins.*.lock.json; do
-    [ -e "$_scoped_lock" ] || continue
-    set -- "$@" ".local/share/N.E.K.O/$(basename -- "$_scoped_lock")"
+for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
+    [ -e "$_scoped_state" ] || continue
+    set -- "$@" ".local/share/N.E.K.O/$(basename -- "$_scoped_state")"
 done
-unset _scoped_lock
+unset _scoped_state
 [ -e "$home_dir/ssl" ] && set -- "$@" "ssl"
 
 if [ "$#" -eq 0 ]; then

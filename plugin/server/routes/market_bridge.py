@@ -83,11 +83,10 @@ from plugin.server.application.plugins.permission_service import (
     bind_entry_permission_source,
 )
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    ReplacePluginResult,
+    InstallTransactionError,
+    InstallTransactionResult,
     is_manual_takeover_entry,
     manual_takeover_snapshot_sha256,
-    replace_plugin,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
@@ -1352,41 +1351,79 @@ async def market_installed(
             str,
             dict[str, list[tuple[Path, str, LockEntry | None]]],
         ] = {}
+        from plugin.server.application.plugins.code_catalog import (
+            PluginCodeCatalog,
+            is_symlink_or_reparse_point,
+        )
+        from plugin.server.infrastructure.host_state_store import HostStateStore
+
         path_policy = PluginCliPathPolicy.from_settings()
+        host_store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        catalog = PluginCodeCatalog(
+            user_exec_root=path_policy.user_plugins_root,
+            builtin_root=path_policy.builtin_plugins_root,
+            host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
+        )
+        seen_plugin_dirs: set[Path] = set()
+
+        def _record_discovered_dir(root_kind: str, plugin_dir: Path) -> None:
+            resolved_dir = plugin_dir.resolve(strict=False)
+            if resolved_dir in seen_plugin_dirs:
+                return
+            manifest = resolved_dir / "plugin.toml"
+            if (
+                not manifest.is_file()
+                or is_symlink_or_reparse_point(plugin_dir)
+                or is_symlink_or_reparse_point(manifest)
+            ):
+                return
+            seen_plugin_dirs.add(resolved_dir)
+            manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
+            plugin_id = manifest_plugin_id or resolved_dir.name
+            entry: LockEntry | None = None
+            if mgr is not None:
+                try:
+                    root_id, directory_name = classify_plugin_path(
+                        resolved_dir,
+                        builtin_root=mgr.builtin_root,
+                        user_root=mgr.user_root,
+                    )
+                    entry = entries_by_dir.get((root_id, directory_name))
+                except (InstallSourceError, ValueError):
+                    entry = None
+            if entry is None:
+                pid_entry = entries_by_pid.get(plugin_id)
+                if (
+                    pid_entry is not None
+                    and Path(pid_entry.directory_name).name == resolved_dir.name
+                    and (
+                        pid_entry.directory_name == resolved_dir.name
+                        or (
+                            root_kind == "user"
+                            and (path_policy.user_plugins_root / pid_entry.directory_name).resolve(strict=False)
+                            == resolved_dir
+                        )
+                    )
+                ):
+                    entry = pid_entry
+
+            discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
+                (resolved_dir, version, entry)
+            )
+
         for root in _plugin_config_roots():
             if not root.is_dir():
                 continue
             root_kind = "builtin" if root.resolve() == path_policy.builtin_plugins_root.resolve() else "user"
-            for manifest in sorted(root.glob("*/plugin.toml")):
-                if not manifest.is_file():
-                    continue
-                plugin_dir = manifest.parent
-                if plugin_dir.name.startswith("."):
-                    continue
-                manifest_plugin_id, version = _read_plugin_toml_metadata(manifest)
-                plugin_id = manifest_plugin_id or plugin_dir.name
-                entry: LockEntry | None = None
-                if mgr is not None:
-                    try:
-                        root_id, directory_name = classify_plugin_path(
-                            plugin_dir,
-                            builtin_root=mgr.builtin_root,
-                            user_root=mgr.user_root,
-                        )
-                        entry = entries_by_dir.get((root_id, directory_name))
-                    except (InstallSourceError, ValueError):
-                        entry = None
-                if entry is None:
-                    pid_entry = entries_by_pid.get(plugin_id)
-                    if (
-                        pid_entry is not None
-                        and pid_entry.directory_name == plugin_dir.name
-                    ):
-                        entry = pid_entry
-
-                discovered.setdefault(plugin_id, {}).setdefault(root_kind, []).append(
-                    (plugin_dir, version, entry)
-                )
+            if root_kind == "user":
+                for item in catalog.list_active_user_plugin_dirs():
+                    _record_discovered_dir("user", item.path)
+            else:
+                for manifest in sorted(root.glob("*/plugin.toml")):
+                    plugin_dir = manifest.parent
+                    if plugin_dir.name.startswith("."):
+                        continue
+                    _record_discovered_dir("builtin", plugin_dir)
 
         installed_by_pid: dict[str, MarketInstalledPlugin] = {}
         for plugin_id, sources in discovered.items():

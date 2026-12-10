@@ -35,6 +35,9 @@ vi.mock('@/api/config', () => ({
     },
   }),
   getPluginConfig: async () => ({ config: {} }),
+  getPluginConfigApplicationState: async () => {
+    throw new Error('application-state not mocked')
+  },
   getPluginProfilesState: async () => ({ config_profiles: null }),
   getPluginProfileConfig: vi.fn(),
   deletePluginProfileConfig: vi.fn(),
@@ -304,48 +307,59 @@ describe('saved profile hot updates', () => {
     )
   }
 
-  it('sends fresh resolved config temporarily, excluding protected metadata', async () => {
+  it('syncs the persisted effective config and clears pending when application-state matches', async () => {
     const { host } = await savedEditor()
-    const resolved = {
-      plugin: { id: 'test', entry: 'main' },
-      search: { max_results: 9, inherited: true },
-      cache: {},
-    }
-    const read = vi
-      .spyOn(configApi, 'getPluginConfig')
-      .mockResolvedValue({ plugin_id: 'test', config: resolved, last_modified: '' })
     const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig').mockResolvedValue({
       success: true,
       plugin_id: 'test',
-      mode: 'temporary',
+      mode: 'sync',
+      hot_reloaded: true,
+      requires_reload: false,
+      handler_called: true,
+      message: 'Config hot-updated successfully',
+    })
+    vi.spyOn(configApi, 'getPluginConfigApplicationState').mockResolvedValue({
+      plugin_id: 'test',
+      config_state: 'matched',
+    })
+    hotButton(host)!.click()
+    await vi.waitFor(() =>
+      expect(hot).toHaveBeenCalledExactlyOnceWith('test', {}, 'sync', 'default')
+    )
+    await vi.waitFor(() => {
+      const status = host.querySelector('.apply-status')
+      expect(status?.textContent).toContain('plugins.configUi.hotRequested')
+      expect(status?.classList.contains('pending')).toBe(false)
+    })
+    expect(hotButton(host)).toBeUndefined()
+    expect(configApi.upsertPluginProfileConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the pending state and reload affordance when application-state stays pending', async () => {
+    const { host } = await savedEditor()
+    const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig').mockResolvedValue({
+      success: true,
+      plugin_id: 'test',
+      mode: 'sync',
       hot_reloaded: true,
       requires_reload: false,
       message: 'Config update sent (response timeout, may have been applied)',
     })
+    vi.spyOn(configApi, 'getPluginConfigApplicationState').mockResolvedValue({
+      plugin_id: 'test',
+      config_state: 'pending',
+    })
     hotButton(host)!.click()
     await vi.waitFor(() =>
-      expect(hot).toHaveBeenCalledExactlyOnceWith(
-        'test',
-        {
-          search: { max_results: 9, inherited: true },
-          cache: {},
-        },
-        'temporary',
-        'default'
-      )
+      expect(hot).toHaveBeenCalledExactlyOnceWith('test', {}, 'sync', 'default')
     )
-    expect(read).toHaveBeenCalledWith('test')
-    expect(resolved.plugin.id).toBe('test')
-    await vi.waitFor(() =>
-      expect(host.querySelector('.apply-status')?.textContent).toContain(
-        'plugins.configUi.hotRequested'
-      )
-    )
-    // Hot updates are merged into the live config, so the pending state and the
-    // reload affordance stay available.
+    await vi.waitFor(() => {
+      const status = host.querySelector('.apply-status')
+      expect(status?.textContent).toContain('plugins.configUi.hotRequested')
+      expect(status?.classList.contains('pending')).toBe(true)
+    })
     expect(hotButton(host)).toBeDefined()
     expect(hotButton(host)?.disabled).toBe(false)
-    expect(configApi.upsertPluginProfileConfig).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the pending state after leaving and returning to the page', async () => {
@@ -356,36 +370,40 @@ describe('saved profile hot updates', () => {
     expect(hotButton(host)?.disabled).toBe(false)
   })
 
-  it.each(['unmount', 'switch'] as const)('does not apply a response after %s', async (action) => {
+  it.each(['unmount', 'switch'] as const)('ignores a sync response after %s', async (action) => {
     const { host, pluginId, unmount } = await savedEditor()
-    const response = deferred<Awaited<ReturnType<typeof configApi.getPluginConfig>>>()
-    const read = vi.spyOn(configApi, 'getPluginConfig').mockReturnValueOnce(response.promise)
-    const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig')
+    const response = deferred<Awaited<ReturnType<typeof configApi.hotUpdatePluginConfig>>>()
+    const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig').mockReturnValueOnce(response.promise)
     hotButton(host)!.click()
-    await vi.waitFor(() => expect(read).toHaveBeenCalled())
+    await vi.waitFor(() => expect(hot).toHaveBeenCalledExactlyOnceWith('test', {}, 'sync', 'default'))
     if (action === 'unmount') unmount()
     else {
       pluginId.value = 'next'
       await nextTick()
+      await vi.waitFor(() => expect(host.querySelectorAll('.config-nav button')).toHaveLength(3))
     }
     response.resolve({
+      success: false,
       plugin_id: 'test',
-      config: { search: { max_results: 9 } },
-      last_modified: '',
+      mode: 'sync',
+      hot_reloaded: false,
+      requires_reload: true,
+      message: 'Stale sync failure',
     })
     await flushDeletion()
-    expect(hot).not.toHaveBeenCalled()
+    if (action === 'switch') {
+      expect(host.querySelector('.config-error')).toBeNull()
+      expect(host.textContent).not.toContain('Stale sync failure')
+    }
   })
 
-  it('does not apply when reading the saved config fails', async () => {
+  it('reports an error and keeps hot-update available when sync fails', async () => {
     const { host } = await savedEditor()
-    vi.spyOn(configApi, 'getPluginConfig').mockRejectedValue(new Error('Cannot read saved config'))
-    const hot = vi.spyOn(configApi, 'hotUpdatePluginConfig')
+    vi.spyOn(configApi, 'hotUpdatePluginConfig').mockRejectedValue(new Error('Sync failed'))
     hotButton(host)!.click()
     await vi.waitFor(() =>
-      expect(host.querySelector('.config-error')?.textContent).toContain('Cannot read saved config')
+      expect(host.querySelector('.config-error')?.textContent).toContain('Sync failed')
     )
-    expect(hot).not.toHaveBeenCalled()
     expect(hotButton(host)?.disabled).toBe(false)
   })
 })

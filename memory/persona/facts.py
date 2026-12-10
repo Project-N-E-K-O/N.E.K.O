@@ -197,9 +197,8 @@ class FactsMixin:
     ) -> tuple[str | None, str | None]:
         """Returns (rejection_code, conflicting_text) or (None, None) if OK.
 
-        redact_text=True for scoped (group/participant) input: that content
-        is deliberately kept out of the ordinary Memory log, so the
-        rejection line records lengths instead of excerpts."""
+        Rejection logs record text lengths rather than raw excerpts for both
+        private and scoped entries (``redact_text`` marks scoped log prefix)."""
         for existing in section_facts:
             if is_permanently_suppressed(existing):
                 # A retired entry must not absorb a new fact through a
@@ -213,19 +212,12 @@ class FactsMixin:
                 is_card = False
             if self._texts_may_contradict(old_text, text, stop_names=stop_names):
                 if is_card:
-                    if redact_text:
-                        # Scoped input bodies stay out of ordinary Memory logs, matching scoped
-                        # extraction/persistence redaction rules; record lengths only.
-                        logger.info(
-                            f"[Persona] {name}: scoped/常驻区新条目与角色卡矛盾，"
-                            f"无条件拒绝: card_len={len(old_text)} "
-                            f"new_len={len(text)}"
-                        )
-                    else:
-                        logger.info(
-                            f"[Persona] {name}: 新条目与角色卡矛盾，无条件拒绝: "
-                            f"card=\"{old_text[:40]}\" vs new=\"{text[:40]}\""
-                        )
+                    scope_prefix = "scoped/常驻区" if redact_text else ""
+                    logger.info(
+                        f"[Persona] {name}: {scope_prefix}新条目与角色卡矛盾，"
+                        f"无条件拒绝: card_len={len(old_text)} "
+                        f"new_len={len(text)}"
+                    )
                     return self.FACT_REJECTED_CARD, old_text
                 return self.FACT_QUEUED_CORRECTION, old_text
         return None, None

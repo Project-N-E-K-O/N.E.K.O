@@ -373,7 +373,7 @@ import {
   Search,
   Setting,
 } from '@element-plus/icons-vue'
-import { getPluginConfig, hotUpdatePluginConfig } from '@/api/config'
+import { hotUpdatePluginConfig } from '@/api/config'
 import { usePluginStore } from '@/stores/plugin'
 import { useConfigEditorLayout } from '@/composables/useConfigEditorLayout'
 import { usePluginConfigDrafts } from '@/composables/usePluginConfigDrafts'
@@ -385,7 +385,6 @@ import {
   schemaField,
   schemaFieldKeys,
   configValueText,
-  deepClone,
   type ConfigFilter,
 } from '@/utils/configEditor'
 import { isRequestTimeout } from '@/utils/request'
@@ -725,13 +724,10 @@ async function hotUpdate() {
   applying.value = true
   operationError.value = null
   try {
-    // The profile is already persisted. Permanent hot updates write the shared
-    // base, so apply the server-resolved saved config only to the running plugin.
-    const saved = await getPluginConfig(id)
-    if (!alive || id !== props.pluginId || name !== selected.value || name !== active.value) return
-    const config = deepClone(saved.config)
-    delete config.plugin
-    const result = await hotUpdatePluginConfig(id, config, 'temporary', name)
+    // The profile is already persisted. Sync pushes the server-resolved
+    // persisted effective config to the running plugin so deleted keys are
+    // removed and application-state can converge to 'matched'.
+    const result = await hotUpdatePluginConfig(id, {}, 'sync', name)
     if (!alive || id !== props.pluginId) return
     if (!result.success) {
       operationError.value = result.message || t('plugins.hotUpdateFailed')
@@ -740,9 +736,10 @@ async function hotUpdate() {
     applicationNotice.value = result.hot_reloaded
       ? t('plugins.configUi.hotRequested')
       : t('plugins.hotUpdatePartial')
-    // Keep the pending marker: the host merges this payload into its live
-    // configuration, so removed or replaced tables stay live until a reload.
-    // The backend also reports success when the plugin never acknowledged.
+    // Refresh drafts and server application-state: once the running host
+    // acknowledges the synced snapshot, application-state transitions to
+    // 'matched' and clears pendingApplication; timeouts or rejected handlers
+    // leave it 'pending' so reload stays available.
     await drafts.loadAll()
   } catch (err) {
     if (alive && id === props.pluginId) operationError.value = errorText(err)

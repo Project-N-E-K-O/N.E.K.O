@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: '安全でない遷移先のためブロックしました'
     },
     hostedUi: {
-      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。'
-    }
+      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。',
+      renderFailed: 'プラグイン UI のレンダリングに失敗しました',
+      rerender: '再レンダリング',
+      copyError: 'エラーをコピー',
+      openLogs: 'ログを表示'
+    },
+    argsJson: '引数 (JSON)',
+    invalidJsonArgs: '引数は有効な JSON 形式で入力してください',
+    loadFailed: 'プラグインの読み込みに失敗しました'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: 'メモリ割合',
     pendingRequests: '保留中のリクエスト',
     totalExecutions: '合計実行回数',
-    noData: 'データなし'
+    noData: 'データなし',
+    memoryMb: 'メモリ使用量 (MB)',
+    updatedAt: '更新日時'
   },
   logs: {
     title: 'ログ',

@@ -1424,80 +1424,21 @@
         I.setCompactChatState(normalized);
     }
 
-    // React compact 输入框/胶囊左侧毛绒球点按 → 折叠为 minimized。最小化控制权在宿主，
-    // 走 setChatSurfaceMode('minimized')（既有的 setMinimized + 位置持久化 + chat-surface-mode-change
-    // 派发都在其中）；不用 toggleMinimized——毛绒球只在非 minimized 态出现，语义恒为「收起」。
-    //
-    // 说明：曾尝试「在 compact 态把 root 原位慢速淡出 + 提前异步显示独立球」做收起 overlap，但
-    // (a) 淡出期间 compact 仍可交互/未冻结，提前显示的球与 relayout/hit-test/moveTop 互相打架 →
-    //     球在光标下抖、cursor 在箭头/手之间闪；
-    // (b) 给 root 设 inline opacity:0 做淡出，频繁点击时 setMinimized 因状态 desync 提前 return、
-    //     跳过 opacity 复位 → root 卡在 0 = 输入框隐身。
-    // 按下毛绒球时播放挤压和擦除动画，擦除结束后直接提交 minimized 最终态。
-    // 独立球出现时的「放大长出」靠球自身入场动画（neko-ball-appear），与此处解耦。
-    var COMPACT_MINIMIZE_WIPE_FALLBACK_MS = 380; // Covers the 280ms wipe after its first rendered frame.
-    var compactMinimizeWipeCleanup = null;
-    I.compactMinimizeCancelSeq = 0; // 折叠取消序号（见 clearCompactMinimizePressTimer），传给 React
+    // 聊天条左边的毛线球点下去以后，React 自己把条收成小球（拉线头，compactYarnFold.ts）；收到头时调这里，
+    // 宿主在同一帧把聊天窗换成小球（球心落在条里那颗球的球心，样子和条收好的那一刻一模一样）。
+    // 收到一半再点会掉头，那一路宿主不参与；所以这里没有要等的动画，也没有要取消的定时器。
+    // 最小化控制权在宿主：走 setChatSurfaceMode('minimized')（setMinimized、位置持久化、chat-surface-mode-change 派发都在其中）。
+    I.compactMinimizeCancelSeq = 0; // 关窗序号（closeWindow 里递增），传给 React：重开时条丢掉收了一半的样子
     I.compactMinimizeBallTargetAnchor = null;
-    // 关窗或切换形态时取消待完成的折叠，避免重新打开后被旧回调再次收起。
+    // 形态变更、关窗时清掉记下的球心（收起时 setChatSurfaceMode 会重新量一次）。
     I.clearCompactMinimizePressTimer = function clearCompactMinimizePressTimer() {
-        if (!compactMinimizeWipeCleanup) return;
-        compactMinimizeWipeCleanup();
         I.compactMinimizeBallTargetAnchor = null;
-        // 仅在取消进行中的折叠时递增序号。
-        // 递增序号；buildRenderProps 把它当 prop 传给 React，让组件在重开时立即复位
-        // compactCollapsing，而不必等兜底超时——否则快速「关→重开」会让 compact 表面带着擦除
-        // mask 的不可见末态 + 历史区临时关闭重新出现（Codex P2）。
-        I.compactMinimizeCancelSeq += 1;
-        I.pendingChatSurfaceMode = null;
     }
     I.handleCompactMinimizeRequest = function handleCompactMinimizeRequest() {
-        if (I.isMinimizeTransitioning || compactMinimizeWipeCleanup) return;
+        if (I.isMinimizeTransitioning) return;
+        if (I.getCurrentChatSurfaceMode() !== 'compact') return;
         I.rememberCompactMinimizeBallTargetAnchor();
-        // 减少动态效果时没有擦除动画，立即折叠。
-        var reduceMotion = false;
-        try {
-            reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-        } catch (e) {}
-        if (reduceMotion) {
-            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
-            return;
-        }
-        // 给按下的毛绒球补「按下挤压」弹性动画（CSS index.css neko-compact-minimize-press）。
-        try {
-            var pressIcons = document.querySelectorAll('.compact-chat-minimize-ball-icon');
-            for (var pi = 0; pi < pressIcons.length; pi++) {
-                var pressIcon = pressIcons[pi];
-                pressIcon.classList.remove('neko-minimize-ball-pressing');
-                void pressIcon.offsetWidth;
-                pressIcon.classList.add('neko-minimize-ball-pressing');
-            }
-        } catch (e) {}
-        var surface = I.getRoot()?.querySelector('.compact-chat-surface-shell');
-        function finishWipe() {
-            compactMinimizeWipeCleanup();
-            if (I.getCurrentChatSurfaceMode() !== 'compact') return;
-            I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
-        }
-        function onWipeAnimation(event) {
-            if (event.target !== surface || event.animationName !== 'neko-compact-collapse-wipe') return;
-            if (event.type === 'animationend') {
-                finishWipe();
-                return;
-            }
-            // The compositor can start the wipe well after the click has been handled.
-            window.clearTimeout(fallbackTimer);
-            fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
-        }
-        var fallbackTimer = window.setTimeout(finishWipe, COMPACT_MINIMIZE_WIPE_FALLBACK_MS);
-        compactMinimizeWipeCleanup = function () {
-            window.clearTimeout(fallbackTimer);
-            surface?.removeEventListener('animationstart', onWipeAnimation);
-            surface?.removeEventListener('animationend', onWipeAnimation);
-            compactMinimizeWipeCleanup = null;
-        };
-        surface?.addEventListener('animationstart', onWipeAnimation);
-        surface?.addEventListener('animationend', onWipeAnimation);
+        I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
     }
 
     function handleMiniGameInviteChoice(option) {

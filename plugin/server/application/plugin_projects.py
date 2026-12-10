@@ -38,6 +38,11 @@ from plugin.server.application.plugin_tool_environment import (
     tool_environment,
 )
 from plugin.server.application.plugins._env_budgets import env_seconds
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    _normalize_rel_key,
+    is_symlink_or_reparse_point,
+)
 from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
     serialized_plugin_operation,
@@ -50,6 +55,7 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.plugin_project_errors import ProjectErrorCode as Code
 from plugin.server.domain.plugin_project_errors import project_error
 from plugin.server.infrastructure import authoring_project_store as store
+from plugin.server.infrastructure.host_state_store import HostStateStore
 from utils import native_directory
 
 logger = get_logger("server.application.plugin_projects")
@@ -569,24 +575,86 @@ def _installed_directory_owns_id(candidate: Path, plugin_id: str) -> bool:
     return declared.strip() == plugin_id
 
 
-def _installed_root_owns_id(root: Path, plugin_id: str) -> bool:
-    """Scan one installed-plugin root for a directory that already owns the id."""
+def _resolve_host_state_store() -> HostStateStore | None:
     try:
-        children = list(root.iterdir())
+        from plugin.server.application.install_source import get_install_source_manager
+
+        mgr = get_install_source_manager()
+        host_store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        if isinstance(host_store, HostStateStore):
+            return host_store
+    except Exception:
+        pass
+    return None
+
+
+def _installed_root_owns_id(
+    root: Path,
+    plugin_id: str,
+    *,
+    host_state_store: HostStateStore | None = None,
+) -> bool:
+    """Check one installed-plugin root for ``plugin_id`` across ``.g/<8hex>/<id>`` and flat dirs."""
+    resolved_root = Path(root).expanduser().resolve(strict=False)
+    catalog = PluginCodeCatalog(
+        user_exec_root=resolved_root,
+        builtin_root=resolved_root,
+        host_state_store=host_state_store or _resolve_host_state_store(),
+    )
+    snap = catalog.healthy_snapshot()
+    pending_gc_keys = catalog.pending_gc_rel_keys(snap)
+
+    # 1. Tracked active user installations under ``root`` (``.g/<8hex>/<id>`` and legacy flat).
+    for pid, inst in catalog.active_user_install_records(snap):
+        rel_raw = inst.get("rel_code_path")
+        if not isinstance(rel_raw, str) or not rel_raw:
+            continue
+        if _normalize_rel_key(rel_raw) in pending_gc_keys:
+            continue
+        try:
+            abs_dir = catalog.resolve_rel_code_path(rel_raw, root_id="user")
+        except ValueError:
+            continue
+        if not abs_dir.is_dir() or is_symlink_or_reparse_point(abs_dir):
+            continue
+        if pid == plugin_id or _installed_directory_owns_id(abs_dir, plugin_id):
+            return True
+
+    # 2. Immediate non-dot subdirectories under ``root`` (builtin or unmanaged legacy flat).
+    try:
+        children = list(resolved_root.iterdir())
     except OSError:
         return False
-    return any(
-        child.is_dir() and _installed_directory_owns_id(child, plugin_id)
-        for child in children
-    )
+    for child in children:
+        name = child.name
+        if name.startswith(".") or name.startswith("_") or is_symlink_or_reparse_point(child):
+            continue
+        if _normalize_rel_key(name) in pending_gc_keys:
+            continue
+        if child.is_dir() and _installed_directory_owns_id(child, plugin_id):
+            return True
+    return False
 
 
 def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
     """A plugin ID has one owner: an installed/built-in plugin or one project."""
+    resolved_store = _resolve_host_state_store()
+    # Check active catalog candidates first (covers .g/<8hex>/<id>, legacy flat, and builtin).
+    catalog = PluginCodeCatalog(
+        user_exec_root=Path(settings.USER_PLUGIN_CONFIG_ROOT).expanduser().resolve(strict=False),
+        builtin_root=Path(settings.BUILTIN_PLUGIN_CONFIG_ROOT).expanduser().resolve(strict=False),
+        host_state_store=resolved_store,
+    )
+    if catalog.resolve_all_candidates(plugin_id, include_projects=False):
+        raise project_error(
+            Code.PROJECT_PLUGIN_ID_CONFLICT,
+            f"Plugin ID '{plugin_id}' is already used by an installed plugin",
+            409,
+        )
     # Scan the physical directories instead of guessing spellings: a cloned plugin
     # may sit in `foo-bar_baz/` while its id is `foo_bar_baz` (#3724).
     for root in settings.PLUGIN_CONFIG_ROOTS:
-        if _installed_root_owns_id(Path(root), plugin_id):
+        if _installed_root_owns_id(Path(root), plugin_id, host_state_store=resolved_store):
             raise project_error(
                 Code.PROJECT_PLUGIN_ID_CONFLICT,
                 f"Plugin ID '{plugin_id}' is already used by an installed plugin",

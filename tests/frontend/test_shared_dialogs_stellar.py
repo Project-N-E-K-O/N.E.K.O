@@ -276,7 +276,8 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert page.evaluate("() => document.activeElement === document.querySelector('.modal-dialog-theater')")
     _close_all(page)
 
-    # Autostart prompt: keeps its cat and its centred layout, takes card, type and buttons from the shared look.
+    # Autostart prompt: Yui's chin-rest sticker peeks over the card's top edge; keeps its centred layout,
+    # takes card, type and buttons from the shared look.
     page.evaluate(
         """() => { window.showDecisionPrompt({ skin: 'autostart-retention',
             title: 'Start N.E.K.O. with the computer?', message: 'It will be ready next time.',
@@ -285,16 +286,27 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
                       { value: 'never', text: 'Never', variant: 'link' }] }); }"""
     )
     _settle(page)
+    page.wait_for_function(
+        "() => { const art = document.querySelector('.autostart-retention-peek-art'); return !!art && art.complete; }",
+        timeout=5000,
+    )
     layout = page.evaluate(
         """() => {
             const q = (s) => document.querySelector('.modal-dialog-autostart-retention ' + s);
             const rect = (n) => { const r = n.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
             const dialog = document.querySelector('.modal-dialog-autostart-retention');
             const title = q('.modal-title'); const primary = q('.modal-btn-primary'); const link = q('.modal-btn-link');
+            const peek = q('.autostart-retention-peek'); const art = q('.autostart-retention-peek-art');
             const lineHeight = parseFloat(getComputedStyle(title).lineHeight);
+            const peekRect = rect(peek);
+            const hit = document.elementFromPoint((peekRect.l + peekRect.r) / 2, (peekRect.t + peekRect.b) / 2);
             return {
                 dialog: rect(dialog), dialogBg: getComputedStyle(dialog).backgroundColor,
-                cat: !!dialog.querySelector('.exit-retention-cat-character'),
+                oldCat: !!document.querySelector('.exit-retention-cat-character, .exit-retention-cat-backglow'),
+                peek: peekRect, art: rect(art), artNatural: art.naturalWidth, artHidden: peek.getAttribute('aria-hidden'),
+                peekHitsOverlay: hit === dialog.parentElement,
+                borderTop: parseFloat(getComputedStyle(dialog).borderTopWidth), titleTop: rect(title).t,
+                viewportH: window.innerHeight,
                 titleLines: Math.round(rect(title).h / lineHeight), titleAlign: getComputedStyle(q('.modal-header')).textAlign,
                 titleColor: getComputedStyle(title).color,
                 primary: rect(primary), primaryBg: getComputedStyle(primary).backgroundImage, primaryOverflow: getComputedStyle(primary).overflow,
@@ -305,7 +317,25 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
             };
         }"""
     )
-    assert layout["cat"] is True
+    # The CSS-drawn cat is gone; the sticker is there and loaded, purely decorative.
+    assert layout["oldCat"] is False
+    assert layout["artNatural"] > 0 and layout["artHidden"] == "true"
+    # Centred over the card, 215px tall; 157px of it shows above the card's outer top edge, the frame's
+    # transparent bottom edge lies on the card's border, and the art's lower 58px is cut there, so it reads
+    # as tucked behind the card. The card's top to the title is 36.
+    dialog, peek, art, border = layout["dialog"], layout["peek"], layout["art"], layout["borderTop"]
+    assert abs((art["l"] + art["r"]) / 2 - (dialog["l"] + dialog["r"]) / 2) < 1
+    assert art["h"] == pytest.approx(215, abs=0.5)
+    assert art["t"] == pytest.approx(peek["t"], abs=0.5)
+    assert dialog["t"] - peek["t"] == pytest.approx(157, abs=0.5)
+    assert peek["b"] == pytest.approx(dialog["t"] + border, abs=0.5)
+    assert art["b"] - dialog["t"] == pytest.approx(58, abs=0.5)
+    assert layout["titleTop"] - dialog["t"] == pytest.approx(border + 36, abs=0.5)
+    # sticker and card together sit in the middle of the window, nothing above the top
+    assert peek["t"] >= 0
+    assert peek["t"] == pytest.approx(layout["viewportH"] - dialog["b"], abs=2)
+    # the sticker never takes the pointer: what is under it is the overlay, as before
+    assert layout["peekHitsOverlay"] is True
     assert round(layout["dialog"]["w"]) == 620
     assert layout["dialogBg"] == tokens["surface-solid"]
     assert layout["titleLines"] == 1 and layout["titleAlign"] == "center"
@@ -577,6 +607,23 @@ def test_labels_wrap_inside_buttons_in_a_narrow_window(page: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_autostart_prompt_without_its_sticker_leaves_no_gap(page: Page) -> None:
+    """If the sticker's picture cannot load, the sticker goes away and the card is centred on its own,
+    with no empty band above it where the sticker would have been."""
+    _mount(page, "/home_host", "light")
+    page.route("**/static/assets/ui/yui-lean.png", lambda route: route.fulfill(status=404, body=b""))
+    _show_autostart_prompt(page, _locale("en"))
+    page.wait_for_function("() => !document.querySelector('.autostart-retention-peek')", timeout=5000)
+    box = page.evaluate(
+        """() => { const d = document.querySelector('.modal-dialog-autostart-retention'); const r = d.getBoundingClientRect();
+            return { marginTop: getComputedStyle(d).marginTop, top: r.top, gap: window.innerHeight - r.bottom }; }"""
+    )
+    assert box["marginTop"] == "0px"
+    assert box["top"] == pytest.approx(box["gap"], abs=1)
+    _close_all(page)
+
+
+@pytest.mark.frontend
 def test_on_resolve_fires_at_the_click_before_the_lit_wait(page: Page) -> None:
     """Callers use onResolve to act inside the click or to record "answered"; waiting for the button to
     light only delays closing the dialog and settling the promise."""
@@ -621,3 +668,24 @@ def test_pages_without_the_class_or_the_library_keep_the_legacy_dialog(page: Pag
                 btn.click(); return overlay.style.animation.includes('fadeOut') && !btn.classList.contains('is-just-lit'); }"""
         ) is True
         page.wait_for_function("() => !document.querySelector('.modal-overlay')")
+
+        # The autostart prompt's sticker sits on this look's own (2px) border the same way.
+        _show_autostart_prompt(page, _locale("en"))
+        page.wait_for_function(
+            "() => { const art = document.querySelector('.autostart-retention-peek-art'); return !!art && art.complete; }",
+            timeout=5000,
+        )
+        sticker = page.evaluate(
+            """() => {
+                const dialog = document.querySelector('.modal-dialog-autostart-retention');
+                const r = (s) => dialog.querySelector(s).getBoundingClientRect();
+                const d = dialog.getBoundingClientRect(), peek = r('.autostart-retention-peek'), art = r('.autostart-retention-peek-art');
+                return { border: parseFloat(getComputedStyle(dialog).borderTopWidth), shown: d.top - peek.top,
+                         frameBottom: peek.bottom - d.top, tucked: art.bottom - d.top };
+            }"""
+        )
+        assert sticker["border"] == 2
+        assert sticker["shown"] == pytest.approx(157, abs=0.5)
+        assert sticker["frameBottom"] == pytest.approx(2, abs=0.5)
+        assert sticker["tucked"] == pytest.approx(58, abs=0.5)
+        _close_all(page)

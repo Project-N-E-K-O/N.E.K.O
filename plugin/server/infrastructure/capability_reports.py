@@ -1,4 +1,9 @@
-"""Advisory reports are independent of persistent user authorization."""
+"""Advisory reports are independent of persistent user authorization.
+
+Stored under ``<DATA_ROOT>/plugin-runtime/capability-reports/<sha256(id)>.json``
+(resolved lazily via :func:`resolve_runtime_data_root`), completely decoupled
+from ``config/`` and ``plugin_host_state.json``.
+"""
 
 from __future__ import annotations
 
@@ -9,17 +14,22 @@ from pathlib import Path
 from plugin.server.infrastructure.config_storage import atomic_write_bytes
 from utils.file_utils import read_json_tolerating_replace
 
+CAPABILITY_REPORTS_REL_DIR = Path("plugin-runtime") / "capability-reports"
+
+
+def resolve_capability_reports_root() -> Path:
+    """Resolve ``<DATA_ROOT>/plugin-runtime/capability-reports`` lazily."""
+    from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+
+    return resolve_runtime_data_root() / CAPABILITY_REPORTS_REL_DIR
+
 
 class CapabilityReportStore:
     def __init__(self, root: Path | None = None):
         self._root = root
 
     def _path(self, plugin_id: str) -> Path:
-        from utils.config_manager import get_config_manager
-
-        root = self._root or get_config_manager().get_runtime_config_path(
-            "plugin_capability_reports"
-        )
+        root = self._root or resolve_capability_reports_root()
         return root / (hashlib.sha256(plugin_id.encode()).hexdigest() + ".json")
 
     def read(self, plugin_id: str) -> dict | None:

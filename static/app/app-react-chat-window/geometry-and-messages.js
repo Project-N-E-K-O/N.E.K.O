@@ -1489,6 +1489,8 @@
             onVisitBarAction: I.handleVisitBarAction,
             onCompactChatStateChange: I.handleCompactChatStateChange,
             onCompactMinimizeRequest: I.handleCompactMinimizeRequest,
+            compactUnfoldFrom: I.compactUnfoldFrom || null,
+            onCompactUnfoldPainted: I.handleCompactUnfoldPainted,
             avatarToolMenuOpenRequest: I.state.viewProps.avatarToolMenuOpenRequest || null,
             compactToolFanOpenRequest: I.state.viewProps.compactToolFanOpenRequest || null,
             compactToolWheelRotateRequest: I.state.viewProps.compactToolWheelRotateRequest || null,

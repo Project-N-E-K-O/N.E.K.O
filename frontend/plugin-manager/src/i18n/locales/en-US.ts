@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: 'Blocked unsafe target URL'
     },
     hostedUi: {
-      pluginNotRunning: 'The plugin is not running. Start the plugin before using this action.'
-    }
+      pluginNotRunning: 'The plugin is not running. Start the plugin before using this action.',
+      renderFailed: 'Plugin UI failed to render',
+      rerender: 'Re-render',
+      copyError: 'Copy error',
+      openLogs: 'View logs'
+    },
+    argsJson: 'Arguments (JSON)',
+    invalidJsonArgs: 'Arguments must be valid JSON',
+    loadFailed: 'Failed to load plugin'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: 'Memory %',
     pendingRequests: 'Pending Requests',
     totalExecutions: 'Total Executions',
-    noData: 'No data'
+    noData: 'No data',
+    memoryMb: 'Memory (MB)',
+    updatedAt: 'Updated At'
   },
   logs: {
     title: 'Logs',
