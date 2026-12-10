@@ -13,7 +13,7 @@
 
 一个 JS 文件的路径会出现在下面这些地方。只改模板是不够的。
 
-1. **模板里的 `<script src>` / `<link href>`**。`index.html` 之外，独立页面（`chat.html`、`subtitle.html`、`jukebox.html`、`viewer.html` 等）和 `static/` 下的独立 HTML（如 `static/subtitle-settings.html`）各有一份。
+1. **模板里的 `<script src>` / `<link href>`**。`index.html` 之外，独立页面（`chat.html`、`subtitle.html`、`jukebox.html` 等）和 `static/` 下的独立 HTML（如 `static/subtitle-settings.html`）各有一份。
 2. **JS 里的动态加载**。普通的模板搜索抓不到，搜索时一定要把 `*.js` 也包括进去：
    - 脚本路径数组，如 `static/js/model_manager/runtime-loaders.js`、`static/jukebox/jukebox-loader.js` 里的列表；
    - 运行时拼出来的 `script.src`，如 `static/vrm/vrm-vmc-loader.js`；

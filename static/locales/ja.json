@@ -810,7 +810,6 @@
         "cardServerUnavailable": "プラグインサービスを利用できません。",
         "title": "チャット",
         "topicHint": "{{author}}は何か話したいことがあるみたい…",
-        "viewerTitle": "チャット（ビューアーモード）",
         "tooltip": "チャットエリア",
         "textInputPlaceholder": "Enterで送信、Shift+Enterで改行",
         "send": "送信",
@@ -4966,9 +4965,6 @@
             "unlockPosition": "位置ロックを解除",
             "closePanel": "翻訳パネルを閉じる"
         }
-    },
-    "viewer": {
-        "title": "ビューアー - Project N.E.K.O."
     },
     "agent": {
         "status": {

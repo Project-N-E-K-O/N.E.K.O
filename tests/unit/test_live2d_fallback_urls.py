@@ -1,13 +1,9 @@
-"""Fallback Live2D URLs must point at the real folder, and Monitor must serve them.
+"""Fallback Live2D URLs must point at the real folder under their mount.
 
-Two places built model URLs without the folder's real position under its mount:
-
-* ``/api/characters/current_live2d_model`` when the character's model is not in
-  the full model list: it used the model name, or ``<saved item_id>/<basename>``,
-  as the URL directory;
-* the Monitor page, which mounted ``/workshop`` as a plain ``StaticFiles`` on one
-  library and did not mount ``/user_mods`` at all, so other Steam libraries and
-  user mods returned by ``find_model_config_file`` 404'd there.
+``/api/characters/current_live2d_model`` previously built fallback URLs without
+the folder's real position under its mount (using the model name or
+``<saved item_id>/<basename>`` as the URL directory) when the character's model
+was not in the full model list.
 
 Every request here goes through a real Starlette mount over synthetic folders in
 ``tmp_path``.
@@ -24,12 +20,10 @@ from fastapi.testclient import TestClient
 import pytest
 
 import utils.config_manager as config_manager_module
-from app import monitor, monitor_auth
 from main_routers import live2d_router
 from utils import frontend_utils
 from utils.config_manager.workshop import WorkshopMixin
 from utils.workshop_utils import (
-    WorkshopStaticFiles,
     create_workshop_static_files,
     register_workshop_roots_from_items,
 )
@@ -193,62 +187,6 @@ async def test_character_fallback_urls_for_ordinary_layouts_are_unchanged(librar
     with _main_server_client(libraries) as client:
         assert client.get(gamma).status_code == 200
         assert client.get(echo).status_code == 200
-
-
-def _monitor_client(libs):
-    app = FastAPI()
-    monitor._mount_model_roots(app, str(libs.a), str(libs.a))
-    return TestClient(app)
-
-
-def test_monitor_serves_workshop_urls_from_every_steam_library(libraries):
-    _write_model(libraries.a / "100", "Alpha")
-    _write_model(libraries.b / "200", "Bravo")
-    register_workshop_roots_from_items([{"installedFolder": str(libraries.b / "200")}])
-    alpha = frontend_utils.find_model_config_file("Alpha")
-    bravo = frontend_utils.find_model_config_file("Bravo")
-    assert alpha == "/workshop/100/Alpha.model3.json"
-    assert bravo == "/workshop/200/Bravo.model3.json"
-    with _monitor_client(libraries) as client:
-        assert client.get(alpha).status_code == 200
-        assert client.get(bravo).status_code == 200
-
-
-def test_monitor_serves_user_mods_urls(libraries, monkeypatch):
-    monkeypatch.setattr(frontend_utils, "_resolve_workshop_search_dirs", lambda: [])
-    _write_model(libraries.a / "mods" / "Delta", "Delta")
-    url = frontend_utils.find_model_config_file("Delta")
-    assert url == "/user_mods/mods/Delta/Delta.model3.json"
-    with _monitor_client(libraries) as client:
-        assert client.get(url).status_code == 200
-
-
-def test_monitor_mounts_workshop_without_a_usable_root(libraries, tmp_path):
-    """Like the main server: later-registered libraries are served even without a root."""
-    _write_model(libraries.b / "200", "Bravo")
-    app = FastAPI()
-    monitor._mount_model_roots(app, None, str(tmp_path / "missing"))
-    assert not any(getattr(r, "path", "") == "/user_mods" for r in app.routes)
-    register_workshop_roots_from_items([{"installedFolder": str(libraries.b / "200")}])
-    with TestClient(app) as client:
-        assert client.get("/workshop/200/Bravo.model3.json").status_code == 200
-
-
-def test_monitor_user_mods_is_public_like_workshop(libraries, monkeypatch):
-    """/user_mods serves the same root as /workshop, so the token gate treats it the same."""
-    monkeypatch.setattr(monitor_auth, "MONITOR_TOKEN", "route-secret")
-    _write_model(libraries.a / "mods" / "Delta", "Delta")
-    app = FastAPI()
-    app.add_middleware(monitor_auth.MonitorAuthMiddleware)
-    monitor._mount_model_roots(app, str(libraries.a), str(libraries.a))
-    with TestClient(app) as client:
-        assert client.get("/user_mods/mods/Delta/Delta.model3.json").status_code == 200
-        assert client.get("/workshop/mods/Delta/Delta.model3.json").status_code == 200
-
-
-def test_monitor_app_mounts_workshop_with_the_multi_library_app():
-    mounts = {getattr(r, "path", None): r for r in monitor.app.routes}
-    assert isinstance(mounts["/workshop"].app, WorkshopStaticFiles)
 
 
 @pytest.mark.asyncio

@@ -406,9 +406,6 @@ async def test_emotion_result_reaches_readonly_terminals(monkeypatch) -> None:
     from main_routers.system_router import emotion
 
     manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
-    queued = []
-    monkeypatch.setattr(emotion, "get_sync_message_queue",
-                        lambda: {"Lan": SimpleNamespace(put=queued.append)})
 
     emotion._push_emotion_update("Lan", "happy", 0.9)
     await _until(lambda: [m for m in b.frames() if m.get("type") == "emotion"])
@@ -416,7 +413,6 @@ async def test_emotion_result_reaches_readonly_terminals(monkeypatch) -> None:
     assert [m for m in b.frames() if m.get("type") == "emotion"] == [
         {"type": "emotion", "emotion": "happy", "confidence": 0.9}
     ]
-    assert len(queued) == 1  # the sync queue still gets exactly one entry
     assert not [m for m in a.frames() if m.get("type") == "emotion"]
     await _close((a, a_task), (b, b_task))
 
