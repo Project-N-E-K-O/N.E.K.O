@@ -1127,15 +1127,35 @@ class MultiPluginSystemAuditor:
                     return pid
         return None
 
+    def _match_code_owner(self, code: object) -> str | None:
+        filename = getattr(code, "co_filename", "") if code is not None else ""
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return pid
+        return None
+
     def match_plugin_callable(self, fn: object) -> str | None:
         """Return the owning ``plugin_id`` if ``fn`` is a callable defined in a plugin."""
         target = fn
-        for _ in range(8):
-            if target is None:
-                return None
+        unwraps = 0
+        max_unwraps = 8
+        while target is not None:
             if isinstance(target, functools.partial):
+                subclass_call = getattr(type(target), "__call__", None)
+                call_code = getattr(subclass_call, "__code__", None)
+                if call_code is None:
+                    call_func = getattr(subclass_call, "__func__", None)
+                    call_code = getattr(call_func, "__code__", None) if call_func is not None else None
+                owner = self._match_code_owner(call_code)
+                if owner is not None:
+                    return owner
+                if unwraps >= max_unwraps:
+                    break
                 inner_fn = target.func
                 inner_args = target.args
+                unwraps += 1
                 if (
                     getattr(inner_fn, "__name__", "") == "run"
                     and isinstance(getattr(inner_fn, "__self__", None), contextvars.Context)
@@ -1152,15 +1172,15 @@ class MultiPluginSystemAuditor:
             if code is None and callable(target):
                 call_fn = getattr(target, "__call__", None)
                 code = getattr(call_fn, "__code__", None) if call_fn is not None else None
-            filename = getattr(code, "co_filename", "") if code is not None else ""
-            if filename and not filename.startswith("<"):
-                norm_file = _norm(filename)
-                for plugin_dir, pid in self._dir_index:
-                    if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
-                        return pid
+            owner = self._match_code_owner(code)
+            if owner is not None:
+                return owner
+            if unwraps >= max_unwraps:
+                break
             wrapped = getattr(target, "__wrapped__", None)
             if wrapped is not None and wrapped is not target:
                 target = wrapped
+                unwraps += 1
                 continue
             break
         return None

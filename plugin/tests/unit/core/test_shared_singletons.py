@@ -6737,6 +6737,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         mp.setattr(pool_settle, "unload_tenant", _fast_unload_settle)
         mp.setattr(host_settle.comm_manager, "shutdown", _slow_comm_shutdown)
         teardown_task: asyncio.Task[Any] | None = None
+        shutdown_pool_task: asyncio.Task[bool] | None = None
         try:
             host_settle.shutdown_sync(timeout=2.0)
             teardown_task = host_settle._unreported_exit_unload_task
@@ -6744,7 +6745,13 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             await asyncio.wait_for(comm_entered.wait(), timeout=2.0)
             # First pool shutdown times out while comm_manager.shutdown() is still running:
             # must NOT cancel comm_manager.shutdown(), must return False, and must NOT evict pool.
-            settled_first = await mgr.shutdown_pool("r14_settle_pool", timeout=0.2)
+            # Bound the wait independently so a regression to unbounded waiting fails fast.
+            shutdown_pool_task = asyncio.create_task(
+                mgr.shutdown_pool("r14_settle_pool", timeout=0.2)
+            )
+            done_sd, _ = await asyncio.wait({shutdown_pool_task}, timeout=2.0)
+            assert shutdown_pool_task in done_sd, "shutdown_pool must honor timeout instead of blocking indefinitely"
+            settled_first = shutdown_pool_task.result()
             assert settled_first is False
             assert comm_cancelled is False
             assert comm_completed is False
@@ -6762,6 +6769,8 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             assert mgr.get_pool("r14_settle_pool") is None
         finally:
             comm_release.set()
+            if shutdown_pool_task is not None and not shutdown_pool_task.done():
+                await asyncio.wait_for(shutdown_pool_task, timeout=2.0)
             if teardown_task is not None and not teardown_task.done():
                 await asyncio.wait_for(teardown_task, timeout=2.0)
             pool_settle._tenants.pop("settle_plug", None)
@@ -6796,28 +6805,39 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         with monkeypatch.context() as mp:
             mp.setattr(pool_sync, "unload_tenant", _fake_unload_conc)
             mp.setattr(host_conc.comm_manager, "shutdown", _fake_comm_shutdown_conc)
-            w1 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
-            await asyncio.wait_for(conc_started.wait(), timeout=2.0)
-            w2 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
-            await asyncio.sleep(0)
-            # Second concurrent shutdown must NOT have cleared draining or closed comm_manager.
-            assert host_conc._draining_shutdown_rpc is True
-            assert conc_comm_shutdowns == 0
-            # Cancelling waiter 1 must NOT abort the shared unload task awaited by waiter 2.
-            w1.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await w1
-            assert host_conc._draining_shutdown_rpc is True
-            assert conc_comm_shutdowns == 0
-            conc_release.set()
-            res2 = await asyncio.wait_for(w2, timeout=2.0)
-            assert res2 == {"success": True, "data": {"clean": True, "who": "shared"}}
-            assert conc_unload_calls == 1
-            assert conc_comm_shutdowns == 1
-            assert host_conc._draining_shutdown_rpc is False
-            # Subsequent shutdown after completion is an idempotent no-op.
-            assert await host_conc._shutdown_with_result(timeout=2.0) is None
-            assert conc_unload_calls == 1
+            w1: asyncio.Task[Any] | None = None
+            w2: asyncio.Task[Any] | None = None
+            try:
+                w1 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
+                await asyncio.wait_for(conc_started.wait(), timeout=2.0)
+                w2 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
+                await asyncio.sleep(0)
+                # Second concurrent shutdown must NOT have cleared draining or closed comm_manager.
+                assert host_conc._draining_shutdown_rpc is True
+                assert conc_comm_shutdowns == 0
+                # Cancelling waiter 1 must NOT abort the shared unload task awaited by waiter 2.
+                w1.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await w1
+                assert host_conc._draining_shutdown_rpc is True
+                assert conc_comm_shutdowns == 0
+                conc_release.set()
+                res2 = await asyncio.wait_for(w2, timeout=2.0)
+                assert res2 == {"success": True, "data": {"clean": True, "who": "shared"}}
+                assert conc_unload_calls == 1
+                assert conc_comm_shutdowns == 1
+                assert host_conc._draining_shutdown_rpc is False
+                # Subsequent shutdown after completion is an idempotent no-op.
+                assert await host_conc._shutdown_with_result(timeout=2.0) is None
+                assert conc_unload_calls == 1
+            finally:
+                conc_release.set()
+                for pending_t in (w1, w2, host_conc._shutdown_task):
+                    if pending_t is not None and not pending_t.done():
+                        try:
+                            await asyncio.wait_for(pending_t, timeout=2.0)
+                        except (asyncio.CancelledError, Exception):
+                            pass
     finally:
         conc_release.set()
         host_conc.transport.close()
@@ -6857,6 +6877,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     #     .func/.args attrs and prioritizes plugin @functools.wraps wrappers over __wrapped__.
     import functools
     import importlib.util
+    import time
 
     plug_callable_dir = tmp_path / "plug_callable_mod"
     plug_callable_dir.mkdir(parents=True, exist_ok=True)
@@ -6877,7 +6898,11 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         "    return None\n"
         "\n"
         "def plain_plugin_fn():\n"
-        "    return 1\n",
+        "    return 1\n"
+        "\n"
+        "class PartialSubclassOverride(functools.partial):\n"
+        "    def __call__(self, *args, **kwargs):\n"
+        "        return 'plugin_partial'\n",
         encoding="utf-8",
     )
     spec = importlib.util.spec_from_file_location("r14_plug_callable_mod", plug_callable_file)
@@ -6888,6 +6913,18 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     @functools.wraps(plug_mod.plain_plugin_fn)
     def _host_wrapping_plugin() -> Any:
         return plug_mod.plain_plugin_fn()
+
+    def _wrap_host_layers(fn: Any, layers: int) -> Any:
+        cur = fn
+        for _ in range(layers):
+            prev = cur
+
+            @functools.wraps(prev)
+            def _wrapped(*args: Any, _prev: Any = prev, **kwargs: Any) -> Any:
+                return _prev(*args, **kwargs)
+
+            cur = _wrapped
+        return cur
 
     from plugin.core.system_audit import SystemAuditor
 
@@ -6906,5 +6943,331 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             aud_call.match_plugin_callable(functools.partial(ctx_empty.run, plug_mod.plain_plugin_fn))
             == "plug_call_owner"
         )
+        # Review 6286830174 (4878018180): partial subclass overriding __call__ in plugin code.
+        assert aud_call.match_plugin_callable(plug_mod.PartialSubclassOverride(time.sleep, 0)) == "plug_call_owner"
+        # Review 6286830174 (4878018213): 8 layers of host @functools.wraps still check final target.
+        assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 8)) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 9)) is None
     finally:
         aud_call.close()
+
+    # 7. Review 6286830174 (4878018123 + 4878018137 + 4878018152 + 4878018164):
+    # 7a. Failed-startup rollback registers its full lifecycle (through comm_manager.shutdown)
+    #     as a host teardown task so pool.shutdown() waits / stays retryable without cancelling it.
+    store.create_pool(pool_id="r14_abort_settle_pool", max_plugins=4)
+    pool_abort = mgr.get_or_create_pool("r14_abort_settle_pool")
+    pool_abort._owner_loop = asyncio.get_running_loop()
+    abort_comm_entered = asyncio.Event()
+    abort_comm_release = asyncio.Event()
+    abort_comm_cancelled = False
+    abort_comm_done = False
+    host_abort = SharedPluginHost(
+        "abort_settle_plug", "x:Y", cfg, pool_id="r14_abort_settle_pool", pool_manager=mgr
+    )
+    host_abort._pool = pool_abort
+    host_abort._loaded = False
+    pool_abort._tenants["abort_settle_plug"] = host_abort
+
+    async def _fast_abort_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        pool_abort._tenants.pop(h.plugin_id, None)
+        return {"success": True, "data": {"clean": True}}
+
+    async def _slow_abort_comm_shutdown(timeout: float = 5.0) -> None:
+        nonlocal abort_comm_cancelled, abort_comm_done
+        abort_comm_entered.set()
+        try:
+            await abort_comm_release.wait()
+            abort_comm_done = True
+        except asyncio.CancelledError:
+            abort_comm_cancelled = True
+            raise
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_abort, "unload_tenant", _fast_abort_unload)
+        mp.setattr(host_abort.comm_manager, "shutdown", _slow_abort_comm_shutdown)
+        abort_caller: asyncio.Task[None] | None = None
+        sd_abort_task: asyncio.Task[bool] | None = None
+        try:
+            abort_caller = asyncio.create_task(
+                host_abort._abort_startup_after_failure(timeout=2.0, unload_remote=True)
+            )
+            await asyncio.wait_for(abort_comm_entered.wait(), timeout=2.0)
+            sd_abort_task = asyncio.create_task(
+                mgr.shutdown_pool("r14_abort_settle_pool", timeout=0.2)
+            )
+            done_ab, _ = await asyncio.wait({sd_abort_task}, timeout=2.0)
+            assert sd_abort_task in done_ab
+            assert sd_abort_task.result() is False
+            assert abort_comm_cancelled is False
+            assert abort_comm_done is False
+            assert mgr.get_pool("r14_abort_settle_pool") is pool_abort
+            assert pool_abort._retired is False
+            abort_comm_release.set()
+            await asyncio.wait_for(abort_caller, timeout=2.0)
+            assert abort_comm_done is True
+            assert abort_comm_cancelled is False
+            assert await mgr.shutdown_pool("r14_abort_settle_pool", timeout=2.0) is True
+            assert pool_abort._retired is True
+            assert mgr.get_pool("r14_abort_settle_pool") is None
+        finally:
+            abort_comm_release.set()
+            for pending_t in (sd_abort_task, abort_caller, host_abort._shutdown_task):
+                if pending_t is not None and not pending_t.done():
+                    try:
+                        await asyncio.wait_for(pending_t, timeout=2.0)
+                    except Exception:
+                        pass
+            pool_abort._tenants.pop("abort_settle_plug", None)
+            host_abort.transport.close()
+
+    # 7b. Host-table write-lock timeout during shutdown still closes transport and allows
+    #     instance-checked retry without re-unloading remote tenant or re-closing comm.
+    import contextlib
+    from plugin.core.state import state as _plugin_state
+
+    host_retry = SharedPluginHost(
+        "host_table_retry_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr
+    )
+    host_retry._pool = pool_sync
+    host_retry._loaded = True
+    host_retry._stopped = False
+    retry_unload_calls = 0
+    retry_comm_calls = 0
+    retry_transport_closes = 0
+    orig_retry_close = host_retry.transport.close
+
+    def _counting_close() -> None:
+        nonlocal retry_transport_closes
+        retry_transport_closes += 1
+        orig_retry_close()
+
+    async def _counting_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal retry_unload_calls
+        retry_unload_calls += 1
+        return {"success": True, "data": {"clean": True}}
+
+    async def _counting_comm(timeout: float = 5.0) -> None:
+        nonlocal retry_comm_calls
+        retry_comm_calls += 1
+
+    fail_lock_once = True
+    orig_write_lock = _plugin_state.acquire_plugin_hosts_write_lock
+
+    @contextlib.contextmanager
+    def _flaky_write_lock(*args: Any, **kwargs: Any):
+        nonlocal fail_lock_once
+        if fail_lock_once:
+            fail_lock_once = False
+            raise TimeoutError("simulated plugin_hosts write lock timeout")
+        with orig_write_lock(*args, **kwargs):
+            yield
+
+    with _plugin_state.acquire_plugin_hosts_write_lock():
+        _plugin_state.plugin_hosts["host_table_retry_plug"] = host_retry
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_sync, "unload_tenant", _counting_unload)
+            mp.setattr(host_retry.comm_manager, "shutdown", _counting_comm)
+            mp.setattr(host_retry.transport, "close", _counting_close)
+            mp.setattr(_plugin_state, "acquire_plugin_hosts_write_lock", _flaky_write_lock)
+            with pytest.raises(TimeoutError, match="write lock timeout"):
+                await host_retry.shutdown(timeout=2.0)
+            assert retry_unload_calls == 1
+            assert retry_comm_calls == 1
+            assert retry_transport_closes == 1
+            assert host_retry._local_resources_cleaned is True
+            assert host_retry._host_table_cleaned is False
+            assert host_retry._shutdown_completed is False
+            assert _plugin_state.plugin_hosts.get("host_table_retry_plug") is host_retry
+            # Retry on same instance removes only this host without re-unloading remote tenant.
+            await host_retry.shutdown(timeout=2.0)
+            assert retry_unload_calls == 1
+            assert retry_comm_calls == 1
+            assert retry_transport_closes == 1
+            assert host_retry._host_table_cleaned is True
+            assert host_retry._shutdown_completed is True
+            assert "host_table_retry_plug" not in _plugin_state.plugin_hosts
+            # Subsequent shutdown is a complete no-op.
+            await host_retry.shutdown(timeout=2.0)
+            assert retry_unload_calls == 1
+    finally:
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            if _plugin_state.plugin_hosts.get("host_table_retry_plug") is host_retry:
+                _plugin_state.plugin_hosts.pop("host_table_retry_plug", None)
+        orig_retry_close()
+
+    # 7c. Cross-thread/cross-loop concurrent host._shutdown_with_result() atomically claims
+    #     shutdown once so neither loop sees _loaded=False and closes comm prematurely.
+    xloop_entered = threading.Event()
+    xloop_release = threading.Event()
+    xloop_unload_calls = 0
+    xloop_comm_calls = 0
+    xloop_lock = threading.Lock()
+    host_xconc = SharedPluginHost(
+        "xloop_conc_sd_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr
+    )
+    host_xconc._pool = pool_sync
+    host_xconc._loaded = True
+    host_xconc._stopped = False
+
+    async def _xloop_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal xloop_unload_calls
+        with xloop_lock:
+            xloop_unload_calls += 1
+        xloop_entered.set()
+        await asyncio.to_thread(xloop_release.wait, 2.0)
+        assert h._draining_shutdown_rpc is True
+        assert xloop_comm_calls == 0
+        return {"success": True, "data": {"clean": True, "who": "xloop"}}
+
+    async def _xloop_comm(timeout: float = 5.0) -> None:
+        nonlocal xloop_comm_calls
+        with xloop_lock:
+            xloop_comm_calls += 1
+
+    loop_other_sd = asyncio.new_event_loop()
+    other_sd_result: dict[str, Any] = {}
+
+    def _run_other_loop_shutdown() -> None:
+        try:
+            async def _go() -> Any:
+                return await host_xconc._shutdown_with_result(timeout=2.0)
+
+            other_sd_result["value"] = loop_other_sd.run_until_complete(_go())
+        except BaseException as exc:
+            other_sd_result["error"] = exc
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_sync, "unload_tenant", _xloop_unload)
+            mp.setattr(host_xconc.comm_manager, "shutdown", _xloop_comm)
+            t_other_sd = threading.Thread(target=_run_other_loop_shutdown, daemon=True)
+            main_sd_task: asyncio.Task[Any] | None = None
+            try:
+                t_other_sd.start()
+                assert await asyncio.to_thread(xloop_entered.wait, 2.0)
+                main_sd_task = asyncio.create_task(host_xconc._shutdown_with_result(timeout=2.0))
+                await asyncio.sleep(0.05)
+                assert xloop_comm_calls == 0
+                assert host_xconc._draining_shutdown_rpc is True
+                xloop_release.set()
+                main_res = await asyncio.wait_for(main_sd_task, timeout=2.0)
+                await asyncio.to_thread(t_other_sd.join, 2.0)
+                assert "error" not in other_sd_result
+                assert main_res == {"success": True, "data": {"clean": True, "who": "xloop"}}
+                assert other_sd_result["value"] == main_res
+                assert xloop_unload_calls == 1
+                assert xloop_comm_calls == 1
+            finally:
+                xloop_release.set()
+                if main_sd_task is not None and not main_sd_task.done():
+                    try:
+                        await asyncio.wait_for(main_sd_task, timeout=2.0)
+                    except Exception:
+                        pass
+                if t_other_sd.is_alive():
+                    await asyncio.to_thread(t_other_sd.join, 2.0)
+    finally:
+        xloop_release.set()
+        loop_other_sd.close()
+        host_xconc.transport.close()
+
+    # 7d. Cross-loop foreign teardown tasks observed safely under debug mode without direct
+    #     asyncio.wait() across loops: fast task wakes cleanly; slow task times out without cancel.
+    store.create_pool(pool_id="r14_foreign_td_pool", max_plugins=4)
+    pool_foreign = mgr.get_or_create_pool("r14_foreign_td_pool")
+    main_loop = asyncio.get_running_loop()
+    pool_foreign._owner_loop = main_loop
+    prev_debug = main_loop.get_debug()
+    main_loop.set_debug(True)
+    foreign_loop = asyncio.new_event_loop()
+    foreign_loop.set_debug(True)
+    foreign_ready = threading.Event()
+    foreign_release = threading.Event()
+    foreign_cancelled = False
+    foreign_done = False
+    foreign_task_box: dict[str, asyncio.Task[Any]] = {}
+
+    def _run_foreign_loop() -> None:
+        asyncio.set_event_loop(foreign_loop)
+        foreign_loop.run_forever()
+
+    t_floop = threading.Thread(target=_run_foreign_loop, daemon=True)
+    t_floop.start()
+    sd_foreign_task: asyncio.Task[bool] | None = None
+    sd_foreign_retry: asyncio.Task[bool] | None = None
+    t_rel: threading.Thread | None = None
+    try:
+        async def _spawn_foreign_teardown() -> None:
+            async def _slow_foreign_td() -> None:
+                nonlocal foreign_cancelled, foreign_done
+                foreign_ready.set()
+                try:
+                    await asyncio.to_thread(foreign_release.wait, 2.0)
+                    foreign_done = True
+                except asyncio.CancelledError:
+                    foreign_cancelled = True
+                    raise
+
+            ft = asyncio.create_task(_slow_foreign_td(), name="shared-host-shutdown:foreign_plug")
+            foreign_task_box["task"] = ft
+            pool_foreign._register_host_teardown_task(ft)
+
+        cf_spawn = asyncio.run_coroutine_threadsafe(_spawn_foreign_teardown(), foreign_loop)
+        await asyncio.to_thread(cf_spawn.result, 2.0)
+        assert await asyncio.to_thread(foreign_ready.wait, 2.0)
+
+        # Slow foreign teardown exceeds 0.2s budget: returns False promptly without cancelling.
+        sd_foreign_task = asyncio.create_task(
+            mgr.shutdown_pool("r14_foreign_td_pool", timeout=0.2)
+        )
+        done_f1, _ = await asyncio.wait({sd_foreign_task}, timeout=2.0)
+        assert sd_foreign_task in done_f1
+        assert sd_foreign_task.result() is False
+        assert foreign_cancelled is False
+        assert foreign_done is False
+        assert mgr.get_pool("r14_foreign_td_pool") is pool_foreign
+        assert pool_foreign._retired is False
+
+        # Release foreign teardown shortly after starting retry shutdown: wakes cleanly on bridge.
+        def _release_soon() -> None:
+            time.sleep(0.06)
+            foreign_release.set()
+
+        t_rel = threading.Thread(target=_release_soon, daemon=True)
+        t_rel.start()
+        sd_foreign_retry = asyncio.create_task(
+            mgr.shutdown_pool("r14_foreign_td_pool", timeout=1.0)
+        )
+        done_f2, _ = await asyncio.wait({sd_foreign_retry}, timeout=2.0)
+        await asyncio.to_thread(t_rel.join, 2.0)
+        assert sd_foreign_retry in done_f2
+        assert sd_foreign_retry.result() is True
+        assert foreign_done is True
+        assert foreign_cancelled is False
+        assert pool_foreign._retired is True
+        assert mgr.get_pool("r14_foreign_td_pool") is None
+    finally:
+        foreign_release.set()
+        if t_rel is not None and t_rel.is_alive():
+            await asyncio.to_thread(t_rel.join, 2.0)
+        for pending_sd in (sd_foreign_task, sd_foreign_retry):
+            if pending_sd is not None and not pending_sd.done():
+                try:
+                    await asyncio.wait_for(pending_sd, timeout=2.0)
+                except Exception:
+                    pass
+        ft_left = foreign_task_box.get("task")
+        if ft_left is not None and not ft_left.done():
+            async def _drain_ft() -> None:
+                await asyncio.wait_for(ft_left, timeout=2.0)
+
+            try:
+                cf_drain = asyncio.run_coroutine_threadsafe(_drain_ft(), foreign_loop)
+                await asyncio.to_thread(cf_drain.result, 2.0)
+            except Exception:
+                pass
+        foreign_loop.call_soon_threadsafe(foreign_loop.stop)
+        await asyncio.to_thread(t_floop.join, 2.0)
+        foreign_loop.close()
+        main_loop.set_debug(prev_debug)
