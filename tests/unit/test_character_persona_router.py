@@ -1554,11 +1554,17 @@ async def test_clear_persona_selection_with_override_still_clears_recent():
                 name,
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
+            characters = config_manager.load_characters()
+            card = characters["猫娘"][name]
+            card["_reserved"]["builtin_yui_identity"] = True
+            card["_reserved"]["system_prompt"] = "Keep the blue umbrella postcard."
+            config_manager.save_characters(characters)
             _seed_recent(recent_path)
             init_one_catgirl.reset_mock()
 
             result = await router_module.clear_character_persona_selection(name)
 
+            assert result["builtin_recovery_available"] is True
             assert result["success"] is True
             assert result["selection"]["mode"] == "default"
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []

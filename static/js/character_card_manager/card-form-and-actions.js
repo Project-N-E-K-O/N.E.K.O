@@ -978,7 +978,13 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 restored = true;
             } finally {
                 try {
-                    await refreshCommittedCatgirlPanel(form, name);
+                    // A later sync choice can replace the whole card after afterSave returns.
+                    // Close this editor before consent so a nickname blur cannot replay its old fields.
+                    if (restored && window.nekoCharacterProfileSync) {
+                        if (form.isConnected) await closeCatgirlPanel();
+                    } else {
+                        await refreshCommittedCatgirlPanel(form, name);
+                    }
                     if (restored && typeof loadCharacterCards === 'function') await loadCharacterCards();
                 } finally {
                     // Once the server has committed, sync must be notified even if rebuilding the list failed.
@@ -1173,6 +1179,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             form._personalitySyncSequence = commitSeq;
             form._lastCommittedPersonalitySyncSeq = commitSeq;
             form._personalitySyncFailed = false;
+            form._builtinRecoveryAvailable = Boolean(result.builtin_recovery_available);
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1439,6 +1446,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
                 form._lastCommittedPersonalitySyncSeq = syncSequence;
                 form._personalitySyncFailed = false;
+                form._builtinRecoveryAvailable = Boolean(result.builtin_recovery_available);
                 applyCharacterPersonalitySelection(result.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();

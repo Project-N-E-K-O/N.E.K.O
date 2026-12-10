@@ -289,6 +289,33 @@ test('recovering a long card rebuilds the current form before another save', asy
     assert.deepEqual(calls, ['close', 'Postcard', 'character.restoreBuiltinYuiRefreshFailed', 'warning']);
 });
 
+test('a remote choice after recovery cannot write the previous postcard form back on nickname blur', async () => {
+    const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+    const master = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/master-profile.js'), 'utf8');
+    const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
+    const form = {isConnected:true, dataset:{}}, name = 'Postcard';
+    let editor = form, stored = {nickname:'Mint'}, acceptRemote;
+    const ctx = {form, name, setTimeout, document:{createElement:createFakeElement},
+        window:{nekoCharacterProfileSync:{afterSave:async()=>{acceptRemote=()=>{stored={postcard:'Keep the blue umbrella.'};};}}},
+        fetch: async (_url, options) => {
+            if (options?.method === 'PUT') { stored = JSON.parse(options.body); return {ok:false}; }
+            return {ok:true, json:async()=>({builtin_recovery:{text:'Old postcard',proof:'p'}})};
+        },
+        showConfirmDialog:async()=>true,
+        closeCatgirlPanel:async()=>{form.isConnected=false; editor=null;},
+        rebuildSavedCatgirlPanel:async()=>{editor={isConnected:true, fields:{...stored}, dataset:{}}; return true;},
+        normalizeCharacterFieldName:k=>k, collectCharacterFields:f=>({data:{...f.fields},fieldOrder:[]}), attachCharacterFieldOrderPayload:()=>{},
+    };
+    const btn = vm.runInNewContext(committedPanelRefreshSource(src) + action + '\nrestoreYui', ctx);
+    const blur = vm.runInNewContext(master.slice(master.indexOf('async function panelAutoSaveCatgirlField'), master.indexOf('async function addMasterField')) + '\npanelAutoSaveCatgirlField', ctx);
+    await btn.listeners.click[0]();
+    acceptRemote(); // The conflict dialog resolves after the afterSave call has already returned.
+    editor ??= {isConnected:true, fields:{...stored}, dataset:{}};
+    editor.fields.nickname = 'Rain';
+    await blur({name:'nickname', closest:()=>editor}, name);
+    assert.deepEqual(stored, {postcard:'Keep the blue umbrella.',nickname:'Rain'});
+});
+
 test('missing card data after recovery cannot replace the inert form with editable empty fields', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
     const rebuild = src.slice(src.indexOf('async function rebuildSavedCatgirlPanel'), src.indexOf('async function saveCatgirlFromPanel'));

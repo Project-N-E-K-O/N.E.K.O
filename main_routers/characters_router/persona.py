@@ -797,6 +797,13 @@ async def clear_current_character_persona_reselect():
     }
 
 
+def _persona_selection_with_recovery(name: str, card: dict) -> dict:
+    from services.chat_sync.builtin_yui import recovery_available
+    # Every authoritative preset read/clear carries the recovery state of that same saved card.
+    return {"success": True, "selection": _build_persona_selection_payload(card),
+            "builtin_recovery_available": recovery_available(name, card)}
+
+
 @router.get('/character/{name}/persona-selection')
 async def get_character_persona_selection(name: str):
     config_manager = get_config_manager()
@@ -805,10 +812,7 @@ async def get_character_persona_selection(name: str):
     if not isinstance(character_payload, dict):
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
 
-    return _json_no_store_response({
-        "success": True,
-        "selection": _build_persona_selection_payload(character_payload),
-    })
+    return _json_no_store_response(_persona_selection_with_recovery(name, character_payload))
 
 
 @router.put('/character/{name}/persona-selection')
@@ -974,10 +978,7 @@ async def _clear_character_persona_selection_serialized(name: str):
         and name not in _PERSONA_RUNTIME_UNSYNCED
     ):
         # Nothing to clear: the character already follows its card defaults.
-        return {
-            "success": True,
-            "selection": _build_persona_selection_payload(character_payload),
-        }
+        return _persona_selection_with_recovery(name, character_payload)
 
     previous_characters = copy.deepcopy(characters)
     existing_override = get_reserved(character_payload, "persona_override", default=None)
@@ -1037,10 +1038,7 @@ async def _clear_character_persona_selection_serialized(name: str):
         )
         raise
 
-    return {
-        "success": True,
-        "selection": _build_persona_selection_payload(character_payload),
-    }
+    return _persona_selection_with_recovery(name, character_payload)
 
 
 @router.get('/character/{name}/persona-prompt-version')
