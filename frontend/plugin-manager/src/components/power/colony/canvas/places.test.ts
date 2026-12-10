@@ -236,6 +236,38 @@ describe('the places of the groups, kept by the host', () => {
     )
   })
 
+  it('takes over every record it can read, whichever comes first, and leaves out one it cannot', async () => {
+    for (const order of [['a', 'b'], ['b', 'a']]) {
+      vi.resetAllMocks()
+      localStorage.clear()
+      resetColonyPlaces()
+      for (const name of order) {
+        localStorage.setItem(`nk.colony.places.waiting:${name}`, name === 'a' ? JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }) : '{')
+      }
+      api.getColonyLayout.mockResolvedValue({ positions: {} })
+      api.saveColonyLayout.mockResolvedValue({ success: true })
+      await loadPlaces()
+      await vi.advanceTimersByTimeAsync(400)
+      await settle()
+      expect(api.saveColonyLayout).toHaveBeenCalledWith({ 'colony.group:loose': { x: 1, y: 2 } }, { merge: true })
+    }
+  })
+
+  it('leaves the records it takes over in place where its own could not be written', async () => {
+    localStorage.setItem('nk.colony.places.waiting:a', JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
+    api.getColonyLayout.mockResolvedValue({ positions: {} })
+    // This page's own record cannot be written (the browser's storage is full).
+    const setItem = localStorage.setItem
+    Object.defineProperty(localStorage, 'setItem', { configurable: true, value: () => { throw new Error('quota') } })
+    try {
+      await loadPlaces()
+    } finally {
+      Object.defineProperty(localStorage, 'setItem', { configurable: true, value: setItem })
+    }
+    // Not held anywhere else: the next page takes it over again.
+    expect(localStorage.getItem('nk.colony.places.waiting:a')).toBe(JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
+  })
+
   it('starts from nothing again once reset', async () => {
     api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:loose': { x: 1, y: 2 } } })
     const { places, loaded } = useColonyPlaces()

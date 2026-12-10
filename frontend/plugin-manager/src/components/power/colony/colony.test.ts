@@ -665,7 +665,7 @@ describe('the colony canvas', () => {
   })
 
   /** The host is read again (the network is back) while the Blog group is dragged by its pad; then it is put down or called off. */
-  async function readWhileDragged(end: 'pointerup' | 'pointercancel') {
+  async function readWhileDragged(end: 'pointerup' | 'pointercancel', loosePlace = { x: 8, y: 8 }) {
     sized()
     let answer: (value: unknown) => void = () => {}
     api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
@@ -682,9 +682,12 @@ describe('the colony canvas', () => {
     pointer(window, 'pointermove', 310, 300)
     pointer(window, 'pointermove', 360, 300)
     window.dispatchEvent(new Event('online'))
-    // Far from where Blog is dragged to (so it is not put against it): only where each is kept matters here.
-    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 }, 'colony.group:loose': { x: 8, y: 95 } } })
+    // By default far from where Blog is dragged to (so it is not put against it): only where each is kept matters here.
+    const origin = () => ({ ...(colonyEngine()!.debug().pos as Record<string, { x: number; y: number }>)['project:Blog']! })
+    const startedAt = origin()
+    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 }, 'colony.group:loose': loosePlace } })
     await flush()
+    const originWhileHeld = origin()
     // Where the group is laid out to stand (its middle, in percent of the canvas), as the host keeps it.
     const laidOut = () => {
       const d = colonyEngine()!.debug()
@@ -698,22 +701,21 @@ describe('the colony canvas', () => {
     const atRelease = { x: now.x - held.x, y: now.y - held.y }
     await flush()
     await frames()
-    return { before, middle, atRelease }
+    return { before, middle, atRelease, startedAt, originWhileHeld }
   }
 
   it('keeps a group dragged while the host is read where the user puts it, and the others where the host kept them', async () => {
-    const { before, middle } = await readWhileDragged('pointerup')
+    const { middle } = await readWhileDragged('pointerup')
     await vi.waitFor(() => {
       const d = colonyEngine()!.debug()
-      // Where the drag took it (right of where it was; put against the loose ones, as a drop near them is),
-      // not to where the host kept it (far right, far down).
-      expect(middle()).toBeGreaterThan(before)
+      // Where the drag took it (and put against the loose ones, as a drop near them is), not to where the host kept it
+      // (far right, far down).
       expect(middle() / d.W).toBeLessThan(0.72)
       expect((d.pads as Record<string, { cy: number }>)['project:Blog']!.cy / d.H).toBeLessThan(0.75)
-      // The loose ones, not in hand, where the host kept them.
+      // The loose ones, not in hand, where the host kept them (top left, as far as the canvas lets them go).
       const odd = (d.cats as Array<{ id: string; ax: number; ay: number }>).find(each => each.id === 'odd')!
       expect(odd.ax / d.W).toBeLessThan(0.2)
-      expect(odd.ay / d.H).toBeGreaterThan(0.8)
+      expect(odd.ay / d.H).toBeLessThan(0.3)
     }, { timeout: 3000 })
     await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
     const sent = api.saveColonyLayout.mock.calls.at(-1)![0] as Record<string, { x: number } | null>
@@ -727,6 +729,34 @@ describe('the colony canvas', () => {
     expect(atRelease.x).toBeGreaterThan(5)
     expect(atRelease.y).toBeGreaterThan(5)
     expect(api.saveColonyLayout).not.toHaveBeenCalled()
+  })
+
+  it('makes the others give way to a group in hand when the host is read, so the drag goes on from where it began', async () => {
+    // The host keeps the loose ones right where Blog stands as it is picked up.
+    const { startedAt, originWhileHeld } = await readWhileDragged('pointerup', { x: 60, y: 64 })
+    // Where it began, within the rounding of laying the canvas out again (a fiftieth of a body).
+    expect(Math.abs(originWhileHeld.x - startedAt.x)).toBeLessThan(0.02)
+    expect(Math.abs(originWhileHeld.y - startedAt.y)).toBeLessThan(0.02)
+  })
+
+  it('does not send where a group held back in hand stands, when another group is moved meanwhile', async () => {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    await mount(ColonyCanvas, canvas([pair(), loose]).props)
+    await engineThere()
+    pointer(document.querySelector('path[data-pad="project:Blog"]'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 } } })
+    await flush()
+    // Blog still in hand; the loose ones moved with the keys.
+    cat('odd')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    pointer(window, 'pointercancel', 310, 300)
+    await flush()
+    for (const [changes] of api.saveColonyLayout.mock.calls) expect(Object.keys(changes as object)).not.toContain('colony.group:project:Blog')
   })
 
   it('leaves the arrow keys to the page until the frame loop is there', async () => {

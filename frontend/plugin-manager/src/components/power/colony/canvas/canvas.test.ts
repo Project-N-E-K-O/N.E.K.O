@@ -174,6 +174,22 @@ describe('the whole colony', () => {
     }
   })
 
+  it('draws the groups smaller where a group grew too wide for the canvas, though the canvas kept its size', () => {
+    const memory = newMemory()
+    const one = [group('p', [body('L', { leader: true })])]
+    const L0 = arrange({ groups: one, W: 390, H: 700, ask: null }, memory)
+    memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: 700 }
+    memory.hot = 'p'
+    arrange({ groups: one, W: 390, H: 700, ask: null }, memory)
+    // Three it started join it: a row three wide, wider than the canvas at the scale one alone was drawn at.
+    const four = [group('p', [body('L', { leader: true }), body('a', { parent: 'L' }), body('b', { parent: 'L' }), body('c', { parent: 'L' })])]
+    const L1 = arrange({ groups: four, W: 390, H: 700, ask: null }, memory)
+    for (const c of L1.cats) {
+      expect(c.x - c.size * 0.34).toBeGreaterThanOrEqual(0)
+      expect(c.x + c.size * 0.34).toBeLessThanOrEqual(390)
+    }
+  })
+
   it('keeps every group inside the canvas while giving way', () => {
     const memory = newMemory()
     const groups = daily()

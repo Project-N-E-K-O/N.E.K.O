@@ -382,7 +382,9 @@ function relayout() {
   const late = adoptPlaces(groups, W, ask)
   // Once the user moved a group, the scale, the middle and the canvas's height stay.
   const manualH = () => Math.max(roomHeight, memory.manual?.h ?? roomHeight)
-  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask }, memory) : workedOut(groups, W, ask)
+  // Groups in the user's hand stay where they are while the others make room (a drag adds to where it began).
+  const pinned = engine?.inHand()
+  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workedOut(groups, W, ask)
   // Places read late: where the host keeps them on the canvas as it is drawn now (its scale and height), laid out
   // again; twice, as being put there may change how small the colony is drawn.
   for (let pass = 0; pass < 2 && late.length && memory.manual; pass += 1) {
@@ -392,7 +394,7 @@ function relayout() {
       const w = toWorld(L, fromPercent(at, L.W, L.H))
       memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
     }
-    L = arrange({ groups, W, H: manualH(), ask }, memory)
+    L = arrange({ groups, W, H: manualH(), ask, pinned }, memory)
   }
   const H = L.H
   height.value = H
@@ -503,6 +505,8 @@ function keepPlaces(movedKey: string) {
     // and where they stand here (worked out) would overwrite them.
     if (!placesLoaded.value && c.key !== movedKey) continue
     if (!placesLoaded.value) movedEarly.add(movedKey)
+    // Held back while in hand: the host's place is still to be taken for it (or the user's, once moved).
+    if (adoptLater.has(c.key)) continue
     const at = toPercent(toPx(L, { x: c.o.x + c.cen.x, y: c.o.y + c.cen.y }), L.W, L.H)
     const key = placeKey(c.key)
     if (movedPlace(places.value[key], at)) changes[key] = at

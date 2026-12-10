@@ -41,13 +41,15 @@ const WAITING_KEY = 'nk.colony.places.waiting'
 const ownRecord = () => `${WAITING_KEY}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 let ownKey = ownRecord()
 
-/** Keep what waits to be taken in this browser too (this page's own record; nothing, once all was taken). */
+/** Keep what waits to be taken in this browser too (this page's own record; nothing, once all was taken). Whether it was. */
 function keepWaiting() {
   try {
     if (pending.size) localStorage.setItem(ownKey, JSON.stringify(Object.fromEntries(pending)))
     else localStorage.removeItem(ownKey)
+    return true
   } catch {
     // Not kept: sent again only for as long as this page stays open.
+    return false
   }
 }
 
@@ -59,24 +61,34 @@ function takeUpWaiting(onError?: (failure: unknown) => void) {
   if (tookUpWaiting) return
   tookUpWaiting = true
   const left: Record<string, unknown> = {}
+  const records: string[] = []
   try {
-    const records: string[] = []
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i)
       if (key && key !== ownKey && (key === WAITING_KEY || key.startsWith(`${WAITING_KEY}:`))) records.push(key)
     }
-    for (const key of records) {
-      const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
-      if (raw && typeof raw === 'object') Object.assign(left, raw)
-      localStorage.removeItem(key)
-    }
   } catch {
     return
+  }
+  for (const key of records) {
+    // Each record on its own: one that cannot be read keeps none of the others from being taken over.
+    try {
+      const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
+      if (raw && typeof raw === 'object') Object.assign(left, raw)
+    } catch {
+      // Not readable: nothing in it to send.
+    }
   }
   const changes: Record<string, Pt | null> = placesOf(left)
   for (const [key, value] of Object.entries(left)) if (isPlaceKey(key) && value === null) changes[key] = null
   for (const key of Object.keys(changes)) if (pending.has(key)) delete changes[key]
   putPlaces(changes, onError)
+  // Their records go only once this page's own holds what was in them (or there was nothing to hold).
+  if (!Object.keys(changes).length || keepWaiting()) {
+    for (const key of records) {
+      try { localStorage.removeItem(key) } catch { /* left: taken over again next time */ }
+    }
+  }
 }
 
 function overlay(base: Record<string, Pt>): Record<string, Pt> {

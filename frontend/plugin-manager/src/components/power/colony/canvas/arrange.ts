@@ -58,7 +58,7 @@ export interface Memory {
   manual: {
     s: number; mx: number; my: number; h?: number
     /** The scale the canvas of this size can hold the groups at, as they stood when it got this size: kept while it does. */
-    fit?: { W: number; H: number; s: number }
+    fit?: { W: number; H: number; shape: string; s: number }
   } | null
   /** The group the user moved last: the others make room for it. */
   hot: string | null
@@ -407,7 +407,11 @@ export function keepInside(c: Cluster, W: number, H: number, s: number, mx: numb
   c.o.y = lo.y > hi.y ? (lo.y + hi.y) / 2 : clamp(c.o.y, lo.y, hi.y)
 }
 
-export function settleManual(clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory) {
+export function settleManual(
+  clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory, pinned: ReadonlySet<string> = new Set(),
+) {
+  // What stays where it is while the others make room: the group moved last, and any in the user's hand.
+  const stays = (c: Cluster) => c.key === memory.hot || pinned.has(c.key)
   const fitIn = (c: Cluster) => keepInside(c, W, H, s, mx, my)
   const placed: Cluster[] = []
   const fresh: Cluster[] = []
@@ -468,10 +472,10 @@ export function settleManual(clusters: Cluster[], W: number, H: number, s: numbe
     return moved
   }
   for (const c of clusters) fitIn(c)
-  const hotHeavy = (c: Cluster) => (c.key === memory.hot ? 1e6 : c.mass)
+  const hotHeavy = (c: Cluster) => (stays(c) ? 1e6 : c.mass)
   if (!pushAll(hotHeavy, 240)) return
   for (const c of clusters) {
-    if (c.key === memory.hot || !crowded(c)) continue
+    if (stays(c) || !crowded(c)) continue
     const from = { x: c.o.x, y: c.o.y }
     let found = false
     for (let k = 1; k < 400 && !found; k += 1) {
@@ -533,6 +537,8 @@ export interface ArrangeInput {
   ask: { id: string; w: number; h: number; place?: 'side' | 'below' | 'none' } | null
   /** Draw the canvas only as high as the colony needs (but not below this): a canvas grown for a narrow window. */
   shrinkTo?: number
+  /** Groups in the user's hand (being dragged): others make room for them, they do not move. */
+  pinned?: ReadonlySet<string>
 }
 
 export const sizeOf = (s: number, lead: boolean) => Math.min(MAX_PX, s * (lead ? LEAD_K : 1))
@@ -557,13 +563,15 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
     // floor. Worked out when the canvas gets another size only: moving a group does not draw the others another size
     // (nor make them stand elsewhere on the canvas); one taken past an edge is kept inside instead.
     const m = memory.manual
-    if (!m.fit || m.fit.W !== W || m.fit.H !== H) m.fit = { W, H, s: fitsIn(clusters, memory, W, H) }
+    // Worked out anew where the canvas or what is in the groups (who, how many) changed: a group grown wider may not fit.
+    const shape = clusters.map(c => `${c.key}:${c.spots.length}`).join(',')
+    if (!m.fit || m.fit.W !== W || m.fit.H !== H || m.fit.shape !== shape) m.fit = { W, H, shape, s: fitsIn(clusters, memory, W, H) }
     const fit = m.fit.s
     if (fit < s) {
       s = Math.max(FLOOR_PX, fit)
       clusters = buildClusters(groups, placed, s, ask)
     }
-    settleManual(clusters, W, H, s, mx, my, memory)
+    settleManual(clusters, W, H, s, mx, my, memory, input.pinned)
   } else {
     let box = { x0: 0, y0: 0, x1: 0, y1: 0 }
     clusters = []
