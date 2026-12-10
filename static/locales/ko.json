@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "현재 사용 중인 모델은 삭제할 수 없습니다",
         "deleteSkippedBound": "사용 중인 모델 {{count}}개를 건너뛰었습니다",
         "modelInUse": "사용 중",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "말하기 테스트",
         "pngtuberStatePreview": "상태 미리보기",
         "pngtuberImportProjectFile": "프로젝트 파일 가져오기",
@@ -4221,6 +4222,10 @@
         "activeRecordingBody": "평소 음량과 속도로 아래 문장을 끝까지 읽어 주세요",
         "recordingHints": "녹음 도움말",
         "progressLabel": "음성 지문 등록 진행률",
+        "step1Aria": "1 구간",
+        "step2Aria": "2 구간",
+        "step3Aria": "3 구간",
+        "step4Aria": "4 구간",
         "hintSameMicrophone": "같은 마이크를 계속 사용하세요",
         "hintNormalVolume": "평소 음량으로 말하세요",
         "hintDifferentSentence": "각 구간마다 다른 완전한 문장을 말하세요",
@@ -4921,7 +4926,13 @@
         "partSettings": "템플릿 설정",
         "transparentBackground": "투명 배경",
         "exportSuccess": "이모티콘을 성공적으로 내보냈습니다.",
-        "reset": "초기화"
+        "reset": "초기화",
+        "canvasToolsAria": "캔버스 도구",
+        "previewCanvasAria": "이모티콘 미리보기",
+        "animatedPreviewCanvasAria": "애니메이션 이모티콘 미리보기",
+        "zoomOut": "축소",
+        "zoomIn": "확대",
+        "newGroupHelpAria": "현재 설정으로 그룹 만들기가 무엇을 의미하나요?"
     },
     "subtitle": {
         "title": "실시간 자막",
@@ -7527,7 +7538,10 @@
             "voicePlaceholder": "디버그: 최종 전사 입력 후 Enter",
             "send": "전송",
             "voiceStatusHidden": "디버그 STT: 숨김",
-            "voiceVolumeHint": "클릭하여 음소거하거나 이전 음량으로 복원합니다. 재생 중인 음성의 음량은 조절할 수 없습니다."
+            "voiceVolumeHint": "클릭하여 음소거하거나 이전 음량으로 복원합니다. 재생 중인 음성의 음량은 조절할 수 없습니다.",
+            "moodRow": "기분",
+            "difficultyRow": "난이도",
+            "controlRow": "제어"
         },
         "voiceChat": {
             "label": "음성 대화",

@@ -208,7 +208,7 @@ class Outbox:
                     records.append(json.loads(raw))
                 except json.JSONDecodeError:
                     logger.warning(
-                        f"[Outbox] {path} 第 {lineno} 行无法解析，跳过: {raw[:120]!r}"
+                        f"[Outbox] {path} 第 {lineno} 行无法解析，跳过 (len={len(raw)})"
                     )
         return records
 

@@ -247,24 +247,39 @@ def test_cache_retention_does_not_delete_a_concurrently_refreshed_file(
 def test_more_than_128_installations_keep_their_current_caches(tmp_path):
     caches = []
     for installation in range(129):
+        plugin_id = f"demo_{installation}"
         plugin_dir = _write_plugin(
-            tmp_path / str(installation), build_env=_foreign_env(python="3.9")
+            tmp_path / str(installation),
+            name=plugin_id,
+            build_env=_foreign_env(python="3.9"),
         )
+        scan_kwargs = {
+            **_SCAN_KWARGS,
+            "handlers": {
+                f"{plugin_id}.go": {
+                    "event_type": "plugin_entry",
+                    "id": "go",
+                    "name": "Scanned",
+                    "timeout": 7,
+                }
+            },
+        }
         assert packaged_metadata.write_local_packaged_metadata(
             plugin_dir,
             before_scan=packaged_metadata.snapshot_source_tree(plugin_dir),
-            **_SCAN_KWARGS,
+            **scan_kwargs,
         )
         caches.append((plugin_dir, _cache_path(plugin_dir)))
     assert len({path.parent for _plugin, path in caches}) == 129
     for plugin_dir, path in caches:
         assert path.is_file()
+        assert "plugin-runtime" in path.parts and "meta-cache" in path.parts
         assert packaged_metadata.read_packaged_metadata(
             plugin_dir
         ).built_in_this_environment
 
 
-def test_valid_flat_cache_remains_readable_after_installation_scoping(tmp_path):
+def test_host_cache_lives_under_plugin_runtime_meta_cache_by_plugin_id(tmp_path):
     plugin_dir = _write_plugin(tmp_path, build_env=_foreign_env(python="3.9"))
     assert packaged_metadata.write_local_packaged_metadata(
         plugin_dir,
@@ -272,13 +287,12 @@ def test_valid_flat_cache_remains_readable_after_installation_scoping(tmp_path):
         **_SCAN_KWARGS,
     )
     current = _cache_path(plugin_dir)
-    legacy = current.parent.parent / current.name
-    current.replace(legacy)
+    assert current.parent.name == "demo"
+    assert current.parent.parent.name == "meta-cache"
+    assert current.parent.parent.parent.name == "plugin-runtime"
     result = packaged_metadata.read_packaged_metadata(plugin_dir)
     assert result.built_in_this_environment
     assert result.handlers["demo.go"]["name"] == "Scanned"
-    assert not current.exists()
-    assert legacy.exists()
 
 
 @pytest.mark.parametrize("layout", ["scoped", "legacy"])
@@ -357,7 +371,7 @@ def test_each_read_parses_shipped_metadata_once(tmp_path, monkeypatch, cache_cas
     result = packaged_metadata.read_packaged_metadata(plugin_dir)
     assert result is not None
     assert reads.count(plugin_dir / _META) == 1
-    assert len(reads) == {"same_env": 1, "valid": 2, "missing": 3, "invalid": 3}[cache_case]
+    assert len(reads) == {"same_env": 1, "valid": 2, "missing": 2, "invalid": 2}[cache_case]
     assert result.built_in_this_environment == (cache_case in {"same_env", "valid"})
 
 
@@ -515,7 +529,7 @@ def test_inplace_host_cache_rewrite_falls_back_to_the_package(
     assert result.handlers["demo.go"]["name"] == "Old"
 
 
-@pytest.mark.parametrize("cache_case", ["same_env", "scoped", "legacy"])
+@pytest.mark.parametrize("cache_case", ["same_env", "scoped"])
 def test_verified_timestamp_update_keeps_the_snapshot_and_avoids_rehashing(
     tmp_path,
     monkeypatch,
@@ -533,10 +547,6 @@ def test_verified_timestamp_update_keeps_the_snapshot_and_avoids_rehashing(
             **_SCAN_KWARGS,
         )
         target = _cache_path(plugin_dir)
-        if cache_case == "legacy":
-            current = target
-            target = current.parent.parent / current.name
-            current.replace(target)
     older = target.stat().st_mtime_ns - 10_000_000_000
     os.utime(target, ns=(older, older))
     original = packaged_metadata.compute_source_sha256
@@ -551,10 +561,15 @@ def test_verified_timestamp_update_keeps_the_snapshot_and_avoids_rehashing(
         plugin_dir
     ).built_in_this_environment
     assert hashed == [plugin_dir]
-    assert packaged_metadata.read_packaged_metadata(
-        plugin_dir
-    ).built_in_this_environment
-    assert hashed == [plugin_dir]
+    if cache_case == "same_env":
+        # Shipped plugin.meta.json is NEVER utime'd in place.
+        assert target.stat().st_mtime_ns == older
+    else:
+        # Host-side meta-cache file may be stamped to avoid rehashing.
+        assert packaged_metadata.read_packaged_metadata(
+            plugin_dir
+        ).built_in_this_environment
+        assert hashed == [plugin_dir]
 
 
 # -- 1. Core behavior: write sidecars without changing distribution artifacts --
@@ -855,12 +870,17 @@ def test_the_dispatch_keeps_the_existing_schema_path_and_only_adds_the_sidecar(t
         "分派顺序变了：schema 过期这条路必须仍然优先走就地改写，否则会改变既有行为"
     )
 
-    # Stale schema -> rewrite in place, without sidecars.
+    # Stale schema -> write upgraded host cache; NEVER rewrite shipped plugin.meta.json in place.
     stale_dir = _write_plugin(tmp_path / "stale", name="demo", schema=_SCHEMA - 1)
+    stale_before = (stale_dir / _META).read_bytes()
     scanned = _fake_scanned()
     _upgrade(stale_dir, scanned)
-    assert _read_json(stale_dir / _META)["schema_version"] == _SCHEMA, "schema 过期没有就地升级"
-    assert not (stale_dir / _LOCAL).exists(), "schema 路径不该写 sidecar"
+    assert (stale_dir / _META).read_bytes() == stale_before, "schema 过期改写了发行产物"
+    assert _cache_path(stale_dir).exists(), "schema 过期没有写入宿主缓存"
+    assert _read_json(_cache_path(stale_dir))["schema_version"] == _SCHEMA
+    reloaded = packaged_metadata.read_packaged_metadata(stale_dir)
+    assert reloaded is not None and reloaded.built_in_this_environment
+    assert not (stale_dir / _LOCAL).exists(), "schema 路径不该在插件目录内写 sidecar"
 
     # Current schema plus foreign environment -> sidecar only.
     env_dir = _write_plugin(tmp_path / "env", name="demo", build_env=_foreign_env(python="3.9"))
@@ -1279,7 +1299,7 @@ def test_direct_probe_preserves_local_metadata_named_business_data(tmp_path, mon
     assert (plugin_dir / _META).exists() == probe_succeeds
 
 
-@pytest.mark.parametrize("layout", ["same_env", "scoped", "legacy"])
+@pytest.mark.parametrize("layout", ["same_env", "scoped"])
 def test_concurrent_verification_accepts_timestamp_only_changes(tmp_path, monkeypatch, layout):
     import threading
 

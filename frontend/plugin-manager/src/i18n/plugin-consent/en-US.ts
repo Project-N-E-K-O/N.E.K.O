@@ -19,9 +19,10 @@ const messages = {
   errors: {
     sourceUnknown: 'The plugin\'s current install source could not be determined, so the replacement was stopped to protect the permissions you granted. The plugin was left unchanged. Uninstall the plugin and install it again to recover.',
     readFailed: 'Plugin permission records could not be read right now. Nothing was changed. Please try again in a moment.',
-    corrupt: 'The plugin permission records file (plugin_permissions.json) is damaged and cannot be read, so the operation was stopped. Move that file out of the N.E.K.O config folder and restart N.E.K.O; plugins may ask for their permissions again.',
+    corrupt: 'The plugin state file (plugin_host_state.json or an imported legacy state file) is damaged and cannot be read, so the operation was stopped. Check the server logs and back up the damaged file before repairing it or contacting support.',
+    corruptFile: 'The plugin state file ({file}) is damaged and cannot be read, so the operation was stopped. Check the server logs and back up {file} before repairing it or contacting support.',
     unsupportedVersion: 'Plugin permission records were saved by a newer version of N.E.K.O and cannot be read by this version, so the operation was stopped. Update N.E.K.O to the latest version and try again.',
-    writeFailed: 'Plugin permission records could not be saved. Nothing was changed. Check free disk space and write access to the N.E.K.O config folder, then try again.',
+    writeFailed: 'Plugin permission records could not be saved. Nothing was changed. Check free disk space and write access to the N.E.K.O data folder, then try again.',
   },
   warnings: {
     budget_exceeded: 'Analysis stopped at its work budget.',

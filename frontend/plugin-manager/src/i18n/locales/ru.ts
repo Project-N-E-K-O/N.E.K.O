@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: 'Небезопасный целевой адрес заблокирован'
     },
     hostedUi: {
-      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.'
-    }
+      pluginNotRunning: 'Плагин не запущен. Сначала запустите плагин, затем повторите действие.',
+      renderFailed: 'Не удалось отрисовать интерфейс плагина',
+      rerender: 'Отрисовать заново',
+      copyError: 'Копировать ошибку',
+      openLogs: 'Открыть логи'
+    },
+    argsJson: 'Аргументы (JSON)',
+    invalidJsonArgs: 'Аргументы должны быть в корректном формате JSON',
+    loadFailed: 'Не удалось загрузить плагин'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: '% памяти',
     pendingRequests: 'Ожидающие запросы',
     totalExecutions: 'Всего выполнений',
-    noData: 'Нет данных'
+    noData: 'Нет данных',
+    memoryMb: 'Память (МБ)',
+    updatedAt: 'Обновлено'
   },
   logs: {
     title: 'Логи',

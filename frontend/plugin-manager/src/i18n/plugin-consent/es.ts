@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: 'No se pudo determinar el origen de instalación actual del plugin, así que el reemplazo se detuvo para proteger los permisos que concediste. El plugin no se modificó. Desinstala el plugin y vuelve a instalarlo para recuperarlo.',
     readFailed: 'No se pueden leer los registros de permisos de plugins en este momento. No se cambió nada. Inténtalo de nuevo en un momento.',
-    corrupt: 'El archivo de registros de permisos de plugins (plugin_permissions.json) está dañado y no se puede leer, así que la operación se detuvo. Mueve ese archivo fuera de la carpeta de configuración de N.E.K.O y reinicia N.E.K.O; es posible que los plugins vuelvan a pedir sus permisos.',
+    corrupt: 'El archivo de estado de plugins (plugin_host_state.json o un archivo de estado heredado importado) está dañado y no se puede leer, así que la operación se detuvo. Revisa los registros del servidor y haz una copia de seguridad del archivo dañado antes de repararlo o contactar con soporte.',
+    corruptFile: 'El archivo de estado de plugins ({file}) está dañado y no se puede leer, así que la operación se detuvo. Revisa los registros del servidor y haz una copia de seguridad de {file} antes de repararlo o contactar con soporte.',
     unsupportedVersion: 'Los registros de permisos de plugins se guardaron con una versión más reciente de N.E.K.O y esta versión no puede leerlos, así que la operación se detuvo. Actualiza N.E.K.O a la última versión e inténtalo de nuevo.',
-    writeFailed: 'No se pudieron guardar los registros de permisos de plugins. No se cambió nada. Comprueba el espacio libre en disco y el permiso de escritura en la carpeta de configuración de N.E.K.O, e inténtalo de nuevo.',
+    writeFailed: 'No se pudieron guardar los registros de permisos de plugins. No se cambió nada. Comprueba el espacio libre en disco y el permiso de escritura en la carpeta de datos de N.E.K.O, e inténtalo de nuevo.',
   },
   warnings: {
     budget_exceeded: 'El análisis se detuvo al alcanzar su límite de trabajo.',

@@ -203,6 +203,24 @@ async def plugin_server_lifespan(app: FastAPI) -> AsyncIterator[None]:
     if manage_lifecycle:
         await lifecycle_startup()
 
+    # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+    # once at startup before StartupReconciler runs.
+    try:
+        from plugin.server.infrastructure.host_state_store import get_host_state_store
+        from plugin.server.infrastructure.legacy_host_state_import import (
+            ensure_imported_or_load,
+        )
+
+        await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
+    except Exception as exc:
+        if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+            logger.warning(
+                "HostStateStore legacy import deferred at startup due to maintenance mode: {}",
+                exc,
+            )
+        else:
+            logger.error("HostStateStore legacy import/load failed at startup: {}", exc)
+
     # Install-source lock subsystem: tracks plugin provenance (builtin/manual/
     # imported/market). Runs after lifecycle_startup so filesystem state is stable.
     try:

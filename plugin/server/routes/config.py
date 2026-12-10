@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from plugin.logging_config import get_logger
 from plugin.core.state import state
@@ -20,6 +20,7 @@ from plugin.server.infrastructure.config_paths import get_plugin_config_path
 from plugin.server.infrastructure.config_access import ConfigAccessSnapshot, bind_config_access
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
 from plugin.server.infrastructure.mutation_auth import PluginPageMutationGuardedRoute
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.project_sources import project_source_dir
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import (
@@ -37,11 +38,33 @@ config_command_service = ConfigCommandService()
 _OPERATION_WAIT_BUDGET_SECONDS = env_seconds("NEKO_PLUGIN_OPERATION_WAIT_BUDGET", 20.0)
 
 
+def _is_managed_config_dir(plugin_dir: Path) -> bool:
+    """Return True if ``plugin_dir`` is a managed builtin, ``.g`` gen, or flat user dir."""
+    configured_roots = tuple(
+        Path(root).resolve(strict=False) for root in settings.PLUGIN_CONFIG_ROOTS
+    )
+    builtin_root = Path(settings.BUILTIN_PLUGIN_CONFIG_ROOT).resolve(strict=False)
+    default_roots = (
+        settings.get_user_plugin_exec_root().resolve(strict=False),
+        builtin_root,
+    )
+    if configured_roots == default_roots:
+        return PluginCodeCatalog().is_managed_code_path(plugin_dir)
+    for root in configured_roots:
+        catalog = PluginCodeCatalog(
+            user_exec_root=root,
+            builtin_root=builtin_root if root == builtin_root else root,
+        )
+        if catalog.is_managed_code_path(plugin_dir):
+            return True
+    return False
+
+
 def _config_snapshot_sync(plugin_id: str) -> ConfigAccessSnapshot | None:
     path = get_plugin_config_path(plugin_id).resolve()
     with state.acquire_plugins_read_lock():
         project_dir = project_source_dir(state.plugins.get(plugin_id))
-    managed = any(path.parent.parent == Path(root).resolve() for root in settings.PLUGIN_CONFIG_ROOTS)
+    managed = _is_managed_config_dir(path.parent)
     if not managed and (project_dir is None or path != (project_dir / "plugin.toml").resolve()):
         return None
     with state.acquire_plugin_hosts_read_lock():
@@ -100,7 +123,7 @@ class ProfileConfigUpsertRequest(BaseModel):
 
 
 class HotUpdateConfigRequest(BaseModel):
-    config: dict[str, object]
+    config: dict[str, object] = Field(default_factory=dict)
     mode: str = "temporary"
     profile: str | None = None
 
@@ -160,8 +183,11 @@ async def parse_toml_to_config_endpoint(
     request: Request,
     _: str = require_admin,
 ) -> dict[str, object]:
+    # Read-only TOML parsing must not acquire the per-plugin mutation lock.
     try:
-        return await _dispatch_config(request, config_query_service.parse_toml_to_config,
+        return await _dispatch_config_access(
+            request,
+            config_query_service.parse_toml_to_config,
             plugin_id=plugin_id,
             toml=payload.toml,
         )
@@ -176,8 +202,11 @@ async def render_config_to_toml_endpoint(
     request: Request,
     _: str = require_admin,
 ) -> dict[str, object]:
+    # Read-only TOML rendering must not acquire the per-plugin mutation lock.
     try:
-        return await _dispatch_config(request, config_query_service.render_config_to_toml,
+        return await _dispatch_config_access(
+            request,
+            config_query_service.render_config_to_toml,
             plugin_id=plugin_id,
             config=payload.config,
         )

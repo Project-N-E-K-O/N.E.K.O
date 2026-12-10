@@ -53,6 +53,7 @@ from plugin.utils.source_paths import (
     PYTHON_SOURCE_EXCLUDED_DIR_NAMES as _EXCLUDED_DIR_NAMES,
     is_vendor_sync_path,
 )
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.project_sources import (
     development_project_ids,
     meta_in_development,
@@ -208,8 +209,9 @@ class PluginHotReloadService:
         self._restart_requested = False
         # Current reload target, whose startup timeout determines restart-drain budget.
         self._inflight_target: _WatchTarget | None = None
-        # plugin_id -> last observed signature; None means directory invisible this round.
-        self._signatures: dict[str, dict[str, tuple[int, int]]] = {}
+        # (plugin_id, active_dir) -> last observed signature; switching generations
+        # automatically creates a fresh baseline for the new root without stale polling.
+        self._signatures: dict[tuple[str, Path], dict[str, tuple[int, int]]] = {}
         # plugin_id -> monotonic debounce deadline.
         self._pending: dict[str, float] = {}
 
@@ -404,21 +406,28 @@ class PluginHotReloadService:
         targets = [target for target, _signature in scanned]
 
         now = time_module.monotonic()
+        visible_keys: set[tuple[str, Path]] = set()
         visible_ids: set[str] = set()
         for target, signature in scanned:
+            watch_key = (target.plugin_id, target.root)
+            visible_keys.add(watch_key)
             visible_ids.add(target.plugin_id)
-            previous = self._signatures.get(target.plugin_id)
-            self._signatures[target.plugin_id] = signature
+            previous = self._signatures.get(watch_key)
+            self._signatures[watch_key] = signature
             if previous is None:
-                # First baseline or newly visible directory: record without triggering reload.
+                # First baseline, newly visible directory, or switched generation:
+                # record without triggering reload and drop any stale pending entry.
+                self._pending.pop(target.plugin_id, None)
                 continue
             if signature != previous:
                 self._pending[target.plugin_id] = now + PLUGIN_HOT_RELOAD_DEBOUNCE
 
-        # Removed/unbound target: clear its state.
-        for plugin_id in list(self._signatures.keys() - visible_ids):
-            self._signatures.pop(plugin_id, None)
-            self._pending.pop(plugin_id, None)
+        # Removed/unbound or superseded generation target: clear its state.
+        for watch_key in list(self._signatures.keys() - visible_keys):
+            self._signatures.pop(watch_key, None)
+            stale_pid = watch_key[0]
+            if stale_pid not in visible_ids:
+                self._pending.pop(stale_pid, None)
 
         due = [
             plugin_id
@@ -467,22 +476,35 @@ class PluginHotReloadService:
             if any(project_source_dir(meta) is not None for _pid, meta in registered_plugins)
             else {}
         )
+        catalog = PluginCodeCatalog()
         for plugin_id, meta in registered_plugins:
             if meta_in_development(meta, development_ids):
                 # Not watched at all: no baseline is kept, so turning the
                 # state off starts watching from the source as it is then.
                 continue
             config_path = _resolve_registered_config_path_sync(meta)
-            candidate = (
-                config_path.parent
-                if config_path is not None and config_path.is_file()
-                else None
-            )
+            is_project = project_source_dir(meta) is not None
+            candidate: Path | None = None
+            if not is_project:
+                active_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+                if active_dir is not None and (active_dir / "plugin.toml").is_file():
+                    if config_path is None or catalog.is_managed_code_path(config_path.parent):
+                        candidate = active_dir.resolve(strict=False)
+            if candidate is None and config_path is not None and config_path.is_file():
+                candidate = config_path.parent.resolve(strict=False)
             if candidate is None:
                 for base in PLUGIN_CONFIG_ROOTS:
-                    fallback = Path(base) / plugin_id
-                    if (fallback / "plugin.toml").is_file():
-                        candidate = fallback
+                    base_path = Path(base).resolve(strict=False)
+                    base_catalog = PluginCodeCatalog(
+                        user_exec_root=base_path,
+                        builtin_root=base_path,
+                    )
+                    resolved_dir = base_catalog.resolve_active_dir(
+                        plugin_id,
+                        include_projects=False,
+                    )
+                    if resolved_dir is not None and (resolved_dir / "plugin.toml").is_file():
+                        candidate = resolved_dir.resolve(strict=False)
                         break
             if candidate is not None:
                 targets[plugin_id] = _WatchTarget(plugin_id, candidate)

@@ -21,7 +21,7 @@ import weakref
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional, Protocol
 from urllib.parse import quote
 
 from config import (
@@ -583,18 +583,152 @@ def _prepare_child_current_plugin_import_root(config_path: Path, logger: Any) ->
     _ensure_plugins_namespace(plugin_root, logger)
 
 
-def _prepare_child_plugin_vendor_path(config_path: Path, logger: Any) -> None:
-    """Add the current plugin's vendor/ directory before importing its entry."""
+def resolve_child_plugin_external_vendor_dir(
+    config_path: Path,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+) -> Path | None:
+    """Resolve ``<USER_PLUGIN_EXEC_ROOT>/.v/<vendor_key>/`` for a plugin child process.
 
-    vendor_dir = config_path.parent / "vendor"
-    if not vendor_dir.is_dir():
-        return
+    Checks (in order):
+    1. Explicit ``vendor_key`` argument or ``NEKO_PLUGIN_VENDOR_KEY`` env var.
+    2. Matching active user install in ``HostStateStore["installs"]`` whose
+       ``rel_code_path`` resolves to ``config_path.parent``.
 
-    value = str(vendor_dir)
-    if value in sys.path:
-        return
-    sys.path.insert(0, value)
-    logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
+    Returns ``None`` on missing/invalid keys, symlinks/escapes, or corrupt store.
+    """
+    try:
+        from plugin.server.application.plugins.code_catalog import (
+            PluginCodeCatalog,
+            is_valid_vendor_key,
+        )
+    except Exception:
+        return None
+
+    catalog = PluginCodeCatalog()
+    explicit_key = (
+        vendor_key
+        if isinstance(vendor_key, str) and vendor_key.strip()
+        else os.environ.get("NEKO_PLUGIN_VENDOR_KEY", "").strip()
+    )
+    resolved_key: str | None = explicit_key if is_valid_vendor_key(explicit_key) else None
+
+    if resolved_key is None:
+        plugin_dir = Path(config_path).parent.resolve(strict=False)
+        candidate_ids: list[str] = []
+        if isinstance(plugin_id, str) and plugin_id.strip():
+            candidate_ids.append(plugin_id.strip())
+        try:
+            import tomllib
+
+            with open(config_path, "rb") as handle:
+                parsed = tomllib.load(handle)
+            raw_id = (parsed.get("plugin") or {}).get("id") if isinstance(parsed, dict) else None
+            if isinstance(raw_id, str) and raw_id.strip() and raw_id.strip() not in candidate_ids:
+                candidate_ids.append(raw_id.strip())
+        except Exception:
+            pass
+        if plugin_dir.name and plugin_dir.name not in candidate_ids:
+            candidate_ids.append(plugin_dir.name)
+
+        def _match_install_vendor_key(inst: object) -> str | None:
+            if not isinstance(inst, dict) or bool(inst.get("removed", False)):
+                return None
+            if inst.get("root_id") != "user":
+                return None
+            rel = inst.get("rel_code_path")
+            vk = inst.get("vendor_key")
+            if not isinstance(rel, str) or not isinstance(vk, str) or not is_valid_vendor_key(vk):
+                return None
+            try:
+                if catalog.resolve_rel_code_path(rel, root_id="user") == plugin_dir:
+                    return vk
+            except ValueError:
+                return None
+            return None
+
+        try:
+            from plugin.server.infrastructure.host_state_store import (
+                find_install_by_rel_path_in_doc,
+                get_host_state_store,
+                get_install_record_in_doc,
+                iter_installs_in_doc,
+            )
+
+            store = get_host_state_store()
+            store.refresh_if_changed()
+            if not store.corrupt_locked:
+                snap = store.snapshot()
+                if isinstance(snap, dict):
+                    try:
+                        target_root_id, target_rel = catalog.rel_code_path_for(plugin_dir)
+                    except (AttributeError, ValueError):
+                        target_root_id, target_rel = None, None
+                    if target_root_id == "user" and target_rel is not None:
+                        found = find_install_by_rel_path_in_doc(
+                            snap, "user", target_rel, include_removed=False
+                        )
+                        if found is not None:
+                            resolved_key = _match_install_vendor_key(found[1])
+                    if resolved_key is None:
+                        for pid in candidate_ids:
+                            matched = _match_install_vendor_key(
+                                get_install_record_in_doc(snap, pid, root_id="user")
+                            )
+                            if matched is not None:
+                                resolved_key = matched
+                                break
+                    if resolved_key is None:
+                        for _install_key, inst in iter_installs_in_doc(
+                            snap, root_id="user", include_removed=False
+                        ):
+                            matched = _match_install_vendor_key(inst)
+                            if matched is not None:
+                                resolved_key = matched
+                                break
+        except Exception:
+            return None
+
+    if not resolved_key:
+        return None
+
+    try:
+        vendor_dir = catalog.resolve_vendor_dir(resolved_key)
+    except ValueError:
+        return None
+    return vendor_dir if vendor_dir.is_dir() else None
+
+
+def _prepare_child_plugin_vendor_path(
+    config_path: Path,
+    logger: Any,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+) -> None:
+    """Add the plugin's external ``.v/<vendor_key>/`` and bundled ``vendor/`` to ``sys.path``."""
+    vendor_dirs: list[Path] = []
+    bundled_vendor_dir = config_path.parent / "vendor"
+    if bundled_vendor_dir.is_dir():
+        vendor_dirs.append(bundled_vendor_dir)
+
+    external_vendor_dir = resolve_child_plugin_external_vendor_dir(
+        config_path,
+        plugin_id=plugin_id,
+        vendor_key=vendor_key,
+    )
+    if external_vendor_dir is not None:
+        vendor_dirs.append(external_vendor_dir)
+
+    # Insert bundled first, then external at sys.path[0] so external .v/<vendor_key>
+    # has top precedence when bound while pre-packaged vendor/ remains supported.
+    for vendor_dir in vendor_dirs:
+        value = str(vendor_dir)
+        if value in sys.path:
+            continue
+        sys.path.insert(0, value)
+        logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
 
 
 def _is_target_module_missing(exc: ModuleNotFoundError, module_path: str) -> bool:
@@ -859,267 +993,73 @@ async def _handle_config_update_command(
 ) -> None:
     """Handle CONFIG_UPDATE for hot configuration changes.
 
+    The host is the single source of truth and always sends a full effective
+    config snapshot tagged with a monotonic ``config_rev``.
+
     ``res_sender`` is the :class:`ChannelSender` for the result channel.
     """
     req_id = msg.get("req_id", "unknown")
     raw_new_config = msg.get("config", {})
-    new_config = dict(raw_new_config) if isinstance(raw_new_config, Mapping) else {}
-    mode = msg.get("mode", "temporary")  # temporary | permanent
-    profile_name = msg.get("profile")
-    replace = bool(msg.get("replace", False))
-    
+    new_config = copy.deepcopy(dict(raw_new_config)) if isinstance(raw_new_config, Mapping) else {}
+    mode = str(msg.get("mode") or "temporary")  # temporary | permanent | sync
+    raw_rev = msg.get("config_rev")
+    incoming_rev = (
+        raw_rev
+        if isinstance(raw_rev, int) and not isinstance(raw_rev, bool)
+        else None
+    )
+
     ret_payload = {"req_id": req_id, "success": False, "data": None, "error": None}
-    
+
     try:
         logger.info(
-            "[Plugin Process] Received CONFIG_UPDATE: plugin_id={}, mode={}, req_id={}",
-            plugin_id, mode, req_id,
+            "[Plugin Process] Received CONFIG_UPDATE: plugin_id={}, mode={}, config_rev={}, req_id={}",
+            plugin_id, mode, incoming_rev, req_id,
         )
-        
-        replace_for_host = getattr(ctx, "_replace_effective_config_cache_for_host", None)
-        merge_for_host = getattr(ctx, "_merge_effective_config_cache_for_host", None)
-        apply_hydrated_merge_for_host = getattr(ctx, "_apply_hydrated_merge_for_host", None)
-        rollback_for_host = getattr(ctx, "_rollback_effective_config_cache_for_host", None)
-        wait_write_settled = getattr(ctx, "_wait_for_in_flight_config_write", None)
-        uses_context_publisher = (
-            callable(replace_for_host)
-            and callable(merge_for_host)
-            and callable(apply_hydrated_merge_for_host)
-            and callable(rollback_for_host)
-            and callable(wait_write_settled)
-        )
-        bump_gen = getattr(ctx, "_bump_effective_config_gen", None)
+
+        apply_snapshot = getattr(ctx, "_apply_config_snapshot", None)
+        rollback_snapshot = getattr(ctx, "_rollback_config_snapshot", None)
         refresh_runtime_config = getattr(ctx, "_refresh_instance_runtime_config", None)
         lifecycle_events = events_by_type.get("lifecycle", {})
         config_change_handler = lifecycle_events.get("config_change")
-        register_pending_on_publish = bool(uses_context_publisher and config_change_handler)
-        pending_host_change_registered = False
-        applied_config: dict[str, Any] | None = None
-        applied_owner_token = 0
-        rollback_runtime_snapshot: dict[str, Any] | None = None
 
-        if uses_context_publisher:
-            if replace:
-                (
-                    had_cached_config,
-                    had_uncertain_config,
-                    old_config,
-                    applied_config,
-                    applied_owner_token,
-                    rollback_runtime_snapshot,
-                ) = replace_for_host(
-                    new_config,
-                    register_pending_change=register_pending_on_publish,
+        if callable(apply_snapshot):
+            applied, old_config, applied_config = apply_snapshot(
+                new_config,
+                config_rev=incoming_rev,
+                force=(incoming_rev is None),
+                notify=True,
+            )
+            if not applied:
+                logger.info(
+                    "[Plugin Process] Ignoring stale CONFIG_UPDATE: plugin_id={}, incoming_rev={}, current_rev={}",
+                    plugin_id,
+                    incoming_rev,
+                    getattr(ctx, "_config_rev", 0),
                 )
-                pending_host_change_registered = register_pending_on_publish
-                logger.debug("[Plugin Process] Config cache replaced")
-            else:
-                merge_budget = 8.0
-                raw_timeout = msg.get("timeout")
-                if (
-                    isinstance(raw_timeout, (int, float))
-                    and not isinstance(raw_timeout, bool)
-                    and math.isfinite(raw_timeout)
-                ):
-                    merge_budget = min(8.0, float(raw_timeout))
-                merge_deadline = time.monotonic() + merge_budget
-                applied_ok = False
-                for _ in range(8):
-                    if time.monotonic() >= merge_deadline:
-                        break
-                    (
-                        merge_status,
-                        had_cached_config,
-                        had_uncertain_config,
-                        old_config,
-                        applied_config,
-                        applied_owner_token,
-                        expected_gen,
-                        pre_runtime_snapshot,
-                    ) = merge_for_host(
-                        new_config,
-                        merge_fn=_deep_merge,
-                        register_pending_change=register_pending_on_publish,
-                    )
-                    if merge_status == "merged":
-                        pending_host_change_registered = register_pending_on_publish
-                        rollback_runtime_snapshot = (
-                            pre_runtime_snapshot
-                            if isinstance(pre_runtime_snapshot, dict)
-                            else copy.deepcopy(old_config)
-                        )
-                        applied_ok = True
-                        logger.debug("[Plugin Process] Config cache updated")
-                        break
-                    if merge_status == "wait_write":
-                        if not await wait_write_settled(deadline=merge_deadline):
-                            ret_payload["error"] = (
-                                "Timed out waiting for in-flight config write to settle"
-                            )
-                            res_sender.put(ret_payload, timeout=10.0)
-                            return
-                        continue
-
-                    remaining_budget = merge_deadline - time.monotonic()
-                    if remaining_budget <= 0.0:
-                        ret_payload["error"] = (
-                            "Timed out waiting to hydrate config before temporary update"
-                        )
-                        res_sender.put(ret_payload, timeout=10.0)
-                        return
-                    hydrated_base: dict[str, Any] | None = None
-                    get_own_config = getattr(ctx, "get_own_config", None)
-                    if callable(get_own_config):
-                        try:
-                            accepts_timeout = False
-                            try:
-                                sig = inspect.signature(get_own_config)
-                                accepts_timeout = "timeout" in sig.parameters or any(
-                                    param.kind == inspect.Parameter.VAR_KEYWORD
-                                    for param in sig.parameters.values()
-                                )
-                            except (TypeError, ValueError):
-                                accepts_timeout = False
-                            loaded = (
-                                get_own_config(timeout=remaining_budget)
-                                if accepts_timeout
-                                else get_own_config()
-                            )
-                            if inspect.isawaitable(loaded):
-                                loaded = await asyncio.wait_for(loaded, timeout=remaining_budget)
-                            if isinstance(loaded, Mapping) and isinstance(loaded.get("config"), Mapping):
-                                hydrated_base = copy.deepcopy(dict(loaded["config"]))
-                        except TimeoutError:
-                            ret_payload["error"] = (
-                                "Timed out hydrating config before temporary update"
-                            )
-                            res_sender.put(ret_payload, timeout=10.0)
-                            return
-                        except Exception:
-                            logger.debug(
-                                "[Plugin Process] Failed to hydrate base config before temporary update",
-                                exc_info=True,
-                            )
-                    if time.monotonic() >= merge_deadline:
-                        ret_payload["error"] = (
-                            "Timed out hydrating config before temporary update"
-                        )
-                        res_sender.put(ret_payload, timeout=10.0)
-                        return
-                    (
-                        apply_status,
-                        had_cached_config,
-                        had_uncertain_config,
-                        old_config,
-                        applied_config,
-                        applied_owner_token,
-                        _post_gen,
-                        rollback_runtime_snapshot,
-                    ) = apply_hydrated_merge_for_host(
-                        base_config=hydrated_base,
-                        new_config=new_config,
-                        merge_fn=_deep_merge,
-                        expected_gen=expected_gen,
-                        fallback_uncertain=had_uncertain_config,
-                        pre_runtime_snapshot=pre_runtime_snapshot,
-                        register_pending_change=register_pending_on_publish,
-                    )
-                    if apply_status == "merged":
-                        pending_host_change_registered = register_pending_on_publish
-                        applied_ok = True
-                        logger.debug("[Plugin Process] Config cache updated")
-                        break
-                    if apply_status == "hydrate_failed":
-                        ret_payload["error"] = (
-                            "Failed to hydrate base config before temporary update"
-                        )
-                        res_sender.put(ret_payload, timeout=10.0)
-                        return
-                    if apply_status == "wait_write":
-                        if not await wait_write_settled(deadline=merge_deadline):
-                            ret_payload["error"] = (
-                                "Timed out waiting for in-flight config write to settle"
-                            )
-                            res_sender.put(ret_payload, timeout=10.0)
-                            return
-                        continue
-                    if time.monotonic() >= merge_deadline:
-                        ret_payload["error"] = (
-                            "Timed out hydrating config before temporary update"
-                        )
-                        res_sender.put(ret_payload, timeout=10.0)
-                        return
-                if not applied_ok:
-                    ret_payload["error"] = (
-                        "Timed out hydrating config before temporary update"
-                        if time.monotonic() >= merge_deadline
-                        else "Config cache changed concurrently; temporary update could not be applied"
-                    )
-                    res_sender.put(ret_payload, timeout=10.0)
-                    return
+                ret_payload["success"] = True
+                ret_payload["data"] = {
+                    "mode": mode,
+                    "config_applied": False,
+                    "stale": True,
+                    "handler_called": False,
+                }
+                res_sender.put(ret_payload, timeout=10.0)
+                return
         else:
-            had_cached_config = hasattr(ctx, "_effective_config") and ctx._effective_config is not None
-            had_uncertain_config = bool(getattr(ctx, "_effective_config_uncertain", False))
-            if replace:
-                old_config = copy.deepcopy(ctx._effective_config) if had_cached_config else {}
-                ctx._effective_config = copy.deepcopy(new_config)
-                if callable(bump_gen):
-                    bump_gen()
-                if hasattr(ctx, "_effective_config_uncertain"):
-                    ctx._effective_config_uncertain = False
-                logger.debug("[Plugin Process] Config cache replaced")
-            elif had_cached_config:
-                old_config = copy.deepcopy(ctx._effective_config)
-                _deep_merge(ctx._effective_config, new_config)
-                if callable(bump_gen):
-                    bump_gen()
-                logger.debug("[Plugin Process] Config cache updated")
-            else:
-                base_config: dict[str, Any] = {}
-                get_own_config = getattr(ctx, "get_own_config", None)
-                if callable(get_own_config):
-                    hydrated_base_fallback: dict[str, Any] | None = None
-                    try:
-                        loaded = get_own_config()
-                        if inspect.isawaitable(loaded):
-                            loaded = await loaded
-                        if isinstance(loaded, Mapping) and isinstance(loaded.get("config"), Mapping):
-                            hydrated_base_fallback = copy.deepcopy(dict(loaded["config"]))
-                    except Exception:
-                        logger.debug(
-                            "[Plugin Process] Failed to hydrate base config before temporary update",
-                            exc_info=True,
-                        )
-                    if hydrated_base_fallback is None:
-                        ret_payload["error"] = (
-                            "Failed to hydrate base config before temporary update"
-                        )
-                        res_sender.put(ret_payload, timeout=10.0)
-                        return
-                    base_config = hydrated_base_fallback
-                old_config = copy.deepcopy(base_config)
-                _deep_merge(base_config, new_config)
-                ctx._effective_config = base_config
-                if callable(bump_gen):
-                    bump_gen()
-            applied_config = ctx._effective_config
-            if callable(refresh_runtime_config) and isinstance(applied_config, dict):
-                refresh_runtime_config(applied_config)
-        
+            had_cached = isinstance(getattr(ctx, "_effective_config", None), dict)
+            old_config = copy.deepcopy(ctx._effective_config) if had_cached else {}
+            applied_config = copy.deepcopy(new_config)
+            ctx._effective_config = applied_config
+            if incoming_rev is not None:
+                ctx._config_rev = incoming_rev
+            if callable(refresh_runtime_config):
+                refresh_runtime_config(copy.deepcopy(applied_config))
+
         # Trigger config_change lifecycle callbacks when present.
         if config_change_handler:
             logger.debug("[Plugin Process] Triggering config_change lifecycle event")
-            begin_host_change = getattr(ctx, "_begin_host_config_change", None)
-            end_host_change = getattr(ctx, "_end_host_config_change", None)
-            host_change_owner_token = applied_owner_token if uses_context_publisher else None
-            handler_error: Exception | None = None
             try:
-                if not pending_host_change_registered and callable(begin_host_change):
-                    if host_change_owner_token is not None:
-                        begin_host_change(host_change_owner_token)
-                    else:
-                        begin_host_change()
-                    pending_host_change_registered = True
                 with ctx._handler_scope("lifecycle.config_change"):
                     result = config_change_handler(
                         old_config=copy.deepcopy(old_config),
@@ -1131,61 +1071,22 @@ async def _handle_config_update_command(
                 logger.info("[Plugin Process] config_change handler executed successfully")
             except Exception as e:
                 logger.exception("[Plugin Process] config_change handler failed")
-                handler_error = e
-                # Restore prechange configuration while pending host guard and lineage remain active.
-                if uses_context_publisher:
-                    rolled_back = rollback_for_host(
-                        expected_owner_token=applied_owner_token,
-                        had_cached=had_cached_config,
-                        old_config=old_config,
-                        uncertain=had_uncertain_config,
-                        fallback_notify_config=rollback_runtime_snapshot,
-                    )
-                    if rolled_back:
-                        logger.debug("[Plugin Process] Config rolled back after handler failure")
+                if mode == "temporary":
+                    if callable(rollback_snapshot):
+                        rolled_back = rollback_snapshot(old_config, expected_rev=incoming_rev)
+                        if rolled_back:
+                            logger.debug("[Plugin Process] Temporary config rolled back after handler failure")
+                        else:
+                            logger.debug(
+                                "[Plugin Process] Skipped temporary config rollback because a newer rev was installed"
+                            )
                     else:
-                        logger.debug(
-                            "[Plugin Process] Skipped config rollback after handler failure because a newer snapshot was published"
-                        )
-                else:
-                    ctx._effective_config = old_config if had_cached_config else None
-                    if callable(bump_gen):
-                        bump_gen()
-                    if hasattr(ctx, "_effective_config_uncertain"):
-                        ctx._effective_config_uncertain = had_uncertain_config
-                    if callable(refresh_runtime_config) and isinstance(old_config, dict):
-                        refresh_runtime_config(old_config)
-                    logger.debug("[Plugin Process] Config rolled back after handler failure")
-            finally:
-                if pending_host_change_registered and callable(end_host_change):
-                    pending_host_change_registered = False
-                    if host_change_owner_token is not None:
-                        end_host_change(host_change_owner_token)
-                    else:
-                        end_host_change()
-            if handler_error is not None:
-                ret_payload["error"] = f"config_change handler failed: {handler_error}"
+                        ctx._effective_config = copy.deepcopy(old_config)
+                        if callable(refresh_runtime_config):
+                            refresh_runtime_config(copy.deepcopy(old_config))
+                ret_payload["error"] = f"config_change handler failed: {e}"
                 res_sender.put(ret_payload, timeout=10.0)
                 return
-        
-        if mode == "permanent":
-            logger.warning(
-                "[Plugin Process] CONFIG_UPDATE permanent mode requested but persistence is not implemented: plugin_id={}, profile={} req_id={}",
-                plugin_id, profile_name, req_id,
-            )
-            ret_payload["success"] = False
-            ret_payload["error"] = "permanent mode persistence is not implemented"
-            ret_payload["data"] = {
-                "mode": mode,
-                "config_applied": True,
-                "handler_called": config_change_handler is not None,
-                "permanent_not_implemented": True,
-            }
-            try:
-                res_sender.put(ret_payload, timeout=10.0)
-            except Exception:
-                logger.exception("[Plugin Process] Failed to send CONFIG_UPDATE response")
-            return
 
         ret_payload["success"] = True
         ret_payload["data"] = {
@@ -1193,13 +1094,13 @@ async def _handle_config_update_command(
             "config_applied": True,
             "handler_called": config_change_handler is not None,
         }
-        
+
         logger.info("[Plugin Process] CONFIG_UPDATE completed successfully, mode={}", mode)
-        
+
     except Exception as e:
         logger.exception("[Plugin Process] CONFIG_UPDATE failed")
         ret_payload["error"] = str(e)
-    
+
     try:
         res_sender.put(ret_payload, timeout=10.0)
     except Exception:
@@ -1229,26 +1130,6 @@ def _resolve_trigger_task_key(msg: Mapping[str, Any]) -> str:
     if run_id is not None:
         return run_id
     return f"trigger:{msg.get('req_id') or uuid.uuid4()}"
-
-
-def _deep_merge(base: dict, updates: dict) -> None:
-    """
-    Deep-merge updates into base.
-    
-    Args:
-        base: Base dictionary, mutated in place.
-        updates: Updates dictionary.
-    """
-    for key, value in updates.items():
-        if value == "__DELETE__":
-            base.pop(key, None)
-            continue
-        if isinstance(value, dict):
-            if not isinstance(base.get(key), dict):
-                base[key] = {}
-            _deep_merge(base[key], value)
-        else:
-            base[key] = value
 
 
 class _ContextCopyingThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
@@ -1410,6 +1291,8 @@ def _install_system_audit(
     permissions: Any,
     message_sender: Any,
     logger: Any,
+    *,
+    vendor_key: str | None = None,
 ) -> Any | None:
     """Record this process's own ``system.*`` uses (observe only, see system_audit).
 
@@ -1445,9 +1328,21 @@ def _install_system_audit(
             )
         except Exception:
             pass  # no log directory known: its files are simply not exempt
+        read_exempt_dirs: list[Path] = []
+        try:
+            ext_vendor_dir = resolve_child_plugin_external_vendor_dir(
+                config_path,
+                plugin_id=plugin_id,
+                vendor_key=vendor_key,
+            )
+            if ext_vendor_dir is not None and ext_vendor_dir.is_dir():
+                read_exempt_dirs.append(ext_vendor_dir)
+        except Exception:
+            pass  # no external vendor directory known: simply not exempt
         auditor = system_audit.SystemAuditor(
             plugin_dir=Path(config_path).parent,
             exempt_dirs=exempt_dirs,
+            read_exempt_dirs=read_exempt_dirs,
             project_root=project_root,
             permissions=permissions,
             sender=message_sender.put_nowait,
@@ -1527,12 +1422,25 @@ def _plugin_process_runner(
     # below; the audit hook reads it from before the plugin module is imported.
     from plugin.sdk.shared.permissions.runtime import PluginPermissions
 
+    raw_vendor_key = (startup_options or {}).get("vendor_key")
+    startup_vendor_key = (
+        raw_vendor_key.strip()
+        if isinstance(raw_vendor_key, str) and raw_vendor_key.strip()
+        else None
+    )
+
     launch_permissions = PluginPermissions(logger)
     initial_permissions = (startup_options or {}).get("permissions")
     if initial_permissions is not None:
         launch_permissions.apply(initial_permissions)
     system_auditor = _install_system_audit(
-        plugin_id, config_path, project_root, launch_permissions, message_sender, logger,
+        plugin_id,
+        config_path,
+        project_root,
+        launch_permissions,
+        message_sender,
+        logger,
+        vendor_key=startup_vendor_key,
     )
     ctx: Any = None
 
@@ -1551,7 +1459,12 @@ def _plugin_process_runner(
     try:
         _prepare_child_plugin_import_roots(logger)
         _prepare_child_current_plugin_import_root(config_path, logger)
-        _prepare_child_plugin_vendor_path(config_path, logger)
+        _prepare_child_plugin_vendor_path(
+            config_path,
+            logger,
+            plugin_id=plugin_id,
+            vendor_key=startup_vendor_key,
+        )
         try:
             from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
             entry_point = normalize_plugin_entry_point(
@@ -1644,51 +1557,47 @@ def _plugin_process_runner(
                 pass
             return
 
-        startup_config_fingerprint: str | None = None
-        effective_cfg: dict[str, object] = {}
-        try:
-            from plugin.server.infrastructure.config_resolver import (
-                resolve_plugin_config_from_path,
+        # Host-SSoT: install the host-computed startup snapshot before cls(ctx)
+        # so child plugins never read config files from disk directly and never
+        # deadlock awaiting downlink RPCs during __init__.
+        startup_opts = startup_options or {}
+        initial_config = startup_opts.get("initial_config")
+        initial_config_rev = startup_opts.get("initial_config_rev")
+        initial_config_fp = startup_opts.get("initial_config_fingerprint")
+        startup_config_fingerprint: str | None = (
+            initial_config_fp
+            if isinstance(initial_config_fp, str) and initial_config_fp
+            else None
+        )
+        effective_cfg: dict[str, Any] = {}
+        if isinstance(initial_config, Mapping):
+            effective_cfg = copy.deepcopy(dict(initial_config))
+            rev = (
+                int(initial_config_rev)
+                if isinstance(initial_config_rev, int)
+                and not isinstance(initial_config_rev, bool)
+                and initial_config_rev > 0
+                else 1
             )
-
-            resolved_config = resolve_plugin_config_from_path(
-                plugin_id,
-                config_path=Path(config_path),
-            )
-            resolved_effective_cfg = resolved_config["effective_config"]
-            if not isinstance(resolved_effective_cfg, dict):
-                raise TypeError("Startup effective config must be a mapping")
-            effective_cfg = resolved_effective_cfg
-            ctx._set_effective_config_cache(effective_cfg)
-            # Keep the applied identity in the child, where the effective
-            # configuration is actually resolved immediately before startup.
-            # The parent must not hash its earlier pre-spawn snapshot.
-            from plugin.server.infrastructure.config_fingerprint import (
-                fingerprint_config,
-            )
-
-            startup_config_fingerprint = fingerprint_config(effective_cfg)
-        except Exception as e:
-            logger.debug("[Plugin Process] Could not resolve startup config: {}", type(e).__name__)
-
-        instance = cls(ctx)
-
-        if startup_config_fingerprint is None:
-            # Retain the SDK read fallback when child-side resolution fails.
-            # Only a successful read can establish the loaded identity.
-            try:
-                fallback_cfg = asyncio.run(instance.config.dump(timeout=3.0))
-                if not isinstance(fallback_cfg, dict):
-                    raise TypeError("Startup effective config must be a mapping")
-                effective_cfg = fallback_cfg
-                ctx._set_effective_config_cache(effective_cfg)
-                from plugin.server.infrastructure.config_fingerprint import (
+            apply_snapshot = getattr(ctx, "_apply_config_snapshot", None)
+            if callable(apply_snapshot):
+                apply_snapshot(
+                    effective_cfg,
+                    config_rev=rev,
+                    allow_equal_rev=True,
+                    notify=False,
+                )
+            else:
+                ctx._effective_config = copy.deepcopy(effective_cfg)
+                ctx._config_rev = rev
+            if startup_config_fingerprint is None:
+                from plugin.core.config_fingerprint import (
                     fingerprint_config,
                 )
 
                 startup_config_fingerprint = fingerprint_config(effective_cfg)
-            except Exception as e:
-                logger.debug("[Plugin Process] Could not read startup config through SDK: {}", type(e).__name__)
+
+        instance = cls(ctx)
 
         freezable_keys = getattr(instance, "__freezable__", []) or []
         try:
@@ -1922,7 +1831,11 @@ def _plugin_process_runner(
             # even a queued STOP must not cut off the shutdown callback's replies.
             stop_event = asyncio.Event()
             pump_task = asyncio.create_task(_lifecycle_downlink_pump(stop_event), name="lifecycle-downlink-pump")
+            pump_scope_fn = getattr(ctx, "_downlink_pump_scope", None)
             try:
+                if callable(pump_scope_fn):
+                    with pump_scope_fn():
+                        return await awaitable
                 return await awaitable
             finally:
                 stop_event.set()
@@ -1935,14 +1848,41 @@ def _plugin_process_runner(
         # Lifecycle: startup.
         lifecycle_events = events_by_type.get("lifecycle", {})
 
+        def _resolve_startup_config_fingerprint() -> str | None:
+            current_cfg: dict[str, Any] | None = None
+            get_copy = getattr(ctx, "get_effective_config_copy", None)
+            if callable(get_copy):
+                candidate = get_copy()
+                if isinstance(candidate, Mapping):
+                    current_cfg = copy.deepcopy(dict(candidate))
+            else:
+                lock = getattr(ctx, "_config_lock", None)
+                if lock is not None:
+                    with lock:
+                        eff = getattr(ctx, "_effective_config", None)
+                        if isinstance(eff, Mapping):
+                            current_cfg = copy.deepcopy(dict(eff))
+                else:
+                    eff = getattr(ctx, "_effective_config", None)
+                    if isinstance(eff, Mapping):
+                        current_cfg = copy.deepcopy(dict(eff))
+            if current_cfg is not None:
+                from plugin.core.config_fingerprint import (
+                    fingerprint_config,
+                )
+
+                return fingerprint_config(current_cfg)
+            return startup_config_fingerprint
+
         def _send_startup_result(startup_error: str | None) -> None:
             try:
                 startup_success = startup_error is None
                 startup_data: dict[str, Any] = {
                     "status": "ready" if startup_success else "failed",
                 }
-                if startup_config_fingerprint:
-                    startup_data["config_fingerprint"] = startup_config_fingerprint
+                effective_fp = _resolve_startup_config_fingerprint()
+                if effective_fp:
+                    startup_data["config_fingerprint"] = effective_fp
                 if startup_success and ctx._service_enabled:
                     svc = (
                         instance.__dict__.get("service")
@@ -2531,6 +2471,221 @@ if hasattr(os, "register_at_fork"):
     _HOST_CREDENTIAL_FORK_HOOK_REGISTERED = True
 
 
+def merge_live_config_overlay(
+    base_snapshot: Mapping[str, Any],
+    updates: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge ``updates`` onto ``base_snapshot`` while preserving manifest ``[plugin]``."""
+    from plugin.core.config_merge import (
+        deep_merge,
+        strip_manifest_only_sections,
+        strip_reserved_sections,
+    )
+
+    base_copy = copy.deepcopy(dict(base_snapshot))
+    manifest_plugin = (
+        copy.deepcopy(dict(base_copy["plugin"]))
+        if isinstance(base_copy.get("plugin"), Mapping)
+        else None
+    )
+    purified_updates = strip_manifest_only_sections(strip_reserved_sections(dict(updates)))
+    full_snapshot = strip_reserved_sections(deep_merge(base_copy, purified_updates))
+    if manifest_plugin is not None:
+        full_snapshot["plugin"] = manifest_plugin
+    return full_snapshot
+
+
+class HostConfigState(Protocol):
+    """Structural contract for host config revision, live overlay, and applied fingerprint state."""
+
+    _config_rev: int
+    _live_config: dict[str, Any] | None
+    applied_config_fingerprint: str | None
+    applied_config_loaded_at: str | None
+
+
+def _apply_live_config_state_on_target(
+    target: HostConfigState,
+    *,
+    mode: str,
+    full_snapshot: Mapping[str, Any],
+    config_rev: int | None = None,
+) -> tuple[int, dict[str, Any] | None]:
+    prev_live_obj = getattr(target, "_live_config", None)
+    prev_live = copy.deepcopy(prev_live_obj) if isinstance(prev_live_obj, dict) else None
+    if mode == "temporary":
+        target._live_config = copy.deepcopy(dict(full_snapshot))
+    else:
+        target._live_config = None
+    current_rev = int(getattr(target, "_config_rev", 0) or 0)
+    if isinstance(config_rev, int) and not isinstance(config_rev, bool):
+        next_rev = config_rev
+        if next_rev > current_rev:
+            target._config_rev = next_rev
+    else:
+        next_rev = current_rev + 1
+        target._config_rev = next_rev
+    return next_rev, prev_live
+
+
+def _restore_live_config_on_target_sync(
+    *,
+    plugin_id: str,
+    target: HostConfigState,
+    expected_rev: int,
+    prev_live_config: dict[str, Any] | None,
+) -> None:
+    from plugin.core.config_locking import get_plugin_update_lock
+
+    with get_plugin_update_lock(plugin_id):
+        if getattr(target, "_config_rev", None) == expected_rev:
+            target._live_config = prev_live_config
+
+
+def _commit_applied_config_on_target_sync(
+    *,
+    plugin_id: str,
+    target: HostConfigState,
+    effective_config: Mapping[str, Any] | None = None,
+    snapshot_fingerprint: str | None = None,
+    effective_rev: int | None = None,
+    expected_start_rev: int | None = None,
+) -> None:
+    from plugin.core.config_fingerprint import fingerprint_config
+    from plugin.core.config_locking import get_plugin_update_lock
+
+    resolved_fp = (
+        snapshot_fingerprint
+        if isinstance(snapshot_fingerprint, str) and snapshot_fingerprint
+        else fingerprint_config(dict(effective_config or {}))
+    )
+    with get_plugin_update_lock(plugin_id):
+        current_rev = int(getattr(target, "_config_rev", 0) or 0)
+        if effective_rev is not None:
+            if current_rev <= effective_rev:
+                target._config_rev = effective_rev
+                target.applied_config_fingerprint = resolved_fp
+                target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+        elif expected_start_rev is not None and current_rev == expected_start_rev:
+            target._config_rev = current_rev + 1
+            target.applied_config_fingerprint = resolved_fp
+            target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+
+
+def _commit_persisted_config_revision_on_target_locked(
+    target: HostConfigState,
+    fingerprint: str,
+) -> int:
+    target._live_config = None
+    next_rev = int(getattr(target, "_config_rev", 0) or 0) + 1
+    target._config_rev = next_rev
+    target.applied_config_fingerprint = fingerprint
+    target.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+    return next_rev
+
+
+def _read_live_config_on_target_locked(
+    target: HostConfigState,
+) -> tuple[int, dict[str, Any] | None]:
+    rev = int(getattr(target, "_config_rev", 0) or 0)
+    if rev <= 0:
+        rev = 1
+        target._config_rev = rev
+    live = getattr(target, "_live_config", None)
+    return rev, (copy.deepcopy(live) if isinstance(live, dict) else None)
+
+
+def apply_host_live_config_state(
+    host: HostConfigState,
+    *,
+    mode: str,
+    full_snapshot: Mapping[str, Any],
+    config_rev: int | None = None,
+) -> tuple[int, dict[str, Any] | None]:
+    """Update ``host._live_config`` and ``host._config_rev``; return ``(rev, prev_live)``."""
+    if isinstance(host, PluginHost):
+        return host.apply_live_config_state(
+            mode=mode,
+            full_snapshot=full_snapshot,
+            config_rev=config_rev,
+        )
+    return _apply_live_config_state_on_target(
+        host,
+        mode=mode,
+        full_snapshot=full_snapshot,
+        config_rev=config_rev,
+    )
+
+
+def restore_host_live_config_sync(
+    *,
+    plugin_id: str,
+    host: HostConfigState,
+    expected_rev: int,
+    prev_live_config: dict[str, Any] | None,
+) -> None:
+    """Restore ``host._live_config`` under plugin lock if ``_config_rev`` still matches."""
+    if isinstance(host, PluginHost):
+        host.restore_live_config_sync(
+            expected_rev=expected_rev,
+            prev_live_config=prev_live_config,
+        )
+        return
+    _restore_live_config_on_target_sync(
+        plugin_id=plugin_id,
+        target=host,
+        expected_rev=expected_rev,
+        prev_live_config=prev_live_config,
+    )
+
+
+def commit_host_applied_config_sync(
+    *,
+    plugin_id: str,
+    host: HostConfigState,
+    effective_config: Mapping[str, Any] | None = None,
+    snapshot_fingerprint: str | None = None,
+    effective_rev: int | None = None,
+    expected_start_rev: int | None = None,
+) -> None:
+    """Record applied config fingerprint/timestamp under lock if revision matches."""
+    if isinstance(host, PluginHost):
+        host.commit_applied_config_sync(
+            effective_config=effective_config,
+            snapshot_fingerprint=snapshot_fingerprint,
+            effective_rev=effective_rev,
+            expected_start_rev=expected_start_rev,
+        )
+        return
+    _commit_applied_config_on_target_sync(
+        plugin_id=plugin_id,
+        target=host,
+        effective_config=effective_config,
+        snapshot_fingerprint=snapshot_fingerprint,
+        effective_rev=effective_rev,
+        expected_start_rev=expected_start_rev,
+    )
+
+
+def commit_host_persisted_config_revision_locked(
+    host: HostConfigState,
+    fingerprint: str,
+) -> int:
+    """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
+    if isinstance(host, PluginHost):
+        return host.commit_persisted_config_revision_locked(fingerprint)
+    return _commit_persisted_config_revision_on_target_locked(host, fingerprint)
+
+
+def read_host_live_config_locked(
+    host: HostConfigState,
+) -> tuple[int, dict[str, Any] | None]:
+    """Return ``(host._config_rev, host._live_config copy)`` under caller lock."""
+    if isinstance(host, PluginHost):
+        return host.read_live_config_locked()
+    return _read_live_config_on_target_locked(host)
+
+
 class PluginHost:
     """
     Plugin-process host.
@@ -2551,6 +2706,8 @@ class PluginHost:
         # rather than to a caller's best-effort reload result.
         self.applied_config_fingerprint: str | None = None
         self.applied_config_loaded_at: str | None = None
+        self._config_rev: int = 0
+        self._live_config: dict[str, Any] | None = None
         self.logger = logger.bind(plugin_id=plugin_id, host=True)
 
         # ZMQ transport: 4 PUSH/PULL socket channels replace 5 mp.Queues.
@@ -2631,6 +2788,36 @@ class PluginHost:
         if not keep_launch_options and svc_options is not None:
             svc_options.clear()
 
+    def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
+        """Resolve the initial effective config under the per-plugin lock before spawn."""
+        from plugin.core.config_locking import get_plugin_update_lock
+        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+        try:
+            with get_plugin_update_lock(self.plugin_id):
+                resolved = resolve_plugin_config_from_path(
+                    self.plugin_id,
+                    config_path=Path(self.config_path),
+                    include_effective_config=True,
+                    validate_schema=False,
+                )
+                effective = resolved.get("effective_config")
+                if not isinstance(effective, dict):
+                    raise TypeError("Startup effective config must be a mapping")
+                fp_obj = resolved.get("config_fingerprint")
+                fingerprint = fp_obj if isinstance(fp_obj, str) and fp_obj else None
+                self._config_rev = 1
+                self._live_config = None
+                return copy.deepcopy(effective), 1, fingerprint
+        except Exception as exc:
+            self.logger.debug(
+                "Plugin {} could not precompute startup config snapshot: err_type={}, err={}",
+                self.plugin_id,
+                type(exc).__name__,
+                str(exc),
+            )
+            return None
+
     def _start_process(
         self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
     ) -> None:
@@ -2701,6 +2888,13 @@ class PluginHost:
                     "permission_checks_disabled": bool(_permission_checks_disabled()),
                 })
             _refresh_child_storage_layout_env(self.logger)
+            startup_snapshot = await asyncio.to_thread(self._prepare_startup_config_snapshot)
+            if startup_snapshot is not None:
+                initial_cfg, initial_rev, initial_fp = startup_snapshot
+                self._startup_options["initial_config"] = initial_cfg
+                self._startup_options["initial_config_rev"] = initial_rev
+                if initial_fp:
+                    self._startup_options["initial_config_fingerprint"] = initial_fp
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
             start_task = asyncio.create_task(asyncio.to_thread(
@@ -2745,9 +2939,12 @@ class PluginHost:
             self._model_gateway_starting = False
             self._service_starting = False
             # multiprocessing has copied these arguments into the child. Do not
-            # leave launch credentials for future forked sibling plugins.
+            # leave launch credentials or stale startup snapshots for future forks.
             self._model_gateway_options.clear()
             self._service_options.clear()
+            self._startup_options.pop("initial_config", None)
+            self._startup_options.pop("initial_config_rev", None)
+            self._startup_options.pop("initial_config_fingerprint", None)
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.
@@ -2813,8 +3010,14 @@ class PluginHost:
                 ):
                     fingerprint = startup_result.get("config_fingerprint")
                     if isinstance(fingerprint, str) and fingerprint:
-                        self.applied_config_fingerprint = fingerprint
-                        self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+                        from plugin.core.config_locking import (
+                            get_plugin_update_lock,
+                        )
+
+                        with get_plugin_update_lock(self.plugin_id):
+                            if int(getattr(self, "_config_rev", 0) or 0) <= 1:
+                                self.applied_config_fingerprint = fingerprint
+                                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
                     service_port = startup_result.get("service_port")
                     if (
                         self._service_enabled
@@ -3040,6 +3243,108 @@ class PluginHost:
         """Send a newer permission snapshot to the running child."""
         await self.comm_manager.push_permissions(snapshot)
 
+    def apply_live_config_state(
+        self,
+        *,
+        mode: str,
+        full_snapshot: Mapping[str, Any],
+        config_rev: int | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        """Update ``self._live_config`` and ``self._config_rev``; return ``(rev, prev_live)``."""
+        return _apply_live_config_state_on_target(
+            self,
+            mode=mode,
+            full_snapshot=full_snapshot,
+            config_rev=config_rev,
+        )
+
+    def restore_live_config_sync(
+        self,
+        *,
+        expected_rev: int,
+        prev_live_config: dict[str, Any] | None,
+    ) -> None:
+        """Restore ``self._live_config`` under plugin lock if ``_config_rev`` still matches."""
+        _restore_live_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            expected_rev=expected_rev,
+            prev_live_config=prev_live_config,
+        )
+
+    def commit_applied_config_sync(
+        self,
+        *,
+        effective_config: Mapping[str, Any] | None = None,
+        snapshot_fingerprint: str | None = None,
+        effective_rev: int | None = None,
+        expected_start_rev: int | None = None,
+    ) -> None:
+        """Record applied config fingerprint/timestamp under lock if revision matches."""
+        _commit_applied_config_on_target_sync(
+            plugin_id=self.plugin_id,
+            target=self,
+            effective_config=effective_config,
+            snapshot_fingerprint=snapshot_fingerprint,
+            effective_rev=effective_rev,
+            expected_start_rev=expected_start_rev,
+        )
+
+    def commit_persisted_config_revision_locked(self, fingerprint: str) -> int:
+        """Clear live overlay, bump ``_config_rev``, and record ``fingerprint`` under caller lock."""
+        return _commit_persisted_config_revision_on_target_locked(self, fingerprint)
+
+    def read_live_config_locked(self) -> tuple[int, dict[str, Any] | None]:
+        """Return ``(_config_rev, _live_config copy)`` under caller lock, normalizing rev >= 1."""
+        return _read_live_config_on_target_locked(self)
+
+    def _prepare_direct_config_update_sync(
+        self,
+        updates: Mapping[str, Any],
+        *,
+        mode: str,
+        config_rev: int | None,
+    ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
+        """Merge a partial direct update onto the host's effective config under lock."""
+        from plugin.core.config_locking import get_plugin_update_lock
+        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+        with get_plugin_update_lock(self.plugin_id):
+            if isinstance(self._live_config, dict):
+                base_snapshot: Mapping[str, Any] = self._live_config
+            else:
+                base_snapshot = {}
+                try:
+                    resolved = resolve_plugin_config_from_path(
+                        self.plugin_id,
+                        config_path=Path(self.config_path),
+                        include_effective_config=True,
+                        validate_schema=False,
+                    )
+                    eff = resolved.get("effective_config")
+                    if isinstance(eff, Mapping):
+                        base_snapshot = eff
+                except Exception as exc:
+                    self.logger.debug(
+                        "Plugin {} direct send_config_update could not resolve base config: err_type={}, err={}",
+                        self.plugin_id,
+                        type(exc).__name__,
+                        str(exc),
+                    )
+            full_snapshot = merge_live_config_overlay(base_snapshot, updates)
+            next_rev, prev_live = self.apply_live_config_state(
+                mode=mode,
+                full_snapshot=full_snapshot,
+                config_rev=config_rev,
+            )
+            return full_snapshot, next_rev, prev_live
+
+    def _read_config_rev_sync(self) -> int:
+        from plugin.core.config_locking import get_plugin_update_lock
+
+        with get_plugin_update_lock(self.plugin_id):
+            return int(getattr(self, "_config_rev", 0) or 0)
+
     async def send_config_update(
         self,
         config: Dict[str, Any],
@@ -3047,17 +3352,22 @@ class PluginHost:
         profile: str | None = None,
         timeout: float = 10.0,
         replace: bool = False,
+        config_rev: int | None = None,
     ) -> Dict[str, Any]:
         """
         Send CONFIG_UPDATE to children for hot updates.
         
         Args:
-            config: Complete or partial new configuration.
-            mode: "temporary" | "permanent"
+            config: Complete effective configuration snapshot when ``replace=True``,
+                or a partial update dict to merge into the host's current effective
+                configuration when ``replace=False``.
+            mode: "temporary" | "permanent" | "sync"
             profile: Profile name in permanent mode.
             timeout: Timeout.
-            replace: When True, replace the child's effective config cache
-                instead of deep-merging into it.
+            replace: If ``False`` (default for direct callers), merges ``config``
+                into the host's effective configuration before sending a full
+                Host-SSoT snapshot (``replace=True``) to the child.
+            config_rev: Monotonic host configuration revision for this snapshot.
         
         Returns:
             {
@@ -3066,22 +3376,96 @@ class PluginHost:
                 "handler_called": bool,
             }
         """
+        effective_config: Dict[str, Any] = config
+        effective_rev = (
+            config_rev
+            if isinstance(config_rev, int) and not isinstance(config_rev, bool)
+            else None
+        )
+        merged_temporarily = False
+        prev_live: dict[str, Any] | None = None
+        start_rev: int | None = None
+        if not replace:
+            effective_config, effective_rev, prev_live = await asyncio.to_thread(
+                self._prepare_direct_config_update_sync,
+                config,
+                mode=mode,
+                config_rev=effective_rev,
+            )
+            merged_temporarily = mode == "temporary"
+        elif effective_rev is None:
+            start_rev = await asyncio.to_thread(self._read_config_rev_sync)
+
         req_id = str(uuid.uuid4())
         cmd: Dict[str, Any] = {
             "type": "CONFIG_UPDATE",
             "req_id": req_id,
-            "config": config,
+            "config": effective_config,
             "mode": mode,
             "profile": profile,
-            "replace": bool(replace),
+            "replace": True,
         }
+        if effective_rev is not None:
+            cmd["config_rev"] = effective_rev
         if (
             isinstance(timeout, (int, float))
             and not isinstance(timeout, bool)
             and math.isfinite(timeout)
         ):
             cmd["timeout"] = float(timeout)
-        return await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
+        try:
+            result = await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
+        except TimeoutError:
+            # Child may still apply or already have applied the update; keep _live_config intact
+            # and leave applied_config_fingerprint unchanged without confirmed child ACK.
+            raise
+        except Exception:
+            if merged_temporarily and effective_rev is not None:
+                await asyncio.to_thread(
+                    self.restore_live_config_sync,
+                    expected_rev=effective_rev,
+                    prev_live_config=prev_live,
+                )
+            raise
+        if (
+            merged_temporarily
+            and effective_rev is not None
+            and isinstance(result, Mapping)
+            and result.get("success") is False
+        ):
+            await asyncio.to_thread(
+                self.restore_live_config_sync,
+                expected_rev=effective_rev,
+                prev_live_config=prev_live,
+            )
+        is_failed = isinstance(result, Mapping) and result.get("success") is False
+        is_stale = isinstance(result, Mapping) and (
+            result.get("stale") is True
+            or (isinstance(result.get("data"), Mapping) and result["data"].get("stale") is True)
+        )
+        config_not_applied = isinstance(result, Mapping) and (
+            result.get("config_applied") is False
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("config_applied") is False
+            )
+        )
+        handler_called = isinstance(result, Mapping) and (
+            result.get("handler_called") is True
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("handler_called") is True
+            )
+        )
+        sync_without_handler = mode == "sync" and not handler_called
+        if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
+            await asyncio.to_thread(
+                self.commit_applied_config_sync,
+                effective_config=effective_config,
+                effective_rev=effective_rev,
+                expected_start_rev=start_rev,
+            )
+        return result
 
     async def get_ui_context(self, context_id: str = "main", timeout: float = 5.0) -> Any:
         return await self.comm_manager.get_ui_context(context_id=context_id, timeout=timeout)

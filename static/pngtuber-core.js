@@ -5146,7 +5146,7 @@
             if (isModelManagerPage()) return;
             const cfgType = (window.lanlan_config && window.lanlan_config.model_type || '').toLowerCase();
             if (cfgType !== 'pngtuber') return;
-            if (!document.getElementById('chat-container') || window.isViewerMode) {
+            if ((!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) || window.isViewerMode) {
                 this.isLocked = false;
                 if (this.image) this.image.style.pointerEvents = 'auto';
                 return;
