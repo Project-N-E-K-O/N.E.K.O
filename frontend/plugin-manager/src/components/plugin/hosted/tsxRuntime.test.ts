@@ -6,7 +6,7 @@ import { fireEvent } from '@testing-library/dom'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildHostedTsxDocument } from './tsxRuntime'
+import { buildHostedTsxDocument, type HostedTsxErrorLabels } from './tsxRuntime'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../..')
@@ -136,6 +136,7 @@ function executeHostedDocument(
   context: PluginUiContext = baseContext(),
   refreshContext: PluginUiContext = context,
   dependencies: Array<{ path: string; source: string }> = [],
+  errorLabels?: HostedTsxErrorLabels,
 ) {
   const messages: any[] = []
   document.documentElement.innerHTML = '<head></head><body><main id="root"></main></body>'
@@ -166,12 +167,14 @@ function executeHostedDocument(
     surface: baseSurface(),
     context,
     locale: 'en',
+    errorLabels,
   })
 
   new Function(extractScript(html)).call(window)
   return {
     root: document.getElementById('root')!,
     messages,
+    html,
   }
 }
 
@@ -871,47 +874,44 @@ import ghost from "./missing"
     )
   })
 
-  it('uses localized crash UI labels and neutral English defaults with no hardcoded Chinese copy', () => {
-    const crashingSource = `
+  it('renders localized crash UI labels and neutral English defaults through __showHostedError', () => {
+    const fatalModuleSource = `
+      throw new Error('fatal init boom')
       export default function Panel() {
-        throw new Error('boom')
+        return <div>unreachable</div>
       }
     `
-    const defaultHtml = buildHostedTsxDocument({
-      source: crashingSource,
-      dependencies: [],
-      pluginId: 'demo',
-      surface: baseSurface(),
-      context: baseContext(),
-      locale: 'en-US',
-    })
-    expect(defaultHtml).not.toContain('插件界面渲染失败')
-    expect(defaultHtml).not.toContain('重新渲染')
-    expect(defaultHtml).not.toContain('复制错误')
-    expect(defaultHtml).not.toContain('查看日志')
-    expect(defaultHtml).toContain('Plugin UI failed to render')
-    expect(defaultHtml).toContain('Re-render')
-    expect(defaultHtml).toContain('Copy error')
-    expect(defaultHtml).toContain('View logs')
+    const defaultRun = executeHostedDocument(fatalModuleSource)
+    expect(defaultRun.html).not.toContain('插件界面渲染失败')
+    expect(defaultRun.html).not.toContain('重新渲染')
+    expect(defaultRun.html).not.toContain('复制错误')
+    expect(defaultRun.html).not.toContain('查看日志')
+    expect(defaultRun.root.querySelector('.neko-error[role="alert"] strong')?.textContent).toBe(
+      'Plugin UI failed to render',
+    )
+    expect(defaultRun.root.querySelector('.neko-error pre')?.textContent).toContain('fatal init boom')
+    expect(
+      Array.from(defaultRun.root.querySelectorAll('.neko-error-actions button')).map((btn) => btn.textContent),
+    ).toEqual(['Re-render', 'Copy error', 'View logs'])
+    expect(
+      defaultRun.messages.some(
+        (message) => message.type === 'neko-hosted-surface-error' && message.payload?.scope === 'surface.render',
+      ),
+    ).toBe(true)
 
-    const jaHtml = buildHostedTsxDocument({
-      source: crashingSource,
-      dependencies: [],
-      pluginId: 'demo',
-      surface: baseSurface(),
-      context: baseContext(),
-      locale: 'ja',
-      errorLabels: {
-        renderFailed: 'プラグイン UI のレンダリングに失敗しました',
-        rerender: '再レンダリング',
-        copyError: 'エラーをコピー',
-        openLogs: 'ログを表示',
-      },
-    })
-    expect(jaHtml).toContain('プラグイン UI のレンダリングに失敗しました')
-    expect(jaHtml).toContain('再レンダリング')
-    expect(jaHtml).toContain('エラーをコピー')
-    expect(jaHtml).toContain('ログを表示')
+    const jaLabels: HostedTsxErrorLabels = {
+      renderFailed: 'プラグイン UI のレンダリングに失敗しました',
+      rerender: '再レンダリング',
+      copyError: 'エラーをコピー',
+      openLogs: 'ログを表示',
+    }
+    const jaRun = executeHostedDocument(fatalModuleSource, baseContext(), baseContext(), [], jaLabels)
+    expect(jaRun.root.querySelector('.neko-error[role="alert"] strong')?.textContent).toBe(
+      jaLabels.renderFailed,
+    )
+    expect(
+      Array.from(jaRun.root.querySelectorAll('.neko-error-actions button')).map((btn) => btn.textContent),
+    ).toEqual([jaLabels.rerender, jaLabels.copyError, jaLabels.openLogs])
   })
 })
 
