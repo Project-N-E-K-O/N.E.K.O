@@ -671,9 +671,9 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
 
     initialize_one_character = get_init_one_catgirl()
     manager_before_init = session_manager.get(name)
-    await initialize_one_character(name, is_new=False)
+    refreshed = await initialize_one_character(name, is_new=False)
     manager_after_init = session_manager.get(name)
-    runtime_confirmed = manager_after_init is None or manager_after_init is not manager_before_init
+    runtime_confirmed = refreshed if isinstance(refreshed, bool) else manager_after_init is None or manager_after_init is not manager_before_init
     if reload_sent:
         refreshed_mgr = session_manager.get(name)
         if refreshed_mgr is not None:
@@ -1212,6 +1212,11 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
                 "system_prompt",
                 get_lanlan_prompt(lang=request_language, version=raw_version),
             )
+
+    # An explicit selector change also applies to an unchanged, separately imported base.
+    reference = get_reserved(character_payload, "synced_yui_reference")
+    if isinstance(reference, dict) and reference.get("version") in SUPPORTED_PROMPT_VERSIONS:
+        set_reserved(character_payload, "synced_yui_reference", "version", raw_version)
 
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False

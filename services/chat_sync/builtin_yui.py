@@ -79,15 +79,22 @@ def runtime_base_version(profile):
     return detect_default_prompt_version(profile["systemPrompt"])
 
 
-def _known_slot(name, raw):
+def _known_slot(name, raw, *, complete_factory=False):
     # Existing workshop cards already record their origin independently of their current model.
     if get_reserved(raw, "character_origin", "source") == "steam_workshop":
         return False
     identity = get_reserved(raw, "builtin_yui_identity")
     if isinstance(identity, bool):
         return identity
-    # Unmarked legacy installations have only their original model/name or accepted binding as evidence.
-    return bool(get_reserved(raw, "synced_yui_template")) or _is_default_yui_character(name, raw)
+    if get_reserved(raw, "synced_yui_template"):
+        return True
+    if not _is_default_yui_character(name, raw):
+        return False
+    # Old cloud imports flattened every ordinary field to text and removed the top-level
+    # release settings. A matching nickname/model alone cannot authorize replacing Notes.
+    return (complete_factory
+            or any(isinstance(value, list) and raw.get(key) == value
+                   for seed in _release_cards() for key, value in seed.items()))
 
 
 def remember_native_identity(name, raw):
@@ -103,8 +110,8 @@ def remember_native_identity(name, raw):
 def native_identity(name, raw):
     """A matching card must also belong to the built-in slot or a previously verified binding."""
     return (not get_reserved(raw, "synced_yui_reference")
-            and _known_slot(name, raw)
-            and native_fields(raw) is not None)
+            and native_fields(raw) is not None
+            and _known_slot(name, raw, complete_factory=True))
 
 
 def _base_hash(prompt, fields):
@@ -206,13 +213,15 @@ def recovery_preview(name, raw):
     """Only a confirmation matching the entire current card may replace its authored definition."""
     if not recovery_available(name, raw) or get_reserved(raw, "persona_override") is not None:
         return None
-    settings = {**_ordinary(raw), "systemPrompt": get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))}
+    settings = list(_ordinary(raw).items())
+    # An authored field may itself be called systemPrompt. Show both values before replacing them.
+    settings.append(("systemPrompt", get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))))
     from utils.language_utils import get_global_language_full
     locale = _release_locale(get_global_language_full())
     # The confirmation covers both what will be replaced and the language of its replacement.
     snapshot = json.dumps([raw, locale], ensure_ascii=False, sort_keys=True).encode()
     return {"proof": hashlib.sha256(snapshot).hexdigest(), "locale": locale, "version": get_reserved(raw, "persona_prompt_version") or "v2",
-            "text": "\n".join(f"{key}: {value}" for key, value in settings.items())}
+            "text": "\n".join(f"{key}: {value}" for key, value in settings)}
 
 
 def restore_native(raw, language):

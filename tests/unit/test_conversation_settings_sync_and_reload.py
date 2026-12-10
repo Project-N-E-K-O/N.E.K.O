@@ -502,7 +502,7 @@ async def test_character_runtime_reload_pending_skips_inheriting_dying_ws(monkey
 
     # 1. Implicit via old_mgr._reload_pending = True.
     rs.session_manager._reload_generation = 3
-    await cr._init_character_resources("LanReload", is_new_character=False)
+    assert await cr._init_character_resources("LanReload", is_new_character=False) is True
     assert rs.session_manager is created[-1]
     assert rs.session_manager.websocket is None
     assert rs.session_manager._reload_pending is True
@@ -1465,7 +1465,7 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
         sync_task=SimpleNamespace(done=lambda: False),
     )
     monkeypatch.setitem(cr.role_state, "LanRetain", rs)
-    await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True)
+    assert await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True) is False
     assert rs.session_manager is starting_mgr
     assert starting_mgr._reload_pending is True
     assert starting_mgr._reload_generation == 3
@@ -1482,7 +1482,7 @@ async def test_character_runtime_reload_pending_clears_ws_on_retained_manager(mo
         _reload_generation=3,
     )
     rs.session_manager = active_mgr
-    await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True)
+    assert await cr.init_one_catgirl("LanRetain", is_new=False, reload_pending=True) is False
     assert rs.session_manager is active_mgr
     assert active_mgr._reload_pending is True
     assert active_mgr._reload_generation == 4

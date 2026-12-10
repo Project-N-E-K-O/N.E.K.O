@@ -16,9 +16,14 @@ from uuid import uuid4
 
 from services.chat_sync import host as _host
 from services.chat_sync.profile_protocol import (
-    RESERVED_PROFILE_FIELD_KEYS, decode_character_profile, encode_character_profile,
+    MAX_PROFILE_BYTES, RESERVED_PROFILE_FIELD_KEYS, decode_character_profile, encode_character_profile,
 )
 from utils.config_manager.reserved_schema import get_character_uid
+
+
+# apply_pending is persisted before refreshing a typed persona. State 2 distinguishes a saved
+# remote card whose live manager still needs confirmation from an ordinary unprocessed head.
+_AWAITING_RUNTIME = 2
 
 
 class StaleProfileChoice(ValueError):
@@ -193,8 +198,9 @@ def _classic_profile(profile):
         return profile
     from config.prompts.prompts_chara import get_lanlan_prompt
     legacy = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
-    if profile["defaultPromptVersion"] == "v1" and not profile["persona"] and not profile["systemPrompt"]:
-        legacy["systemPrompt"] = get_lanlan_prompt(lang="en", version="v1")
+    if not profile["systemPrompt"] and not profile["persona"] and (profile["defaultPromptVersion"] == "v1" or not profile["fields"]):
+        # A selector-only reference needs a recognizable frame on a classic receiver.
+        legacy["systemPrompt"] = get_lanlan_prompt(lang="en", version=profile["defaultPromptVersion"])
     return {**legacy, "schemaVersion": 1}
 
 
@@ -205,10 +211,10 @@ def _matches_legacy_head(profile, previous_hash):
     legacy = {key: value for key, value in profile.items() if key not in ("templateId", "defaultPromptVersion")}
     legacy["schemaVersion"] = 1
     return (_digest(encode_character_profile(legacy)) == previous_hash
-            or _digest(encode_character_profile(_classic_profile(profile))) == previous_hash)
+            or _digest(_canonical(_classic_profile(profile))) == previous_hash)
 
 
-def _equivalent_local_upgrade(previous, profile):
+def equivalent_local_upgrade(previous, profile):
     """Older editors reordered fields, joined lists with commas and saved the complete default frame."""
     if previous["schemaVersion"] != 1 or profile["schemaVersion"] != 2:
         return False
@@ -222,6 +228,8 @@ def _equivalent_local_upgrade(previous, profile):
     if (detected[0] if detected else "v2") != profile["defaultPromptVersion"] or (previous["systemPrompt"] and not detected):
         return False
     old = {f["key"]: f["value"] for f in previous["fields"]}
+    if not old:
+        return not profile["fields"]  # Historical selector-only v2 cards also used an empty classic frame.
     normalized = native_fields(old)
     return normalized is not None and len(normalized) == len(old) and normalized == profile["fields"]
 
@@ -270,10 +278,15 @@ class ProfileStore:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO profile_versions VALUES (?,?,?)", (domain, digest, raw))
             conn.execute("INSERT OR IGNORE INTO profile_state(domain,local,local_hash) VALUES (?,?,?)", (domain, raw, digest))
-            prior = conn.execute("SELECT local,local_hash,dirty FROM profile_state WHERE domain=?", (domain,)).fetchone()
-            if prior["local_hash"] != digest:
+            prior = conn.execute("SELECT local,local_hash,dirty,apply_pending,head_hash FROM profile_state WHERE domain=?", (domain,)).fetchone()
+            # A typed card may already be on disk while its old session still owns the live prompt.
+            # Keep its reviewed baseline pending until the adapter confirms a rebuilt manager.
+            if prior["apply_pending"] == _AWAITING_RUNTIME and not prior["dirty"] and prior["head_hash"] == digest:
+                if prior["local_hash"] != digest:
+                    conn.execute("UPDATE profile_state SET local=?,local_hash=? WHERE domain=?", (raw, digest, domain))
+            elif prior["local_hash"] != digest:
                 # A clean classic snapshot may be observed for the first time by the new binary.
-                upgrade = not prior["dirty"] and _equivalent_local_upgrade(decode_character_profile(bytes(prior["local"])), profile)
+                upgrade = not prior["dirty"] and equivalent_local_upgrade(decode_character_profile(bytes(prior["local"])), profile)
                 # A representation-only upgrade cannot cancel a deferred remote apply.
                 conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=?,"
                              "apply_pending=CASE WHEN ? THEN apply_pending ELSE 0 END WHERE domain=?",
@@ -286,10 +299,11 @@ class ProfileStore:
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if row is None:
                 return None
-            pending = conn.execute("SELECT COUNT(*) FROM profile_outbox WHERE domain=? AND status='pending'", (domain,)).fetchone()[0]
+            pending = conn.execute("SELECT COUNT(*) FROM profile_outbox WHERE domain=? AND status IN ('pending','needs_modern')", (domain,)).fetchone()[0]
         value = dict(row)
         value["local"] = decode_character_profile(bytes(value["local"]))
         value["head"] = decode_character_profile(bytes(value["head"])) if value["head"] is not None else None
+        value["apply_pending"] = bool(value["apply_pending"])
         value["pending"] = pending
         value["conflict"] = bool(value["dirty"] and (value["head_revision"], value["head_hash"]) != (value["base_revision"], value["base_hash"])
                                  and value["head_hash"] != value["local_hash"])
@@ -315,42 +329,52 @@ class ProfileStore:
             conn.execute("UPDATE profile_state SET head_revision=?,head_hash=?,head=? WHERE domain=?",
                          (head["revision"], head["profileHash"], raw, domain))
             if raw is not None and head["profileHash"] == previous["local_hash"]:
+                if previous["apply_pending"] == _AWAITING_RUNTIME and not previous["dirty"]:
+                    return  # Equal disk bytes do not establish what the current conversation is using.
                 conn.execute("UPDATE profile_state SET base_revision=?,base_hash=?,dirty=0,apply_pending=0 WHERE domain=?",
                              (head["revision"], head["profileHash"], domain))
                 # Identical concurrent publications converge without a content
                 # choice. Retain obsolete request bytes but unblock new consent.
-                conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','conflict')", (domain,))
+                conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','needs_modern','conflict')", (domain,))
             elif raw is not None and not previous["dirty"]:
                 conn.execute("UPDATE profile_state SET apply_pending=1 WHERE domain=?", (domain,))
 
-    def approve(self, domain, expected_hash, expected_revision, *, resolve=False, operation_id=None, head_hash=None):
+    def approve(self, domain, expected_hash, expected_revision, *, resolve=False, operation_id=None, head_hash=None, setup_profile=None):
         """Consent pins one exact local snapshot and CAS base; retries never re-read it."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
+            approved_hash = _digest(encode_character_profile(setup_profile)) if setup_profile is not None else expected_hash
             if operation_id is not None:
                 previous = conn.execute("SELECT domain,profile_hash FROM profile_outbox WHERE operation_id=?", (operation_id,)).fetchone()
                 if previous:
-                    if tuple(previous) != (domain, expected_hash):
+                    if tuple(previous) != (domain, approved_hash):
                         raise ValueError("character_profile_changed")
                     return operation_id
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if (row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision
                     or (head_hash is not None and row["head_hash"] != head_hash)):
                 raise ValueError("character_profile_changed")
+            local = decode_character_profile(bytes(row["local"]))
+            # Offline setup grants pin the exact old card, even when this build represents it as a template.
+            approved = local if setup_profile is None else setup_profile
+            if approved != local and not equivalent_local_upgrade(approved, local):
+                raise ValueError("character_profile_changed")
             if (not resolve and (row["head_revision"], row["head_hash"]) != (row["base_revision"], row["base_hash"])
                     and row["head_hash"] != expected_hash):
                 raise ValueError("character_profile_conflict")
-            if resolve:
+            blocked = conn.execute("SELECT profile_hash FROM profile_outbox WHERE domain=? AND status='needs_modern'", (domain,)).fetchone()
+            if resolve or (blocked and blocked["profile_hash"] != approved_hash):
+                # An explicit replacement can supersede an unsent oversized snapshot and its queued successors.
                 # Superseded requests remain archived rather than being rewritten.
-                conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','conflict')", (domain,))
-            previous = conn.execute("SELECT base_revision,profile_hash,operation_id FROM profile_outbox WHERE domain=? AND status='pending' ORDER BY seq DESC LIMIT 1", (domain,)).fetchone()
-            if previous and previous["profile_hash"] == expected_hash:
+                conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','needs_modern','conflict')", (domain,))
+            previous = conn.execute("SELECT base_revision,profile_hash,operation_id FROM profile_outbox WHERE domain=? AND status IN ('pending','needs_modern') ORDER BY seq DESC LIMIT 1", (domain,)).fetchone()
+            if previous and previous["profile_hash"] == approved_hash:
                 return previous["operation_id"]
             base = previous[0] + 1 if previous else expected_revision
             operation_id = operation_id or uuid4().hex
-            body = _canonical({"operationId": operation_id, "baseRevision": base, "profile": decode_character_profile(bytes(row["local"]))})
+            body = _canonical({"operationId": operation_id, "baseRevision": base, "profile": approved})
             conn.execute("INSERT INTO profile_outbox(operation_id,domain,body,profile_hash,base_revision) VALUES (?,?,?,?,?)",
-                         (operation_id, domain, body, expected_hash, base))
+                         (operation_id, domain, body, approved_hash, base))
             pinned = (conn.execute("SELECT view FROM profile_transmissions WHERE operation_id=?", (previous["operation_id"],)).fetchone()
                       if previous else conn.execute("SELECT view FROM profile_views WHERE domain=?", (domain,)).fetchone())
             conn.execute("INSERT INTO profile_transmissions VALUES (?,?,NULL)", (operation_id, pinned[0] if pinned else 0))
@@ -361,7 +385,9 @@ class ProfileStore:
         with closing(self._connect()) as conn:
             if conn.execute("SELECT 1 FROM profile_outbox WHERE domain=? AND status='conflict'", (domain,)).fetchone():
                 return None
-            row = conn.execute("SELECT * FROM profile_outbox WHERE domain=? AND status='pending' ORDER BY seq LIMIT 1", (domain,)).fetchone()
+            row = conn.execute("SELECT o.*, t.view AS pinned_view, (t.operation_id IS NOT NULL AND t.body IS NULL) AS unsealed "
+                               "FROM profile_outbox o LEFT JOIN profile_transmissions t USING(operation_id) "
+                               "WHERE o.domain=? AND o.status IN ('pending','needs_modern') ORDER BY o.seq LIMIT 1", (domain,)).fetchone()
         return dict(row) if row else None
 
     def record_view(self, domain, view):
@@ -370,11 +396,15 @@ class ProfileStore:
             conn.execute("INSERT INTO profile_views VALUES (?,?) ON CONFLICT(domain) DO UPDATE SET view=excluded.view "
                          "WHERE profile_views.view!=excluded.view", (domain, view))
 
-    def seal(self, operation, versioned):
-        """Pin a transport view once, after identity negotiation and before the first PUT."""
+    def seal(self, operation, versioned, verified_head=None):
+        """Pin the wire bytes only when the negotiated destination can actually accept them."""
         op_id = operation["operation_id"]
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
+            # Consent may have superseded the queued snapshot since the worker selected it.
+            current = conn.execute("SELECT status FROM profile_outbox WHERE operation_id=?", (op_id,)).fetchone()
+            if current is None or current["status"] not in ("pending", "needs_modern"):
+                raise StaleProfileChoice("character_profile_changed")
             tx = conn.execute("SELECT view,body FROM profile_transmissions WHERE operation_id=?", (op_id,)).fetchone()
             body = json.loads(operation["body"])
             if tx is None:
@@ -384,19 +414,39 @@ class ProfileStore:
                 view, raw = tx["view"], bytes(tx["body"])
             else:
                 view = tx["view"] or (2 if versioned else 1)
+                if current["status"] == "needs_modern" and not versioned:
+                    raise ValueError("character_profile_update_required")
+                if (view == 2 and not versioned) or (view == 1 and current["status"] == "needs_modern"):
+                    # A cached view is a CAS hint. Switch an unsent operation only against a verified common base.
+                    state = conn.execute("SELECT head_revision,head_hash FROM profile_state WHERE domain=?", (operation["domain"],)).fetchone()
+                    if (verified_head is None or state["head_revision"] != body["baseRevision"]
+                            or verified_head["revision"] != body["baseRevision"]
+                            or (verified_head["profileHash"] != state["head_hash"]
+                                and not _matches_legacy_head(verified_head["profile"], state["head_hash"]))
+                            or (not versioned and body["profile"]["schemaVersion"] != 1)):
+                        raise ValueError("character_profile_update_required")
+                    view = 2 if versioned else 1
                 if view == 1:
                     body["profile"] = _classic_profile(body["profile"])
-                encode_character_profile(body["profile"])
-                raw = _canonical(body)
-            conn.execute("INSERT OR REPLACE INTO profile_transmissions VALUES (?,?,?)", (op_id, view, raw))
-        if view == 2 and not versioned:
+                # The original consent has passed the wire limit. Only the added fallback frame can overflow.
+                if view == 1 and len(_canonical(body["profile"])) > MAX_PROFILE_BYTES:
+                    conn.execute("UPDATE profile_transmissions SET view=1 WHERE operation_id=? AND body IS NULL", (op_id,))
+                    conn.execute("UPDATE profile_outbox SET status='needs_modern' WHERE operation_id=?", (op_id,))
+                    raw = None
+                else:
+                    encode_character_profile(body["profile"])
+                    raw = _canonical(body)
+            if raw is not None:
+                conn.execute("INSERT OR REPLACE INTO profile_transmissions VALUES (?,?,?)", (op_id, view, raw))
+                conn.execute("UPDATE profile_outbox SET status='pending' WHERE operation_id=? AND status='needs_modern'", (op_id,))
+        if raw is None or (view == 2 and not versioned):
             raise ValueError("character_profile_update_required")
         return {**operation, "view": view, "wire": raw}
 
     def conflict(self, operation_id):
         """Keep a stale approved request intact until the user chooses a new operation."""
         with closing(self._connect()) as conn, conn:
-            conn.execute("UPDATE profile_outbox SET status='conflict' WHERE operation_id=? AND status='pending'", (operation_id,))
+            conn.execute("UPDATE profile_outbox SET status='conflict' WHERE operation_id=? AND status IN ('pending','needs_modern')", (operation_id,))
 
     def ack(self, domain, operation, receipt):
         """Acknowledge only the fixed operation hash and exact successor revision."""
@@ -429,7 +479,10 @@ class ProfileStore:
             if row["head_revision"] <= receipt["revision"]:
                 conn.execute("UPDATE profile_state SET head_revision=?,head_hash=?,head=? WHERE domain=?",
                              (receipt["revision"], receipt["profileHash"], encode_character_profile(profile), domain))
-            if row["local_hash"] == operation["profile_hash"] and row["head_revision"] <= receipt["revision"]:
+            # A legacy setup upload can acknowledge an unchanged card now stored in its typed representation.
+            same_local = row["local_hash"] == operation["profile_hash"] or equivalent_local_upgrade(
+                json.loads(operation["body"])["profile"], decode_character_profile(bytes(row["local"])))
+            if same_local and row["head_revision"] <= receipt["revision"]:
                 merged = operation.get("view") == 2 and receipt["profileHash"] != operation["profile_hash"]
                 conn.execute("UPDATE profile_state SET dirty=0,apply_pending=? WHERE domain=?", (merged, domain))
 
@@ -441,15 +494,22 @@ class ProfileStore:
             if (row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision
                     or row["head"] is None or (head_hash is not None and row["head_hash"] != head_hash)):
                 raise StaleProfileChoice("character_profile_changed")
-            conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','conflict')", (domain,))
+            conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','needs_modern','conflict')", (domain,))
             conn.execute("UPDATE profile_state SET dirty=0,apply_pending=1 WHERE domain=?", (domain,))
+
+    def await_runtime(self, domain, expected_hash, revision):
+        """Preserve the apply intent across a crash between saving the card and rebuilding its session."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("UPDATE profile_state SET apply_pending=? WHERE domain=? AND local_hash=? AND head_revision=? "
+                         "AND dirty=0 AND apply_pending=1", (_AWAITING_RUNTIME, domain, expected_hash, revision))
 
     def applied(self, domain, expected_hash, revision):
         """Commit the selected remote baseline after configuration persistence succeeds."""
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
-            if row["local_hash"] != expected_hash or row["head_revision"] != revision or row["dirty"]:
+            same_saved_head = row["apply_pending"] == _AWAITING_RUNTIME and row["local_hash"] == row["head_hash"]
+            if (row["local_hash"] != expected_hash and not same_saved_head) or row["head_revision"] != revision or row["dirty"]:
                 raise ValueError("character_profile_changed")
             conn.execute("UPDATE profile_state SET local=head,local_hash=head_hash,base_revision=head_revision,base_hash=head_hash,apply_pending=0 WHERE domain=?", (domain,))
 
@@ -502,6 +562,14 @@ class DesktopProfileAdapter:
         """Use the host's complete role/history/memory deletion transaction."""
         return await _host.delete_character(uid, before_delete)
 
+    async def _refresh_runtime(self, name, previous_manager):
+        refreshed = await _host.get_init_one_catgirl()(name, is_new=False)
+        if isinstance(refreshed, bool):
+            return refreshed
+        # Older host adapters do not return a receipt. A retained manager is unconfirmed.
+        current = (_host.get_session_manager() or {}).get(name)
+        return current is None or current is not previous_manager
+
     async def apply(self, uid, status, commit, *, confirm_rename=False, before_apply=None):
         """Preserve identity/avatar/preferences and bypass greeting/recent-clear paths."""
         from utils.character_memory import character_config_mutation_lock
@@ -511,11 +579,22 @@ class DesktopProfileAdapter:
             if before_apply is not None:
                 await before_apply()
             current = await self.read(uid)
-            if _digest(encode_character_profile(current)) != status["local_hash"]:
-                raise ValueError("character_profile_changed")
-            if self.busy(current["name"]):
-                return False
             target = status["head"]
+            typed = target["schemaVersion"] == 2 or current["schemaVersion"] == 2 or (status.get("local") or {}).get("schemaVersion") == 2
+            current_hash = _digest(encode_character_profile(current))
+            resume_refresh = status.get("apply_pending") and current_hash == status.get("head_hash")
+            if current_hash != status["local_hash"] and not resume_refresh:
+                raise ValueError("character_profile_changed")
+            manager = (_host.get_session_manager() or {}).get(current["name"]) if typed or resume_refresh else None
+            if (self.busy(current["name"]) or getattr(manager, "is_starting", False) or getattr(manager, "is_active", False)):
+                return False
+            if resume_refresh:
+                # A retry needs only the runtime refresh. The approved card and its identity are already on disk.
+                token = _host.mark_persona_runtime_unsynced(target["name"])
+                confirmed = await self._refresh_runtime(target["name"], manager)
+                if confirmed:
+                    _host.clear_persona_runtime_unsynced(target["name"], token)
+                return confirmed
             if any(field["key"] in {"昵称", "档案名"} for field in target["fields"]):
                 # These literal wire fields cannot coexist with the desktop's
                 # single native nickname/name slots; retain both versions safely.
@@ -616,27 +695,16 @@ class DesktopProfileAdapter:
             characters["猫娘"][target["name"]] = raw
             await commit(self.config.save_characters, characters)
             unsynced_token = None
-            session_manager = None
-            manager_before_init = None
             if cleared_persona_state:
-                # Mark unsynced before releasing the lock so a concurrent persona DELETE
-                # cannot short-circuit before refresh completes; clear below only if
-                # init_one_catgirl confirms an idle manager rebuild (or no manager).
                 unsynced_token = _host.mark_persona_runtime_unsynced(target["name"])
-                try:
-                    candidate_mgrs = _host.get_session_manager()
-                    if hasattr(candidate_mgrs, "get"):
-                        session_manager = candidate_mgrs
-                        manager_before_init = session_manager.get(target["name"])
-                except Exception:
-                    session_manager = None
-        # The existing fast edit refresh does not call a model, mark a greeting,
-        # clear recent history, or restart an existing active session.
-        await _host.get_init_one_catgirl()(target["name"], is_new=False)
-        if cleared_persona_state and session_manager is not None:
-            manager_after_init = session_manager.get(target["name"])
-            if manager_after_init is None or manager_after_init is not manager_before_init:
+                manager = (_host.get_session_manager() or {}).get(target["name"])
+        # Existing conversations retain their histories. A typed apply needs a confirmed runtime refresh.
+        if typed or cleared_persona_state:
+            confirmed = await self._refresh_runtime(target["name"], manager)
+            if confirmed and cleared_persona_state:
                 _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
+            return confirmed if typed else True
+        await _host.get_init_one_catgirl()(target["name"], is_new=False)
         return True
 
     async def import_new(self, uid, profile, commit):
@@ -884,7 +952,13 @@ class DesktopProfileSync:
                 if operation is not None and not choose_remote:
                     try:
                         modern = not getattr(self.runtime, "_profile_legacy_origin", None)
-                        operation = await commit(self.store.seal, operation, modern)
+                        verified_head = None
+                        if operation["unsealed"] and (
+                            (operation["pinned_view"] == 2 and not modern and json.loads(operation["body"])["profile"]["schemaVersion"] == 1)
+                            or (operation["pinned_view"] == 1 and modern and operation["status"] == "needs_modern")
+                        ):
+                            verified_head = self._head(uid, binding["owner_id"], await request("GET", path, None))
+                        operation = await commit(self.store.seal, operation, modern, verified_head)
                         classic_retry = operation["view"] == 1 and getattr(self.runtime, "_profile_format_origin", None)
                         receipt = await request("PUT", path + ("?profileView=1" if classic_retry else ""), operation["wire"])
                         await commit(self.store.ack, state["domain"], operation, receipt)
@@ -929,10 +1003,11 @@ class DesktopProfileSync:
                     await commit(self.store.choose_remote, state["domain"], local_hash, revision, head_hash)
                 state = await asyncio.to_thread(self.store.status, state["domain"])
                 if state["apply_pending"] and not state["dirty"]:
-                    # A crash after config save but before baseline commit is safe:
-                    # the next raw observation recognizes the same remote hash.
+                    # A typed apply stays pending across a crash until the live session confirms its refresh.
                     async def before_apply():
                         await self.runtime._require_automatic_character(uid)
+                    if state["head"]["schemaVersion"] == 2 or state["local"]["schemaVersion"] == 2:
+                        await commit(self.store.await_runtime, state["domain"], state["local_hash"], state["head_revision"])
                     if await self.adapter.apply(uid, state, commit, confirm_rename=confirm_rename,
                                                 before_apply=before_apply if not manual else None):
                         await commit(self.store.applied, state["domain"], state["local_hash"], state["head_revision"])

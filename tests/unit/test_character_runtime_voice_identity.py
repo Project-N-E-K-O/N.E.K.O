@@ -230,7 +230,7 @@ async def test_character_init_skips_slot_removed_while_waiting_for_lock(
     await asyncio.sleep(0)
     del character_runtime.role_state[name]
     role.websocket_lock.release()
-    await init_task
+    assert await init_task is False
 
     assert registered == []
     assert name not in character_runtime.role_state
@@ -253,5 +253,5 @@ async def test_character_init_skips_slot_removed_before_first_schedule(monkeypat
     await character_runtime._unregister_and_cleanup_character_slot(name)
     results = await asyncio.gather(init, return_exceptions=True)
 
-    assert results == [None]
+    assert results == [False]
     assert name not in character_runtime.role_state

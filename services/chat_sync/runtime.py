@@ -34,7 +34,7 @@ from services.chat_sync.protocol import validate_sync_domain
 from services.chat_sync.prototype import PrototypeChatSyncClient
 from services.chat_sync.scheduler import ChatSyncScheduler, now_ms
 from services.chat_sync.trace import get_trace, route_class
-from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
+from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync, equivalent_local_upgrade
 from utils import community_session as _community_session
 
 
@@ -1379,7 +1379,7 @@ class DesktopChatSyncRuntime:
 
     async def _consume_sync_choice(self, uid, request, presence, *, initial_profile_only=False):
         """Reuse binding, fixed profile approval and recent-memory exclusions under writer fences."""
-        from services.chat_sync.profile_protocol import encode_character_profile
+        from services.chat_sync.profile_protocol import decode_character_profile
         async def active():
             if self._closing:
                 raise ValueError("chat_sync_closing")
@@ -1394,7 +1394,8 @@ class DesktopChatSyncRuntime:
         try:
             await active()
             profile = await self.profiles.adapter.read(uid)
-            if encode_character_profile(profile).decode("utf-8") != request["canonical"]:
+            approved = decode_character_profile(request["canonical"].encode("utf-8"))
+            if profile != approved and not equivalent_local_upgrade(approved, profile):
                 raise ValueError("character_profile_changed")
             binding = await asyncio.to_thread(self.state.binding, uid)
             # A user pause always wins over a create-form default, including after a restart.
@@ -1406,8 +1407,7 @@ class DesktopChatSyncRuntime:
                 await self.enable(uid, request["displayName"], expected_writer_epoch=tuple(request["epoch"]), before_send=active)
             await active()
             candidate = await self.profiles.local(uid)
-            expected_hash = hashlib.sha256(request["canonical"].encode("utf-8")).hexdigest()
-            if candidate["local_hash"] != expected_hash:
+            if candidate["local"] != profile:
                 raise ValueError("character_profile_changed")
             def approve():
                 with self._commit_lock, self.writer.locked():
@@ -1420,8 +1420,8 @@ class DesktopChatSyncRuntime:
                             or not self.state.choice_matches_binding(request, current)):
                         raise ValueError("chat_sync_binding_changed")
                     if candidate["dirty"]:
-                        self.profiles.store.approve(candidate["domain"], expected_hash, candidate["head_revision"],
-                                                    operation_id=request["requestId"])
+                        self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"],
+                                                    operation_id=request["requestId"], setup_profile=approved)
             await active()
             await asyncio.to_thread(approve)
             if initial_profile_only:
