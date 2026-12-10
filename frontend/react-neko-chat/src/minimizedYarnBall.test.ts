@@ -8,6 +8,7 @@ type Parts = Record<string, unknown> & {
   syncMinimizedYarnBall?: () => void;
   pinMinimizedYarnGhost?: () => { x: number; y: number } | null;
   releaseMinimizedYarnGhost?: () => void;
+  getMinimizedBallAnchorRect?: (handle: HTMLElement) => { left: number; right: number; top: number; bottom: number };
 };
 
 function moveEvent(dx: number, dy: number) {
@@ -132,6 +133,22 @@ describe('minimized yarn ball (host)', () => {
     expect(ghost.style.left).toBe('100px');
     parts.releaseMinimizedYarnGhost?.();
     expect(document.querySelector('.react-chat-minimized-ghost')).toBeNull();
+    restore();
+  });
+
+  it('aims the hover bubble at the visible body, not the middle of the 51px box', () => {
+    const box = { left: 100, top: 200, width: 51, height: 51, right: 151, bottom: 251, x: 100, y: 200, toJSON() {} } as DOMRect;
+    const rect = vi.spyOn(handle, 'getBoundingClientRect').mockReturnValue(box);
+    const web = (window as unknown as { NekoYarnBall: { SPEC: { web: { bodyCenter: number[]; bodyVisible: number } } } }).NekoYarnBall.SPEC.web;
+    minimize();
+    const at = parts.getMinimizedBallAnchorRect!(handle);
+    expect((at.left + at.right) / 2).toBeCloseTo(100 + web.bodyCenter[0], 5);
+    expect((at.top + at.bottom) / 2).toBeCloseTo(200 + web.bodyCenter[1], 5);
+    expect(at.right - at.left).toBeCloseTo(web.bodyVisible, 5);
+    // 游乐场里的球撑满外框：照旧对着外框
+    shell.setAttribute('data-neko-yarn-skin', 'playground');
+    expect(parts.getMinimizedBallAnchorRect!(handle)).toBe(box);
+    rect.mockRestore();
     restore();
   });
 });

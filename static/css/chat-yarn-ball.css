@@ -27,7 +27,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized.is-dragging[data-ne
 }
 
 /* 球不分主题：dark-mode.css 给所有 *-icon 压的那层 brightness（[data-theme] [class*="-icon"]）不压在球上。
-   不写主题名，靠 id 压过它；新消息那层光效的规则（index.css）比这条更具体，照旧生效 */
+   不写主题名，靠 id 压过它。index.css 里新消息那层青光不落在毛线球上，毛线球的新回复只有下面那圈光、拽线头和未读小星 */
 #react-chat-window-shell .react-chat-minimized-icon:not([src*="expand_icon"]) {
     filter: none;
 }

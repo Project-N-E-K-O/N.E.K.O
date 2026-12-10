@@ -77,6 +77,20 @@
         return shell ? shell.getAttribute('data-neko-yarn-skin') || '' : '';
     }
 
+    // Where the hover bubble aims: the visible body. The web ball's body sits up-left in the 51px box
+    // (the bottom-right is left to the tail), so the box center would put the bubble's tail beside it.
+    // Other skins (the playground ball, the legacy breathing ball) fill the box and keep the box.
+    I.getMinimizedBallAnchorRect = function getMinimizedBallAnchorRect(handle) {
+        var r = handle.getBoundingClientRect();
+        var shell = I.getShell && I.getShell();
+        if (!webBallActive() || skinOf(shell) !== 'yarn' || !(r.width > 0)) return r;
+        var k = r.width / WEB.box;
+        var half = WEB.bodyVisible / 2 * k;
+        var cx = r.left + CX * k;
+        var cy = r.top + CY * k;
+        return { left: cx - half, right: cx + half, top: cy - half, bottom: cy + half, width: 2 * half, height: 2 * half };
+    };
+
     /* ---------- parts ---------- */
     function makeSvg(className) {
         var svg = document.createElementNS(SVG_NS, 'svg');

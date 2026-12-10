@@ -1835,7 +1835,9 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball
     top: -2px;
 }
 
-#react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+/* 新回复的光：毛线球（data-neko-yarn-skin="yarn"）有自己的那一下（拽线头、一圈光、未读小星，见 chat-yarn-ball.css），
+   这里的青光只留给游乐场里的球和旧 full 形态的呼吸灯球。 */
+#react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
     filter: saturate(1.18) brightness(1.05) drop-shadow(0 0 2px rgba(54, 169, 232, 0.58));
 }
 
@@ -1846,7 +1848,7 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball
 }
 
 @media (prefers-reduced-motion: no-preference) {
-    #react-chat-window-shell.is-minimized[data-minimized-message-unread] .react-chat-minimized-icon {
+    #react-chat-window-shell.is-minimized[data-minimized-message-unread]:not([data-neko-yarn-skin="yarn"]) .react-chat-minimized-icon {
         animation: neko-minimized-message-glow 1.25s ease-in-out 2;
     }
 }

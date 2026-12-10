@@ -3388,3 +3388,26 @@ def test_composer_submit_hands_the_host_send_result_back_to_react():
     )[0]
     assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
     assert "return submitResult;" in galgame_block
+
+
+def test_yarn_ball_new_reply_light_is_its_own_not_the_old_cyan_glow():
+    # 新回复那一下，毛线球只有自己那一套（拽线头、一圈光、未读小星）；index.css 里给小球图标套的青光不能再叠上去
+    index_css = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
+    yarn_css = (STATIC_INDEX_CSS_PATH.parent / "chat-yarn-ball.css").read_text(encoding="utf-8")
+    unread_icon_selectors = [
+        selector.strip()
+        for selector in re.findall(r"([^{}]+)\{", re.sub(r"/\*.*?\*/", "", index_css, flags=re.S))
+        if "[data-minimized-message-unread]" in selector and ".react-chat-minimized-icon" in selector
+    ]
+    assert len(unread_icon_selectors) >= 2
+    for selector in unread_icon_selectors:
+        assert ':not([data-neko-yarn-skin="yarn"])' in selector, selector
+    assert "animation: neko-yarn-ping" in yarn_css
+
+
+def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
+    # 网页小球的球身偏左上（右下留给线头）：气泡摆放和尾巴按球身算，不按 51px 外框的中心
+    preview = (STATIC_INDEX_CSS_PATH.parents[1] / "app" / "app-react-chat-window" / "minimized-message-preview.js").read_text(encoding="utf-8")
+    place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
+    assert "I.getMinimizedBallAnchorRect(handle)" in place
+    assert "ballCenter" in place
