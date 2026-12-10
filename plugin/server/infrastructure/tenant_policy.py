@@ -81,6 +81,7 @@ logger = get_logger("server.infrastructure.tenant_policy")
 
 FAULT_EVENTS_FILENAME = "runtime_fault_events.json"
 FAULT_EVENTS_SCHEMA_VERSION = 1
+_STAT_UNREADABLE = object()
 
 
 def _resolve_versions() -> tuple[str, str]:
@@ -316,18 +317,21 @@ class TenantPolicyStore:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+    def _stat_sig(path: Path) -> tuple[int, int, int] | None | object:
         try:
             st = os.stat(path)
             return (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
+        except FileNotFoundError:
             return None
+        except OSError:
+            return _STAT_UNREADABLE
 
-    def _read_fault_events_locked(self) -> list[MarketplaceFaultEvent]:
+    def _read_fault_events_locked(self, *, raise_on_read_error: bool = False) -> list[MarketplaceFaultEvent]:
         target = self.fault_events_path
         sig = self._stat_sig(target)
         if (
-            self._fault_cache_path == target
+            sig is not _STAT_UNREADABLE
+            and self._fault_cache_path == target
             and self._fault_cache_sig == sig
             and self._fault_cache_events is not None
         ):
@@ -344,9 +348,18 @@ class TenantPolicyStore:
             self._fault_cache_sig = None
             self._fault_cache_events = []
             return []
+        except OSError as exc:
+            if raise_on_read_error:
+                raise
+            logger.debug(
+                "Ignoring unreadable regenerable fault telemetry at {}: {}",
+                target.name,
+                type(exc).__name__,
+            )
+            return []
         except Exception as exc:
             logger.debug(
-                "Ignoring unreadable/corrupt regenerable fault telemetry at {}: {}",
+                "Ignoring corrupt regenerable fault telemetry at {}: {}",
                 target.name,
                 type(exc).__name__,
             )
@@ -362,9 +375,15 @@ class TenantPolicyStore:
                 parsed = MarketplaceFaultEvent.from_dict(item)
                 if parsed is not None:
                     events.append(parsed)
-        self._fault_cache_path = target
-        self._fault_cache_sig = self._stat_sig(target)
-        self._fault_cache_events = list(events)
+        post_sig = self._stat_sig(target)
+        if post_sig is _STAT_UNREADABLE:
+            self._fault_cache_path = None
+            self._fault_cache_sig = None
+            self._fault_cache_events = None
+        else:
+            self._fault_cache_path = target
+            self._fault_cache_sig = post_sig
+            self._fault_cache_events = list(events)
         return events
 
     def _write_fault_events_locked(self, events: list[MarketplaceFaultEvent]) -> None:
@@ -376,9 +395,15 @@ class TenantPolicyStore:
             "events": [ev.to_dict() for ev in trimmed],
         }
         atomic_write_json(target, payload, ensure_ascii=False, indent=2)
-        self._fault_cache_path = target
-        self._fault_cache_sig = self._stat_sig(target)
-        self._fault_cache_events = trimmed
+        post_sig = self._stat_sig(target)
+        if post_sig is _STAT_UNREADABLE:
+            self._fault_cache_path = None
+            self._fault_cache_sig = None
+            self._fault_cache_events = None
+        else:
+            self._fault_cache_path = target
+            self._fault_cache_sig = post_sig
+            self._fault_cache_events = list(trimmed)
 
     # ------------------------------------------------------------------
     # Public API
@@ -473,6 +498,15 @@ class TenantPolicyStore:
             snap = self._load_policy_locked()
             policy = snap.pools.get(pid)
             return fn(copy.deepcopy(policy) if policy is not None else None)
+
+    def run_with_policy_lock(
+        self,
+        fn: Callable[[TenantPolicySnapshot], Any],
+    ) -> Any:
+        """Execute ``fn(policy_snapshot)`` atomically under ``self._lock`` alongside policy mutations."""
+        with self._lock:
+            snap = self._load_policy_locked()
+            return fn(copy.deepcopy(snap))
 
     def create_pool(
         self,
@@ -854,7 +888,7 @@ class TenantPolicyStore:
             if last_seen is not None and (now_mono - last_seen) < self._fault_dedup_seconds:
                 return None
 
-            events = self._read_fault_events_locked()
+            events = self._read_fault_events_locked(raise_on_read_error=True)
             pending = self._fault_pending_persist.get(dedup_key)
             if pending is not None and (now_mono - pending[0]) < self._fault_dedup_seconds:
                 final_event = copy.deepcopy(pending[1])

@@ -1142,6 +1142,7 @@ class ServerLifecycleService:
             await permission_push_service.stop()
 
         async def _stop_hosts():
+            had_host_errors = False
             try:
                 had_host_errors = await self._shutdown_hosts()
             finally:
@@ -1150,8 +1151,11 @@ class ServerLifecycleService:
 
                     mgr = get_shared_host_manager()
                     mgr.set_migration_handler(None)
-                    await mgr.shutdown_all(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                    settled = await mgr.shutdown_all(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                    if settled is False:
+                        had_host_errors = True
                 except Exception as exc:
+                    had_host_errors = True
                     logger.warning("failed to stop shared worker pools: {}", exc)
                 hosts_stopped.set()
             return had_host_errors

@@ -1824,16 +1824,17 @@ async def test_coderabbit_round8_host_state_policy_and_scanner_hardening(
     assert len(perf_store.list_fault_events(plugin_id="perf_plug")) == 1
     assert len(fault_reads) == 1
 
-    # 6. os.walk PermissionError during native extension scan fails closed via incomplete_static_scan.
+    # 6. Native-extension walk PermissionError (with Python AST walk succeeding) fails closed via
+    #    incomplete_static_scan; avoids mutating global os.walk.
     perm_cfg = _make_plugin(tmp_path, "perm_walk_plug", code="class Demo: pass\n")
-    real_os_walk = os.walk
+    real_native_walk = tp_mod._walk_native_dir
 
-    def _failing_os_walk(top, *args, onerror=None, **kwargs):
+    def _failing_native_walk(top, *args, onerror=None, **kwargs):
         if onerror is not None:
             onerror(PermissionError("simulated unreadable subdir"))
-        yield from real_os_walk(top, *args, onerror=onerror, **kwargs)
+        yield from real_native_walk(top, *args, onerror=onerror, **kwargs)
 
-    monkeypatch.setattr(tp_mod.os, "walk", _failing_os_walk)
+    monkeypatch.setattr(tp_mod, "_walk_native_dir", _failing_native_walk)
     elig_walk_err = evaluate_shared_host_eligibility(
         "perm_walk_plug",
         perm_cfg,
@@ -1842,7 +1843,11 @@ async def test_coderabbit_round8_host_state_policy_and_scanner_hardening(
     )
     assert elig_walk_err.technically_eligible is False
     assert "incomplete_static_scan" in elig_walk_err.hard_blocked_reasons
-    monkeypatch.setattr(tp_mod.os, "walk", real_os_walk)
+    assert any(
+        f.get("code") == "incomplete_static_scan" and f.get("symbol") == "PermissionError"
+        for f in elig_walk_err.findings
+    )
+    monkeypatch.setattr(tp_mod, "_walk_native_dir", real_native_walk)
     elig_walk_ok = evaluate_shared_host_eligibility(
         "perm_walk_plug",
         perm_cfg,
@@ -1881,3 +1886,120 @@ async def test_coderabbit_round8_host_state_policy_and_scanner_hardening(
     )
     assert elig_capped.technically_eligible is False
     assert "incomplete_static_scan" in elig_capped.hard_blocked_reasons
+
+
+def test_coderabbit_round9_recursion_error_post_scan_snapshot_and_fault_stat_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6283381205 planner & telemetry fixes:
+    1) ast.parse() RecursionError on deeply nested code turns into incomplete_static_scan;
+    2) resolve_placement uses a fresh policy snapshot AFTER scanning so concurrent dedicated
+       override written mid-scan is honored;
+    3) transient os.stat PermissionError on fault telemetry preserves existing events on append,
+       and persistent unreadable telemetry does not overwrite history with [new_event].
+    """
+    from plugin.server.application.runtime import tenant_planner as tp_mod
+    from plugin.server.infrastructure import tenant_policy as tpol_mod
+    import os
+
+    store = TenantPolicyStore(path=tmp_path / "r9_planner_state.json")
+    planner = TenantPlanner(policy_store=store)
+
+    # 1. Deeply nested AST triggering RecursionError -> fail-closed incomplete_static_scan.
+    deep_code = "x = " + " + ".join(["1"] * 4000) + "\n"
+    deep_cfg = _make_plugin(tmp_path, "deep_ast_plug", code=deep_code)
+    elig_deep = evaluate_shared_host_eligibility(
+        "deep_ast_plug",
+        deep_cfg,
+        install_channel="builtin",
+        policy_store=store,
+    )
+    assert elig_deep.technically_eligible is False
+    assert "incomplete_static_scan" in elig_deep.hard_blocked_reasons
+    assert any(f.get("symbol") == "RecursionError" for f in elig_deep.findings)
+
+    # Normal plugin remains eligible alongside deeply nested plugin.
+    normal_cfg = _make_plugin(tmp_path, "normal_r9_plug", code="class Demo: pass\n")
+    elig_normal = evaluate_shared_host_eligibility(
+        "normal_r9_plug",
+        normal_cfg,
+        install_channel="builtin",
+        policy_store=store,
+    )
+    assert elig_normal.technically_eligible is True
+
+    # 2. User saves dedicated override with apply_now=False DURING scan -> post-scan snapshot wins.
+    race_cfg = _make_plugin(tmp_path, "mid_scan_override_plug", code="class Demo: pass\n")
+    real_eval = tp_mod.evaluate_shared_host_eligibility
+
+    def _eval_with_concurrent_override(plugin_id: str, *args, **kwargs):
+        res = real_eval(plugin_id, *args, **kwargs)
+        if plugin_id == "mid_scan_override_plug":
+            store.set_assignment(plugin_id, target_mode="dedicated", lock_assignment=True)
+        return res
+
+    monkeypatch.setattr(tp_mod, "evaluate_shared_host_eligibility", _eval_with_concurrent_override)
+    dec_race = planner.resolve_placement(
+        "mid_scan_override_plug",
+        race_cfg,
+        install_channel="builtin",
+    )
+    assert dec_race.isolation_mode == "dedicated"
+    assert dec_race.reason_code == "user_override_dedicated"
+    monkeypatch.setattr(tp_mod, "evaluate_shared_host_eligibility", real_eval)
+
+    # 3. Transient stat() PermissionError on runtime_fault_events.json must NOT wipe event A.
+    store.record_fault_event(
+        plugin_id="fault_a",
+        plugin_version="1.0.0",
+        event_code="event_loop_blocking_demotion",
+        metrics_summary={"max_blocking_ms": 300.0},
+    )
+    assert [ev.plugin_id for ev in store.list_fault_events()] == ["fault_a"]
+
+    fault_path = store.fault_events_path
+    real_stat = os.stat
+    stat_fail_once = {"remaining": 1}
+
+    def _flaky_stat(path, *args, **kwargs):
+        if Path(path) == fault_path and stat_fail_once["remaining"] > 0:
+            stat_fail_once["remaining"] -= 1
+            raise PermissionError("transient stat failure")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(tpol_mod.os, "stat", _flaky_stat)
+    store.record_fault_event(
+        plugin_id="fault_b",
+        plugin_version="1.0.0",
+        event_code="event_loop_blocking_demotion",
+        metrics_summary={"max_blocking_ms": 350.0},
+    )
+    monkeypatch.setattr(tpol_mod.os, "stat", real_stat)
+    assert [ev.plugin_id for ev in store.list_fault_events()] == ["fault_a", "fault_b"]
+
+    # Persistent read PermissionError refuses to overwrite existing history with [fault_c].
+    def _always_fail_stat(path, *args, **kwargs):
+        if Path(path) == fault_path:
+            raise PermissionError("stat blocked")
+        return real_stat(path, *args, **kwargs)
+
+    real_read_json = tpol_mod.read_json_tolerating_replace
+
+    def _fail_read_json(path, *args, **kwargs):
+        if Path(path) == fault_path:
+            raise PermissionError("read blocked")
+        return real_read_json(path, *args, **kwargs)
+
+    monkeypatch.setattr(tpol_mod.os, "stat", _always_fail_stat)
+    monkeypatch.setattr(tpol_mod, "read_json_tolerating_replace", _fail_read_json)
+    with pytest.raises(PermissionError, match="read blocked"):
+        store.record_fault_event(
+            plugin_id="fault_c",
+            plugin_version="1.0.0",
+            event_code="event_loop_blocking_demotion",
+            metrics_summary={"max_blocking_ms": 400.0},
+        )
+    monkeypatch.setattr(tpol_mod.os, "stat", real_stat)
+    monkeypatch.setattr(tpol_mod, "read_json_tolerating_replace", real_read_json)
+    assert [ev.plugin_id for ev in store.list_fault_events()] == ["fault_a", "fault_b"]

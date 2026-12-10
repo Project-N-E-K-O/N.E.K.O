@@ -442,6 +442,7 @@ class TenantCommandKernel:
         notify_receiver_ready_plugin_id: str | None = None,
         send_response_via_thread: bool = True,
         send_control_response_via_thread: bool | None = None,
+        control_reply_executor: Any | None = None,
         log_prefix: str = "[Plugin Process]",
     ) -> None:
         self.plugin_id = plugin_id
@@ -476,6 +477,7 @@ class TenantCommandKernel:
             if send_control_response_via_thread is None
             else bool(send_control_response_via_thread)
         )
+        self._control_reply_executor = control_reply_executor
         self._log_prefix = log_prefix
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
@@ -504,15 +506,25 @@ class TenantCommandKernel:
         *,
         label: str,
         use_thread: bool | None = None,
-    ) -> None:
+        executor: Any | None = None,
+    ) -> bool:
         via_thread = self._send_response_via_thread if use_thread is None else use_thread
         try:
             if via_thread:
-                await asyncio.to_thread(self.res_sender.put, payload, timeout=10.0)
+                if executor is not None:
+                    loop = asyncio.get_running_loop()
+                    await loop.run_in_executor(
+                        executor,
+                        lambda: self.res_sender.put(payload, timeout=10.0),
+                    )
+                else:
+                    await asyncio.to_thread(self.res_sender.put, payload, timeout=10.0)
             else:
                 self.res_sender.put(payload, timeout=10.0)
+            return True
         except Exception:
             self.logger.exception("Failed to send {} response for req_id={}", label, payload.get("req_id"))
+            return False
 
     def rebuild_ui_context_map(self) -> None:
         rebuild_ui_context_map(
@@ -608,6 +620,12 @@ class TenantCommandKernel:
                         "UI context '{}' not found; serving actions without state",
                         context_id,
                     )
+                elif provider_budget <= 0.0:
+                    self.logger.warning(
+                        "UI context '{}' timed out before execution",
+                        context_id,
+                    )
+                    context_error = f"UI context '{context_id}' timed out before execution"
                 else:
                     try:
                         with self._sync_scope(f"ui_context.{context_id}"):
@@ -684,6 +702,7 @@ class TenantCommandKernel:
             self.logger.info("{} FREEZE req_id={}", self._log_prefix, req_id)
             self.ctx._image_uploads_blocked = True
             ret: dict[str, Any] = {"req_id": req_id, "success": False, "data": None, "error": None}
+            persisted_state = False
             try:
                 with self._exec_scope():
                     freeze_fn = self.events_by_type.get("lifecycle", {}).get("freeze")
@@ -695,18 +714,42 @@ class TenantCommandKernel:
                                 await self._run_with_downlink_fn(res, "lifecycle.freeze")
                     if self.freezable_keys:
                         await self._persist_state_fn(self.instance, self.freezable_keys, "freeze")
+                        persisted_state = True
                 ret["success"] = True
                 ret["data"] = {"frozen": True, "freezable_keys": self.freezable_keys}
             except Exception as exc:
                 self.logger.exception("{} Freeze failed", self._log_prefix)
                 ret["error"] = str(exc)
-            await self._send_reply(
+            sent = await self._send_reply(
                 ret,
                 label="FREEZE",
                 use_thread=self._send_control_response_via_thread,
+                executor=self._control_reply_executor,
             )
-            if ret["success"]:
+            if ret["success"] and sent:
                 return False
+            if ret["success"] and not sent:
+                self.logger.error(
+                    "{} Freeze succeeded locally for plugin '{}' but reply delivery failed; "
+                    "keeping command loop active so host does not observe a silent exit",
+                    self._log_prefix,
+                    self.plugin_id,
+                )
+                if persisted_state:
+                    state_persistence = getattr(self.instance, "_state_persistence", None) or getattr(
+                        self.instance, "_freeze_checkpoint", None
+                    )
+                    clear_fn = getattr(state_persistence, "clear", None)
+                    if callable(clear_fn):
+                        try:
+                            clear_res = clear_fn()
+                            if inspect.isawaitable(clear_res):
+                                await clear_res
+                        except Exception:
+                            self.logger.warning(
+                                "{} Failed to roll back freeze checkpoint after reply delivery failure",
+                                self._log_prefix,
+                            )
             self.ctx._image_uploads_blocked = False
             return True
 

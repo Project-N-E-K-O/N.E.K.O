@@ -598,6 +598,13 @@ class _InMemoryFallbackPolicyStore:
             pool = self._snap.pools.get(pid)
             return fn(copy.deepcopy(pool) if pool is not None else None)
 
+    def run_with_policy_lock(
+        self,
+        fn: Callable[[TenantPolicySnapshot], Any],
+    ) -> Any:
+        with self._lock:
+            return fn(copy.deepcopy(self._snap))
+
     async def arecord_demotion(
         self,
         plugin_id: str,

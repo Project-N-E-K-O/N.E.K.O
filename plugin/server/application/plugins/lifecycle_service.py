@@ -178,6 +178,7 @@ def create_plugin_host(
             pool_instance_id=placement.pool_instance_id,
             plugin_version=placement.eligibility.plugin_version,
             install_channel=placement.eligibility.install_channel,
+            planned_reason_code=placement.reason_code,
         )
     return PluginProcessHost(
         plugin_id, entry_point, config_path, source_only=source_only
@@ -1785,40 +1786,80 @@ class PluginLifecycleService:
                 else:
                     logger.info(
                         "Shared pool '{}' became unavailable ({}) during concurrent startup; "
-                        "falling back plugin '{}' to dedicated host",
+                        "reconciling host placement for plugin '{}'",
                         exc.pool_id,
                         exc.unavailable_reason,
                         current_plugin_id,
                     )
                 from plugin.core.host import PluginProcessHost
 
-                fallback_host: PluginHostContract = PluginProcessHost(
-                    current_plugin_id,
-                    entry,
-                    config_path,
-                    source_only=project_dir is not None,
-                )
-                await _configure_plugin_host_before_start(
-                    fallback_host,
-                    plugin_id=current_plugin_id,
-                    bound_vendor_key=bound_vendor_key,
-                    conf=conf,
-                    pdata=pdata,
-                )
-                host_obj = fallback_host
-                created_host = fallback_host
-                if start_deadline is not None and startup_timeout_value is not None:
-                    startup_timeout_value = _clamp_step_timeout(
-                        startup_timeout_value,
-                        _remaining_step_budget(start_deadline),
-                        floor=_MIN_CLAMPED_START_TIMEOUT,
+                replanned_host: PluginHostContract | None = None
+                if (
+                    isinstance(exc, PoolUnavailableError)
+                    and exc.unavailable_reason in {"assignment_pool_changed", "assignment_override_cleared"}
+                ):
+                    replanned_host = await asyncio.to_thread(
+                        create_plugin_host,
+                        plugin_id=current_plugin_id,
+                        entry_point=entry,
+                        config_path=config_path,
+                        source_only=project_dir is not None,
                     )
-                startup_result = await _start_host_with_timeout(
-                    plugin_id=current_plugin_id,
-                    host_obj=host_obj,
-                    startup_timeout=startup_timeout_value,
-                    startup_failure=startup_failure_policy,
-                )
+                if replanned_host is not None:
+                    await _configure_plugin_host_before_start(
+                        replanned_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = replanned_host
+                    created_host = replanned_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    try:
+                        startup_result = await _start_host_with_timeout(
+                            plugin_id=current_plugin_id,
+                            host_obj=host_obj,
+                            startup_timeout=startup_timeout_value,
+                            startup_failure=startup_failure_policy,
+                        )
+                    except PluginLifecycleError as replan_exc:
+                        if not isinstance(replan_exc, (PoolCapacityFullError, PoolUnavailableError)):
+                            raise
+                        replanned_host = None
+                if replanned_host is None:
+                    fallback_host: PluginHostContract = PluginProcessHost(
+                        current_plugin_id,
+                        entry,
+                        config_path,
+                        source_only=project_dir is not None,
+                    )
+                    await _configure_plugin_host_before_start(
+                        fallback_host,
+                        plugin_id=current_plugin_id,
+                        bound_vendor_key=bound_vendor_key,
+                        conf=conf,
+                        pdata=pdata,
+                    )
+                    host_obj = fallback_host
+                    created_host = fallback_host
+                    if start_deadline is not None and startup_timeout_value is not None:
+                        startup_timeout_value = _clamp_step_timeout(
+                            startup_timeout_value,
+                            _remaining_step_budget(start_deadline),
+                            floor=_MIN_CLAMPED_START_TIMEOUT,
+                        )
+                    startup_result = await _start_host_with_timeout(
+                        plugin_id=current_plugin_id,
+                        host_obj=host_obj,
+                        startup_timeout=startup_timeout_value,
+                        startup_failure=startup_failure_policy,
+                    )
             startup_error = _extract_startup_error(startup_result)
             startup_degraded = bool(startup_error) and startup_failure_policy == "warn"
 

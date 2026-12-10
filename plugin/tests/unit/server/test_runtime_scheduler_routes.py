@@ -1450,7 +1450,9 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
     """PUT /fault-reporting & PUT /settings enforce bounded_operation_wait under real lock
     contention (409 without mutating), and PUT /settings(shared_host_enabled=false, apply_now=true)
     drains live shared pools."""
+    import contextlib
     import threading
+    import time
     from unittest.mock import MagicMock
 
     from plugin.server.application.plugins.operation_lock import _wait_deadline
@@ -1548,9 +1550,38 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             assert sorted(shutdown_called) == ["builtin_shared", "custom_drain_s"]
 
             # 2. Real lock contention on TenantPolicyStore._lock and HostStateStore._lock:
-            #    BOTH PUT /fault-reporting and PUT /settings (apply_now=False) must return 409
-            #    within _OPERATION_WAIT_BUDGET_SECONDS and leave disk state unmodified!
+            #    BOTH PUT /fault-reporting and PUT /settings (apply_now=False) must pass deadlines
+            #    derived from _OPERATION_WAIT_BUDGET_SECONDS (0.08s), return 409 under real
+            #    contention, and leave disk state unmodified!
             monkeypatch.setattr(routes_mod, "_OPERATION_WAIT_BUDGET_SECONDS", 0.08)
+
+            policy_lock_budgets: list[float | None] = []
+            host_lock_budgets: list[float | None] = []
+            orig_acquire_policy = store._acquire_policy_lock
+            orig_acquire_rlock = store.host_state_store._acquire_rlock
+
+            @contextlib.contextmanager
+            def _spy_acquire_policy(deadline: float | None):
+                policy_lock_budgets.append(
+                    None if deadline is None else (deadline - time.monotonic())
+                )
+                with orig_acquire_policy(deadline):
+                    yield
+
+            @contextlib.contextmanager
+            def _spy_acquire_rlock(lock, *, deadline, timeout_error_factory):
+                host_lock_budgets.append(
+                    None if deadline is None else (deadline - time.monotonic())
+                )
+                with orig_acquire_rlock(
+                    lock,
+                    deadline=deadline,
+                    timeout_error_factory=timeout_error_factory,
+                ):
+                    yield
+
+            monkeypatch.setattr(store, "_acquire_policy_lock", _spy_acquire_policy)
+            monkeypatch.setattr(store.host_state_store, "_acquire_rlock", _spy_acquire_rlock)
 
             def _hold_lock_in_thread(lock_obj: threading.RLock) -> tuple[threading.Event, threading.Thread]:
                 acquired = threading.Event()
@@ -1569,6 +1600,7 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             # 2a. Contend TenantPolicyStore._lock for PUT /fault-reporting & PUT /settings.
             rel_p, th_p = _hold_lock_in_thread(store._lock)
             try:
+                policy_lock_budgets.clear()
                 resp_busy_fault = await client.put(
                     "/plugin/runtime/fault-reporting",
                     json={"enabled": True},
@@ -1576,7 +1608,11 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_fault.status_code == 409
                 assert resp_busy_fault.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                assert policy_lock_budgets and all(
+                    b is not None and -0.05 <= b <= 0.12 for b in policy_lock_budgets
+                ), f"expected policy lock deadline from 0.08s budget, got {policy_lock_budgets}"
 
+                policy_lock_budgets.clear()
                 resp_busy_settings = await client.put(
                     "/plugin/runtime/settings",
                     json={"shared_host_enabled": True, "apply_now": False},
@@ -1584,6 +1620,9 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_settings.status_code == 409
                 assert resp_busy_settings.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                assert policy_lock_budgets and all(
+                    b is not None and -0.05 <= b <= 0.12 for b in policy_lock_budgets
+                ), f"expected policy lock deadline from 0.08s budget, got {policy_lock_budgets}"
             finally:
                 rel_p.set()
                 th_p.join(timeout=2.0)
@@ -1594,6 +1633,7 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             # 2b. Contend HostStateStore._lock directly for PUT /fault-reporting & PUT /settings.
             rel_h, th_h = _hold_lock_in_thread(store.host_state_store._lock)
             try:
+                host_lock_budgets.clear()
                 resp_busy_fault_hs = await client.put(
                     "/plugin/runtime/fault-reporting",
                     json={"enabled": True},
@@ -1601,7 +1641,11 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_fault_hs.status_code == 409
                 assert resp_busy_fault_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                assert host_lock_budgets and all(
+                    b is not None and -0.05 <= b <= 0.12 for b in host_lock_budgets
+                ), f"expected host_state lock deadline from 0.08s budget, got {host_lock_budgets}"
 
+                host_lock_budgets.clear()
                 resp_busy_settings_hs = await client.put(
                     "/plugin/runtime/settings",
                     json={"shared_host_enabled": True, "apply_now": False},
@@ -1609,6 +1653,9 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_settings_hs.status_code == 409
                 assert resp_busy_settings_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                assert host_lock_budgets and all(
+                    b is not None and -0.05 <= b <= 0.12 for b in host_lock_budgets
+                ), f"expected host_state lock deadline from 0.08s budget, got {host_lock_budgets}"
             finally:
                 rel_h.set()
                 th_h.join(timeout=2.0)
@@ -1669,6 +1716,7 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Cover Major 4874035624 (offline retry recovery) and Minor #13 (success/superseded contract)."""
+    import threading
     from unittest.mock import MagicMock
 
     from plugin.server.application.plugins import lifecycle_service as lc_mod
@@ -1770,11 +1818,78 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
         res_sup = await svc.set_shared_host_enabled(False, apply_now=True)
         assert res_sup["success"] is False
         assert res_sup["superseded"] is True
+        assert res_sup["env_overridden"] is False
         assert res_sup["shared_host_enabled"] is True
         assert res_sup["policy_shared_host_enabled"] is True
         assert res_sup["remaining_shared_plugins"] == ["sticky_plug"]
+
+        # Round 9 (4875178928): Re-enabling shared host with apply_now=False must preserve
+        # pending recovery for an offline plugin still awaiting hot-reload recovery without
+        # starting it immediately, so a later immediate disable still recovers it.
+        lc_mod._hot_reload_failed.add("offline_pending_plug")
+        svc._pending_global_disable_drains.add("offline_pending_plug")
+        recovered_calls: list[tuple[str, bool]] = []
+
+        async def _recover_offline(
+            pid: str,
+            *,
+            only_if_running: bool = False,
+            only_if_in_pool: str | None = None,
+        ) -> dict:
+            del only_if_in_pool
+            recovered_calls.append((pid, only_if_running))
+            if pid == "offline_pending_plug":
+                lc_mod._hot_reload_failed.discard(pid)
+                return {"success": True, "skipped": False}
+            return {"success": True, "skipped": True}
+
+        lifecycle_svc.reload_plugin = AsyncMock(side_effect=_recover_offline)
+        live_members.clear()
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("sticky_plug", None)
+
+        res_reenable = await svc.set_shared_host_enabled(True, apply_now=False)
+        assert res_reenable["success"] is True
+        assert recovered_calls == [], "re-enabling with apply_now=False must not start plugins"
+        assert "offline_pending_plug" in svc._pending_global_disable_drains
+
+        res_disable_again = await svc.set_shared_host_enabled(False, apply_now=True)
+        assert res_disable_again["success"] is True
+        assert "offline_pending_plug" in res_disable_again["migrated_plugins"]
+        assert ("offline_pending_plug", True) in recovered_calls
+        assert "offline_pending_plug" not in svc._pending_global_disable_drains
+
+        # Round 9 (4875178939 + 4875178908): When NEKO_PLUGIN_SHARED_HOST_ENABLED=1 forces
+        # effective shared admission on, PUT /settings(shared_host_enabled=False, apply_now=True)
+        # persists policy=False, keeps effective=True, reports success=False + env_overridden=True
+        # + remaining_shared_plugins, and never calls sync effective_shared_host_enabled on the loop.
+        monkeypatch.setenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", "1")
+        live_members.append("env_stuck_plug")
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["env_stuck_plug"] = MagicMock(
+                isolation_mode="shared", pool_id="builtin_shared"
+            )
+        sync_eff_calls: list[int] = []
+        orig_eff_fn = store.effective_shared_host_enabled
+
+        def _forbid_sync_eff(*args, **kwargs):
+            sync_eff_calls.append(threading.get_ident())
+            return orig_eff_fn(*args, **kwargs)
+
+        main_tid = threading.get_ident()
+        monkeypatch.setattr(store, "effective_shared_host_enabled", _forbid_sync_eff)
+        res_env_blocked = await svc.set_shared_host_enabled(False, apply_now=True)
+        assert res_env_blocked["success"] is False
+        assert res_env_blocked["policy_shared_host_enabled"] is False
+        assert res_env_blocked["shared_host_enabled"] is True
+        assert res_env_blocked["env_overridden"] is True
+        assert res_env_blocked["superseded"] is False
+        assert res_env_blocked["remaining_shared_plugins"] == ["env_stuck_plug"]
+        assert all(tid != main_tid for tid in sync_eff_calls)
     finally:
         lc_mod._hot_reload_failed.discard("retry_plug")
+        lc_mod._hot_reload_failed.discard("offline_pending_plug")
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts.pop("retry_plug", None)
             state.plugin_hosts.pop("sticky_plug", None)
+            state.plugin_hosts.pop("env_stuck_plug", None)

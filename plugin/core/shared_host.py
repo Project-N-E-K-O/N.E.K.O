@@ -44,8 +44,10 @@ from plugin.core.tenant_policy_types import (
     WATCHDOG_THRESHOLDS,
     DemotionReasonCode,
     PoolPolicy,
+    TenantPolicySnapshot,
     TenantPolicyStoreProtocol,
     get_default_tenant_policy_store,
+    is_shared_host_env_enabled,
 )
 from plugin.core.zmq_transport import CH_RES, CH_STS, HostTransport
 from plugin.logging_config import get_logger
@@ -212,6 +214,7 @@ class SharedPluginHost(PluginHostBase):
         pool_manager: "SharedHostManager | None" = None,
         plugin_version: str = "",
         install_channel: str = "",
+        planned_reason_code: str | None = None,
     ) -> None:
         self._init_common_host_state(
             plugin_id,
@@ -222,6 +225,7 @@ class SharedPluginHost(PluginHostBase):
             host_logger=logger.bind(plugin_id=plugin_id, pool_id=pool_id, host=True),
         )
         self._expected_pool_instance_id: str | None = pool_instance_id
+        self._planned_reason_code: str | None = planned_reason_code
         self.plugin_version: str = str(plugin_version or "").strip()
         self.install_channel: str = str(install_channel or "").strip().lower()
 
@@ -1291,20 +1295,31 @@ class SharedWorkerPool:
         wire = {"type": cmd_type, "req_id": req_id, **payload}
         budget = raw_timeout
         try:
-            async with asyncio.timeout(budget):
-                try:
-                    await transport.send_command(wire)
-                except Exception:
-                    if fut.done() and not fut.cancelled():
-                        fut_exc = fut.exception()
-                        if isinstance(fut_exc, _WorkerStoppedError):
-                            raise fut_exc from None
-                    if self._stopping_worker or self._control_transport is not transport:
-                        raise _WorkerStoppedError(
-                            f"Shared worker pool '{self.pool_id}' stopped before '{cmd_type}' was sent"
-                        ) from None
-                    raise
-                result = await fut
+            try:
+                async with asyncio.timeout(budget):
+                    try:
+                        await transport.send_command(wire)
+                    except Exception:
+                        if fut.done() and not fut.cancelled():
+                            fut_exc = fut.exception()
+                            if isinstance(fut_exc, _WorkerStoppedError):
+                                raise fut_exc from None
+                        if self._stopping_worker or self._control_transport is not transport:
+                            raise _WorkerStoppedError(
+                                f"Shared worker pool '{self.pool_id}' stopped before '{cmd_type}' was sent"
+                            ) from None
+                        raise
+                    result = await fut
+            except (asyncio.TimeoutError, TimeoutError):
+                if fut.done() and not fut.cancelled():
+                    fut_exc = fut.exception()
+                    if isinstance(fut_exc, _WorkerStoppedError):
+                        raise fut_exc from None
+                if self._stopping_worker or self._control_transport is not transport:
+                    raise _WorkerStoppedError(
+                        f"Shared worker pool '{self.pool_id}' stopped before '{cmd_type}' completed"
+                    ) from None
+                raise
             self._last_worker_heartbeat = time.monotonic()
             return dict(result) if isinstance(result, Mapping) else {"success": False, "error": "invalid reply"}
         finally:
@@ -1837,7 +1852,13 @@ class SharedWorkerPool:
         admit_cancelled_flag = False
         admit_committed = False
 
-        def _admit_tenant_locked(policy: PoolPolicy | None) -> str | None:
+        def _admit_from_state(
+            policy: PoolPolicy | None,
+            *,
+            eff_enabled: bool,
+            override: Any | None = None,
+            active_demotion: Any | None = None,
+        ) -> str | None:
             nonlocal admit_committed
             with admit_state_lock:
                 if admit_cancelled_flag or host._startup_aborted:
@@ -1846,9 +1867,25 @@ class SharedWorkerPool:
                     return "startup_timeout"
                 if self._retired or self._manager.get_pool(self.pool_id) is not self:
                     return "pool_retired"
-                eff_enabled_fn = getattr(self._policy_store, "effective_shared_host_enabled", None)
-                if callable(eff_enabled_fn) and not eff_enabled_fn():
+                if not eff_enabled:
                     return "shared_host_disabled"
+                if override is not None:
+                    override_mode = getattr(override, "target_mode", None)
+                    override_pool = getattr(override, "pool_id", None)
+                    if override_mode == "dedicated":
+                        return "assignment_changed_to_dedicated"
+                    if override_mode == "shared" and override_pool and override_pool != self.pool_id:
+                        return "assignment_pool_changed"
+                elif host._planned_reason_code == "user_override_shared":
+                    return "assignment_override_cleared"
+                if active_demotion is not None:
+                    locked_override = bool(
+                        override is not None
+                        and getattr(override, "target_mode", None) == "shared"
+                        and getattr(override, "lock_assignment", False)
+                    )
+                    if not locked_override:
+                        return "watchdog_demoted"
                 if policy is None:
                     with self._tenants_lock:
                         no_tenants = not self._tenants and not self._pending_admissions
@@ -1892,12 +1929,46 @@ class SharedWorkerPool:
                     host._admission_rolled_back = False
                 return None
 
-        admit_task = asyncio.create_task(
-            asyncio.to_thread(
+        def _admit_with_policy_snapshot(snap: TenantPolicySnapshot) -> str | None:
+            env_override = is_shared_host_env_enabled()
+            eff_enabled = env_override if env_override is not None else bool(snap.shared_host_enabled)
+            policy = snap.pools.get(self.pool_id)
+            override = snap.user_overrides.get(host.plugin_id)
+            demotion_rec = snap.watchdog_demotions.get(host.plugin_id)
+            active_demotion = None
+            if demotion_rec is not None:
+                rec_ver = str(getattr(demotion_rec, "plugin_version", "") or "").strip()
+                cur_ver = str(host.plugin_version or "").strip()
+                if not rec_ver or not cur_ver or rec_ver == cur_ver:
+                    active_demotion = demotion_rec
+            return _admit_from_state(
+                policy,
+                eff_enabled=eff_enabled,
+                override=override,
+                active_demotion=active_demotion,
+            )
+
+        def _admit_tenant_locked(policy: PoolPolicy | None) -> str | None:
+            eff_enabled_fn = getattr(self._policy_store, "effective_shared_host_enabled", None)
+            eff_enabled = bool(eff_enabled_fn()) if callable(eff_enabled_fn) else True
+            return _admit_from_state(policy, eff_enabled=eff_enabled)
+
+        run_with_policy_lock = getattr(self._policy_store, "run_with_policy_lock", None)
+        pool_lock_patched = "run_with_pool_lock" in getattr(self._policy_store, "__dict__", {})
+        if callable(run_with_policy_lock) and not pool_lock_patched:
+            admit_coro = asyncio.to_thread(
+                run_with_policy_lock,
+                _admit_with_policy_snapshot,
+            )
+        else:
+            admit_coro = asyncio.to_thread(
                 self._policy_store.run_with_pool_lock,
                 self.pool_id,
                 _admit_tenant_locked,
-            ),
+            )
+
+        admit_task = asyncio.create_task(
+            admit_coro,
             name=f"shared-admit-tenant:{self.pool_id}:{host.plugin_id}",
             context=contextvars.Context(),
         )
@@ -2962,13 +3033,31 @@ class SharedHostManager:
                     timeout=max(float(timeout), 1.0),
                 )
 
-            awaitables: list[Awaitable[Any]] = list(same_loop_tasks)
-            awaitables.extend(
-                _cancel_and_await_foreign(task_loop, task)
+            wait_budget = max(float(timeout), 1.0)
+            foreign_wrappers: list[asyncio.Task[Any]] = [
+                asyncio.create_task(_cancel_and_await_foreign(task_loop, task))
                 for task_loop, task in foreign_loop_tasks
-            )
-            if awaitables:
-                await asyncio.gather(*awaitables, return_exceptions=True)
+            ]
+            pending_waiters: list[asyncio.Task[Any]] = [*same_loop_tasks, *foreign_wrappers]
+            if pending_waiters:
+                try:
+                    done, still_pending = await asyncio.wait(pending_waiters, timeout=wait_budget)
+                    for finished in done:
+                        if not finished.cancelled():
+                            finished.exception()
+                    foreign_set = set(foreign_wrappers)
+                    leftover_foreign = [t for t in still_pending if t in foreign_set]
+                    for wrapper in leftover_foreign:
+                        wrapper.cancel()
+                    if leftover_foreign:
+                        await asyncio.gather(*leftover_foreign, return_exceptions=True)
+                except asyncio.CancelledError:
+                    for wrapper in foreign_wrappers:
+                        if not wrapper.done():
+                            wrapper.cancel()
+                    if foreign_wrappers:
+                        await asyncio.gather(*foreign_wrappers, return_exceptions=True)
+                    raise
             unsettled_names: list[str] = []
             with self._lock:
                 for task in recovery_tasks:

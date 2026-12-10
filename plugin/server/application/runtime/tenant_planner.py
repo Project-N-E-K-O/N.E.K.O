@@ -38,6 +38,7 @@ from plugin.server.infrastructure.tenant_policy import (
     MarketReputationRecord,
     TenantPolicyStore,
     get_tenant_policy_store,
+    is_shared_host_env_enabled,
 )
 from plugin.utils.source_paths import (
     PYTHON_SOURCE_EXCLUDED_DIR_NAMES,
@@ -194,6 +195,9 @@ def _has_bundled_vendor(plugin_dir: Path) -> bool:
     return (plugin_dir / "vendor").is_dir()
 
 
+_walk_native_dir = os.walk
+
+
 def _find_native_extensions(plugin_dir: Path) -> tuple[list[str], str | None]:
     hits: list[str] = []
     walk_error: str | None = None
@@ -204,7 +208,7 @@ def _find_native_extensions(plugin_dir: Path) -> tuple[list[str], str | None]:
             walk_error = type(exc).__name__
 
     try:
-        for root, dirs, files in os.walk(plugin_dir, followlinks=False, onerror=_on_walk_error):
+        for root, dirs, files in _walk_native_dir(plugin_dir, followlinks=False, onerror=_on_walk_error):
             base = Path(root)
             dirs[:] = [
                 d
@@ -322,7 +326,7 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 continue
             source = py_path.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(source, filename=rel_posix)
-        except (OSError, SyntaxError, ValueError) as exc:
+        except (OSError, SyntaxError, ValueError, RecursionError) as exc:
             _add("incomplete_static_scan", rel_posix, 0, type(exc).__name__)
             continue
 
@@ -713,8 +717,6 @@ class TenantPlanner:
         pool_member_counts: Mapping[str, int] | None = None,
     ) -> PlacementDecision:
         store = self.policy_store
-        policy_snap_fn = getattr(store, "policy_snapshot", None)
-        snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
         eligibility = evaluate_shared_host_eligibility(
             plugin_id,
             config_path,
@@ -728,13 +730,33 @@ class TenantPlanner:
             capability_report=capability_report,
             policy_store=store,
         )
-        active_demotion = store.get_active_demotion(
-            plugin_id,
-            current_version=eligibility.plugin_version or None,
-        )
+        # Read a single fresh policy snapshot AFTER the filesystem/AST scan so
+        # concurrent assignment, switch, pool, or demotion updates committed
+        # during the scan are reflected consistently in placement.
+        policy_snap_fn = getattr(store, "policy_snapshot", None)
+        snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
+        demotion_rec = snap.watchdog_demotions.get(plugin_id)
+        active_demotion = None
+        if demotion_rec is not None:
+            rec_ver = str(getattr(demotion_rec, "plugin_version", "") or "").strip()
+            cur_ver = str(eligibility.plugin_version or "").strip()
+            if not rec_ver or not cur_ver or rec_ver == cur_ver:
+                active_demotion = demotion_rec
         demotion_dict = active_demotion.to_dict() if active_demotion is not None else None
 
-        if not store.effective_shared_host_enabled():
+        env_override = is_shared_host_env_enabled()
+        if (
+            isinstance(store, TenantPolicyStore)
+            and type(store).effective_shared_host_enabled is TenantPolicyStore.effective_shared_host_enabled
+            and "effective_shared_host_enabled" not in store.__dict__
+        ):
+            effective_enabled = (
+                env_override if env_override is not None else bool(snap.shared_host_enabled)
+            )
+        else:
+            effective_enabled = bool(store.effective_shared_host_enabled())
+
+        if not effective_enabled:
             return PlacementDecision(
                 plugin_id=plugin_id,
                 isolation_mode=DEDICATED_MODE,

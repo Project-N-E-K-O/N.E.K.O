@@ -146,7 +146,23 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
        execution root (``<state_root.parent>/.neko-plugin-installations/plugins``).
     5. ``<state_root.parent>/plugin_host_state.json`` (default).
     """
-    env_override = resolve_env_host_state_override()
+    default_exec_root: Path | None = None
+    if os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip():
+        if state_root is not None:
+            default_exec_root = (
+                Path(state_root).expanduser().resolve().parent
+                / ".neko-plugin-installations"
+                / "plugins"
+            )
+        else:
+            from plugin.settings import get_plugin_state_root
+
+            default_exec_root = (
+                get_plugin_state_root().parent.resolve()
+                / ".neko-plugin-installations"
+                / "plugins"
+            )
+    env_override = resolve_env_host_state_override(default_exec_root=default_exec_root)
     if env_override is not None:
         return env_override
 
@@ -602,8 +618,11 @@ class HostStateStore:
 
         Returns ``True`` if the in-memory state was loaded or updated, ``False``
         if the cached signature matched and disk parsing was skipped. When
-        ``lock_deadline`` is supplied, lock acquisition raises
-        ``lock_timeout_error()`` (or ``TimeoutError``) if the deadline expires.
+        ``lock_deadline`` (a ``time.monotonic()`` timestamp) is supplied, lock
+        acquisition stops waiting once the deadline has passed (still allowing an
+        immediate non-blocking acquire if the lock is uncontended) and raises
+        ``lock_timeout_error()`` (or ``TimeoutError``) if contended; the deadline
+        bounds only lock wait time, not work performed while holding the lock.
         """
         err_factory: Callable[[], Exception] = (
             lock_timeout_error
@@ -985,7 +1004,10 @@ class HostStateStore:
         7. On any error, leave on-disk file and in-memory snapshot untouched.
 
         When ``lock_deadline`` (a ``time.monotonic()`` timestamp) is supplied, lock
-        acquisition fails before running ``fn`` if the deadline expires.
+        acquisition stops waiting once the deadline has passed (still allowing an
+        immediate non-blocking acquire if both locks are uncontended) and fails
+        before running ``fn`` if contended. The deadline bounds only lock wait
+        time, not work executed while holding the locks.
         """
         err_factory: Callable[[], Exception] = (
             lock_timeout_error

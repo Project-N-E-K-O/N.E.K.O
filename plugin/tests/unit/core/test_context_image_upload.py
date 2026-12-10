@@ -792,39 +792,89 @@ def test_an_upload_proceeds_once_the_loop_marks_the_downlink_ready(tmp_path):
     assert sent, "the upload never reached the transport after the loop came up"
 
 
-def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
+@pytest.mark.asyncio
+async def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
     """Keep image uploads gated throughout configuration changes.
 
-    The temporary lifecycle reader now delivers control replies during this
-    interval, but the image-upload gate retains its existing clear/finally/set
-    contract.
-
-    Asserted on the source because the alternative is standing up the whole
-    plugin host process; what matters is the ordering of clear/await/set and
-    that the restore is in a finally, which a slow-handler test could pass
-    without.
+    Exercises ``TenantCommandKernel.dispatch_message`` directly with an
+    ``asyncio.Event``-paused config callback so regressions such as spawning
+    config handling into a background task are caught immediately, for both
+    normal completion and handler failure.
     """
     import inspect
-    import re
+    from unittest.mock import MagicMock
 
     from plugin.core import child_runner as runner_mod
     from plugin.core import shared_worker as worker_mod
     from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD
 
-    src = inspect.getsource(TenantCommandKernel.dispatch_message)
-    block = src[src.index('if msg_type == "CONFIG_UPDATE":'):]
-    block = block[: block.index('if msg_type == "TRIGGER_CUSTOM":')]
+    ctx = MagicMock()
+    ctx._downlink_ready = asyncio.Event()
+    ctx._downlink_ready.set()
 
-    clear_at = block.index("self.ctx._downlink_ready.clear()")
-    await_at = block.index("self._handle_config_update_fn(")
-    set_at = block.index("self.ctx._downlink_ready.set()")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    should_fail = False
 
-    assert clear_at < await_at < set_at, "flag must fall before the await and rise after"
-    # Restored even if the handler raises: otherwise one bad config_change
-    # blocks every later upload for the life of the process.
-    assert re.search(r"finally:\s*\n\s*self\.ctx\._downlink_ready\.set\(\)", block), (
-        "the restore must be in a finally"
+    async def _paused_config_handler(_msg: dict[str, object]) -> None:
+        entered.set()
+        await release.wait()
+        if should_fail:
+            raise RuntimeError("simulated config failure")
+
+    async def _run_downlink(aw: object, _handler: str) -> object:
+        return await aw  # type: ignore[misc]
+
+    kernel = TenantCommandKernel(
+        plugin_id="cfg_gate_plug",
+        ctx=ctx,
+        instance=MagicMock(),
+        logger=MagicMock(),
+        res_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _inst: (),
+        ui_context_budget_fn=lambda _t: 1.0,
+        await_within_budget_fn=lambda _aw, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=lambda _i, _k, _r: asyncio.sleep(0),
+        run_with_downlink_fn=_run_downlink,
+        handle_config_update_fn=_paused_config_handler,
+        send_response_via_thread=False,
     )
+
+    # 1. Normal completion: gate stays cleared while awaiting handler, restored after.
+    task_ok = asyncio.create_task(
+        kernel.dispatch_message(CH_CMD, {"type": "CONFIG_UPDATE", "req_id": "cfg-1"})
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    assert not ctx._downlink_ready.is_set(), "gate must remain closed while config handler runs"
+    release.set()
+    assert await asyncio.wait_for(task_ok, timeout=2.0) is True
+    assert ctx._downlink_ready.is_set(), "gate must reopen after normal config update"
+
+    # 2. Handler raises: gate stays closed while awaiting handler, still restored in finally.
+    entered.clear()
+    release.clear()
+    should_fail = True
+    task_err = asyncio.create_task(
+        kernel.dispatch_message(CH_CMD, {"type": "CONFIG_UPDATE", "req_id": "cfg-2"})
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+    assert not ctx._downlink_ready.is_set(), "gate must remain closed while failing config handler runs"
+    release.set()
+    with pytest.raises(RuntimeError, match="simulated config failure"):
+        await asyncio.wait_for(task_err, timeout=2.0)
+    assert ctx._downlink_ready.is_set(), "gate must reopen even if config handler raises"
+
     # Both dedicated and shared workers must delegate command dispatch through TenantCommandKernel.
     assert "TenantCommandKernel(" in inspect.getsource(runner_mod._plugin_process_runner)
     assert "TenantCommandKernel(" in inspect.getsource(

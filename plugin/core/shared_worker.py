@@ -568,6 +568,7 @@ class _SharedWorkerRuntime:
         self._stall_stop_event = threading.Event()
         self._stall_monitor_thread: threading.Thread | None = None
         self._shared_executor: _TenantTrackingThreadPoolExecutor | None = None
+        self._control_reply_executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._shutdown_requested = False
         self._watchdog_task: asyncio.Task[Any] | None = None
         self._control_tasks: set[asyncio.Task[Any]] = set()
@@ -596,6 +597,20 @@ class _SharedWorkerRuntime:
         self.multi_auditor.register_shared_executor(executor)
         loop.set_default_executor(executor)
         return executor
+
+    def _get_control_reply_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Return a dedicated host-only executor for tenant control replies (e.g. FREEZE)."""
+        if self._control_reply_executor is None:
+            executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix="neko-shared-ctrl",
+                initializer=self.multi_auditor.register_host_thread,
+            )
+            self._control_reply_executor = executor
+            register_host_exec = getattr(self.multi_auditor, "register_host_executor", None)
+            if callable(register_host_exec):
+                register_host_exec(executor)
+        return self._control_reply_executor
 
     def _clear_provisional_tracking(self, plugin_id: str, load_gen: int) -> None:
         cur_tasks = self._provisional_bg_tasks.get(plugin_id)
@@ -721,8 +736,23 @@ class _SharedWorkerRuntime:
             ):
                 frame = frame.f_back
                 continue
-            return self.multi_auditor.match_plugin_frame(frame)
+            matched = self.multi_auditor.match_plugin_frame(frame)
+            return matched if isinstance(matched, str) and matched else None
         return None
+
+    def _match_plugin_coroutine_id(self, coro: Any) -> str | None:
+        """Return ``plugin_id`` when ``coro`` itself is defined in a registered plugin directory.
+
+        Preserves unload cleanup ownership for deferred plugin tasks such as
+        ``loop.call_soon(asyncio.create_task, background(), context=contextvars.Context())``
+        where neither the active context nor the asyncio callback stack carries a
+        plugin frame, while keeping the task's explicit execution context intact.
+        """
+        matcher = getattr(self.multi_auditor, "match_plugin_coroutine", None)
+        if not callable(matcher):
+            return None
+        matched = matcher(coro)
+        return matched if isinstance(matched, str) and matched else None
 
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned for a tenant context (honoring explicit ``context=``)."""
@@ -785,7 +815,11 @@ class _SharedWorkerRuntime:
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
             if not is_internal:
-                cleanup_tenant_id = exec_tenant_id or self._direct_plugin_caller_id()
+                cleanup_tenant_id = (
+                    exec_tenant_id
+                    or self._direct_plugin_caller_id()
+                    or self._match_plugin_coroutine_id(coro)
+                )
                 if cleanup_tenant_id:
                     cleanup_tenant = (
                         tenant
@@ -1778,6 +1812,7 @@ class _SharedWorkerRuntime:
             ),
             notify_receiver_ready_plugin_id=tenant.plugin_id,
             send_response_via_thread=True,
+            control_reply_executor=self._get_control_reply_executor(),
             log_prefix="[SharedWorker]",
         )
 
@@ -2368,6 +2403,15 @@ class _SharedWorkerRuntime:
                 if pending_cleanups:
                     await asyncio.wait(pending_cleanups, timeout=3.0)
                 self._unloading_tasks.clear()
+            if self._control_reply_executor is not None:
+                unregister_host_exec = getattr(self.multi_auditor, "unregister_host_executor", None)
+                if callable(unregister_host_exec):
+                    unregister_host_exec(self._control_reply_executor)
+                try:
+                    self._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+                self._control_reply_executor = None
             if self._shared_executor is not None:
                 self.multi_auditor.register_shared_executor(None)
                 try:

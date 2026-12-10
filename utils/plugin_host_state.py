@@ -260,24 +260,36 @@ def resolve_active_runtime_data_root() -> Path:
     return anchor_root
 
 
-def resolve_env_host_state_override() -> tuple[Path, str] | None:
+def resolve_env_host_state_override(
+    *,
+    default_exec_root: Path | None = None,
+) -> tuple[Path, str] | None:
     """Resolve explicit host-state path env overrides.
 
     Priority: ``NEKO_PLUGIN_HOST_STATE_PATH`` > ``NEKO_PLUGIN_RUNTIME_POLICY_PATH``
     > ``NEKO_PLUGIN_INSTALL_LOCK_PATH``.
     """
     execution_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
+    resolved_default_exec_root = (
+        default_exec_root
+        if default_exec_root is not None
+        else (
+            resolve_active_runtime_data_root() / ".neko-plugin-installations" / "plugins"
+            if execution_root
+            else None
+        )
+    )
     host_state_env = os.environ.get(ENV_HOST_STATE_PATH, "").strip()
     if host_state_env:
         return (
             Path(host_state_env).expanduser().resolve(),
-            effective_exec_root_scope(execution_root),
+            effective_exec_root_scope(execution_root, default_exec_root=resolved_default_exec_root),
         )
     runtime_policy_env = os.environ.get(ENV_RUNTIME_POLICY_PATH, "").strip()
     if runtime_policy_env:
         return (
             Path(runtime_policy_env).expanduser().resolve(),
-            effective_exec_root_scope(execution_root),
+            effective_exec_root_scope(execution_root, default_exec_root=resolved_default_exec_root),
         )
     install_lock_env = os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
     if install_lock_env:
@@ -287,7 +299,10 @@ def resolve_env_host_state_override() -> tuple[Path, str] | None:
         else:
             lock_scope = compute_exec_root_scope(lock_path)
             sibling = lock_path.with_name(f"plugin_host_state.{lock_scope}.json")
-        return sibling, effective_exec_root_scope(execution_root)
+        return sibling, effective_exec_root_scope(
+            execution_root,
+            default_exec_root=resolved_default_exec_root,
+        )
     return None
 
 
@@ -344,7 +359,7 @@ def resolve_host_state_location_for_root(
             if exec_root_override
             else default_exec_root
         )
-        env_override = resolve_env_host_state_override()
+        env_override = resolve_env_host_state_override(default_exec_root=default_exec_root)
         if env_override is not None:
             host_state_path, scope = env_override
             return HostStateLocation(

@@ -1168,3 +1168,55 @@ def test_get_legacy_import_metadata_returns_detached_copy_without_full_doc_deepc
     info["plugins"] = 999
     _, info2 = store.get_legacy_import_metadata()
     assert info2 == {"status": "imported", "plugins": 2, "skipped": 0}
+
+
+def test_runtime_policy_path_override_treats_explicit_default_exec_root_as_default_scope(
+    monkeypatch, tmp_path: Path
+):
+    """Explicit default PLUGIN_CONFIG_ROOT under NEKO_PLUGIN_RUNTIME_POLICY_PATH matches omitted scope."""
+    from utils.plugin_host_state import (
+        DEFAULT_EXEC_ROOT_SCOPE,
+        compute_exec_root_scope,
+        resolve_env_host_state_override,
+        resolve_host_state_location_for_root,
+    )
+
+    data_root = tmp_path / "data"
+    state_root = data_root / "state"
+    default_exec_root = data_root / ".neko-plugin-installations" / "plugins"
+    custom_exec_root = tmp_path / "custom_plugins_root"
+    policy_override = tmp_path / "override_runtime_policy.json"
+
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(data_root))
+    monkeypatch.setenv("NEKO_PLUGIN_RUNTIME_POLICY_PATH", str(policy_override))
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+
+    # 1. Omitted PLUGIN_CONFIG_ROOT -> default scope.
+    monkeypatch.delenv("PLUGIN_CONFIG_ROOT", raising=False)
+    loc_omitted = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    path_omitted, scope_omitted = hss.resolve_host_state_location(state_root=state_root)
+    assert loc_omitted.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert scope_omitted == DEFAULT_EXEC_ROOT_SCOPE
+    assert path_omitted == policy_override.resolve()
+
+    # 2. Explicit PLUGIN_CONFIG_ROOT pointing at the default exec root -> STILL default scope!
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    loc_explicit_default = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    path_explicit_default, scope_explicit_default = hss.resolve_host_state_location(
+        state_root=state_root
+    )
+    direct_override = resolve_env_host_state_override()
+    assert loc_explicit_default.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert scope_explicit_default == DEFAULT_EXEC_ROOT_SCOPE
+    assert path_explicit_default == policy_override.resolve()
+    assert direct_override is not None
+    assert direct_override[1] == DEFAULT_EXEC_ROOT_SCOPE
+
+    # 3. Genuine custom PLUGIN_CONFIG_ROOT -> retains hashed custom scope!
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(custom_exec_root))
+    expected_custom_scope = compute_exec_root_scope(custom_exec_root)
+    loc_custom = resolve_host_state_location_for_root(data_root, honor_env_overrides=True)
+    _, scope_custom = hss.resolve_host_state_location(state_root=state_root)
+    assert loc_custom.exec_root_scope == expected_custom_scope
+    assert scope_custom == expected_custom_scope

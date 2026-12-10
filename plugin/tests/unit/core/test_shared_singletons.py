@@ -3456,7 +3456,9 @@ tmp = Path({str(tmp_path)!r})
 logger_config._get_development_log_directory = lambda: tmp / "application" / "logs"
 logger_config._get_writable_application_directory = lambda: tmp / "application"
 
-logging_config.setup_plugin_logging("SharedWorker_pool_t5", own_root=True)
+worker_logger, worker_cfg = logging_config.setup_plugin_logging("SharedWorker_pool_t5", own_root=True)
+assert worker_cfg is not None and worker_cfg.log_file is not None
+worker_logger.info("worker-own-log-marker")
 _adapter, cfg = logging_config.setup_tenant_plugin_logging("thread_plug", log_level=logging.INFO)
 assert cfg is not None
 
@@ -3482,8 +3484,8 @@ try:
     assert "bg-file-logger-marker" in plugin_log_text
     assert "bg-raw-logger-marker" in plugin_log_text
 
-    worker_logs = list((tmp / "logs").glob("N.E.K.O_SharedWorker_pool_t5_*.log"))
-    worker_text = "\\n".join(p.read_text(encoding="utf-8") for p in worker_logs)
+    worker_text = worker_cfg.log_file.read_text(encoding="utf-8")
+    assert "worker-own-log-marker" in worker_text
     assert "bg-get-plugin-logger-marker" not in worker_text
     assert "bg-file-logger-marker" not in worker_text
     assert "bg-raw-logger-marker" not in worker_text
@@ -3925,20 +3927,24 @@ async def test_coderabbit_round8_core_worker_and_host_hardening(
     )
     await kernel_ui.handle_ui_context(
         {
-            "req_id": "ui-20ms",
+            "req_id": "ui-40ms",
             "context_id": "main",
             "timeout": 5.0,
-            "_request_deadline_monotonic": time.monotonic() + 0.02,
+            "_request_deadline_monotonic": time.monotonic() + 0.04,
         }
     )
     assert len(seen_budgets) == 1
-    assert 0.0 < seen_budgets[0] <= 0.02
+    assert 0.0 < seen_budgets[0] <= 0.04
     assert ui_replies[-1]["success"] is True
     assert ui_replies[-1]["data"]["state"] == {"ok": True}
     assert ui_replies[-1]["data"]["context_error"] is None
 
-    # Expired deadline still degrades cleanly with budget=0.0.
+    # Expired deadline skips invoking provider completely and degrades cleanly.
+    slow_called = False
+
     async def _slow_provider():
+        nonlocal slow_called
+        slow_called = True
         await asyncio.sleep(1.0)
         return {"ok": False}
 
@@ -3951,7 +3957,8 @@ async def test_coderabbit_round8_core_worker_and_host_hardening(
             "_request_deadline_monotonic": time.monotonic() - 0.01,
         }
     )
-    assert seen_budgets[-1] == 0.0
+    assert slow_called is False
+    assert len(seen_budgets) == 1
     assert ui_replies[-1]["success"] is True
     assert ui_replies[-1]["data"]["context_error"] is not None
 
@@ -4201,3 +4208,426 @@ async def test_coderabbit_round8_core_worker_and_host_hardening(
         assert observed_strict == [True, False]
     finally:
         host_strict.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_shared_runtime_coderabbit_round9_fixes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6283381205 core & lifecycle fixes:
+    1) _send_control_request timeout while worker is stopping converts to _WorkerStoppedError;
+    2) load_tenant admission reads policy + effective switch in one run_with_policy_lock pass
+       and rejects stale assignment switched to dedicated after planning;
+    3) shutdown_all() bounds stubborn same-loop recovery tasks and returns False;
+    4) deferred plugin task via loop.call_soon(..., context=Context()) keeps unload cleanup
+       ownership via plugin coroutine attribution while preserving explicit clean context;
+    5) shared FREEZE reply bypasses saturated tenant default executor via control_reply_executor;
+    6) expired UI_CONTEXT deadline skips invoking sync provider and preserves actions;
+    7) FREEZE reply delivery failure keeps command loop alive, reopens image uploads, and
+       clears any persisted freeze checkpoint;
+    8) PluginServerLifecycle shutdown propagates shared shutdown_all() == False into had_host_errors.
+    """
+    import concurrent.futures
+    import contextvars
+    import importlib.util
+    import queue
+    import time
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import (
+        PoolUnavailableError,
+        SharedHostManager,
+        SharedPluginHost,
+        SharedWorkerPool,
+        _WorkerStoppedError,
+    )
+    from plugin.core.shared_worker import (
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+    )
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+    from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "r9_host_state.json")
+    store.create_pool(pool_id="r9_pool", max_plugins=4)
+    mgr = SharedHostManager(policy_store=store)
+    pool = SharedWorkerPool("r9_pool", manager=mgr, policy_store=store)
+    mgr._pools["r9_pool"] = pool
+
+    # 1. _send_control_request timeout while _stopping_worker=True -> _WorkerStoppedError.
+    class _SlowTransport:
+        async def send_command(self, _wire: dict) -> None:
+            await asyncio.sleep(5.0)
+
+    pool._control_transport = _SlowTransport()  # type: ignore[assignment]
+    pool.is_alive = lambda: True  # type: ignore[method-assign]
+    pool._stopping_worker = True
+    with pytest.raises(_WorkerStoppedError):
+        await pool._send_control_request("UNLOAD_PLUGIN", {"plugin_id": "rm1"}, timeout=0.03)
+    pool._stopping_worker = False
+    pool._control_transport = None
+
+    # 2. Admission reads policy + effective switch in one run_with_policy_lock pass (no nested
+    #    effective_shared_host_enabled call) and rejects post-plan dedicated override.
+    eff_calls = 0
+    orig_eff = store.effective_shared_host_enabled
+
+    def _spy_eff(*args, **kwargs):
+        nonlocal eff_calls
+        eff_calls += 1
+        return orig_eff(*args, **kwargs)
+
+    monkeypatch.setattr(store, "effective_shared_host_enabled", _spy_eff)
+    store.set_assignment("r9_ded_plug", target_mode="dedicated", lock_assignment=True)
+    cfg = tmp_path / "r9_plug" / "plugin.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('[plugin]\nid = "r9_ded_plug"\nversion = "1.0.0"\nentry = "main:Demo"\n', encoding="utf-8")
+    host_ded = SharedPluginHost(
+        "r9_ded_plug",
+        "main:Demo",
+        cfg,
+        pool_id="r9_pool",
+        pool_manager=mgr,
+        plugin_version="1.0.0",
+    )
+    try:
+        with pytest.raises(PoolUnavailableError) as exc_info:
+            await pool.load_tenant(host_ded, {"plugin_id": "r9_ded_plug"}, timeout=2.0)
+        assert exc_info.value.unavailable_reason == "assignment_changed_to_dedicated"
+        assert eff_calls == 0, "run_with_policy_lock admission must not call effective_shared_host_enabled()"
+    finally:
+        host_ded.transport.close()
+
+    # 3. Same-loop stubborn recovery task is bounded by shutdown_all() and returns False.
+    stubborn_started = asyncio.Event()
+    stubborn_release = asyncio.Event()
+    prompt_done = asyncio.Event()
+
+    async def _same_loop_stubborn() -> None:
+        stubborn_started.set()
+        while not stubborn_release.is_set():
+            try:
+                await stubborn_release.wait()
+            except asyncio.CancelledError:
+                pass
+
+    async def _same_loop_prompt() -> None:
+        try:
+            await asyncio.sleep(60.0)
+        finally:
+            prompt_done.set()
+
+    t_stubborn = mgr.spawn_recovery_task(_same_loop_stubborn(), name="same-loop-stubborn")
+    t_prompt = mgr.spawn_recovery_task(_same_loop_prompt(), name="same-loop-prompt")
+    await asyncio.wait_for(stubborn_started.wait(), timeout=2.0)
+    try:
+        settled = await asyncio.wait_for(mgr.shutdown_all(timeout=0.05), timeout=3.0)
+        assert settled is False
+        assert prompt_done.is_set()
+        assert t_prompt.done()
+        assert t_prompt not in mgr._recovery_tasks
+        assert not t_stubborn.done()
+        assert t_stubborn in mgr._recovery_tasks
+    finally:
+        stubborn_release.set()
+        await asyncio.wait_for(t_stubborn, timeout=2.0)
+        assert await asyncio.wait_for(mgr.shutdown_all(timeout=1.0), timeout=3.0) is True
+
+    # 4. Deferred plugin task scheduled via loop.call_soon(..., context=Context()) keeps
+    #    cleanup ownership in tenant.bg_tasks while preserving explicit clean context.
+    plug_dir = tmp_path / "deferred_plug"
+    plug_dir.mkdir()
+    plug_mod_path = plug_dir / "deferred_mod.py"
+    plug_mod_path.write_text(
+        "import asyncio\n"
+        "from plugin.core.shared_worker import _ACTIVE_TENANT_ID\n"
+        "seen_ctx = []\n"
+        "async def bg(ev):\n"
+        "    seen_ctx.append(_ACTIVE_TENANT_ID.get())\n"
+        "    await ev.wait()\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("deferred_mod_r9", plug_mod_path)
+    assert spec is not None and spec.loader is not None
+    deferred_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deferred_mod)
+
+    loop = asyncio.get_running_loop()
+    prev_factory = loop.get_task_factory()
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    auditor = SystemAuditor(
+        plugin_dir=plug_dir,
+        exempt_dirs=(),
+        read_exempt_dirs=(),
+        project_root=tmp_path,
+        permissions=MagicMock(),
+        sender=lambda _msg: None,
+    )
+    multi.register("deferred_plug", auditor)
+    runtime = _SharedWorkerRuntime(
+        pool_id="r9_deferred_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    tenant = _SharedPluginTenant(
+        plugin_id="deferred_plug",
+        service_name="Plugin_deferred_plug",
+        entry_point="deferred_mod:X",
+        config_path=plug_dir / "plugin.toml",
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=MagicMock(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime.tenants["deferred_plug"] = tenant
+    runtime.install_task_factory(loop)
+    ev_bg = asyncio.Event()
+    created_tasks: list[asyncio.Task] = []
+    try:
+        def _schedule_bg() -> None:
+            created_tasks.append(asyncio.create_task(deferred_mod.bg(ev_bg)))
+
+        # Simulate loop.call_soon(asyncio.create_task, bg(), context=contextvars.Context())
+        loop.call_soon(
+            lambda: created_tasks.append(asyncio.create_task(deferred_mod.bg(ev_bg))),
+            context=contextvars.Context(),
+        )
+        await asyncio.sleep(0.05)
+        assert len(created_tasks) == 1
+        deferred_task = created_tasks[0]
+        assert deferred_task in tenant.bg_tasks, "deferred plugin task must be tracked for unload cleanup"
+        assert deferred_mod.seen_ctx == [None], "explicit empty context must be preserved"
+        ev_bg.set()
+        await asyncio.wait_for(deferred_task, timeout=2.0)
+    finally:
+        ev_bg.set()
+        loop.set_task_factory(prev_factory)
+        if runtime._control_reply_executor is not None:
+            runtime._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+        multi.close()
+
+    # 5. Shared FREEZE reply uses dedicated control_reply_executor even when default executor is full.
+    prev_default_exec = getattr(loop, "_default_executor", None)
+    tiny_default = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    ctrl_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    blocker_started = threading.Event()
+    blocker_release = threading.Event()
+
+    def _hog_default() -> None:
+        blocker_started.set()
+        blocker_release.wait(timeout=5.0)
+
+    loop.set_default_executor(tiny_default)
+    hog_fut = loop.run_in_executor(None, _hog_default)
+    assert blocker_started.wait(timeout=2.0)
+    replies_5: list[dict] = []
+    res_sender_5 = MagicMock()
+    res_sender_5.put.side_effect = lambda payload, timeout=10.0: replies_5.append(payload)
+    ctx_5 = MagicMock()
+    ctx_5._handler_scope.return_value = MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: None)
+    kernel_5 = TenantCommandKernel(
+        plugin_id="freeze_ctrl_plug",
+        ctx=ctx_5,
+        instance=MagicMock(),
+        logger=MagicMock(),
+        res_sender=res_sender_5,
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _i: (),
+        ui_context_budget_fn=lambda _t: 1.0,
+        await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=lambda _i, _k, _r: asyncio.sleep(0),
+        run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+        handle_config_update_fn=lambda _m: asyncio.sleep(0),
+        send_response_via_thread=True,
+        control_reply_executor=ctrl_exec,
+    )
+    try:
+        keep_running = await asyncio.wait_for(
+            kernel_5.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-ctrl-1"}),
+            timeout=1.5,
+        )
+        assert keep_running is False
+        assert len(replies_5) == 1 and replies_5[0]["success"] is True
+    finally:
+        blocker_release.set()
+        await hog_fut
+        loop._default_executor = prev_default_exec  # type: ignore[attr-defined]
+        tiny_default.shutdown(wait=True)
+        ctrl_exec.shutdown(wait=True)
+
+    # 6. Expired UI_CONTEXT deadline skips invoking sync provider and preserves actions.
+    from types import SimpleNamespace
+
+    from plugin.sdk.plugin.ui import UI_ACTION_META_ATTR
+
+    provider_called = False
+
+    def _sync_provider() -> dict:
+        nonlocal provider_called
+        provider_called = True
+        return {"state": {"x": 1}}
+
+    def _ui_act1() -> None:
+        return None
+
+    setattr(_ui_act1, UI_ACTION_META_ATTR, {"id": "act1", "label": "Act 1"})
+    ui_replies: list[dict] = []
+    ui_sender = MagicMock()
+    ui_sender.put.side_effect = lambda payload, timeout=10.0: ui_replies.append(payload)
+    kernel_ui = TenantCommandKernel(
+        plugin_id="ui_exp_plug",
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        logger=MagicMock(),
+        res_sender=ui_sender,
+        entry_map={"act1": _ui_act1},
+        entry_meta_map={
+            "act1": SimpleNamespace(
+                event_type="plugin_entry",
+                name="Act 1",
+                description="d",
+                input_schema={},
+            )
+        },
+        events_by_type={},
+        ui_context_map={"main": _sync_provider},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _i: (),
+        ui_context_budget_fn=lambda t: float(t) if isinstance(t, (int, float)) else 1.0,
+        await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=lambda _i, _k, _r: asyncio.sleep(0),
+        run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+        handle_config_update_fn=lambda _m: asyncio.sleep(0),
+        send_response_via_thread=False,
+    )
+    await kernel_ui.handle_ui_context(
+        {
+            "type": "UI_CONTEXT",
+            "req_id": "ui-exp-1",
+            "context_id": "main",
+            "timeout": 2.0,
+            "_request_deadline_monotonic": time.monotonic() - 1.0,
+        }
+    )
+    assert provider_called is False
+    assert len(ui_replies) == 1
+    assert ui_replies[0]["success"] is True
+    assert ui_replies[0]["data"]["context_error"] == "UI context 'main' timed out before execution"
+    assert len(ui_replies[0]["data"]["actions"]) == 1
+
+    # 7. FREEZE reply failure (queue.Full) keeps loop alive, restores uploads, clears checkpoint.
+    cleared_calls = 0
+
+    class _FakePersist:
+        async def clear(self) -> bool:
+            nonlocal cleared_calls
+            cleared_calls += 1
+            return True
+
+    inst_fail = MagicMock()
+    inst_fail._state_persistence = _FakePersist()
+    ctx_fail = MagicMock()
+    ctx_fail._image_uploads_blocked = False
+    full_sender = MagicMock()
+    full_sender.put.side_effect = queue.Full("backpressure")
+    kernel_fail = TenantCommandKernel(
+        plugin_id="freeze_fail_reply_plug",
+        ctx=ctx_fail,
+        instance=inst_fail,
+        logger=MagicMock(),
+        res_sender=full_sender,
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=["counter"],
+        persist_mode="auto",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _i: (),
+        ui_context_budget_fn=lambda _t: 1.0,
+        await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=AsyncMock(return_value=None),
+        run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+        handle_config_update_fn=lambda _m: asyncio.sleep(0),
+        send_response_via_thread=False,
+    )
+    keep_alive_after_fail = await kernel_fail.dispatch_message(
+        CH_CMD, {"type": "FREEZE", "req_id": "frz-full-1"}
+    )
+    assert keep_alive_after_fail is True
+    assert ctx_fail._image_uploads_blocked is False
+    assert cleared_calls == 1
+
+    # 8. Server lifecycle shutdown merges shared_mgr.shutdown_all() == False into had_host_errors,
+    #    and preserves clean shutdown when all pools confirm exit.
+    from plugin.server import lifecycle as srv_lc_mod
+    from plugin.server.application.plugins import lifecycle_service as srv_lc_ops_mod
+
+    prev_ops_shutting_down = srv_lc_ops_mod._operations_shutting_down
+    fake_mgr = MagicMock()
+    fake_mgr.shutdown_all = AsyncMock(return_value=False)
+    monkeypatch.setattr("plugin.core.shared_host.get_shared_host_manager", lambda: fake_mgr)
+    srv_lc = srv_lc_mod.ServerLifecycleService()
+    srv_lc._shutdown_hosts = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    srv_lc._close_conversation_service = MagicMock()  # type: ignore[method-assign]
+    monkeypatch.setattr(srv_lc_mod, "emit_lifecycle_event", lambda *_a, **_k: None)
+    monkeypatch.setattr(srv_lc_mod, "stop_proactive_bridge", lambda: None)
+    monkeypatch.setattr(srv_lc_mod, "stop_bridge", lambda: None)
+    monkeypatch.setattr(srv_lc_mod.state, "close_plugin_resources", lambda: None)
+    monkeypatch.setattr(srv_lc_mod.metrics_collector, "stop", AsyncMock())
+    monkeypatch.setattr(srv_lc_mod.status_manager, "shutdown_status_consumer", AsyncMock())
+    monkeypatch.setattr(srv_lc_mod.bus_subscription_manager, "stop", AsyncMock())
+    monkeypatch.setattr(srv_lc_mod.plugin_router, "stop", AsyncMock())
+    monkeypatch.setattr("plugin.server.application.plugins.permission_push.permission_push_service.stop", AsyncMock())
+    monkeypatch.setattr("plugin.server.application.plugins.call_audit.close", lambda *_a, **_k: True)
+    monkeypatch.setattr("plugin.server.application.plugins.call_audit.generation", lambda: 0)
+    monkeypatch.setattr("plugin.server.application.plugins.permission_usage.stop_summary_saver", lambda: None)
+    try:
+        res_unsettled = await srv_lc._shutdown_internal()
+        assert res_unsettled.had_errors is True
+        assert fake_mgr.shutdown_all.await_count == 1
+        assert srv_lc_mod.plugin_router.stop.await_count == 1
+
+        fake_mgr.shutdown_all = AsyncMock(return_value=True)
+        res_clean = await srv_lc._shutdown_internal()
+        assert res_clean.had_errors is False
+        assert fake_mgr.shutdown_all.await_count == 1
+        assert srv_lc_mod.plugin_router.stop.await_count == 2
+    finally:
+        srv_lc_ops_mod._operations_shutting_down = prev_ops_shutting_down

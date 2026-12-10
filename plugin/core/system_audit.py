@@ -1009,6 +1009,7 @@ class MultiPluginSystemAuditor:
         self._dir_index: tuple[tuple[str, str], ...] = ()
         self._host_threads: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
         self._shared_executor: Any = None
+        self._host_executors: list[Any] = []
         self._active = True
         self.errors = 0
 
@@ -1026,6 +1027,21 @@ class MultiPluginSystemAuditor:
         """Track the shared worker's default executor so its worker threads are host-owned."""
         with self._lock:
             self._shared_executor = executor
+
+    def register_host_executor(self, executor: Any | None) -> None:
+        """Track an additional host-owned executor (e.g. control-reply pool) so its threads stay host-owned."""
+        if executor is None:
+            return
+        with self._lock:
+            if executor not in self._host_executors:
+                self._host_executors.append(executor)
+
+    def unregister_host_executor(self, executor: Any | None) -> None:
+        """Remove a previously registered host-owned executor."""
+        if executor is None:
+            return
+        with self._lock:
+            self._host_executors = [item for item in self._host_executors if item is not executor]
 
     def register(self, plugin_id: str, auditor: SystemAuditor) -> SystemAuditor:
         """Attach ``auditor`` for ``plugin_id`` and start its sender thread."""
@@ -1090,6 +1106,24 @@ class MultiPluginSystemAuditor:
         kind, pid = self._match_frame(frame)
         if kind == _PLUGIN and pid:
             return pid
+        return None
+
+    def match_plugin_coroutine(self, coro: object) -> str | None:
+        """Return the owning ``plugin_id`` if ``coro`` is a coroutine/generator defined in a plugin."""
+        frame = getattr(coro, "cr_frame", None)
+        if frame is None:
+            frame = getattr(coro, "gi_frame", None)
+        if frame is not None:
+            return self.match_plugin_frame(frame)
+        code = getattr(coro, "cr_code", None)
+        if code is None:
+            code = getattr(coro, "gi_code", None)
+        filename = getattr(code, "co_filename", "") if code is not None else ""
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return pid
         return None
 
     def _match_frame(self, frame) -> tuple[int, str | None]:
@@ -1166,8 +1200,12 @@ class MultiPluginSystemAuditor:
         with self._lock:
             if target in self._host_threads:
                 return True
-            executor = self._shared_executor
-        if executor is not None:
+            executors = []
+            if self._shared_executor is not None:
+                executors.append(self._shared_executor)
+            if self._host_executors:
+                executors.extend(self._host_executors)
+        for executor in executors:
             threads = getattr(executor, "_threads", None)
             if threads is not None:
                 try:

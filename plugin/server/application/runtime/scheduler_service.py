@@ -35,6 +35,7 @@ from plugin.server.infrastructure.tenant_policy import (
     TenantPolicyStore,
     WatchdogSensitivity,
     get_tenant_policy_store,
+    is_shared_host_env_enabled,
 )
 from plugin.utils.cross_loop_lock import CrossLoopLock
 
@@ -939,10 +940,20 @@ class RuntimeSchedulerService:
             return await fn()
         return await self.policy_store.asnapshot()
 
-    def _read_effective_shared_host_enabled(self, *, unbounded: bool = False) -> bool:
-        if unbounded and isinstance(self.policy_store, TenantPolicyStore):
-            return self.policy_store.effective_shared_host_enabled(lock_deadline=None)
-        return self.policy_store.effective_shared_host_enabled()
+    async def _resolve_effective_shared_host_enabled(self, snap: Any) -> bool:
+        """Compute effective shared-host admission from an already-read snapshot without blocking the event loop."""
+        store = self.policy_store
+        if (
+            isinstance(store, TenantPolicyStore)
+            and type(store).effective_shared_host_enabled is TenantPolicyStore.effective_shared_host_enabled
+            and "effective_shared_host_enabled" not in store.__dict__
+            and hasattr(snap, "shared_host_enabled")
+        ):
+            env_override = is_shared_host_env_enabled()
+            if env_override is not None:
+                return env_override
+            return bool(snap.shared_host_enabled)
+        return bool(await asyncio.to_thread(store.effective_shared_host_enabled))
 
     async def list_fault_events(self, *, plugin_id: str | None = None) -> dict[str, Any]:
         snap = await self._read_policy_snapshot()
@@ -980,9 +991,12 @@ class RuntimeSchedulerService:
                     update_task.exception()
                 raise asyncio.CancelledError()
             snap = update_task.result()
-            effective_enabled = self._read_effective_shared_host_enabled(unbounded=True)
+            requested_disable = not bool(enabled)
+            effective_enabled = await self._resolve_effective_shared_host_enabled(snap)
             if effective_enabled:
-                self._pending_global_disable_drains.clear()
+                for pending_pid in list(self._pending_global_disable_drains):
+                    if not plugin_needs_hot_reload_recovery(pending_pid):
+                        self._pending_global_disable_drains.discard(pending_pid)
 
             migrated: list[str] = []
             failed_migrations: list[dict[str, str]] = []
@@ -1159,11 +1173,21 @@ class RuntimeSchedulerService:
                         )
 
             snap_after = await self._read_policy_snapshot(unbounded=True)
-            effective_after = self._read_effective_shared_host_enabled(unbounded=True)
-            superseded = bool(apply_now and not effective_enabled and effective_after)
+            effective_after = await self._resolve_effective_shared_host_enabled(snap_after)
+            env_overridden = bool(
+                requested_disable
+                and effective_after
+                and is_shared_host_env_enabled() is True
+            )
+            superseded = bool(
+                apply_now
+                and requested_disable
+                and effective_after
+                and not env_overridden
+            )
 
             remaining_shared: set[str] = set()
-            if apply_now and not effective_enabled:
+            if apply_now and requested_disable:
                 list_pools_fn = getattr(self.shared_manager, "list_pools", None)
                 if callable(list_pools_fn):
                     raw_after = list_pools_fn()
@@ -1183,17 +1207,20 @@ class RuntimeSchedulerService:
                     if getattr(host, "isolation_mode", None) == "shared":
                         remaining_shared.add(plugin_id)
 
+            immediate_disable_incomplete = bool(apply_now and requested_disable and effective_after)
             success = (
                 len(failed_migrations) == 0
                 and len(failed_pool_shutdowns) == 0
                 and len(remaining_shared) == 0
                 and not superseded
+                and not immediate_disable_incomplete
             )
 
             return {
                 "success": success,
                 "shared_host_enabled": effective_after,
                 "policy_shared_host_enabled": snap_after.shared_host_enabled,
+                "env_overridden": env_overridden,
                 "superseded": superseded,
                 "migrated_plugins": migrated,
                 "failed_migrations": failed_migrations,
