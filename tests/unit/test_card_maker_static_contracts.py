@@ -473,9 +473,10 @@ def test_model_manager_model_type_switch_marks_unsaved_for_card_face_prompt():
     start = script.index("// 模型类型选择事件")
     end = script.index("// 加载 VRM 模型列表", start)
     block = script[start:end]
+    switch_start = block.index("await switchModelDisplay(type, restoredSubType")
     switch_block = block[
-        block.index("await switchModelDisplay(type, restoredSubType);"):
-        block.index("// 从 VRM 切回 Live2D", block.index("await switchModelDisplay(type, restoredSubType);"))
+        switch_start:
+        block.index("// 从 VRM 切回 Live2D", switch_start)
     ]
 
     assert "window.hasUnsavedChanges = true;" in switch_block
