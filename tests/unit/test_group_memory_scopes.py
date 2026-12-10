@@ -3975,9 +3975,9 @@ def test_persona_view_authorizes_scoped_entries_per_entry():
 
 
 def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
-    """Scoped group/participant text is deliberately kept out of the
-    ordinary Memory log; the character-card rejection line must record
-    lengths, not excerpts. (The module logger does not propagate, so the
+    """Character-card rejection logs record text lengths rather than raw
+    excerpts for both scoped and private paths, with ``redact_text=True``
+    keeping the scoped prefix. (The module logger does not propagate, so the
     log line is captured at the logger itself rather than via caplog.)"""
     from memory.persona import facts as facts_mod
     from memory.persona.manager import PersonaManager
@@ -3994,13 +3994,20 @@ def test_scoped_card_contradiction_log_is_redacted(monkeypatch):
         "Neko", "她不讨厌咖啡", card, stop_names=[], redact_text=True,
     )
     assert code == PersonaManager.FACT_REJECTED_CARD
-    assert lines and "她不讨厌咖啡" not in lines[-1]
+    assert len(lines) == 1
+    assert "scoped/常驻区" in lines[-1]
+    assert "她不讨厌咖啡" not in lines[-1]
     assert "她讨厌咖啡" not in lines[-1]
-    assert "new_len=" in lines[-1] and "card_len=" in lines[-1]
+    assert "card_len=5" in lines[-1] and "new_len=6" in lines[-1]
 
-    # The legacy private path keeps its excerpts (unchanged behaviour).
+    # The legacy private path also redacts raw text, without the scoped prefix.
     lines.clear()
-    mixin._evaluate_fact_contradiction(
+    code, _ = mixin._evaluate_fact_contradiction(
         "Neko", "她不讨厌咖啡", card, stop_names=[],
     )
-    assert lines and "她不讨厌咖啡" in lines[-1]
+    assert code == PersonaManager.FACT_REJECTED_CARD
+    assert len(lines) == 1
+    assert "scoped/常驻区" not in lines[-1]
+    assert "她不讨厌咖啡" not in lines[-1]
+    assert "她讨厌咖啡" not in lines[-1]
+    assert "card_len=5" in lines[-1] and "new_len=6" in lines[-1]
