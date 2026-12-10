@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: '已安裝 {count} 個，{running} 個執行中，{failed} 個出錯停下了',
     pluginsHaveUpdates: '有外掛可以更新',
     knowledgeStatus: '她聊天時能翻的資料',
+    settingsCommon: '常用',
+    settingsAdvanced: '進階',
     settingsStatus: '使魔和外掛怎麼做事',
     developerStatus: '面向外掛開發與問題診斷',
   },

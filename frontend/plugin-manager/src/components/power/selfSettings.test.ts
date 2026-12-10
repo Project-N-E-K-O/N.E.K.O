@@ -73,7 +73,6 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ replace: routerReplace }),
 }))
 
-import FamiliarRuntime from '@/views/FamiliarRuntime.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
 let cleanups: Array<() => void> = []
@@ -682,21 +681,6 @@ describe('SettingChangesTab.vue history, disruptive warning, and 409 drift flow'
     const closeBtn = container.querySelector('[data-testid="settings-rollback-error"] .el-alert__close-btn')
     await click(closeBtn)
     expect(container.querySelector('[data-testid="settings-rollback-error"]')).toBeNull()
-  })
-})
-
-describe('FamiliarRuntime.vue settings tab wiring', () => {
-  it('exposes lazy-loaded 9th tab "settings" for /familiars/runtime?tab=settings', async () => {
-    routeState.query = { tab: 'settings' }
-    selfSettingsApi.listSettingChanges.mockResolvedValue({ success: true, changes: [] })
-
-    const { container } = await mount(FamiliarRuntime)
-    await vi.dynamicImportSettled()
-    await flush()
-
-    const tabsText = container.querySelector('[data-testid="runtime-tabs"]')?.textContent ?? ''
-    expect(tabsText).toContain(powerEn.runtime.tabs.settings)
-    expect(container.querySelector('[data-testid="settings-tab"]')).toBeTruthy()
   })
 })
 

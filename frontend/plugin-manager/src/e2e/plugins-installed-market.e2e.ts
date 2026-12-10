@@ -208,11 +208,8 @@ appearanceTest('nothing to look at: no dot, no line', async ({ page }) => {
   await expect(page.getByTestId('installed-attention')).toHaveCount(0)
 })
 
-appearanceTest('the head’s "more" keeps checking for updates, importing, the mirrors and packaging reachable', async ({ page }) => {
+appearanceTest('the head’s "more" keeps checking for updates, importing and packaging reachable', async ({ page }) => {
   await installedFixture(page)
-  await page.route('**/market/download-preferences', (route) =>
-    route.fulfill({ json: DOWNLOAD_PREFERENCES })
-  )
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
   const more = page.getByTestId('plugin-list-more-actions')
@@ -222,14 +219,6 @@ appearanceTest('the head’s "more" keeps checking for updates, importing, the m
   await visibleMenu(page).locator('[data-action="checkUpdates"]').click()
   await expect(page.getByTestId('plugin-update-drawer')).toBeVisible()
   await page.locator('[data-drawer-close]:visible').click()
-
-  // The mirrors stay here until the settings take them: a drawer with the old panel.
-  await more.click()
-  await expect(visibleMenu(page).locator('[data-action="mirror"]')).toContainText('Temporary')
-  await visibleMenu(page).locator('[data-action="mirror"]').click()
-  await expect(page.locator('.mirror-source-panel')).toBeVisible()
-  await page.locator('.mirror-source-panel').getByRole('button', { name: 'Close' }).first().click()
-  await expect(page.locator('.mirror-source-panel')).toBeHidden()
 
   // Packaging is the developer center's page; the menu leads there.
   await more.click()

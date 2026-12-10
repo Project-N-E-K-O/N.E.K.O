@@ -76,19 +76,6 @@
       </div>
     </ConsoleDrawer>
 
-    <!-- The mirrors: here until the settings' advanced page takes them. -->
-    <el-drawer
-      :model-value="installedView.drawer === 'mirror'"
-      :with-header="false"
-      size="min(480px, calc(100vw - 48px))"
-      append-to-body
-      class="installed-panel-drawer"
-      data-testid="installed-mirror-drawer"
-      @update:model-value="!$event && (installedView.drawer = null)"
-    >
-      <GithubMirrorSourcePanel v-if="mirrorEverOpened" @close="installedView.drawer = null" />
-    </el-drawer>
-
     <PluginDangerConfirmDialog
       :visible="danger.visible"
       :loading="danger.loading"
@@ -118,7 +105,7 @@
  * The plugins that are installed. What each card offers: open it (the whole card), use it or not
  * (the switch, usePluginUseSwitch), and everything the old right-click menu had (its "more" button;
  * a right click opens the same menu). The head's "more" has checking for updates, importing,
- * refreshing and reloading everything, and two entries kept here for now (mirrors, packaging).
+ * refreshing and reloading everything, and one entry kept here for now (packaging).
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -128,7 +115,6 @@ import { usePluginStore } from '@/stores/plugin'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import { usePluginWorkbench, type PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
 import { usePluginListContextActions, type ResolvedPluginListAction } from '@/composables/usePluginListContextActions'
-import { deferredPanel } from '@/components/common/deferredPanel'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
@@ -145,8 +131,6 @@ import { isRequestTimeout } from '@/utils/request'
 import { resolveLocalizedText } from '@/utils/i18nLabel'
 import { openExternalUrl } from '@/utils/openExternal'
 import { isOpenUiNavigationAction } from '@/utils/pluginListActions'
-
-const GithubMirrorSourcePanel = deferredPanel(() => import('@/components/plugin/GithubMirrorSourcePanel.vue'))
 
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -294,16 +278,11 @@ async function confirmDanger() {
   }
 }
 
-// The mirrors' panel is loaded the first time it is opened, then kept.
-const mirrorEverOpened = ref(false)
+// Packaging is its own page (in the developer center); the menu entry and old links lead there.
 watch(() => installedView.drawer, (drawer) => {
-  if (drawer === 'mirror') {
-    mirrorEverOpened.value = true
-  } else if (drawer === 'packages') {
-    // Packaging is its own page (in the developer center); the menu entry and old links lead there.
-    installedView.drawer = null
-    void router.push('/packages')
-  }
+  if (drawer !== 'packages') return
+  installedView.drawer = null
+  void router.push('/packages')
 })
 
 // ── The tutorial of the overview page drives this page through events.
@@ -369,10 +348,4 @@ onBeforeUnmount(() => {
 .installed__source-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .installed__source-sep { color: var(--nk-ink-3); }
 .installed__source-num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; letter-spacing: 0; }
-</style>
-
-<style>
-/* A panel kept here for now sits on the drawer itself, not as a card on it. */
-.el-drawer.installed-panel-drawer .el-drawer__body { padding: 0; }
-.el-drawer.installed-panel-drawer .el-drawer__body > .nk-card { min-height: 100%; border-radius: 0; background: transparent; box-shadow: none; }
 </style>

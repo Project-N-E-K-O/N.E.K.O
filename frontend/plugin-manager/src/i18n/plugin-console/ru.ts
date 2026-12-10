@@ -13,7 +13,6 @@ const messages: PluginConsoleMessages = {
       importing: 'Импорт…',
       refresh: 'Обновить',
       reloadAll: 'Перезагрузить все',
-      mirror: 'Источники зеркал',
       packages: 'Упаковка плагинов',
       later: 'Временно',
     },

@@ -13,7 +13,6 @@ const messages: PluginConsoleMessages = {
       importing: '가져오는 중…',
       refresh: '새로고침',
       reloadAll: '모두 리로드',
-      mirror: '미러 소스',
       packages: '플러그인 패키징',
       later: '임시',
     },

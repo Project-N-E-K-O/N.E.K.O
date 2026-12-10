@@ -11,6 +11,7 @@
 import { computed, inject } from 'vue'
 import type { ComputedRef, InjectionKey } from 'vue'
 import type { LocationQuery, RouteMeta, RouteRecordNameGeneric } from 'vue-router'
+import { SETTINGS_ADVANCED_PATH, SETTINGS_PATH } from '@/components/settings/cards'
 
 export type SectionId = 'familiars' | 'plugins' | 'knowledge' | 'settings' | 'developer'
 export type NavIconName = 'cat' | 'puzzle' | 'book' | 'gear' | 'flask'
@@ -34,9 +35,8 @@ export interface ConsoleSection {
   guideId?: string
 }
 
-/** The runtime page's tabs that are settings, in the order shown. */
-export const SETTINGS_RUNTIME_TABS = ['builtin', 'permissions', 'roles', 'window', 'channels', 'places', 'settings'] as const
-/** The runtime page's tab that belongs to the familiars. The rest (the runtime itself, its plugins) are the developer center's. */
+/** The runtime page's tab that belongs to the familiars. The rest (the runtime itself, its plugins) are the developer
+ * center's; the ones that were settings are cards of the settings' pages now (components/settings/cards.ts). */
 export const FAMILIARS_RUNTIME_TAB = 'cron'
 
 const runtimeTab = (id: string) => `/familiars/runtime?tab=${id}`
@@ -64,10 +64,10 @@ export const SECTIONS: readonly ConsoleSection[] = [
     tabs: [{ id: 'knowledge', label: 'nav.knowledge', to: '/knowledge' }],
   },
   {
-    id: 'settings', label: 'nav.settings', icon: 'gear', to: runtimeTab(SETTINGS_RUNTIME_TABS[0]),
+    id: 'settings', label: 'nav.settings', icon: 'gear', to: SETTINGS_PATH,
     tabs: [
-      ...SETTINGS_RUNTIME_TABS.map((id) => ({ id, label: `power.runtime.tabs.${id}`, to: runtimeTab(id) })),
-      { id: 'mcp', label: 'power.nav.mcp', to: '/familiars/mcp' },
+      { id: 'common', label: 'console.settingsCommon', to: SETTINGS_PATH },
+      { id: 'advanced', label: 'console.settingsAdvanced', to: SETTINGS_ADVANCED_PATH },
     ],
   },
   {
@@ -94,11 +94,10 @@ const queryTab = (route: RouteLike) => {
 }
 
 export function placeOf(route: RouteLike): ConsolePlace {
-  // One page, three entries: its tabs are spread over the familiars, the settings and the developer center.
+  // One page, two entries: the schedule is the familiars', the rest the developer center's.
   if (route.name === 'FamiliarRuntime') {
     const tab = queryTab(route)
     if (tab === FAMILIARS_RUNTIME_TAB) return { section: 'familiars', tab }
-    if ((SETTINGS_RUNTIME_TABS as readonly string[]).includes(tab)) return { section: 'settings', tab }
     return { section: 'developer', tab: null }
   }
   const section = SECTIONS.find((entry) => entry.id === route.meta.section)

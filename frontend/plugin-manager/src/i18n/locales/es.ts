@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: '{count} instalados, {running} en ejecución, {failed} detenidos por un error',
     pluginsHaveUpdates: 'hay actualizaciones',
     knowledgeStatus: 'Lo que ella puede consultar mientras charla contigo',
+    settingsCommon: 'Habituales',
+    settingsAdvanced: 'Avanzados',
     settingsStatus: 'Cómo trabajan los familiares y los plugins',
     developerStatus: 'Páginas para crear plugins y averiguar problemas',
   },

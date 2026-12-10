@@ -16,7 +16,6 @@ const messages = {
       importing: 'Importing…',
       refresh: 'Refresh',
       reloadAll: 'Reload all',
-      mirror: 'Mirror sources',
       packages: 'Packaging',
       later: 'Temporary',
     },

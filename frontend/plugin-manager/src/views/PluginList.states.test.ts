@@ -212,7 +212,7 @@ describe('the Installed tab through its real store and search', () => {
   it('puts importing in the head’s "more" menu and disables it while an import runs', async () => {
     const { root } = await mount()
     expect([...root.querySelectorAll('[data-testid="installed-head-actions"] [data-command]')].map((item) => item.getAttribute('data-command')))
-      .toEqual(['checkUpdates', 'import', 'refresh', 'reloadAll', 'mirror', 'packages'])
+      .toEqual(['checkUpdates', 'import', 'refresh', 'reloadAll', 'packages'])
     const importItem = menuItem(root, 'import')
     expect(importItem.disabled).toBe(false)
     const importDialog = root.querySelector('[data-testid="import-dialog"]')!

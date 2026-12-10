@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
     pluginsHaveUpdates: '有插件可以更新',
     knowledgeStatus: '她聊天时能翻的资料',
+    settingsCommon: '常用',
+    settingsAdvanced: '进阶',
     settingsStatus: '使魔和插件怎么干活',
     developerStatus: '面向插件开发与问题诊断',
   },

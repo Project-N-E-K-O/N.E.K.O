@@ -15,6 +15,7 @@ import type { Board, BoardAsk, BoardCard, CommissionRow } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { askFacts, askLines, askSummary, besideHint, choiceLabel, isBeside } from '../ask'
 import FamiliarBoard from '../home/FamiliarBoard.vue'
+import { elSelect } from '@/components/console/elSelectTesting'
 import LandingCard from '../LandingCard.vue'
 import FamiliarColony from './FamiliarColony.vue'
 import { inTerritory } from './layout'
@@ -546,9 +547,10 @@ describe('what the user set about it', () => {
     }
     // What starting one without asking may come to is said beside it before it is chosen.
     expect(byTest('landing-beside-open-hint')?.className).toContain('warn')
-    await click(byTest('landing-beside-queue')?.querySelector('input'))
+    elSelect('[data-testid="landing-beside"]').choose('queue')
+    await flush()
     expect(api.setLanding).toHaveBeenCalledWith({ beside: 'queue' })
-    expect((byTest('landing-beside-queue')?.querySelector('input') as HTMLInputElement).checked).toBe(true)
+    expect(elSelect('[data-testid="landing-beside"]').value).toBe('queue')
   })
 
   it('is not offered by a service that has no such setting', async () => {

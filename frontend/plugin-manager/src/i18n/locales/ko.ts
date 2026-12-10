@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: '{count}개 설치됨, {running}개 실행 중, {failed}개 오류로 멈춤',
     pluginsHaveUpdates: '업데이트 있음',
     knowledgeStatus: '대화하면서 그녀가 찾아볼 수 있는 자료',
+    settingsCommon: '기본',
+    settingsAdvanced: '고급',
     settingsStatus: '사역마와 플러그인이 일하는 방식',
     developerStatus: '플러그인을 만들고 문제를 살펴보는 페이지',
   },

@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: 'Установлено: {count}, запущено: {running}, остановлено из-за ошибки: {failed}',
     pluginsHaveUpdates: 'есть обновления',
     knowledgeStatus: 'Материалы, которые она может посмотреть во время разговора',
+    settingsCommon: 'Основные',
+    settingsAdvanced: 'Дополнительно',
     settingsStatus: 'Как работают фамильяры и плагины',
     developerStatus: 'Страницы для создания плагинов и поиска проблем',
   },

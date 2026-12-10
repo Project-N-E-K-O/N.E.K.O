@@ -60,9 +60,8 @@ const items = computed<ActionMenuItem[]>(() => [
   { id: 'import', label: installedView.importing ? w('installed.menu.importing') : w('installed.menu.import'), icon: 'import', disabled: installedView.importing },
   { id: 'refresh', label: w('installed.menu.refresh'), icon: 'refresh', disabled: installedView.pending > 0 },
   { id: 'reloadAll', label: w('installed.menu.reloadAll'), icon: 'reloadAll', disabled: installedView.reloadingAll || !anyRunning.value },
-  // Until the settings and the developer center take them over: kept here so nothing is lost on the way.
-  { id: 'mirror', label: w('installed.menu.mirror'), icon: 'globe', note: w('installed.menu.later'), divided: true },
-  { id: 'packages', label: w('installed.menu.packages'), icon: 'box', note: w('installed.menu.later') },
+  // Until the developer center takes it over: kept here so nothing is lost on the way.
+  { id: 'packages', label: w('installed.menu.packages'), icon: 'box', note: w('installed.menu.later'), divided: true },
 ])
 
 function onSelect(id: string) {
@@ -80,7 +79,6 @@ function onSelect(id: string) {
     case 'reloadAll':
       void reloadAllPlugins(t)
       return
-    case 'mirror':
     case 'packages':
       installedView.drawer = id
       return

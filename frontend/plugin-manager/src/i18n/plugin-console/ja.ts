@@ -13,7 +13,6 @@ const messages: PluginConsoleMessages = {
       importing: 'インポート中…',
       refresh: '表示を更新',
       reloadAll: 'すべてリロード',
-      mirror: 'ミラーソース',
       packages: 'パッケージ作成',
       later: '暫定',
     },

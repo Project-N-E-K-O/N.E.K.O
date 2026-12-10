@@ -13,7 +13,6 @@ const messages: PluginConsoleMessages = {
       importing: '导入中…',
       refresh: '刷新',
       reloadAll: '重载全部',
-      mirror: '镜像源',
       packages: '插件打包',
       later: '临时入口',
     },

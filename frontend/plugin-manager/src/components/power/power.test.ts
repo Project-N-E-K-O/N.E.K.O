@@ -5,6 +5,7 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
+import settings from '@/i18n/settings-console/en-US'
 import type { PermissionsView, RuntimeView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
@@ -268,7 +269,8 @@ describe('the context tab', () => {
     api.getWindow.mockResolvedValue({ window: { ...modelWindow } })
     api.setWindow.mockResolvedValue({ window: { ...modelWindow, compact_at: 90000, compact_at_set: 90000 } })
     await mount(WindowTab)
-    expect((byTest('window-save') as HTMLButtonElement).disabled).toBe(true)
+    // Nothing to save is nothing to press.
+    expect(byTest('window-save')).toBeNull()
     await type('window-compact-at', '90000')
     await click(byTest('window-save'))
     // With the model the settings were read for: they are not to be written to another.
@@ -306,7 +308,7 @@ describe('the context tab', () => {
     api.getWindow.mockResolvedValue({ window: { ...modelWindow, idle_compact_after: 1441, idle_compact_after_set: 1441 } })
     api.setWindow.mockResolvedValue({ window: { ...modelWindow, idle_compact_after: 1441, idle_compact_after_set: 1441, compact_at: 90000, compact_at_set: 90000 } })
     await mount(WindowTab)
-    expect((byTest('window-save') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTest('window-save')).toBeNull()
     await type('window-compact-at', '90000')
     await click(byTest('window-save'))
     expect(api.setWindow).toHaveBeenCalledWith({ model_id: 'a1b2c3d4e5f60718', compact_at: 90000 })
@@ -482,7 +484,7 @@ describe('the folders tab', () => {
     })
 
     await mount(PlacesTab)
-    await click(byTest('storage-tab-transcripts'))
+    await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
     await click(byTest('storage-confirm-submit'))
     expect(api.cleanTranscripts).toHaveBeenCalledWith('outputs')
@@ -570,7 +572,7 @@ describe('the folders tab', () => {
     expect((byTest('policy-save') as HTMLButtonElement).disabled).toBe(false)
 
     // Refresh picks up another client's worktree_kept_days (30) while keeping local auto_clean_work_dirs=false.
-    await click(byTest('storage-tab-transcripts'))
+    await click(document.querySelector('.section-tabs [data-tab="transcripts"]'))
     await click(byTest('clean-output-caches'))
     await click(byTest('storage-confirm-submit'))
     expect(toggle.checked).toBe(false)
@@ -581,7 +583,7 @@ describe('the folders tab', () => {
     expect(api.setStorageSettings).toHaveBeenCalledWith({ auto_clean_work_dirs: false })
 
     // Merging a worktree whose backend returns kept_copies as a string renders backup path without throwing.
-    await click(byTest('storage-tab-worktrees'))
+    await click(document.querySelector('.section-tabs [data-tab="worktrees"]'))
     await click(byTest('worktree-land-wt-stale'))
     expect(byTest('storage-banner')?.textContent).toContain('C:/kept/backup')
   })
@@ -704,7 +706,7 @@ describe('the built-in abilities tab', () => {
     api.getSwitches.mockResolvedValueOnce(switches({ enabled: false, task_hud_visible: true }))
     api.getBrowser.mockResolvedValue(browser())
     const page = await mount(BuiltinTab)
-    expect(page.textContent).toContain(words.runtime.builtin.taskHudSwitch)
+    expect(page.textContent).toContain(settings.builtin.hud)
     const box = () => byTest('switch-task-hud')?.querySelector('input') as HTMLInputElement
     expect(box().checked).toBe(true)
     expect(box().disabled).toBe(false)

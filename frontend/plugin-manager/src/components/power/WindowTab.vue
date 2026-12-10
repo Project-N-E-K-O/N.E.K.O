@@ -1,10 +1,14 @@
 <template>
-  <div v-loading="loading && !loaded" class="window-tab">
+  <SettingCard
+    :id="cardElementId('context')"
+    v-loading="loading && !loaded"
+    :title="w('cards.context')"
+    :hint="window ? t('power.runtime.window.perModel', { model: window.model }) : ''"
+    class="window-tab"
+  >
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <el-empty v-if="loaded && !window" :description="t('power.runtime.noModel')" data-testid="window-no-model" />
-    <section v-if="window" class="panel">
-      <h2>{{ t('power.runtime.window.title') }}</h2>
-      <p class="muted">{{ t('power.runtime.window.perModel', { model: window.model }) }}</p>
+    <p v-if="loaded && !window && !error" class="say" data-testid="window-no-model">{{ t('power.runtime.noModel') }}</p>
+    <template v-if="window">
       <el-alert
         v-if="window.reminded"
         :title="t('power.runtime.window.reminded', { window: window.reminded.toLocaleString() })"
@@ -14,50 +18,43 @@
         class="block"
       />
 
-      <div class="row">
-        <div class="label">
-          {{ t('power.runtime.window.context') }}
-          <small>{{ t('power.runtime.window.contextHint') }} {{ t('power.runtime.window.default', { value: window.default.toLocaleString() }) }}</small>
-        </div>
-        <el-input-number v-model="form.context" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.default)" data-testid="window-context" />
-        <el-button size="small" :disabled="form.context === null" @click="form.context = null">{{ t('power.runtime.window.useDefault') }}</el-button>
-      </div>
+      <SettingRow
+        :name="t('power.runtime.window.context')"
+        :hint="t('power.runtime.window.default', { value: window.default.toLocaleString() })"
+        :more="t('power.runtime.window.contextHint')"
+        :more-label="w('more')"
+      >
+        <el-button v-if="form.context !== null" size="small" text :disabled="saving" @click="form.context = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+        <el-input-number v-model="form.context" class="number" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.default)" :aria-label="t('power.runtime.window.context')" data-testid="window-context" />
+        <span class="unit">token</span>
+      </SettingRow>
 
-      <div class="row">
-        <div class="label">
-          {{ t('power.runtime.window.compactAt') }}
-          <small>{{ t('power.runtime.window.compactAtHint') }}</small>
-        </div>
-        <el-input-number v-model="form.compactAt" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.compact_at)" data-testid="window-compact-at" />
-        <el-button size="small" :disabled="form.compactAt === null" @click="form.compactAt = null">{{ t('power.runtime.window.useDefault') }}</el-button>
-      </div>
+      <SettingRow :name="t('power.runtime.window.compactAt')" :hint="w('context.compactHint')">
+        <el-button v-if="form.compactAt !== null" size="small" text :disabled="saving" @click="form.compactAt = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+        <el-input-number v-model="form.compactAt" class="number" :min="1" :step="1000" :controls="false" :disabled="saving" :placeholder="String(window.compact_at)" :aria-label="t('power.runtime.window.compactAt')" data-testid="window-compact-at" />
+        <span class="unit">token</span>
+      </SettingRow>
 
-      <div class="row">
-        <div class="label">
-          {{ t('power.runtime.window.idle') }}
-          <small>{{ t('power.runtime.window.idleHint') }}</small>
-        </div>
+      <SettingRow :name="t('power.runtime.window.idle')" :hint="w('context.idleHint')" :more="t('power.runtime.window.idleHint')" :more-label="w('more')">
         <el-switch v-model="form.idleOn" :aria-label="t('power.runtime.window.idle')" data-testid="window-idle-on" />
+      </SettingRow>
+
+      <div class="sub" :class="{ 'sub--off': !form.idleOn }">
+        <SettingRow compact :name="t('power.runtime.window.idleAfter')" :hint="w('context.idleAfterHint')">
+          <el-button v-if="form.idleAmount !== null && form.idleOn" size="small" text :disabled="saving" @click="form.idleAmount = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+          <el-input-number v-model="form.idleAmount" class="number number--short" :min="0" :controls="false" :disabled="!form.idleOn || saving" :placeholder="String(idleDefault.amount)" :aria-label="t('power.runtime.window.idleAfter')" data-testid="window-idle" />
+          <el-select v-model="form.idleUnit" class="unit-pick" :disabled="!form.idleOn" :aria-label="t('power.runtime.window.idleAfter')">
+            <el-option v-for="unit in units" :key="unit" :value="unit" :label="t(`power.runtime.window.units.${unit}`)" />
+          </el-select>
+        </SettingRow>
       </div>
 
-      <div class="row" :class="{ off: !form.idleOn }">
-        <div class="label">
-          {{ t('power.runtime.window.idleAfter') }}
-          <small>{{ t('power.runtime.window.idleAfterHint') }}</small>
-        </div>
-        <el-input-number v-model="form.idleAmount" :min="0" :controls="false" :disabled="!form.idleOn || saving" :placeholder="String(idleDefault.amount)" data-testid="window-idle" />
-        <el-select v-model="form.idleUnit" class="unit" :disabled="!form.idleOn" :aria-label="t('power.runtime.window.idleAfter')">
-          <el-option v-for="unit in units" :key="unit" :value="unit" :label="t(`power.runtime.window.units.${unit}`)" />
-        </el-select>
-        <el-button size="small" :disabled="form.idleAmount === null || !form.idleOn" @click="form.idleAmount = null">{{ t('power.runtime.window.useDefault') }}</el-button>
+      <div v-if="dirty || saving || saved" class="end">
+        <el-button type="primary" size="small" :loading="saving" :disabled="!dirty" data-testid="window-save" @click="save">{{ t('power.runtime.window.save') }}</el-button>
+        <span v-if="saved && !dirty" class="say" role="status">{{ t('power.runtime.window.saved') }}</span>
       </div>
-
-      <div class="actions">
-        <el-button type="primary" :loading="saving" :disabled="!dirty" data-testid="window-save" @click="save">{{ t('power.runtime.window.save') }}</el-button>
-        <span v-if="saved" class="muted" role="status">{{ t('power.runtime.window.saved') }}</span>
-      </div>
-    </section>
-  </div>
+    </template>
+  </SettingCard>
 </template>
 
 <script setup lang="ts">
@@ -65,10 +62,15 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { consoleErrorCode, getWindow, setWindow } from '@/api/console'
 import type { ModelWindow, WindowChanges } from '@/api/console'
+import SettingCard from '@/components/console/SettingCard.vue'
+import SettingRow from '@/components/console/SettingRow.vue'
+import { cardElementId } from '@/components/settings/cards'
+import { useSettingsWords } from '@/components/settings/words'
 import { describeConsoleError, joinIdle, splitIdle } from './powerFormat'
 import type { IdleUnit } from './powerFormat'
 
 const { t, te } = useI18n()
+const { w } = useSettingsWords()
 const units: IdleUnit[] = ['minutes', 'hours', 'days']
 const window = ref<ModelWindow | null>(null)
 const loaded = ref(false)
@@ -157,14 +159,13 @@ defineExpose({ load })
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.panel h2 { margin: 0 0 6px; font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; }
-.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 0; border-top: 1px solid var(--nk-card-edge); }
-.label { flex: 1 1 320px; min-width: 0; line-height: 1.5; }
-.label small { display: block; color: var(--nk-ink-2); line-height: 1.6; margin-top: 2px; }
-.unit { width: 110px; }
-.row.off .label { opacity: 0.6; }
-.actions { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--nk-card-edge); }
-.block { margin: 12px 0; }
+.block { margin: 8px 0; }
+.say { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.number { width: 132px; }
+.number--short { width: 84px; }
+.unit { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.unit-pick { width: 104px; }
+.sub { margin: 0 0 var(--nk-s-3) var(--nk-s-6); padding-inline-start: var(--nk-s-5); box-shadow: inset 1.5px 0 0 var(--nk-line); }
+.sub--off { opacity: .6; }
+.end { display: flex; align-items: center; gap: var(--nk-s-3); padding: var(--nk-s-3) 0 4px; border-top: 1px solid var(--nk-line); }
 </style>

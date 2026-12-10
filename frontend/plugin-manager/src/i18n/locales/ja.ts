@@ -90,6 +90,8 @@ export default {
     pluginsStatusFailed: '{count} 個インストール済み、{running} 個が実行中、{failed} 個がエラーで停止',
     pluginsHaveUpdates: '更新があります',
     knowledgeStatus: '会話中に彼女が調べられる資料',
+    settingsCommon: 'よく使う設定',
+    settingsAdvanced: '詳細設定',
     settingsStatus: '使い魔とプラグインの働き方',
     developerStatus: 'プラグイン作りと問題の調査に使うページ',
   },
