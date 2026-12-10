@@ -128,18 +128,27 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
     # Excess/invalid rows retain metadata-only fallback. Bound the sum of all
     # request reservations, including failed/ambiguous requests and wire splits.
     selected, attachment_left = [], settings.PLATFORM_INPUT_MAX_ATTACHMENTS
-    # Recent messages (including the triggering mention) get first choice;
-    # restore chronological order before resolving and rendering the selection.
-    for item in reversed(batch):
+    # Processable mentioned rows win over later unsupported attachments. Keep
+    # whole rows so durable transcript indexes retain their original meaning.
+    def priority(index):
+        item = batch[index]
+        supported = any(a.get("type", "file") != "video"
+                        and (allow_images or a.get("type") != "image")
+                        for a in (item.get("content") or {}).get("attachments", []))
+        return supported, supported and bool(item.get("mentioned")), index
+
+    selected_indexes = []
+    for index in sorted(range(len(batch)), key=priority, reverse=True):
+        item = batch[index]
         content = item.get("content") or {}
         count = len(content.get("attachments") or [])
         if not count or count > attachment_left:
             continue
         if len(json.dumps([content], ensure_ascii=False)) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             continue
-        selected.append(item)
+        selected_indexes.append(index)
         attachment_left -= count
-    selected.reverse()
+    selected = [batch[index] for index in sorted(selected_indexes)]
     chunks = list(_media_chunks(selected))
     total = sum(len(content.get("attachments") or []) for chunk in chunks for _, content in chunk)
     byte_left, text_left = settings.PLATFORM_MEDIA_BATCH_BYTES, settings.PLATFORM_MEDIA_TEXT_CHARS
@@ -151,85 +160,85 @@ async def resolve_batch_media(*, character, batch, allow_images=True, before_req
         proof = instance_access.internal_service_proof(
             key, "POST", "/internal/platform/media", port=MAIN_SERVER_PORT,
         )
-        guidance_added = False
-        for chunk in chunks:
-            contents = [content for _, content in chunk]
-            if not any(c.get("attachments") for c in contents):
-                continue
-            # Signing and previous chunks can suspend after Host admission.
-            # Revalidate immediately before each request, not before key loading.
-            if before_request is not None and not await before_request():
-                return None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            count = sum(len(c.get("attachments") or []) for c in contents)
-            byte_budget, text_budget = byte_left * count // total, text_left * count // total
-            byte_left -= byte_budget
-            text_left -= text_budget
-            total -= count
-            try:
-                # A single total deadline bounds all requests, including clients
-                # whose per-phase HTTP timeout would otherwise reset per chunk.
-                async with asyncio.timeout(remaining):
-                    response = await get_internal_http_client().post(
-                        f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/media",
-                        json={"character": character, "contents": contents, "allow_images": allow_images,
-                              "image_offset": len(images), "byte_budget": byte_budget, "text_budget": text_budget},
-                        headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=remaining,
-                    )
-                response.raise_for_status()
-                result = response.json()
-                texts, chunk_images = result["media_texts"], result["images"]
-                if (not isinstance(texts, list) or len(texts) != len(chunk)
-                        or not all(isinstance(t, str) for t in texts)
-                        or not isinstance(chunk_images, list)
-                        or len(images) + len(chunk_images) > settings.PLATFORM_MEDIA_MAX_IMAGES):
-                    raise ValueError("invalid_media_result")
-                speech = result.get("transcripts")
-                if speech is not None and (not isinstance(speech, list) or len(speech) != len(chunk) or not all(
-                    isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
-                )):
-                    raise ValueError("invalid_media_speech")
-                transcriptions = result.get("transcriptions")
-                if transcriptions is not None and (
-                    not isinstance(transcriptions, list) or len(transcriptions) != len(chunk)
-                    or any(not isinstance(mapping, dict) or any(
-                        not isinstance(key, str) or not key.isascii() or not key.isdigit()
-                        or str(int(key)) != key or int(key) >= len(content.get("attachments") or [])
-                        or content["attachments"][int(key)].get("type") != "audio"
-                        or not isinstance(words, str) or not words.strip()
-                        for key, words in mapping.items())
-                        for mapping, (_, content) in zip(transcriptions, chunk))
-                ):
-                    raise ValueError("invalid_media_transcriptions")
-                image_counts = result.get("image_counts")
-                if image_counts is not None and (
-                    not isinstance(image_counts, list) or len(image_counts) != len(chunk)
-                    or any(type(n) is not int or n < 0 for n in image_counts)
-                    or sum(image_counts) != len(chunk_images)
-                ):
-                    raise ValueError("invalid_media_image_counts")
-                guidance = str(result.get("guidance") or "")
-                for index, ((item, _), text) in enumerate(zip(chunk, texts)):
-                    # Enrich copies only: accepted content/IDs remain immutable.
-                    item["media_text"] = (guidance + "\n" if not guidance_added else "") + text
-                    guidance_added = True
-                    if image_counts is not None:
-                        item["media_image_count"] = image_counts[index]
-                    elif chunk_images:
-                        # A legacy successful response with images has unknown
-                        # ownership; do not misrepresent those rows as zero.
-                        item.pop("media_image_count", None)
-                    if speech is not None:
-                        item["speech"] = speech[index]
-                    if transcriptions is not None:
-                        item["transcriptions"] = {**transcriptions[index], **item.get("transcriptions", {})}
-                images.extend(chunk_images)
-            except Exception:
-                # A failed chunk cannot erase successful earlier evidence/images
-                # or suppress speech in a later chunk. Unread rows keep fallback.
-                continue
     except Exception:
-        pass  # Signing failed before any request; keep metadata-only input.
+        return images  # Signing failed before any request; keep metadata-only input.
+    guidance_added = False
+    for chunk in chunks:
+        contents = [content for _, content in chunk]
+        if not any(c.get("attachments") for c in contents):
+            continue
+        # Signing and previous chunks can suspend after Host admission.
+        # Revalidate immediately before each request, not before key loading.
+        if before_request is not None and not await before_request():
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        count = sum(len(c.get("attachments") or []) for c in contents)
+        byte_budget, text_budget = byte_left * count // total, text_left * count // total
+        byte_left -= byte_budget
+        text_left -= text_budget
+        total -= count
+        try:
+            # A single total deadline bounds all requests, including clients
+            # whose per-phase HTTP timeout would otherwise reset per chunk.
+            async with asyncio.timeout(remaining):
+                response = await get_internal_http_client().post(
+                    f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/media",
+                    json={"character": character, "contents": contents, "allow_images": allow_images,
+                          "image_offset": len(images), "byte_budget": byte_budget, "text_budget": text_budget},
+                    headers={instance_access.INTERNAL_SERVICE_HEADER: proof}, timeout=remaining,
+                )
+            response.raise_for_status()
+            result = response.json()
+            texts, chunk_images = result["media_texts"], result["images"]
+            if (not isinstance(texts, list) or len(texts) != len(chunk)
+                    or not all(isinstance(t, str) for t in texts)
+                    or not isinstance(chunk_images, list)
+                    or len(images) + len(chunk_images) > settings.PLATFORM_MEDIA_MAX_IMAGES):
+                raise ValueError("invalid_media_result")
+            speech = result.get("transcripts")
+            if speech is not None and (not isinstance(speech, list) or len(speech) != len(chunk) or not all(
+                isinstance(words, list) and all(isinstance(word, str) for word in words) for words in speech
+            )):
+                raise ValueError("invalid_media_speech")
+            transcriptions = result.get("transcriptions")
+            if transcriptions is not None and (
+                not isinstance(transcriptions, list) or len(transcriptions) != len(chunk)
+                or any(not isinstance(mapping, dict) or any(
+                    not isinstance(key, str) or not key.isascii() or not key.isdigit()
+                    or str(int(key)) != key or int(key) >= len(content.get("attachments") or [])
+                    or content["attachments"][int(key)].get("type") != "audio"
+                    or not isinstance(words, str) or not words.strip()
+                    for key, words in mapping.items())
+                    for mapping, (_, content) in zip(transcriptions, chunk))
+            ):
+                raise ValueError("invalid_media_transcriptions")
+            image_counts = result.get("image_counts")
+            if image_counts is not None and (
+                not isinstance(image_counts, list) or len(image_counts) != len(chunk)
+                or any(type(n) is not int or n < 0 for n in image_counts)
+                or sum(image_counts) != len(chunk_images)
+            ):
+                raise ValueError("invalid_media_image_counts")
+            guidance = str(result.get("guidance") or "")
+            for index, ((item, _), text) in enumerate(zip(chunk, texts)):
+                # Enrich copies only: accepted content/IDs remain immutable.
+                item["media_text"] = (guidance + "\n" if not guidance_added else "") + text
+                guidance_added = True
+                if image_counts is not None:
+                    item["media_image_count"] = image_counts[index]
+                elif chunk_images:
+                    # A legacy successful response with images has unknown
+                    # ownership; do not misrepresent those rows as zero.
+                    item.pop("media_image_count", None)
+                if speech is not None:
+                    item["speech"] = speech[index]
+                if transcriptions is not None:
+                    item["transcriptions"] = {**transcriptions[index], **item.get("transcriptions", {})}
+            images.extend(chunk_images)
+        except Exception:
+            # A failed chunk cannot erase successful earlier evidence/images
+            # or suppress speech in a later chunk. Unread rows keep fallback.
+            continue
     return images

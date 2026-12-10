@@ -993,7 +993,7 @@ async def test_disable_reenable_revokes_inflight_retry_but_keeps_success_ack(ing
 
 
 @pytest.mark.parametrize("stage", ["authorization", "signing", "policy"])
-@pytest.mark.parametrize("change", ["deny", "require_approval", "disabled"])
+@pytest.mark.parametrize("change", ["deny", "require_approval", "disabled", "revoked", "rebound", "binding_disabled"])
 async def test_media_post_rechecks_controls_after_final_wait(ingress, monkeypatch, stage, change):
     import asyncio
     import threading
@@ -1006,9 +1006,17 @@ async def test_media_post_rechecks_controls_after_final_wait(ingress, monkeypatc
                                     authorized=True, lanlan_name="Cat")
     await send(attachments=[{"type": "audio", "url": "https://cdn.example/voice.wav"}])
     slug = (await _latest_item(host, bridge))["channel_slug"]
+    signed, changed = threading.Event(), []
     async def change_control():
+        changed.append(stage)
         if change == "disabled":
             bridge._enabled = lambda: False
+        elif change in {"revoked", "rebound"}:
+            await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                authorized=change != "revoked", lanlan_name="Other" if change == "rebound" else "Cat")
+        elif change == "binding_disabled":
+            await host.ledger.run(lambda c: c.execute(
+                "UPDATE plugin_platform_bindings SET enabled = 0 WHERE plugin_id = ?", (source.binding_id,)))
         else:
             await host.governance.upsert_policy(scope_kind="channel", scope_value=slug,
                 action_pattern="dialogue_turn", mode=change, created_by="desktop_ui")
@@ -1016,24 +1024,27 @@ async def test_media_post_rechecks_controls_after_final_wait(ingress, monkeypatc
         original = bridge._check_authorization_with_retry
         async def authorize(**kwargs):
             result = await original(**kwargs)
-            await change_control()
+            if signed.is_set():
+                await change_control()
             return result
         monkeypatch.setattr(bridge, "_check_authorization_with_retry", authorize)
     elif stage == "policy":
         original = bridge._build_turn_policy
         async def policy(plan):
             result = await original(plan)
-            await change_control()
+            if signed.is_set():
+                await change_control()
             return result
         monkeypatch.setattr(bridge, "_build_turn_policy", policy)
     entered, release = asyncio.Event(), threading.Event()
-    if stage == "signing":
-        loop = asyncio.get_running_loop()
-        def key():
+    loop = asyncio.get_running_loop()
+    def key():
+        signed.set()
+        if stage == "signing":
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5), "signing barrier not released"
-            return "test-key"
-        monkeypatch.setattr(platform_core_client.instance_access, "instance_key", key)
+        return "test-key"
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", key)
     post = AsyncMock()
     monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     task = asyncio.create_task(_dispatch_stored(bridge, monkeypatch))
@@ -1048,8 +1059,44 @@ async def test_media_post_rechecks_controls_after_final_wait(ingress, monkeypatc
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    assert signed.is_set() and changed == [stage]
     post.assert_not_awaited()
     assert not bridge._channels.calls
     row = await state_by_external(host.ledger, "m1")
     assert row["status"] == ("awaiting_approval" if change == "require_approval" else "done")
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM budget_usage_ledger").fetchone()[0]) == 0
+
+
+@pytest.mark.parametrize("stage", ["authorization", "policy"])
+async def test_post_gate_database_error_retries_claim_without_consuming_voice(ingress, monkeypatch, stage):
+    import sqlite3
+    import threading
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    bridge._governance = host.governance
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await send(attachments=[{"type": "audio", "url": "https://cdn.example/voice.wav"}])
+    signed, errors = threading.Event(), []
+    def key():
+        signed.set()
+        return "test-key"
+    monkeypatch.setattr(platform_core_client.instance_access, "instance_key", key)
+    name = "_check_authorization_with_retry" if stage == "authorization" else "_admit_media_policy"
+    original = getattr(bridge, name)
+    async def check(*args, **kwargs):
+        if signed.is_set():
+            errors.append(stage)
+            raise sqlite3.OperationalError("test database unavailable")
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(bridge, name, check)
+    post = AsyncMock()
+    monkeypatch.setattr(platform_core_client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    await _dispatch_stored(bridge, monkeypatch)
+    assert signed.is_set() and errors == [stage]
+    post.assert_not_awaited()
+    assert not bridge._channels.calls
+    assert (await state_by_external(host.ledger, "m1"))["status"] == "pending"
     assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM budget_usage_ledger").fetchone()[0]) == 0

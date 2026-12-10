@@ -88,7 +88,7 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
     connect.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded", "http404"])
+@pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "declared_batch_large", "stream_large", "encoded", "http404"])
 @pytest.mark.parametrize("limit", [2, 8])
 async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
     import aiohttp
@@ -101,7 +101,7 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
         status = 302 if case == "redirect_private" else 404 if case == "http404" else 200
         headers = ({"Location": "http://127.0.0.1/secret"} if case == "redirect_private"
                    else {"Content-Encoding": "gzip"} if case == "encoded" else {})
-        content_length = 999 if case == "declared_large" else None
+        content_length = 999 if case == "declared_large" else 4 if case == "declared_batch_large" else None
         @property
         def content(self):
             return self
@@ -132,12 +132,16 @@ async def test_pinned_public_download_and_limits(monkeypatch, case, limit):
 
     monkeypatch.setattr(aiohttp, "ClientSession", Session)
     monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_BYTES", 8)
-    if case == "ok" and limit >= 4:
+    if case in {"ok", "declared_batch_large"} and limit >= 4:
         assert await media.download_media("https://cdn.example/image", max_bytes=limit) == b"1234"
     else:
         with pytest.raises(media.MediaError) as exc:
             await media.download_media("https://cdn.example/image", max_bytes=limit)
-        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "encoded"})
+        assert isinstance(exc.value, media.MediaNotReadError) is (case in {"http404", "declared_large", "declared_batch_large", "encoded"})
+        if case == "declared_large" or (case == "stream_large" and limit == 8):
+            assert str(exc.value) == "media_too_large"
+        elif case in {"ok", "declared_batch_large", "stream_large"}:
+            assert str(exc.value) == "media_batch_too_large"
     assert len(seen) == 1  # No private redirect request, no second DNS lookup.
     lookup.assert_awaited_once()
 
@@ -562,3 +566,49 @@ async def test_transient_reservation_can_release_budget_for_skipped_attachment()
     second = await resolver.resolve("cat", contents, byte_budget=100)
     assert attempts == ["one", "one", "two"]
     assert second["media_texts"][0].count('"text": "ok"') == 2
+
+
+@pytest.mark.parametrize("body_read", [False, True])
+async def test_reduced_batch_allowance_failure_recovers_without_refunding_unknown_read(monkeypatch, body_read):
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_BYTES", 8)
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_BATCH_BYTES", 16)
+    attempts = []
+    async def download(url, *, max_bytes):
+        attempts.append((url, max_bytes))
+        if url == "A" and sum(u == "A" for u, _ in attempts) == 1:
+            raise media.MediaError("media_read_failed")
+        data = {"A": b"a", "B": b"b" * 7, "C": b"c" * 2}[url]
+        if len(data) > max_bytes:
+            error = media.MediaError if body_read else media.MediaNotReadError
+            raise error("media_batch_too_large")
+        return data
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "file", "name": "x.txt", "url": u} for u in "ABC"]}]
+    first = await resolver.resolve("cat", contents)
+    assert attempts == [("A", 8), ("B", 8), ("C", 1)]
+    assert '"reason": "media_batch_too_large"' in first["media_texts"][0]
+    second = await resolver.resolve("cat", contents)
+    assert attempts == [("A", 8), ("B", 8), ("C", 1), ("A", 8), ("C", 8)]
+    assert second["media_texts"][0].count('"body_status": "extracted"') == 3
+    task = next(iter(resolver.entries.values()))[0]
+    assert await resolver.resolve("cat", contents) == second
+    assert next(iter(resolver.entries.values()))[0] is task
+
+
+async def test_verified_cache_speech_survives_another_rows_partial_retry():
+    attempts = []
+    async def download(url, **kwargs):
+        attempts.append(url)
+        assert url == "later", "verified voice must never be redownloaded"
+        if len(attempts) == 1:
+            raise media.MediaNotReadError("media_http_error")
+        return wav()
+    transcribe = AsyncMock(return_value="later words")
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    contents = [{"attachments": [{"type": "audio", "url": u} for u in ["verified", "later"]]}]
+    first = await resolver.resolve("cat", contents, verified_transcriptions=[{"0": "saved words"}])
+    assert first["transcriptions"] == [{"0": "saved words"}]
+    second = await resolver.resolve("cat", contents)
+    assert second["transcriptions"] == [{"0": "saved words", "1": "later words"}]
+    assert second["transcripts"] == [["saved words", "later words"]]
+    assert attempts == ["later", "later"] and transcribe.await_count == 1

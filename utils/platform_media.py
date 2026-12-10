@@ -67,7 +67,9 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                         raise MediaNotReadError("media_encoded_response")
                     if (response.content_length is not None
                             and response.content_length > limit):
-                        raise MediaNotReadError("media_too_large")
+                        reason = ("media_too_large" if response.content_length > settings.PLATFORM_MEDIA_MAX_BYTES
+                                  else "media_batch_too_large")
+                        raise MediaNotReadError(reason)
                     data = bytearray()
                     while True:
                         # At most one overflow-probe byte, not another full chunk.
@@ -75,7 +77,8 @@ async def download_media(url: str, *, max_bytes: int | None = None) -> bytes:
                         if not chunk:
                             break
                         if len(data) + len(chunk) > limit:
-                            raise MediaError("media_too_large")
+                            raise MediaError("media_too_large" if limit == settings.PLATFORM_MEDIA_MAX_BYTES
+                                             else "media_batch_too_large")
                         data.extend(chunk)
                     if not data:
                         raise MediaError("media_empty")
@@ -276,7 +279,8 @@ class PlatformMediaResolver:
                 del self.entries[old]
             task = asyncio.create_task(self._resolve(
                 character, contents, allow_images=allow_images, image_offset=image_offset,
-                byte_budget=byte_budget, text_budget=text_budget, reusable=previous.reusable if previous else {}))
+                byte_budget=byte_budget, text_budget=text_budget, reusable=previous.reusable if previous else {},
+                verified_transcriptions=verified_transcriptions))
             task.add_done_callback(_observe_task)
             self.entries[key] = (task, now)
         else:
@@ -302,13 +306,29 @@ class PlatformMediaResolver:
         task.add_done_callback(_observe_task)
         return await asyncio.shield(task)
 
-    async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable):
+    async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable,
+                       verified_transcriptions=None):
         async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
             await self.slots.acquire()
         try:
-            return await self._extract(
+            extraction = await self._extract(
                 character, contents, allow_images=allow_images, image_offset=image_offset,
                 byte_budget=byte_budget, text_budget=text_budget, reusable=reusable)
+            # Verified Host speech is reusable ASR, not platform-supplied text.
+            # Keep its provenance in the shared result so another inbound row
+            # with the same attachments also persists the words it consumes.
+            if verified_transcriptions:
+                for content_index, (recognized, stored) in enumerate(zip(
+                        extraction.output["transcriptions"], verified_transcriptions)):
+                    recognized.update(stored)
+                    for index, speech in stored.items():
+                        cached = extraction.reusable.get((content_index, int(index)))
+                        if cached is not None and cached["item"]["body_status"] == "platform_transcript":
+                            # A later retry may omit the overlay. Preserve verified
+                            # ASR provenance in reusable successes as well as output.
+                            cached["item"]["body_status"] = "transcribed"
+                            cached["transcript"] = speech
+            return extraction
         finally:
             self.slots.release()
 

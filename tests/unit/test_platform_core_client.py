@@ -492,3 +492,40 @@ async def test_scoped_media_rechecks_before_each_chunk_after_signing(monkeypatch
     assert await bridge.resolve_batch_media(character="cat", batch=batch, before_request=check) is None
     assert check.await_count == 2
     post.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failed_check", [0, 1])
+async def test_media_gate_exceptions_escape_signing_and_http_fallback(monkeypatch, failed_check):
+    import sqlite3
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    post = AsyncMock(return_value=httpx.Response(200, json={"media_texts": ["read"], "images": []},
+                                                request=httpx.Request("POST", "http://local")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    check = AsyncMock(side_effect=[True] * failed_check + [sqlite3.OperationalError("unavailable")])
+    rows = [{"content": {"attachments": [{"type": "audio", "url": "voice"}]}} for _ in range(2)]
+    with pytest.raises(sqlite3.OperationalError):
+        await bridge.resolve_batch_media(character="cat", batch=rows, before_request=check)
+    assert check.await_count == failed_check + 1 and post.await_count == failed_check
+
+
+@pytest.mark.parametrize("later_kind", ["video", "audio"])
+async def test_mentioned_voice_precedes_later_full_attachment_row(monkeypatch, later_kind):
+    from config import nekopower_settings as settings
+    from nekopower.host.platform_input import render_content
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    post = AsyncMock(return_value=httpx.Response(200, json={"media_texts": ["voice evidence"], "images": [],
+        "transcripts": [["heard the mention"]], "transcriptions": [{"0": "heard the mention"}]},
+        request=httpx.Request("POST", "http://local")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    rows = [{"mentioned": True, "content": {"attachments": [{"type": "audio", "url": "voice"}]}},
+            {"mentioned": False, "content": {"attachments": [{"type": later_kind}] * 8}}]
+    assert await bridge.resolve_batch_media(character="cat", batch=rows) == []
+    post.assert_awaited_once()
+    payload = post.await_args.kwargs["json"]
+    assert payload["contents"] == [rows[0]["content"]]
+    assert sum(len(c["attachments"]) for c in payload["contents"]) <= settings.PLATFORM_INPUT_MAX_ATTACHMENTS
+    assert rows[0]["speech"] == ["heard the mention"]
+    assert "media_text" not in rows[1]
+    assert '"body_status": "not_read"' in render_content("", rows[1]["content"])

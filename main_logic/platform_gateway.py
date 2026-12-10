@@ -167,6 +167,12 @@ class OwnerDialogueGateway:
                                          if any(request.stored_transcriptions) else {})
                         media = await self.resolve_media(request.character, request.contents, **media_options)
                         recognized = media.get("transcriptions", [])
+                        if request.stored_transcriptions and len(recognized) == len(request.stored_transcriptions):
+                            # These positions were verified/persisted for this row
+                            # above. Other cache consumers still write their own row.
+                            recognized = [{index: words for index, words in current.items()
+                                           if stored.get(index) != words}
+                                          for current, stored in zip(recognized, request.stored_transcriptions)]
                         # Write successful ASR before input rejection or Core can
                         # start. A failed write is retryable, never metadata fallback.
                         if any(recognized) and self.persist_speech is not None:

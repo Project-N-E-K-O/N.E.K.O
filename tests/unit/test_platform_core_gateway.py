@@ -1396,3 +1396,36 @@ async def test_busy_retry_with_durable_speech_reuses_original_image_identity():
     assert contents == original and transcribe.await_count == 2
     assert await gateway.submit(retry) == second
     assert attempts == ["picture", "first", "later", "later"]
+
+
+async def test_shared_cache_seeded_by_verified_speech_persists_each_inbound_row():
+    import copy
+    from utils import platform_media as media
+    from tests.unit.test_platform_media_understanding import wav
+    manager = Manager()
+    stored = {1: {}, 2: {}}
+    contents = [{"text": "voice", "attachments": [{"type": "audio", "url": "same-voice"}]}]
+    original = copy.deepcopy(contents)
+    async def persist(req, words):
+        stored[req.message_ids[0]].update(words[0])
+        if req.message_ids[0] == 1 and not req.stored_transcriptions:
+            manager.input_mode = "audio"
+        return True
+    download = AsyncMock(return_value=wav())
+    transcribe = AsyncMock(return_value="remember these words")
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve, persist_speech=persist)
+    first = request(contents=contents, message_ids=[1])
+    assert (await gateway.submit(first))["reason"] == "session_busy"
+    assert stored[1] == {"0": "remember these words"}
+    # Simulate expiration, then repopulate the shared cache from Host-verified ASR.
+    resolver.entries.clear()
+    manager.input_mode = "text"
+    assert (await gateway.submit(replace(first, stored_transcriptions=[dict(stored[1])])))["ok"]
+    cached_task = next(iter(resolver.entries.values()))[0]
+    second = replace(first, request_id="event2", message_ids=[2])
+    assert (await gateway.submit(second))["ok"]
+    assert next(iter(resolver.entries.values()))[0] is cached_task
+    assert stored[2] == stored[1] and "remember these words" in manager.history[-1]
+    assert download.await_count == transcribe.await_count == 1 and contents == original

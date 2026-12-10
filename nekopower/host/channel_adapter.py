@@ -4797,6 +4797,9 @@ class ExternalChannelAdapter:
 
         def work(conn: sqlite3.Connection) -> tuple[str, Any, float]:
             self._require_lease_conn(conn, claim)
+            if policy_only and not self._media_channel_authorized_conn(conn, plan):
+                self._close_claim_conn(conn, claim, status=STATUS_DONE, outcome=OUTCOME_UNAUTHORIZED, plan=plan)
+                return "closed", None, self._clock()
             res, tx_now = governance.evaluate_action_conn(
                 conn,
                 action_kind=action_kind,
@@ -4844,7 +4847,7 @@ class ExternalChannelAdapter:
             return "allowed", res, tx_now
 
         verdict, res, tx_now = await self._ledger.run(work)
-        if verdict == "closed" and res.decision in ("budget_exceeded", "deny"):
+        if verdict == "closed" and res is not None and res.decision in ("budget_exceeded", "deny"):
             logger.info(
                 "[Messenger] %s blocked for %s by governance (%s: %s)",
                 action_kind,
@@ -4852,7 +4855,7 @@ class ExternalChannelAdapter:
                 res.decision,
                 res.reason,
             )
-        if verdict == "closed" and res.decision == "budget_exceeded":
+        if verdict == "closed" and res is not None and res.decision == "budget_exceeded":
             await self._request_host_budget_raise(plan, res, proposed_usage)
         if verdict == "allowed" and res.notify and not policy_only:
             await governance.notify_allow_and_notify(
@@ -5269,10 +5272,27 @@ class ExternalChannelAdapter:
         )
         return turn
 
+    def _media_channel_authorized_conn(self, conn: sqlite3.Connection, plan: _TurnPlan) -> bool:
+        """Read binding, channel consent and character in the admission snapshot."""
+        row = conn.execute(
+            "SELECT p.chat_type, p.authorized, p.lanlan_name "
+            "FROM plugin_platform_bindings b JOIN channel_policies p ON p.platform = b.platform "
+            "WHERE b.plugin_id = ? AND b.platform = ? AND b.enabled = 1 AND p.external_chat_id = ?",
+            (plan.plugin_id, plan.platform, plan.external_chat_id),
+        ).fetchone()
+        return (row is not None and row["chat_type"] == plan.chat_type and bool(row["authorized"])
+                and (not row["lanlan_name"] or row["lanlan_name"] == plan.lanlan_name))
+
     async def _admit_media_policy(self, plan: _TurnPlan) -> bool:
         """Check dialogue consent before media I/O, without reserving the unsplit turn."""
         if self._governance is None:
-            return True
+            def work(conn):
+                self._require_lease_conn(conn, plan.claim)
+                if self._media_channel_authorized_conn(conn, plan):
+                    return True
+                self._close_claim_conn(conn, plan.claim, status=STATUS_DONE, outcome=OUTCOME_UNAUTHORIZED, plan=plan)
+                return False
+            return await self._ledger.run(work)
         non_wake = [it for it in plan.claim.items if not it.get("is_system_wake")]
         verdict, res = await self._admit_stage(
             plan, action_kind="dialogue_turn", trust_tier=plan.trust_tier,
