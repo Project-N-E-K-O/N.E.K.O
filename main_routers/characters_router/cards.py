@@ -136,7 +136,11 @@ def _card_mmd_folder_name(name: str) -> str:
     router keeps its own files in ``animation/`` and ``emotion_config/`` and
     hides models placed there, so those names get an ``_mmd`` suffix. They are
     matched casefolded because macOS and Windows treat them case-insensitively.
+    A name made only of dots (the stem of ``..pmx`` or ``...pmx``) would be
+    collapsed out of the archive path, so it gets a plain fallback name.
     """
+    if not name.strip('.'):
+        name = 'mmd_model'
     from ..mmd_router import RESERVED_DIRS as mmd_reserved_dirs
 
     reserved = {_PNGTUBER_CARD_MODEL_DIR.casefold(), *(d.casefold() for d in mmd_reserved_dirs)}

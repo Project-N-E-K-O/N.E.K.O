@@ -126,14 +126,18 @@ async def test_mmd_model_path_outside_the_mmd_dir_is_not_packed(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model_name",
-    ["solo.pmx", "pngtuber.pmx", "PNGTuber.pmx", "emotion_config.pmx", "animation.pmx", "Animation.pmx"],
+    [
+        "solo.pmx", "pngtuber.pmx", "PNGTuber.pmx", "emotion_config.pmx", "animation.pmx", "Animation.pmx",
+        "..pmx", "...pmx",
+    ],
 )
 async def test_single_file_mmd_model_round_trips_through_card_import(tmp_path, model_name):
     """The exported single-file model imports back as a bound MMD model.
 
     ``model/pngtuber/`` is skipped by the importer, and ``animation/`` /
     ``emotion_config/`` are MMD folders that hide models, so a root model with one
-    of those names must ship under another folder.
+    of those names must ship under another folder. A stem made only of dots
+    (``..pmx``, ``...pmx``) would be collapsed out of the archive path.
     """
     from main_routers.characters_router import cards
 
@@ -196,3 +200,21 @@ async def test_mmd_model_folder_named_pngtuber_ships_under_another_folder(tmp_pa
 async def test_mmd_model_path_naming_a_folder_packs_nothing(tmp_path):
     for entries in await _model_entries_of_both_exports(tmp_path, "/user_mmd/Folder Model"):
         assert entries == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_name", ["..pmx", "...pmx"])
+async def test_dot_only_mmd_model_name_ships_under_a_fallback_folder(tmp_path, model_name):
+    from main_routers.characters_router import cards
+
+    mmd_dir = _user_mmd_dir(tmp_path)
+    (mmd_dir / model_name).write_bytes(b"pmx")
+    config = _config(tmp_path, mmd_dir, f"/user_mmd/{model_name}")
+    with patch.object(cards, "get_config_manager", return_value=config):
+        plain = await cards.export_catgirl_card("Exported")
+        portrait = await cards.export_catgirl_with_portrait(
+            "Exported", portrait=_portrait(), include_model=True,
+        )
+    for response in (plain, portrait):
+        entries = sorted(n for n in _archive_names(bytes(response.body)) if n.startswith("model/"))
+        assert entries == [f"model/mmd_model/{model_name}"]
