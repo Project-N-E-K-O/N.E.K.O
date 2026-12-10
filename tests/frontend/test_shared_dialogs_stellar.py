@@ -130,9 +130,10 @@ def test_home_and_chat_opt_in_and_the_rules_exist_once() -> None:
     assert ".modal-" not in (ROOT / "static/css/neko-page.css").read_text(encoding="utf-8")
     assert not re.search(r"body\.nk-standalone-page \.modal-", library)
 
-    # Standalone pages upgraded to Stellar Window opt in via nk-standalone-page and load neko-ui.css after common_dialogs.js.
+    # avatar_tool_editor was upgraded to Stellar Window (#4706): verify body opt-in and script/stylesheet order.
     avatar_tool_tpl = (ROOT / "templates" / "avatar_tool_editor.html").read_text(encoding="utf-8")
-    assert "nk-standalone-page" in avatar_tool_tpl
+    avatar_body_tag = re.search(r"<body class=\"([^\"]*)\"", avatar_tool_tpl)
+    assert avatar_body_tag and "nk-standalone-page" in avatar_body_tag.group(1).split()
     assert avatar_tool_tpl.index("/static/common_dialogs.js") < avatar_tool_tpl.index("/static/css/neko-ui.css")
 
     # Pages that use the shared dialogs without the library keep the legacy look: they must not carry the class.

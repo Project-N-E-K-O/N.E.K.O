@@ -10324,9 +10324,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 .avatar-tool-image-detail-initial-control input[type="radio"]:focus-visible {
-  outline: 2px solid var(--nk-primary-ink);
-  outline-offset: 2px;
   box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked:focus-visible {
+  box-shadow: 0 2px 6px var(--nk-lit-glow), 0 0 0 3px var(--nk-primary-soft);
 }
 
 .avatar-tool-image-detail-initial-control:has(input:disabled) {
