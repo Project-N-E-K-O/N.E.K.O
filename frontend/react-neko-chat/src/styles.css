@@ -5875,22 +5875,6 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   background-color: transparent;
 }
 
-/* 防误触的挡板：透明、盖住整页，鼠标动过就撤（见 compactPointerGuard.ts） */
-.compact-pointer-shield {
-  position: fixed;
-  inset: 0;
-  /* 要盖在所有东西上面：首页的聊天窗、选项层、历史都在 100000 以上（老的层级），样式库的 --nk-z-toast（500）压不住它们 */
-  z-index: 2147483000;
-  display: none;
-  background: transparent;
-}
-
-.compact-pointer-shield.is-on {
-  display: block;
-  /* 首页 body 是点击穿透的（pointer-events: none），挡板自己要接鼠标 */
-  pointer-events: auto;
-}
-
 /* ---------- 被锁住：整条半透明，不响应悬停，光标是禁止 ---------- */
 .compact-chat-surface-shell[data-compact-locked="true"] > .compact-chat-surface-frame {
   opacity: .5;

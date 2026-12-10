@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
-import chatStyles from './styles.css?raw';
 
 // jsdom 没有 PointerEvent 的坐标构造：用 MouseEvent 带上 pointerType
 function pointer(type: string, init: { x: number; y: number; pointerType?: string }) {
@@ -9,8 +8,9 @@ function pointer(type: string, init: { x: number; y: number; pointerType?: strin
   return event;
 }
 
-function click(target: Element) {
+function click(target: Element, pointerType?: string) {
   const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+  if (pointerType) Object.defineProperty(event, 'pointerType', { value: pointerType });
   target.dispatchEvent(event);
   return event;
 }
@@ -56,18 +56,17 @@ describe('compact pointer guard', () => {
   const moveMouse = (x: number, y: number, target: EventTarget = document.body) => {
     target.dispatchEvent(pointer('pointermove', { x, y }));
   };
-  const shield = () => document.body.querySelector('.compact-pointer-shield') as HTMLDivElement;
 
   describe('hard guard (a one-shot tool or send swapped what is under the still mouse)', () => {
-    it('only shields when the given check says the new thing is under the mouse', () => {
+    it('only guards when the given check says the new thing is under the mouse', () => {
       moveMouse(100, 40);
       // 例如刚冒出来的选项：还没到鼠标底下就不挡
       guard.guardHard(({ y }) => y > 60);
       expect(guard.isGuarded()).toBe(false);
-      expect(document.body.querySelector('.compact-pointer-shield.is-on')).toBeNull();
+      expect(guardChanges).toEqual([]);
       guard.guardHard(({ y }) => y < 60);
       expect(guard.isGuarded()).toBe(true);
-      expect(shield()).toHaveClass('is-on');
+      expect(guardChanges).toEqual([true]);
     });
 
     it('lets go at 250ms when the mouse already moved away earlier and then stopped', () => {
@@ -77,32 +76,31 @@ describe('compact pointer guard', () => {
         guard.guardHard();
         // 100ms 时就移开了 10px，然后停住不动：没有下一次 pointermove 了
         now += 100;
-        shield().dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
+        document.body.dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
         expect(guard.isGuarded()).toBe(true);
         now += 160;
         vi.advanceTimersByTime(160);
         expect(guard.isGuarded()).toBe(false);
-        expect(shield()).not.toHaveClass('is-on');
       } finally {
         vi.useRealTimers();
       }
     });
 
-    it('keeps shielding when the mouse moved away within 250ms but came back to where it was', () => {
+    it('keeps guarding when the mouse moved away within 250ms but came back to where it was', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
         moveMouse(100, 40);
         guard.guardHard();
         now += 80;
-        shield().dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
+        document.body.dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
         // 又回到原地附近（3px 以内）停住：到 250ms 也不撤，原地再点照样吞掉
         now += 60;
         vi.advanceTimersByTime(60);
-        shield().dispatchEvent(pointer('pointermove', { x: 101, y: 41 }));
+        document.body.dispatchEvent(pointer('pointermove', { x: 101, y: 41 }));
         now += 200;
         vi.advanceTimersByTime(200);
         expect(guard.isGuarded()).toBe(true);
-        expect(click(shield()).defaultPrevented).toBe(true);
+        expect(click(first).defaultPrevented).toBe(true);
       } finally {
         vi.useRealTimers();
       }
@@ -112,50 +110,91 @@ describe('compact pointer guard', () => {
       moveMouse(100, 40);
       guard.guardHard();
       expect(guard.isGuarded()).toBe(true);
-      expect(shield()).toHaveClass('is-on');
 
-      // 原地再点：落在挡板上，被吞掉
-      const event = click(shield());
+      // 原地再点：落在换上来的东西上，被吞掉（按下、抬起、点击都拦）
+      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+        expect(first.dispatchEvent(pointer(type, { x: 100, y: 40 }))).toBe(false);
+      }
+      const event = click(first);
       expect(event.defaultPrevented).toBe(true);
       expect(clicks).toEqual([]);
 
       // 抖一下（3px 以内）不撤
       now += 400;
-      shield().dispatchEvent(pointer('pointermove', { x: 102, y: 41 }));
+      document.body.dispatchEvent(pointer('pointermove', { x: 102, y: 41 }));
       expect(guard.isGuarded()).toBe(true);
 
-      // 真的移开了，撤掉
-      shield().dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
+      // 真的移开了，撤掉；这以后点击照常
+      document.body.dispatchEvent(pointer('pointermove', { x: 110, y: 40 }));
       expect(guard.isGuarded()).toBe(false);
-      expect(shield()).not.toHaveClass('is-on');
       expect(guardChanges).toEqual([true, false]);
+      click(first);
+      expect(clicks).toEqual(['first']);
     });
 
-    it('covers the whole viewport only while on (the still mouse lands on the shield, not on what slid in)', () => {
-      const rule = chatStyles.match(/\.compact-pointer-shield\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(rule).toContain('position: fixed;');
-      expect(rule).toContain('inset: 0;');
-      expect(rule).toContain('display: none;');
-      expect(chatStyles).toMatch(/\.compact-pointer-shield\.is-on\s*\{\s*display: block;/);
+    it('swallows the mouse before anything listening on the document sees it, without covering the page', () => {
+      // 页面里拖模型、头像这些挂在 document 的捕获阶段：鼠标那一下它们也收不到（和原来盖挡板时一样）
+      const seen: string[] = [];
+      const onDocument = (event: Event) => seen.push(event.type);
+      document.addEventListener('pointerdown', onDocument, true);
+      document.addEventListener('click', onDocument, true);
+      try {
+        moveMouse(100, 40);
+        const before = document.body.childElementCount;
+        guard.guardHard();
+        // 不往页面上盖东西：手指、笔按下去碰到的就是底下的控件本身
+        expect(document.body.childElementCount).toBe(before);
+        first.dispatchEvent(pointer('pointerdown', { x: 100, y: 40 }));
+        click(first);
+        expect(seen).toEqual([]);
+      } finally {
+        document.removeEventListener('pointerdown', onDocument, true);
+        document.removeEventListener('click', onDocument, true);
+      }
     });
 
     it('does not release on a quick flick inside 250ms', () => {
       moveMouse(100, 40);
       guard.guardHard();
       now += 100;
-      shield().dispatchEvent(pointer('pointermove', { x: 140, y: 40 }));
+      document.body.dispatchEvent(pointer('pointermove', { x: 140, y: 40 }));
       expect(guard.isGuarded()).toBe(true);
       now += 200;
-      shield().dispatchEvent(pointer('pointermove', { x: 141, y: 40 }));
+      document.body.dispatchEvent(pointer('pointermove', { x: 141, y: 40 }));
       expect(guard.isGuarded()).toBe(false);
     });
 
-    it('lets touch presses through and releases on keys', () => {
+    it.each(['touch', 'pen'])('lets the first %s press after a mouse-armed guard land on the control it touches', (pointerType) => {
       moveMouse(100, 40);
       guard.guardHard();
-      const touchDown = pointer('pointerdown', { x: 100, y: 40, pointerType: 'touch' });
-      shield().dispatchEvent(touchDown);
-      expect(touchDown.defaultPrevented).toBe(false);
+      // 手指 / 笔点另一个钮：按下、抬起、点击都落到它身上（不是被截在别处、要点第二下）
+      const down = pointer('pointerdown', { x: 160, y: 40, pointerType });
+      expect(second.dispatchEvent(down)).toBe(true);
+      expect(guard.isGuarded()).toBe(false);
+      expect(second.dispatchEvent(pointer('pointerup', { x: 160, y: 40, pointerType }))).toBe(true);
+      expect(click(second, pointerType).defaultPrevented).toBe(false);
+      expect(clicks).toEqual(['second']);
+      expect(guardChanges).toEqual([true, false]);
+    });
+
+    it('never swallows a finger, even if the guard went up between its press and its click', () => {
+      moveMouse(100, 40);
+      guard.guardHard();
+      // 手指按下抬起之后、点击之前挡板才布下（比如抬起时就换掉了底下的东西）：这一下的点击和补发的鼠标事件照样放过
+      expect(click(second, 'touch').defaultPrevented).toBe(false);
+      const compat = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      Object.defineProperty(compat, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+      expect(second.dispatchEvent(compat)).toBe(true);
+      expect(clicks).toEqual(['second']);
+      // 鼠标自己的那一下照旧拦
+      expect(click(second).defaultPrevented).toBe(true);
+      expect(clicks).toEqual(['second']);
+    });
+
+    it('releases on the wheel and on keys', () => {
+      moveMouse(100, 40);
+      guard.guardHard();
+      first.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 40 }));
       expect(guard.isGuarded()).toBe(false);
 
       moveMouse(100, 40);
@@ -221,12 +260,12 @@ describe('compact pointer guard', () => {
       expect(mouseDown.defaultPrevented).toBe(true);
     });
 
-    it('never puts up the hard shield', () => {
+    it('never puts up the hard guard', () => {
       moveMouse(30, 20, first);
       Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => first });
       guard.guardSoft();
       expect(guard.isGuarded()).toBe(false);
-      expect(shield()).toBeNull();
+      expect(guardChanges).toEqual([]);
     });
   });
 });

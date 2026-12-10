@@ -3710,8 +3710,7 @@ function CompactChatApp({
         || !!compactVisitLayerRef.current?.contains(target)
         || (
           target instanceof Element
-          // 防误触挡板盖着时点它，是「点在条上、被挡住了」，不是点在外面（不收输入态）
-          && !!target.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice, .compact-pointer-shield')
+          && !!target.closest('.compact-export-history-anchor, .compact-history-visibility-handle, .click-guide-layer, .click-guide-choice')
         )
       )
     );
