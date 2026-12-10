@@ -44,13 +44,20 @@
             state.container.style.cursor = state._previousContainerCursor;
             state._previousContainerCursor = undefined;
         }
-        const passthrough = locked && state.container.getAttribute('data-neko-goodbye-idle-appearance') !== 'ball';
+        syncPassthrough(state);
+    }
+    function syncPassthrough(state) {
+        const passthrough = isStateLocked(state) && state.container.getAttribute('data-neko-goodbye-idle-appearance') !== 'ball';
         if (state.container.classList.contains(PASSTHROUGH_CLASS) !== passthrough) {
             state.container.classList.toggle(PASSTHROUGH_CLASS, passthrough);
             global.dispatchEvent(new global.CustomEvent('neko:edge-peek-passthrough-changed', {
                 detail: { active: passthrough }
             }));
         }
+    }
+    function syncAppearance(button) {
+        const state = states.get(button);
+        if (state?.container) syncPassthrough(state);
     }
     function setPhase(button, phase) { const s=states.get(key(button)); if (!s) return false; s.phase=phase; if (phase !== 'peeking') clearFade(s); sync(s); return true; }
     function applyLock(button, value) { const s=states.get(key(button)); if (!s) return false; s.locked=!!value; if (!s.locked) clearFade(s); sync(s); return true; }
@@ -210,6 +217,6 @@
         global.document.addEventListener('touchstart', blockLockedPointerInput, { capture: true, passive: false });
         global.document.addEventListener('click', blockLockedPointerInput, true);
     }
-    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear });
+    global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, syncAppearance, isActive, isLocked, isAnyLocked, isModelInputLocked, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear });
     global.addEventListener('neko-edge-peek-lock-changed', onLockChanged);
 })(typeof window !== 'undefined' ? window : null);

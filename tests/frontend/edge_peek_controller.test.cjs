@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const FADE_CLASS = 'is-cat1-edge-peek-locked-hover-fade';
 const PASSTHROUGH_CLASS = 'is-cat1-edge-peek-passthrough';
+const APPEARANCE_ATTR = 'data-neko-goodbye-idle-appearance';
 
 function harness() {
     const listeners = new Map(), timers = new Map();
@@ -26,6 +27,7 @@ function harness() {
         isConnected: true, style: { cursor: 'grab' }, classList: classList(classes),
         querySelector: () => art, contains: node => node === button,
         toggleAttribute: (key, value) => value ? attributes.set(key, '') : attributes.delete(key),
+        setAttribute: (key, value) => attributes.set(key, value),
         getAttribute: key => attributes.get(key) ?? null,
     };
     const window = {
@@ -146,6 +148,59 @@ test('the breathing-ball appearance keeps its return click', () => {
     h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
     assert.equal(h.controller.isLocked(h.button), true);
     assert.equal(h.passthrough, false);
+});
+
+test('the goodbye appearance event immediately updates a locked edge peek', () => {
+    const h = harness();
+    const changes = [];
+    Object.assign(h.button, {
+        dataset: {}, getAttribute: () => null, setAttribute() {}, removeAttribute() {}, querySelector: () => null,
+    });
+    h.container.querySelector = selector => selector === '.neko-idle-return-btn' ? h.button : null;
+    const document = { querySelectorAll: () => [h.container] };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'), {
+        window: h.window, document,
+    });
+    const I = h.window.__appUiParts;
+    Object.assign(I, {
+        NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: APPEARANCE_ATTR,
+        NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball',
+        NEKO_GOODBYE_IDLE_APPEARANCE_CAT: 'cat',
+        normalizeNekoGoodbyeIdleAppearance: mode => mode === 'ball' ? 'ball' : 'cat',
+        scheduleIdleReturnBallDesktopBridge() {}, getVisibleIdleReturnBallContainer: () => null,
+        publishCatLocalActive() {},
+    });
+    h.window.addEventListener('neko:edge-peek-passthrough-changed', event => changes.push(event.detail.active));
+    I.applyGoodbyeIdleAppearanceToReturnButton(h.container, 'ball');
+    h.controller.begin({ button: h.button, container: h.container, mode: 'live2d-edge-peek', phase: 'peeking' });
+    assert.equal(h.passthrough, false);
+
+    h.emit('neko:goodbye-idle-appearance', { detail: { mode: 'cat' } });
+    assert.equal(h.controller.isLocked(h.button), true);
+    assert.equal(h.passthrough, true);
+    assert.deepEqual(changes, [true]);
+
+    h.emit('neko:goodbye-idle-appearance', { detail: { mode: 'ball' } });
+    assert.equal(h.passthrough, false);
+    assert.deepEqual(changes, [true, false]);
+});
+
+test('avatar presentation updates passthrough when it changes a locked return button appearance', () => {
+    const h = harness();
+    h.button.closest = () => h.container;
+    h.button.setAttribute = () => {};
+    const context = vm.createContext({
+        _NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: APPEARANCE_ATTR,
+        _NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball', _NEKO_GOODBYE_IDLE_APPEARANCE_CAT: 'cat',
+    });
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/avatar/avatar-ui-buttons/idle-assets-and-question.js'), 'utf8'), context);
+    context.window = h.window;
+    h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+    assert.equal(h.passthrough, true);
+    context._setNekoGoodbyeIdleAppearanceForButton(h.button, 'ball');
+    assert.equal(h.passthrough, false);
+    context._setNekoGoodbyeIdleAppearanceForButton(h.button, 'cat');
+    assert.equal(h.passthrough, true);
 });
 
 test('removing a locked return ball releases timers, lock state and observer', () => {

@@ -42,6 +42,7 @@ function _setNekoGoodbyeIdleAppearanceForButton(button, mode) {
     const container = button.closest('[id$="-return-button-container"]');
     if (container) {
         container.setAttribute(_NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, appearance);
+        window.NekoEdgePeekController?.syncAppearance?.(button);
     }
 }
 

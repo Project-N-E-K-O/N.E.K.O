@@ -1261,6 +1261,7 @@
         }
         if (button) {
             button.setAttribute(I.NEKO_GOODBYE_IDLE_APPEARANCE_ATTR, nextAppearance);
+            window.NekoEdgePeekController?.syncAppearance?.(button);
         }
     }
 
