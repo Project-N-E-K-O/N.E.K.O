@@ -887,31 +887,35 @@ function switchTab(tabId, event) {
     const selectedTab = document.getElementById(tabId);
     if (!selectedTab) return;
 
-    // 已经是激活状态，直接同步按钮高亮即可
+    // 已经是激活状态，直接同步按钮高亮与 aria-selected 即可
     const tabButtons = document.querySelectorAll('.tab');
-    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+    const syncTabButtonState = (activeEvent) => {
         tabButtons.forEach(btn => {
             const onclick = btn.getAttribute('onclick') || '';
-            btn.classList.toggle('active', onclick.includes(tabId));
+            const isActive = onclick.includes(tabId)
+                || Boolean(activeEvent && activeEvent.currentTarget === btn);
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
         });
+    };
+    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+        syncTabButtonState(event);
         return;
     }
 
     _viewSwitching = true;
     const unlockTabLayout = lockWorkshopTabLayoutForSwitch();
 
-    // 同步按钮 active 状态（点击事件 / 编程调用都覆盖）
-    tabButtons.forEach(btn => {
-        const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
-    });
-    if (event && event.currentTarget && event.currentTarget.classList) {
-        event.currentTarget.classList.add('active');
-    }
+    // 同步按钮 active 与 aria-selected 状态（点击事件 / 编程调用都覆盖）
+    syncTabButtonState(event);
     const sidebarButtons = document.querySelectorAll('.sidebar-tab-button');
     sidebarButtons.forEach(btn => {
         const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
+        const isActive = onclick.includes(tabId);
+        btn.classList.toggle('active', isActive);
+        if (btn.getAttribute('role') === 'tab' || btn.hasAttribute('aria-selected')) {
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        }
     });
 
     // 找到当前激活视图。切换时不叠放、不位移，避免两个面板短暂覆盖或抖动。
@@ -1469,60 +1473,33 @@ function showMessage(message, type = 'info', duration = 3000) {
 
     const isError = type === 'import-error';
     const cfg = isError
-        ? { icon: 'ccm-toast-error-icon', accent: '#ff5a5a' }
-        : { icon: 'ccm-toast-spinner', accent: '#40C5F1' };
+        ? { icon: 'ccm-toast-error-icon' }
+        : { icon: 'ccm-toast-spinner' };
 
     const card = document.createElement('div');
     card.className = 'ccm-toast-card ccm-toast-' + type;
     card.setAttribute('role', isError ? 'alert' : 'status');
     card.setAttribute('aria-live', isError ? 'assertive' : 'polite');
-    card.style.cssText = [
-        'background:#fff',
-        'border-radius:14px',
-        'padding:12px 18px',
-        'min-width:260px',
-        'max-width:min(560px, 90vw)',
-        'box-shadow:0 14px 40px rgba(0,0,0,0.18)',
-        'display:flex',
-        'align-items:flex-start',
-        'gap:10px',
-        'margin-bottom:10px',
-        'font-family:inherit',
-        'color:#333',
-        'font-size:13.5px',
-        'line-height:1.5',
-        'pointer-events:auto',
-        'border-left:4px solid ' + cfg.accent,
-        'opacity:0',
-        'transform:translateY(-8px)',
-        'transition:opacity 0.22s ease, transform 0.22s ease',
-    ].join(';');
 
     const iconEl = document.createElement('span');
     iconEl.className = cfg.icon;
     iconEl.setAttribute('aria-hidden', 'true');
     if (isError) {
         iconEl.textContent = '!';
-        iconEl.style.cssText = 'width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;background:' + cfg.accent + ';color:#fff;border-radius:50%;font-weight:700;margin-top:2px;flex-shrink:0';
-    } else {
-        iconEl.style.cssText = 'width:16px;height:16px;border:2px solid ' + cfg.accent + ';border-right-color:transparent;border-radius:50%;margin-top:2px;flex-shrink:0';
     }
     card.appendChild(iconEl);
 
     const body = document.createElement('div');
-    body.style.cssText = 'flex:1;min-width:0;word-break:break-word;white-space:pre-wrap';
+    body.className = 'ccm-toast-body';
     body.textContent = (typeof message === 'string') ? message : String(message);
     card.appendChild(body);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
+    closeBtn.className = 'ccm-toast-close';
     closeBtn.textContent = '×';
-    closeBtn.style.cssText = 'background:transparent;border:none;color:#888;cursor:pointer;font-size:14px;padding:2px 4px;border-radius:4px;flex-shrink:0';
-    closeBtn.onmouseenter = () => { closeBtn.style.background = 'rgba(0,0,0,0.06)'; closeBtn.style.color = '#333'; };
-    closeBtn.onmouseleave = () => { closeBtn.style.background = 'transparent'; closeBtn.style.color = '#888'; };
     const dismiss = () => {
-        card.style.opacity = '0';
-        card.style.transform = 'translateY(-8px)';
+        card.classList.remove('is-visible');
         setTimeout(() => { if (card.parentNode) card.parentNode.removeChild(card); }, 220);
     };
     card.dismiss = dismiss;
@@ -1531,8 +1508,7 @@ function showMessage(message, type = 'info', duration = 3000) {
 
     messageArea.appendChild(card);
     requestAnimationFrame(() => {
-        card.style.opacity = '1';
-        card.style.transform = 'translateY(0)';
+        card.classList.add('is-visible');
     });
 
     if (duration > 0) {
@@ -1566,50 +1542,14 @@ function LoadingManager() {
             if (loadingCount.value === 1) {
                 const loadingOverlay = document.createElement('div');
                 loadingOverlay.id = 'loading-overlay';
-                loadingOverlay.style.cssText = `
-                    position: fixed;
-                    top: 0;
-                    left: 0;
-                    width: 100%;
-                    height: 100%;
-                    background: rgba(255, 255, 255, 0.8);
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    z-index: 9999;
-                    backdrop-filter: blur(2px);
-                `;
+                loadingOverlay.className = 'ccm-loading-overlay';
 
                 const loadingSpinner = document.createElement('div');
-                loadingSpinner.style.cssText = `
-                    border: 4px solid #f3f3f3;
-                    border-top: 4px solid #3498db;
-                    border-radius: 50%;
-                    width: 40px;
-                    height: 40px;
-                    animation: spin 1s linear infinite;
-                    margin-bottom: 15px;
-                `;
+                loadingSpinner.className = 'ccm-loading-spinner';
 
                 const loadingText = document.createElement('div');
+                loadingText.className = 'ccm-loading-text';
                 loadingText.textContent = message;
-                loadingText.style.fontSize = '16px';
-                loadingText.style.color = '#333';
-
-                // 添加CSS动画
-                let style = document.getElementById('loading-overlay-style');
-                if (!style) {
-                    style = document.createElement('style');
-                    style.id = 'loading-overlay-style';
-                    style.textContent = `
-                        @keyframes spin {
-                            0% { transform: rotate(0deg); }
-                            100% { transform: rotate(360deg); }
-                        }
-                    `;
-                    document.head.appendChild(style);
-                }
 
                 loadingOverlay.appendChild(loadingSpinner);
                 loadingOverlay.appendChild(loadingText);

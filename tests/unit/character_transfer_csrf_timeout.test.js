@@ -347,3 +347,68 @@ test('PR3981 #63: saveAuthor resets saving flag when hung CSRF lookup hits MOLIL
     await authorInput.listeners.blur();
     assert.deepEqual(putBodies, [{ author: 'RecoveredAuthor' }]);
 });
+
+test('PR4747 4880893820: failed in-flight saveAuthor preserves newer user input instead of rolling back', async () => {
+    const elements = [];
+    const makeEl = (tag) => {
+        const el = {
+            tagName: tag,
+            className: '',
+            dataset: {},
+            style: {},
+            textContent: '',
+            innerHTML: '',
+            value: '',
+            disabled: false,
+            readOnly: false,
+            children: [],
+            listeners: {},
+            classList: { add() {}, remove() {}, toggle() {} },
+            setAttribute() {},
+            appendChild(child) { this.children.push(child); return child; },
+            addEventListener(type, fn) { this.listeners[type] = fn; },
+            blur() {},
+            focus() {},
+        };
+        elements.push(el);
+        return el;
+    };
+
+    let releasePut = null;
+    const mod = loadCharacterTransferModule({
+        fetchImpl: async (url, init = {}) => {
+            const pathName = String(url);
+            if (pathName === '/api/config/page_config') {
+                return { ok: true, status: 200, json: async () => ({ autostart_csrf_token: 'tok-ok' }) };
+            }
+            if (pathName === '/api/characters/catgirl/CatMeta/card-meta' && init.method === 'PUT') {
+                return new Promise((resolve) => {
+                    releasePut = () => resolve({ ok: false, status: 500, json: async () => ({}) });
+                });
+            }
+            throw new Error(`unexpected fetch: ${pathName}`);
+        },
+    });
+    mod.context.document.createElement = makeEl;
+    mod.windowObj._cardMetas.CatMeta = { origin: 'self', author: 'SavedAuthor', created_at: '' };
+    const container = makeEl('div');
+    mod.context.renderCardMetaBlock(container, 'CatMeta', false, {});
+
+    const authorInput = elements.find((el) => el.tagName === 'input');
+    authorInput.value = 'FirstAttempt';
+    const savePromise = authorInput.listeners.blur();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(typeof releasePut, 'function', 'PUT should be in flight');
+
+    // User edits input again while PUT is still pending.
+    authorInput.value = 'NewerUserInput';
+    authorInput.listeners.input();
+    releasePut();
+    await savePromise;
+
+    assert.equal(
+        authorInput.value,
+        'NewerUserInput',
+        'failed PUT catch block must not clobber newer user input typed during flight'
+    );
+});
