@@ -132,6 +132,16 @@ def project_reference(raw, raw_prompt, profile):
     return profile
 
 
+def apply_native_nickname(raw, profile):
+    """Give the local editor one nickname field while the accepted snapshot retains exact wire values."""
+    key = next((alias for alias in CHARACTER_NICKNAME_FIELD_KEYS if alias != "昵称" and alias in raw), "昵称")
+    aliases = {field["key"]: field["value"] for field in profile["fields"] if field["key"] in CHARACTER_NICKNAME_FIELD_KEYS}
+    nickname = get_character_nickname({"昵称": profile["nickname"], **aliases})
+    raw.pop("昵称", None)
+    raw[key] = nickname
+    return {key: nickname}
+
+
 def project(name, raw, prompt, persona):
     """Preserve an accepted legacy head until the local default version actually changes."""
     fields = native_fields(raw)
@@ -141,20 +151,22 @@ def project(name, raw, prompt, persona):
     if version not in ("v1", "v2"):
         return None
     saved = get_reserved(raw, "synced_yui_template")
-    profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""), "systemPrompt": "",
+    nickname = get_character_nickname(raw) if get_reserved(raw, "builtin_yui_identity") else raw.get("昵称", "")
+    profile = {"schemaVersion": 1, "name": name, "nickname": nickname, "systemPrompt": "",
                "fields": fields, "persona": persona}
     if isinstance(saved, dict) and saved.get("version") in ("v1", "v2") and isinstance(saved.get("profile"), dict):
         from services.chat_sync.profile_protocol import encode_character_profile
         source = saved["profile"]
         encode_character_profile(source)
-        profile.update(fields=source["fields"])
-        # Keep remote field order; a nickname edited since acceptance must still be exported.
-        for key, old in saved.get("native_nicknames", {}).items():
-            if raw.get(key) != old and isinstance(raw.get(key), str):
+        profile.update(fields=source["fields"], nickname=source["nickname"])
+        # Relay distinct accepted aliases byte-for-byte until the user edits a local nickname.
+        previous_names = {"昵称": source["nickname"], **saved.get("native_nicknames", {})}
+        for key, old in previous_names.items():
+            if isinstance(raw.get(key), str) and raw[key] != old:
+                profile["nickname"] = raw[key]
                 profile["fields"] = [{**field, "value": raw[key]} if field["key"] in CHARACTER_NICKNAME_FIELD_KEYS
                                      else field for field in profile["fields"]]
-                if not any(field["key"] in CHARACTER_NICKNAME_FIELD_KEYS for field in profile["fields"]):
-                    profile["nickname"] = raw[key]
+                break
         if saved["version"] == version:
             profile["systemPrompt"] = source["systemPrompt"]
             if source["schemaVersion"] == 1:
@@ -190,6 +202,7 @@ def restore_native(raw, language):
     seed = json.loads((root / f"{locale}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     # Resolve the displayed nickname before the release card replaces any localized aliases.
     nickname = get_character_nickname(raw)
+    raw.pop("昵称", None)  # The canonical field must not shadow the restored locale’s editable alias.
     for key in _ordinary(raw):
         raw.pop(key)
     raw.update(_ordinary(seed))

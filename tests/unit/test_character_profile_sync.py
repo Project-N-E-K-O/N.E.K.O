@@ -2290,3 +2290,32 @@ def test_postcard_recovery_preserves_the_displayed_nickname_across_locales(targe
     assert get_character_nickname(card) == expected
     restore_native(card, target_locale)
     assert get_character_nickname(card) == card[target_key] == expected
+
+async def test_postcard_nickname_edit_after_recovery_survives_sync_and_second_recovery(config):
+    from config.character_defaults import get_character_nickname
+    from services.chat_sync.builtin_yui import restore_native
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card.update({"昵称": "Mint", "Notes": "Keep the blue umbrella postcard."})
+    restore_native(card, "en")
+    set_reserved(card, "character_uid", UID)
+    config.data["猫娘"] = {"YUI": card}
+    adapter = DesktopProfileAdapter(config)
+    assert card["Nickname"] == "Mint"
+    card["Nickname"] = "Ruby"
+    local = await adapter.read(UID)
+    assert get_character_nickname(card) == local["nickname"] == "Ruby"
+    assert {"key": "Nickname", "value": "Ruby"} in local["fields"]
+    # A received card may use different wire values. Retain them until the next local nickname edit.
+    target = {**local, "nickname": "Moss"}
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.apply(UID, {"local_hash": head(local)["profileHash"], "head": target}, commit)
+    saved = config.data["猫娘"]["YUI"]
+    assert get_character_nickname(saved) == "Moss" and await adapter.read(UID) == target
+    saved["Nickname"] = "Rain"
+    updated = await adapter.read(UID)
+    assert updated["nickname"] == "Rain" and {"key": "Nickname", "value": "Rain"} in updated["fields"]
+    saved["Notes"] = "Blue umbrella"
+    restore_native(saved, "zh-CN")
+    assert get_character_nickname(saved) == "Rain"

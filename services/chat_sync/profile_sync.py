@@ -580,8 +580,8 @@ class DesktopProfileAdapter:
             cleared_persona_state = target["persona"] is None and (
                 had_persona_override or removed_generated_persona_prompt
             )
-            raw["昵称"] = target["nickname"]
             if not builtin:
+                raw["昵称"] = target["nickname"]
                 set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
             raw.pop("system_prompt", None)
@@ -597,15 +597,7 @@ class DesktopProfileAdapter:
                     version = get_reserved(previous_raw, "persona_prompt_version")
                 set_reserved(raw, "system_prompt", "")
                 set_reserved(raw, "persona_prompt_version", version)
-                from config.character_defaults import CHARACTER_NICKNAME_FIELD_KEYS
-                # The localized nickname is an ordinary wire field on non-Chinese release cards.
-                incoming = next((f["value"] for f in target["fields"] if f["key"] in CHARACTER_NICKNAME_FIELD_KEYS), None)
-                native_nicknames = {}
-                for key in CHARACTER_NICKNAME_FIELD_KEYS:
-                    if key != "昵称" and key in raw:
-                        if incoming is not None:
-                            raw[key] = incoming
-                        native_nicknames[key] = raw[key]
+                native_nicknames = builtin_yui.apply_native_nickname(raw, target)
                 set_reserved(raw, "synced_yui_template", {"profile": target, "version": version, "native_nicknames": native_nicknames})
             if target["persona"] is None:
                 delete_reserved(raw, "persona_override")
