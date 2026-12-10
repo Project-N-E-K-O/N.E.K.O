@@ -5,6 +5,7 @@
     :model-value="visible"
     :title="displayPlugin.name"
     :close-label="w('market.drawer.close')"
+    :destroy-on-close="true"
     drawer-class="market-plugin-drawer"
     @update:model-value="emit('update:visible', $event)"
   >

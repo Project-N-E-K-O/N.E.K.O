@@ -61,8 +61,8 @@ async function mountDialog(visible = ref(true)) {
   const slotStub = defineComponent((_, { slots }) => () => h('div', slots.default?.()))
   // The drawer's layer: its content is there while it is open.
   app.component('el-drawer', defineComponent({
-    props: { modelValue: Boolean },
-    setup: (props, { slots }) => () => (props.modelValue ? h('div', { class: 'stub-drawer' }, slots.default?.()) : null),
+    props: { modelValue: Boolean, destroyOnClose: Boolean },
+    setup: (props, { slots }) => () => (props.modelValue ? h('div', { class: 'stub-drawer', 'data-destroy-on-close': String(props.destroyOnClose) }, slots.default?.()) : null),
   }))
   app.component('el-avatar', slotStub)
   app.component('el-button', slotStub)
@@ -134,6 +134,8 @@ describe('a market plugin’s drawer', () => {
     readMarketComments.mockReset().mockResolvedValue({ data: { messages: [], next_cursor: null }, session: null })
     const visible = ref(true)
     const drawer = await mountDialog(visible)
+    // Closed, nothing of it stays mounted (no list reading in the background).
+    expect(drawer.container.querySelector('.stub-drawer')?.getAttribute('data-destroy-on-close')).toBe('true')
     const go = async (tab: string) => {
       ;(drawer.container.querySelector(`[data-tab="${tab}"]`) as HTMLButtonElement).click()
       await flush()

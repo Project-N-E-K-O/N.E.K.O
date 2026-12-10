@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import type { RouteLocationNormalized, RouteRecordNormalized } from 'vue-router'
-import router from '@/router'
+import router, { packagesRedirect } from '@/router'
 import { placeOf } from '@/components/layout/consoleNav'
 
 /**
@@ -52,10 +51,15 @@ describe('addresses into the plugins and the pages around them', () => {
   })
 
   it('/plugins?tab=packages (the old list’s packaging drawer) goes to the packaging page, other words kept', () => {
-    const record = router.getRoutes().find((entry: RouteRecordNormalized) => entry.name === 'PluginList')!
-    const guard = record.beforeEnter as (to: Partial<RouteLocationNormalized>) => unknown
-    expect(guard({ path: '/plugins', query: { tab: 'packages', from: 'guide' } })).toEqual({ path: '/packages', query: { from: 'guide' } })
-    expect(guard({ path: '/plugins', query: {} })).toBe(true)
-    expect(guard({ path: '/plugins', query: { tab: 'other' } })).toBe(true)
+    expect(packagesRedirect(router.resolve('/plugins?tab=packages&from=guide'))).toEqual({ path: '/packages', query: { from: 'guide' } })
+    expect(packagesRedirect(router.resolve('/plugins'))).toBe(true)
+    expect(packagesRedirect(router.resolve('/plugins?tab=other'))).toBe(true)
+    expect(packagesRedirect(router.resolve('/plugins/demo?tab=packages'))).toBe(true)
+  })
+
+  it('goes there too when only the query changes while the list is open', async () => {
+    await router.push('/plugins')
+    await router.push('/plugins?tab=packages')
+    expect(router.currentRoute.value.path).toBe('/packages')
   })
 })
