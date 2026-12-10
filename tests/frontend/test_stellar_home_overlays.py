@@ -650,6 +650,44 @@ def test_avatar_reaction_bubble_stellar_three_palettes(page: Page, theme: str, p
         assert art_visible is True
         assert page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"]) == []
 
+    # Stage must match capped shell bounds on both oversized and undersized frames (wide & emotion-art)
+    stage_alignment = page.evaluate(
+        """() => {
+            const b = document.querySelector('#avatar-reaction-bubble');
+            const shell = b.querySelector('.avatar-reaction-bubble-shell');
+            const stage = b.querySelector('.avatar-reaction-bubble-stage');
+            const samples = [];
+            for (const [w, h, art, side] of [
+                ['380px', '220px', false, 'left'],
+                ['380px', '220px', true, 'right'],
+                ['140px', '90px', false, 'left'],
+                ['140px', '90px', true, 'right'],
+            ]) {
+                b.style.setProperty('--bubble-width', w);
+                b.style.setProperty('--bubble-height', h);
+                b.dataset.side = side;
+                b.classList.toggle('has-emotion-art', art);
+                const sr = shell.getBoundingClientRect();
+                const tr = stage.getBoundingClientRect();
+                samples.push({
+                    w, h, art, side,
+                    dx: Math.abs(tr.left - sr.left),
+                    dy: Math.abs(tr.top - sr.top),
+                    dw: Math.abs(tr.width - sr.width),
+                    dh: Math.abs(tr.height - sr.height),
+                    shellW: Math.round(sr.width),
+                });
+            }
+            return samples;
+        }"""
+    )
+    for sample in stage_alignment:
+        assert sample["dx"] <= 1 and sample["dy"] <= 1 and sample["dw"] <= 1 and sample["dh"] <= 1, sample
+        if sample["w"] == "380px":
+            assert sample["shellW"] <= (216 if sample["art"] else 248), sample
+        else:
+            assert sample["shellW"] <= 140, sample
+
 
 @pytest.mark.frontend
 @pytest.mark.parametrize(("theme", "palette"), PALETTES)
