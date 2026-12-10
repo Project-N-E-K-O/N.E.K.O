@@ -198,6 +198,24 @@ function lintSources() {
 // 报：选择器里的 ::-webkit-scrollbar（含 -thumb、-track 这些）；scrollbar-color；scrollbar-width 除 none 以外的取值；
 // scrollbar-gutter（浮动滚动条不占宽度，留槽只会留下一条空白）。藏掉自带的写 scrollbar-width: none，不报。
 let scrollbarLeft = 0;
+// 去掉一段 CSS 里的字符串，只留引号：和 declarations() 一样逐个字扫，引号外面的转义（.icon\"mark）原样留下、不开字符串，
+// 引号里面的转义（"a\"b"）不结束字符串
+function withoutStrings(text) {
+  let out = '';
+  let quote = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\') i += 1;
+      else if (ch === quote) { out += ch; quote = ''; }
+      continue;
+    }
+    if (ch === '\\') { out += ch + (text[i + 1] || ''); i += 1; continue; }
+    if (ch === '"' || ch === "'") quote = ch;
+    out += ch;
+  }
+  return out;
+}
 function lintScrollbars() {
   const SCROLLBAR_FIX = '滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），页面不再写自己的；要藏掉自带的写 scrollbar-width: none。';
   for (const file of PAGE_CSS) {
@@ -207,7 +225,7 @@ function lintScrollbars() {
       // 只看选择器：属性值里写着同样的字（content: "::-webkit-scrollbar"）不算
       if (decl.selector) {
         // 选择器里的字符串（[data-label="::-webkit-scrollbar"]）只是字，先去掉再认
-        const bare = text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+        const bare = withoutStrings(text);
         if (!bare.startsWith('@') && /::-webkit-scrollbar/i.test(bare)) what = '选择器里有 ::-webkit-scrollbar';
       } else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
       else if (/^scrollbar-gutter\s*:/i.test(text)) what = 'scrollbar-gutter';
