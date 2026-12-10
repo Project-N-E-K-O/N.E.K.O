@@ -2,44 +2,44 @@
 
 插件作者怎么写 surface，看 `.agent/skills/neko-plugin/references/hosted-ui-authoring.md` 和 `hosted-ui-api.md`。这里讲改**打包器、桥、UI context** 时要知道的事。
 
-## 1. 打包器只服务一份很窄的白名单
+## 1. 模块打包与前后端职责边界
 
-hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有模块加载器。surface 一旦 `import './sibling'`，框架就得提前把兄弟模块拼成一坨注入进去。
+hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏览器原生 ESM 模块加载器。surface 一旦引用同插件相对模块（`import './sibling'` 或 `export ... from './sibling'`），宿主就要在注入前把模块编译并链接成一段自包含脚本。
 
-这件事有两处实现，**契约必须一致**：
+前后端职责明确分层，**不在 Python 侧重复手写 TS 语法审查**：
 
 | 位置 | 用途 | 做法 |
 |---|---|---|
-| `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `bundleHostedTsxSource`）和检查脚本（`scripts/check-hosted-tsx.mjs` 调 `findHostedRelativeImportSpecifiers`、`assertHostedExportContract`）共用 | 轻量的字符串扫描器。纯 ESM，配一份手写的 `.d.mts`，不依赖 Node 或 DOM |
-| `plugin/server/application/plugins/ui_query_service.py` 里的 `_hosted_*` 函数 | 后端 `/plugin/{id}/hosted-ui/source` 端点走依赖图 | 手写的 Python 扫描器 |
+| `frontend/plugin-manager/src/components/plugin/hosted/hostedTsxModule.mjs` | 浏览器运行时（`tsxRuntime.ts` 调 `compileHostedTsxBundle`）和离线检查脚本（`scripts/check-hosted-tsx.mjs`）共用 | 对入口与每个相对依赖逐模块调已内置的 `sucrase`（`.tsx`/`.jsx` 开 `typescript` + `jsx` + `imports`，`.ts`/`.js` 开 `typescript` + `imports`）编译成 CJS 闭包并经 `__require` 链接；编译前统一校验导入导出契约 |
+| `plugin/server/application/plugins/ui_query_service.py` 里的 `_hosted_*` 函数 | 后端 `/plugin/{id}/hosted-ui/source` 端点收集相对依赖文件 | 仅提取顶层相对路径 `import` 与 `export ... from`（跳过纯 `type`），并守住 `plugin_root` 目录边界、404 缺文件、400 循环依赖与 32 文件 / 512 KiB 配额 |
 
-支持的导出形态只有这些：`export const NAME =`（`export let` / `export var` 前后端的校验器都拒绝，要求改成 `const`）、`export function` / `export async function NAME`、`export class NAME`、只含类型的声明、入口文件的 `export default`。明确拒绝：re-export、`export { … }` 列表、`export *`、enum、generator、abstract class、解构导出、一条语句多个声明、`export namespace`、动态 `import()`、相对路径之外的裸模块（`@neko/plugin-ui` 除外）。
+支持的模块形态：同插件相对模块（`.tsx`/`.ts`/`.jsx`/`.js`）与 `@neko/plugin-ui`（`neko:ui`）；支持 `export const/let/var`（含 CJS 实时绑定）、`export function` / `async function` / generator、`export class` / `abstract class`、`export enum` / `const enum`、`export { … }` 列表、同插件相对路径 `export … from` / `export * from`、只含类型的声明，以及入口文件的 `export default`。
 
-为什么这么窄：
+明确拒绝（在 `hostedTsxModule.mjs` 编译前与 `check-hosted-tsx.mjs` 门禁统一拦截）：
+- 相对路径与 `@neko/plugin-ui` 之外的裸外部模块（运行时无 npm 包解析器）；
+- 动态 `import()`（`srcdoc` 无异步模块加载器）；
+- `sucrase` 3.x 在严格模式 CJS 下会擦除或错编的 3 种冷门导出：`export namespace` / `export module`、解构导出（`export const { a } = obj`）、单条语句多声明（`export const a = 1, b = 2`）。
 
-- 浏览器里装不下整个 TypeScript 编译器，所以运行时只能用轻量扫描器。扫描器一旦要支持任意导出语法，就得正确处理注释、字符串、JSX、正则字面量、解构、多声明符，每个 TS 语法特性都是一个新的边界情况，没有底（#1775）。
-- 实际的插件 surface 只用到很窄的形态。re-export 没有任何使用者，所以整套删掉了。
-- 分工是：**检查脚本是严格门禁，运行时只服务白名单**。门禁保证发出去的代码符合契约，运行时才可以假定输入简单。运行时处理导出的方式是「剥掉 `export ` 前缀，记下声明的名字」，不解析初始化表达式。
-- 检查脚本向运行时看齐，而不是反过来。检查脚本里 TypeScript 编译器只用来做类型诊断，以及用语法树判断动态 `import()`（字符串扫描器会被 JSX 文本和模板表达式骗到）。
+为什么这样分层：
+- 所有面板（包括用户本地安装的第三方插件）打开时都必经前端 `compileHostedTsxBundle`，契约在前端编译器入口处守一份即可覆盖在线运行与离线检查，彻底避免了过去 JS / Python 两套手写原始 TSX 字符串扫描器在 JSX 文本、TS 泛型、正则前缀与 `export default` 裸正则上双向漂移的问题。
+- 离线检查脚本 `scripts/check-hosted-tsx.mjs` 通过仓库 Python 标准库 `tomllib` 批量解析 `plugin.toml`，用 TypeScript 官方语法树做类型诊断、动态 `import()` 与未遮蔽全局 `api.` 检查，并直接调 `compileHostedTsxBundle` 做运行期编译冒烟。
 
-⚠️ **契约校验不能只放在检查脚本里。** 安装到用户机器上的第三方插件走后端的 `/hosted-ui/source` 端点，根本不跑 `check-hosted-tsx`。所以后端那份扫描器必须自己守同一份契约，并报出对应的错误码（`PLUGIN_UI_EXPORT_UNSUPPORTED`、`PLUGIN_UI_BARE_IMPORT_UNSUPPORTED`、`PLUGIN_UI_DYNAMIC_IMPORT_UNSUPPORTED` 等）。前端补了一个洞，要问一句后端是不是也有。
+前后端依赖收集仍须保持一致的几个不变式：
 
-两边已经对齐、改的时候别弄散的几个判断：
-
-- 只含类型的导入要擦掉、不打包：`import type …`，以及绑定全是内联 `type` 的 `import { type Foo }`。
-- 空的 `import {} from './x'` 和裸的 `import './x'` 不是只含类型，要进依赖图，为的是执行它的副作用。
-- `import { type as kind }` 导入的是一个名字叫 `type` 的**值**。
+- 只含类型的导入/重导出要擦掉、不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。
+- 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 不是只含类型，要进依赖图并保留副作用执行。
+- `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。
 - 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
 
-已经定性、**不逐条补扫描器**的尾巴：同一行以 `}` 结尾后紧跟的 export、同一行里的 `export default`、把 `from` 当名字的导入、逗号在行首的多声明符、ambient 导出。它们都在白名单之外，只有压缩过或生成的代码才会出现。评审里再报这类，按「白名单外，不支持」回复，不要给扫描器加分支。
-
-改完要跑的（除了第一条，CI 都不跑）：
+相关验证命令（前四条均已在 `.github/workflows/unit-tests.yml` 与 `plugin-tests.yml` 中运行，Playwright hosted e2e 按需在本地补跑）：
 
 ```bash
 cd frontend/plugin-manager
 npm run test:unit          # CI 会跑，含 hosted 目录下的 vitest
-npm run test:hosted-script # 检查脚本自己的 node:test
-npm run check-hosted-tsx -- plugin/plugins/<带 TSX surface 的插件>   # 路径相对仓库根，脚本自己解析
+npm run type-check         # CI 会跑
+npm run test:hosted-script # CI 会跑，检查脚本自己的 node:test
+npm run check-hosted-tsx   # CI 会跑，扫描内置插件全部 hosted-tsx surface
+npm run test:hosted:e2e    # 本地按需跑 Playwright iframe e2e
 cd ../..                   # 回到仓库根再跑 Python 测试
 uv run pytest plugin/tests/unit/server/test_plugin_ui_query_service.py -q
 ```

@@ -59,7 +59,7 @@ Manifest rules:
 - `id` defaults from the entry stem; use explicit ids for stable links.
 - `context` defaults to the surface id for `panel` and `guide`; set it explicitly when the Python context id differs.
 - `permissions` defaults to `["state:read", "config:read", "action:call"]` for panels and `["state:read"]` for guide/docs.
-- Valid permissions are `state:read`, `config:read`, `config:write`, `action:call`, `document:parse`, `logs:read`, and `runs:read`.
+- Valid permissions are `state:read`, `config:read`, `config:write`, `action:call`, `file:download`, `document:parse`, `logs:read`, and `runs:read`.
 - Add only the permissions the surface needs. `action:call` is required for Hosted TSX action calls.
 - Entry paths are resolved inside `<plugin_dir>` (the folder holding `plugin.toml`); path traversal is rejected.
 - The entry file must exist or the surface is marked unavailable.
@@ -163,8 +163,8 @@ TSX runtime rules:
 - Same-plugin relative imports are supported for `.tsx`, `.ts`, `.jsx`, and `.js` files.
 - Relative dependencies must stay inside the plugin root. Runtime dependency discovery limits are 32 files and 512 KiB total.
 - Dynamic `import()` is rejected.
-- The linker supports simple named exports (`export function`, `export const`) in relative helper modules. These are rejected outright, not merely discouraged: `export let`/`export var`, namespaces, re-exports, `export *`, export lists, enums, generators, abstract classes, destructured exports, and multi-declarator exports. An installed plugin is never run through `check-hosted-tsx`, so the rejection shows up as a 400 error when the panel is opened.
-- Write `props.api.call(...)` in full. The checker rejects any bare `api.` (even `const { api } = props; api.call(...)`, or `api.` in a comment).
+- Relative helper modules support standard TypeScript/ESM exports (`export const`, `export let`, `export function`, `export class`, `export enum`, `export { ... }` lists, and relative `export ... from "./helper"` re-exports). Three forms remain rejected because the runtime compiler cannot emit them safely in strict mode: `export namespace`, destructured exports (`export const { a } = obj`), and multi-declarator exports (`export const a = 1, b = 2`).
+- Access the host bridge through `props.api` (for example `props.api.call(...)` or `const { api } = props`), not the unshadowed global `api` object.
 - The runtime uses a lightweight React-like renderer. Use the provided hooks; do not assume React is installed.
 - `useLayoutEffect` currently uses the same timing as `useEffect`; do not depend on React pre-paint semantics.
 
@@ -173,7 +173,7 @@ TSX runtime rules:
 Hosted TSX and Markdown run in an `allow-scripts` iframe with an opaque origin:
 
 - no `localStorage`/`sessionStorage` (they throw): use `useLocalState` for UI state and Python for anything durable;
-- no `alert`/`confirm`/`prompt` or popups: `window.confirm` returns `false` without showing anything, so a `confirm` on `ActionButton`/`ActionForm` (set directly or through `@ui.action(confirm=...)`) silently cancels the action. `confirm` is not a safety gate: a direct `props.api.call(...)` ignores it; use `useConfirm()` and then `props.api.call(...)`, followed by `props.api.refresh()` if the action changes `@ui.context` state (only `ActionButton`/`ActionForm` refresh on their own);
+- no native browser `window.alert`/`window.confirm`/`window.prompt` or popups (the sandbox omits `allow-modals`): `ActionButton`/`ActionForm` `confirm` (set directly or through `@ui.action(confirm=...)`) and `useConfirm()` render a host confirmation dialog instead of calling `window.confirm`. Note that `confirm` on `@ui.action` is UI metadata rather than a backend security gate: a direct `props.api.call(...)` bypasses it, so ask with `useConfirm()` first when calling `props.api.call(...)` directly, followed by `props.api.refresh()` if the action changes `@ui.context` state (only `ActionButton`/`ActionForm` refresh on their own);
 - no reliable `fetch` to N.E.K.O (cross-origin from `null`) and no host page globals: everything goes through `props.api`;
 - plugin logic and secrets stay in Python; the panel only renders state and calls actions.
 
