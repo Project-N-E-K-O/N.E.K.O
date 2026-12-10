@@ -80,6 +80,9 @@ def runtime_base_version(profile):
 
 
 def _known_slot(name, raw):
+    # Existing workshop cards already record their origin independently of their current model.
+    if get_reserved(raw, "character_origin", "source") == "steam_workshop":
+        return False
     identity = get_reserved(raw, "builtin_yui_identity")
     if isinstance(identity, bool):
         return identity

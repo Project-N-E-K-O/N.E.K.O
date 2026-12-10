@@ -2198,6 +2198,17 @@ async def test_rolled_back_service_preserves_verified_typed_head_and_can_resume(
     finally:
         await runtime.close()
 
+def test_legacy_workshop_postcard_using_yui_model_keeps_its_origin():
+    from services.chat_sync.builtin_yui import recovery_preview, remember_native_identity
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["Notes"] = "Keep the blue umbrella postcard."
+    set_reserved(card, "character_origin", "source", "steam_workshop")
+    remember_native_identity("YUI", card)
+    assert get_reserved(card, "builtin_yui_identity") is None
+    assert recovery_preview("YUI", card) is None
+
+
 async def test_verified_postcard_identity_survives_rename_and_custom_download(config, tmp_path, monkeypatch):
     from services.chat_sync.builtin_yui import recovery_preview
     from tests.unit.test_visit_lifecycle_guard import _backfilled_manager, _rename
