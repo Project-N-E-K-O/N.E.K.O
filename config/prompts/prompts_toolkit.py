@@ -88,6 +88,16 @@ TOOLKIT_COMPONENT_SECTIONS = {
             "ou gestos recentes; senão, não mencione músicas."
         ),
     },
+    "screen": {
+        "zh": "screen：只读看屏幕/后台窗口（不依赖喵能力）。overview 取概览；window/region 看窗口或裁图。",
+        "zh-TW": "screen：唯讀看螢幕/背景視窗（不依賴喵能力）。overview 取概覽；window/region 看視窗或裁圖。",
+        "en": "screen: read-only view of screen/background windows (no NekoPower). overview gets view & windows; window/region follow up.",
+        "ja": "screen：画面/背面窓を内蔵読取（にゃんパワー不要）。overviewで全体；window/regionで続行。",
+        "ko": "screen: 화면·백그라운드 창 내장 읽기(냥파워 불필요). overview로 개요; window/region 후속 조회.",
+        "ru": "screen: чтение экрана и фоновых окон (встроено, без NekoPower). overview — обзор и окна; window/region — далее.",
+        "es": "screen: lectura de pantalla y ventanas en segundo plano (sin NekoPower). overview da vista y ventanas; window/region siguen.",
+        "pt": "screen: leitura da tela e janelas em segundo plano (sem NekoPower). overview dá visão e janelas; window/region continuam.",
+    },
 }
 
 # Descriptions of the parameters a registered action takes, keyed by
@@ -101,6 +111,24 @@ TOOLKIT_PARAM_DESCRIPTIONS = {
         "zh": "歌手（play，可选）", "zh-TW": "歌手（play，可選）", "en": "Artist (play, optional)",
         "ja": "歌手（play、任意）", "ko": "가수(play, 선택)", "ru": "Исполнитель (play, необязательно)",
         "es": "Artista (play, opcional)", "pt": "Artista (play, opcional)",
+    },
+    "snapshot_id": {
+        "zh": "上次ID（window/region）", "zh-TW": "上次ID（window/region）",
+        "en": "Snapshot ID (window/region)", "ja": "画像ID（window/region）",
+        "ko": "스냅샷 ID(window/region)", "ru": "ID снимка (window/region)",
+        "es": "ID captura (window/region)", "pt": "ID captura (window/region)",
+    },
+    "window_id": {
+        "zh": "窗口ID（window）", "zh-TW": "視窗ID（window）",
+        "en": "Window ID (window)", "ja": "窓ID（window）",
+        "ko": "창 ID(window)", "ru": "ID окна (window)",
+        "es": "ID ventana (window)", "pt": "ID janela (window)",
+    },
+    "region": {
+        "zh": "[左,上,右,下]0..1（region）", "zh-TW": "[左,上,右,下]0..1（region）",
+        "en": "[l,t,r,b] 0..1 (region)", "ja": "[左,上,右,下]0..1（region）",
+        "ko": "[좌,상,우,하]0..1(region)", "ru": "[l,t,r,b] 0..1 (region)",
+        "es": "[l,t,r,b] 0..1 (region)", "pt": "[l,t,r,b] 0..1 (region)",
     },
 }
 
