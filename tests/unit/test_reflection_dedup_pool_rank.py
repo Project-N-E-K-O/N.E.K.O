@@ -1768,6 +1768,48 @@ async def test_legacy_desktop_siblings_without_source_proof(tmp_path, edit):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('group_sibling, change', [
+    (True, 'denied'), (True, 'rewritten'), (False, 'denied'), (False, 'rewritten'), (True, 'required'),
+])
+async def test_exported_legacy_synthesis_receipt_only_counts_private_siblings(tmp_path, group_sibling, change):
+    from memory._reflection.schema import reflection_id_from_facts
+    from memory.long_term_sync import export_document, import_document, read_views
+    from memory.scopes import MemorySubject
+
+    facts = _facts()
+    batch = reflection_id_from_facts([fact['id'] for fact in facts])
+    primary = _reflection(batch, 'Private topic', source_fact_ids=['f0'], synthesis_batch_id=batch)
+    sibling = _reflection('second', 'Other topic', source_fact_ids=['f1'], synthesis_batch_id=batch)
+    if group_sibling:
+        sibling.update(MemorySubject.group_chat('qq', 'paper').as_entry_fields())
+    if change == 'denied':
+        sibling['status'] = 'denied'
+    elif change == 'rewritten':
+        sibling['_sync_metadata'] = {'synthesisBatchId': 'invalidated'}
+    else:
+        primary['_synthesis_siblings'] = [[sibling['entity'], sibling['id']]]
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [primary, sibling])
+    packet = export_document(read_views(tmp_path / CHAR), 100)
+    entries = [row for row in packet['entries'] if row['kind'] == 'reflection']
+    valid = group_sibling and change != 'required'
+    projected = next(row for row in entries if row['id'] == batch)
+    assert (projected['metadata'].get('synthesisBatchId') != 'invalidated') == valid
+    assert (sibling['id'] not in {row['id'] for row in entries}) == group_sibling
+
+    peer = tmp_path / 'peer'
+    received = import_document(packet, read_views(peer / CHAR))
+    for kind in ('facts', 'reflections'):
+        _write_json(str(peer), kind + '.json', received[kind])
+    _, _, engine = _install(str(peer))
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+        if valid:
+            await engine.synthesize_reflections(CHAR)
+    assert len(calls) == int(not valid)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('upgrade, confirm, score', [
     ('f0', None, 0.6), ('f1', None, 0), ('f0', 'local', 2.1), ('f0', 'historical', 2.0),
     ('f0', 'returned', 2.1),

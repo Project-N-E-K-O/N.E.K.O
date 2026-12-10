@@ -709,10 +709,10 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
     waiting_fact_ids = {fid for (kind, _, fid), row in rows.items() if kind == 'fact'
                         and not row['metadata'].get('absorbed') and not row['metadata'].get('archived')}
     private_facts = {row['id']: row for row in views['facts'] if isinstance(row, dict) and row.get('id') and private(row)}
-    incomplete_topics = incomplete_synthesis_topics(views['reflections'])
-    for value in views['reflections']:
-        if isinstance(value, dict):
-            add('reflection', value.get('entity'), value)
+    private_reflections = [row for row in views['reflections'] if isinstance(row, dict) and private(row)]
+    incomplete_topics = incomplete_synthesis_topics(private_reflections)
+    for value in private_reflections:
+        add('reflection', value.get('entity'), value)
     for entry in state.get('dormantEntries', []):
         if (entry['kind'], entry['subject'], entry['id']) not in cold_keys:
             rows.setdefault((entry['kind'], entry['subject'], entry['id']), deepcopy(entry))
