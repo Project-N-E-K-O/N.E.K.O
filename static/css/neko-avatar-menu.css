@@ -586,9 +586,9 @@
   cursor: pointer; outline: none !important; white-space: nowrap;
 }
 .nk-toggle-row, .nk.nk-quick .nk-pillrow { transition: background-color var(--nk-t-fast) ease, opacity var(--nk-t-base) ease; }
-/* 悬停：名字变成主色（和设置窗口里的行是同一套；行不动、图标不动，总纲「动效」一节）；按下：整行垫一层浅底 */
+/* 悬停：名字变成悬停的字色（--nk-hover-ink，和设置窗口里的行是同一套；行不动、图标不动，总纲「动效」一节）；按下：整行垫一层浅底 */
 .nk-toggle-row > label, .nk.nk-quick .nk-pillrow__label { transition: color var(--nk-t-base) ease; }
-.nk-toggle-row:hover > label, .nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-primary-ink) !important; }
+.nk-toggle-row:hover > label, .nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 .nk-toggle-row:active { background: var(--nk-primary-soft) !important; }
 .nk-toggle-row:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: 2px; }
 .nk-toggle-row > .nk-icon { width: 20px; height: 20px; color: var(--nk-menu-icon); }
@@ -777,15 +777,7 @@
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 滚动条日夜要一样宽。夜间主题（dark-mode.css）给所有元素设了标准的 scrollbar-color，浏览器一旦看到标准属性就不再理会
-   ::-webkit-scrollbar 那一套，结果夜间是系统默认的 15px 宽滚动条、日间是 6px，内容区右边距差了 9px。
-   这里日夜都用标准属性定成细滚动条；下面 ::-webkit-scrollbar 的规则留给不认标准属性的旧内核。 */
-:root .nk-set__pane, :root .nk-set__nav, :root .nk.nk-quick {
-  scrollbar-width: thin !important; scrollbar-color: var(--nk-line-strong) transparent !important;
-}
-:root .nk-set__pane::-webkit-scrollbar, :root .nk-set__nav::-webkit-scrollbar, :root .nk.nk-quick::-webkit-scrollbar { width: 6px; }
-:root .nk-set__pane::-webkit-scrollbar-track, :root .nk-set__nav::-webkit-scrollbar-track { background: transparent; }
-:root .nk-set__pane::-webkit-scrollbar-thumb, :root .nk-set__nav::-webkit-scrollbar-thumb { background: var(--nk-line-strong); border-radius: 3px; }
+/* 内容区、导航、快捷面板的滚动条：脚本建它们时加了 .nk-scrollbar，样子在样式库（neko-ui.css「滚动条」那一节），日夜一样宽 */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */
@@ -872,7 +864,7 @@
 }
 .nk-setrow--legacy { cursor: pointer; }
 .nk-setrow > label, .nk-setrow__title { transition: color var(--nk-t-base) ease; }
-.nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-primary-ink) !important; }
+.nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 .nk-setrow--legacy:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: -2px; border-radius: var(--nk-r-row) !important; }
 .nk-setrow[aria-disabled="true"] { opacity: .5; }
 .nk-setrow > label, .nk-setrow__title {
@@ -910,11 +902,11 @@
 /* 停用的档位行（离开后形态被启动形态定死时）：整行已经变淡，档位线不再响应鼠标 */
 .nk-setrow--track[aria-disabled="true"] > .nk-setrow__ctl { pointer-events: none; }
 .nk.nk-set-scrim .nk-setrow--link { width: 100%; text-align: left; cursor: pointer; }
-.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-primary-ink) !important; }
+.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
 /* 链接行：悬停时右边的箭头往外探，按下时整行垫一层浅蓝、箭头再探出去一点 */
 .nk.nk-set-scrim .nk-setrow--link { transition: background-color var(--nk-t-fast) ease; }
 .nk.nk-set-scrim .nk-setrow--link .nk-setrow__ctl .nk-icon { transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease; }
-.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__ctl .nk-icon { transform: translate(2px, -2px); color: var(--nk-primary-ink); }
+.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__ctl .nk-icon { transform: translate(2px, -2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .nk.nk-set-scrim .nk-setrow--link:active { background: var(--nk-primary-soft) !important; }
 .nk.nk-set-scrim .nk-setrow--link:active .nk-setrow__ctl .nk-icon { transform: translate(4px, -4px) scale(.9); transition-duration: var(--nk-t-fast); }
 /* 旧开关行按下：整行也垫一层浅蓝（滑钮同时会拉长） */
@@ -1034,7 +1026,7 @@
 .nk-set__card-title { font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nk-ink); }
 .nk-set__card-hint { grid-column: 2; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-3); }
 .nk-set__card > .nk-icon:last-child { grid-column: 3; grid-row: 1 / span 2; width: 16px; height: 16px; color: var(--nk-ink-3); transition: transform var(--nk-t-slow) var(--nk-ease), color var(--nk-t-base) ease; }
-.nk-set__card:hover > .nk-icon:last-child { transform: translate(2px, -2px); color: var(--nk-primary-ink); }
+.nk-set__card:hover > .nk-icon:last-child { transform: translate(2px, -2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 .nk-set__cards > * { animation: nk-rise var(--nk-t-slow) var(--nk-ease) both, var(--nk-rise-extra, none) var(--nk-t-glow, 900ms) ease-out both; }
 .nk-set__cards > * { animation-delay: var(--nk-rise-delay, 0ms); }
 .nk-set__cards > :nth-child(2) { animation-delay: calc(var(--nk-rise-delay, 0ms) + 40ms); } .nk-set__cards > :nth-child(3) { animation-delay: calc(var(--nk-rise-delay, 0ms) + 80ms); }

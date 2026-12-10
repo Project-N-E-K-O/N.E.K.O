@@ -695,7 +695,7 @@
     }
 
     function buildQuickPanel(manager, prefix, popup) {
-        const root = el('div', 'nk nk-quick');
+        const root = el('div', 'nk nk-quick nk-scrollbar');
         root.setAttribute('data-nk-quick', prefix);
 
         // 头部：她的名字 + 昼夜切换
@@ -2336,9 +2336,9 @@
         panel.appendChild(bar);
 
         const body = el('div', 'nk-set__body');
-        const nav = el('nav', 'nk-set__nav');
+        const nav = el('nav', 'nk-set__nav nk-scrollbar');
         nav.setAttribute('aria-label', tr('avatarMenu.quick.tiles.settings', '设置'));
-        const pane = el('div', 'nk-set__pane');
+        const pane = el('div', 'nk-set__pane nk-scrollbar');
         body.appendChild(nav);
         body.appendChild(pane);
         panel.appendChild(body);

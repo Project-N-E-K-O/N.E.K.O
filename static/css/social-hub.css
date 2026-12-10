@@ -117,16 +117,8 @@ body.neko-social-hub-standalone {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* 滚动条的样子：脚本给它加了样式库的 .nk-scrollbar（neko-ui.css「滚动条」那一节） */
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hub-line-strong) transparent;
-}
-
-.neko-social-hub-friend-scroller::-webkit-scrollbar { width: 5px; }
-.neko-social-hub-friend-scroller::-webkit-scrollbar-track { background: transparent; }
-.neko-social-hub-friend-scroller::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--hub-line-strong);
 }
 
 .neko-social-hub-header,
@@ -366,7 +358,7 @@ body.neko-social-hub-standalone {
   transition: color var(--nk-t-base) var(--nk-ease);
 }
 .neko-social-hub-presence-toggle:hover:not(:disabled),
-.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--hub-accent-strong); }
+.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--nk-hover-ink, var(--hub-accent-strong)); }
 
 .neko-social-hub-presence-toggle:disabled { cursor: wait; opacity: .68; }
 .neko-social-hub-presence-label {
