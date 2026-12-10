@@ -51,6 +51,17 @@
         </div>
         <div class="container-content">
             <div class="memory-utility-bar">
+                <button type="button" id="memory-role-panel-trigger" aria-controls="memory-role-panel" aria-expanded="false" aria-label="角色列表" data-i18n-aria="memory.compactLibraryLabel">
+                    <svg class="memory-role-panel-trigger-icon" viewBox="0 0 20 20" aria-hidden="true">
+                        <path class="memory-role-panel-trigger-frame" fill-rule="evenodd" clip-rule="evenodd" d="M5.5 2.75h9A3.25 3.25 0 0 1 17.75 6v8a3.25 3.25 0 0 1-3.25 3.25h-9A3.25 3.25 0 0 1 2.25 14V6A3.25 3.25 0 0 1 5.5 2.75Zm.1 1.35a2 2 0 0 0-2 2v7.8a2 2 0 0 0 2 2h8.8a2 2 0 0 0 2-2V6.1a2 2 0 0 0-2-2H5.6Z"></path>
+                        <rect class="memory-role-panel-trigger-divider" x="7.4" y="2.75" width="1.35" height="14.5" rx="0.675"></rect>
+                    </svg>
+                    <span class="memory-role-panel-trigger-label" aria-hidden="true">
+                        <span data-i18n="memory.compactLibraryLabel">角色列表</span>
+                        <span> · </span>
+                        <span id="memory-compact-current-role-name"></span>
+                    </span>
+                </button>
                 <div class="memory-global-actions" aria-label="Memory actions" data-i18n-aria="memory.globalActionsAria">
                     <button type="button" id="memory-guide-trigger" class="memory-header-action" data-memory-panel-trigger="guide" aria-controls="memory-guide-panel" aria-expanded="false" title="新手引导" data-i18n-title="memory.tutorialDialogTitle">
                         <span data-i18n="memory.openTutorialManager">新手引导</span>
@@ -259,28 +270,39 @@
                         <div id="memory-insights-results" class="memory-insights-results"></div>
                     </div>
                 </section>
-                <section id="memory-profile-browse-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-profile-browse-title" tabindex="-1" hidden>
+                <section id="memory-browse-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-browse-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
-                        <h3 id="memory-profile-browse-title" data-i18n="memory.browseMemories">浏览记忆</h3>
+                        <h3 id="memory-browse-panel-title" data-i18n="memory.browseMemories">浏览记忆</h3>
                         <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
                             <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
                         </button>
                     </div>
-                    <div class="memory-aux-panel-body">
-                        <div id="memory-profile-browse-toast-slot" class="memory-profile-aux-toast"></div>
-                        <div id="memory-profile-browse-content" class="memory-profile-aux-content"></div>
+                    <div class="memory-aux-panel-body memory-long-term-panel-body">
+                        <div id="memory-browse-toast-slot"></div>
+                        <div id="memory-browse-content"></div>
                     </div>
                 </section>
-                <section id="memory-profile-vault-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-profile-vault-title" tabindex="-1" hidden>
+                <section id="memory-vault-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-vault-panel-title" tabindex="-1" hidden>
                     <div class="memory-aux-panel-header">
-                        <h3 id="memory-profile-vault-title" tabindex="-1">记忆保险箱</h3>
+                        <h3 id="memory-vault-panel-title">记忆保险箱</h3>
                         <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
                             <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
                         </button>
                     </div>
-                    <div class="memory-aux-panel-body">
-                        <div id="memory-profile-vault-toast-slot" class="memory-profile-aux-toast"></div>
-                        <div id="memory-profile-vault-content"></div>
+                    <div class="memory-aux-panel-body memory-long-term-panel-body">
+                        <div id="memory-vault-toast-slot"></div>
+                        <div id="memory-vault-content"></div>
+                    </div>
+                </section>
+                <section id="memory-character-card-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-character-card-panel-title" tabindex="-1" hidden>
+                    <div class="memory-aux-panel-header">
+                        <h3 id="memory-character-card-panel-title">角色初始设定</h3>
+                        <button type="button" class="memory-aux-panel-close" data-memory-panel-close data-i18n-aria="memory.closePanel" aria-label="关闭面板">
+                            <img src="/static/icons/close_button.png" alt="" aria-hidden="true" draggable="false">
+                        </button>
+                    </div>
+                    <div class="memory-aux-panel-body memory-long-term-panel-body">
+                        <div id="memory-character-card-content"></div>
                     </div>
                 </section>
                 <section id="memory-import-panel" class="memory-aux-panel" role="dialog" aria-modal="true" aria-labelledby="memory-import-panel-title" tabindex="-1" hidden>
@@ -471,7 +493,7 @@
                                         <button type="button" class="memory-setting-help" aria-label="了解高级记忆诊断" data-i18n-aria="memory.advancedDiagnosticsTooltipLabel" aria-describedby="advanced-diagnostics-tooltip">
                                             <img src="/static/icons/exclamation.png" alt="" aria-hidden="true" draggable="false">
                                         </button>
-                                        <span id="advanced-diagnostics-tooltip" class="memory-setting-tooltip" role="tooltip" data-i18n="memory.advancedDiagnosticsNote">在健康诊断侧栏中启用深度矛盾核查、因果图和脱敏诊断包导出。</span>
+                                        <span id="advanced-diagnostics-tooltip" class="memory-setting-tooltip" role="tooltip" data-i18n="memory.advancedDiagnosticsNote">面向进阶用户与开发者：在纠错页默认展开多维度记忆健康评分、向量覆盖率与 30 天记忆漏斗诊断。</span>
                                     </div>
                                     <label for="advanced-diagnostics-toggle-checkbox" class="auto-review-toggle-btn" aria-hidden="true">
                                         <span class="auto-review-toggle-icon"></span>
@@ -501,17 +523,7 @@
                 <div class="editor">
                     <div class="memory-editor-header">
                         <div class="memory-editor-context">
-                            <button type="button" id="memory-role-panel-trigger" aria-controls="memory-role-panel" aria-expanded="false" aria-label="角色列表" data-i18n-aria="memory.compactLibraryLabel">
-                                <svg class="memory-role-panel-trigger-icon" viewBox="0 0 20 20" aria-hidden="true">
-                                    <path class="memory-role-panel-trigger-frame" fill-rule="evenodd" clip-rule="evenodd" d="M5.5 2.75h9A3.25 3.25 0 0 1 17.75 6v8a3.25 3.25 0 0 1-3.25 3.25h-9A3.25 3.25 0 0 1 2.25 14V6A3.25 3.25 0 0 1 5.5 2.75Zm.1 1.35a2 2 0 0 0-2 2v7.8a2 2 0 0 0 2 2h8.8a2 2 0 0 0 2-2V6.1a2 2 0 0 0-2-2H5.6Z"></path>
-                                    <rect class="memory-role-panel-trigger-divider" x="7.4" y="2.75" width="1.35" height="14.5" rx="0.675"></rect>
-                                </svg>
-                                <span class="memory-role-panel-trigger-label" aria-hidden="true">
-                                    <span data-i18n="memory.compactLibraryLabel">角色列表</span>
-                                    <span> · </span>
-                                    <span id="memory-compact-current-role-name"></span>
-                                </span>
-                            </button>
+                            <div class="editor-title" id="memory-editor-active-title" data-i18n="memory.title">记忆浏览</div>
                             <div class="memory-view-tabs" id="memory-view-tabs" role="tablist" aria-label="记忆视图切换" data-i18n-aria="memory.viewTabsAria">
                                 <button type="button" class="memory-view-tab" role="tab" id="memory-tab-imprint" data-memory-tab="imprint" aria-controls="memory-panel-imprint" aria-selected="true">
                                     <span data-i18n="memory.tabImprint">我们的印记</span>
@@ -526,25 +538,27 @@
                             </div>
                         </div>
                         <div class="memory-editor-header-actions">
-                            <button type="button" id="memory-health-reopen" class="memory-editor-action memory-health-reopen" aria-controls="memory-profile-health" aria-expanded="false">
-                                <span data-i18n="memory.healthDiagnosticsTitle">健康诊断</span>
-                                <span class="memory-health-collapsed-score"><span id="memory-health-overall-score"></span><span class="memory-health-score-total">/100</span></span>
+                            <button type="button" id="memory-browse-trigger" class="memory-editor-action" data-memory-panel-trigger="browse" aria-controls="memory-browse-panel" aria-expanded="false" disabled>
+                                <span data-i18n="memory.browseMemories">浏览记忆</span>
                             </button>
                             <details id="memory-tools" class="memory-tools">
                                 <summary class="memory-editor-action memory-tools-trigger" aria-label="记忆管理" title="记忆管理" data-i18n-aria="memory.toolsTitle" data-i18n-title="memory.toolsTitle">
-                                    <span aria-hidden="true">⚙︎</span>
+                                    <svg class="memory-tools-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                        <circle cx="12" cy="12" r="3"></circle>
+                                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                                    </svg>
                                 </summary>
-                                <div id="memory-tools-menu" class="memory-tools-menu">
-                                    <button type="button" id="memory-profile-browse-trigger" class="memory-editor-action" data-memory-panel-trigger="profile-browse" aria-controls="memory-profile-browse-panel" aria-expanded="false" disabled>
-                                        <span data-i18n="memory.browseMemories">浏览记忆</span>
-                                    </button>
-                                    <button type="button" id="memory-profile-vault-trigger" class="memory-editor-action" data-memory-panel-trigger="profile-vault" aria-controls="memory-profile-vault-panel" aria-expanded="false" disabled>
+                                <div class="memory-tools-menu">
+                                    <button type="button" id="memory-vault-trigger" class="memory-tools-item" data-memory-panel-trigger="vault" aria-controls="memory-vault-panel" aria-expanded="false" disabled>
                                         <span data-i18n="memory.vaultPanelTitle">记忆保险箱</span>
                                     </button>
-                                    <button type="button" id="memory-visit-trigger" class="memory-editor-action" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" disabled>
+                                    <button type="button" id="memory-character-card-trigger" class="memory-tools-item" data-memory-panel-trigger="character-card" aria-controls="memory-character-card-panel" aria-expanded="false" disabled>
+                                        <span data-i18n="memory.badgeCardProtected">角色初始设定</span>
+                                    </button>
+                                    <button type="button" id="memory-visit-trigger" class="memory-tools-item" data-memory-panel-trigger="visit" aria-controls="memory-visit-panel" aria-expanded="false" disabled>
                                         <span data-i18n="memory.visit.trigger">串门记忆</span>
                                     </button>
-                                    <button type="button" id="memory-import-trigger" class="memory-editor-action" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" disabled>
+                                    <button type="button" id="memory-import-trigger" class="memory-tools-item" data-memory-panel-trigger="import" aria-controls="memory-import-panel" aria-expanded="false" disabled>
                                         <span data-i18n="memory.openExternalImport">导入记忆</span>
                                     </button>
                                 </div>
@@ -552,21 +566,8 @@
                         </div>
                     </div>
                     <div id="memory-panel-imprint" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-imprint"></div>
-                    <div id="memory-panel-profile" class="memory-tab-panel memory-panel-profile" role="tabpanel" aria-labelledby="memory-tab-profile" hidden>
-                        <div class="memory-profile-layout">
-                            <div id="memory-profile-content" class="memory-profile-content"></div>
-                            <aside id="memory-profile-health" class="memory-health-sidebar" aria-labelledby="memory-health-heading" tabindex="0" hidden>
-                                <details open>
-                                    <summary class="memory-health-sidebar-header">
-                                        <span id="memory-health-heading" data-i18n="memory.healthDiagnosticsTitle">健康诊断</span>
-                                    </summary>
-                                    <div id="memory-health-report" class="memory-health-body"></div>
-                                </details>
-                            </aside>
-                        </div>
-                    </div>
+                    <div id="memory-panel-profile" class="memory-tab-panel" role="tabpanel" aria-labelledby="memory-tab-profile" hidden></div>
                     <div id="memory-panel-recent" class="memory-tab-panel memory-panel-recent-shell" role="tabpanel" aria-labelledby="memory-tab-recent" hidden>
-                        <div id="memory-recent-toast-slot"></div>
                         <div id="memory-chat-edit"></div>
                         <div class="editor-actions" id="save-row" style="display:none;">
                             <div id="save-status" role="status" aria-live="polite" aria-atomic="true" hidden>

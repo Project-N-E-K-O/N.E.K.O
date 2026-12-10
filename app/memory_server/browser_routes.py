@@ -919,7 +919,6 @@ async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdR
     name = _routes.validate_lanlan_name(lanlan_name)
     from memory.analytics import adelete_snapshot
     from memory.analytics.snapshots import SnapshotInUseError
-    from memory.user_directives import get_user_directives_manager
     from .long_term_sync import _views_locked
     if (
         _routes.runtime.persona_manager is None
@@ -929,28 +928,25 @@ async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdR
     ):
         raise HTTPException(status_code=503, detail="Memory managers not ready")
     try:
-        directives_manager = get_user_directives_manager()
-    except MaintenanceModeError:
-        raise
-    except Exception:
-        # Keep the backup when the lock needed to verify the restore is unavailable.
-        return JSONResponse({"success": False, "error": "snapshot_delete_failed"}, status_code=500)
-    try:
         deleted = await adelete_snapshot(
-            name, request.snapshot_id, views_lock=_views_locked,
-            config_manager=_routes.runtime._config_manager, event_log=_routes.runtime.event_log,
-            fact_store=_routes.runtime.fact_store, directives_manager=directives_manager,
+            name,
+            request.snapshot_id,
+            config_manager=_routes.runtime._config_manager,
+            event_log=_routes.runtime.event_log,
+            views_lock=_views_locked,
         )
     except MaintenanceModeError:
         raise
-    except SnapshotInUseError as exc:
-        raise HTTPException(status_code=409, detail="snapshot_in_use") from exc
+    except SnapshotInUseError:
+        raise HTTPException(status_code=409, detail="snapshot_in_use")
+    except (OSError, UnicodeDecodeError) as exc:
+        # Includes a journal that cannot be read: nothing rules out a pending restore.
+        _routes.logger.exception("[MemoryBrowser] delete_snapshot failed for %s", name)
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
     except ValueError as exc:
         if str(exc) == "character_release_in_progress":
-            raise HTTPException(status_code=409, detail="character release in progress") from exc
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except OSError:
-        return JSONResponse({"success": False, "error": "snapshot_delete_failed"}, status_code=500)
+            raise HTTPException(status_code=409, detail="character release in progress")
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"success": True, "deleted": deleted}
 
 

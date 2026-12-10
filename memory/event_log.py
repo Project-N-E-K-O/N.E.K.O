@@ -164,8 +164,10 @@ _COMPACT_TRIGGER_AGE_DAYS = 30
 _RETAIN_APPLIED_DAYS = 7
 _RETAIN_APPLIED_MAX_BYTES = 256 * 1024
 
-# Keep recent uncancelled restores, the newest completed restore, and
-# every restore that still has backups reserved for recovery.
+# Snapshot-restore records kept in front of the anchor: the newest ones not
+# cancelled, plus the newest completed one. More than one, because the
+# newest may never have taken effect and a replay then starts at an earlier
+# one.
 _KEEP_RESTORE_RECORDS = 3
 
 # os.replace "target is busy" on Windows (ACCESS_DENIED / SHARING_VIOLATION).
@@ -828,8 +830,7 @@ class EventLog:
         over when choosing which restore records to keep.
         ``restore_completed(record)`` says its swap completed; the newest
         such record is always kept, even when newer ones that never took
-        effect fill the quota. Restores with backup references that are neither
-        completed nor cancelled are retained regardless of that quota.
+        effect fill the quota.
 
         Invariants, whatever the outcome:
           - the sentinel's line and every line after it (corrupt and blank
@@ -849,10 +850,9 @@ class EventLog:
         (_RETAIN_APPLIED_DAYS, capped at _RETAIN_APPLIED_MAX_BYTES, oldest
         evicted first). ``memory.long_term_replaced`` is never retained; the
         newest _KEEP_RESTORE_RECORDS ``memory.snapshot_restored`` records in
-        front of the anchor that ``restore_cancelled`` does not reject are
-        retained, along with the newest completed restore and any pending
-        restore with backup references (counted in ``kept_restore``). Other
-        old lines in front of the anchor are dropped.
+        front of the anchor that ``restore_cancelled`` does not reject always
+        are (counted in ``kept_restore``), older ones never. Everything else in front of the anchor goes, including lines replay
+        would skip anyway.
 
         Skips without touching the body when the journal is not due
         (smaller than _COMPACT_TRIGGER_BYTES and first line younger than
@@ -1060,7 +1060,6 @@ class EventLog:
         old_tail_ids: list = []
         pinned: list[tuple[int, str, str]] = []
         restores: list[tuple[int, str, str]] = []
-        pending_restore_lines: set[int] = set()
         latest_completed: tuple[int, str, str] | None = None
         window: deque[tuple[int, str, int]] = deque()
         window_bytes = 0
@@ -1098,18 +1097,11 @@ class EventLog:
                     # The newest restores that were not cancelled: a replay
                     # starts at the newest one in effect (Reconciler tail
                     # cut), so they must outlive the lines they hide. A
-                    # cancelled or superseded restore cannot cut replay.
+                    # cancelled one never replaced anything.
                     if restore_cancelled is None or not restore_cancelled(rec):
                         restores.append((lineno, raw, str(rec.get('event_id'))))
                         if restore_completed is not None and restore_completed(rec):
-                            latest_completed = restores[-1]
-                        else:
-                            payload = rec.get('payload')
-                            if isinstance(payload, dict) and all(
-                                isinstance(payload.get(key), str) and payload[key]
-                                for key in ('snapshot_id', 'pre_restore_snapshot_id')
-                            ):
-                                pending_restore_lines.add(lineno)
+                            latest_completed = (lineno, raw, str(rec.get('event_id')))
                     continue
                 if needs_journal_copy is not None and needs_journal_copy(rec):
                     pinned.append((lineno, raw, str(rec.get('event_id'))))
@@ -1126,11 +1118,9 @@ class EventLog:
 
         if not anchor_found:
             return CompactionResult('sentinel_not_found')
-        recent_restore_lines = {line for line, _, _ in restores[-_KEEP_RESTORE_RECORDS:]}
-        kept_restores = [
-            entry for entry in restores
-            if entry[0] in recent_restore_lines or entry[0] in pending_restore_lines or entry == latest_completed
-        ]
+        kept_restores = restores[-_KEEP_RESTORE_RECORDS:]
+        if latest_completed is not None and latest_completed not in kept_restores:
+            kept_restores = [latest_completed, *kept_restores]
         kept_before = sorted(
             [(lineno, raw) for lineno, raw, _ in pinned]
             + [(lineno, raw) for lineno, raw, _ in window]

@@ -1,20 +1,46 @@
 (function () {
     'use strict';
 
-    const FOCUS_SCALE = 1.8;
-    const FOCUS_DURATION_MS = 320;
-
     const PALETTE_LIGHT = [
-        '#277fae', '#665fbc', '#278678', '#ac723d',
-        '#ab5888', '#327f90', '#8559ae', '#937322',
-        '#4275b9', '#507d45', '#9463a6', '#b35f6c',
+        '#38bdf8', '#818cf8', '#34d399', '#fb923c',
+        '#f472b6', '#2dd4bf', '#a78bfa', '#fbbf24',
+        '#60a5fa', '#4ade80', '#c084fc', '#fb7185',
     ];
 
     const PALETTE_DARK = [
-        '#83d4fb', '#afa9f3', '#76d4b7', '#edb782',
-        '#e7a0cb', '#79c9d6', '#cbabed', '#dbc577',
-        '#98bcf4', '#a4ce91', '#d3ade4', '#eaa7ae',
+        '#7dd3fc', '#a5b4fc', '#6ee7b7', '#fdba74',
+        '#f9a8d4', '#5eead4', '#c4b5fd', '#fcd34d',
+        '#93c5fd', '#86efac', '#d8b4fe', '#fda4af',
     ];
+
+    const FOCUS_DURATION_MS = 320;
+    // 聚焦时把选中的星往画布中间带多远（1 = 正中），以及它附近放大多少。
+    const FOCUS_PULL = 0.7;
+    const FOCUS_MAGNIFY = 0.8;
+    // 画布四周留给星点、光晕文字和「重置视角」按钮的边距。
+    const STAGE_PAD_X = 60;
+    const STAGE_PAD_Y = 46;
+
+    // 把一根轴上的归一化坐标 u（-1..1）按焦点 f 重排：焦点往中间走、附近撑开，
+    // 两端原地不动，所以聚焦之后没有一颗星会跑出画布。t 是聚焦进度（0..1）。
+    function focusAxis(u, f, t) {
+        const target = f * (1 - FOCUS_PULL * t);
+        const edge = u < f ? -1 : 1;
+        const span = edge - f;
+        if (Math.abs(span) < 1e-6) return target;
+        const ratio = (u - f) / span;
+        const magnify = FOCUS_MAGNIFY * t;
+        return target + (edge - target) * ((1 + magnify) * ratio / (1 + magnify * ratio));
+    }
+
+    // 后端给的坐标只占中间一小块，这里按实际分布撑满画布。
+    function normalizer(values) {
+        const lo = Math.min(...values);
+        const hi = Math.max(...values);
+        const mid = (lo + hi) / 2;
+        const half = Math.max(0.15, (hi - lo) / 2);
+        return function (value) { return (value - mid) / half; };
+    }
 
     function isDarkTheme() {
         return document.documentElement.getAttribute('data-theme') === 'dark';
@@ -27,24 +53,6 @@
         const g = (num >> 8) & 255;
         const b = num & 255;
         return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
-    }
-
-    function strokeLink(ctx, from, to, color, width) {
-        const dx = to[0] - from[0];
-        const dy = to[1] - from[1];
-        const length = Math.max(1, Math.hypot(dx, dy));
-        const direction = dx < 0 || (dx === 0 && dy < 0) ? -1 : 1;
-        const bend = direction * Math.min(10, length * 0.12);
-        ctx.beginPath();
-        ctx.moveTo(from[0], from[1]);
-        ctx.quadraticCurveTo(
-            (from[0] + to[0]) / 2 - dy / length * bend,
-            (from[1] + to[1]) / 2 + dx / length * bend,
-            to[0], to[1]
-        );
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        ctx.stroke();
     }
 
     function tr(key, fallback, vars) {
@@ -89,7 +97,7 @@
             desc.className = 'starmap-coldstart-desc';
             desc.textContent = tr(
                 'memory.starMapColdStartDesc',
-                '当更多日常对话沉淀成记忆，相近的回忆会在这里聚成星团。'
+                '等日常对话再沉淀几段珍贵记忆，这里就会自然汇聚成一片属于你们的主题星云。'
             );
             const bar = document.createElement('div');
             bar.className = 'starmap-progress-track';
@@ -109,30 +117,13 @@
         const clusters = Array.isArray(data.clusters) ? data.clusters : [];
         const pointByUid = {};
         points.forEach(function (p) { pointByUid[p.uid] = p; });
-        const ambientEdges = [];
-        const edgeKeys = new Set();
-        points.forEach(function (point) {
-            if (!Array.isArray(point.neighbors)) return;
-            const neighbor = point.neighbors.map(function (uid) { return pointByUid[uid]; })
-                .find(function (candidate) {
-                    return candidate && candidate !== point && candidate.cluster_id === point.cluster_id
-                        && Math.hypot(candidate.x - point.x, candidate.y - point.y) < 0.6;
-                });
-            if (!neighbor) return;
-            const key = JSON.stringify([point.uid, neighbor.uid].sort());
-            if (edgeKeys.has(key)) return;
-            edgeKeys.add(key);
-            ambientEdges.push([point, neighbor]);
-        });
-        const ambientEdgeStep = Math.max(1, Math.ceil(ambientEdges.length / 240));
+        const normX = normalizer(points.length ? points.map(function (p) { return Number(p.x) || 0; }) : [0]);
+        const normY = normalizer(points.length ? points.map(function (p) { return Number(p.y) || 0; }) : [0]);
         const clusterById = {};
         clusters.forEach(function (c) { clusterById[c.id] = c; });
 
         const layout = document.createElement('div');
         layout.className = 'starmap-layout';
-
-        const mapColumn = document.createElement('div');
-        mapColumn.className = 'starmap-map-column';
 
         const stage = document.createElement('div');
         stage.className = 'starmap-stage';
@@ -158,16 +149,8 @@
 
         const detail = document.createElement('aside');
         detail.className = 'starmap-detail-card';
-        let closeLineage = null;
-        detail.addEventListener('keydown', function (ev) {
-            if (ev.key === 'Escape' && closeLineage) {
-                ev.stopPropagation();
-                closeLineage();
-            }
-        });
 
-        mapColumn.appendChild(stage);
-        layout.appendChild(mapColumn);
+        layout.appendChild(stage);
         layout.appendChild(detail);
         hostEl.appendChild(layout);
 
@@ -182,7 +165,7 @@
                 pill.className = 'starmap-legend-pill';
                 const dot = document.createElement('span');
                 dot.className = 'starmap-legend-dot';
-                legendItems.push({ button: pill, dot: dot, clusterId: c.id });
+                legendItems.push({ pill: pill, dot: dot, clusterId: c.id });
                 const txt = document.createElement('span');
                 txt.textContent = c.label + ' (' + c.count + ')';
                 pill.appendChild(dot);
@@ -195,18 +178,22 @@
                 });
                 legend.appendChild(pill);
             });
-            mapColumn.appendChild(legend);
+            hostEl.appendChild(legend);
         }
 
-        // Camera state
+        // Camera state. A re-render hands the previous view back in, so a panel
+        // refresh does not undo what the user was looking at.
         const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-        const previousView = pointByUid[options.view?.selectedUid] ? options.view : null;
-        let scale = previousView?.scale ?? 1.0;
-        let offsetX = previousView?.offsetX ?? 0;
-        let offsetY = previousView?.offsetY ?? 0;
+        const previousView = options.view && pointByUid[options.view.selectedUid] ? options.view : null;
+        let selectedUid = previousView ? previousView.selectedUid : null;
+        let focused = Boolean(previousView && previousView.focused);
+        let scale = previousView ? previousView.scale : 1.0;
+        let offsetX = previousView ? previousView.offsetX : 0;
+        let offsetY = previousView ? previousView.offsetY : 0;
+        const focus = { x: 0, y: 0, t: 0 };
+        if (focused) Object.assign(focus, focusOf(pointByUid[selectedUid]));
         let cameraFrame = null;
         let hoveredUid = null;
-        let selectedUid = previousView?.selectedUid ?? points[0]?.uid ?? null;
         let isDragging = false;
         let dragMoved = false;
         let dragStartX = 0;
@@ -214,34 +201,36 @@
         let dragOrigOffsetX = 0;
         let dragOrigOffsetY = 0;
 
-        function projectionRadius(w, h) {
-            return Math.max(40, Math.min(w, h) / 2 - 42);
+        function focusOf(point) {
+            return { x: normX(point.x), y: normY(point.y), t: 1 };
         }
 
-        function worldToScreen(wx, wy, w, h) {
-            const r = projectionRadius(w, h);
+        function worldToStage(wx, wy, w, h, at) {
             return [
-                (w / 2) + offsetX + (wx * r * scale),
-                (h / 2) + offsetY + (wy * r * scale),
+                focusAxis(normX(wx), at.x, at.t) * Math.max(40, w / 2 - STAGE_PAD_X),
+                focusAxis(normY(wy), at.y, at.t) * Math.max(40, h / 2 - STAGE_PAD_Y),
             ];
         }
 
-        function colorForCluster(cid, dark) {
-            if (cid < 0) return dark ? '#64748b' : '#94a3b8';
-            const pal = dark ? PALETTE_DARK : PALETTE_LIGHT;
-            return pal[cid % pal.length] || (dark ? '#83d4fb' : '#277fae');
+        function worldToScreen(wx, wy, w, h) {
+            const pos = worldToStage(wx, wy, w, h, focus);
+            return [(w / 2) + offsetX + pos[0] * scale, (h / 2) + offsetY + pos[1] * scale];
         }
 
-        function viewportSize() {
+        function stageSize() {
             const rect = stage.getBoundingClientRect();
-            return {
-                w: Math.max(300, Math.round(rect.width || 560)),
-                h: Math.max(260, Math.round(rect.height || 300)),
-            };
+            return [Math.max(300, Math.round(rect.width || 560)), Math.max(260, Math.round(rect.height || 300))];
+        }
+
+        function colorForCluster(cid) {
+            const dark = isDarkTheme();
+            if (cid < 0) return dark ? '#64748b' : '#94a3b8';
+            const pal = dark ? PALETTE_DARK : PALETTE_LIGHT;
+            return pal[cid % pal.length];
         }
 
         function draw() {
-            const { w, h } = viewportSize();
+            const [w, h] = stageSize();
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
             if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -255,42 +244,73 @@
             if (!ctx) return;
             ctx.save();
             ctx.scale(dpr, dpr);
-            ctx.clearRect(0, 0, w, h);
-            ctx.lineCap = 'round';
 
             const dark = isDarkTheme();
+            const selectedCluster = selectedUid ? pointByUid[selectedUid].cluster_id : null;
+            legendItems.forEach(function (item) {
+                item.dot.style.background = colorForCluster(item.clusterId);
+                item.pill.setAttribute('aria-pressed', String(item.clusterId === selectedCluster));
+            });
+            // Soft sky background gradient
+            const bg = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+            if (dark) {
+                bg.addColorStop(0, '#162436');
+                bg.addColorStop(1, '#0f1722');
+            } else {
+                bg.addColorStop(0, '#f4fbff');
+                bg.addColorStop(1, '#e8f5fd');
+            }
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, w, h);
+
+            // Subtle ambient nebula halos per cluster, sized to the stars they hold
+            const regions = clusters.map(function (c) {
+                const stars = points.filter(function (p) { return p.cluster_id === c.id; })
+                    .map(function (p) { return worldToScreen(p.x, p.y, w, h); });
+                const pos = worldToScreen(c.cx, c.cy, w, h);
+                const xs = stars.map(function (star) { return star[0]; }).concat(pos[0]);
+                const ys = stars.map(function (star) { return star[1]; }).concat(pos[1]);
+                return {
+                    cluster: c,
+                    x: (Math.min(...xs) + Math.max(...xs)) / 2,
+                    y: (Math.min(...ys) + Math.max(...ys)) / 2,
+                    rx: Math.max(48, (Math.max(...xs) - Math.min(...xs)) / 2 + 34),
+                    ry: Math.max(48, (Math.max(...ys) - Math.min(...ys)) / 2 + 34),
+                    top: Math.min(...ys),
+                };
+            });
+            regions.forEach(function (region) {
+                const col = colorForCluster(region.cluster.id);
+                ctx.save();
+                ctx.translate(region.x, region.y);
+                ctx.scale(1, region.ry / region.rx);
+                const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, region.rx);
+                halo.addColorStop(0, hexToRgba(col, dark ? 0.22 : 0.24));
+                halo.addColorStop(1, hexToRgba(col, 0.0));
+                ctx.fillStyle = halo;
+                ctx.beginPath();
+                ctx.arc(0, 0, region.rx, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            });
+
+            // Highlight neighbor links for selected or hovered star
             const focusUid = hoveredUid || selectedUid;
             const focusPoint = focusUid ? pointByUid[focusUid] : null;
-            const selectedCluster = pointByUid[selectedUid]?.cluster_id;
-            legendItems.forEach(function ({ button, dot, clusterId }) {
-                dot.style.backgroundColor = colorForCluster(clusterId, dark);
-                button.setAttribute('aria-pressed', String(clusterId === selectedCluster));
-            });
-
-            // Draw a sparse set of short links behind the active memory's connections.
-            ambientEdges.forEach(function ([point, neighbor], index) {
-                if (index % ambientEdgeStep !== 0 || point.uid === focusUid || neighbor.uid === focusUid) return;
-                strokeLink(ctx, worldToScreen(point.x, point.y, w, h), worldToScreen(neighbor.x, neighbor.y, w, h),
-                    hexToRgba(colorForCluster(point.cluster_id, dark), dark ? 0.24 : 0.26), 0.85);
-            });
-
-            const neighborSet = new Set();
+            const neighborSet = {};
             if (focusPoint && Array.isArray(focusPoint.neighbors)) {
                 const p1 = worldToScreen(focusPoint.x, focusPoint.y, w, h);
                 focusPoint.neighbors.forEach(function (nUid) {
                     const nb = pointByUid[nUid];
-                    if (!nb || nUid === focusUid || neighborSet.has(nUid)) return;
-                    neighborSet.add(nUid);
+                    if (!nb) return;
+                    neighborSet[nUid] = true;
                     const p2 = worldToScreen(nb.x, nb.y, w, h);
-                    const fromColor = colorForCluster(focusPoint.cluster_id, dark);
-                    const toColor = colorForCluster(nb.cluster_id, dark);
-                    let stroke = hexToRgba(fromColor, 0.74);
-                    if (fromColor !== toColor) {
-                        stroke = ctx.createLinearGradient(p1[0], p1[1], p2[0], p2[1]);
-                        stroke.addColorStop(0, hexToRgba(fromColor, 0.78));
-                        stroke.addColorStop(1, hexToRgba(toColor, 0.62));
-                    }
-                    strokeLink(ctx, p1, p2, stroke, 1.35);
+                    ctx.beginPath();
+                    ctx.moveTo(p1[0], p1[1]);
+                    ctx.lineTo(p2[0], p2[1]);
+                    ctx.strokeStyle = dark ? 'rgba(125, 211, 252, 0.45)' : 'rgba(20, 126, 166, 0.35)';
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
                 });
             }
 
@@ -299,24 +319,61 @@
                 const pos = worldToScreen(p.x, p.y, w, h);
                 const isSelected = p.uid === selectedUid;
                 const isHovered = p.uid === hoveredUid;
+                const isNeighbor = Boolean(neighborSet[p.uid]);
                 const strength = Math.max(1, Math.min(3, Number(p.strength) || 1));
-                const baseR = 1.7 + strength * 0.55;
-                const r = isSelected ? baseR + 1.65 : (isHovered ? baseR + 1 : baseR);
-                const col = colorForCluster(p.cluster_id, dark);
-                const dimmed = focusPoint && !isSelected && !isHovered && !neighborSet.has(p.uid);
+                const baseR = 2.9 + strength * 1.6;
+                const r = isSelected ? baseR + 2.6 : (isHovered ? baseR + 1.8 : baseR);
+                const col = colorForCluster(p.cluster_id);
+
+                if (isSelected || p.user_pinned) {
+                    ctx.beginPath();
+                    ctx.arc(pos[0], pos[1], r + 4, 0, Math.PI * 2);
+                    ctx.fillStyle = hexToRgba(col, isSelected ? 0.32 : 0.18);
+                    ctx.fill();
+                }
 
                 ctx.beginPath();
                 ctx.arc(pos[0], pos[1], r, 0, Math.PI * 2);
-                ctx.fillStyle = hexToRgba(col, dimmed ? 0.60 : 0.98);
+                ctx.fillStyle = col;
+                ctx.globalAlpha = (focusPoint && !isSelected && !isHovered && !isNeighbor) ? 0.58 : 1.0;
                 ctx.fill();
+                ctx.globalAlpha = 1.0;
 
-                if (isSelected || isHovered || p.user_pinned) {
-                    ctx.beginPath();
-                    ctx.arc(pos[0], pos[1], r + (isSelected ? 3.5 : 2.4), 0, Math.PI * 2);
-                    ctx.lineWidth = isSelected ? 1.35 : 0.85;
-                    ctx.strokeStyle = hexToRgba(col, isSelected ? 0.90 : (isHovered ? 0.68 : 0.40));
+                if (isSelected || isHovered) {
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = dark ? '#ffffff' : '#0f172a';
                     ctx.stroke();
                 }
+            });
+
+            // Draw cluster theme pills above each cluster, clear of its stars
+            ctx.font = '600 12px "Segoe UI", "Noto Sans SC", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            regions.forEach(function (region) {
+                const c = region.cluster;
+                const label = c.label || '';
+                if (!label) return;
+                const tw = ctx.measureText(label).width;
+                const pw = tw + 14;
+                const ph = 22;
+                const rx = Math.max(4, Math.min(w - pw - 4, region.x - pw / 2));
+                const ry = Math.max(4, Math.min(h - ph - 4, region.top - ph - 14));
+
+                ctx.fillStyle = dark ? 'rgba(15, 23, 34, 0.82)' : 'rgba(255, 255, 255, 0.88)';
+                ctx.strokeStyle = hexToRgba(colorForCluster(c.id), 0.7);
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                if (typeof ctx.roundRect === 'function') {
+                    ctx.roundRect(rx, ry, pw, ph, 11);
+                } else {
+                    ctx.rect(rx, ry, pw, ph);
+                }
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = dark ? '#e2f2ff' : '#134e6f';
+                ctx.fillText(label, rx + pw / 2, ry + ph / 2);
             });
 
             ctx.restore();
@@ -339,37 +396,7 @@
             return best;
         }
 
-        function showLineage(point, summaryBody, trigger, focus = true) {
-            const summary = Array.from(detail.children);
-            const scrollTop = summaryBody.scrollTop;
-            const header = document.createElement('header');
-            header.className = 'starmap-lineage-header';
-            const back = document.createElement('button');
-            back.type = 'button';
-            back.className = 'memory-pill-btn is-sm starmap-lineage-back';
-            back.textContent = tr('common.back', '返回');
-            const heading = document.createElement('h4');
-            heading.textContent = tr('memory.lineageDrawerTitle', '为什么 TA 会这么记？');
-            header.append(back, heading);
-
-            const story = document.createElement('div');
-            story.className = 'starmap-detail-body starmap-lineage-story';
-            story.tabIndex = 0;
-            story.setAttribute('aria-label', heading.textContent);
-            closeLineage = function () {
-                closeLineage = null;
-                detail.replaceChildren(...summary);
-                summaryBody.scrollTop = scrollTop;
-                trigger.focus({ preventScroll: true });
-            };
-            back.addEventListener('click', closeLineage);
-            detail.replaceChildren(header, story);
-            if (focus) back.focus({ preventScroll: true });
-            options.onTrace(point, story);
-        }
-
-        function renderDetail(point, restoreView = null) {
-            closeLineage = null;
+        function renderDetail(point) {
             detail.textContent = '';
             if (!point) {
                 const empty = document.createElement('div');
@@ -394,20 +421,16 @@
             head.appendChild(stars);
             detail.appendChild(head);
 
-            const body = document.createElement('div');
-            body.className = 'starmap-detail-body';
-            body.tabIndex = 0;
-            const text = document.createElement('p');
-            text.className = 'starmap-detail-text';
-            text.textContent = point.text;
-            body.appendChild(text);
+            const body = document.createElement('p');
+            body.className = 'starmap-detail-text';
+            body.textContent = point.text;
             detail.appendChild(body);
 
             if (point.created_at) {
                 const meta = document.createElement('div');
                 meta.className = 'imprint-note-meta';
                 meta.textContent = String(point.created_at).slice(0, 10);
-                body.appendChild(meta);
+                detail.appendChild(meta);
             }
 
             // Related stars jump links
@@ -418,7 +441,7 @@
                 const relTitle = document.createElement('div');
                 relTitle.className = 'starmap-rel-title';
                 relTitle.textContent = tr('memory.starMapRelatedStars', '与之相连的记忆');
-                body.appendChild(relTitle);
+                detail.appendChild(relTitle);
 
                 const relList = document.createElement('div');
                 relList.className = 'starmap-rel-list';
@@ -430,19 +453,18 @@
                     btn.addEventListener('click', function () { selectPoint(nb); });
                     relList.appendChild(btn);
                 });
-                body.appendChild(relList);
+                detail.appendChild(relList);
             }
 
             const actions = document.createElement('div');
             actions.className = 'memory-card-actions';
-            let traceBtn = null;
 
-            if (point.id && typeof options.onTrace === 'function') {
-                traceBtn = document.createElement('button');
+            if (typeof options.onTrace === 'function') {
+                const traceBtn = document.createElement('button');
                 traceBtn.type = 'button';
                 traceBtn.className = 'memory-pill-btn is-sm';
                 traceBtn.textContent = tr('memory.actionWhyRemember', '为什么这么记？');
-                traceBtn.addEventListener('click', function () { showLineage(point, body, traceBtn); });
+                traceBtn.addEventListener('click', function () { options.onTrace(point); });
                 actions.appendChild(traceBtn);
             }
             if (typeof options.onCorrect === 'function') {
@@ -450,65 +472,64 @@
                 fixBtn.type = 'button';
                 fixBtn.className = 'memory-pill-btn is-primary is-sm';
                 fixBtn.textContent = tr('memory.starMapGoCorrect', '去校准');
-                fixBtn.setAttribute('aria-haspopup', 'dialog');
                 fixBtn.addEventListener('click', function () { options.onCorrect(point, fixBtn); });
                 actions.appendChild(fixBtn);
             }
             detail.appendChild(actions);
-            if (traceBtn && restoreView?.lineageOpen) {
-                showLineage(point, body, traceBtn, restoreView.focusLineage);
-            }
         }
 
         function selectPoint(point) {
+            selectedUid = point.uid;
             hoveredUid = null;
             tooltip.hidden = true;
-            canvas.style.cursor = 'grab';
-            selectedUid = point ? point.uid : null;
             renderDetail(point);
-            if (point) focusCameraOn(point);
-            else draw();
+            focused = true;
+            moveCamera(focusOf(point));
         }
 
-        function stopCameraAnimation() {
-            if (cameraFrame !== null) {
-                window.cancelAnimationFrame(cameraFrame);
-                cameraFrame = null;
+        function stopCamera() {
+            if (cameraFrame !== null) window.cancelAnimationFrame(cameraFrame);
+            cameraFrame = null;
+        }
+
+        // Ease to ``target``. Framing the whole map again drops a drag offset;
+        // a map the user zoomed into keeps its zoom and centres on the star.
+        function moveCamera(target) {
+            stopCamera();
+            const from = { x: focus.x, y: focus.y, t: focus.t, offsetX: offsetX, offsetY: offsetY };
+            let toX = 0;
+            let toY = 0;
+            if (target.t && scale > 1) {
+                const [w, h] = stageSize();
+                const star = pointByUid[selectedUid];
+                const pos = worldToStage(star.x, star.y, w, h, target);
+                toX = -pos[0] * scale;
+                toY = -pos[1] * scale;
             }
-        }
-
-        function focusCameraOn(point) {
-            stopCameraAnimation();
-            const startScale = scale;
-            const startX = offsetX;
-            const startY = offsetY;
-            const targetScale = Math.max(startScale, FOCUS_SCALE);
+            // Unfocusing keeps the old focus point and only fades its pull.
+            const toFocusX = target.t ? target.x : from.x;
+            const toFocusY = target.t ? target.y : from.y;
             const startedAt = performance.now();
 
             function frame(now) {
                 const progress = reducedMotion.matches
                     ? 1
                     : Math.max(0, Math.min(1, (now - startedAt) / FOCUS_DURATION_MS));
-                const eased = 1 - (1 - progress) ** 3;
-                const { w, h } = viewportSize();
-                const targetRadius = projectionRadius(w, h) * targetScale;
-                scale = startScale + (targetScale - startScale) * eased;
-                offsetX = startX + (-point.x * targetRadius - startX) * eased;
-                offsetY = startY + (-point.y * targetRadius - startY) * eased;
+                const eased = 1 - Math.pow(1 - progress, 3);
+                focus.x = from.x + (toFocusX - from.x) * eased;
+                focus.y = from.y + (toFocusY - from.y) * eased;
+                focus.t = from.t + (target.t - from.t) * eased;
+                offsetX = from.offsetX + (toX - from.offsetX) * eased;
+                offsetY = from.offsetY + (toY - from.offsetY) * eased;
                 draw();
                 cameraFrame = progress < 1 ? window.requestAnimationFrame(frame) : null;
             }
-
-            if (reducedMotion.matches) {
-                frame(startedAt);
-            } else {
-                cameraFrame = window.requestAnimationFrame(frame);
-            }
+            frame(startedAt);
         }
 
         // Mouse interactions
         canvas.addEventListener('pointerdown', function (ev) {
-            stopCameraAnimation();
+            stopCamera();
             isDragging = true;
             dragMoved = false;
             dragStartX = ev.clientX;
@@ -555,7 +576,9 @@
             dragMoved = false;
             if (!wasDrag) {
                 const hit = hitTest(ev.clientX, ev.clientY);
-                if (hit) selectPoint(hit);
+                if (hit) {
+                    selectPoint(hit);
+                }
             }
         });
 
@@ -568,24 +591,20 @@
 
         canvas.addEventListener('wheel', function (ev) {
             ev.preventDefault();
-            stopCameraAnimation();
+            stopCamera();
             const factor = ev.deltaY < 0 ? 1.15 : 0.87;
             scale = Math.max(0.6, Math.min(3.5, scale * factor));
             draw();
         }, { passive: false });
 
         resetBtn.addEventListener('click', function () {
-            stopCameraAnimation();
             scale = 1.0;
-            offsetX = 0;
-            offsetY = 0;
-            draw();
+            focused = false;
+            moveCamera({ x: 0, y: 0, t: 0 });
         });
 
-        const selectedPoint = pointByUid[selectedUid] || null;
-        renderDetail(selectedPoint, previousView);
-        if (previousView?.resumeFocus) focusCameraOn(selectedPoint);
-        else window.requestAnimationFrame(draw);
+        renderDetail(selectedUid ? pointByUid[selectedUid] : null);
+        window.requestAnimationFrame(draw);
 
         let ro = null;
         if (typeof ResizeObserver !== 'undefined') {
@@ -596,17 +615,14 @@
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
         return function unmount() {
-            const resumeFocus = cameraFrame !== null;
-            stopCameraAnimation();
+            stopCamera();
             themeObserver.disconnect();
             if (ro) {
                 ro.disconnect();
                 ro = null;
             }
             return {
-                selectedUid, scale, offsetX, offsetY, resumeFocus,
-                lineageOpen: Boolean(closeLineage),
-                focusLineage: Boolean(closeLineage && detail.contains(document.activeElement)),
+                selectedUid: selectedUid, focused: focused, scale: scale, offsetX: offsetX, offsetY: offsetY,
             };
         };
     }

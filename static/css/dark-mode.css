@@ -1441,6 +1441,7 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 }
 
 [data-theme="dark"] body.memory-browser-page .file-list-title,
+[data-theme="dark"] body.memory-browser-page .editor-title,
 [data-theme="dark"] body.memory-browser-page .memo-label,
 [data-theme="dark"] body.memory-browser-page .review-toggle-title {
   color: var(--memory-text);

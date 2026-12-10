@@ -363,7 +363,8 @@ body .container-header {
     box-sizing: border-box;
 }
 
-.file-list-title {
+.file-list-title,
+.editor-title {
     font-weight: 650;
     margin-bottom: var(--memory-space-3);
     color: var(--memory-text);
@@ -2237,6 +2238,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea,
 .left-column,
 .memory-aux-panel-body,
+.imprint-timeline-list,
 .tutorial-cascader-column,
 #memory-role-panel,
 .storage-location-modal-card {
@@ -2247,6 +2249,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column::-webkit-scrollbar,
 .memo-textarea::-webkit-scrollbar,
 .memory-aux-panel-body::-webkit-scrollbar,
+.imprint-timeline-list::-webkit-scrollbar,
 .tutorial-cascader-column::-webkit-scrollbar,
 #memory-role-panel::-webkit-scrollbar,
 .storage-location-modal-card::-webkit-scrollbar {
@@ -2257,6 +2260,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column::-webkit-scrollbar-track,
 .memo-textarea::-webkit-scrollbar-track,
 .memory-aux-panel-body::-webkit-scrollbar-track,
+.imprint-timeline-list::-webkit-scrollbar-track,
 .tutorial-cascader-column::-webkit-scrollbar-track,
 #memory-role-panel::-webkit-scrollbar-track,
 .storage-location-modal-card::-webkit-scrollbar-track {
@@ -2266,6 +2270,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column::-webkit-scrollbar-thumb,
 .memo-textarea::-webkit-scrollbar-thumb,
 .memory-aux-panel-body::-webkit-scrollbar-thumb,
+.imprint-timeline-list::-webkit-scrollbar-thumb,
 .tutorial-cascader-column::-webkit-scrollbar-thumb,
 #memory-role-panel::-webkit-scrollbar-thumb,
 .storage-location-modal-card::-webkit-scrollbar-thumb {
@@ -2276,6 +2281,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .left-column::-webkit-scrollbar-thumb:hover,
 .memo-textarea::-webkit-scrollbar-thumb:hover,
 .memory-aux-panel-body::-webkit-scrollbar-thumb:hover,
+.imprint-timeline-list::-webkit-scrollbar-thumb:hover,
 .tutorial-cascader-column::-webkit-scrollbar-thumb:hover,
 #memory-role-panel::-webkit-scrollbar-thumb:hover,
 .storage-location-modal-card::-webkit-scrollbar-thumb:hover {
@@ -2286,6 +2292,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memo-textarea::-webkit-scrollbar-button,
 .left-column::-webkit-scrollbar-button,
 .memory-aux-panel-body::-webkit-scrollbar-button,
+.imprint-timeline-list::-webkit-scrollbar-button,
 .tutorial-cascader-column::-webkit-scrollbar-button,
 #memory-role-panel::-webkit-scrollbar-button,
 .storage-location-modal-card::-webkit-scrollbar-button {
@@ -2559,6 +2566,11 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 
 .memory-editor-context {
     min-width: 0;
+}
+
+.memory-editor-header .editor-title {
+    min-width: 0;
+    margin-bottom: 0;
 }
 
 .memory-aux-panel-backdrop {
@@ -4132,8 +4144,8 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 .memory-role-panel-trigger-label {
     position: absolute;
     z-index: 50;
-    inset-block-start: calc(100% + 6px);
-    inset-inline-start: 0;
+    top: 50%;
+    left: calc(100% + 8px);
     width: max-content;
     max-width: 240px;
     height: auto;
@@ -4152,7 +4164,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
     line-height: 16px;
     opacity: 0;
     visibility: hidden;
-    transform: translateY(-2px);
+    transform: translate(2px, -50%);
     white-space: nowrap;
     pointer-events: none;
     transition:
@@ -4165,7 +4177,7 @@ html.neko-window-maximized .chat-item + .chat-item::before {
 #memory-role-panel-trigger:focus-visible .memory-role-panel-trigger-label {
     opacity: 1;
     visibility: visible;
-    transform: translateY(0);
+    transform: translate(0, -50%);
 }
 
 #memory-role-panel-trigger:hover .memory-role-panel-trigger-label {
@@ -4481,7 +4493,7 @@ body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .main {
 body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .left-column {
     position: absolute;
     z-index: 210;
-    inset: var(--memory-role-preview-top, 60px) auto 0 0;
+    inset: 0 auto 0 0;
     display: block;
     width: 216px;
     min-height: 0;
@@ -4500,7 +4512,7 @@ body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] .left-column {
 body[data-memory-layout="wide"][data-memory-sidebar="collapsed"] #memory-role-hover-target {
     position: absolute;
     z-index: 205;
-    top: var(--memory-role-preview-top, 60px);
+    top: 0;
     bottom: 0;
     left: 0;
     display: block;
@@ -4583,12 +4595,6 @@ body[data-memory-layout="compact"] #memory-role-panel:not([hidden]) {
     animation: memory-role-panel-in var(--memory-motion-panel) var(--memory-ease-out);
 }
 
-body[data-memory-layout="compact"] #memory-role-panel.is-above:not([hidden]) {
-    top: auto;
-    bottom: var(--memory-role-panel-bottom);
-    max-height: min(420px, calc(100vh - var(--memory-role-panel-bottom) - 12px));
-}
-
 body[data-memory-layout="compact"] .editor {
     grid-column: 1 / -1;
 }
@@ -4649,6 +4655,12 @@ body[data-memory-layout="compact"] .editor {
 
     .editor {
         padding: 12px;
+    }
+
+    .editor-title {
+        margin-bottom: 8px;
+        font-size: 16px;
+        line-height: 24px;
     }
 
     .editor-actions {
