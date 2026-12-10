@@ -585,11 +585,12 @@ test.describe('浮动滚动条', () => {
     }
   }
 
-  async function openFloatbarDetail(page: Page) {
+  async function openFloatbarDetail(page: Page, { withoutFloatbarScript = false } = {}) {
     // 只有构建好的页面能到 preview：别的请求一律拦掉，不会经它的代理打到本机可能在跑的后端。
     // 先注册、优先级最低，下面 openDetail 里的桩照样生效。
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
+      if (withoutFloatbarScript && /neko-floatbar[^/]*\.js$/.test(url.pathname)) return route.abort('failed')
       if (url.origin === PREVIEW_ORIGIN && url.pathname.startsWith('/ui/')) return route.continue()
       return route.abort('blockedbyclient')
     })
@@ -692,5 +693,21 @@ test.describe('浮动滚动条', () => {
     await openFloatbarTab(page, 'logs')
     await pointAtHeader(page)
     await expect(page.locator('.nk-floatbar--y.is-on')).toHaveCount(0)
+  }))
+
+  test('画滑块的脚本没加载到时，自带滚动条回来', async () => withNativeScrollbars(async (page) => {
+    const scriptRequests: string[] = []
+    page.on('requestfailed', (request) => {
+      if (/neko-floatbar/.test(request.url())) scriptRequests.push(request.url())
+    })
+    await openFloatbarDetail(page, { withoutFloatbarScript: true })
+    await openFloatbarTab(page, 'entries')
+    await expect.poll(() => scriptRequests.length, { message: 'the floatbar chunk must have been requested and failed' }).toBeGreaterThan(0)
+    // 不然整页藏着自带滚动条、又没有细圆头，长页面就没有能拖的滚动条了
+    await expect(page.locator('html')).toHaveAttribute('data-nk-scrollbar', 'native')
+    const shell = await readShell(page)
+    expect(shell.overflows, 'the entry list must be longer than the window').toBe(true)
+    expect(shell.gutter, 'the native scrollbar is back and takes its width').toBeGreaterThan(0)
+    await expect(page.locator('.nk-floatbar')).toHaveCount(0)
   }))
 })

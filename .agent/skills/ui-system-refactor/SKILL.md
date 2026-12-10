@@ -79,7 +79,7 @@ Project N.E.K.O. 的权威界面规范是仓库文档 [`docs/design/ui-overhaul/
   - 侧着换时新内容的位移量：按 `--nk-t-base` 除以 30 推，夹在 4 到 12 像素，两套配色各一个值。
 
   补之前不在页面里各写各的。
-- 滚动条用样式库的浮动滚动条：加载了样式库的页面自动生效（`neko-ui.js` 在 `<html>` 上标 `data-nk-scrollbar="float"`；喵能力控制台从同一份代码切出来），自带的滚动条藏掉、不占版面宽度，浮着的细圆头颜色跟主题走。页面不再写自己的 `::-webkit-scrollbar`、`scrollbar-color`、`scrollbar-width`（`none` 除外）、`scrollbar-gutter`，`design-lint` 会报错；某一块不要滚动条就写 `scrollbar-width: none`（浮动滑块也不画）；非留自带滚动条不可的（下拉 `select`、桌面壳的紧凑聊天窗）标 `data-nk-scrollbar="native"`。程序改了滚动位置要马上看到滑块跟上，调 `NekoUI.updateScrollbars()`。
+- 滚动条用样式库的浮动滚动条：加载了样式库的页面自动生效（`neko-ui.js` 在 `<html>` 上标 `data-nk-scrollbar="float"`；喵能力控制台从同一份代码切出来），自带的滚动条藏掉、不占版面宽度，浮着的细圆头颜色跟主题走。页面不再写自己的 `::-webkit-scrollbar`、`scrollbar-color`、`scrollbar-width`（`none` 除外）、`scrollbar-gutter`，`design-lint` 会报错；某一块不要滚动条就写 `scrollbar-width: none`（浮动滑块也不画）；非留自带滚动条不可的（下拉 `select`、桌面壳的紧凑聊天窗）标 `data-nk-scrollbar="native"`。滚动、正在画的那一块变大变小、子元素增减，滑块都会自己跟上；完整加载了 `neko-ui.js` 的页面上，程序改了别的东西要它马上重量，可以调 `NekoUI.updateScrollbars()`。喵能力控制台切出来的那份不带 `NekoUI`，在那里别调。
 
 **字**
 
