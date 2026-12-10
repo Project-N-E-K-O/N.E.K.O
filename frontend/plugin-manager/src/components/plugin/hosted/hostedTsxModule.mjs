@@ -1315,7 +1315,26 @@ function classifyHostedExportRejection(source, start, options = {}) {
   return null
 }
 
-function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false } = {}) {
+// The lexical scanner recurses once per nested `{ ... }` / template / JSX level.
+// A pathologically nested module overflows the JS call stack; report that as a
+// hosted-TSX error instead of a bare RangeError. Mirrors the
+// PLUGIN_UI_DEPENDENCY_TOO_DEEP error in ui_query_service.py.
+function isStackOverflowError(error) {
+  return error instanceof RangeError && /call stack/i.test(String(error.message))
+}
+
+function scanHostedModule(source, options = {}) {
+  try {
+    return scanHostedModuleUnguarded(source, options)
+  } catch (error) {
+    if (isStackOverflowError(error)) {
+      throw new Error('Hosted TSX module is nested too deeply to scan; flatten deeply nested literals or blocks')
+    }
+    throw error
+  }
+}
+
+function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImport = false } = {}) {
   const moduleClauses = []
   const topLevelExports = []
   let index = 0
@@ -1769,10 +1788,19 @@ export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'e
     // of redeclaring it (a SyntaxError). Sucrase's
     // own `"use strict"` prologue would stop being a directive inside the block,
     // so it is repeated at function level to keep strict-mode semantics.
+    //
+    // ESM evaluates every static dependency before the importing module body,
+    // while Sucrase leaves each `require()` where its `import` was. Requiring the
+    // module's runtime relative dependencies up front, in source order, restores
+    // that ordering; the later in-place `require()` calls hit the cache.
+    // Type-only clauses are not in `resolutionTable` and are never run.
+    const staticDependencyPrelude = Object.keys(resolutionTable[modulePath] || {})
+      .map((specifier) => `require(${JSON.stringify(specifier)});\n`)
+      .join('')
     return `/* hosted module: ${sourceCommentPath(modulePath)} */
 __factories[${JSON.stringify(modulePath)}] = function(exports, require, module) {
 "use strict";
-{
+${staticDependencyPrelude}{
 ${compiled}${fallbackTail}
 }
 };`

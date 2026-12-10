@@ -250,6 +250,28 @@ test('rejects relative dynamic imports in hosted TSX', () => {
   })
 })
 
+test('rejects hosted TSX whose linked bundle does not parse as a browser script', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'bundle-parse')
+    writePluginToml(pluginDir, 'main.tsx')
+    // Sucrase keeps `import.meta`, which is only valid in module code; the
+    // iframe runs the linked bundle as a classic script.
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `const here = String(import.meta.url)
+export default function Panel() {
+  return <Page title={here} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Hosted TSX final bundle does not parse as a browser script/)
+  })
+})
+
 test('rejects non-literal dynamic imports in hosted TSX', () => {
   withFixture((root) => {
     const pluginDir = join(root, 'dynamic-import-var')

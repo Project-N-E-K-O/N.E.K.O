@@ -1023,6 +1023,33 @@ export default function Fake() {}
     expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
   })
 
+  it('runs static dependencies before the importing module body, in source order, once', () => {
+    const { root } = executeHostedDocument(`
+      const seenBeforeImport = (globalThis as any).__hostedOrder.join(",")
+      import "./setup"
+      import { second } from "./second"
+      export default function Panel() {
+        return <strong id="order">{seenBeforeImport + "|" + second + "|" + (globalThis as any).__hostedOrder.join(",")}</strong>
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/setup.ts',
+      source: '(globalThis as any).__hostedOrder = ["setup"]',
+    }, {
+      path: 'ui/second.ts',
+      source: '(globalThis as any).__hostedOrder.push("second")\nexport const second = "s"',
+    }])
+    expect(root.querySelector('#order')?.textContent).toBe('setup,second|s|setup,second')
+  })
+
+  it('reports a too-deeply nested module as a hosted TSX error instead of a RangeError', () => {
+    const depth = 20000
+    const nested = '{a:'.repeat(depth) + '1' + '}'.repeat(depth)
+    expect(() => executeHostedDocument(`
+      const deep = ${nested}
+      export default function Panel() { return <div>{String(deep)}</div> }
+    `)).toThrow(/nested too deeply to scan/)
+  })
+
   it('lets a plugin top-level binding named module shadow the linker parameter', () => {
     const { root } = executeHostedDocument(`
       const module = 1

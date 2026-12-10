@@ -1971,7 +1971,20 @@ def _load_hosted_tsx_dependencies_sync(
         allow_jsx = path.suffix.lower() in {".tsx", ".jsx"}
         visiting.append(path)
         try:
-            for specifier in _hosted_tsx_relative_import_specifiers(source, allow_jsx=allow_jsx):
+            try:
+                specifiers = _hosted_tsx_relative_import_specifiers(source, allow_jsx=allow_jsx)
+            except RecursionError as exc:
+                # The lexical scanner recurses once per nested `{ ... }` / template /
+                # JSX level; a pathologically nested module exhausts the Python
+                # stack. Report it as a structured error (mirrors the frontend
+                # "nested too deeply to scan" error in hostedTsxModule.mjs).
+                raise ServerDomainError(
+                    code="PLUGIN_UI_DEPENDENCY_TOO_DEEP",
+                    message=f"Hosted UI module '{hosted_path(path)}' is nested too deeply to scan",
+                    status_code=400,
+                    details={"path": hosted_path(path)},
+                ) from exc
+            for specifier in specifiers:
                 dependency_path = _resolve_hosted_tsx_relative_dependency(root, path, specifier)
                 if dependency_path is None:
                     raise ServerDomainError(

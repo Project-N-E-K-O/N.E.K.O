@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import process from 'node:process'
+import vm from 'node:vm'
 import ts from 'typescript'
 import {
   assertHostedExportContract,
@@ -861,6 +862,19 @@ function copyRelativeDependencies(
   return graphState
 }
 
+// The surface iframe runs the linked bundle as a classic `<script>`
+// (tsxRuntime.ts). Sucrase output that is valid per module can still be
+// invalid once linked into that script (e.g. `import.meta`, top-level
+// `await`), so compile the final bundle as a script without running it:
+// `vm.Script` only parses/compiles, it never evaluates plugin code.
+function assertHostedBundleParses(bundle, entryPath) {
+  try {
+    new vm.Script(bundle, { filename: `${entryPath} (hosted bundle)` })
+  } catch (error) {
+    throw new Error(`Hosted TSX final bundle does not parse as a browser script: ${entryPath}: ${formatError(error)}`)
+  }
+}
+
 function createCheckFile(entryPath, tempDir, surface, tomlPath, entryIndex) {
   const resolvedEntryPath = assertPathInsideRepo(entryPath, 'Hosted TSX entry')
   const pluginRoot = dirname(tomlPath)
@@ -918,7 +932,12 @@ function createCheckFile(entryPath, tempDir, surface, tomlPath, entryIndex) {
   // direct or transitive import is missing, skip the smoke bundle so TypeScript
   // reports the missing module at its exact file:line:col below).
   if (!dependencyGraph.hasMissingRuntimeDependency) {
-    compileHostedTsxBundle(source, Array.from(dependencyGraph.bundledDependencies.values()), relativeEntryPath)
+    const bundle = compileHostedTsxBundle(
+      source,
+      Array.from(dependencyGraph.bundledDependencies.values()),
+      relativeEntryPath,
+    )
+    assertHostedBundleParses(bundle, resolvedEntryPath)
   }
   mkdirForFile(checkPath, 'hosted TSX check')
   writeTextFile(

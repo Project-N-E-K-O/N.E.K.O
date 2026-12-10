@@ -30,6 +30,9 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 - 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 不是只含类型，要进依赖图并保留副作用执行。
 - `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。按 TypeScript 的消歧规则，`{ type as }` 和 `{ type as as Alias }` 是名字叫 `as` 的纯类型导入，会被擦除；`{ type as as }` 又是值 `type` 改名为 `as`。前后端扫描器两边要一起改。
 - 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
+- 嵌套过深、扫描器递归爆栈的模块：后端返回 400 `PLUGIN_UI_DEPENDENCY_TOO_DEEP`，前端抛出 “nested too deeply to scan”，不让裸的 `RecursionError` / `RangeError` 冒出去。
+- 前端链接器在每个模块的工厂开头，按源码顺序先 `require` 该模块的静态运行时相对依赖，再执行模块体，对齐 ESM 的「依赖先执行」语义（Sucrase 自己会把 `require` 留在原 `import` 位置）。纯类型导入不在解析表里，不会被执行。
+- `check-hosted-tsx` 冒烟编译之后，会用 `vm.Script` 把链接好的最终脚本按经典 `<script>` 只解析、不执行，`import.meta`、顶层 `await` 这类只在模块里合法的写法会在这里被拦下。
 
 相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。
 

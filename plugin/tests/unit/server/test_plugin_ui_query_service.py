@@ -818,6 +818,21 @@ def test_surface_source_reads_unicode_import_bindings(tmp_path, binding) -> None
     assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
 
 
+def test_surface_source_reports_too_deeply_nested_module_as_structured_error(tmp_path) -> None:
+    depth = 5000
+    nested = "{a:" * depth + "1" + "}" * depth
+    with pytest.raises(ServerDomainError) as exc_info:
+        _run_single_surface(
+            tmp_path,
+            f"const deep = {nested}\n"
+            "export default function Panel() { return <strong>{String(deep)}</strong> }\n",
+            {},
+        )
+    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_TOO_DEEP"
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.details == {"path": "ui/panel.tsx"}
+
+
 def test_surface_source_skips_fully_inline_type_only_imports(tmp_path) -> None:
     payload = _run_single_surface(
         tmp_path,
