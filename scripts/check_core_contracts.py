@@ -2484,43 +2484,43 @@ def _collect_direct_scope_aliases(
 ) -> dict[str, set[str]]:
     """Collect import alias bindings belonging directly to one lexical scope.
 
-    Descends into control-flow blocks (``if``/``try``/``with``/loops) in the
-    same scope without crossing into nested function or class scopes.
+    Descends through control-flow statements and intermediate containers
+    (including ``ExceptHandler`` and ``match_case``) in the same scope without
+    crossing into nested function or class scopes.
     """
     out: dict[str, set[str]] = {}
 
-    def _visit_stmt(stmt: ast.stmt) -> None:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
                 if alias.asname:
                     out.setdefault(alias.asname, set()).add(alias.name)
                 else:
                     root = alias.name.split(".")[0]
                     out.setdefault(root, set()).add(root)
                     out.setdefault(alias.name, set()).add(alias.name)
-        elif isinstance(stmt, ast.ImportFrom):
+        elif isinstance(node, ast.ImportFrom):
             base = (
-                stmt.module
-                if stmt.level == 0
-                else _resolve_relative(pkg, stmt.level, stmt.module)
+                node.module
+                if node.level == 0
+                else _resolve_relative(pkg, node.level, node.module)
             )
             if base is None:
                 return
-            for alias in stmt.names:
+            for alias in node.names:
                 if alias.name == "*":
                     continue
                 out.setdefault(alias.asname or alias.name, set()).add(
                     f"{base}.{alias.name}"
                 )
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
         else:
-            for child in ast.iter_child_nodes(stmt):
-                if isinstance(child, ast.stmt):
-                    _visit_stmt(child)
+            for child in ast.iter_child_nodes(node):
+                _visit(child)
 
     for stmt in stmts:
-        _visit_stmt(stmt)
+        _visit(stmt)
     return out
 
 
@@ -2575,7 +2575,11 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
         pkg = ".".join(path.resolve().relative_to(root.resolve()).parts[:-1])
         dynamic_alias_paths = {**module_alias_paths(tree, pkg), **_importlib_alias_paths(tree)}
 
-        def _check_node(node: ast.AST, scoped_aliases: dict[str, set[str]]) -> None:
+        def _check_node(
+            node: ast.AST,
+            scoped_aliases: dict[str, set[str]],
+            closure_aliases: dict[str, set[str]],
+        ) -> None:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for imported in _imported_paths(node, pkg):
                     matched = next(
@@ -2711,36 +2715,69 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                             )
                         )
 
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                # Decorators, bases, defaults, and annotations evaluate in the enclosing scope.
+            if isinstance(node, ast.ClassDef):
+                # Decorators, bases, and keyword arguments evaluate in the enclosing scope.
                 body_ids = {id(stmt) for stmt in node.body}
                 for child in ast.iter_child_nodes(node):
                     if id(child) not in body_ids:
-                        _check_node(child, scoped_aliases)
-                child_aliases = {k: set(v) for k, v in scoped_aliases.items()}
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for arg in (
-                        *node.args.posonlyargs,
-                        *node.args.args,
-                        *node.args.kwonlyargs,
-                    ):
-                        child_aliases.pop(arg.arg, None)
-                    if node.args.vararg is not None:
-                        child_aliases.pop(node.args.vararg.arg, None)
-                    if node.args.kwarg is not None:
-                        child_aliases.pop(node.args.kwarg.arg, None)
+                        _check_node(child, scoped_aliases, closure_aliases)
+                # Class-body statements see class-local imports, but Python methods
+                # skip the class namespace during LEGB lookup and inherit closure_aliases.
+                class_aliases = {k: set(v) for k, v in scoped_aliases.items()}
                 for k, v in _collect_direct_scope_aliases(node.body, pkg).items():
-                    child_aliases[k] = set(v)
+                    class_aliases[k] = set(v)
                 for stmt in node.body:
-                    _check_node(stmt, child_aliases)
+                    _check_node(stmt, class_aliases, closure_aliases)
+                return
+
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # Decorators, defaults, and annotations evaluate in the enclosing scope
+                # (including class-body bindings for methods).
+                body_ids = {id(stmt) for stmt in node.body}
+                for child in ast.iter_child_nodes(node):
+                    if id(child) not in body_ids:
+                        _check_node(child, scoped_aliases, closure_aliases)
+                fn_aliases = {k: set(v) for k, v in closure_aliases.items()}
+                for arg in (
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ):
+                    fn_aliases.pop(arg.arg, None)
+                if node.args.vararg is not None:
+                    fn_aliases.pop(node.args.vararg.arg, None)
+                if node.args.kwarg is not None:
+                    fn_aliases.pop(node.args.kwarg.arg, None)
+                for k, v in _collect_direct_scope_aliases(node.body, pkg).items():
+                    fn_aliases[k] = set(v)
+                for stmt in node.body:
+                    _check_node(stmt, fn_aliases, fn_aliases)
+                return
+
+            if isinstance(node, ast.Lambda):
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None:
+                        _check_node(default, scoped_aliases, closure_aliases)
+                lambda_aliases = {k: set(v) for k, v in closure_aliases.items()}
+                for arg in (
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ):
+                    lambda_aliases.pop(arg.arg, None)
+                if node.args.vararg is not None:
+                    lambda_aliases.pop(node.args.vararg.arg, None)
+                if node.args.kwarg is not None:
+                    lambda_aliases.pop(node.args.kwarg.arg, None)
+                _check_node(node.body, lambda_aliases, lambda_aliases)
                 return
 
             for child in ast.iter_child_nodes(node):
-                _check_node(child, scoped_aliases)
+                _check_node(child, scoped_aliases, closure_aliases)
 
         module_aliases = _collect_direct_scope_aliases(tree.body, pkg)
         for stmt in tree.body:
-            _check_node(stmt, module_aliases)
+            _check_node(stmt, module_aliases, module_aliases)
     return violations
 
 

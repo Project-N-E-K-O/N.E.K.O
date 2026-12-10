@@ -3126,6 +3126,24 @@ def test_run_wires_tts_layering_on_core_package(contract_checker, tmp_path) -> N
             "def f():\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
             "def g():\n    import logging as tts\n    return tts.getLogger(__name__)\n"
         ),
+        (
+            "def f():\n"
+            "    try:\n        pass\n"
+            "    except ImportError:\n"
+            "        from main_logic import tts_client as tts\n"
+            "        return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "from main_logic import tts_client as tts\n"
+            "class C:\n"
+            "    import logging as tts\n"
+            "    def f(self):\n        return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "class C:\n"
+            "    from main_logic import tts_client as tts\n"
+            "    def f(self, x=tts.VLLM_OMNI_DEFAULT_BASE_URL):\n        return x\n"
+        ),
         "import main_logic.tts_client as tts\ndef f():\n    return tts.vllm_omni_tts_worker\n",
         "import main_logic.tts_client\ndef f():\n    return main_logic.tts_client.GPTSOVITS_END_TIMEOUT_SECONDS\n",
         "from main_logic import tts_client as tts\ndef f():\n    return getattr(tts, 'VLLM_OMNI_DEFAULT_MODEL')\n",
@@ -3164,6 +3182,10 @@ def test_tts_layering_rejects_provider_coupling_in_core(
         "from main_logic import tts_client as tts\ndef f():\n    return tts.get_tts_worker, tts.resolve_tts_api_key\n",
         (
             "def f():\n    from main_logic import tts_client as tts\n    return tts.get_tts_worker\n"
+            "def g(tts):\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
+        ),
+        (
+            "from main_logic import tts_client as tts\n"
             "def g(tts):\n    return tts.VLLM_OMNI_DEFAULT_BASE_URL\n"
         ),
         "def f(provider_key):\n    return provider_key is None\n",
