@@ -49,6 +49,8 @@ export type CompactYarnFoldElements = {
   orb: HTMLElement | null;
 };
 
+export type CompactYarnFoldPhase = 'idle' | 'collapsing' | 'unfolding' | 'handoff';
+
 export type CompactYarnFoldOptions = {
   getElements: () => CompactYarnFoldElements | null;
   /** 桌面端：收起后的小球是壳的另一个窗口，从「只剩球、线头收着」的样子接上它的出现动画 */
@@ -59,6 +61,8 @@ export type CompactYarnFoldOptions = {
   onContentHidden: (hidden: boolean) => void;
   /** 展开的第一帧已经画好（宿主据此拿掉钉在原地的那颗小球） */
   onUnfoldPainted?: () => void;
+  /** 收放阶段变化：供桌面壳在收起时提前预热外置球、动画期间冻结窗口重排 */
+  onRollingChange?: (phase: CompactYarnFoldPhase) => void;
 };
 
 const H = 54;               // 条一行的高度
@@ -97,6 +101,10 @@ function cssNum(el: Element, name: string, fallback: number) {
   const n = parseFloat(getComputedStyle(el).getPropertyValue(name));
   return Number.isFinite(n) ? n : fallback;
 }
+function desktopBallFrameScale(el: Element) {
+  const raw = cssNum(el, '--desktop-compact-ball-scale', 1);
+  return Math.max(0.5, Math.min(2, raw));
+}
 function reducedMotion() {
   try {
     return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -129,6 +137,10 @@ type Snapshot = {
   endLen: number;     // 小球垂着的线头长度（网页 1；桌面端 0，壳的出现动画把它甩出来）
 };
 
+// 网页端收起交接超时兜底（高于桌面桥接 2600ms 取消 + 500ms 硬超时之和，确保正常桌面结算优先，
+// 仅在宿主失联或未回 pending:false / reset 时自动 reset 让输入条恢复可交互、解除几何冻结）。
+const COLLAPSE_HANDOFF_FALLBACK_MS = 3600;
+
 export class CompactYarnFold {
   m = 0;
   dir = 0;
@@ -139,6 +151,11 @@ export class CompactYarnFold {
   private lastToggle = -1e9;
   private contentHidden = false;
   private unfoldPaintPending = false;
+  private unfoldHeld = false;
+  private unfoldFrom: Point | null = null;
+  private collapseHandoffPending = false;
+  private collapseHandoffTimer = 0;
+  private phase: CompactYarnFoldPhase = 'idle';
   private travel: Point = [0, 0];   // 小球被拖开以后再展开：球先从那里滚回条里
   // 球滚回条里这一段：从 from 出发，m 从 m0 走到 m1 时滚到条里那颗的位置（travel 归零）
   private travelSeg: { from: Point; m0: number; m1: number } | null = null;
@@ -158,13 +175,14 @@ export class CompactYarnFold {
   }
 
   get busy() {
-    return this.dir !== 0 || this.m > 0;
+    return this.dir !== 0 || this.m > 0 || this.unfoldHeld || this.collapseHandoffPending;
   }
 
   /** 点条里的球：停着就换到另一头，正在收就掉头展开，正在展开就掉头收。
    *  onFoldStart：从条停着的样子真要开始收时才调（收工具、收历史区这类准备）；被当成双击第二下丢掉的那一下不调。
    *  返回这一下算不算数。 */
   toggle(onFoldStart?: () => void) {
+    if (this.collapseHandoffPending || this.unfoldHeld) return false;
     const now = performance.now();
     if (now - this.lastToggle < DBL_MS) return false;
     this.lastToggle = now;
@@ -177,11 +195,17 @@ export class CompactYarnFold {
     return true;
   }
 
-  /** 宿主刚把小球换回条（minimized → compact）：从小球的样子开始放线。from 是小球在视口里的中心，没被拖开就是 null */
-  beginUnfold(from: Point | null) {
+  /** 宿主刚把小球换回条（minimized → compact）：从小球的样子开始放线。from 是小球在视口里的中心，没被拖开就是 null。
+   *  options.hold 为 true 时停在 m = 1 的无尾球首帧等桌面窗口揭示，收到 releaseHeldUnfold 后再开始放线。 */
+  beginUnfold(from: Point | null, options?: { hold?: boolean }) {
+    const hold = options?.hold === true;
+    this.collapseHandoffPending = false;
+    this.unfoldHeld = hold;
+    this.unfoldFrom = from ? [from[0], from[1]] : null;
     this.lastToggle = performance.now();   // 点小球的那一下和紧接着落在条里球上的一下，算一次
     this.ensureSnapshot(true);
     this.m = 1;
+    this.dir = 0;
     this.travel = [0, 0];
     this.travelSeg = null;
     // 网页的小球线头是垂着的（钉在原地的那颗也是）：第一帧就从垂着的样子开始，放线时再被拉直。
@@ -192,24 +216,99 @@ export class CompactYarnFold {
       this.curl.t = hang?.curl ?? 1; snapSpring(this.curl);
     }
     const els = this.opts.getElements();
-    if (from && els && this.snap) {
-      // 宿主的小球外框以条里那颗球的球心为中心摆放：比较外框中心和球心
-      const r = els.ball.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const dx = from[0] - cx;
-      const dy = from[1] - cy;
-      if (Math.hypot(dx, dy) > 2) {
-        this.travel = [dx, dy];
-        this.travelSeg = { from: [dx, dy], m0: 1, m1: 0.7 };
-      }
-    }
+    this.syncUnfoldTravelFromBall(els);
     // 刚挂上来的条：字和把手直接藏着，不从「看得见」淡下去（不然放线的头一下能看到一层淡淡的字）
+    els?.shell.removeAttribute('data-compact-yarn-handoff');
     els?.shell.setAttribute('data-compact-yarn-from-ball', '');
     this.setContentHidden(true);
+    if (hold) {
+      els?.shell.setAttribute('data-compact-yarn-rolling', '');
+      this.setPhase('unfolding');
+      this.unfoldPaintPending = false;
+      this.render(performance.now());
+      return;
+    }
     this.unfoldPaintPending = true;
     this.run(0);
     this.render(performance.now());
+  }
+
+  private syncUnfoldTravelFromBall(els: CompactYarnFoldElements | null) {
+    this.travel = [0, 0];
+    this.travelSeg = null;
+    if (!this.unfoldFrom || !els || !this.snap) return;
+    // 宿主的小球外框以条里那颗球的球心为中心摆放：比较外框中心和球心
+    const r = els.ball.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = this.unfoldFrom[0] - cx;
+    const dy = this.unfoldFrom[1] - cy;
+    if (Math.hypot(dx, dy) > 2) {
+      this.travel = [dx, dy];
+      this.travelSeg = { from: [dx, dy], m0: 1, m1: 0.7 };
+    }
+  }
+
+  /** 桌面窗口 bounds 与位置稳定后（仍 opacity:0）：用最终 DOM 重拍展开快照并重画 m = 1 首帧，确保尺寸/球心严丝合缝。 */
+  resnapHeldUnfold() {
+    if (!this.unfoldHeld || this.disposed) return;
+    this.ensureSnapshot(true, { keepRolling: true });
+    const els = this.opts.getElements();
+    this.syncUnfoldTravelFromBall(els);
+    els?.shell.setAttribute('data-compact-yarn-rolling', '');
+    this.render(performance.now());
+  }
+
+  /** 桌面窗口显形后释放挂起的展开：从 m = 1 无尾球正式开始拉线展开到 m = 0。 */
+  releaseHeldUnfold() {
+    if (!this.unfoldHeld || this.disposed) return;
+    this.unfoldHeld = false;
+    this.lastToggle = performance.now();
+    this.unfoldPaintPending = true;
+    this.run(0);
+    this.render(performance.now());
+  }
+
+  private clearCollapseHandoffTimer() {
+    if (this.collapseHandoffTimer) {
+      window.clearTimeout(this.collapseHandoffTimer);
+      this.collapseHandoffTimer = 0;
+    }
+  }
+
+  private armCollapseHandoffTimer() {
+    this.clearCollapseHandoffTimer();
+    if (typeof window === 'undefined' || this.disposed) return;
+    this.collapseHandoffTimer = window.setTimeout(() => {
+      this.collapseHandoffTimer = 0;
+      if (this.collapseHandoffPending && !this.disposed) {
+        this.reset();
+      }
+    }, COLLAPSE_HANDOFF_FALLBACK_MS);
+  }
+
+  /** 桌面端收起到 m = 1 等待外置球窗口上屏接棒期间：钉住无尾球与滚动态，避免中途重排或误触。 */
+  setCollapseHandoffPending(pending: boolean) {
+    const next = !!pending;
+    if (next && !(this.m === 1 && !this.dir && !this.unfoldHeld)) return;
+    if (this.collapseHandoffPending === next) return;
+    this.collapseHandoffPending = next;
+    const els = this.opts.getElements();
+    els?.shell.toggleAttribute('data-compact-yarn-handoff', next);
+    if (next) {
+      this.armCollapseHandoffTimer();
+      this.setPhase('handoff');
+    } else {
+      this.clearCollapseHandoffTimer();
+      if (!this.dir) {
+        // 解除交接等待时回到 idle（同步移除 data-compact-yarn-phase，解除几何冻结）；
+        // 仅在已回到 m = 0 时清除 data-compact-yarn-rolling，若仍静态停在 m = 1 则保留它以维持静态球形外框裁剪样式。
+        if (this.m === 0) {
+          els?.shell.removeAttribute('data-compact-yarn-rolling');
+        }
+        this.setPhase('idle');
+      }
+    }
   }
 
   hover() {
@@ -234,6 +333,10 @@ export class CompactYarnFold {
     this.travel = [0, 0];
     this.travelSeg = null;
     this.unfoldPaintPending = false;
+    this.unfoldHeld = false;
+    this.unfoldFrom = null;
+    this.collapseHandoffPending = false;
+    this.clearCollapseHandoffTimer();
     this.hoverT = -1;
     this.pressed = false;
     this.dragV = [0, 0];
@@ -243,17 +346,42 @@ export class CompactYarnFold {
     this.curl.t = 0; snapSpring(this.curl);
     this.clear();
     this.setContentHidden(false);
+    this.setPhase('idle');
+  }
+
+  private setPhase(next: CompactYarnFoldPhase) {
+    if (this.phase === next) return;
+    this.phase = next;
+    const els = this.opts.getElements();
+    if (next === 'idle') {
+      els?.shell.removeAttribute('data-compact-yarn-phase');
+    } else {
+      els?.shell.setAttribute('data-compact-yarn-phase', next);
+    }
+    this.opts.onRollingChange?.(next);
   }
 
   /** 挂上（组件的 effect 里调）。React 开发模式会把 effect 装、拆、再装一遍，拆掉以后要能再挂上 */
   attach() {
     this.disposed = false;
+    if (this.collapseHandoffPending) {
+      this.armCollapseHandoffTimer();
+      this.setPhase('handoff');
+    } else if (this.unfoldHeld || this.dir < 0) {
+      this.setPhase('unfolding');
+    } else if (this.dir > 0) {
+      this.setPhase('collapsing');
+    }
   }
 
   dispose() {
     this.disposed = true;
+    this.clearCollapseHandoffTimer();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
+    // 组件在收起/挂起中途卸载时补发 idle，避免桌面端桥接层一直认为仍在动效中而冻结 relayout；
+    // React StrictMode 重挂时 attach() 会按当前状态把阶段恢复回来。
+    this.setPhase('idle');
   }
 
   private setContentHidden(hidden: boolean) {
@@ -278,19 +406,22 @@ export class CompactYarnFold {
     }
     this.dir = target ? 1 : -1;
     this.opts.getElements()?.shell.setAttribute('data-compact-yarn-rolling', '');
+    this.setPhase(target ? 'collapsing' : 'unfolding');
     if (reducedMotion()) {
       this.m = target;
-      this.step(0);
+      const reached = this.step(0);
+      this.render(performance.now());
+      if (reached !== null) this.done(reached);
     }
     this.wake();
   }
 
-  private ensureSnapshot(fromBall: boolean) {
+  private ensureSnapshot(fromBall: boolean, options?: { keepRolling?: boolean }) {
     const els = this.opts.getElements();
     if (!els) return;
     const { shell, frame, ball, orb } = els;
     // 量之前把上一段留下的变量清掉，量到的是条本来的样子
-    this.clear();
+    this.clear({ keepRolling: options?.keepRolling });
     const fr = frame.getBoundingClientRect();
     const br = ball.getBoundingClientRect();
     const or = orb?.getBoundingClientRect();
@@ -315,8 +446,9 @@ export class CompactYarnFold {
     if (spec) {
       if (desktop) {
         const d = spec.desktop;
-        endBox = d.bodyVisible / spec.visibleRatio;
-        endOff = [d.bodyCenter[0] - d.frame / 2, d.bodyCenter[1] - d.frame / 2];
+        const ballScale = desktopBallFrameScale(shell);
+        endBox = (d.bodyVisible / spec.visibleRatio) * ballScale;
+        endOff = [(d.bodyCenter[0] - d.frame / 2) * ballScale, (d.bodyCenter[1] - d.frame / 2) * ballScale];
       } else {
         const w = spec.web;
         endBox = w.bodyVisible / spec.visibleRatio;
@@ -360,16 +492,19 @@ export class CompactYarnFold {
     // 收放的进度按真实经过的时间走（机器卡、掉帧时也按时长到头）；弹簧按小步算，单帧最多 50ms
     const raw = Math.max(0, (now - (this.last || now)) / 1000);
     this.last = now;
-    this.step(reducedMotion() ? 0 : Math.min(0.05, raw), reducedMotion() ? 0 : Math.min(0.25, raw));
+    const reached = this.step(reducedMotion() ? 0 : Math.min(0.05, raw), reducedMotion() ? 0 : Math.min(0.25, raw));
+    // 先画完本帧（尤其是 m = 1 的无尾球终帧），再触发 done(1) -> onFolded() 交给宿主接棒，避免末帧未画就卸载
     this.render(now);
     if (this.unfoldPaintPending) {
       this.unfoldPaintPending = false;
       this.opts.onUnfoldPainted?.();
     }
+    if (reached !== null) this.done(reached);
     if (!this.settled()) this.raf = requestAnimationFrame((t) => this.frame(t));
   }
 
   private settled() {
+    if (this.unfoldHeld) return true;
     return !this.dir && this.hoverT < 0 && !this.pressed && !this.dragging()
       && atRest(this.sq) && atRest(this.lean) && atRest(this.ang) && atRest(this.curl)
       && (this.m === 1 || (this.m === 0 && !this.snap));
@@ -379,14 +514,15 @@ export class CompactYarnFold {
     return typeof document !== 'undefined' && document.body.classList.contains('react-chat-window-dragging');
   }
 
-  private step(dt: number, foldDt = dt) {
+  private step(dt: number, foldDt = dt): 0 | 1 | null {
     const sn = this.snap;
     const red = reducedMotion();
+    let reached: 0 | 1 | null = null;
     if (sn && this.dir) {
       this.m = red ? (this.dir > 0 ? 1 : 0) : clamp01(this.m + this.dir * foldDt * 1000 / sn.T);
       if (this.dir < 0 && this.contentHidden && this.m <= sn.openM) this.setContentHidden(false);
-      if (this.dir > 0 && this.m >= 1) this.done(1);
-      else if (this.dir < 0 && this.m <= 0) this.done(0);
+      if (this.dir > 0 && this.m >= 1) reached = 1;
+      else if (this.dir < 0 && this.m <= 0) reached = 0;
     }
     // 小球被拖开过：前一段里球滚回条里那颗的位置（中途掉头见 run）
     if (sn && this.travelSeg) {
@@ -421,31 +557,45 @@ export class CompactYarnFold {
     this.sq.t = this.pressed ? 0.11 : 0;
     [this.sq, this.lean, this.ang, this.curl].forEach((s) => { stepSpring(s, dt); if (red) snapSpring(s); });
     if (red) this.hoverT = -1;
+    return reached;
   }
 
   private done(target: 0 | 1) {
     this.dir = 0;
     if (target === 1) {
-      // 宿主接了就把聊天窗换成小球（这一层随即卸掉）；没接时条留在小球的样子，点它照样展开
-      this.opts.onFolded();
+      // 宿主接了就把聊天窗换成小球（这一层随即卸掉或进入交接等待）；没接时条留在静态小球的样子，点它照样展开。
+      // 这里把 phase 切回 idle（移除 data-compact-yarn-phase 解除几何冻结），但保留 data-compact-yarn-rolling，
+      // 让 styles.css 继续隐藏外框并按 --compact-fold-clip 裁剪玻璃背景，避免退化为空白聊天条。
+      const handedOff = this.opts.onFolded();
+      if (handedOff === false && !this.collapseHandoffPending) {
+        this.setPhase('idle');
+      }
     } else {
+      this.collapseHandoffPending = false;
+      this.clearCollapseHandoffTimer();
       this.clear();
       this.snap = null;
       this.travel = [0, 0];
       this.travelSeg = null;
+      this.unfoldFrom = null;
       this.setContentHidden(false);
+      this.setPhase('idle');
     }
   }
 
   /** 把这一段留在条上的东西全部清掉 */
-  private clear() {
+  private clear(options?: { keepRolling?: boolean }) {
     const els = this.opts.getElements();
     if (!els) return;
     const { shell, icon, under, tail } = els;
     ['--compact-fold-clip', '--compact-fold-glass-a', '--compact-fold-orb-a', '--compact-fold-orb-t', '--compact-fold-plus-a',
       '--compact-fold-plus-t', '--compact-fold-ostar-a', '--compact-fold-ostar-s', '--compact-fold-sheen-a', '--compact-fold-sheen-x']
       .forEach((p) => shell.style.removeProperty(p));
-    shell.removeAttribute('data-compact-yarn-rolling');
+    if (!options?.keepRolling) {
+      shell.removeAttribute('data-compact-yarn-rolling');
+      shell.removeAttribute('data-compact-yarn-handoff');
+      shell.removeAttribute('data-compact-yarn-phase');
+    }
     icon.style.transform = '';
     under.querySelectorAll('path').forEach((p) => p.removeAttribute('d'));
     tail.querySelectorAll('path').forEach((p) => p.removeAttribute('d'));

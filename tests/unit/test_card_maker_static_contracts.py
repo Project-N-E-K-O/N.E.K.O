@@ -571,12 +571,6 @@ def test_card_maker_selected_sticker_uses_overlay_selection_frame():
     assert "const target = (s.layer === 'below') ? below : above;" in script
 
 
-def _css_rule(styles: str, selector: str) -> tuple[int, str]:
-    match = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", styles)
-    assert match, f"card_maker.css 缺少规则 {selector}"
-    return match.start(), match.group(1)
-
-
 def _contrast_ratio(foreground: str, background: str) -> float:
     def luminance(hex_color: str) -> float:
         channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
@@ -594,21 +588,32 @@ def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
     return match.group(1) if match else None
 
 
-def test_card_maker_dark_active_panel_tab_text_stays_readable():
+def test_card_maker_unified_workbench_and_dark_selected_contrast():
+    template = CARD_MAKER_TEMPLATE.read_text(encoding="utf-8")
     styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
+    neko_ui = (PROJECT_ROOT / "static" / "css" / "neko-ui.css").read_text(encoding="utf-8")
 
-    _, day_active = _css_rule(styles, ".panel-tab.active")
-    background = _css_hex(day_active, r"background", ".panel-tab.active")
-    assert background, ".panel-tab.active 缺少选中底色"
-    dark_hover_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab:hover')
-    dark_active_at, dark_active = _css_rule(styles, '[data-theme="dark"] .panel-tab.active')
+    # 双页签已合体为一体化工作台（贴纸库直出 + 构图调整折叠收纳），选中态与点亮控件由 --nk-* 语义令牌托管日夜对比度，
+    # 不再在页面 CSS 中写 [data-theme="dark"] 颜色覆写。
+    assert 'id="panel-tabs"' not in template
+    assert 'id="composition-disclosure"' in template
+    assert '[data-theme="dark"]' not in styles
+    assert ".lock-ratio-btn.active {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-primary-ink-base);" in styles
+    assert ".layer-item.selected {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-ink);" in styles
 
-    # 夜间选中态和夜间悬停优先级相同（0,3,0），只能靠先后：写在悬停前面，悬停时字色又被盖成浅灰
-    assert dark_active_at > dark_hover_at
-    background = _css_hex(dark_active, r"background", "夜间 .panel-tab.active") or background
-    color = _css_hex(dark_active, r"(?<![-\w])color", "夜间 .panel-tab.active")
-    assert color, "夜间 .panel-tab.active 缺少字色，会被夜间常态的灰字盖掉"
-    assert _contrast_ratio(color, background) >= 4.5, (color, background)
+    dark_block = neko_ui.split('[data-theme="dark"] {', 1)[1].split('\n}\n', 1)[0]
+    lit_a = _css_hex(dark_block, r"--nk-lit-a", "neko-ui dark --nk-lit-a")
+    lit_b = _css_hex(dark_block, r"--nk-lit-b", "neko-ui dark --nk-lit-b")
+    on_lit = _css_hex(dark_block, r"--nk-on-lit", "neko-ui dark --nk-on-lit")
+    assert lit_a and lit_b and on_lit
+    assert _contrast_ratio(on_lit, lit_a) >= 4.5, (on_lit, lit_a)
+    assert _contrast_ratio(on_lit, lit_b) >= 4.5, (on_lit, lit_b)
+
+    script = CARD_MAKER_JS.read_text(encoding="utf-8")
+    assert "getComputedStyle(previewEl).backgroundColor" in script
+    assert "getComputedStyle(portraitAreaEl).backgroundColor" in script
 
 
 def test_card_maker_deleting_selected_sticker_inherits_selection():

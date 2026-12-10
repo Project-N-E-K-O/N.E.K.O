@@ -34,6 +34,7 @@ const PAGE_CSS = [
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',
   'static/css/visit_persona_window.css',
+  'static/css/card_maker.css',
   'static/css/survey-modal.css',
   'static/css/touch-config.css',
   'static/css/avatar-reaction-bubble.css',

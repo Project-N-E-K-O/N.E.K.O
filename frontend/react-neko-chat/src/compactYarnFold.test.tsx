@@ -157,7 +157,7 @@ describe('compact yarn fold', () => {
     const css = chatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
     const hidden = css.match(/\[data-compact-yarn-folded\] :is\(\.compact-chat-surface-clip[^{]*\) \* \{[^}]*\}/)?.[0] ?? '';
     expect(hidden).toContain('pointer-events: none !important;');
-    const orbAndPlus = css.match(/\[data-compact-yarn-folded\]:not\(\[data-compact-yarn-rolling\]\) :is\(\.compact-input-tool-plus, \.compact-input-tool-toggle\) \* \{[^}]*\}/)?.[0] ?? '';
+    const orbAndPlus = css.match(/\[data-compact-yarn-folded\] :is\(\.compact-input-tool-plus, \.compact-input-tool-toggle\) \* \{[^}]*\}/)?.[0] ?? '';
     expect(orbAndPlus).toContain('pointer-events: none !important;');
   });
 
@@ -312,5 +312,239 @@ describe('compact yarn fold', () => {
     await advance(40);
     expect(props.onCompactMinimizeRequest).not.toHaveBeenCalled();
     expect(handle()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('paints the final m=1 tail-less ball frame before invoking onFolded', async () => {
+    const { els, fold, onFolded, done } = loneFold();
+    try {
+      let glassAtCallback = '';
+      let transformAtCallback = '';
+      onFolded.mockImplementation(() => {
+        glassAtCallback = els.shell.style.getPropertyValue('--compact-fold-glass-a');
+        transformAtCallback = els.icon.style.transform;
+      });
+      fold.toggle();
+      await advance(FOLD_MS * 1.2);
+      expect(onFolded).toHaveBeenCalledTimes(1);
+      expect(glassAtCallback).toBe('0.000');
+      expect(transformAtCallback).toContain('translate(');
+    } finally {
+      done();
+    }
+  });
+
+  it('scales desktop endBox and endOff by --desktop-compact-ball-scale', async () => {
+    const svg = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const els = {
+      shell: document.createElement('div'),
+      frame: document.createElement('div'),
+      ball: document.createElement('button'),
+      icon: document.createElement('img'),
+      under: svg(),
+      tail: svg(),
+      orb: document.createElement('button'),
+    };
+    els.frame.append(els.ball, els.orb, els.under);
+    els.ball.append(els.icon, els.tail);
+    els.shell.append(els.frame);
+    document.body.append(els.shell);
+    const fold = new CompactYarnFold({
+      getElements: () => els,
+      desktop: () => true,
+      onFolded: () => false,
+      onContentHidden: () => {},
+    });
+    fold.attach();
+    try {
+      els.shell.style.setProperty('--desktop-compact-ball-scale', '1.5');
+      fold.beginUnfold(null, { hold: true });
+      const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(els.icon.style.transform);
+      expect(m).not.toBeNull();
+      // SPEC.desktop: bodyCenter=[23.75,24.6], frame=58 -> base endOff=[-5.25,-4.4]; * 1.5 = [-7.875, -6.6]
+      expect(Number(m?.[1])).toBeCloseTo(-7.88, 1);
+      expect(Number(m?.[2])).toBeCloseTo(-6.6, 1);
+    } finally {
+      fold.dispose();
+      els.shell.remove();
+    }
+  });
+
+  it('holds desktop unfold at m=1 until release event (with resnap and timeout fallback)', async () => {
+    const phases: string[] = [];
+    const onPhase = (e: Event) => {
+      phases.push((e as CustomEvent<{ phase: string }>).detail.phase);
+    };
+    window.addEventListener('neko:compact-yarn-fold-state', onPhase);
+    (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff = {
+      shouldHoldUnfold: () => true,
+    };
+    const props = { onCompactMinimizeRequest: vi.fn(), onCompactUnfoldPainted: vi.fn() };
+    const view = render(<App chatSurfaceMode="minimized" {...props} />);
+    try {
+      view.rerender(<App chatSurfaceMode="compact" {...props} />);
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-folded');
+      expect(shell(view.container).style.getPropertyValue('--compact-fold-glass-a')).toBe('0.000');
+
+      // 停在 m=1 等待桌面窗口显形：推进 350ms 期间绝不偷跑展开
+      await advance(350);
+      expect(shell(view.container).style.getPropertyValue('--compact-fold-glass-a')).toBe('0.000');
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-rolling');
+
+      // resnap 保持滚动态与 m=1
+      act(() => { window.dispatchEvent(new CustomEvent('neko:compact-yarn-unfold-resnap')); });
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell(view.container).style.getPropertyValue('--compact-fold-glass-a')).toBe('0.000');
+
+      // 收到桌面壳释放信号后从 m=1 正常拉线展开到 m=0
+      act(() => { window.dispatchEvent(new CustomEvent('neko:compact-yarn-unfold-release')); });
+      await advance(FOLD_MS * 1.2);
+      expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-folded');
+      expect(phases).toContain('unfolding');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 验证兜底超时：不发 release 事件，超过 650ms 自动释放，绝不卡死
+      view.rerender(<App chatSurfaceMode="minimized" {...props} />);
+      view.rerender(<App chatSurfaceMode="compact" {...props} />);
+      await advance(300);
+      expect(shell(view.container).style.getPropertyValue('--compact-fold-glass-a')).toBe('0.000');
+      await advance(400 + FOLD_MS * 1.2);
+      expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(shell(view.container)).not.toHaveAttribute('data-compact-yarn-folded');
+    } finally {
+      delete (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff;
+      window.removeEventListener('neko:compact-yarn-fold-state', onPhase);
+    }
+  });
+
+  it('locks duplicate toggle during collapse handoff and resets when host aborts', async () => {
+    const onCompactMinimizeRequest = vi.fn();
+    const { container } = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+    fireEvent.click(ball(container));
+    await advance(FOLD_MS * 1.2);
+    expect(onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko:compact-yarn-collapse-handoff-state', { detail: { pending: true } }));
+    });
+    expect(shell(container)).toHaveAttribute('data-compact-yarn-handoff');
+    // 交接期间忽略重复点击，不把条重新拉回来
+    await advance(400);
+    fireEvent.click(ball(container));
+    await advance(FOLD_MS);
+    expect(shell(container)).toHaveAttribute('data-compact-yarn-handoff');
+
+    // 宿主中止交接（reset: true）时干净回到条态
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko:compact-yarn-collapse-handoff-state', { detail: { pending: false, reset: true } }));
+    });
+    expect(shell(container)).not.toHaveAttribute('data-compact-yarn-handoff');
+    expect(shell(container)).not.toHaveAttribute('data-compact-yarn-rolling');
+    expect(shell(container)).not.toHaveAttribute('data-compact-yarn-folded');
+  });
+
+  it('defers reopening compact history until held desktop unfold releases past openM', async () => {
+    window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+    (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff = {
+      shouldHoldUnfold: () => true,
+    };
+    const props = { onCompactMinimizeRequest: vi.fn(), onCompactUnfoldPainted: vi.fn() };
+    const view = render(<App chatSurfaceMode="compact" compactChatState="input" {...props} />);
+    const handle = () => view.container.querySelector('.compact-history-visibility-handle');
+    try {
+      expect(handle()).toHaveAttribute('aria-expanded', 'true');
+      // 带着展开的历史区收起成毛线球
+      fireEvent.click(ball(view.container));
+      await advance(FOLD_MS * 1.2);
+      expect(props.onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+
+      // 切到 minimized 后以 holdUnfold 恢复到 compact：在桌面端释放前历史区必须保持关闭
+      view.rerender(<App chatSurfaceMode="minimized" compactChatState="input" {...props} />);
+      view.rerender(<App chatSurfaceMode="compact" compactChatState="input" {...props} />);
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-folded');
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+      await advance(300);
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+
+      // 桌面端释放展开后，拉线经过 openM 才把历史区重新打开
+      act(() => { window.dispatchEvent(new CustomEvent('neko:compact-yarn-unfold-release')); });
+      await advance(FOLD_MS * 1.2);
+      expect(handle()).toHaveAttribute('aria-expanded', 'true');
+    } finally {
+      delete (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff;
+    }
+  });
+
+  it('unfreezes phase while preserving static ball styling when pending clears without reset or onFolded returns false', () => {
+    const phases: string[] = [];
+    const { els, done } = loneFold();
+    const fold = new CompactYarnFold({
+      getElements: () => els,
+      desktop: () => false,
+      onFolded: () => false,
+      onContentHidden: () => {},
+      onRollingChange: (phase) => phases.push(phase),
+    });
+    fold.attach();
+    try {
+      // 1. onFolded() returns false -> removes data-compact-yarn-phase (unfreezes geometry sync)
+      //    and transitions to idle, while keeping data-compact-yarn-rolling for static ball CSS clipping.
+      reduceMotion();
+      fold.toggle();
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-folded');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 2. setCollapseHandoffPending(true) -> false without reset while at m=1 -> clears handoff/phase
+      //    and returns to idle, while preserving data-compact-yarn-rolling for static ball styling.
+      fold.setCollapseHandoffPending(true);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'handoff');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-handoff');
+      expect(phases[phases.length - 1]).toBe('handoff');
+      fold.setCollapseHandoffPending(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-rolling');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 2b. Late pending:true at m=0 or while unfolding is ignored so bar cannot get stuck locked.
+      fold.reset();
+      fold.setCollapseHandoffPending(true);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 2c. Collapse handoff timeout fallback: if host never responds after pending:true, auto-resets after 3600ms
+      vi.advanceTimersByTime(400);
+      fold.toggle();
+      fold.setCollapseHandoffPending(true);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'handoff');
+      vi.advanceTimersByTime(3600);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 3. dispose() while held unfolding emits idle and clears phase attr; attach() restores unfolding phase
+      fold.reset();
+      fold.beginUnfold([200, 120], { hold: true });
+      fold.setCollapseHandoffPending(true); // ignored while unfoldHeld
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'unfolding');
+      expect(phases[phases.length - 1]).toBe('unfolding');
+      fold.dispose();
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(phases[phases.length - 1]).toBe('idle');
+      fold.attach();
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'unfolding');
+      expect(phases[phases.length - 1]).toBe('unfolding');
+    } finally {
+      fold.dispose();
+      done();
+    }
   });
 });
