@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from contextlib import contextmanager, suppress
+import itertools
 from threading import Lock
 from typing import Dict, Iterator, Optional, Protocol
 
@@ -10,8 +11,10 @@ __all__ = [
     "_watcher_set",
     "_watcher_pop",
     "active_watcher_count",
+    "allocate_watcher_generation",
     "bus_watcher_owner_scope",
     "current_watcher_owner",
+    "current_watcher_owner_generation",
     "dispatch_bus_change",
     "unregister_plugin_watchers",
 ]
@@ -23,29 +26,68 @@ class _WatcherSink(Protocol):
 
 _WATCHER_REGISTRY: Dict[str, _WatcherSink] = {}
 _WATCHER_OWNERS: Dict[str, str] = {}
+_WATCHER_UNREGISTERED_EPOCHS: Dict[str, int] = {}
+_WATCHER_GEN_COUNTER = itertools.count(1)
 _WATCHER_REGISTRY_LOCK = Lock()
 _WATCHER_OWNER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_neko_bus_watcher_owner",
+    default=None,
+)
+_WATCHER_OWNER_GEN_CTX: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+    "_neko_bus_watcher_owner_gen",
     default=None,
 )
 _RECEIVER_LOOP: asyncio.AbstractEventLoop | None = None
 _READ_CAPACITY_NOTIFY_PENDING = False
 
 
+def allocate_watcher_generation() -> int:
+    """Allocate a process-wide monotonic generation token for shared-worker tenant loads."""
+    return next(_WATCHER_GEN_COUNTER)
+
+
 @contextmanager
-def bus_watcher_owner_scope(plugin_id: str | None) -> Iterator[None]:
-    """Bind the active shared-worker tenant ID for bus watcher ownership."""
+def bus_watcher_owner_scope(
+    plugin_id: str | None,
+    *,
+    generation: int | None = None,
+) -> Iterator[None]:
+    """Bind the active shared-worker tenant ID (and optional load generation) for bus watcher ownership."""
     owner = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
     token = _WATCHER_OWNER_CTX.set(owner)
+    gen_token: contextvars.Token[tuple[str, int] | None] | None = None
+    if owner is not None and isinstance(generation, int) and generation > 0:
+        gen_token = _WATCHER_OWNER_GEN_CTX.set((owner, generation))
+    elif owner is None:
+        gen_token = _WATCHER_OWNER_GEN_CTX.set(None)
     try:
         yield
     finally:
+        if gen_token is not None:
+            _WATCHER_OWNER_GEN_CTX.reset(gen_token)
         _WATCHER_OWNER_CTX.reset(token)
 
 
 def current_watcher_owner() -> str | None:
     """Return the active shared-worker tenant ID for bus watcher registration, if any."""
     return _WATCHER_OWNER_CTX.get()
+
+
+def current_watcher_owner_generation() -> tuple[str, int] | None:
+    """Return the active shared-worker ``(plugin_id, generation)`` pair, if bound."""
+    return _WATCHER_OWNER_GEN_CTX.get()
+
+
+def _close_watcher_sink_best_effort(sink: object) -> None:
+    on_closed = getattr(sink, "_on_host_closed", None)
+    if callable(on_closed):
+        with suppress(Exception):
+            on_closed()
+        return
+    stop_fn = getattr(sink, "stop", None)
+    if callable(stop_fn):
+        with suppress(Exception):
+            stop_fn()
 
 
 def _watcher_get(sub_id: str) -> Optional[_WatcherSink]:
@@ -58,14 +100,32 @@ def _watcher_set(
     watcher: _WatcherSink,
     *,
     plugin_id: str | None = None,
-) -> None:
+    generation: int | None = None,
+) -> bool:
     owner = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
+    eff_gen: int | None = generation if isinstance(generation, int) and generation > 0 else None
+    if eff_gen is None and owner is not None:
+        ctx_pair = _WATCHER_OWNER_GEN_CTX.get()
+        if ctx_pair is not None and ctx_pair[0] == owner:
+            eff_gen = ctx_pair[1]
+    rejected = False
     with _WATCHER_REGISTRY_LOCK:
-        _WATCHER_REGISTRY[sub_id] = watcher
-        if owner is not None:
-            _WATCHER_OWNERS[sub_id] = owner
+        if (
+            owner is not None
+            and eff_gen is not None
+            and eff_gen <= _WATCHER_UNREGISTERED_EPOCHS.get(owner, 0)
+        ):
+            rejected = True
         else:
-            _WATCHER_OWNERS.pop(sub_id, None)
+            _WATCHER_REGISTRY[sub_id] = watcher
+            if owner is not None:
+                _WATCHER_OWNERS[sub_id] = owner
+            else:
+                _WATCHER_OWNERS.pop(sub_id, None)
+    if rejected:
+        _close_watcher_sink_best_effort(watcher)
+        return False
+    return True
 
 
 def _watcher_pop(sub_id: str) -> None:
@@ -74,13 +134,26 @@ def _watcher_pop(sub_id: str) -> None:
         _WATCHER_OWNERS.pop(sub_id, None)
 
 
-def unregister_plugin_watchers(plugin_id: str) -> int:
-    """Remove every bus watcher registered by ``plugin_id`` in a shared worker."""
+def unregister_plugin_watchers(
+    plugin_id: str,
+    *,
+    generation: int | None = None,
+) -> int:
+    """Remove every bus watcher registered by ``plugin_id`` in a shared worker.
+
+    When ``generation`` is provided, also fence any delayed registration from
+    that generation (or older) so in-flight ``asyncio.to_thread(watcher.start)``
+    calls cannot re-register after teardown finishes.
+    """
     target = str(plugin_id or "").strip()
     if not target:
         return 0
     removed: list[_WatcherSink] = []
     with _WATCHER_REGISTRY_LOCK:
+        if isinstance(generation, int) and generation > 0:
+            prev = _WATCHER_UNREGISTERED_EPOCHS.get(target, 0)
+            if generation > prev:
+                _WATCHER_UNREGISTERED_EPOCHS[target] = generation
         owned_ids = [sid for sid, owner in _WATCHER_OWNERS.items() if owner == target]
         for sid in owned_ids:
             _WATCHER_OWNERS.pop(sid, None)
@@ -88,15 +161,7 @@ def unregister_plugin_watchers(plugin_id: str) -> int:
             if sink is not None:
                 removed.append(sink)
     for sink in removed:
-        on_closed = getattr(sink, "_on_host_closed", None)
-        if callable(on_closed):
-            with suppress(Exception):
-                on_closed()
-            continue
-        stop_fn = getattr(sink, "stop", None)
-        if callable(stop_fn):
-            with suppress(Exception):
-                stop_fn()
+        _close_watcher_sink_best_effort(sink)
     return len(removed)
 
 

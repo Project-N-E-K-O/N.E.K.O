@@ -612,7 +612,16 @@ class PluginContext:
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
-            _watcher_set(sub_id, watcher, plugin_id=self.plugin_id)
+            raw_gen = getattr(self, "_shared_watcher_gen", None)
+            watcher_gen = raw_gen if isinstance(raw_gen, int) and raw_gen > 0 else None
+            registered = _watcher_set(
+                sub_id,
+                watcher,
+                plugin_id=self.plugin_id,
+                generation=watcher_gen,
+            )
+            if not registered:
+                raise RuntimeError("Plugin tenant watcher registration fenced during teardown")
             self._conversation_watchers[sub_id] = watcher
 
     def _unregister_conversation_watcher(self, sub_id: str) -> None:

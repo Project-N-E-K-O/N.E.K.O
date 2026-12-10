@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import concurrent.futures
 import copy
 import math
 import multiprocessing
@@ -195,6 +196,7 @@ class SharedPluginHost:
         self._host_instance_id: str = str(uuid.uuid4())
         self._worker_gen: int | None = None
         self._remote_load_dispatched: bool = False
+        self._startup_aborted: bool = False
         self._loaded = False
         self._stopped = False
         self._crashed_exitcode: int | None = None
@@ -361,6 +363,7 @@ class SharedPluginHost:
         pool = self._pool_manager.get_or_create_pool(pool_id)
         self._pool = pool
         self._remote_load_dispatched = False
+        self._startup_aborted = False
 
         try:
             from config.network import resolve_user_plugin_base
@@ -421,12 +424,15 @@ class SharedPluginHost:
                 "model_gateway_options": dict(self._model_gateway_options),
                 "service_options": dict(self._service_options),
             }
-            remaining = max(0.5, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("startup deadline expired before loading shared tenant")
             load_result = await pool.load_tenant(
                 self,
                 load_payload,
                 timeout=remaining,
                 cold_start_deadline=deadline if should_wait_for_startup else None,
+                startup_deadline=deadline,
             )
             if not isinstance(load_result, Mapping) or not load_result.get("success", False):
                 err = (
@@ -439,21 +445,27 @@ class SharedPluginHost:
             self._loaded = True
             self._loaded_at = time.monotonic()
         except PoolCapacityFullError:
+            self._startup_aborted = True
             await self._abort_startup_after_failure(
                 timeout=PLUGIN_SHUTDOWN_TIMEOUT,
                 unload_remote=False,
+                release_slot=False,
             )
             raise
         except asyncio.CancelledError:
+            self._startup_aborted = True
             await self._abort_startup_after_failure(
                 timeout=PLUGIN_SHUTDOWN_TIMEOUT,
                 unload_remote=self._remote_load_dispatched,
+                release_slot=True,
             )
             raise
         except Exception as exc:
+            self._startup_aborted = True
             await self._abort_startup_after_failure(
                 timeout=PLUGIN_SHUTDOWN_TIMEOUT,
                 unload_remote=self._remote_load_dispatched,
+                release_slot=True,
             )
             if isinstance(exc, PluginLifecycleError):
                 raise
@@ -527,7 +539,10 @@ class SharedPluginHost:
         *,
         timeout: float,
         unload_remote: bool = True,
+        release_slot: bool = True,
     ) -> None:
+        self._startup_aborted = True
+        self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
         self._revoke_service_access()
         self._loaded = False
@@ -540,6 +555,12 @@ class SharedPluginHost:
                     await pool.unload_tenant(self, timeout=timeout)
                 except Exception:
                     # Best-effort remote unload during failed-startup rollback.
+                    pass
+            elif release_slot:
+                try:
+                    await pool.release_reserved_slot(self, timeout=min(timeout, 2.0))
+                except Exception:
+                    # Best-effort reserved-slot rollback during pre-dispatch failure/cancel.
                     pass
         state.remove_downlink_sender(self.plugin_id)
         self._clear_host_bus_subscriptions()
@@ -560,6 +581,8 @@ class SharedPluginHost:
     ) -> dict[str, Any] | None:
         """Unload only this tenant from the shared worker and return the unload report."""
         self.logger.info("Shutting down shared plugin {}", self.plugin_id)
+        self._startup_aborted = True
+        self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
         self._revoke_service_access()
         self._stopped = True
@@ -588,6 +611,9 @@ class SharedPluginHost:
         await self._shutdown_with_result(timeout=timeout)
 
     def shutdown_sync(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+        self._startup_aborted = True
+        if getattr(self, "comm_manager", None) is not None:
+            self.comm_manager.reject_startup_results()
         self._mark_locally_stopped()
         if self._pool is not None:
             self._pool.clear_cold_start_deadline(self.plugin_id)
@@ -948,7 +974,7 @@ class SharedWorkerPool:
         self._worker_gen: int = 0
         self._tenants: dict[str, SharedPluginHost] = {}
         self._profiles: dict[str, TenantWatchdogProfile] = {}
-        self._crash_strikes: dict[str, int] = {}
+        self._crash_strikes: dict[tuple[str, str], int] = {}
         self._demotion_in_progress: set[str] = set()
         self._recycle_in_progress: bool = False
         self._active_unloads: int = 0
@@ -967,6 +993,8 @@ class SharedWorkerPool:
         self._effective_sensitivity: str = "standard"
         self._pending_policy_sync: bool = False
         self._pending_policy: PoolPolicy | None = None
+        self._policy_sync_version: int = 0
+        self._applied_policy_version: int = 0
         self._cold_start_lock = threading.Lock()
         self._cold_start_deadlines: dict[tuple[int, str], float] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -1034,8 +1062,65 @@ class SharedWorkerPool:
         owner = self._owner_loop
         if owner is None or owner is cur_loop or owner.is_closed() or not owner.is_running():
             return await coro_factory()
-        cfut = asyncio.run_coroutine_threadsafe(coro_factory(), owner)
-        return await asyncio.wrap_future(cfut)
+
+        cfut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+        settled = threading.Event()
+        owner_task_holder: list[asyncio.Task[Any]] = []
+
+        def _start_on_owner() -> None:
+            if cfut.cancelled():
+                settled.set()
+                return
+
+            async def _runner() -> Any:
+                try:
+                    return await coro_factory()
+                finally:
+                    settled.set()
+
+            task = owner.create_task(_runner())
+            owner_task_holder.append(task)
+
+            def _on_done(done_task: asyncio.Task[Any]) -> None:
+                if cfut.done():
+                    return
+                if done_task.cancelled():
+                    cfut.cancel()
+                    return
+                exc = done_task.exception()
+                if exc is not None:
+                    cfut.set_exception(exc)
+                else:
+                    cfut.set_result(done_task.result())
+
+            task.add_done_callback(_on_done)
+            if cfut.cancelled():
+                task.cancel()
+
+        owner.call_soon_threadsafe(_start_on_owner)
+        try:
+            return await asyncio.wrap_future(cfut)
+        except asyncio.CancelledError:
+            cfut.cancel()
+
+            def _cancel_owner_task() -> None:
+                if owner_task_holder:
+                    owner_task_holder[0].cancel()
+                else:
+                    settled.set()
+
+            if owner.is_running() and not owner.is_closed():
+                try:
+                    owner.call_soon_threadsafe(_cancel_owner_task)
+                except RuntimeError:
+                    settled.set()
+                if not settled.is_set():
+                    try:
+                        await asyncio.to_thread(settled.wait, 2.0)
+                    except Exception:
+                        # Best-effort wait for owner-loop coroutine cancellation to settle.
+                        pass
+            raise
 
     @property
     def pid(self) -> int | None:
@@ -1156,7 +1241,11 @@ class SharedWorkerPool:
                 exclude_plugin_id=incoming_plugin_id,
             )
 
-        await self._cleanup_worker_resources_locked(join_timeout=1.0)
+        prev_exited = await self._cleanup_worker_resources_locked(join_timeout=1.0)
+        if not prev_exited:
+            raise RuntimeError(
+                f"Previous shared worker process for pool '{self.pool_id}' failed to exit"
+            )
         if dead_tenants:
             self._spawn_background_task(
                 self._finalize_worker_crash_handoff(dead_tenants, dead_exitcode),
@@ -1214,7 +1303,7 @@ class SharedWorkerPool:
             )
 
             _refresh_child_storage_layout_env(self.logger)
-            deadline = time.monotonic() + max(1.0, float(timeout))
+            deadline = time.monotonic() + max(0.05, float(timeout))
             await asyncio.to_thread(process_creation.start, proc, deadline=deadline)
             # Start process liveness monitoring only AFTER process_creation.start()
             # returns so lock wait time before proc.start() cannot falsely report a crash.
@@ -1223,7 +1312,11 @@ class SharedWorkerPool:
                 self._monitor_worker_process(proc, worker_gen=cur_gen),
                 name=f"shared-pool-monitor:{self.pool_id}",
             )
-            remaining = max(0.5, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"Shared worker pool '{self.pool_id}' startup deadline expired before WORKER_READY"
+                )
             ready = await asyncio.wait_for(ready_future, timeout=remaining)
             if not isinstance(ready, Mapping) or not ready.get("success", False):
                 err = (
@@ -1240,24 +1333,31 @@ class SharedWorkerPool:
             # Schedule live push off the tenant startup critical path so policy sync
             # cannot consume the tenant's startup deadline.
             latest_policy = await asyncio.to_thread(self._pool_policy)
-            deferred_policy = (
-                self._pending_policy
-                if self._pending_policy_sync and self._pending_policy is not None
-                else (
-                    latest_policy
-                    if latest_policy.watchdog_sensitivity != self._effective_sensitivity
-                    else None
-                )
-            )
-            if deferred_policy is not None:
+            deferred_policy: PoolPolicy | None = None
+            deferred_version: int | None = None
+            if self._pending_policy_sync and self._pending_policy is not None:
+                deferred_policy = self._pending_policy
+                deferred_version = self._policy_sync_version
+            elif latest_policy.watchdog_sensitivity != self._effective_sensitivity:
+                self._policy_sync_version += 1
+                deferred_policy = latest_policy
+                deferred_version = self._policy_sync_version
+            if deferred_policy is not None and deferred_version is not None:
                 self._pending_policy_sync = True
                 self._pending_policy = deferred_policy
                 self._starting_worker = False
                 self._spawn_background_task(
-                    self._apply_policy_update_on_owner_loop(deferred_policy),
+                    self._apply_policy_update_on_owner_loop(
+                        deferred_policy,
+                        sync_version=deferred_version,
+                    ),
                     name=f"shared-policy-sync:{self.pool_id}",
                 )
             else:
+                self._applied_policy_version = max(
+                    self._applied_policy_version,
+                    self._policy_sync_version,
+                )
                 self._pending_policy_sync = False
                 self._pending_policy = None
                 self._starting_worker = False
@@ -1268,7 +1368,7 @@ class SharedWorkerPool:
                 proc.pid,
                 self._worker_gen,
             )
-        except Exception:
+        except BaseException:
             self._starting_worker = False
             self._pending_control.pop(WORKER_READY_REQ_ID, None)
             if self._control_transport is None and transport is not None:
@@ -1291,12 +1391,15 @@ class SharedWorkerPool:
         transport = self._control_transport
         if transport is None or not self.is_alive():
             raise RuntimeError(f"Shared worker pool '{self.pool_id}' is not running")
+        raw_timeout = float(timeout)
+        if raw_timeout <= 0:
+            raise asyncio.TimeoutError(f"Control request '{cmd_type}' timed out before send")
         req_id = str(uuid.uuid4())
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending_control[req_id] = fut
         wire = {"type": cmd_type, "req_id": req_id, **payload}
-        budget = max(0.25, float(timeout))
+        budget = max(0.05, raw_timeout)
         try:
             async with asyncio.timeout(budget):
                 await transport.send_command(wire)
@@ -1649,8 +1752,9 @@ class SharedWorkerPool:
             )
             reason = "worker_crash_recovery"
             if is_suspect:
-                strikes = self._crash_strikes.get(host.plugin_id, 0) + 1
-                self._crash_strikes[host.plugin_id] = strikes
+                strike_key = (host.plugin_id, host.plugin_version)
+                strikes = self._crash_strikes.get(strike_key, 0) + 1
+                self._crash_strikes[strike_key] = strikes
                 profile = self._profile_for(host.plugin_id)
                 profile.crash_strikes = strikes
                 if strikes >= crash_threshold and await asyncio.to_thread(
@@ -1700,6 +1804,7 @@ class SharedWorkerPool:
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
         cold_start_deadline: float | None = None,
+        startup_deadline: float | None = None,
     ) -> dict[str, Any]:
         return await self._run_on_owner_loop(
             lambda: self._load_tenant_on_owner_loop(
@@ -1707,6 +1812,7 @@ class SharedWorkerPool:
                 load_payload,
                 timeout=timeout,
                 cold_start_deadline=cold_start_deadline,
+                startup_deadline=startup_deadline,
             )
         )
 
@@ -1717,20 +1823,46 @@ class SharedWorkerPool:
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
         cold_start_deadline: float | None = None,
+        startup_deadline: float | None = None,
     ) -> dict[str, Any]:
-        deadline = time.monotonic() + max(1.0, float(timeout))
+        now = time.monotonic()
+        if startup_deadline is not None:
+            deadline = float(startup_deadline)
+        elif cold_start_deadline is not None:
+            deadline = min(now + max(0.0, float(timeout)), float(cold_start_deadline))
+        else:
+            deadline = now + max(0.0, float(timeout))
+        if deadline - now <= 0:
+            raise TimeoutError(f"startup deadline expired before loading '{host.plugin_id}'")
+
         async with self._get_lock():
+            if host._startup_aborted:
+                raise asyncio.CancelledError(f"startup aborted before loading '{host.plugin_id}'")
             # Hold pool lock only for atomic capacity reservation and worker spawn;
             # release it before the LOAD_PLUGIN round-trip so slow loads cannot block roommates.
             policy = await asyncio.to_thread(self._pool_policy)
             if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
                 raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
 
+            # Scope crash-suspect strikes to the currently loaded plugin version so
+            # upgrading a plugin resets prior-version strike history.
+            for stale_key in [
+                k for k in self._crash_strikes
+                if k[0] == host.plugin_id and k[1] != host.plugin_version
+            ]:
+                self._crash_strikes.pop(stale_key, None)
+            profile = self._profile_for(host.plugin_id)
+            profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
+
             self._tenants[host.plugin_id] = host
-            self._profile_for(host.plugin_id)
             try:
+                worker_budget = deadline - time.monotonic()
+                if worker_budget <= 0:
+                    raise TimeoutError(
+                        f"startup deadline expired before starting shared worker for '{host.plugin_id}'"
+                    )
                 await self._ensure_worker_started_locked(
-                    timeout=max(1.0, deadline - time.monotonic()),
+                    timeout=worker_budget,
                     incoming_plugin_id=host.plugin_id,
                 )
                 host._worker_gen = self._worker_gen
@@ -1740,16 +1872,17 @@ class SharedWorkerPool:
                         self._worker_gen,
                         cold_start_deadline,
                     )
-            except Exception:
+            except BaseException:
                 self.clear_cold_start_deadline(host.plugin_id)
                 host._worker_gen = None
-                self._tenants.pop(host.plugin_id, None)
+                if self._tenants.get(host.plugin_id) is host:
+                    self._tenants.pop(host.plugin_id, None)
                 if not self._tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
                 raise
 
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if host._startup_aborted or remaining <= 0:
             self.clear_cold_start_deadline(host.plugin_id)
             async with self._get_lock():
                 host._worker_gen = None
@@ -1757,6 +1890,10 @@ class SharedWorkerPool:
                     self._tenants.pop(host.plugin_id, None)
                 if not self._tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
+            if host._startup_aborted:
+                raise asyncio.CancelledError(
+                    f"startup aborted before sending LOAD_PLUGIN for '{host.plugin_id}'"
+                )
             raise TimeoutError(f"startup deadline expired before sending LOAD_PLUGIN for '{host.plugin_id}'")
         try:
             host._remote_load_dispatched = True
@@ -1779,6 +1916,38 @@ class SharedWorkerPool:
                 if not self._tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
         return result
+
+    async def release_reserved_slot(
+        self,
+        host: SharedPluginHost,
+        *,
+        timeout: float = 2.0,
+    ) -> None:
+        """Roll back a reserved pool slot on owner loop without sending ``UNLOAD_PLUGIN`` unless dispatched."""
+        await self._run_on_owner_loop(
+            lambda: self._release_reserved_slot_on_owner_loop(host, timeout=timeout)
+        )
+
+    async def _release_reserved_slot_on_owner_loop(
+        self,
+        host: SharedPluginHost,
+        *,
+        timeout: float = 2.0,
+    ) -> None:
+        if host._remote_load_dispatched:
+            await self._unload_tenant_on_owner_loop(host, timeout=timeout)
+            return
+        self.clear_cold_start_deadline(host.plugin_id, host._worker_gen)
+        async with self._get_lock():
+            if self._tenants.get(host.plugin_id) is host:
+                self._tenants.pop(host.plugin_id, None)
+            host._worker_gen = None
+            if (
+                not self._tenants
+                and self._active_unloads == 0
+                and (self._process is not None or self._control_transport is not None)
+            ):
+                await self._stop_worker_locked(timeout=min(float(timeout), 2.0))
 
     async def unload_tenant(
         self,
@@ -1812,6 +1981,7 @@ class SharedWorkerPool:
                 self._tenants.pop(host.plugin_id, None)
             host._worker_gen = None
             unload_worker_gen = self._worker_gen
+            unload_proc = self._process
             should_send_unload = self.is_alive() and self._control_transport is not None
             if should_send_unload:
                 self._active_unloads += 1
@@ -1913,12 +2083,8 @@ class SharedWorkerPool:
                             name=f"shared-recycle-roommate:{self.pool_id}:{roommate.plugin_id}",
                         )
         if result is None:
-            same_worker_still_alive = (
-                should_send_unload
-                and self._worker_gen == unload_worker_gen
-                and self.is_alive()
-            )
-            if not same_worker_still_alive:
+            old_worker_exited = self._is_process_exited(unload_proc)
+            if old_worker_exited:
                 result = {
                     "success": True,
                     "data": {
@@ -1941,9 +2107,10 @@ class SharedWorkerPool:
                         "lingering_threads": [],
                         "unclean_tasks_count": 0,
                         "clean": False,
+                        "worker_exited": False,
                         "unload_timed_out": unload_timed_out,
                         "unload_failed": unload_failed,
-                        "error": unload_error,
+                        "error": unload_error or "shared worker process failed to exit",
                     },
                 }
         return result
@@ -1960,7 +2127,10 @@ class SharedWorkerPool:
         if not self.is_alive() or self._control_transport is None:
             return self.telemetry_snapshot()
         if self._pending_policy_sync and self._pending_policy is not None:
-            await self._apply_policy_update_on_owner_loop(self._pending_policy)
+            await self._apply_policy_update_on_owner_loop(
+                self._pending_policy,
+                sync_version=self._policy_sync_version,
+            )
         try:
             reply = await self._send_control_request("GET_TELEMETRY", {}, timeout=timeout)
             data = reply.get("data") if isinstance(reply, Mapping) else None
@@ -2001,22 +2171,45 @@ class SharedWorkerPool:
             lambda: self._apply_policy_update_on_owner_loop(policy)
         )
 
-    async def _apply_policy_update_on_owner_loop(self, policy: PoolPolicy) -> dict[str, Any]:
+    async def _apply_policy_update_on_owner_loop(
+        self,
+        policy: PoolPolicy,
+        *,
+        sync_version: int | None = None,
+    ) -> dict[str, Any]:
+        if sync_version is None:
+            self._policy_sync_version += 1
+            target_version = self._policy_sync_version
+        else:
+            target_version = sync_version
+            if target_version < self._policy_sync_version:
+                return {
+                    "applied": False,
+                    "live_worker": self.is_alive(),
+                    "pending_sync": self._pending_policy_sync,
+                    "stale": True,
+                }
         if self._starting_worker:
             # Worker is booting with an earlier policy snapshot; defer live push
             # until ready so the API does not falsely claim it was applied.
-            self._pending_policy_sync = True
-            self._pending_policy = policy
+            if target_version == self._policy_sync_version:
+                self._pending_policy_sync = True
+                self._pending_policy = policy
             return {
                 "applied": False,
                 "live_worker": False,
-                "pending_sync": True,
+                "pending_sync": self._pending_policy_sync,
                 "error": "shared worker is starting; policy sync deferred until ready",
             }
         if not self.is_alive() or self._control_transport is None:
-            self._pending_policy_sync = False
-            self._pending_policy = None
-            return {"applied": True, "live_worker": False, "pending_sync": False}
+            if target_version == self._policy_sync_version:
+                self._pending_policy_sync = False
+                self._pending_policy = None
+            return {
+                "applied": True,
+                "live_worker": False,
+                "pending_sync": self._pending_policy_sync,
+            }
         thresholds = WATCHDOG_THRESHOLDS.get(
             policy.watchdog_sensitivity,
             WATCHDOG_THRESHOLDS["standard"],
@@ -2032,18 +2225,31 @@ class SharedWorkerPool:
                 timeout=3.0,
             )
             if isinstance(reply, Mapping) and reply.get("success") is True:
-                self._effective_thresholds = dict(thresholds)
-                self._effective_sensitivity = policy.watchdog_sensitivity
-                self._pending_policy_sync = False
-                self._pending_policy = None
-                return {"applied": True, "live_worker": True, "pending_sync": False}
+                if target_version >= self._applied_policy_version:
+                    self._applied_policy_version = target_version
+                    self._effective_thresholds = dict(thresholds)
+                    self._effective_sensitivity = policy.watchdog_sensitivity
+                if target_version == self._policy_sync_version:
+                    self._pending_policy_sync = False
+                    self._pending_policy = None
+                return {
+                    "applied": True,
+                    "live_worker": True,
+                    "pending_sync": self._pending_policy_sync,
+                }
             err = str(reply.get("error") or "worker rejected SET_WATCHDOG_CONFIG") if isinstance(reply, Mapping) else "invalid reply"
         except Exception as exc:
             err = str(exc) or type(exc).__name__
             self.logger.debug("Failed to push watchdog config to pool '{}': {}", self.pool_id, err)
-        self._pending_policy_sync = True
-        self._pending_policy = policy
-        return {"applied": False, "live_worker": True, "pending_sync": True, "error": err}
+        if target_version == self._policy_sync_version:
+            self._pending_policy_sync = True
+            self._pending_policy = policy
+        return {
+            "applied": False,
+            "live_worker": True,
+            "pending_sync": self._pending_policy_sync,
+            "error": err,
+        }
 
     async def shutdown(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         return await self._run_on_owner_loop(
@@ -2081,7 +2287,16 @@ class SharedWorkerPool:
                 pass
         await self._cleanup_worker_resources_locked(join_timeout=timeout)
 
-    async def _cleanup_worker_resources_locked(self, *, join_timeout: float) -> None:
+    @staticmethod
+    def _is_process_exited(proc: Any) -> bool:
+        if proc is None:
+            return True
+        try:
+            return (not proc.is_alive()) or (proc.exitcode is not None)
+        except Exception:
+            return False
+
+    async def _cleanup_worker_resources_locked(self, *, join_timeout: float) -> bool:
         self._stopping_worker = True
         with self._cold_start_lock:
             self._cold_start_deadlines.clear()
@@ -2103,9 +2318,11 @@ class SharedWorkerPool:
                     pass
 
         proc = self._process
-        self._process = None
+        proc_exited = True
         if proc is not None:
-            await asyncio.to_thread(self._terminate_process_sync, proc, join_timeout)
+            proc_exited = await asyncio.to_thread(self._terminate_process_sync, proc, join_timeout)
+            if proc_exited and self._process is proc:
+                self._process = None
 
         transport = self._control_transport
         self._control_transport = None
@@ -2116,11 +2333,12 @@ class SharedWorkerPool:
             except Exception:
                 pass
         self._stop_event = None
+        return proc_exited
 
-    def _terminate_process_sync(self, proc: Any, timeout: float) -> None:
+    def _terminate_process_sync(self, proc: Any, timeout: float) -> bool:
         try:
             if not proc.is_alive():
-                return
+                return True
             proc.join(timeout=max(0.2, float(timeout)))
             if proc.is_alive():
                 proc.terminate()
@@ -2128,8 +2346,14 @@ class SharedWorkerPool:
             if proc.is_alive():
                 proc.kill()
                 proc.join(timeout=PROCESS_TERMINATE_TIMEOUT)
-        except Exception:
-            pass
+            return self._is_process_exited(proc)
+        except Exception as exc:
+            self.logger.warning(
+                "Failed to terminate shared worker process for pool '{}': {}",
+                self.pool_id,
+                exc,
+            )
+            return self._is_process_exited(proc)
 
 
 class SharedHostManager:

@@ -169,6 +169,7 @@ class PluginCommunicationResourceManager:
     _shutdown_event: Optional[asyncio.Event] = None
     _owner_loop: Optional[asyncio.AbstractEventLoop] = None
     _startup_result: Optional[dict] = field(default=None, init=False, repr=False)
+    _startup_cancelled: bool = field(default=False, init=False, repr=False)
     _last_forward_log_key: Optional[tuple] = field(default=None, init=False, repr=False)
     _last_forward_log_time: float = field(default=0.0, init=False, repr=False)
     _last_forward_log_repeat_count: int = field(default=0, init=False, repr=False)
@@ -258,8 +259,25 @@ class PluginCommunicationResourceManager:
         await self._run_on_owner_loop(self._start_local())
 
     async def _prepare_startup_wait_local(self) -> None:
+        self._startup_cancelled = False
         self._startup_result = None
         self._startup_ready = asyncio.Event()
+
+    def reject_startup_results(self) -> None:
+        """Reject any subsequent late ``STARTUP_RESULT_REQ_ID`` frames (e.g. during abort/shutdown)."""
+        self._startup_cancelled = True
+        self._startup_result = None
+        ev = self._startup_ready
+        if ev is not None:
+            owner_loop = self._owner_loop
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if owner_loop is not None and owner_loop is not cur_loop and owner_loop.is_running() and not owner_loop.is_closed():
+                owner_loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
 
     async def prepare_startup_wait(self) -> None:
         await self._run_on_owner_loop(self._prepare_startup_wait_local())
@@ -858,6 +876,8 @@ class PluginCommunicationResourceManager:
     def _dispatch_result(self, res: dict) -> None:
         req_id = res.get("req_id")
         if req_id == STARTUP_RESULT_REQ_ID:
+            if self._startup_cancelled or self._closed:
+                return
             self._startup_result = res
             if self._startup_ready is not None:
                 self._startup_ready.set()

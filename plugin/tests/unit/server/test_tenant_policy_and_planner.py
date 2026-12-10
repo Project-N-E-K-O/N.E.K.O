@@ -811,3 +811,108 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
         assert isinstance(host_err, PluginProcessHost)
     finally:
         host_err.transport.close()
+
+
+def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_real_resolver(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manifest re-read PermissionError and active profile read PermissionError both fail closed via real resolver."""
+    from pathlib import Path as _Path
+
+    import plugin.server.application.plugins.lifecycle_service as lc_mod
+    import plugin.server.application.runtime.tenant_planner as tp_mod
+    from plugin.core.host import PluginProcessHost
+    from plugin.core.shared_host import SharedPluginHost
+    from plugin.server.application.runtime.tenant_planner import (
+        resolve_effective_plugin_config_sync,
+    )
+
+    store = TenantPolicyStore(path=tmp_path / "strict_profile_policy.json")
+    planner = TenantPlanner(policy_store=store)
+
+    # 1. Manifest says dedicated, effective config says auto, re-reading manifest raises PermissionError -> hard blocked!
+    ded_toml = _make_plugin(
+        tmp_path,
+        "reread_ded",
+        extra_toml='\n[plugin_runtime]\nisolation = "dedicated"\n',
+    )
+    orig_open = _Path.open
+
+    def _deny_manifest_open(self: _Path, *args, **kwargs):
+        if str(self) == str(ded_toml.resolve(strict=False)):
+            raise PermissionError("transient manifest lock")
+        return orig_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "open", _deny_manifest_open)
+    elig_reread = evaluate_shared_host_eligibility(
+        "reread_ded",
+        ded_toml,
+        conf={
+            "plugin": {"id": "reread_ded", "version": "1.0.0", "entry": "plugins.reread_ded:Demo"},
+            "plugin_runtime": {"isolation": "auto"},
+        },
+        install_channel="builtin",
+        policy_store=store,
+    )
+    monkeypatch.setattr(_Path, "open", orig_open)
+    assert elig_reread.technically_eligible is False
+    assert "manifest_unreadable" in elig_reread.hard_blocked_reasons
+
+    # 2. Real config_resolver + config_profiles path: active profile sets dedicated, reading it raises PermissionError.
+    prof_toml = _make_plugin(
+        tmp_path,
+        "prof_strict",
+        extra_toml=(
+            '\n[plugin_runtime]\nisolation = "auto"\n'
+            '\n[plugin.config_profiles]\nactive = "isolated"\n'
+            '\n[plugin.config_profiles.files]\nisolated = "isolated.toml"\n'
+        ),
+    )
+    isolated_profile = prof_toml.parent / "isolated.toml"
+    isolated_profile.write_text('[plugin_runtime]\nisolation = "dedicated"\n', encoding="utf-8")
+
+    # Point plugin storage layout into tmp_path so real resolve_plugin_config_from_path stays isolated.
+    monkeypatch.setenv("NEKO_DATA_DIR", str(tmp_path / "data_root"))
+
+    # First verify readable profile tightens placement to dedicated.
+    resolved_ok = resolve_effective_plugin_config_sync("prof_strict", prof_toml)
+    assert isinstance(resolved_ok, dict)
+    assert resolved_ok["plugin_runtime"]["isolation"] == "dedicated"
+
+    # Now fail reads of isolated.toml with PermissionError -> real resolver MUST propagate error (not silently fall back!).
+    def _deny_profile_open(self: _Path, *args, **kwargs):
+        if self.name == "isolated.toml":
+            raise PermissionError("profile locked")
+        return orig_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Path, "open", _deny_profile_open)
+    monkeypatch.setattr(tp_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
+    monkeypatch.setattr(tp_mod, "get_tenant_planner", lambda: planner)
+    monkeypatch.setattr(lc_mod, "_resolve_bound_vendor_key_sync", lambda _pid, _p: None)
+    monkeypatch.setattr(tp_mod, "_resolve_install_provenance", lambda _pid, _p: ("builtin", None))
+    with pytest.raises(PermissionError):
+        resolve_effective_plugin_config_sync("prof_strict", prof_toml)
+
+    host_failed_profile = lc_mod.create_plugin_host(
+        plugin_id="prof_strict",
+        entry_point="plugins.prof_strict:Demo",
+        config_path=prof_toml,
+    )
+    monkeypatch.setattr(_Path, "open", orig_open)
+    try:
+        assert isinstance(host_failed_profile, PluginProcessHost)
+    finally:
+        host_failed_profile.transport.close()
+
+    # 3. No active profile continues to succeed normally and resolves to SharedPluginHost!
+    plain_toml = _make_plugin(tmp_path, "no_profile_ok")
+    host_ok = lc_mod.create_plugin_host(
+        plugin_id="no_profile_ok",
+        entry_point="plugins.no_profile_ok:Demo",
+        config_path=plain_toml,
+    )
+    try:
+        assert isinstance(host_ok, SharedPluginHost)
+    finally:
+        host_ok.transport.close()

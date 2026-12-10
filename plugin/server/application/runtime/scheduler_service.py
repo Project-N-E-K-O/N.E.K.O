@@ -86,6 +86,18 @@ class RuntimeSchedulerService:
         self._metrics_service = metrics_service or MetricsQueryService()
         self._lifecycle_service = lifecycle_service or PluginLifecycleService()
         self._pending_pool_drains: dict[str, set[str]] = {}
+        self._draining_pools: set[str] = set()
+        self._pool_lifecycle_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+
+    def _get_pool_lock(self, pool_id: str) -> asyncio.Lock:
+        """Return a per-pool asyncio.Lock bound to the currently running event loop."""
+        loop = asyncio.get_running_loop()
+        entry = self._pool_lifecycle_locks.get(pool_id)
+        if entry is None or entry[0] is not loop:
+            lock = asyncio.Lock()
+            self._pool_lifecycle_locks[pool_id] = (loop, lock)
+            return lock
+        return entry[1]
 
     @property
     def policy_store(self) -> TenantPolicyStore:
@@ -265,43 +277,57 @@ class RuntimeSchedulerService:
         description: str = "",
     ) -> dict[str, Any]:
         norm_pool_id = str(pool_id or "").strip()
-        pending_drains = self._pending_pool_drains.get(norm_pool_id)
-        if pending_drains:
+        if norm_pool_id in self._draining_pools:
             raise ServerDomainError(
                 code="POOL_DRAIN_PENDING",
                 message=(
-                    f"Pool '{norm_pool_id}' still has pending tenant migrations from a prior delete; "
-                    "retry delete_pool before recreating it"
+                    f"Pool '{norm_pool_id}' is currently draining from a delete operation; "
+                    "wait for drain completion before recreating it"
                 ),
                 status_code=409,
                 details={
                     "pool_id": norm_pool_id,
-                    "pending_plugins": sorted(pending_drains),
+                    "draining": True,
                 },
             )
-        try:
-            pool = await self.policy_store.acreate_pool(
-                pool_id=norm_pool_id,
-                max_plugins=max_plugins,
-                watchdog_sensitivity=watchdog_sensitivity,
-                auto_demote=auto_demote,
-                description=description,
-            )
-        except FileExistsError as exc:
-            raise ServerDomainError(
-                code="POOL_ALREADY_EXISTS",
-                message=str(exc),
-                status_code=409,
-                details={"pool_id": norm_pool_id},
-            ) from exc
-        except ValueError as exc:
-            raise ServerDomainError(
-                code="INVALID_POOL_CONFIG",
-                message=str(exc),
-                status_code=400,
-                details={"pool_id": norm_pool_id},
-            ) from exc
-        return {"success": True, "pool": pool.to_dict()}
+        async with self._get_pool_lock(norm_pool_id):
+            pending_drains = self._pending_pool_drains.get(norm_pool_id)
+            if norm_pool_id in self._draining_pools or pending_drains:
+                raise ServerDomainError(
+                    code="POOL_DRAIN_PENDING",
+                    message=(
+                        f"Pool '{norm_pool_id}' still has pending tenant migrations from a prior delete; "
+                        "retry delete_pool before recreating it"
+                    ),
+                    status_code=409,
+                    details={
+                        "pool_id": norm_pool_id,
+                        "pending_plugins": sorted(pending_drains or ()),
+                    },
+                )
+            try:
+                pool = await self.policy_store.acreate_pool(
+                    pool_id=norm_pool_id,
+                    max_plugins=max_plugins,
+                    watchdog_sensitivity=watchdog_sensitivity,
+                    auto_demote=auto_demote,
+                    description=description,
+                )
+            except FileExistsError as exc:
+                raise ServerDomainError(
+                    code="POOL_ALREADY_EXISTS",
+                    message=str(exc),
+                    status_code=409,
+                    details={"pool_id": norm_pool_id},
+                ) from exc
+            except ValueError as exc:
+                raise ServerDomainError(
+                    code="INVALID_POOL_CONFIG",
+                    message=str(exc),
+                    status_code=400,
+                    details={"pool_id": norm_pool_id},
+                ) from exc
+            return {"success": True, "pool": pool.to_dict()}
 
     async def update_pool(
         self,
@@ -312,121 +338,140 @@ class RuntimeSchedulerService:
         auto_demote: bool | None = None,
         description: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            pool = await self.policy_store.aupdate_pool(
-                pool_id,
-                max_plugins=max_plugins,
-                watchdog_sensitivity=watchdog_sensitivity,
-                auto_demote=auto_demote,
-                description=description,
-            )
-        except KeyError as exc:
-            raise ServerDomainError(
-                code="POOL_NOT_FOUND",
-                message=str(exc),
-                status_code=404,
-                details={"pool_id": pool_id},
-            ) from exc
-        except ValueError as exc:
-            raise ServerDomainError(
-                code="INVALID_POOL_CONFIG",
-                message=str(exc),
-                status_code=400,
-                details={"pool_id": pool_id},
-            ) from exc
-        sync_result = await self.shared_manager.sync_pool_policy(pool)
-        live_sync_applied = bool(sync_result.get("applied", True)) if isinstance(sync_result, dict) else True
-        pending_policy_sync = bool(sync_result.get("pending_sync", False)) if isinstance(sync_result, dict) else False
-        payload: dict[str, Any] = {
-            "success": live_sync_applied,
-            "persisted": True,
-            "live_sync_applied": live_sync_applied,
-            "pending_policy_sync": pending_policy_sync,
-            "pool": pool.to_dict(),
-        }
-        if isinstance(sync_result, dict) and sync_result.get("error"):
-            payload["sync_error"] = str(sync_result["error"])
-        return payload
-
-    async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
         norm_pool_id = str(pool_id or "").strip()
-        live_pool = self.shared_manager.get_pool(norm_pool_id)
-        live_members = live_pool.member_plugin_ids() if live_pool is not None else []
-        pending_drain_ids = set(self._pending_pool_drains.get(norm_pool_id, ()))
-        already_deleted = False
-        try:
-            affected = await self.policy_store.adelete_pool(norm_pool_id)
-        except KeyError as exc:
-            if (live_pool is not None and live_members) or pending_drain_ids:
-                # Allow retrying drain/migration when policy entry was already deleted
-                # in a previous attempt that left live tenants or failed restarts behind.
-                affected = []
-                already_deleted = True
-            else:
+        async with self._get_pool_lock(norm_pool_id):
+            try:
+                pool = await self.policy_store.aupdate_pool(
+                    norm_pool_id,
+                    max_plugins=max_plugins,
+                    watchdog_sensitivity=watchdog_sensitivity,
+                    auto_demote=auto_demote,
+                    description=description,
+                )
+            except KeyError as exc:
                 raise ServerDomainError(
                     code="POOL_NOT_FOUND",
                     message=str(exc),
                     status_code=404,
                     details={"pool_id": norm_pool_id},
                 ) from exc
-        except ValueError as exc:
-            raise ServerDomainError(
-                code="POOL_DELETE_FORBIDDEN",
-                message=str(exc),
-                status_code=400,
-                details={"pool_id": norm_pool_id},
-            ) from exc
+            except ValueError as exc:
+                raise ServerDomainError(
+                    code="INVALID_POOL_CONFIG",
+                    message=str(exc),
+                    status_code=400,
+                    details={"pool_id": norm_pool_id},
+                ) from exc
+            sync_result = await self.shared_manager.sync_pool_policy(pool)
+            live_sync_applied = bool(sync_result.get("applied", True)) if isinstance(sync_result, dict) else True
+            pending_policy_sync = bool(sync_result.get("pending_sync", False)) if isinstance(sync_result, dict) else False
+            payload: dict[str, Any] = {
+                "success": live_sync_applied,
+                "persisted": True,
+                "live_sync_applied": live_sync_applied,
+                "pending_policy_sync": pending_policy_sync,
+                "pool": pool.to_dict(),
+            }
+            if isinstance(sync_result, dict) and sync_result.get("error"):
+                payload["sync_error"] = str(sync_result["error"])
+            return payload
 
-        migrated: list[str] = []
-        failed_migrations: list[dict[str, str]] = []
-        pool_shutdown = False
-        if apply_now:
-            targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
-            still_pending: set[str] = set()
-            for pid in targets:
+    async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
+        norm_pool_id = str(pool_id or "").strip()
+        async with self._get_pool_lock(norm_pool_id):
+            self._draining_pools.add(norm_pool_id)
+            migrated: list[str] = []
+            failed_migrations: list[dict[str, str]] = []
+            targets: list[str] = []
+            policy_deleted = False
+            try:
+                live_pool = self.shared_manager.get_pool(norm_pool_id)
+                live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+                pending_drain_ids = set(self._pending_pool_drains.get(norm_pool_id, ()))
+                already_deleted = False
                 try:
-                    res = await self._lifecycle_service.reload_plugin(pid, only_if_running=True)
-                    if not res.get("skipped"):
-                        migrated.append(pid)
-                except Exception as exc:
-                    logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, norm_pool_id, exc)
-                    failed_migrations.append({"plugin_id": pid, "error": str(exc) or type(exc).__name__})
-                    still_pending.add(pid)
-            if still_pending:
-                self._pending_pool_drains[norm_pool_id] = still_pending
-            else:
-                self._pending_pool_drains.pop(norm_pool_id, None)
-            current_pool = self.shared_manager.get_pool(norm_pool_id)
-            remaining = current_pool.member_plugin_ids() if current_pool is not None else []
-            if not failed_migrations and not remaining:
-                await self.shared_manager.shutdown_pool(norm_pool_id)
-                pool_shutdown = True
-        else:
-            if already_deleted and pending_drain_ids and not live_members:
-                # Explicit apply_now=False on an already-deleted pool with no live members
-                # cancels pending drain recovery for that deleted pool.
-                self._pending_pool_drains.pop(norm_pool_id, None)
-            current_pool = self.shared_manager.get_pool(norm_pool_id)
-            remaining = current_pool.member_plugin_ids() if current_pool is not None else []
-            if not remaining and current_pool is not None:
-                await self.shared_manager.shutdown_pool(norm_pool_id)
-                pool_shutdown = True
+                    affected = await self.policy_store.adelete_pool(norm_pool_id)
+                    policy_deleted = True
+                except KeyError as exc:
+                    if (live_pool is not None and live_members) or pending_drain_ids:
+                        # Allow retrying drain/migration when policy entry was already deleted
+                        # in a previous attempt that left live tenants or failed restarts behind.
+                        affected = []
+                        already_deleted = True
+                        policy_deleted = True
+                    else:
+                        raise ServerDomainError(
+                            code="POOL_NOT_FOUND",
+                            message=str(exc),
+                            status_code=404,
+                            details={"pool_id": norm_pool_id},
+                        ) from exc
+                except ValueError as exc:
+                    raise ServerDomainError(
+                        code="POOL_DELETE_FORBIDDEN",
+                        message=str(exc),
+                        status_code=400,
+                        details={"pool_id": norm_pool_id},
+                    ) from exc
 
-        current_pool_after = self.shared_manager.get_pool(norm_pool_id)
-        live_remaining = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
-        remaining_after = sorted(set(live_remaining) | set(self._pending_pool_drains.get(norm_pool_id, ())))
-        pending_drain = bool(failed_migrations or remaining_after)
-        return {
-            "success": len(failed_migrations) == 0,
-            "pool_id": norm_pool_id,
-            "already_deleted": already_deleted,
-            "affected_plugins": affected,
-            "migrated_plugins": migrated,
-            "failed_migrations": failed_migrations,
-            "remaining_plugins": remaining_after,
-            "pool_shutdown": pool_shutdown,
-            "pending_drain": pending_drain,
-        }
+                pool_shutdown = False
+                if apply_now:
+                    targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
+                    still_pending: set[str] = set()
+                    for pid in targets:
+                        try:
+                            res = await self._lifecycle_service.reload_plugin(pid, only_if_running=True)
+                            if not res.get("skipped"):
+                                migrated.append(pid)
+                        except Exception as exc:
+                            logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, norm_pool_id, exc)
+                            failed_migrations.append({"plugin_id": pid, "error": str(exc) or type(exc).__name__})
+                            still_pending.add(pid)
+                    if still_pending:
+                        self._pending_pool_drains[norm_pool_id] = still_pending
+                    else:
+                        self._pending_pool_drains.pop(norm_pool_id, None)
+                    current_pool = self.shared_manager.get_pool(norm_pool_id)
+                    remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+                    if not failed_migrations and not remaining:
+                        await self.shared_manager.shutdown_pool(norm_pool_id)
+                        pool_shutdown = True
+                else:
+                    if already_deleted and pending_drain_ids and not live_members:
+                        # Explicit apply_now=False on an already-deleted pool with no live members
+                        # cancels pending drain recovery for that deleted pool.
+                        self._pending_pool_drains.pop(norm_pool_id, None)
+                    current_pool = self.shared_manager.get_pool(norm_pool_id)
+                    remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+                    if not remaining and current_pool is not None:
+                        await self.shared_manager.shutdown_pool(norm_pool_id)
+                        pool_shutdown = True
+
+                current_pool_after = self.shared_manager.get_pool(norm_pool_id)
+                live_remaining = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
+                remaining_after = sorted(set(live_remaining) | set(self._pending_pool_drains.get(norm_pool_id, ())))
+                pending_drain = bool(failed_migrations or remaining_after)
+                return {
+                    "success": len(failed_migrations) == 0,
+                    "pool_id": norm_pool_id,
+                    "already_deleted": already_deleted,
+                    "affected_plugins": affected,
+                    "migrated_plugins": migrated,
+                    "failed_migrations": failed_migrations,
+                    "remaining_plugins": remaining_after,
+                    "pool_shutdown": pool_shutdown,
+                    "pending_drain": pending_drain,
+                }
+            except BaseException:
+                if policy_deleted and apply_now and targets:
+                    unmigrated = set(targets) - set(migrated)
+                    if unmigrated:
+                        self._pending_pool_drains[norm_pool_id] = (
+                            set(self._pending_pool_drains.get(norm_pool_id, ())) | unmigrated
+                        )
+                raise
+            finally:
+                self._draining_pools.discard(norm_pool_id)
 
     async def set_assignment(
         self,

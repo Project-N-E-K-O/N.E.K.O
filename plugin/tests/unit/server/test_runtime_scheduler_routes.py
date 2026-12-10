@@ -535,3 +535,131 @@ async def test_update_pool_surfaces_unacknowledged_live_watchdog_sync(tmp_path: 
     assert res["pending_policy_sync"] is True
     assert res["success"] is False
     assert res["sync_error"] == "worker timeout"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_create_pool_blocked_during_delete_drain_and_allowed_after_completion(
+    tmp_path: Path,
+) -> None:
+    """POST /pools must reject same-name creation while DELETE drain is awaiting tenant reload."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "drain_race_policy.json")
+    store.create_pool(pool_id="custom_drain", max_plugins=4)
+    store.set_assignment("plug_x", target_mode="shared", pool_id="custom_drain")
+
+    reload_entered = asyncio.Event()
+    reload_release = asyncio.Event()
+    fail_reload = True
+
+    class _FakeLifecycle:
+        async def reload_plugin(self, plugin_id: str, *, only_if_running: bool = True) -> dict:
+            reload_entered.set()
+            await reload_release.wait()
+            if fail_reload:
+                raise RuntimeError("transient reload failure")
+            return {"skipped": False}
+
+    shared_mgr = MagicMock()
+    shared_mgr.get_pool.return_value = None
+    shared_mgr.shutdown_pool = AsyncMock()
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=_FakeLifecycle(),  # type: ignore[arg-type]
+    )
+
+    delete_task = asyncio.create_task(svc.delete_pool("custom_drain", apply_now=True))
+    await asyncio.wait_for(reload_entered.wait(), timeout=2.0)
+
+    # While DELETE is mid-reload, concurrent create_pool MUST fail with 409 POOL_DRAIN_PENDING!
+    with pytest.raises(ServerDomainError) as exc_info:
+        await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert exc_info.value.code == "POOL_DRAIN_PENDING"
+    assert exc_info.value.status_code == 409
+
+    # Even after DELETE finishes with a failed migration, create_pool stays blocked.
+    reload_release.set()
+    del_res = await delete_task
+    assert del_res["success"] is False
+    assert del_res["pending_drain"] is True
+    with pytest.raises(ServerDomainError) as exc_info2:
+        await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert exc_info2.value.code == "POOL_DRAIN_PENDING"
+
+    # Retrying delete_pool cleanly clears drain state and allows recreation.
+    fail_reload = False
+    retry_res = await svc.delete_pool("custom_drain", apply_now=True)
+    assert retry_res["success"] is True
+    assert retry_res["pending_drain"] is False
+    created = await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert created["success"] is True
+    assert created["pool"]["pool_id"] == "custom_drain"
+
+
+def test_bus_subscription_separates_host_table_lock_from_downlink_sender_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host-table read-lock failure must still tag shared subscriptions via bound sender or fail 503."""
+    from contextlib import contextmanager
+
+    from plugin.core.state import state
+    from plugin.server.application.bus.subscription_service import BusSubscriptionService
+    from plugin.server.domain.errors import ServerDomainError
+
+    svc = BusSubscriptionService()
+    plugin_id = "sub_lock_fallback_shared"
+
+    @contextmanager
+    def _failing_read_lock(*_a, **_k):
+        raise TimeoutError("plugin_hosts lock busy")
+        yield  # pragma: no cover
+
+    class _FakeSharedComm:
+        _host_instance_id = "shared-inst-xyz"
+
+        def send_plugin_response(self, *_a, **_k) -> None:
+            pass
+
+    monkeypatch.setattr(state, "acquire_plugin_hosts_read_lock", _failing_read_lock)
+
+    # 1. Bound shared downlink sender still tags host_instance_id despite host-table lock failure!
+    fake_comm = _FakeSharedComm()
+    state.register_downlink_sender(plugin_id, fake_comm.send_plugin_response)
+    try:
+        res = svc.subscribe(
+            from_plugin=plugin_id,
+            bus="messages",
+            rules=["add"],
+            deliver="delta",
+            debounce_ms=0,
+            timeout=5.0,
+        )
+        sub_id = str(res["sub_id"])
+        subs = state.get_bus_subscriptions("messages")
+        assert subs[sub_id]["host_instance_id"] == "shared-inst-xyz"
+        removed = state.remove_bus_subscriptions_for_plugin(plugin_id, host_instance_id="shared-inst-xyz")
+        assert removed == 1
+    finally:
+        state.remove_downlink_sender(plugin_id)
+        state.remove_bus_subscriptions_for_plugin(plugin_id)
+
+    # 2. If host-table lock fails AND no bound sender exists, reject with 503 BUSY (never save untagged)!
+    with pytest.raises(ServerDomainError) as exc_info:
+        svc.subscribe(
+            from_plugin=plugin_id,
+            bus="messages",
+            rules=["add"],
+            deliver="delta",
+            debounce_ms=0,
+            timeout=5.0,
+        )
+    assert exc_info.value.code == "BUSY"
+    assert exc_info.value.status_code == 503

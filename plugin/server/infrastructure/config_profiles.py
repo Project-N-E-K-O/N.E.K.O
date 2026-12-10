@@ -135,13 +135,25 @@ def _resolve_state_config_dir(
         return None
 
 
+def _path_exists_strict(path: Path) -> bool:
+    """Return True if ``path`` exists, propagating permission/I/O errors instead of hiding them."""
+    try:
+        path.stat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def _load_profiles_cfg_from_dir(
     plugin_id: str,
     profiles_dir: Path,
+    *,
+    strict: bool = False,
 ) -> dict[str, object] | None:
     profiles_path = profiles_dir / "profiles.toml"
 
-    if not profiles_path.exists():
+    exists = _path_exists_strict(profiles_path) if strict else profiles_path.exists()
+    if not exists:
         return None
 
     if tomllib is None:
@@ -149,6 +161,8 @@ def _load_profiles_cfg_from_dir(
             "Plugin {}: TOML library not available; cannot load profiles.toml",
             plugin_id,
         )
+        if strict:
+            raise RuntimeError(f"TOML library not available to load {profiles_path}")
         return None
 
     try:
@@ -161,6 +175,8 @@ def _load_profiles_cfg_from_dir(
             profiles_path,
             exc,
         )
+        if strict:
+            raise
         return None
 
     if not isinstance(data, Mapping):
@@ -170,6 +186,8 @@ def _load_profiles_cfg_from_dir(
             profiles_path,
             type(data).__name__,
         )
+        if strict:
+            raise ValueError(f"profiles.toml at {profiles_path} is not a TOML table")
         return None
 
     profiles_cfg_obj = data.get("config_profiles")
@@ -241,6 +259,7 @@ def _resolve_profiles_source(
     base_config: Mapping[object, object] | None = None,
     state_config_dir: Path | None = None,
     read_cache: PathResolutionCache | None = None,
+    strict_profile_read: bool = False,
 ) -> tuple[dict[str, object] | None, Path, Path, bool]:
     """Read-only dual-root profile lookup:
 
@@ -261,14 +280,32 @@ def _resolve_profiles_source(
 
     if resolved_state_dir is not None:
         state_profiles_path = resolved_state_dir / "profiles.toml"
-        if state_profiles_path.exists():
-            state_cfg = _load_profiles_cfg_from_dir(plugin_id, resolved_state_dir)
+        state_exists = (
+            _path_exists_strict(state_profiles_path)
+            if strict_profile_read
+            else state_profiles_path.exists()
+        )
+        if state_exists:
+            state_cfg = _load_profiles_cfg_from_dir(
+                plugin_id,
+                resolved_state_dir,
+                strict=strict_profile_read,
+            )
             if state_cfg is not None:
                 return state_cfg, resolved_state_dir, state_profiles_path, True
 
     installed_profiles_path = installed_dir / "profiles.toml"
-    if installed_profiles_path.exists():
-        installed_cfg = _load_profiles_cfg_from_dir(plugin_id, installed_dir)
+    installed_exists = (
+        _path_exists_strict(installed_profiles_path)
+        if strict_profile_read
+        else installed_profiles_path.exists()
+    )
+    if installed_exists:
+        installed_cfg = _load_profiles_cfg_from_dir(
+            plugin_id,
+            installed_dir,
+            strict=strict_profile_read,
+        )
         if installed_cfg is not None:
             return installed_cfg, installed_dir, installed_profiles_path, True
 
@@ -346,6 +383,7 @@ def apply_user_config_profiles(
     config_path: Path,
     state_config_dir: Path | None = None,
     read_cache: PathResolutionCache | None = None,
+    strict_profile_read: bool = False,
 ) -> dict[str, object]:
     if not isinstance(base_config, Mapping):
         return base_config
@@ -356,6 +394,7 @@ def apply_user_config_profiles(
         base_config=base_config,
         state_config_dir=state_config_dir,
         read_cache=read_cache,
+        strict_profile_read=strict_profile_read,
     )
     if profiles_cfg is None:
         return base_config
@@ -388,7 +427,12 @@ def apply_user_config_profiles(
     if profile_path is None:
         return base_config
 
-    if not profile_path.exists():
+    profile_exists = (
+        _path_exists_strict(profile_path)
+        if strict_profile_read
+        else profile_path.exists()
+    )
+    if not profile_exists:
         logger.warning(
             "Plugin {}: user profile file '{}' (resolved: {}) does not exist; using base config only",
             plugin_id,
@@ -403,6 +447,8 @@ def apply_user_config_profiles(
             plugin_id,
             profile_path,
         )
+        if strict_profile_read:
+            raise RuntimeError(f"TOML library not available to load user profile {profile_path}")
         return base_config
 
     try:
@@ -415,6 +461,8 @@ def apply_user_config_profiles(
             profile_path,
             exc,
         )
+        if strict_profile_read:
+            raise
         return base_config
 
     if not isinstance(overlay_obj, Mapping):
@@ -424,6 +472,8 @@ def apply_user_config_profiles(
             profile_path,
             type(overlay_obj).__name__,
         )
+        if strict_profile_read:
+            raise ValueError(f"User profile {profile_path} is not a TOML table")
         return base_config
     overlay = _to_string_key_mapping(overlay_obj)
 

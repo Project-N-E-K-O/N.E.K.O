@@ -718,6 +718,7 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
     """Real _handle_load_plugin transfers init tasks to tenant.bg_tasks and drops cold_start after startup."""
     import sys
     import time
+    from types import SimpleNamespace
     from unittest.mock import MagicMock
 
     import plugin.core.shared_worker as sw_mod
@@ -736,6 +737,7 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
     )
 
     spawned_tasks: list[asyncio.Task] = []
+    step1_done = asyncio.Event()
     step_gate = asyncio.Event()
     step_done = asyncio.Event()
     shutdown_spawned: list[asyncio.Task] = []
@@ -747,6 +749,7 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
             async def _long_lived_init_task() -> None:
                 # Step 1 runs during cold-start phase.
                 _sync_block_10ms()
+                step1_done.set()
                 await step_gate.wait()
                 # Step 2 runs AFTER startup completed -> must use runtime cold_start=False!
                 _sync_block_10ms()
@@ -754,6 +757,11 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
                 await asyncio.sleep(60.0)
 
             spawned_tasks.append(asyncio.create_task(_long_lived_init_task()))
+
+        async def _wait_init_step1(self) -> None:
+            await asyncio.wait_for(step1_done.wait(), timeout=2.0)
+
+        _wait_init_step1.__event_meta__ = SimpleNamespace(event_type="lifecycle", id="startup")  # type: ignore[attr-defined]
 
     class _FakeMod:
         DemoPlugin = _DemoPlugin
@@ -829,13 +837,20 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
         await asyncio.wait_for(tenant.startup_task, timeout=5.0)
         assert "prov_demo" not in runtime._cold_start_gens
 
-        # Step 1 ran during cold-start (cold_start=True); now trigger Step 2 after startup!
-        assert any(pid == "prov_demo" and cs is True for pid, _h, _ms, cs in recorded_blocks)
+        # Step 1 of _long_lived_init_task completed BEFORE startup finished (cold_start=True).
+        assert step1_done.is_set()
+        assert any(
+            pid == "prov_demo" and "_long_lived_init_task" in h and cs is True
+            for pid, h, _ms, cs in recorded_blocks
+        )
         recorded_blocks.clear()
         step_gate.set()
         await asyncio.wait_for(step_done.wait(), timeout=2.0)
         # Step 2 of the SAME long-lived task switched dynamically to cold_start=False!
-        assert any(pid == "prov_demo" and cs is False for pid, _h, _ms, cs in recorded_blocks)
+        assert any(
+            pid == "prov_demo" and "_long_lived_init_task" in h and cs is False
+            for pid, h, _ms, cs in recorded_blocks
+        )
 
         # Attach a shutdown hook that spawns a background task and verify unload cancels it too!
         async def _shutdown_hook() -> None:
@@ -962,3 +977,597 @@ async def test_shared_host_freeze_reports_incomplete_unload_and_monitor_waits_fo
     finally:
         async with pool2._get_lock():
             await pool2._cleanup_worker_resources_locked(join_timeout=0.5)
+
+
+@pytest.mark.asyncio
+async def test_startup_cancel_before_ready_cross_loop_and_deadline_enforcement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel before WORKER_READY releases slot/worker; cross-loop cancel settles; original deadline blocks LOAD_PLUGIN."""
+    import time
+    from unittest.mock import AsyncMock
+
+    import plugin.core.shared_host as sh_mod
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "cancel_policy.json")
+    store.create_pool(pool_id="cap1_pool", max_plugins=1)
+    mgr = SharedHostManager(policy_store=store)
+    pool = mgr.get_or_create_pool("cap1_pool")
+
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "c1"\nentry = "x:Y"\n', encoding="utf-8")
+
+    # 1. Cancel while worker started and waiting for WORKER_READY -> slot revoked & unready worker stopped without UNLOAD_PLUGIN.
+    ready_entered = asyncio.Event()
+    stopped_workers: list[bool] = []
+    sent_commands: list[str] = []
+
+    async def _slow_ensure_worker(*, timeout: float, incoming_plugin_id: str | None = None) -> None:
+        pool._worker_gen += 1
+        ready_entered.set()
+        await asyncio.sleep(30.0)
+
+    async def _fake_stop(*, timeout: float) -> None:
+        stopped_workers.append(True)
+
+    async def _fake_send(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+        sent_commands.append(cmd_type)
+        return {"success": True}
+
+    monkeypatch.setattr(pool, "_ensure_worker_started_locked", _slow_ensure_worker)
+    monkeypatch.setattr(pool, "_stop_worker_locked", _fake_stop)
+    monkeypatch.setattr(pool, "_send_control_request", _fake_send)
+
+    host1 = SharedPluginHost("c1", "x:Y", cfg, pool_id="cap1_pool", pool_manager=mgr)
+    host1.comm_manager.start = AsyncMock()
+    host1.comm_manager.prepare_startup_wait = AsyncMock()
+    host1.comm_manager.shutdown = AsyncMock()
+    monkeypatch.setattr(host1, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp"))
+
+    task = asyncio.create_task(host1.start(startup_timeout=5.0))
+    await asyncio.wait_for(ready_entered.wait(), timeout=2.0)
+    assert "c1" in pool._tenants
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "c1" not in pool._tenants
+    assert stopped_workers  # Empty unready worker was stopped.
+    assert "UNLOAD_PLUGIN" not in sent_commands
+    assert "LOAD_PLUGIN" not in sent_commands
+
+    # 2. Original startup_deadline respected: worker takes 0.25s when only 0.12s left -> TimeoutError BEFORE LOAD_PLUGIN.
+    sent_commands.clear()
+
+    async def _exceed_deadline_ensure(*, timeout: float, incoming_plugin_id: str | None = None) -> None:
+        pool._worker_gen += 1
+        await asyncio.sleep(0.25)
+
+    monkeypatch.setattr(pool, "_ensure_worker_started_locked", _exceed_deadline_ensure)
+    host2 = SharedPluginHost("c2", "x:Y", cfg, pool_id="cap1_pool", pool_manager=mgr)
+    host2.comm_manager.start = AsyncMock()
+    host2.comm_manager.prepare_startup_wait = AsyncMock()
+    host2.comm_manager.shutdown = AsyncMock()
+    monkeypatch.setattr(host2, "_prepare_startup_config_snapshot", lambda: ({}, 1, "fp"))
+    try:
+        with pytest.raises(Exception):
+            await host2.start(startup_timeout=0.12)
+        assert "LOAD_PLUGIN" not in sent_commands
+        assert host2._remote_load_dispatched is False
+        assert "c2" not in pool._tenants
+    finally:
+        host2.transport.close()
+
+    # 3. Cross-loop cancellation waits for owner-loop coroutine to settle before returning.
+    owner_loop = asyncio.new_event_loop()
+    owner_ready = threading.Event()
+    owner_settled = threading.Event()
+
+    def _sync_owner_settle_delay() -> None:
+        time.sleep(0.05)
+
+    def _run_owner() -> None:
+        asyncio.set_event_loop(owner_loop)
+        owner_ready.set()
+        owner_loop.run_forever()
+
+    owner_thread = threading.Thread(target=_run_owner, daemon=True)
+    owner_thread.start()
+    owner_ready.wait(timeout=2.0)
+    try:
+        pool_xl = mgr.get_or_create_pool("xloop_pool")
+        pool_xl._owner_loop = owner_loop
+        coro_started = threading.Event()
+
+        async def _owner_coro() -> None:
+            coro_started.set()
+            try:
+                await asyncio.sleep(30.0)
+            finally:
+                # Delay slightly inside owner finally so caller MUST wait for settlement.
+                _sync_owner_settle_delay()
+                owner_settled.set()
+
+        caller_task = asyncio.create_task(pool_xl._run_on_owner_loop(_owner_coro))
+        assert await asyncio.to_thread(coro_started.wait, 2.0)
+        caller_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller_task
+        # Owner coroutine already finished its cleanup before caller resumed!
+        assert owner_settled.is_set()
+    finally:
+        owner_loop.call_soon_threadsafe(owner_loop.stop)
+        owner_thread.join(timeout=2.0)
+        owner_loop.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_policy_sync_failure_and_stubborn_worker_freeze_and_version_strikes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale policy failure cannot revert confirmed newer policy; stubborn worker fails freeze; strikes scope to version."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.server.infrastructure.tenant_policy import (
+        BUILTIN_SHARED_POOL_ID,
+        WATCHDOG_THRESHOLDS,
+        PoolPolicy,
+        TenantPolicyStore,
+    )
+
+    store = TenantPolicyStore(path=tmp_path / "policy_edge.json")
+    mgr = SharedHostManager(policy_store=store)
+    pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+
+    # 1. Stale Policy A failure must NOT overwrite confirmed Policy B.
+    class _AliveProc:
+        exitcode = None
+        pid = 111
+
+        def is_alive(self) -> bool:
+            return True
+
+    pool._process = _AliveProc()
+    pool._control_transport = MagicMock()
+    a_entered = asyncio.Event()
+    a_release = asyncio.Event()
+    strict_severe = float(WATCHDOG_THRESHOLDS["strict"]["severe_block_ms"])
+
+    async def _send_policy(cmd_type: str, payload: dict, *, timeout: float = 3.0) -> dict:
+        assert cmd_type == "SET_WATCHDOG_CONFIG"
+        if payload["severe_block_ms"] == strict_severe:  # strict (Policy A)
+            a_entered.set()
+            await a_release.wait()
+            raise asyncio.TimeoutError("stale A timed out")
+        return {"success": True}  # relaxed (Policy B) succeeds immediately
+
+    monkeypatch.setattr(pool, "_send_control_request", _send_policy)
+    pol_a = PoolPolicy(pool_id=BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="strict")
+    pol_b = PoolPolicy(pool_id=BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="relaxed")
+
+    task_a = asyncio.create_task(pool._apply_policy_update_on_owner_loop(pol_a))
+    await asyncio.wait_for(a_entered.wait(), timeout=2.0)
+    res_b = await pool._apply_policy_update_on_owner_loop(pol_b)
+    assert res_b["applied"] is True
+    assert pool._effective_sensitivity == "relaxed"
+    assert pool._pending_policy_sync is False
+
+    a_release.set()
+    res_a = await task_a
+    assert res_a["applied"] is False
+    # Policy B MUST remain confirmed and NOT overwritten by stale A!
+    assert pool._pending_policy_sync is False
+    assert pool._pending_policy is None
+    assert pool._effective_sensitivity == "relaxed"
+
+    # 2. Stubborn worker whose terminate/kill fails -> handle retained & freeze() returns success=False.
+    pool_stub = mgr.get_or_create_pool("stubborn_pool")
+
+    class _StubbornProc:
+        exitcode = None
+        pid = 222
+
+        def is_alive(self) -> bool:
+            return True
+
+        def join(self, timeout=None) -> None:
+            pass
+
+        def terminate(self) -> None:
+            raise PermissionError("access denied")
+
+        def kill(self) -> None:
+            raise PermissionError("access denied")
+
+    stub_proc = _StubbornProc()
+    pool_stub._process = stub_proc
+    pool_stub._control_transport = MagicMock()
+    pool_stub._worker_gen = 1
+
+    async def _fail_unload(cmd_type: str, payload: dict, *, timeout: float = 3.0) -> dict:
+        raise asyncio.TimeoutError("unload timed out")
+
+    monkeypatch.setattr(pool_stub, "_send_control_request", _fail_unload)
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "st"\nentry = "x:Y"\n', encoding="utf-8")
+    sh = SharedPluginHost("st", "x:Y", cfg, pool_id="stubborn_pool", pool_manager=mgr)
+    try:
+        sh._pool = pool_stub
+        sh._loaded = True
+        sh._worker_gen = 1
+        pool_stub._tenants["st"] = sh
+        sh.comm_manager.send_freeze_command = AsyncMock(return_value={"success": True, "frozen": True})
+        sh.comm_manager.shutdown = AsyncMock()
+        freeze_res = await sh.freeze(timeout=0.3)
+        assert freeze_res["success"] is False
+        assert freeze_res["unloaded"] is False
+        # Handle is retained on the pool for subsequent reclamation!
+        assert pool_stub._process is stub_proc
+    finally:
+        pool_stub._process = None
+        sh.transport.close()
+
+    # 3. Crash-suspect strikes are scoped to plugin_version (upgrading resets strikes).
+    pool_v = mgr.get_or_create_pool("ver_strike_pool")
+    h1_v1 = SharedPluginHost("plug_u", "x:Y", cfg, pool_id="ver_strike_pool", pool_manager=mgr, plugin_version="1.0.0")
+    h_roommate = SharedPluginHost("roommate", "x:Y", cfg, pool_id="ver_strike_pool", pool_manager=mgr, plugin_version="1.0.0")
+    h1_v2 = SharedPluginHost("plug_u", "x:Y", cfg, pool_id="ver_strike_pool", pool_manager=mgr, plugin_version="2.0.0")
+    try:
+        h1_v1._in_flight_count = 1
+        h1_v2._in_flight_count = 1
+        await pool_v._finalize_worker_crash_handoff([h1_v1, h_roommate], exitcode=-11)
+        assert pool_v._crash_strikes.get(("plug_u", "1.0.0")) == 1
+        assert store.get_active_demotion("plug_u", current_version="1.0.0") is None
+
+        # Upgraded to 2.0.0: first crash on 2.0.0 must be strike 1 (NOT 2 -> no demotion yet!).
+        await pool_v._finalize_worker_crash_handoff([h1_v2, h_roommate], exitcode=-11)
+        assert pool_v._crash_strikes.get(("plug_u", "2.0.0")) == 1
+        assert store.get_active_demotion("plug_u", current_version="2.0.0") is None
+    finally:
+        for h in (h1_v1, h_roommate, h1_v2):
+            h.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_cleanup_child_tasks_late_watcher_executor_jobs_and_blocked_put(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify child-task draining, late watcher fencing, executor job tracking, and blocked put() fence."""
+    import sys
+    from unittest.mock import AsyncMock, MagicMock
+
+    import plugin.core.bus.rev as rev
+    import plugin.core.shared_worker as sw_mod
+    from plugin.core.bus.watchers import BusListWatcher
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.core.shared_worker import _SharedWorkerRuntime
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
+
+    pdir = tmp_path / "edge_worker"
+    pdir.mkdir()
+    toml_path = pdir / "plugin.toml"
+    toml_path.write_text('[plugin]\nid = "ew"\nversion = "1.0.0"\nentry = "ew_mod:P"\n', encoding="utf-8")
+
+    class _FakeSender:
+        def put(self, *_a, **_k) -> None:
+            pass
+
+        def put_nowait(self, *_a, **_k) -> None:
+            pass
+
+    class _FakeTransport:
+        def channel_sender(self, _ch: str):
+            return _FakeSender()
+
+        async def recv_downlink(self, timeout_ms: int = 50):
+            await asyncio.sleep(0.05)
+            return None
+
+        def close(self) -> None:
+            pass
+
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime = _SharedWorkerRuntime(
+        pool_id="builtin_shared",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    monkeypatch.setattr(sw_mod, "ChildTransport", lambda *a, **k: _FakeTransport())
+    monkeypatch.setattr(sw_mod, "_prepare_child_current_plugin_import_root", lambda *a, **k: None)
+    monkeypatch.setattr(sw_mod, "normalize_plugin_entry_point", lambda ep, **k: ep)
+    monkeypatch.setattr(sw_mod, "setup_tenant_plugin_logging", lambda pid: (MagicMock(), None))
+    monkeypatch.setattr(sw_mod, "close_tenant_plugin_logging", lambda pid: None)
+    monkeypatch.setattr(sw_mod, "evict_cached_plugin_modules", lambda pid: None)
+
+    loop = asyncio.get_running_loop()
+    prev_factory = loop.get_task_factory()
+    runtime.install_task_factory(loop)
+    executor = runtime.install_shared_executor(loop)
+    release_stubborn = asyncio.Event()
+    release_phase1_child = asyncio.Event()
+    release_hook_child = asyncio.Event()
+    exec_started = threading.Event()
+    exec_release = threading.Event()
+
+    try:
+        # 1. Failed load: Task A spawned in __init__ enters try:, then load fails and cancels A;
+        # A's finally spawns stubborn child Task B -> drain catches B and flags unclean rollback!
+        child_tasks: list[asyncio.Task] = []
+        task_a_running = asyncio.Event()
+
+        class _FailingPlugin:
+            __freezable__ = ["x"]
+
+            def __init__(self, ctx) -> None:
+                self.ctx = ctx
+
+                async def _task_a() -> None:
+                    task_a_running.set()
+                    try:
+                        await asyncio.sleep(60.0)
+                    finally:
+                        async def _stubborn_b() -> None:
+                            while not release_stubborn.is_set():
+                                try:
+                                    await asyncio.sleep(5.0)
+                                except asyncio.CancelledError:
+                                    if release_stubborn.is_set():
+                                        raise
+
+                        child_tasks.append(asyncio.create_task(_stubborn_b()))
+
+                asyncio.create_task(_task_a())
+
+                class _FailPersist:
+                    async def has_saved_state(self) -> bool:
+                        await asyncio.wait_for(task_a_running.wait(), timeout=2.0)
+                        return True
+
+                    async def load(self, _inst) -> bool:
+                        return False
+
+                self._state_persistence = _FailPersist()
+
+            def __getattr__(self, name: str):
+                if name == "_components_generation":
+                    raise RuntimeError("post-init boom")
+                raise AttributeError(name)
+
+        class _FailMod:
+            P = _FailingPlugin
+
+        monkeypatch.setattr(sw_mod, "_import_plugin_module", lambda *a, **k: _FailMod)
+        load_fail = await runtime._handle_load_plugin(
+            {
+                "plugin_id": "ew_fail",
+                "entry_point": "ew_mod:P",
+                "config_path": str(toml_path),
+                "downlink_endpoint": "inproc://dl",
+                "uplink_endpoint": "inproc://ul",
+                "uplink_token": "tok",
+                "message_uplink_endpoint": "inproc://msg",
+                "startup_options": {"initial_config": {}, "initial_config_rev": 1},
+            }
+        )
+        assert load_fail["success"] is False
+        assert len(child_tasks) == 1
+        unload_fail_res = await runtime._handle_unload_plugin({"plugin_id": "ew_fail", "timeout": 0.5})
+        assert unload_fail_res["data"]["clean"] is False
+        assert unload_fail_res["data"]["unclean_tasks_count"] >= 1
+        release_stubborn.set()
+        await asyncio.gather(*child_tasks, return_exceptions=True)
+
+        # 2. Active tenant: Phase-1 cancel child task + shutdown-hook cancel child task + late watcher + executor job!
+        phase1_children: list[asyncio.Task] = []
+        hook_children: list[asyncio.Task] = []
+        watcher_subscribed = threading.Event()
+        watcher_resume_register = threading.Event()
+        watcher_thread_done = threading.Event()
+
+        class _LivePlugin:
+            def __init__(self, ctx) -> None:
+                self.ctx = ctx
+
+                async def _bg() -> None:
+                    try:
+                        await asyncio.sleep(60.0)
+                    finally:
+                        async def _p1_child() -> None:
+                            await release_phase1_child.wait()
+
+                        phase1_children.append(asyncio.create_task(_p1_child()))
+
+                asyncio.create_task(_bg())
+
+                async def _exec_holder() -> None:
+                    def _blocking_job() -> None:
+                        exec_started.set()
+                        exec_release.wait(timeout=5.0)
+
+                    await asyncio.to_thread(_blocking_job)
+
+                asyncio.create_task(_exec_holder())
+
+        class _LiveMod:
+            P = _LivePlugin
+
+        monkeypatch.setattr(sw_mod, "_import_plugin_module", lambda *a, **k: _LiveMod)
+        load_ok = await runtime._handle_load_plugin(
+            {
+                "plugin_id": "ew_live",
+                "entry_point": "ew_mod:P",
+                "config_path": str(toml_path),
+                "downlink_endpoint": "inproc://dl",
+                "uplink_endpoint": "inproc://ul",
+                "uplink_token": "tok",
+                "message_uplink_endpoint": "inproc://msg",
+                "startup_options": {"initial_config": {}, "initial_config_rev": 1},
+            }
+        )
+        assert load_ok["success"] is True
+        tenant = runtime.tenants["ew_live"]
+        assert await asyncio.to_thread(exec_started.wait, 2.0)
+
+        # Attach shutdown hook that spawns (a) Task A spawning Task B in finally, AND
+        # (b) a paused asyncio.to_thread watcher.start() that tries to register AFTER unload timeout.
+        watcher_dummy = object.__new__(BusListWatcher)
+        watcher_dummy._ctx = tenant.ctx
+        watcher_dummy._stopped = False
+        watcher_dummy._sub_id = None
+        watcher_dummy._unsub = None
+        watcher_dummy._lock = None
+        watcher_dummy._debounce_timer = None
+        watcher_dummy._refresh_task = None
+        watcher_dummy._refresh_generation = 0
+        watcher_dummy._pending_async_refresh = None
+        watcher_stopped_flag: list[bool] = []
+        watcher_dummy.stop = lambda: watcher_stopped_flag.append(True)  # type: ignore[method-assign]
+
+        async def _shutdown_hook() -> None:
+            async def _hk_a() -> None:
+                try:
+                    await asyncio.sleep(60.0)
+                finally:
+                    async def _hk_b() -> None:
+                        await release_hook_child.wait()
+
+                    hook_children.append(asyncio.create_task(_hk_b()))
+
+            asyncio.create_task(_hk_a())
+
+            def _delayed_watcher_start() -> None:
+                watcher_subscribed.set()
+                watcher_resume_register.wait(timeout=5.0)
+                watcher_dummy._watcher_set("late-sub-999")
+                watcher_thread_done.set()
+
+            await asyncio.to_thread(_delayed_watcher_start)
+
+        tenant.events_by_type.setdefault("lifecycle", {})["shutdown"] = _shutdown_hook
+        unload_live = await runtime._handle_unload_plugin({"plugin_id": "ew_live", "timeout": 0.4})
+
+        # Phase-1 child & shutdown-hook child were BOTH caught and cancelled cleanly!
+        assert len(phase1_children) == 1 and (phase1_children[0].cancelled() or phase1_children[0].done())
+        assert len(hook_children) == 1 and (hook_children[0].cancelled() or hook_children[0].done())
+        # Running executor job was detected -> clean=False and listed in lingering_threads!
+        assert unload_live["data"]["clean"] is False
+        assert any(name.startswith("shared-executor:") for name in unload_live["data"]["lingering_threads"])
+
+        # Release the delayed watcher thread AFTER unload finished -> registration MUST be fenced!
+        assert watcher_subscribed.is_set()
+        watcher_resume_register.set()
+        assert await asyncio.to_thread(watcher_thread_done.wait, 2.0)
+        assert rev.active_watcher_count("ew_live") == 0
+        assert watcher_stopped_flag  # Late watcher was immediately stopped!
+
+        exec_release.set()
+
+        # 3. Deterministic blocked put() inside _send_tenant_startup_result -> fence timeout + late ready rejected + worker recycled.
+        put_entered = threading.Event()
+        put_release = threading.Event()
+
+        class _BlockingPutSender:
+            def __init__(self, target_comm) -> None:
+                self._comm = target_comm
+
+            def put(self, payload: dict, timeout: float = 10.0) -> None:
+                put_entered.set()
+                put_release.wait(timeout=5.0)
+                # Even if late ready arrives on host comm_manager after abort, it MUST be dropped!
+                self._comm._dispatch_result(payload)
+
+            def put_nowait(self, *_a, **_k) -> None:
+                pass
+
+        store = TenantPolicyStore(path=tmp_path / "put_fence_policy.json")
+        mgr = SharedHostManager(policy_store=store)
+        pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+        host_b = SharedPluginHost("ew_put", "ew_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
+        host_rm = SharedPluginHost("ew_rm", "ew_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
+        try:
+            await host_b.comm_manager.prepare_startup_wait()
+            load_put = await runtime._handle_load_plugin(
+                {
+                    "plugin_id": "ew_put",
+                    "entry_point": "ew_mod:P",
+                    "config_path": str(toml_path),
+                    "downlink_endpoint": "inproc://dl",
+                    "uplink_endpoint": "inproc://ul",
+                    "uplink_token": "tok",
+                    "message_uplink_endpoint": "inproc://msg",
+                    "startup_options": {"initial_config": {}, "initial_config_rev": 1},
+                }
+            )
+            assert load_put["success"] is True
+            t_put = runtime.tenants["ew_put"]
+            t_put.res_sender = _BlockingPutSender(host_b.comm_manager)
+            send_fut = asyncio.create_task(
+                asyncio.to_thread(
+                    runtime._send_tenant_startup_result,
+                    t_put,
+                    load_gen=t_put.load_gen,
+                    startup_error=None,
+                    startup_config_fingerprint="fp",
+                )
+            )
+            assert await asyncio.to_thread(put_entered.wait, 2.0)
+
+            # Wire host pool unload to the real worker unload so unclean_tasks_count triggers recycle!
+            recycled_called: list[bool] = []
+            pool._worker_gen = 1
+            pool._process = MagicMock(is_alive=lambda: True, exitcode=None)
+            pool._control_transport = MagicMock()
+            pool._tenants["ew_put"] = host_b
+            pool._tenants["ew_rm"] = host_rm
+            host_b._pool = pool
+            host_b._loaded = True
+            host_b._worker_gen = 1
+            host_rm._pool = pool
+            host_rm._loaded = True
+            host_rm._worker_gen = 1
+
+            async def _dispatch_unload(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+                assert cmd_type == "UNLOAD_PLUGIN"
+                return await runtime._handle_unload_plugin({"plugin_id": "ew_put", "timeout": 0.25})
+
+            async def _track_stop(*, timeout: float) -> None:
+                recycled_called.append(True)
+                pool._process = None
+                pool._control_transport = None
+
+            monkeypatch.setattr(pool, "_send_control_request", _dispatch_unload)
+            monkeypatch.setattr(pool, "_stop_worker_locked", _track_stop)
+            host_b.comm_manager.shutdown = AsyncMock()
+
+            unload_report = await host_b._shutdown_with_result(timeout=0.3)
+            assert unload_report is not None
+            assert unload_report["data"]["unclean_tasks_count"] >= 1
+            assert recycled_called  # Tainted worker was recycled!
+
+            # Unblock put() so it emits the late ready frame -> host comm_manager MUST reject it!
+            put_release.set()
+            await send_fut
+            assert host_b.comm_manager._startup_result is None
+        finally:
+            put_release.set()
+            host_b.transport.close()
+            host_rm.transport.close()
+    finally:
+        exec_release.set()
+        release_stubborn.set()
+        release_phase1_child.set()
+        release_hook_child.set()
+        sys.modules.pop("ew_mod", None)
+        loop.set_task_factory(prev_factory)
+        executor.shutdown(wait=False, cancel_futures=True)
+        multi.close()

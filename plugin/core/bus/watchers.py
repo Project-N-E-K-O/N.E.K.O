@@ -264,7 +264,11 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             self._start_refresh_worker(task.get_loop())
 
     def _watcher_set(self, sub_id: str) -> None:
-        from plugin.core.bus.rev import _watcher_set, current_watcher_owner
+        from plugin.core.bus.rev import (
+            _watcher_set,
+            current_watcher_owner,
+            current_watcher_owner_generation,
+        )
 
         scoped_owner = current_watcher_owner()
         if scoped_owner:
@@ -272,7 +276,15 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
         else:
             raw_owner = getattr(self._ctx, "plugin_id", None)
             owner = raw_owner if isinstance(raw_owner, str) else None
-        _watcher_set(sub_id, self, plugin_id=owner)
+        gen: int | None = None
+        ctx_pair = current_watcher_owner_generation()
+        if ctx_pair is not None and owner is not None and ctx_pair[0] == owner:
+            gen = ctx_pair[1]
+        if gen is None:
+            raw_gen = getattr(self._ctx, "_shared_watcher_gen", None)
+            if isinstance(raw_gen, int) and raw_gen > 0:
+                gen = raw_gen
+        _watcher_set(sub_id, self, plugin_id=owner, generation=gen)
 
     def _watcher_pop(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop

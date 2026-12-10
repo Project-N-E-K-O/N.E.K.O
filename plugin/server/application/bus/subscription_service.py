@@ -147,18 +147,43 @@ class BusSubscriptionService:
         sub_id = new_sub_id()
 
         host_instance_id: str | None = None
+        host_lookup_failed = False
+        sender_lookup_failed = False
+        host_obj: object | None = None
         try:
             with state.acquire_plugin_hosts_read_lock():
                 host_obj = state.plugin_hosts.get(from_plugin)
-            raw_hid = getattr(host_obj, "_host_instance_id", None) if host_obj is not None else None
-            if not (isinstance(raw_hid, str) and raw_hid):
-                dl_sender = state.get_downlink_sender(from_plugin)
-                raw_hid = getattr(getattr(dl_sender, "__self__", None), "_host_instance_id", None)
-            if isinstance(raw_hid, str) and raw_hid:
-                host_instance_id = raw_hid
         except Exception:
-            # Best-effort host instance tagging; fallback preserves legacy plugin-level cleanup.
-            host_instance_id = None
+            host_lookup_failed = True
+
+        raw_hid = getattr(host_obj, "_host_instance_id", None) if host_obj is not None else None
+        if isinstance(raw_hid, str) and raw_hid:
+            host_instance_id = raw_hid
+        else:
+            dl_sender: object | None = None
+            try:
+                dl_sender = state.get_downlink_sender(from_plugin)
+            except Exception:
+                sender_lookup_failed = True
+            sender_owner = getattr(dl_sender, "__self__", None)
+            raw_sender_hid = getattr(sender_owner, "_host_instance_id", None)
+            if isinstance(raw_sender_hid, str) and raw_sender_hid:
+                host_instance_id = raw_sender_hid
+            elif host_lookup_failed or sender_lookup_failed:
+                # Never silently save an untagged subscription when host lookup failed
+                # and we cannot verify that the caller is a dedicated host via a bound sender.
+                is_confirmed_dedicated = (
+                    not sender_lookup_failed
+                    and dl_sender is not None
+                    and getattr(host_obj, "isolation_mode", None) != "shared"
+                )
+                if not is_confirmed_dedicated:
+                    raise ServerDomainError(
+                        code="BUSY",
+                        message="Plugin host state temporarily unavailable for bus subscription",
+                        status_code=503,
+                        details={"plugin_id": from_plugin, "bus": normalized_bus},
+                    )
 
         info: dict[str, object] = {
             "from_plugin": from_plugin,

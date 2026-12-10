@@ -127,6 +127,26 @@ def _load_manifest_dict(config_path: Path) -> dict[str, Any]:
         return {}
 
 
+def _load_manifest_dict_strict(config_path: Path) -> dict[str, Any]:
+    """Read and parse ``config_path`` strictly, retrying once on transient ``OSError``."""
+    last_os_err: OSError | None = None
+    for attempt in range(2):
+        try:
+            with config_path.open("rb") as handle:
+                parsed = tomllib.load(handle)
+            if not isinstance(parsed, dict):
+                raise ValueError(f"Manifest at {config_path} is not a TOML table")
+            return parsed
+        except OSError as exc:
+            last_os_err = exc
+            if attempt == 0:
+                continue
+            raise
+    if last_os_err is not None:
+        raise last_os_err
+    raise ValueError(f"Manifest at {config_path} could not be parsed")
+
+
 def _has_bundled_vendor(plugin_dir: Path) -> bool:
     """Match shared_worker's fail-closed check on any bundled ``vendor/`` directory."""
     return (plugin_dir / "vendor").is_dir()
@@ -402,6 +422,7 @@ def evaluate_shared_host_eligibility(
     *,
     source_only: bool = False,
     conf: Mapping[str, Any] | None = None,
+    raw_manifest: Mapping[str, Any] | None = None,
     config_resolution_failed: bool = False,
     install_channel: str | None = None,
     package_sha256: str | None = None,
@@ -413,8 +434,16 @@ def evaluate_shared_host_eligibility(
     """Evaluate 1B technical eligibility and trust/reputation admission for ``plugin_id``."""
     cfg_path = Path(config_path).expanduser().resolve(strict=False)
     plugin_dir = cfg_path.parent
-    raw_manifest = _load_manifest_dict(cfg_path)
-    manifest = dict(conf) if isinstance(conf, Mapping) else raw_manifest
+    manifest_unreadable = False
+    if isinstance(raw_manifest, Mapping):
+        raw_manifest_dict: dict[str, Any] = dict(raw_manifest)
+    else:
+        try:
+            raw_manifest_dict = _load_manifest_dict_strict(cfg_path)
+        except Exception:
+            raw_manifest_dict = {}
+            manifest_unreadable = True
+    manifest = dict(conf) if isinstance(conf, Mapping) else raw_manifest_dict
     pdata = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
     runtime_sec = (
         manifest.get("plugin_runtime")
@@ -422,8 +451,8 @@ def evaluate_shared_host_eligibility(
         else {}
     )
     raw_runtime_sec = (
-        raw_manifest.get("plugin_runtime")
-        if isinstance(raw_manifest.get("plugin_runtime"), Mapping)
+        raw_manifest_dict.get("plugin_runtime")
+        if isinstance(raw_manifest_dict.get("plugin_runtime"), Mapping)
         else {}
     )
     plugin_version = str(pdata.get("version") or "").strip()
@@ -445,6 +474,8 @@ def evaluate_shared_host_eligibility(
         hard_reasons.append("dev_source_only")
     if manifest_isolation == "dedicated":
         hard_reasons.append("manifest_dedicated")
+    if manifest_unreadable:
+        hard_reasons.append("manifest_unreadable")
     if config_resolution_failed:
         hard_reasons.append("effective_config_unreadable")
 
@@ -744,6 +775,7 @@ def resolve_effective_plugin_config_sync(
                 config_path=resolved_path,
                 include_effective_config=True,
                 validate_schema=False,
+                strict_profile_read=True,
             )
             effective = resolved.get("effective_config")
             return dict(effective) if isinstance(effective, Mapping) else None
