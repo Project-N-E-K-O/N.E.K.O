@@ -117,10 +117,19 @@ AUDIT_TYPOGRAPHY_JS = """(rootSelector) => {
 }"""
 
 AUDIT_OFF_THEME_JS = """([rootSelector, isDark]) => {
-    const parseColors = (text) => (String(text || '').match(/rgba?\\([^)]*\\)/g) || []).map((raw) => {
-        const p = raw.replace(/rgba?\\(|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
-        return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1, raw };
-    });
+    const parseColors = (text) => {
+        const s = String(text || '');
+        const out = [];
+        for (const raw of (s.match(/rgba?\\([^)]*\\)/g) || [])) {
+            const p = raw.replace(/rgba?\\(|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
+            out.push({ r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1, raw });
+        }
+        for (const raw of (s.match(/color\\(srgb\\s+[^)]*\\)/g) || [])) {
+            const p = raw.replace(/color\\(srgb\\s+|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
+            out.push({ r: p[0] * 255, g: p[1] * 255, b: p[2] * 255, a: p.length > 3 ? p[3] : 1, raw });
+        }
+        return out;
+    };
     const isOffTheme = (c) => {
         if (!(c.a >= 0.15)) return false;
         const r = c.r / 255, g = c.g / 255, b = c.b / 255;
@@ -396,8 +405,14 @@ def test_survey_modal_stellar_three_palettes_and_interactions(page: Page, theme:
 @pytest.mark.frontend
 @pytest.mark.parametrize(("theme", "palette"), PALETTES)
 def test_touch_config_stellar_three_palettes_and_interactions(page: Page, theme: str, palette: str | None) -> None:
+    save_requests: list[tuple[str, Any]] = []
+
+    def _record_touch_save(req) -> dict[str, Any]:
+        save_requests.append((req.method, req.post_data_json))
+        return {"success": True}
+
     mocks = {
-        "/api/characters/current_live2d_model/touch_set": {"success": True},
+        "/api/characters/catgirl/Neko/touch_set": _record_touch_save,
     }
     _mount_host(page, theme=theme, palette=palette, api_mocks=mocks)
     page.evaluate(
@@ -517,8 +532,15 @@ def test_touch_config_stellar_three_palettes_and_interactions(page: Page, theme:
     first_header.click()
     page.wait_for_selector(".custom-multiselect.active .multiselect-options")
     assert page.locator(".custom-multiselect.active .nk-pawmark").count() >= 3
-    page.locator(".custom-multiselect.active .multiselect-item").nth(1).click()
+    with page.expect_response("**/api/characters/catgirl/Neko/touch_set", timeout=5000) as resp_info:
+        page.locator(".custom-multiselect.active .multiselect-item").nth(1).click()
+    assert resp_info.value.status == 200
     assert page.locator(".custom-multiselect.active .selected-tag").count() >= 1
+    assert len(save_requests) >= 1, "Expected PATCH /api/characters/catgirl/Neko/touch_set on selection toggle"
+    save_method, save_payload = save_requests[-1]
+    assert save_method == "PATCH", save_method
+    assert save_payload.get("model_name") == "demo_model", save_payload
+    assert isinstance(save_payload.get("touch_set"), dict) and "default" in save_payload["touch_set"], save_payload
 
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, ".touch-config-overlay") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, [".touch-config-overlay", theme == "dark"]) == []
@@ -657,14 +679,15 @@ def test_avatar_reaction_bubble_stellar_three_palettes(page: Page, theme: str, p
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, "#avatar-reaction-bubble") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"]) == []
 
-    # Negative check: off-theme SVG gradient stop color must be caught by AUDIT_OFF_THEME_JS
+    # Negative check: off-theme SVG gradient stop color (both rgb() and color-mix() -> color(srgb ...)) must be caught
     bad_color = "rgb(36, 170, 244)" if theme == "dark" else "rgb(255, 200, 60)"
-    page.evaluate(
-        "(c) => { document.querySelector('.avatar-reaction-bubble-svg--wide .avatar-reaction-bubble-stop-top').style.stopColor = c; }",
-        bad_color,
-    )
-    neg_issues = page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"])
-    assert any("stopColor" in item for item in neg_issues), neg_issues
+    for bad_expr in (bad_color, f"color-mix(in srgb, {bad_color} 100%, white)"):
+        page.evaluate(
+            "(c) => { document.querySelector('.avatar-reaction-bubble-svg--wide .avatar-reaction-bubble-stop-top').style.stopColor = c; }",
+            bad_expr,
+        )
+        neg_issues = page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"])
+        assert any("stopColor" in item for item in neg_issues), (bad_expr, neg_issues)
     page.evaluate("() => { document.querySelector('.avatar-reaction-bubble-svg--wide .avatar-reaction-bubble-stop-top').style.stopColor = ''; }")
 
     # Small scaled avatar: thinking text scales down and stays within shell bounds
