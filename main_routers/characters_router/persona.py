@@ -1069,7 +1069,6 @@ async def restore_builtin_yui(name: str, request: Request):
     """Apply only the explicitly reviewed card; recovery never clears chat or recent memory."""
     from services.chat_sync.builtin_yui import recovery_preview, restore_native
     from utils.character_memory import character_config_mutation_lock
-    from utils.language_utils import get_global_language_full
 
     body, error = await _read_json_object_or_400(request)
     if error is not None:
@@ -1081,10 +1080,12 @@ async def restore_builtin_yui(name: str, request: Request):
         preview = recovery_preview(name, card) if isinstance(card, dict) else None
         if not preview or preview["proof"] != body.get("proof"):
             return JSONResponse({"success": False, "error_code": "character_profile_changed"}, status_code=409)
-        if _chat_sync_host.conversation_busy((get_session_manager() or {}).get(name)):
+        manager = (get_session_manager() or {}).get(name)
+        # Recovery must rebuild the persona. Even a silent active session retains its old manager.
+        if getattr(manager, "is_active", False) or getattr(manager, "is_starting", False) or _chat_sync_host.conversation_busy(manager):
             return JSONResponse({"success": False, "error_code": "character_profile_busy"}, status_code=423)
         previous = copy.deepcopy(characters)
-        restore_native(card, get_global_language_full())
+        restore_native(card, preview["locale"])
         await config.asave_characters(characters)
         try:
             confirmed = await _refresh_session_and_track_runtime_sync(name, characters, preserve_conversation=True)

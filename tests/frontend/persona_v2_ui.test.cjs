@@ -265,8 +265,8 @@ test('recovering a long card rebuilds the current form before another save', asy
     const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
     const form = {isConnected: true, dataset: {}}, calls = [], longText = 'Draw a small umbrella.\n'.repeat(2000);
     const context = {form, setTimeout, name: 'Postcard', document: {createElement: createFakeElement}, window: {},
-        showConfirmDialog: async (message, options) => { assert.equal(message, longText); assert.ok(options.scrollMessage); return true; },
-        fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {ok:true,json:async()=>({builtin_recovery:{text:longText, proof:'p'}})},
+        showConfirmDialog: async (message, options) => { assert.equal(message, longText); assert.ok(options.scrollMessage); assert.match(options.title, /v2 · en$/); return true; },
+        fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {ok:true,json:async()=>({builtin_recovery:{text:longText, proof:'p', version:'v2', locale:'en'}})},
         rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); return true; },
         loadCharacterCards: async () => calls.push('refresh'),
     };
@@ -279,6 +279,14 @@ test('recovering a long card rebuilds the current form before another save', asy
     context.closeCatgirlPanel = async () => { assert.ok(form.inert); calls.push('close'); };
     await btn.listeners.click[0]();
     assert.deepEqual(calls, ['close', 'refresh']);
+    calls.length = 0;
+    form.inert = false;
+    context.loadCharacterCards = async () => { throw Error('list unavailable'); };
+    context.window.nekoCharacterProfileSync = {afterSave: async n => calls.push(n)};
+    context.window.t = key => key;
+    context.showAlertDialog = (msg, {type}) => calls.push(msg, type);
+    await btn.listeners.click[0]();
+    assert.deepEqual(calls, ['close', 'Postcard', 'character.restoreBuiltinYuiRefreshFailed', 'warning']);
 });
 
 test('missing card data after recovery cannot replace the inert form with editable empty fields', async () => {
@@ -322,10 +330,10 @@ test('recovery waits for an in-flight field save before fetching proof and unloc
 test('a lost response or rejected recovery reloads or closes the old editor', async () => {
     const src = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
     const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
-    for (const [status, canRead] of [[0, true], [0, false], [503, false], [400, true], [409, true], [409, false]]) {
+    for (const [status, canRead] of [[0, true], [0, false], [503, false], [400, true], [423, true], [409, true], [409, false]]) {
         const form = {isConnected:true, dataset:{}}, calls = [];
         const context = {form, setTimeout, name:'Postcard', document:{createElement:createFakeElement},
-            window:{t:key=>key}, showConfirmDialog:async()=>true, showMessage:()=>calls.push('error'),
+            window:{t:key=>key}, showConfirmDialog:async()=>true, showAlertDialog:(msg,{type})=>{assert.equal(type, 'error'); calls.push(msg);},
             fetch:async (_url, options) => {
                 if (options.method !== 'POST') return {ok:true,json:async()=>({builtin_recovery:{text:'Old postcard', proof:'p'}})};
                 if (!status) throw new TypeError('Response lost');
@@ -337,8 +345,8 @@ test('a lost response or rejected recovery reloads or closes the old editor', as
         const btn = vm.runInNewContext(committedPanelRefreshSource(src) + action + '\nrestoreYui', context);
         await btn.listeners.click[0]();
         const expected = canRead ? ['read'] : ['read', 'close'];
-        assert.deepEqual(calls.filter(call => call !== 'error'), expected);
-        assert.ok(calls.includes('error'));
+        const notice = status === 409 ? 'Changed' : status === 423 ? 'Busy' : 'Failed';
+        assert.deepEqual(calls, [...expected, 'character.restoreBuiltinYui' + notice]);
         assert.equal(form.inert, true);
         assert.equal(form._profileWritesPaused, true);
     }
@@ -369,7 +377,7 @@ for (const recoveredInOtherTab of [false, true]) test(`an obsolete recovery prev
     const remote = {postcard:'Keep the blue umbrella from tab B'};
     let freshForm, saved;
     const context = {form, name:'Postcard', document:{createElement:createFakeElement}, window:{t:key=>key}, setTimeout,
-        showConfirmDialog:async()=>true, showMessage:()=>{},
+        showConfirmDialog:async()=>true, showAlertDialog:()=>{},
         loadCharacterData:async()=>({'猫娘':{Postcard:remote}}),
         buildCatgirlDetailForm:(_name, fields)=>{ form.isConnected=false; freshForm={fields:{...fields}}; },
         normalizeCharacterFieldName:key=>key, collectCharacterFields:target=>({data:{...target.fields},fieldOrder:[]}),

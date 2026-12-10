@@ -443,6 +443,8 @@ async def _save_character_card_serialized(data: dict):
         else:
             ensure_catgirl_character_id(catgirl_data)
         # Stable IDs: retain the original when replacing characters; generate new IDs for new characters, since cards contain none.
+        if is_new_character:
+            set_reserved(catgirl_data, "builtin_yui_identity", False)
         previous_uid = get_character_uid(previous_catgirl_data)
         if previous_uid:
             set_reserved(catgirl_data, 'character_uid', previous_uid)
@@ -1247,6 +1249,7 @@ async def import_character_card(
             ensure_catgirl_character_id(chara_data_to_save)
             # Imported characters are new: discard any external stable ID and generate another.
             assign_new_character_uid(chara_data_to_save)
+            set_reserved(chara_data_to_save, "builtin_yui_identity", False)
             characters['猫娘'][character_name] = chara_data_to_save
 
             # Save to file

@@ -2480,6 +2480,8 @@ async def add_catgirl(request: Request):
 
         characters['猫娘'][key] = catgirl_data
         ensure_catgirl_character_id(catgirl_data)
+        # A user-created card keeps its own identity even if it later uses Yui's name and model.
+        set_reserved(catgirl_data, "builtin_yui_identity", False)
         _sync_catgirl_field_order(catgirl_data, requested_field_order)
         # Default to free presets: LLMSessionManager's existing gate clears self.voice_id outside free / lanlan.tech, preventing leakage to other TTS providers.
         # Read free_voices['cuteGirl'] to avoid hardcoded drift; fall back to the first nonempty preset, then the legacy default.

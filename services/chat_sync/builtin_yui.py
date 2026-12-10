@@ -80,8 +80,11 @@ def runtime_base_version(profile):
 
 
 def _known_slot(name, raw):
-    return (get_reserved(raw, "builtin_yui_identity") is True or bool(get_reserved(raw, "synced_yui_template"))
-            or _is_default_yui_character(name, raw))
+    identity = get_reserved(raw, "builtin_yui_identity")
+    if isinstance(identity, bool):
+        return identity
+    # Unmarked legacy installations have only their original model/name or accepted binding as evidence.
+    return bool(get_reserved(raw, "synced_yui_template")) or _is_default_yui_character(name, raw)
 
 
 def remember_native_identity(name, raw):
@@ -192,13 +195,20 @@ def recovery_available(name, raw):
             and (bool(reference) or _has_custom_system_prompt(raw) or native_fields(raw) is None))
 
 
+def _release_locale(language):
+    return language if language in ("zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru") else "zh-CN"
+
+
 def recovery_preview(name, raw):
     """Only a confirmation matching the entire current card may replace its authored definition."""
     if not recovery_available(name, raw) or get_reserved(raw, "persona_override") is not None:
         return None
     settings = {**_ordinary(raw), "systemPrompt": get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))}
-    snapshot = json.dumps(raw, ensure_ascii=False, sort_keys=True).encode()
-    return {"proof": hashlib.sha256(snapshot).hexdigest(), "version": get_reserved(raw, "persona_prompt_version") or "v2",
+    from utils.language_utils import get_global_language_full
+    locale = _release_locale(get_global_language_full())
+    # The confirmation covers both what will be replaced and the language of its replacement.
+    snapshot = json.dumps([raw, locale], ensure_ascii=False, sort_keys=True).encode()
+    return {"proof": hashlib.sha256(snapshot).hexdigest(), "locale": locale, "version": get_reserved(raw, "persona_prompt_version") or "v2",
             "text": "\n".join(f"{key}: {value}" for key, value in settings.items())}
 
 
@@ -206,16 +216,20 @@ def restore_native(raw, language):
     """Restore the local release card without replacing the role, assets, voice or nickname."""
     from utils.config_manager import delete_reserved, set_reserved
     root = Path(__file__).resolve().parents[2] / "config" / "characters"
-    locale = language if language in ("zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru") else "zh-CN"
+    locale = _release_locale(language)
     seed = json.loads((root / f"{locale}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     # Resolve the displayed nickname before the release card replaces any localized aliases.
     nickname = get_character_nickname(raw)
     raw.pop("昵称", None)  # The canonical field must not shadow the restored locale’s editable alias.
     for key in _ordinary(raw):
         raw.pop(key)
-    raw.update(_ordinary(seed))
+    release_fields = _ordinary(seed)
+    raw.update(release_fields)
     for key in seed.keys() & set(CHARACTER_NICKNAME_FIELD_KEYS):
         raw[key] = nickname
+    # Use release order across locales, including the localized nickname in its original position.
+    raw.pop("_field_order", None)
+    set_reserved(raw, "field_order", [key for key in seed if key in release_fields or key in CHARACTER_NICKNAME_FIELD_KEYS])
     raw.pop("system_prompt", None)
     set_reserved(raw, "system_prompt", "")
     version = get_reserved(raw, "persona_prompt_version")

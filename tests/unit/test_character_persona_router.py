@@ -2827,7 +2827,10 @@ async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
 
 
 @pytest.mark.asyncio
-async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("locale", ["en", "zh-CN"])
+async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(monkeypatch, locale):
+    from config.character_defaults import get_character_nickname
+    monkeypatch.setattr("utils.language_utils.get_global_language_full", lambda: locale)
     from main_routers.characters_router import persona as router
     from services.chat_sync.builtin_yui import recovery_preview
     import json
@@ -2835,15 +2838,24 @@ async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(t
     card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
     card["_reserved"]["system_prompt"] = "my reviewed custom prompt"
     card["昵称"] = "Mint"
+    card["_reserved"]["field_order"] = ["Old postcard", "昵称"]
+    card["Old postcard"] = "Blue umbrella"
     characters = {"猫娘": {"YUI": card}}
     saved = AsyncMock()
     monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(aload_characters=AsyncMock(return_value=characters), asave_characters=saved))
-    monkeypatch.setattr(router, "get_session_manager", lambda: {})
+    manager = SimpleNamespace(is_active=False, is_starting=False, end_session=AsyncMock())
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"YUI": manager})
     monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
     monkeypatch.setattr(router, "_refresh_session_and_track_runtime_sync", AsyncMock())
     clear_recent = AsyncMock()
     monkeypatch.setattr(router, "_clear_character_recent_history_with_snapshot", clear_recent)
-    proof = recovery_preview("YUI", card)["proof"]
+    preview = recovery_preview("YUI", card)
+    assert preview["locale"] == locale
+    proof = preview["proof"]
+    with monkeypatch.context() as alternate:
+        alternate.setattr("utils.language_utils.get_global_language_full", lambda: "ru")
+        assert (await router.restore_builtin_yui("YUI", _DummyRequest({"proof": proof}))).status_code == 409
+        saved.assert_not_awaited()
     card["_reserved"]["system_prompt"] += " edited"
     request = SimpleNamespace(json=AsyncMock(return_value={"proof": proof}))
     assert (await router.restore_builtin_yui("YUI", request)).status_code == 409
@@ -2853,8 +2865,21 @@ async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(t
     assert (await router.restore_builtin_yui("YUI", request)).status_code == 423
     saved.assert_not_awaited()
     monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
+    # An idle connection, or one still starting, must reject before changing the live persona.
+    for state in ("is_active", "is_starting"):
+        setattr(manager, state, True)
+        assert (await router.restore_builtin_yui("YUI", request)).status_code == 423
+        saved.assert_not_awaited()
+        router._refresh_session_and_track_runtime_sync.assert_not_awaited()
+        assert recovery_preview("YUI", card)["proof"] == (await request.json())["proof"]
+        setattr(manager, state, False)
     assert (await router.restore_builtin_yui("YUI", request))["success"]
-    assert card["_reserved"]["system_prompt"] == "" and card["昵称"] == "Mint"
+    assert card["_reserved"]["system_prompt"] == "" and get_character_nickname(card) == "Mint"
+    alias = "Nickname" if locale == "en" else "昵称"
+    assert card[alias] == "Mint"
+    assert "Old postcard" not in card["_reserved"]["field_order"]
+    assert alias in card["_reserved"]["field_order"]
+    manager.end_session.assert_not_awaited()
     clear_recent.assert_not_awaited()
 
 

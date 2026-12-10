@@ -945,6 +945,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         restoreYui.disabled = true;
         form.inert = true;
         let staleForm = false;
+        let restored = false;
+        let notice = 'restoreBuiltinYuiFailed';
         try {
             // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -963,24 +965,35 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 await refreshCommittedCatgirlPanel(form, name);
                 return;
             }
-            if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true, scrollMessage: true})) return;
+            if (!await showConfirmDialog(recovery.text, {title: [restoreYui.textContent, recovery.version, recovery.locale].filter(Boolean).join(' · '), danger: true, scrollMessage: true})) return;
             if (!form.isConnected) return;
             // Even a rejected proof can mean another editor already changed these fields.
             staleForm = true;
             try {
                 const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
                     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
-                if (response.status === 423) throw new Error('character_profile_busy');
-                if (!response.ok) throw new Error('character_profile_changed');
+                if (response.status === 423) notice = 'restoreBuiltinYuiBusy';
+                if (response.status === 409) notice = 'restoreBuiltinYuiChanged';
+                if (!response.ok) throw new Error(notice);
+                restored = true;
             } finally {
-                await refreshCommittedCatgirlPanel(form, name);
+                try {
+                    await refreshCommittedCatgirlPanel(form, name);
+                    if (restored && typeof loadCharacterCards === 'function') await loadCharacterCards();
+                } finally {
+                    // Once the server has committed, sync must be notified even if rebuilding the list failed.
+                    if (restored && window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
+                }
             }
-            if (typeof loadCharacterCards === 'function') await loadCharacterCards();
-            if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
-        } catch (error) {
-            const busy = error?.message === 'character_profile_busy';
-            showMessage(window.t ? window.t(busy ? 'character.restoreBuiltinYuiBusy' : 'character.personaPromptVersionSaveFailed')
-                : busy ? 'Wait until the conversation ends, then try again.' : 'Failed to save persona version', 'error');
+        } catch {
+            if (restored) notice = 'restoreBuiltinYuiRefreshFailed';
+            const fallback = {
+                restoreBuiltinYuiFailed: 'Could not confirm recovery. Reopen the card to check its current settings.',
+                restoreBuiltinYuiBusy: 'Choose Take a Break on the home screen, then retry.',
+                restoreBuiltinYuiChanged: 'The card changed. Review its current settings and try again.',
+                restoreBuiltinYuiRefreshFailed: 'Yui was restored. Reopen the card to see the latest settings.',
+            };
+            await showAlertDialog(window.t ? window.t('character.' + notice) : fallback[notice], { type: restored ? 'warning' : 'error' });
         } finally {
             if (!staleForm) { form._profileWritesPaused = false; form.inert = false; }
             restoreYui.disabled = false;
