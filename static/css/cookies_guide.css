@@ -264,6 +264,14 @@ body.cookies-guide-page .app-header.nk-page-header {
   }
 }
 
+@media (max-width: 520px) {
+  body.cookies-guide-page .nk-page-header__title {
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .guide-hero,
   .steps {

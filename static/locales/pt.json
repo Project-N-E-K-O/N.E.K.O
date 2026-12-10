@@ -8474,7 +8474,7 @@
         "fullySynced": "A fila atual está vazia e há uma confirmação de recebimento da nuvem verificada.",
         "awaitingEnable": "Habilite este dispositivo explicitamente para iniciar seus envios.",
         "informationTitle": "Sobre os dados enviados",
-        "informationData": "Envia apenas respostas às recomendações e dados de reprodução, vinculados à sua conta e dispositivo.",
+        "informationData": "Envia respostas às recomendações, dados de reprodução e alterações em configurações relacionadas, vinculados à sua conta e dispositivo.",
         "informationExcluded": "Não envia históricos de conversa, gravações de áudio ou capturas de tela.",
         "informationNote": "“Entendi” apenas fecha esta explicação. Não altera as configurações de envio.",
         "informationClose": "Entendi"

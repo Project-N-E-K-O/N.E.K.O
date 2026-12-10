@@ -8474,7 +8474,7 @@
         "fullySynced": "La cola actual está vacía y hay un acuse de recibo de la nube verificado.",
         "awaitingEnable": "Habilita este dispositivo explícitamente para iniciar sus envíos.",
         "informationTitle": "Sobre los datos enviados",
-        "informationData": "Solo se envían respuestas a recomendaciones y datos de reproducción, vinculados a tu cuenta y dispositivo.",
+        "informationData": "Se envían respuestas a recomendaciones, datos de reproducción y cambios en ajustes relacionados, vinculados a tu cuenta y dispositivo.",
         "informationExcluded": "No se envían historiales de chat, grabaciones de audio ni capturas de pantalla.",
         "informationNote": "«Entendido» solo cierra esta explicación. No cambia los ajustes de envío.",
         "informationClose": "Entendido"

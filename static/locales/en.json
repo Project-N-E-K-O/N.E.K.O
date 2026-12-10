@@ -8474,7 +8474,7 @@
         "fullySynced": "The current queue is empty and a verified cloud receipt is available.",
         "awaitingEnable": "Enable this device explicitly to start its uploads.",
         "informationTitle": "About uploaded data",
-        "informationData": "Uploads recommendation and playback feedback, linked to your account and device.",
+        "informationData": "Uploads recommendation and playback feedback as well as related setting changes, linked to your account and device.",
         "informationExcluded": "Does not upload chat history, audio recordings, or screenshots.",
         "informationNote": "“Got it” only closes this explanation. It does not change upload settings.",
         "informationClose": "Got it"

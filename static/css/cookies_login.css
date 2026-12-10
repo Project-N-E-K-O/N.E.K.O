@@ -1245,6 +1245,14 @@ body.cookies-login-page .del-btn.nk-btn {
   }
 }
 
+@media (max-width: 520px) {
+  body.cookies-login-page .nk-page-header__title {
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cookies-sidebar,
   .content-card,

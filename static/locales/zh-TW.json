@@ -8474,7 +8474,7 @@
         "fullySynced": "目前佇列已清空，且已有通過驗證的雲端回執。",
         "awaitingEnable": "請明確啟用本機，才會開始本機上傳。",
         "informationTitle": "上傳內容說明",
-        "informationData": "僅上傳推薦互動與播放回饋，並關聯目前帳號與裝置。",
+        "informationData": "上傳推薦互動、播放回饋及相關設定變更，並關聯目前帳號與裝置。",
         "informationExcluded": "不上傳聊天記錄、錄音檔或螢幕截圖。",
         "informationNote": "「我知道了」僅關閉說明，不會變更上傳設定。",
         "informationClose": "我知道了"
