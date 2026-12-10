@@ -821,6 +821,50 @@ def test_surface_source_does_not_swallow_imports_after_generics_comparisons_self
     ]
 
 
+@pytest.mark.parametrize(
+    ("case_id", "prefix_tsx"),
+    [
+        ("type_alias_generic_fn", "type Fn = <T>(x: T) => T\n"),
+        (
+            "multiline_union_type_alias",
+            "export type Multi =\n  | (<T>(x: T) => T)\n  | { <U>(y: U): U }\n",
+        ),
+        ("interface_call_signature", "interface Call { <T>(x: T): T; prop?: <U>(y: U) => U }\n"),
+        ("var_type_annotation_generic_fn", "const fn: <T>(x: T) => T = (x) => x\n"),
+        ("construct_signature", "type Ctor = new <T>(x: T) => T\n"),
+        (
+            "param_and_return_type_generic_fn",
+            "function higher(cb: <T>(x: T) => T): { <U>(y: U): U } {\n"
+            "  type Local = <V>(z: V) => V\n"
+            "  const cast = cb as { <W>(w: W): W }\n"
+            "  return cast as unknown as Local as any\n"
+            "}\n",
+        ),
+        (
+            "class_field_and_arrow_return_jsx",
+            "class Holder { fn: <T>(x: T) => T = (x) => x }\n"
+            "const ArrowA = (): any => <p>Don't</p>\n"
+            "const ArrowB = (): (() => any) => () => <p>Don't (2</p>\n"
+            "const Ternary = (ok: boolean) => (ok ? <span /> : <code>(x) => don't</code>)\n"
+            "void [Holder, ArrowA, ArrowB, Ternary]\n",
+        ),
+    ],
+)
+def test_surface_source_does_not_swallow_imports_after_tsx_type_context_generic_signatures(
+    tmp_path,
+    case_id: str,
+    prefix_tsx: str,
+) -> None:
+    payload = _run_single_surface(
+        tmp_path / case_id,
+        f"{prefix_tsx}"
+        "import { after } from './after'\n"
+        "export default function Panel() { return <strong>{after}</strong> }\n",
+        {"after.ts": "export const after = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/after.ts"]
+
+
 def test_surface_source_ignores_member_calls_and_non_relative_specifiers_without_policing_ts_syntax(
     tmp_path,
 ) -> None:

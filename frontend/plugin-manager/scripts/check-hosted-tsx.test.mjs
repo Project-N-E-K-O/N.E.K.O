@@ -1180,3 +1180,32 @@ export default function Panel() {
     assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
   })
 })
+
+test('reports TypeScript module diagnostics at the helper location when a transitive relative import is missing', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'transitive-missing-dep')
+    writePluginToml(pluginDir, 'ui/panel.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'ui/panel.tsx'),
+      `import { helperLabel } from './helper'
+
+export default function Panel() {
+  return <Page title={helperLabel} />
+}
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'ui/helper.ts'),
+      `import { ghost } from './does-not-exist'
+
+export const helperLabel = String(ghost)
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /helper\.ts:1:23 - Cannot find module '\.\/does-not-exist'/)
+    assert.doesNotMatch(result.stderr, /Missing hosted TSX dependency/)
+  })
+})

@@ -31,14 +31,14 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 - `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。
 - 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
 
-相关验证命令（前四条均已在 `.github/workflows/unit-tests.yml` 与 `plugin-tests.yml` 中运行，Playwright hosted e2e 按需在本地补跑）：
+相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）：
 
 ```bash
 cd frontend/plugin-manager
-npm run test:unit          # CI 会跑，含 hosted 目录下的 vitest
-npm run type-check         # CI 会跑
-npm run test:hosted-script # CI 会跑，检查脚本自己的 node:test
-npm run check-hosted-tsx   # CI 会跑，扫描内置插件全部 hosted-tsx surface
+npm run test:unit          # post-merge CI 会跑，含 hosted 目录下的 vitest
+npm run type-check         # post-merge CI 会跑
+npm run test:hosted-script # post-merge CI 会跑，检查脚本自己的 node:test
+npm run check-hosted-tsx   # post-merge CI 会跑，扫描内置插件全部 hosted-tsx surface
 npm run test:hosted:e2e    # 本地按需跑 Playwright iframe e2e
 cd ../..                   # 回到仓库根再跑 Python 测试
 uv run pytest plugin/tests/unit/server/test_plugin_ui_query_service.py -q

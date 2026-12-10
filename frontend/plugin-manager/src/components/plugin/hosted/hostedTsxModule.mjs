@@ -34,6 +34,18 @@ const EXPR_PREFIX_KEYWORDS = new Set([
   'return', 'throw', 'case', 'typeof', 'void', 'delete',
   'await', 'yield', 'in', 'instanceof', 'new', 'of', 'else', 'do',
 ])
+// `new <T>(...)` is always a TypeScript construct signature or generic `new`, never JSX.
+const JSX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'typeof', 'void', 'delete',
+  'await', 'yield', 'in', 'instanceof', 'of', 'else', 'do',
+])
+const TYPE_CONTINUATION_PREV = new Set([
+  '=', '|', '&', '=>', '?', ':', 'extends', 'keyof', 'typeof',
+  'readonly', 'infer', 'is', 'asserts', 'in', 'out', 'new', '.',
+])
+const TYPE_BRACE_PREFIX = new Set([
+  ':', '=', '=>', '|', '&', '?', '<', '(', '[', ',', 'extends', 'keyof', 'readonly',
+])
 const CONTINUATION_OPERATORS = new Set([
   '=', '=>', '+', '-', '*', '%', '&', '|', '^', '?', ':', '.', ',', '(', '[', '{', '!', '~',
 ])
@@ -156,7 +168,7 @@ function canStartRegexLiteral(prevKind, prevText) {
 function canStartJsxElement(prevKind, prevText) {
   if (prevKind === 'start') return true
   if (prevKind === 'punct' && JSX_PREFIX_PUNCT.has(prevText)) return true
-  return prevKind === 'keyword' && EXPR_PREFIX_KEYWORDS.has(prevText)
+  return prevKind === 'keyword' && JSX_PREFIX_KEYWORDS.has(prevText)
 }
 
 function skipRegexLiteral(source, index) {
@@ -370,18 +382,206 @@ function isDynamicImportCallAt(source, index, prevText) {
   return target < source.length && source[target] === '('
 }
 
+function isStandaloneTernaryQuestion(source, index) {
+  if (source[index] !== '?') return false
+  const nextChar = source[index + 1]
+  if (nextChar === '.' || nextChar === '?') return false
+  const afterQ = skipTrivia(source, index + 1)
+  return source[afterQ] !== ':'
+}
+
+function typeContinuesAfterNewline(source, index, prevText) {
+  if (TYPE_CONTINUATION_PREV.has(prevText)) return true
+  const char = source[index]
+  if (char === '|' || char === '&' || char === '?' || char === ':' || char === '.') return true
+  if (char === '=' && source[index + 1] === '>') return true
+  return matchesKeyword(source, index, 'extends')
+}
+
+function trySkipInterfaceDeclaration(source, index, options = {}) {
+  if (!matchesKeyword(source, index, 'interface')) return null
+  const afterKw = skipTriviaWithNewline(source, index + 'interface'.length)
+  if (afterKw.sawNewline) return null
+  const nameIdent = readIdentifier(source, afterKw.index)
+  if (!nameIdent) return null
+  let cursor = nameIdent.end
+  while (cursor < source.length) {
+    cursor = skipTrivia(source, cursor)
+    if (cursor >= source.length) return cursor
+    const char = source[cursor]
+    if (char === '{') {
+      return skipBalancedBraces(source, cursor, { ...options, allowJsx: false })
+    }
+    if (char === '<') {
+      cursor = skipTypeAngleArgs(source, cursor)
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      continue
+    }
+    if (char === ';') return null
+    cursor += 1
+  }
+  return null
+}
+
+function trySkipTypeAliasDeclaration(source, index, options = {}) {
+  if (!matchesKeyword(source, index, 'type')) return null
+  const afterKw = skipTriviaWithNewline(source, index + 'type'.length)
+  if (afterKw.sawNewline) return null
+  const nameIdent = readIdentifier(source, afterKw.index)
+  if (!nameIdent) return null
+  let cursor = skipTrivia(source, nameIdent.end)
+  if (cursor < source.length && source[cursor] === '<') {
+    cursor = skipTrivia(source, skipTypeAngleArgs(source, cursor))
+  }
+  if (source[cursor] !== '=' || source[cursor + 1] === '=' || source[cursor + 1] === '>') {
+    return null
+  }
+  cursor += 1
+  let parenDepth = 0
+  let angleDepth = 0
+  let prevText = '='
+  while (cursor < source.length) {
+    const skipped = skipTriviaWithNewline(source, cursor)
+    const rhsNewline = skipped.sawNewline
+    cursor = skipped.index
+    if (cursor >= source.length) return cursor
+    const char = source[cursor]
+    if (parenDepth === 0 && angleDepth === 0) {
+      if (char === ';') return cursor + 1
+      if (rhsNewline && !typeContinuesAfterNewline(source, cursor, prevText)) {
+        return cursor
+      }
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      prevText = char
+      continue
+    }
+    if (char === '`') {
+      cursor = skipTemplate(source, cursor, { ...options, allowJsx: false })
+      prevText = '`'
+      continue
+    }
+    if (char === '=' && source[cursor + 1] === '>') {
+      cursor += 2
+      prevText = '=>'
+      continue
+    }
+    if (char === '{') {
+      cursor = skipBalancedBraces(source, cursor, { ...options, allowJsx: false })
+      prevText = '}'
+      continue
+    }
+    if (char === '(' || char === '[') {
+      parenDepth += 1
+      cursor += 1
+      prevText = char
+      continue
+    }
+    if (char === ')' || char === ']') {
+      parenDepth = Math.max(0, parenDepth - 1)
+      cursor += 1
+      prevText = char
+      continue
+    }
+    if (char === '<') {
+      angleDepth += 1
+      cursor += 1
+      prevText = '<'
+      continue
+    }
+    if (char === '>') {
+      angleDepth = Math.max(0, angleDepth - 1)
+      cursor += 1
+      prevText = '>'
+      continue
+    }
+    if (isIdentifierStart(char)) {
+      const ident = readIdentifier(source, cursor)
+      prevText = ident.value
+      cursor = ident.end
+      continue
+    }
+    if (/[0-9]/.test(char || '')) {
+      cursor += 1
+      while (cursor < source.length && /[A-Za-z0-9_.]/.test(source[cursor] || '')) cursor += 1
+      prevText = '0'
+      continue
+    }
+    cursor += 1
+    prevText = char
+  }
+  return cursor
+}
+
+function trySkipTypeOnlyStatement(source, index, options = {}) {
+  let cursor = index
+  if (matchesKeyword(source, cursor, 'declare')) {
+    cursor = skipTriviaWithNewline(source, cursor + 'declare'.length).index
+  }
+  const skippedIface = trySkipInterfaceDeclaration(source, cursor, options)
+  if (skippedIface !== null) return skippedIface
+  return trySkipTypeAliasDeclaration(source, cursor, options)
+}
+
 function skipBalancedBraces(source, index, options = {}) {
   const allowJsx = options.allowJsx !== false
   const rejectDynamicImport = Boolean(options.rejectDynamicImport)
+  const isClassBody = Boolean(options.isClassBody)
   let braceDepth = 1
+  let parenDepth = 0
+  let ternaryDepth = 0
+  let inVarHeader = false
+  let inTypeAnnotation = false
+  let typeBaseParenDepth = 0
+  let typeAngleDepth = 0
+  let typeParenHasArrow = false
+  let pendingClassBody = false
   let cursor = index + 1
   let prevKind = 'punct'
   let prevText = '{'
   while (cursor < source.length && braceDepth > 0) {
-    cursor = skipTriviaWithNewline(source, cursor).index
+    const skipped = skipTriviaWithNewline(source, cursor)
+    const sawNewline = skipped.sawNewline
+    cursor = skipped.index
     if (cursor >= source.length) break
     const char = source[cursor]
-    if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
+
+    if (
+      inTypeAnnotation
+      && parenDepth === typeBaseParenDepth
+      && typeAngleDepth === 0
+      && parenDepth === 0
+      && sawNewline
+      && char !== '='
+      && !typeContinuesAfterNewline(source, cursor, prevText)
+    ) {
+      inTypeAnnotation = false
+      inVarHeader = false
+    }
+
+    const atStmtStart = (
+      allowJsx
+      && !inTypeAnnotation
+      && parenDepth === 0
+      && prevText !== '.'
+      && (prevText === '{' || prevText === ';' || prevText === '}' || sawNewline)
+    )
+    if (atStmtStart) {
+      const skippedTypeStmt = trySkipTypeOnlyStatement(source, cursor, options)
+      if (skippedTypeStmt !== null) {
+        cursor = skippedTypeStmt
+        prevKind = 'punct'
+        prevText = ';'
+        inVarHeader = false
+        continue
+      }
+    }
+
+    if (char === '/' && !inTypeAnnotation && canStartRegexLiteral(prevKind, prevText)) {
       cursor = skipRegexLiteral(source, cursor)
       prevKind = 'literal'
       prevText = '/'
@@ -394,13 +594,14 @@ function skipBalancedBraces(source, index, options = {}) {
       continue
     }
     if (char === '`') {
-      cursor = skipTemplate(source, cursor, options)
+      cursor = skipTemplate(source, cursor, { ...options, allowJsx: allowJsx && !inTypeAnnotation })
       prevKind = 'literal'
       prevText = '`'
       continue
     }
     if (
       allowJsx
+      && !inTypeAnnotation
       && char === '<'
       && canStartJsxElement(prevKind, prevText)
       && looksLikeJsxOpenAtExpr(source, cursor)
@@ -411,14 +612,153 @@ function skipBalancedBraces(source, index, options = {}) {
       continue
     }
     if (char === '=' && source[cursor + 1] === '>') {
+      if (inTypeAnnotation) {
+        if (parenDepth === typeBaseParenDepth + 1) {
+          typeParenHasArrow = true
+        } else if (parenDepth === typeBaseParenDepth && typeAngleDepth === 0) {
+          if (prevText !== ')' || typeParenHasArrow) {
+            inTypeAnnotation = false
+          }
+          typeParenHasArrow = false
+        }
+      }
       cursor += 2
       prevKind = 'punct'
       prevText = '=>'
       continue
     }
+    if (char === '{') {
+      if (inTypeAnnotation) {
+        if (TYPE_BRACE_PREFIX.has(prevText)) {
+          cursor = skipBalancedBraces(source, cursor, { ...options, allowJsx: false, isClassBody: false })
+          prevKind = 'punct'
+          prevText = '}'
+          continue
+        }
+        inTypeAnnotation = false
+      }
+      if (prevKind === 'ident' && (prevText === 'as' || prevText === 'satisfies')) {
+        cursor = skipBalancedBraces(source, cursor, { ...options, allowJsx: false, isClassBody: false })
+        prevKind = 'punct'
+        prevText = '}'
+        continue
+      }
+      const childIsClass = pendingClassBody
+      pendingClassBody = false
+      cursor = skipBalancedBraces(source, cursor, { ...options, isClassBody: childIsClass })
+      prevKind = 'punct'
+      prevText = '}'
+      continue
+    }
+    if (char === '}') {
+      braceDepth -= 1
+      if (braceDepth === 0) return cursor + 1
+      cursor += 1
+      prevKind = 'punct'
+      prevText = '}'
+      continue
+    }
+    if (char === '(' || char === '[') {
+      if (inTypeAnnotation && parenDepth === typeBaseParenDepth) {
+        typeParenHasArrow = false
+      }
+      parenDepth += 1
+      cursor += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (char === ')' || char === ']') {
+      if (inTypeAnnotation && parenDepth === typeBaseParenDepth && typeAngleDepth === 0) {
+        inTypeAnnotation = false
+      }
+      parenDepth = Math.max(0, parenDepth - 1)
+      cursor += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (inTypeAnnotation) {
+      if (parenDepth === typeBaseParenDepth) {
+        if (char === '<') {
+          typeAngleDepth += 1
+          cursor += 1
+          prevKind = 'punct'
+          prevText = '<'
+          continue
+        }
+        if (char === '>' && typeAngleDepth > 0) {
+          typeAngleDepth -= 1
+          cursor += 1
+          prevKind = 'punct'
+          prevText = '>'
+          continue
+        }
+        if (typeAngleDepth === 0) {
+          if (char === '=' && source[cursor + 1] !== '=' && source[cursor + 1] !== '>') {
+            inTypeAnnotation = false
+            if (parenDepth === 0) inVarHeader = false
+            cursor += 1
+            prevKind = 'punct'
+            prevText = '='
+            continue
+          }
+          if (char === ',' || char === ';') {
+            inTypeAnnotation = false
+            if (char === ';' && parenDepth === 0) inVarHeader = false
+            cursor += 1
+            prevKind = 'punct'
+            prevText = char
+            continue
+          }
+        }
+      }
+    } else {
+      if (char === '?' && isStandaloneTernaryQuestion(source, cursor)) {
+        ternaryDepth += 1
+        cursor += 1
+        prevKind = 'punct'
+        prevText = '?'
+        continue
+      }
+      if (char === ':') {
+        let shouldEnterType = false
+        if (prevText === '?') {
+          shouldEnterType = true
+        } else if (ternaryDepth > 0) {
+          ternaryDepth -= 1
+        } else if (
+          (inVarHeader && parenDepth === 0)
+          || parenDepth > 0
+          || prevText === ')'
+          || (isClassBody && parenDepth === 0)
+        ) {
+          shouldEnterType = true
+        }
+        if (shouldEnterType) {
+          inTypeAnnotation = true
+          typeBaseParenDepth = parenDepth
+          typeAngleDepth = 0
+          typeParenHasArrow = false
+        }
+        cursor += 1
+        prevKind = 'punct'
+        prevText = ':'
+        continue
+      }
+      if (parenDepth === 0) {
+        if (char === ';') {
+          inVarHeader = false
+          pendingClassBody = false
+        } else if (char === '=' && source[cursor + 1] !== '=' && source[cursor + 1] !== '>') {
+          inVarHeader = false
+        }
+      }
+    }
     if (isIdentifierStart(char)) {
       if (
         rejectDynamicImport
+        && !inTypeAnnotation
         && matchesKeyword(source, cursor, 'import')
         && isDynamicImportCallAt(source, cursor, prevText)
       ) {
@@ -426,6 +766,13 @@ function skipBalancedBraces(source, index, options = {}) {
       }
       const ident = readIdentifier(source, cursor)
       cursor = ident.end
+      if (!inTypeAnnotation && prevText !== '.') {
+        if (parenDepth === 0 && (ident.value === 'const' || ident.value === 'let' || ident.value === 'var')) {
+          inVarHeader = true
+        } else if (ident.value === 'class') {
+          pendingClassBody = true
+        }
+      }
       prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
       prevText = ident.value
       continue
@@ -436,12 +783,6 @@ function skipBalancedBraces(source, index, options = {}) {
       prevKind = 'literal'
       prevText = '0'
       continue
-    }
-    if (char === '{') {
-      braceDepth += 1
-    } else if (char === '}') {
-      braceDepth -= 1
-      if (braceDepth === 0) return cursor + 1
     }
     cursor += 1
     prevKind = 'punct'
@@ -772,7 +1113,10 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
       continue
     }
     if (char === '{') {
-      cursor = skipBalancedBraces(source, cursor, options)
+      cursor = skipBalancedBraces(source, cursor, {
+        ...options,
+        allowJsx: inTypeAnnotation ? false : allowJsx,
+      })
       prevKind = 'punct'
       prevText = '}'
       continue
@@ -888,6 +1232,13 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
   const topLevelExports = []
   let index = 0
   let depth = 0
+  let ternaryDepth = 0
+  let inVarHeader = false
+  let inTypeAnnotation = false
+  let typeBaseParenDepth = 0
+  let typeAngleDepth = 0
+  let typeParenHasArrow = false
+  let pendingClassBody = false
   let prevKind = 'start'
   let prevText = ''
   const scanOptions = { allowJsx, rejectDynamicImport }
@@ -899,7 +1250,20 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
     if (index >= source.length) break
     const char = source[index]
 
-    if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
+    if (
+      inTypeAnnotation
+      && depth === typeBaseParenDepth
+      && typeAngleDepth === 0
+      && depth === 0
+      && sawNewline
+      && char !== '='
+      && !typeContinuesAfterNewline(source, index, prevText)
+    ) {
+      inTypeAnnotation = false
+      inVarHeader = false
+    }
+
+    if (char === '/' && !inTypeAnnotation && canStartRegexLiteral(prevKind, prevText)) {
       index = skipRegexLiteral(source, index)
       prevKind = 'literal'
       prevText = '/'
@@ -912,13 +1276,14 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
       continue
     }
     if (char === '`') {
-      index = skipTemplate(source, index, scanOptions)
+      index = skipTemplate(source, index, { ...scanOptions, allowJsx: allowJsx && !inTypeAnnotation })
       prevKind = 'literal'
       prevText = '`'
       continue
     }
     if (
       allowJsx
+      && !inTypeAnnotation
       && char === '<'
       && canStartJsxElement(prevKind, prevText)
       && looksLikeJsxOpenAtExpr(source, index)
@@ -931,13 +1296,14 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
 
     if (
       rejectDynamicImport
+      && !inTypeAnnotation
       && matchesKeyword(source, index, 'import')
       && isDynamicImportCallAt(source, index, prevText)
     ) {
       throw new Error('Dynamic import is not supported in hosted TSX')
     }
 
-    const atStatementStart = depth === 0 && prevText !== '.' && (
+    const atStatementStart = !inTypeAnnotation && depth === 0 && prevText !== '.' && (
       prevKind === 'start' || prevText === ';' || prevText === '}' || sawNewline
     )
 
@@ -948,6 +1314,7 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
         index = clause.end
         prevKind = 'punct'
         prevText = ';'
+        inVarHeader = false
         continue
       }
     }
@@ -960,7 +1327,19 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
         index = reExport.end
         prevKind = 'punct'
         prevText = ';'
+        inVarHeader = false
         continue
+      }
+      const afterExport = skipTriviaWithNewline(source, index + 'export'.length).index
+      if (allowJsx) {
+        const skippedExportType = trySkipTypeOnlyStatement(source, afterExport, scanOptions)
+        if (skippedExportType !== null) {
+          index = skippedExportType
+          prevKind = 'punct'
+          prevText = ';'
+          inVarHeader = false
+          continue
+        }
       }
       index += 'export'.length
       prevKind = 'keyword'
@@ -968,19 +1347,60 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
       continue
     }
 
+    if (atStatementStart && allowJsx) {
+      const skippedTypeStmt = trySkipTypeOnlyStatement(source, index, scanOptions)
+      if (skippedTypeStmt !== null) {
+        index = skippedTypeStmt
+        prevKind = 'punct'
+        prevText = ';'
+        inVarHeader = false
+        continue
+      }
+    }
+
     if (char === '=' && source[index + 1] === '>') {
+      if (inTypeAnnotation) {
+        if (depth === typeBaseParenDepth + 1) {
+          typeParenHasArrow = true
+        } else if (depth === typeBaseParenDepth && typeAngleDepth === 0) {
+          if (prevText !== ')' || typeParenHasArrow) {
+            inTypeAnnotation = false
+          }
+          typeParenHasArrow = false
+        }
+      }
       index += 2
       prevKind = 'punct'
       prevText = '=>'
       continue
     }
     if (char === '{') {
-      index = skipBalancedBraces(source, index, scanOptions)
+      if (inTypeAnnotation) {
+        if (TYPE_BRACE_PREFIX.has(prevText)) {
+          index = skipBalancedBraces(source, index, { ...scanOptions, allowJsx: false, isClassBody: false })
+          prevKind = 'punct'
+          prevText = '}'
+          continue
+        }
+        inTypeAnnotation = false
+      }
+      if (prevKind === 'ident' && (prevText === 'as' || prevText === 'satisfies')) {
+        index = skipBalancedBraces(source, index, { ...scanOptions, allowJsx: false, isClassBody: false })
+        prevKind = 'punct'
+        prevText = '}'
+        continue
+      }
+      const childIsClass = pendingClassBody
+      pendingClassBody = false
+      index = skipBalancedBraces(source, index, { ...scanOptions, isClassBody: childIsClass })
       prevKind = 'punct'
       prevText = '}'
       continue
     }
     if (char === '(' || char === '[') {
+      if (inTypeAnnotation && depth === typeBaseParenDepth) {
+        typeParenHasArrow = false
+      }
       depth += 1
       index += 1
       prevKind = 'punct'
@@ -988,15 +1408,97 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
       continue
     }
     if (char === ')' || char === ']') {
+      if (inTypeAnnotation && depth === typeBaseParenDepth && typeAngleDepth === 0) {
+        inTypeAnnotation = false
+      }
       depth = Math.max(0, depth - 1)
       index += 1
       prevKind = 'punct'
       prevText = char
       continue
     }
+    if (inTypeAnnotation) {
+      if (depth === typeBaseParenDepth) {
+        if (char === '<') {
+          typeAngleDepth += 1
+          index += 1
+          prevKind = 'punct'
+          prevText = '<'
+          continue
+        }
+        if (char === '>' && typeAngleDepth > 0) {
+          typeAngleDepth -= 1
+          index += 1
+          prevKind = 'punct'
+          prevText = '>'
+          continue
+        }
+        if (typeAngleDepth === 0) {
+          if (char === '=' && source[index + 1] !== '=' && source[index + 1] !== '>') {
+            inTypeAnnotation = false
+            if (depth === 0) inVarHeader = false
+            index += 1
+            prevKind = 'punct'
+            prevText = '='
+            continue
+          }
+          if (char === ',' || char === ';') {
+            inTypeAnnotation = false
+            if (char === ';' && depth === 0) inVarHeader = false
+            index += 1
+            prevKind = 'punct'
+            prevText = char
+            continue
+          }
+        }
+      }
+    } else {
+      if (char === '?' && isStandaloneTernaryQuestion(source, index)) {
+        ternaryDepth += 1
+        index += 1
+        prevKind = 'punct'
+        prevText = '?'
+        continue
+      }
+      if (char === ':') {
+        let shouldEnterType = false
+        if (prevText === '?') {
+          shouldEnterType = true
+        } else if (ternaryDepth > 0) {
+          ternaryDepth -= 1
+        } else if ((inVarHeader && depth === 0) || depth > 0 || prevText === ')') {
+          shouldEnterType = true
+        }
+        if (shouldEnterType) {
+          inTypeAnnotation = true
+          typeBaseParenDepth = depth
+          typeAngleDepth = 0
+          typeParenHasArrow = false
+        }
+        index += 1
+        prevKind = 'punct'
+        prevText = ':'
+        continue
+      }
+      if (depth === 0) {
+        if (char === ';') {
+          inVarHeader = false
+          pendingClassBody = false
+        } else if (char === '=' && source[index + 1] !== '=' && source[index + 1] !== '>') {
+          inVarHeader = false
+        }
+      }
+    }
     if (isIdentifierStart(char)) {
       const ident = readIdentifier(source, index)
       index = ident.end
+      if (!inTypeAnnotation && prevText !== '.') {
+        if (depth === 0 && (ident.value === 'const' || ident.value === 'let' || ident.value === 'var')) {
+          inVarHeader = true
+        } else if (ident.value === 'class') {
+          pendingClassBody = true
+        }
+      }
       prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
       prevText = ident.value
       continue

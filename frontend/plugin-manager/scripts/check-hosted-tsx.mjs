@@ -187,10 +187,9 @@ function isRelativeSpecifier(specifier) {
   return specifier.startsWith('./') || specifier.startsWith('../')
 }
 
-// `.d.ts` declaration files may re-export types from a sibling
-// (`export type { Base } from './base'`). Runtime modules can't (the contract
-// rejects re-exports), but type files are only type-checked, so the type-decl
-// copier must follow these specifiers or TypeScript reports a missing module.
+// Follow relative `export ... from` / `export type ... from` declarations in
+// `.d.ts` files via the TS AST alongside `findHostedRelativeImportSpecifiers`
+// so ambient declaration chains are copied completely into the temp program.
 function findRelativeReExportSpecifiers(sourcePath, source) {
   const sourceFile = sourceFileFor(sourcePath, source)
   const specifiers = []
@@ -783,7 +782,7 @@ function copyRelativeTypeDeclaration(sourcePath, tempDir, pluginRoot, copiedDecl
     { allowJsx: false },
   )
   const reExportSpecifiers = findRelativeReExportSpecifiers(resolvedPath, source)
-  for (const specifier of [...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers]) {
+  for (const specifier of new Set([...runtimeSpecifiers, ...typeOnlySpecifiers, ...reExportSpecifiers])) {
     const dependencyPath = resolveRelativeTypeDeclaration(resolvedPath, specifier, pluginRoot)
     if (dependencyPath) {
       copyRelativeTypeDeclaration(dependencyPath, tempDir, pluginRoot, copiedDeclarations)
@@ -799,7 +798,7 @@ function copyRelativeDependencies(
   visiting = [],
   depth = 0,
   copiedDeclarations = new Set(),
-  bundledDependencies = new Map(),
+  graphState = { bundledDependencies: new Map(), hasMissingRuntimeDependency: false },
 ) {
   const resolvedPath = assertPathInsideRepo(sourcePath, 'Source path')
   const cycleStart = visiting.indexOf(resolvedPath)
@@ -807,7 +806,7 @@ function copyRelativeDependencies(
     const cycle = [...visiting.slice(cycleStart), resolvedPath]
     throw new Error(`Circular hosted TSX dependency: ${dependencyCycleMessage(cycle)}`)
   }
-  if (copied.has(resolvedPath)) return bundledDependencies
+  if (copied.has(resolvedPath)) return graphState
   if (depth > maxRelativeImportDepth) {
     throw new Error(`Relative import depth exceeded ${maxRelativeImportDepth}: ${resolvedPath}`)
   }
@@ -822,7 +821,7 @@ function copyRelativeDependencies(
     mkdirForFile(targetPath, 'hosted TSX copy')
     writeTextFile(targetPath, source, 'hosted TSX dependency copy')
     const relDepPath = relative(pluginRoot, resolvedPath).replace(/\\/g, '/')
-    bundledDependencies.set(relDepPath, { path: relDepPath, source })
+    graphState.bundledDependencies.set(relDepPath, { path: relDepPath, source })
   }
 
   try {
@@ -841,8 +840,10 @@ function copyRelativeDependencies(
           visiting,
           depth + 1,
           copiedDeclarations,
-          bundledDependencies,
+          graphState,
         )
+      } else {
+        graphState.hasMissingRuntimeDependency = true
       }
     }
     for (const specifier of typeOnlySpecifiers) {
@@ -855,7 +856,7 @@ function copyRelativeDependencies(
   } finally {
     visiting.pop()
   }
-  return bundledDependencies
+  return graphState
 }
 
 function createCheckFile(entryPath, tempDir, surface, tomlPath, entryIndex) {
@@ -908,19 +909,14 @@ function createCheckFile(entryPath, tempDir, surface, tomlPath, entryIndex) {
     && (!localValues.has('Fragment') || explicitUnaliasedValues.has('Fragment'))
     ? 'declare const Fragment: any;'
     : ''
-  const bundledDependencies = copyRelativeDependencies(resolvedEntryPath, tempDir, pluginRoot)
+  const dependencyGraph = copyRelativeDependencies(resolvedEntryPath, tempDir, pluginRoot)
   const relativeEntryPath = relative(pluginRoot, resolvedEntryPath).replace(/\\/g, '/')
   // Smoke-compile through the exact browser Sucrase + CJS bundle pipeline when
-  // all runtime relative dependencies exist on disk (missing modules are still
-  // diagnosed cleanly by TypeScript below).
-  const { runtime: directRuntimeSpecs } = findHostedRelativeImportSpecifiers(source, {
-    allowJsx: isJsxFilePath(resolvedEntryPath),
-  })
-  const allDirectResolved = directRuntimeSpecs.every(
-    (specifier) => resolveRelativeImport(resolvedEntryPath, specifier, pluginRoot) !== null,
-  )
-  if (allDirectResolved) {
-    compileHostedTsxBundle(source, Array.from(bundledDependencies.values()), relativeEntryPath)
+  // the entire transitive runtime dependency graph exists on disk (if any
+  // direct or transitive import is missing, skip the smoke bundle so TypeScript
+  // reports the missing module at its exact file:line:col below).
+  if (!dependencyGraph.hasMissingRuntimeDependency) {
+    compileHostedTsxBundle(source, Array.from(dependencyGraph.bundledDependencies.values()), relativeEntryPath)
   }
   mkdirForFile(checkPath, 'hosted TSX check')
   writeTextFile(

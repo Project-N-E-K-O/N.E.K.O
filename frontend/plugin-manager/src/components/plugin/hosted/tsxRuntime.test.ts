@@ -995,6 +995,44 @@ export default function Fake() {}
       export default function Panel() { return <div>{Ns.x}</div> }
     `)).toThrow(/exported namespaces are not supported/)
   })
+
+  it('does not swallow imports or contract violations after TSX type-context generic call signatures', () => {
+    const typeContextPrefixes = [
+      'type Fn = <T>(x: T) => T',
+      'export type Multi =\n  | (<T>(x: T) => T)\n  | { <U>(y: U): U }',
+      'interface Call { <T>(x: T): T; prop?: <U>(y: U) => U }',
+      'const fn: <T>(x: T) => T = (x) => x; void fn',
+      'export const exportedFn: <T>(x: T) => T = (x) => x',
+      'type Ctor = new <T>(x: T) => T',
+      'function higher(cb: <T>(x: T) => T): { <U>(y: U): U } { type Local = <V>(z: V) => V; return (cb as { <W>(w: W): W }) as unknown as Local as any } void higher',
+      "class Holder { fn: <T>(x: T) => T = (x) => x } const ArrowA = (): any => <p>Don't</p>; const ArrowB = (): (() => any) => () => <p>Don't (2</p>; const Ternary = (ok: boolean) => (ok ? <span /> : <code>(x) => don't</code>); void [Holder, ArrowA, ArrowB, Ternary]",
+    ]
+
+    for (const prefix of typeContextPrefixes) {
+      const { root } = executeHostedDocument(`
+        ${prefix}
+        import { tailValue } from "./after"
+        export default function Panel() {
+          return <strong id="val">{tailValue}</strong>
+        }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])
+      expect(root.querySelector('#val')?.textContent).toBe('preserved')
+
+      expect(() => executeHostedDocument(`
+        ${prefix}
+        export default function Panel() {
+          const lazy = () => import("./after")
+          return <div>{String(lazy)}</div>
+        }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])).toThrow(/Dynamic import is not supported in hosted TSX/)
+    }
+  })
 })
 
 describe('hosted markdown source helpers', () => {

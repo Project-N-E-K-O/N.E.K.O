@@ -606,6 +606,15 @@ _HOSTED_EXPR_PREFIX_KEYWORDS = frozenset({
     "return", "throw", "case", "typeof", "void", "delete",
     "await", "yield", "in", "instanceof", "new", "of", "else", "do",
 })
+# `new <T>(...)` is always a TypeScript construct signature or generic `new`, never JSX.
+_HOSTED_JSX_PREFIX_KEYWORDS = _HOSTED_EXPR_PREFIX_KEYWORDS - {"new"}
+_HOSTED_TYPE_CONTINUATION_PREV = frozenset({
+    "=", "|", "&", "=>", "?", ":", "extends", "keyof", "typeof",
+    "readonly", "infer", "is", "asserts", "in", "out", "new", ".",
+})
+_HOSTED_TYPE_BRACE_PREFIX = frozenset({
+    ":", "=", "=>", "|", "&", "?", "<", "(", "[", ",", "extends", "keyof", "readonly",
+})
 
 
 def _hosted_is_identifier_start(value: str) -> bool:
@@ -729,7 +738,7 @@ def _hosted_can_start_jsx_element(prev_kind: str, prev_text: str) -> bool:
         return True
     if prev_kind == "punct" and prev_text in _HOSTED_JSX_PREFIX_PUNCT:
         return True
-    return prev_kind == "keyword" and prev_text in _HOSTED_EXPR_PREFIX_KEYWORDS
+    return prev_kind == "keyword" and prev_text in _HOSTED_JSX_PREFIX_KEYWORDS
 
 
 def _hosted_skip_regex_literal(source: str, index: int) -> int:
@@ -922,18 +931,206 @@ def _hosted_skip_jsx_element(source: str, index: int) -> int:
     return cursor
 
 
-def _hosted_skip_balanced_braces(source: str, index: int, *, allow_jsx: bool) -> int:
+def _hosted_is_standalone_ternary_question(source: str, index: int) -> bool:
+    if source[index : index + 1] != "?":
+        return False
+    next_char = source[index + 1 : index + 2]
+    if next_char in {".", "?"}:
+        return False
+    after_q = _hosted_skip_trivia(source, index + 1)
+    return source[after_q : after_q + 1] != ":"
+
+
+def _hosted_type_continues_after_newline(source: str, index: int, prev_text: str) -> bool:
+    if prev_text in _HOSTED_TYPE_CONTINUATION_PREV:
+        return True
+    char = source[index : index + 1]
+    if char in {"|", "&", "?", ":", "."}:
+        return True
+    if char == "=" and source[index + 1 : index + 2] == ">":
+        return True
+    return _hosted_matches_keyword(source, index, "extends")
+
+
+def _hosted_try_skip_interface_declaration(source: str, index: int) -> int | None:
+    """Skip `interface Name<...> extends ... { ... }` with `allow_jsx=False`."""
+    if not _hosted_matches_keyword(source, index, "interface"):
+        return None
+    name_pos, saw_newline = _hosted_skip_trivia_with_newline(source, index + len("interface"))
+    if saw_newline:
+        return None
+    name_ident = _hosted_read_identifier(source, name_pos)
+    if name_ident is None:
+        return None
+    cursor = name_ident[1]
+    while cursor < len(source):
+        cursor = _hosted_skip_trivia(source, cursor)
+        if cursor >= len(source):
+            return cursor
+        char = source[cursor]
+        if char == "{":
+            return _hosted_skip_balanced_braces(source, cursor, allow_jsx=False)
+        if char == "<":
+            cursor = _hosted_skip_type_angle_args(source, cursor)
+            continue
+        if char in {"'", '"'}:
+            cursor = _hosted_skip_quoted(source, cursor)
+            continue
+        if char == ";":
+            return None
+        cursor += 1
+    return None
+
+
+def _hosted_try_skip_type_alias_declaration(source: str, index: int) -> int | None:
+    """Skip `type Name<...> = <TypeExpr>` with `allow_jsx=False` so `<T>(x: T) => T` is never JSX."""
+    if not _hosted_matches_keyword(source, index, "type"):
+        return None
+    name_pos, saw_newline = _hosted_skip_trivia_with_newline(source, index + len("type"))
+    if saw_newline:
+        return None
+    name_ident = _hosted_read_identifier(source, name_pos)
+    if name_ident is None:
+        return None
+    cursor = _hosted_skip_trivia(source, name_ident[1])
+    if cursor < len(source) and source[cursor] == "<":
+        cursor = _hosted_skip_trivia(source, _hosted_skip_type_angle_args(source, cursor))
+    if source[cursor : cursor + 1] != "=" or source[cursor + 1 : cursor + 2] in {"=", ">"}:
+        return None
+    cursor += 1
+    paren_depth = 0
+    angle_depth = 0
+    prev_text = "="
+    while cursor < len(source):
+        cursor, rhs_newline = _hosted_skip_trivia_with_newline(source, cursor)
+        if cursor >= len(source):
+            return cursor
+        char = source[cursor]
+        if paren_depth == 0 and angle_depth == 0:
+            if char == ";":
+                return cursor + 1
+            if rhs_newline and not _hosted_type_continues_after_newline(source, cursor, prev_text):
+                return cursor
+        if char in {"'", '"'}:
+            cursor = _hosted_skip_quoted(source, cursor)
+            prev_text = char
+            continue
+        if char == "`":
+            cursor = _hosted_skip_template(source, cursor, allow_jsx=False)
+            prev_text = "`"
+            continue
+        if char == "=" and source[cursor + 1 : cursor + 2] == ">":
+            cursor += 2
+            prev_text = "=>"
+            continue
+        if char == "{":
+            cursor = _hosted_skip_balanced_braces(source, cursor, allow_jsx=False)
+            prev_text = "}"
+            continue
+        if char in {"(", "["}:
+            paren_depth += 1
+            cursor += 1
+            prev_text = char
+            continue
+        if char in {")", "]"}:
+            paren_depth = max(0, paren_depth - 1)
+            cursor += 1
+            prev_text = char
+            continue
+        if char == "<":
+            angle_depth += 1
+            cursor += 1
+            prev_text = "<"
+            continue
+        if char == ">":
+            angle_depth = max(0, angle_depth - 1)
+            cursor += 1
+            prev_text = ">"
+            continue
+        if _hosted_is_identifier_start(char):
+            ident = _hosted_read_identifier(source, cursor)
+            assert ident is not None
+            prev_text, cursor = ident
+            continue
+        if char.isdigit():
+            cursor += 1
+            while cursor < len(source) and (source[cursor].isalnum() or source[cursor] in {"_", "."}):
+                cursor += 1
+            prev_text = "0"
+            continue
+        cursor += 1
+        prev_text = char
+    return cursor
+
+
+def _hosted_try_skip_type_only_statement(source: str, index: int) -> int | None:
+    cursor = index
+    if _hosted_matches_keyword(source, cursor, "export"):
+        after_export, _ = _hosted_skip_trivia_with_newline(source, cursor + len("export"))
+        cursor = after_export
+    if _hosted_matches_keyword(source, cursor, "declare"):
+        after_declare, _ = _hosted_skip_trivia_with_newline(source, cursor + len("declare"))
+        cursor = after_declare
+    skipped_iface = _hosted_try_skip_interface_declaration(source, cursor)
+    if skipped_iface is not None:
+        return skipped_iface
+    return _hosted_try_skip_type_alias_declaration(source, cursor)
+
+
+def _hosted_skip_balanced_braces(
+    source: str,
+    index: int,
+    *,
+    allow_jsx: bool,
+    is_class_body: bool = False,
+) -> int:
     """Skip `{ ... }` (starting at `{`) using the full JS/TSX lexical state machine."""
     brace_depth = 1
+    paren_depth = 0
+    ternary_depth = 0
+    in_var_header = False
+    in_type_annotation = False
+    type_base_paren_depth = 0
+    type_angle_depth = 0
+    type_paren_has_arrow = False
+    pending_class_body = False
     cursor = index + 1
     prev_kind = "punct"
     prev_text = "{"
     while cursor < len(source) and brace_depth > 0:
-        cursor, _ = _hosted_skip_trivia_with_newline(source, cursor)
+        cursor, saw_newline = _hosted_skip_trivia_with_newline(source, cursor)
         if cursor >= len(source):
             break
         char = source[cursor]
-        if char == "/" and _hosted_can_start_regex_literal(prev_kind, prev_text):
+
+        if (
+            in_type_annotation
+            and paren_depth == type_base_paren_depth
+            and type_angle_depth == 0
+            and paren_depth == 0
+            and saw_newline
+            and char != "="
+            and not _hosted_type_continues_after_newline(source, cursor, prev_text)
+        ):
+            in_type_annotation = False
+            in_var_header = False
+
+        at_stmt_start = (
+            allow_jsx
+            and not in_type_annotation
+            and paren_depth == 0
+            and prev_text != "."
+            and (prev_text in {"{", ";", "}"} or saw_newline)
+        )
+        if at_stmt_start:
+            skipped_type_stmt = _hosted_try_skip_type_only_statement(source, cursor)
+            if skipped_type_stmt is not None:
+                cursor = skipped_type_stmt
+                prev_kind, prev_text = "punct", ";"
+                in_var_header = False
+                continue
+
+        if char == "/" and not in_type_annotation and _hosted_can_start_regex_literal(prev_kind, prev_text):
             cursor = _hosted_skip_regex_literal(source, cursor)
             prev_kind, prev_text = "literal", "/"
             continue
@@ -942,11 +1139,12 @@ def _hosted_skip_balanced_braces(source: str, index: int, *, allow_jsx: bool) ->
             prev_kind, prev_text = "literal", char
             continue
         if char == "`":
-            cursor = _hosted_skip_template(source, cursor, allow_jsx=allow_jsx)
+            cursor = _hosted_skip_template(source, cursor, allow_jsx=(allow_jsx and not in_type_annotation))
             prev_kind, prev_text = "literal", "`"
             continue
         if (
             allow_jsx
+            and not in_type_annotation
             and char == "<"
             and _hosted_can_start_jsx_element(prev_kind, prev_text)
             and _hosted_looks_like_jsx_open_at_expr(source, cursor)
@@ -955,13 +1153,127 @@ def _hosted_skip_balanced_braces(source: str, index: int, *, allow_jsx: bool) ->
             prev_kind, prev_text = "literal", "<jsx>"
             continue
         if char == "=" and source[cursor + 1 : cursor + 2] == ">":
+            if in_type_annotation:
+                if paren_depth == type_base_paren_depth + 1:
+                    type_paren_has_arrow = True
+                elif paren_depth == type_base_paren_depth and type_angle_depth == 0:
+                    if prev_text != ")" or type_paren_has_arrow:
+                        in_type_annotation = False
+                    type_paren_has_arrow = False
             cursor += 2
             prev_kind, prev_text = "punct", "=>"
             continue
+        if char == "{":
+            if in_type_annotation:
+                if prev_text in _HOSTED_TYPE_BRACE_PREFIX:
+                    cursor = _hosted_skip_balanced_braces(source, cursor, allow_jsx=False)
+                    prev_kind, prev_text = "punct", "}"
+                    continue
+                in_type_annotation = False
+            if prev_kind == "ident" and prev_text in {"as", "satisfies"}:
+                cursor = _hosted_skip_balanced_braces(source, cursor, allow_jsx=False)
+                prev_kind, prev_text = "punct", "}"
+                continue
+            child_is_class = pending_class_body
+            pending_class_body = False
+            cursor = _hosted_skip_balanced_braces(
+                source,
+                cursor,
+                allow_jsx=allow_jsx,
+                is_class_body=child_is_class,
+            )
+            prev_kind, prev_text = "punct", "}"
+            continue
+        if char == "}":
+            brace_depth -= 1
+            if brace_depth == 0:
+                return cursor + 1
+            cursor += 1
+            prev_kind, prev_text = "punct", "}"
+            continue
+        if char in {"(", "["}:
+            if in_type_annotation and paren_depth == type_base_paren_depth:
+                type_paren_has_arrow = False
+            paren_depth += 1
+            cursor += 1
+            prev_kind, prev_text = "punct", char
+            continue
+        if char in {")", "]"}:
+            if in_type_annotation and paren_depth == type_base_paren_depth and type_angle_depth == 0:
+                in_type_annotation = False
+            paren_depth = max(0, paren_depth - 1)
+            cursor += 1
+            prev_kind, prev_text = "punct", char
+            continue
+        if in_type_annotation:
+            if paren_depth == type_base_paren_depth:
+                if char == "<":
+                    type_angle_depth += 1
+                    cursor += 1
+                    prev_kind, prev_text = "punct", "<"
+                    continue
+                if char == ">" and type_angle_depth > 0:
+                    type_angle_depth -= 1
+                    cursor += 1
+                    prev_kind, prev_text = "punct", ">"
+                    continue
+                if type_angle_depth == 0:
+                    if char == "=" and source[cursor + 1 : cursor + 2] not in {"=", ">"}:
+                        in_type_annotation = False
+                        if paren_depth == 0:
+                            in_var_header = False
+                        cursor += 1
+                        prev_kind, prev_text = "punct", "="
+                        continue
+                    if char in {",", ";"}:
+                        in_type_annotation = False
+                        if char == ";" and paren_depth == 0:
+                            in_var_header = False
+                        cursor += 1
+                        prev_kind, prev_text = "punct", char
+                        continue
+        else:
+            if char == "?" and _hosted_is_standalone_ternary_question(source, cursor):
+                ternary_depth += 1
+                cursor += 1
+                prev_kind, prev_text = "punct", "?"
+                continue
+            if char == ":":
+                should_enter_type = False
+                if prev_text == "?":
+                    should_enter_type = True
+                elif ternary_depth > 0:
+                    ternary_depth -= 1
+                elif (
+                    (in_var_header and paren_depth == 0)
+                    or paren_depth > 0
+                    or prev_text == ")"
+                    or (is_class_body and paren_depth == 0)
+                ):
+                    should_enter_type = True
+                if should_enter_type:
+                    in_type_annotation = True
+                    type_base_paren_depth = paren_depth
+                    type_angle_depth = 0
+                    type_paren_has_arrow = False
+                cursor += 1
+                prev_kind, prev_text = "punct", ":"
+                continue
+            if paren_depth == 0:
+                if char == ";":
+                    in_var_header = False
+                    pending_class_body = False
+                elif char == "=" and source[cursor + 1 : cursor + 2] not in {"=", ">"}:
+                    in_var_header = False
         if _hosted_is_identifier_start(char):
             ident = _hosted_read_identifier(source, cursor)
             assert ident is not None
             word, cursor = ident
+            if not in_type_annotation and prev_text != ".":
+                if paren_depth == 0 and word in {"const", "let", "var"}:
+                    in_var_header = True
+                elif word == "class":
+                    pending_class_body = True
             prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
             prev_text = word
             continue
@@ -971,12 +1283,6 @@ def _hosted_skip_balanced_braces(source: str, index: int, *, allow_jsx: bool) ->
                 cursor += 1
             prev_kind, prev_text = "literal", "0"
             continue
-        if char == "{":
-            brace_depth += 1
-        elif char == "}":
-            brace_depth -= 1
-            if brace_depth == 0:
-                return cursor + 1
         cursor += 1
         prev_kind, prev_text = "punct", char
     return cursor
@@ -1239,6 +1545,13 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
     specifiers: list[str] = []
     index = 0
     depth = 0
+    ternary_depth = 0
+    in_var_header = False
+    in_type_annotation = False
+    type_base_paren_depth = 0
+    type_angle_depth = 0
+    type_paren_has_arrow = False
+    pending_class_body = False
     prev_kind = "start"
     prev_text = ""
     while index < len(source):
@@ -1246,7 +1559,20 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
         if index >= len(source):
             break
         char = source[index]
-        if char == "/" and _hosted_can_start_regex_literal(prev_kind, prev_text):
+
+        if (
+            in_type_annotation
+            and depth == type_base_paren_depth
+            and type_angle_depth == 0
+            and depth == 0
+            and saw_newline
+            and char != "="
+            and not _hosted_type_continues_after_newline(source, index, prev_text)
+        ):
+            in_type_annotation = False
+            in_var_header = False
+
+        if char == "/" and not in_type_annotation and _hosted_can_start_regex_literal(prev_kind, prev_text):
             index = _hosted_skip_regex_literal(source, index)
             prev_kind, prev_text = "literal", "/"
             continue
@@ -1255,11 +1581,12 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
             prev_kind, prev_text = "literal", char
             continue
         if char == "`":
-            index = _hosted_skip_template(source, index, allow_jsx=allow_jsx)
+            index = _hosted_skip_template(source, index, allow_jsx=(allow_jsx and not in_type_annotation))
             prev_kind, prev_text = "literal", "`"
             continue
         if (
             allow_jsx
+            and not in_type_annotation
             and char == "<"
             and _hosted_can_start_jsx_element(prev_kind, prev_text)
             and _hosted_looks_like_jsx_open_at_expr(source, index)
@@ -1268,8 +1595,11 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
             prev_kind, prev_text = "literal", "<jsx>"
             continue
 
-        at_statement_start = depth == 0 and prev_text != "." and (
-            prev_kind == "start" or prev_text in {";", "}"} or saw_newline
+        at_statement_start = (
+            not in_type_annotation
+            and depth == 0
+            and prev_text != "."
+            and (prev_kind == "start" or prev_text in {";", "}"} or saw_newline)
         )
         if at_statement_start and _hosted_matches_keyword(source, index, "import"):
             parsed = _hosted_read_import_dependency(source, index)
@@ -1278,6 +1608,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                 if specifier is not None:
                     specifiers.append(specifier)
                 prev_kind, prev_text = "punct", ";"
+                in_var_header = False
                 continue
         if at_statement_start and _hosted_matches_keyword(source, index, "export"):
             parsed = _hosted_read_reexport_dependency(source, index)
@@ -1286,30 +1617,126 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                 if specifier is not None:
                     specifiers.append(specifier)
                 prev_kind, prev_text = "punct", ";"
+                in_var_header = False
+                continue
+        if at_statement_start and allow_jsx:
+            skipped_type_stmt = _hosted_try_skip_type_only_statement(source, index)
+            if skipped_type_stmt is not None:
+                index = skipped_type_stmt
+                prev_kind, prev_text = "punct", ";"
+                in_var_header = False
                 continue
 
         if char == "=" and source[index + 1 : index + 2] == ">":
+            if in_type_annotation:
+                if depth == type_base_paren_depth + 1:
+                    type_paren_has_arrow = True
+                elif depth == type_base_paren_depth and type_angle_depth == 0:
+                    if prev_text != ")" or type_paren_has_arrow:
+                        in_type_annotation = False
+                    type_paren_has_arrow = False
             index += 2
             prev_kind, prev_text = "punct", "=>"
             continue
         if char == "{":
-            index = _hosted_skip_balanced_braces(source, index, allow_jsx=allow_jsx)
+            if in_type_annotation:
+                if prev_text in _HOSTED_TYPE_BRACE_PREFIX:
+                    index = _hosted_skip_balanced_braces(source, index, allow_jsx=False)
+                    prev_kind, prev_text = "punct", "}"
+                    continue
+                in_type_annotation = False
+            if prev_kind == "ident" and prev_text in {"as", "satisfies"}:
+                index = _hosted_skip_balanced_braces(source, index, allow_jsx=False)
+                prev_kind, prev_text = "punct", "}"
+                continue
+            child_is_class = pending_class_body
+            pending_class_body = False
+            index = _hosted_skip_balanced_braces(
+                source,
+                index,
+                allow_jsx=allow_jsx,
+                is_class_body=child_is_class,
+            )
             prev_kind, prev_text = "punct", "}"
             continue
         if char in {"(", "["}:
+            if in_type_annotation and depth == type_base_paren_depth:
+                type_paren_has_arrow = False
             depth += 1
             index += 1
             prev_kind, prev_text = "punct", char
             continue
         if char in {")", "]"}:
+            if in_type_annotation and depth == type_base_paren_depth and type_angle_depth == 0:
+                in_type_annotation = False
             depth = max(0, depth - 1)
             index += 1
             prev_kind, prev_text = "punct", char
             continue
+        if in_type_annotation:
+            if depth == type_base_paren_depth:
+                if char == "<":
+                    type_angle_depth += 1
+                    index += 1
+                    prev_kind, prev_text = "punct", "<"
+                    continue
+                if char == ">" and type_angle_depth > 0:
+                    type_angle_depth -= 1
+                    index += 1
+                    prev_kind, prev_text = "punct", ">"
+                    continue
+                if type_angle_depth == 0:
+                    if char == "=" and source[index + 1 : index + 2] not in {"=", ">"}:
+                        in_type_annotation = False
+                        if depth == 0:
+                            in_var_header = False
+                        index += 1
+                        prev_kind, prev_text = "punct", "="
+                        continue
+                    if char in {",", ";"}:
+                        in_type_annotation = False
+                        if char == ";" and depth == 0:
+                            in_var_header = False
+                        index += 1
+                        prev_kind, prev_text = "punct", char
+                        continue
+        else:
+            if char == "?" and _hosted_is_standalone_ternary_question(source, index):
+                ternary_depth += 1
+                index += 1
+                prev_kind, prev_text = "punct", "?"
+                continue
+            if char == ":":
+                should_enter_type = False
+                if prev_text == "?":
+                    should_enter_type = True
+                elif ternary_depth > 0:
+                    ternary_depth -= 1
+                elif (in_var_header and depth == 0) or depth > 0 or prev_text == ")":
+                    should_enter_type = True
+                if should_enter_type:
+                    in_type_annotation = True
+                    type_base_paren_depth = depth
+                    type_angle_depth = 0
+                    type_paren_has_arrow = False
+                index += 1
+                prev_kind, prev_text = "punct", ":"
+                continue
+            if depth == 0:
+                if char == ";":
+                    in_var_header = False
+                    pending_class_body = False
+                elif char == "=" and source[index + 1 : index + 2] not in {"=", ">"}:
+                    in_var_header = False
         if _hosted_is_identifier_start(char):
             ident = _hosted_read_identifier(source, index)
             assert ident is not None
             word, index = ident
+            if not in_type_annotation and prev_text != ".":
+                if depth == 0 and word in {"const", "let", "var"}:
+                    in_var_header = True
+                elif word == "class":
+                    pending_class_body = True
             prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
             prev_text = word
             continue

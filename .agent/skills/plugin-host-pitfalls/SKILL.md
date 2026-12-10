@@ -40,7 +40,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 ## 测试和 CI 覆盖到哪
 
 - `plugin/**` 有改动且 PR 的目标分支是 `main` 时，`.github/workflows/plugin-tests.yml` 在 Windows（`uv run pytest plugin/tests -n 4 --dist loadfile`，临时目录在 runner 工作盘）和 Linux（`uv run pytest plugin/tests -n auto --dist loadfile`）上各跑一遍整个 `plugin/tests`。目标分支不是 `main` 的 PR 不会自动跑，要手动触发：`gh workflow run plugin-tests.yml --ref <分支>`。
-- `frontend/plugin-manager` 的 vitest（`npm run test:unit`）、类型检查（`npm run type-check`）、hosted 检查器单测与内置插件扫描（`npm run test:hosted-script`、`npm run check-hosted-tsx`）以及启动 e2e（`npm run test:boot:e2e`）均在 `.github/workflows/unit-tests.yml` 里。
+- `frontend/plugin-manager` 的 vitest（`npm run test:unit`）、类型检查（`npm run type-check`）、hosted 检查器单测与内置插件扫描（`npm run test:hosted-script`、`npm run check-hosted-tsx`）以及启动 e2e（`npm run test:boot:e2e`）均在 `.github/workflows/unit-tests.yml` 里，**只在合入 `main` 后（push `main`）和手动 `workflow_dispatch` 时运行，PR 上不自动跑**——改到 `frontend/plugin-manager` 或内置插件 hosted TSX surface 时必须在本地跑完。
 - ⚠️ Playwright hosted 运行时专项 e2e（`npm run test:hosted:e2e`，或全套包装脚本 `scripts/check-hosted-ui.sh`）未接入 workflow，改了 hosted iframe 运行时交互要在本地补跑。
 - plugin-manager 的 `vite.config.ts` 在 `VITEST === 'true'` 时关掉 Element Plus 组件自动导入。原因：自动导入会把模板里的 `<el-tabs>` 编译成显式 import，绕过测试里用 `app.component()` 注册的全局桩。别在测试环境把它打开。
 - 跑 `check --release --market-release` 的测试必须先清掉 `GITHUB_REPOSITORY`、`GITHUB_REF_NAME`、`GITHUB_REF`，否则本地绿、CI 红。详见 `references/import-and-roots.md`。
