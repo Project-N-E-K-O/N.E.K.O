@@ -1860,8 +1860,18 @@
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
 
-        ctx.fillStyle = '#E8F4F8';
+        const previewEl = $('#card-preview');
+        const portraitAreaEl = $('#card-portrait-area');
+        const isVisibleBg = (color) => Boolean(color && color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)');
+        const previewBg = previewEl && typeof getComputedStyle === 'function' ? getComputedStyle(previewEl).backgroundColor : '';
+        const areaBg = portraitAreaEl && typeof getComputedStyle === 'function' ? getComputedStyle(portraitAreaEl).backgroundColor : '';
+        // 导出底色与画布预览保持一致：按 DOM 叠放顺序先铺 #card-preview 再叠 #card-portrait-area，未取到样式时回退默认浅底。
+        ctx.fillStyle = isVisibleBg(previewBg) ? previewBg : '#E8F4F8';
         ctx.fillRect(0, 0, outW, outH);
+        if (isVisibleBg(areaBg)) {
+            ctx.fillStyle = areaBg;
+            ctx.fillRect(0, 0, outW, outH);
+        }
 
         // 绘制顺序：模型下方贴纸 → 模型 → 模型上方贴纸。
         // layerOrder 是面板从上到下的顺序，canvas 需要从下到上绘制才会与图层面板一致。

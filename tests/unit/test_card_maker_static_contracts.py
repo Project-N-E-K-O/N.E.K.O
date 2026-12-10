@@ -611,6 +611,10 @@ def test_card_maker_unified_workbench_and_dark_selected_contrast():
     assert _contrast_ratio(on_lit, lit_a) >= 4.5, (on_lit, lit_a)
     assert _contrast_ratio(on_lit, lit_b) >= 4.5, (on_lit, lit_b)
 
+    script = CARD_MAKER_JS.read_text(encoding="utf-8")
+    assert "getComputedStyle(previewEl).backgroundColor" in script
+    assert "getComputedStyle(portraitAreaEl).backgroundColor" in script
+
 
 def test_card_maker_deleting_selected_sticker_inherits_selection():
     script = CARD_MAKER_JS.read_text(encoding="utf-8")
