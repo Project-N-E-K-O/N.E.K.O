@@ -196,11 +196,13 @@ def _classic_profile(profile):
     """Project a verified local selector only when the destination needs classic bytes."""
     if profile["schemaVersion"] == 1:
         return profile
-    from config.prompts.prompts_chara import get_lanlan_prompt
+    from config.prompts.prompts_chara import detect_default_prompt_info, get_lanlan_prompt
     legacy = {k: v for k, v in profile.items() if k not in ("templateId", "defaultPromptVersion")}
-    if not profile["systemPrompt"]:
-        # Classic receivers need the actual base even when fields or a separate preset are also present.
-        legacy["systemPrompt"] = get_lanlan_prompt(lang="en", version=profile["defaultPromptVersion"])
+    selected = profile["defaultPromptVersion"]
+    frame = detect_default_prompt_info(profile["systemPrompt"])
+    if not profile["systemPrompt"] or (frame and frame[0] != selected):
+        # Classic readers have no selector. Preserve the language of a recognized base and leave authored text exact.
+        legacy["systemPrompt"] = get_lanlan_prompt(lang=frame[1] if frame else "en", version=selected)
     return {**legacy, "schemaVersion": 1}
 
 

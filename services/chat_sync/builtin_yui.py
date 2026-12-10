@@ -73,14 +73,15 @@ def portable_default(profile):
 
 def runtime_base_version(profile):
     """An empty frame uses the received selector even when the archive fields are authored."""
-    from config.prompts.prompts_chara import detect_default_prompt_version
-    if profile.get("defaultPromptVersion") and (not profile["systemPrompt"] or portable_default(profile)):
+    frame = detect_default_prompt_info(profile["systemPrompt"])
+    # Notes and an active preset do not change which recognized default the selector requests.
+    if profile.get("defaultPromptVersion") and (not profile["systemPrompt"] or frame or portable_default(profile)):
         return profile["defaultPromptVersion"]
     if (not profile["systemPrompt"] and profile["persona"] is None and profile["fields"]
             and portable_default(profile)):
         # Historical classic projections omitted the v2 frame when the full factory fields were present.
         return "v2"
-    return detect_default_prompt_version(profile["systemPrompt"])
+    return frame[0] if frame else None
 
 
 def _known_slot(name, raw, *, complete_factory=False):

@@ -2402,13 +2402,18 @@ async def test_selector_only_modern_postcard_preserves_native_fields_through_cla
     assert (await adapter.read(UID))["persona"] == overlay
 
 
-async def test_explicit_preset_switch_updates_imported_postcard_reference(config, monkeypatch):
+@pytest.mark.parametrize("initial_base", ["", "en", "ja"])
+async def test_explicit_preset_switch_updates_imported_postcard_reference(config, monkeypatch, initial_base):
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from services.chat_sync.profile_sync import _classic_profile
+    from services.chat_sync.builtin_yui import runtime_base_version
     from main_routers.characters_router import persona
     from tests.unit.test_character_persona_router import _DummyRequest
     from utils.persona_presets import get_persona_prompt_guidance
     adapter = DesktopProfileAdapter(config)
     uid = "e" * 32
-    profile = {**PROFILE, "name": "Postcard", "schemaVersion": 2, "templateId": "builtin:yui", "systemPrompt": "",
+    original_text = get_lanlan_prompt(initial_base, "v1") if initial_base else ""
+    profile = {**PROFILE, "name": "Postcard", "schemaVersion": 2, "templateId": "builtin:yui", "systemPrompt": original_text,
                "defaultPromptVersion": "v1", "fields": [{"key": "Notes", "value": "Keep the blue umbrella."}],
                "persona": {"presetId": "classic_genki", "promptGuidance": get_persona_prompt_guidance("classic_genki", lang="en", version="v1"), "fields": []}}
     async def commit(fn, *args):
@@ -2424,6 +2429,11 @@ async def test_explicit_preset_switch_updates_imported_postcard_reference(config
         assert result["success"]
         sent = await adapter.read(uid)
         assert sent["defaultPromptVersion"] == version and sent["fields"] == profile["fields"]
+        assert sent["systemPrompt"] == original_text
+        classic = _classic_profile(sent)
+        assert classic["systemPrompt"] == get_lanlan_prompt(initial_base or "en", version)
+        assert runtime_base_version(sent) == runtime_base_version(classic) == version
+        assert classic["persona"] == sent["persona"]
 
 
 @pytest.mark.parametrize("shorten", [False, True])
@@ -2660,3 +2670,17 @@ async def test_native_postcard_editor_nickname_then_archive_rename_keeps_recover
     assert export_profile("Postcard", saved)["schemaVersion"] == 2
     saved["Notes"] = "Keep my blue umbrella."
     assert saved["Notes"] in recovery_preview("Postcard", saved)["text"]
+
+@pytest.mark.parametrize("lang", ["en", "es", "ja", "ko", "pt", "ru", "zh", "zh-TW"])
+def test_classic_postcard_preset_projects_recognized_prompt_in_its_own_language(lang):
+    from config.prompts.prompts_chara import detect_default_prompt_info, get_lanlan_prompt
+    from services.chat_sync.profile_sync import _classic_profile
+    for old, new in (("v1", "v2"), ("v2", "v1")):
+        original = get_lanlan_prompt(lang, old)
+        frame = {**PROFILE, "schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": new,
+                 "systemPrompt": original, "fields": [], "persona": {"presetId": "classic_genki", "promptGuidance": "Postcard", "fields": []}}
+        assert detect_default_prompt_info(original) == (old, lang)
+        assert _classic_profile(frame)["systemPrompt"] == get_lanlan_prompt(lang, new)
+        # Already-matched frames and authored additions retain their exact spelling and whitespace.
+        for unchanged in ("\n" + get_lanlan_prompt(lang, new), original + "\nKeep my blue umbrella."):
+            assert _classic_profile({**frame, "systemPrompt": unchanged})["systemPrompt"] == unchanged
