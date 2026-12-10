@@ -217,6 +217,7 @@
             document.title = (window.t ? window.t('cardExport.exportTitle') : '导出角色卡') + ' - Project N.E.K.O.';
             if (titleEl) {
                 titleEl.textContent = window.t ? window.t('cardExport.exportTitle') : '导出角色卡';
+                titleEl.setAttribute('data-i18n', 'cardExport.exportTitle');
             }
             if (exportFullBtn) {
                 exportFullBtn.textContent = window.t ? window.t('cardExport.exportFull', '导出角色卡') : '导出角色卡';
@@ -326,27 +327,6 @@
             const handled = await closeCardMakerPage();
             return handled ? { handled: true } : undefined;
         };
-
-        // 标签页切换
-        document.querySelectorAll('.panel-tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                document.querySelectorAll('.panel-tab').forEach(t => {
-                    t.classList.remove('active');
-                    t.setAttribute('aria-selected', 'false');
-                });
-                document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-                tab.classList.add('active');
-                tab.setAttribute('aria-selected', 'true');
-                const target = document.getElementById(tab.dataset.tab);
-                if (target) target.classList.add('active');
-                activeTab = tab.dataset.tab;
-                updateStickerInteractivity();
-                if (activeTab === 'model-tab') {
-                    selectSticker(null);
-                }
-                refreshLayerPanel();
-            });
-        });
 
         // 贴纸网格
         initStickerGrid();
@@ -1601,6 +1581,7 @@
             if (selectedStickerId != null) {
                 selectSticker(null);
                 refreshLayerPanel();
+                return;
             }
             dragging = true;
             startX = e.clientX;
@@ -2375,32 +2356,6 @@
         if (wv) wv.textContent = s.w + 'px';
         if (hr) hr.value = Math.min(s.h, 2000);
         if (hv) hv.textContent = s.h + 'px';
-    }
-
-    /** 根据当前活动标签页切换贴纸的可交互性 */
-    function updateStickerInteractivity() {
-        const enabled = (activeTab === 'decor-tab');
-        document.querySelectorAll('.sticker-placed').forEach(el => {
-            el.style.pointerEvents = (enabled && !modelLayerSelected) ? 'auto' : 'none';
-        });
-        // 一体化工作台始终支持在画布上直接拖拽构图
-        const preview = $('#card-preview');
-        if (preview) {
-            preview.style.cursor = 'grab';
-        }
-        // 非装饰模式隐藏旋转手柄
-        if (!enabled) {
-            updateRotateHandle(null);
-            updateStickerSelectionFrame(null);
-            modelLayerSelected = false;
-            const area = $('#card-portrait-area');
-            if (area) area.classList.remove('model-focused');
-        } else if (!modelLayerSelected) {
-            const s = getSelectedSticker();
-            updateStickerSelectionFrame(s);
-            updateRotateHandle(s);
-        }
-        updateStickerOverlayOrder();
     }
 
     function isPointerInsideStickerSelectionBox(s, clientX, clientY) {

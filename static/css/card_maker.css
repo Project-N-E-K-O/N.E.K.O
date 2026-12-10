@@ -192,6 +192,7 @@ html.card-maker-embed #model-viewport #pngtuber-container {
   z-index: var(--nk-z-dock);
   width: 184px;
   max-height: min(340px, calc(100% - 32px));
+  padding: 0;
   display: none;
   flex-direction: column;
   overflow: hidden;

@@ -476,6 +476,16 @@ def test_card_maker_forbids_panel_backdrop_filter_black_scrims_and_keeps_header_
     assert runtime["h"] >= 58, runtime
     assert runtime["panelBlur"] == "none", runtime
     assert runtime["layersBlur"] == "none", runtime
+    # Close button uses window_controls.css pseudo-element X only (no duplicate inner <svg>),
+    # and #layer-panel clears .nk-card padding so dividers sit flush at 184px width.
+    assert page.locator("#back-btn svg").count() == 0
+    layer_pad = page.evaluate(
+        """() => {
+            const cs = getComputedStyle(document.getElementById('layer-panel'));
+            return { top: cs.paddingTop, left: cs.paddingLeft };
+        }"""
+    )
+    assert layer_pad == {"top": "0px", "left": "0px"}, layer_pad
 
 
 @pytest.mark.frontend

@@ -588,16 +588,20 @@ def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
     return match.group(1) if match else None
 
 
-def test_card_maker_dark_active_panel_tab_text_stays_readable():
+def test_card_maker_unified_workbench_and_dark_selected_contrast():
     template = CARD_MAKER_TEMPLATE.read_text(encoding="utf-8")
     styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
     neko_ui = (PROJECT_ROOT / "static" / "css" / "neko-ui.css").read_text(encoding="utf-8")
 
-    # 双页签已合体为一体化工作台（贴纸库直出 + 构图调整折叠收纳），点亮控件由 --nk-lit / --nk-on-lit 托管日夜对比度，
+    # 双页签已合体为一体化工作台（贴纸库直出 + 构图调整折叠收纳），选中态与点亮控件由 --nk-* 语义令牌托管日夜对比度，
     # 不再在页面 CSS 中写 [data-theme="dark"] 颜色覆写。
     assert 'id="panel-tabs"' not in template
     assert 'id="composition-disclosure"' in template
     assert '[data-theme="dark"]' not in styles
+    assert ".lock-ratio-btn.active {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-primary-ink-base);" in styles
+    assert ".layer-item.selected {\n  background: var(--nk-primary-soft);" in styles
+    assert "color: var(--nk-ink);" in styles
 
     dark_block = neko_ui.split('[data-theme="dark"] {', 1)[1].split('\n}\n', 1)[0]
     lit_a = _css_hex(dark_block, r"--nk-lit-a", "neko-ui dark --nk-lit-a")
