@@ -35,7 +35,15 @@ body.nk-standalone-page.avatar-tool-editor-page {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+}
+
+.avatar-tool-editor-header .avatar-tool-editor-title-text {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .avatar-tool-editor-header .neko-window-controls {

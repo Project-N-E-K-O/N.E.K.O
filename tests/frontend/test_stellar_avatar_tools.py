@@ -686,27 +686,33 @@ def test_avatar_tool_editor_narrow_viewport_stacks_without_overflow(page: Page) 
 
 @pytest.mark.frontend
 def test_standalone_editor_narrow_long_title_preserves_window_controls(page: Page) -> None:
-    """Long localized titles at 320px width must ellipsize instead of clipping window controls."""
+    """Long localized titles at 320px width must ellipsize in a block child without clipping window controls."""
     _mount_editor_page(page, mode="edit", theme="light", viewport=(320, 720))
     metrics = page.evaluate(
         """() => {
-            const title = document.querySelector('.avatar-tool-editor-header .nk-page-header__title');
+            const titleText = document.querySelector('.avatar-tool-editor-header .avatar-tool-editor-title-text');
             const controls = document.querySelector('.avatar-tool-editor-header .neko-window-controls');
             const summary = document.querySelector('.avatar-tool-privacy-summary');
-            title.textContent = 'Редактор пользовательских интерактивных предметов';
-            const titleCs = getComputedStyle(title);
+            titleText.textContent = 'Редактор пользовательских интерактивных предметов';
+            const textCs = getComputedStyle(titleText);
             const controlsRect = controls.getBoundingClientRect();
             return {
-                textOverflow: titleCs.textOverflow,
-                overflow: titleCs.overflow,
+                display: textCs.display,
+                textOverflow: textCs.textOverflow,
+                overflow: textCs.overflow,
+                whiteSpace: textCs.whiteSpace,
+                isTruncated: titleText.scrollWidth > titleText.clientWidth,
                 controlsRight: Math.round(controlsRect.right),
                 viewportWidth: window.innerWidth,
                 summaryTabIndex: summary ? summary.tabIndex : -1,
             };
         }"""
     )
+    assert metrics["display"] == "block", metrics
     assert metrics["textOverflow"] == "ellipsis", metrics
     assert metrics["overflow"] == "hidden", metrics
+    assert metrics["whiteSpace"] == "nowrap", metrics
+    assert metrics["isTruncated"] is True, metrics
     assert metrics["controlsRight"] <= metrics["viewportWidth"] + 1, metrics
     assert metrics["summaryTabIndex"] == 0, metrics
 
