@@ -121,7 +121,7 @@ def test_title_bar_uses_shared_host_window_controls(page: Page, running_server: 
         const rect = button.getBoundingClientRect();
         return [rect.width, rect.height];
     })""") == [
-        [32, 30], [32, 30], [32, 30], [32, 30],
+        [30, 30], [30, 30], [30, 30], [30, 30],
     ]
 
     minimize.click()

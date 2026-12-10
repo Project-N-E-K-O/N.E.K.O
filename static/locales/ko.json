@@ -8474,8 +8474,8 @@
         "fullySynced": "현재 대기열이 비었으며 검증된 클라우드 수신 확인이 있습니다.",
         "awaitingEnable": "이 기기의 업로드를 시작하려면 명시적으로 활성화하세요.",
         "informationTitle": "업로드 데이터 안내",
-        "informationData": "먼저 말을 거는 추천의 표시, 확인/건너뛰기 등의 반응과 재생 상태/시간, 추천 콘텐츠 정보, 시각 및 관련 설정을 업로드합니다. 기록은 커뮤니티 계정 및 기기와 연결됩니다.",
-        "informationExcluded": "이 피드백 경로는 전체 채팅 기록, 녹음 파일 또는 스크린샷을 업로드하지 않습니다.",
+        "informationData": "추천 반응, 재생 피드백 및 관련 설정 변경 사항을 업로드하며 계정 및 기기와 연결됩니다.",
+        "informationExcluded": "채팅 기록, 녹음 파일 또는 스크린샷은 업로드하지 않습니다.",
         "informationNote": "“확인”은 안내만 닫으며 업로드 설정을 변경하지 않습니다.",
         "informationClose": "확인"
     },
@@ -8524,6 +8524,32 @@
     "previewRequested": "미리 보기를 요청했습니다. 모델 표시를 확인한 후 기존 저장 버튼으로 적용하세요.",
     "stateUnavailable": "모델 설치 상태를 확인할 수 없습니다. 나중에 다시 시도하세요."
   },
+    "terminalControl": {
+        "lockedHint": "음성 버튼이나 채팅창에서 제어권을 가져올 수 있습니다",
+        "clickAgainToRequest": "다른 단말이 제어 중입니다. 한 번 더 클릭하면 제어권을 가져옵니다",
+        "childWindowRefused": "저장하지 않은 변경 사항이나 진행 중인 작업이 있는 창이 있습니다. 처리한 뒤 전환할 수 있습니다",
+        "requestControl": "제어권 가져오기",
+        "queued": "대기 중: 상대가 이번 턴을 마치면 넘겨받습니다",
+        "confirming": "상대의 확인을 기다리는 중 (상대에게 저장되지 않은 변경 사항이 있어 상대가 처리해야 전환됩니다)",
+        "cancelQueue": "대기 취소",
+        "takeNow": "지금 가져오기",
+        "hideCard": "닫기",
+        "deniedBusy": "상대 단말에서 작업이 진행 중이라 지금은 전환할 수 없습니다",
+        "deniedDeclined": "상대가 전환을 거절했습니다",
+        "deniedTheater": "상대가 소극장 진행 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedGame": "상대가 미니게임 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedVisit": "상대가 방문 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedAnotherRequest": "다른 단말이 이미 요청 중입니다. 잠시 후 다시 시도하세요",
+        "handoverPending": "다른 단말이 기다리고 있습니다. 이번 턴이 끝나면 제어권을 넘깁니다",
+        "handoverBlocked": "곧 다른 단말로 넘어갑니다",
+        "becameReadonly": "제어권이 다른 단말에 있습니다. 이 단말은 보기 전용입니다",
+        "gainedControl": "제어권을 가져왔습니다",
+        "unsavedPrompt": "다른 단말이 제어권을 요청했습니다. 저장하지 않은 설정이 있습니다. 저장하고 전환할까요?",
+        "unsavedTitle": "단말 전환",
+        "save": "저장하고 전환",
+        "dontSave": "지금은 전환 안 함",
+        "saveFailed": "저장이 완료되지 않아 전환하지 않습니다"
+    },
     "avatarMenu": {
         "volume": {
             "mute": "음소거",

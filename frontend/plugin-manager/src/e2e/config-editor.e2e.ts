@@ -110,6 +110,14 @@ async function stubConfigEditor(page: Page, modelCount = 0, bindingsReady = Prom
       },
     })
   )
+  await page.route('**/plugin/*/config/application-state', (route) =>
+    route.fulfill({
+      json: {
+        plugin_id: PLUGIN_ID,
+        config_state: 'matched',
+      },
+    })
+  )
 }
 
 async function openConfigEditor(page: Page, modelCount = 0) {
@@ -291,6 +299,42 @@ async function expectReachable(control: Locator) {
     .toBe(true)
 }
 
+// Wait for responsive sidebar transitions (e.g. crossing the 640px/760px
+// breakpoints) and the subsequent ResizeObserver + rAF layout measurement.
+// Crossing 640px toggles `.app-sidebar--collapsed` asynchronously via
+// matchMedia + Vue before the CSS width transition starts, so waiting for
+// frames before checking getAnimations() ensures a newly triggered transition
+// is never missed.
+async function waitForResponsiveLayout(page: Page) {
+  await page.evaluate(async () => {
+    const nextFrame = () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const sidebar = document.querySelector<HTMLElement>('.app-sidebar')
+    const finiteAnimations = () =>
+      (sidebar?.getAnimations() ?? []).filter(
+        (animation) => animation.effect?.getComputedTiming().iterations !== Infinity
+      )
+    let previousWidth = sidebar?.getBoundingClientRect().width ?? -1
+    for (let pass = 0; pass < 10; pass++) {
+      await nextFrame()
+      await nextFrame()
+      const animations = finiteAnimations()
+      if (animations.length) {
+        await Promise.allSettled(animations.map((animation) => animation.finished))
+        previousWidth = sidebar?.getBoundingClientRect().width ?? -1
+        continue
+      }
+      const width = sidebar?.getBoundingClientRect().width ?? -1
+      if (pass >= 1 && Math.abs(width - previousWidth) < 0.5) {
+        break
+      }
+      previousWidth = width
+    }
+    await nextFrame()
+    await nextFrame()
+  })
+}
+
 for (const modelCount of [0, 1, 6]) {
   test(`configuration controls remain reachable with ${modelCount} model requirements`, async ({
     page,
@@ -309,17 +353,7 @@ for (const modelCount of [0, 1, 6]) {
       { width: 1440, height: 1000 },
     ]) {
       await page.setViewportSize(size)
-      // Wait for responsive sidebar transitions (e.g. crossing 760px), then give
-      // ResizeObserver and its queued measurement two painting frames.
-      await page.evaluate(async () => {
-        const sidebar = document.querySelector('.app-sidebar')
-        if (sidebar) {
-          await Promise.allSettled(sidebar.getAnimations().map((animation) => animation.finished))
-        }
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-        )
-      })
+      await waitForResponsiveLayout(page)
       await field.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }))
       await expectReachable(field)
       await expect
@@ -412,14 +446,6 @@ test('keeps the scrolled save footer reachable while a responsive sidebar transi
 
   // Once the sidebar width transition finishes and fires ResizeObserver, the layout
   // must not yank scroll back up to the off-screen focused field.
-  await page.evaluate(async () => {
-    const sidebar = document.querySelector('.app-sidebar')
-    if (sidebar) {
-      await Promise.allSettled(sidebar.getAnimations().map((animation) => animation.finished))
-    }
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    )
-  })
+  await waitForResponsiveLayout(page)
   await expectReachable(save)
 })
