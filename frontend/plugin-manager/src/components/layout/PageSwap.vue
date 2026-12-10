@@ -22,6 +22,7 @@
  * --console-ease-enter (variables.css). Written down in redesign-lessons.md 八 and pr-pitfalls.md.
  */
 import { motionSuppressed, pinInScrollport } from '@/motion/runtime'
+import { mainBackToTop } from './tabScroll'
 
 const PAGE_SWAP = { out: 0.28, gap: 0.1, gapMin: 34, in: 0.5, faint: 0.01, settleFrame: 34, settleWait: 700 }
 
@@ -55,6 +56,8 @@ function leave(element: Element, done: () => void) {
   // Only the last page chosen comes in: one still on its way out goes at once.
   dropLeaving()
   if (motionSuppressed()) {
+    // Swapped at once: the next page starts at the top all the same (the pin below would do it).
+    mainBackToTop(page)
     done()
     return
   }

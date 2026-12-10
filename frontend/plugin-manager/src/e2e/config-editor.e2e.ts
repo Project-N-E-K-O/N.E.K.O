@@ -142,6 +142,33 @@ test('keeps every keystroke of a negative decimal number', async ({ page }) => {
   await expect(page.locator('.config-footer .status-dot.dirty')).toBeVisible()
 })
 
+test('the configuration view keeps every sidebar entry inside the narrow rail it asks for', async ({ page }) => {
+  // Between 641 and 760px the configuration view narrows the sidebar to a rail on its own (the sidebar
+  // itself collapses only at 640px): the entries and the developer center at its foot show icons only.
+  await page.setViewportSize({ width: 700, height: 700 })
+  await openConfigEditor(page)
+  await expect(page.locator('.sidebar')).not.toHaveClass(/sidebar--collapsed/)
+  await waitForResponsiveLayout(page)
+  const rail = await page.evaluate(() => {
+    const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+    const middle = sidebar.left + sidebar.width / 2
+    // Each icon sits in the middle of the rail, inside its own button (squeezed, it is pushed aside).
+    const offCentre = [...document.querySelectorAll('.sidebar :is(.nav-item__icon, .nav-dev__icon)')].flatMap((icon) => {
+      const box = icon.getBoundingClientRect()
+      const own = icon.parentElement!.getBoundingClientRect()
+      const ok = box.width > 0 && Math.abs(box.left + box.width / 2 - middle) <= 1
+        && box.left >= own.left - 0.5 && box.right <= own.right + 0.5
+      return ok ? [] : [`${icon.parentElement!.getAttribute('data-section')}: icon ${Math.round(box.left)}-${Math.round(box.right)} in ${Math.round(own.left)}-${Math.round(own.right)}`]
+    })
+    const shownLabels = [...document.querySelectorAll('.sidebar :is(.nav-item__label, .nav-dev__label)')]
+      .filter((label) => label.getBoundingClientRect().width > 1).length
+    return { width: Math.round(sidebar.width), offCentre, shownLabels }
+  })
+  expect(rail).toEqual({ width: 64, offCentre: [], shownLabels: 0 })
+  // The names stay with the buttons for screen readers and on hover.
+  await expect(page.locator('.sidebar .nav-dev')).toHaveAccessibleName('开发者中心')
+})
+
 test('normalises an unfinished number when the field loses focus', async ({ page }) => {
   const field = await openConfigEditor(page)
 

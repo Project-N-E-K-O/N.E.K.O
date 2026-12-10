@@ -82,10 +82,13 @@ const shown = (name: string) => {
   return !embedded.value || !RUNTIME_TABS.includes(name)
 }
 // The open tab is part of the address, so a link can point at one of them. Under a head it is the
-// one the head was made for, also while it fades out after another entry was chosen.
+// head's current tab while that is one of this page's; once the head moved on to a tab of another page
+// (MCP tools, the rules), this page is on its way out: it keeps showing the tab it was opened on.
+const ownTab = place?.value.tab ?? null
 const tab = computed({
   get: () => {
-    const chosen = embedded.value ? place?.value.tab : route.query.tab
+    const headTab = place?.value.tab
+    const chosen = embedded.value ? (TABS.includes(String(headTab)) ? headTab : ownTab) : route.query.tab
     return TABS.includes(String(chosen)) ? String(chosen) : 'runtime'
   },
   set: (name: string) => void router.replace({ query: { ...route.query, tab: name === 'runtime' ? undefined : name } }),
