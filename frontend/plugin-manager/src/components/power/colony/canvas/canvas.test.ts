@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   BASE_PX, FLOOR_PX, LEAD_K, MAX_PX, MEMBER_R, MIN_PX, PAD_R, arrange, buildClusters, dist, hexCells, memberOrder, newMemory, placeBubble, placeMembers, settleManual, squeeze,
-  toPx, toWorld,
+  toPx, toWorld, workOut,
 } from './arrange'
-import type { Body, Group, Mood } from './arrange'
+import type { Body, Group, Memory, Mood } from './arrange'
 import { FEEL } from './feel'
 import { gapBetween, gatherAt, sayWeights, snapShift } from './drag'
 import { narrate } from './narrate'
@@ -276,6 +276,121 @@ describe('many groups on one canvas', () => {
       // The body of each familiar (as hit tests take it) is not under the bubble.
       const covers = c.x + c.size * 0.36 > spot.x && c.x - c.size * 0.36 < spot.x + 278 && c.y + c.size * 0.3 > spot.y && c.y - c.size * 0.32 < spot.y + 150
       expect(covers, c.id).toBe(false)
+    }
+  })
+})
+
+describe('carried on from one layout to the next', () => {
+  /** Projects of one to five, some busy, some idle, some asleep, with names short and long. */
+  const some = (n: number, seed = 0) => Array.from({ length: n }, (_, i) => ({
+    ...team(`p${i}`, 1 + (((i + seed) * 7 + 3) % 5), (['busy', 'idle', 'sleeping'] as Mood[])[(i + seed) % 3]), tag: { w: 60 + (((i + seed) * 37) % 90), h: 26 },
+  }))
+  const step = (groups: Group[], memory: Memory, W = 1040, room = 626) => workOut({ groups, W, room, ask: null }, memory)
+  const spots = (L: ReturnType<typeof arrange>) => new Map(L.cats.map(c => [c.id, c]))
+  /** How far, in familiars, those in both moved (not counting the group `but`). */
+  const moved = (a: ReturnType<typeof arrange>, b: ReturnType<typeof arrange>, but = '') => {
+    const now = spots(b)
+    return Math.max(...a.cats.filter(c => c.group !== but && now.has(c.id)).map(c => Math.hypot(now.get(c.id)!.x - c.x, now.get(c.id)!.y - c.y))) / a.s
+  }
+  const sound = (L: ReturnType<typeof arrange>) => {
+    for (let i = 0; i < L.clusters.length; i += 1) for (let j = i + 1; j < L.clusters.length; j += 1) {
+      expect(squeeze(L.clusters[i]!, L.clusters[j]!)?.worst ?? 0, `${L.clusters[i]!.key} on ${L.clusters[j]!.key}`).toBeLessThan(1e-3)
+    }
+    for (const c of L.cats) {
+      expect(c.x - c.size / 2, c.id).toBeGreaterThanOrEqual(0)
+      expect(c.x + c.size / 2, c.id).toBeLessThanOrEqual(L.W)
+      expect(c.y - c.size * 0.6, c.id).toBeGreaterThanOrEqual(0)
+      expect(c.y + c.size * 0.4, c.id).toBeLessThanOrEqual(L.H)
+    }
+  }
+
+  it('leaves everyone where they are when nothing changed, or only how someone stands', () => {
+    for (const n of [2, 4, 5, 6, 8, 12]) for (const seed of [0, 1, 2, 3]) for (const [W, room] of [[1040, 626], [800, 460]] as const) {
+      const memory = newMemory()
+      const groups = some(n, seed)
+      const L = step(groups, memory, W, room)
+      expect(moved(L, step(groups, memory, W, room)), `${n} projects at ${W}, the same again`).toBeLessThan(0.01)
+      const waits = groups.map((g, i) => (i === 1 ? { ...g, bodies: g.bodies.map(b => ({ ...b, mood: 'waiting' as Mood })) } : g))
+      const M = step(waits, memory, W, room)
+      expect(moved(L, M), `${n} projects at ${W}, one waits for the user`).toBeLessThan(0.01)
+      expect(M.H).toBe(L.H)
+    }
+  })
+
+  it('makes room for one that joins a group: the others give way a little, crowd nobody and stay on the canvas', () => {
+    for (const n of [4, 8, 12]) {
+      const memory = newMemory()
+      const groups = some(n)
+      let L = step(groups, memory)
+      for (let i = 0; i < n; i += 1) {
+        groups[i] = { ...groups[i]!, bodies: [...groups[i]!.bodies, body(`p${i}-new`, { parent: `p${i}-0` })] }
+        const M = step(groups, memory)
+        expect(moved(L, M, `p${i}`), `${n} projects, one joins the ${i}th`).toBeLessThan(2)
+        sound(M)
+        L = M
+      }
+    }
+  })
+
+  it('finds a new group a place of its own, and grows the canvas rather than draw them too small', () => {
+    const memory = newMemory()
+    const groups = some(5)
+    let L = step(groups, memory, 800, 460)
+    for (let n = 5; n < 14; n += 1) {
+      groups.push(team(`more${n}`, 2 + (n % 3)))
+      L = step(groups, memory, 800, 460)
+      sound(L)
+      expect(L.s, `${n + 1} projects`).toBeGreaterThan(MIN_PX - 1)
+    }
+    expect(L.H).toBeGreaterThan(460)
+    // Most of them gone again: the canvas is no higher than it has to be.
+    const few = step(groups.slice(0, 3), memory, 800, 460)
+    sound(few)
+    expect(few.H).toBe(460)
+    expect(few.s).toBeGreaterThan(L.s)
+  })
+
+  it('is laid out anew rather than drawn too small where a group outgrew a narrow canvas', () => {
+    for (const seed of [0, 1]) {
+      const memory = newMemory()
+      const groups = some(6, seed)
+      let before = step(groups, memory, 640, 460).s
+      for (let round = 0; round < 2; round += 1) for (let i = 0; i < groups.length; i += 1) {
+        groups[i] = { ...groups[i]!, bodies: [...groups[i]!.bodies, body(`p${i}-new${round}`, { parent: `p${i}-0` })] }
+        const slots = { ...memory.slots }
+        const L = step(groups, memory, 640, 460)
+        sound(L)
+        // Where they were at 72 and would be laid out afresh (each group's members standing as they do), they still are.
+        const afresh = step(groups, { ...newMemory(), slots }, 640, 460).s
+        if (Math.min(before, afresh) > MIN_PX - 0.5) expect(L.s, `seed ${seed}, round ${round}, group ${i}`).toBeGreaterThan(MIN_PX - 0.5)
+        before = L.s
+      }
+    }
+  })
+
+  it('is laid out anew in a canvas of quite another shape, and not while the window changes a little', () => {
+    const wide = (L: ReturnType<typeof arrange>) => {
+      const ys = L.cats.map(c => c.y), xs = L.cats.map(c => c.x)
+      return (Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys))
+    }
+    const memory = newMemory()
+    const groups = some(8)
+    const tall = step(groups, memory, 560, 900)
+    sound(tall)
+    expect(wide(tall)).toBeLessThan(1)
+    const slots = { ...memory.slots }
+    const L = step(groups, memory, 1200, 626)
+    sound(L)
+    // As if first shown there.
+    expect(moved(L, step(groups, { ...newMemory(), slots }, 1200, 626))).toBeLessThan(0.01)
+    expect(wide(L)).toBeGreaterThan(1.2)
+    expect(L.H).toBe(626)
+    // A little narrower, step by step, as where the window's edge is dragged: nobody changes places.
+    let last = L
+    for (const W of [1180, 1160, 1140, 1120]) {
+      const M = step(groups, memory, W, 626)
+      expect(moved(last, M), `${W} wide`).toBeLessThan(0.3)
+      last = M
     }
   })
 })

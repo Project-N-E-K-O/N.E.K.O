@@ -100,8 +100,8 @@ import { useI18n } from 'vue-i18n'
 import type { GivenAnswer } from '../ask'
 import FamiliarAvatar from './FamiliarAvatar.vue'
 import ColonyAsk from './ColonyAsk.vue'
-import { BASE_PX, MIN_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld } from './canvas/arrange'
-import type { ArrangeInput, Group, Layout, Memory, Pt } from './canvas/arrange'
+import { BASE_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld, workOut } from './canvas/arrange'
+import type { ArrangeInput, Group, Memory, Pt } from './canvas/arrange'
 import type { CatFacts, ColonyEngine, EngineHost, Scene } from './canvas/engine'
 import { catTransform, hangTransform, stillPads, tagTransform } from './canvas/paint'
 import { fromPercent, movedPlace, placeKey, toPercent } from './canvas/persist'
@@ -310,23 +310,6 @@ function factsFor(): Map<string, CatFacts> {
   return facts
 }
 
-/**
- * The worked-out layout at the canvas's height. Where the familiars would be drawn smaller than
- * MIN_PX (a narrow window), the canvas grows, up to four times as high, the colony is laid out
- * higher, and the canvas is then drawn only as high as the colony needs (it starts at the top, not
- * in the middle of an empty field); the page scrolls.
- */
-function workedOut(groups: Group[], W: number, ask: ArrangeInput['ask']): Layout {
-  let H = roomHeight
-  let L = arrange({ groups, W, H, ask }, memory)
-  for (let pass = 0; pass < 4 && L.s < MIN_PX - 0.5 && H < roomHeight * 4; pass += 1) {
-    H = Math.min(Math.round(H * Math.max(1.25, (MIN_PX / L.s) ** 2)), roomHeight * 4)
-    L = arrange({ groups, W, H, ask }, memory)
-  }
-  if (H > roomHeight) L = arrange({ groups, W, H, ask, shrinkTo: roomHeight }, memory)
-  return L
-}
-
 /** Where the user put the groups before, from the host: taken once the colony is laid out the worked-out way first. */
 /**
  * Where the user put the groups before, from the host. Before anything was moved here: taken at once. Read late
@@ -356,7 +339,7 @@ function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']): Arra
   }
   const saved = groups.map(g => [g, places.value[placeKey(g.key)]] as const).filter(([, at]) => !!at)
   if (!saved.length) return late
-  const L0 = workedOut(groups, W, ask)
+  const L0 = workOut({ groups, W, room: roomHeight, ask }, memory)
   memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: L0.H }
   for (const [group, at] of saved) {
     if (inHand.has(group.key)) { adoptLater.add(group.key); continue }
@@ -388,7 +371,7 @@ function relayout() {
   const manualH = () => Math.max(roomHeight, memory.manual?.h ?? roomHeight)
   // Groups in the user's hand stay where they are while the others make room (a drag adds to where it began).
   const pinned = engine?.inHand()
-  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workedOut(groups, W, ask)
+  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workOut({ groups, W, room: roomHeight, ask }, memory)
   // Places read late: where the host keeps them on the canvas as it is drawn now (its scale and height), laid out
   // again (twice, as giving way may move them). The scale stays: worked out anew, it would move the groups the user
   // put somewhere on the canvas (and have them sent again); one that does not fit at it is kept inside by the edges.
