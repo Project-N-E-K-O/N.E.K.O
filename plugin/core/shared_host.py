@@ -66,6 +66,7 @@ _perf_counter = time.perf_counter
 _WORKER_START_TIMEOUT_SECONDS = 25.0
 _WORKER_CONTROL_TIMEOUT_SECONDS = 15.0
 _CRASH_RECENT_LOAD_WINDOW_SECONDS = 15.0
+_EXITED_WORKER_CLEANUP_RETRY_DELAYS_S: tuple[float, ...] = (0.05, 0.2, 0.5)
 
 MigrationHandler = Callable[..., Awaitable[None]]
 
@@ -879,12 +880,11 @@ class SharedPluginHost(PluginHostBase):
             and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
         ):
             pool.detach_tenant(self.plugin_id, expected_host=self)
-            cleanup_idle = getattr(pool, "cleanup_exited_worker_if_idle", None)
-            if callable(cleanup_idle):
-                await cleanup_idle(
+            schedule_cleanup = getattr(pool, "schedule_exited_worker_cleanup", None)
+            if callable(schedule_cleanup):
+                schedule_cleanup(
                     expected_proc=self._remote_unload_proc,
                     expected_gen=self._loaded_worker_gen,
-                    timeout=timeout,
                 )
             return (
                 {
@@ -1524,6 +1524,7 @@ class SharedWorkerPool:
         self._unloads_drained_loop: asyncio.AbstractEventLoop | None = None
         self._tainted_worker_gen: int | None = None
         self._idle_cleanup_scheduled: bool = False
+        self._exited_cleanup_targets: set[tuple[int | None, int]] = set()
         self._last_known_policy: PoolPolicy | None = None
 
         self._process: Any = None
@@ -3447,6 +3448,7 @@ class SharedWorkerPool:
         self.clear_cold_start_deadline(host.plugin_id)
         stale_target_exited = False
         stale_target_alive = False
+        exited_cleanup_target: tuple[Any, int | None] | None = None
         unload_worker_gen = 0
         unload_proc: Any = None
         should_send_unload = False
@@ -3481,9 +3483,7 @@ class SharedWorkerPool:
                             not self._tenants and not self._pending_admissions
                         )
                     if no_tenants_exited:
-                        await self._stop_worker_locked(
-                            timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT)
-                        )
+                        exited_cleanup_target = (target_proc, target_gen)
             elif (
                 (target_gen is not None and target_gen != self._worker_gen)
                 or (target_proc is not None and target_proc is not self._process)
@@ -3512,6 +3512,11 @@ class SharedWorkerPool:
                     self._mark_unload_started()
 
         if stale_target_exited:
+            if exited_cleanup_target is not None:
+                self.schedule_exited_worker_cleanup(
+                    expected_proc=exited_cleanup_target[0],
+                    expected_gen=exited_cleanup_target[1],
+                )
             return {
                 "success": True,
                 "data": {
@@ -3794,14 +3799,18 @@ class SharedWorkerPool:
                 if self._tenants.get(plugin_id) is expected_host:
                     self._tenants.pop(plugin_id, None)
 
-    async def cleanup_exited_worker_if_idle(
+    def schedule_exited_worker_cleanup(
         self,
         *,
         expected_proc: Any,
         expected_gen: int | None = None,
-        timeout: float = PROCESS_SHUTDOWN_TIMEOUT,
     ) -> None:
-        """Close control transport and clear exited worker if pool is empty and still on ``expected_proc``."""
+        """Schedule a pool-tracked background task to close control transport for an exited idle worker.
+
+        Keeps tenant exit confirmation non-blocking while performing bounded retries
+        if closing the control transport returns ``False``. Every attempt re-checks
+        worker generation and pool membership so a replacement worker is never touched.
+        """
         if expected_proc is None or not self._is_process_exited(expected_proc):
             return
         with self._tenants_lock:
@@ -3809,43 +3818,74 @@ class SharedWorkerPool:
                 return
         if self._process is not expected_proc and self._control_transport is None:
             return
-        await self._run_on_owner_loop(
-            lambda: self._cleanup_exited_worker_if_idle_on_owner_loop(
-                expected_proc=expected_proc,
-                expected_gen=expected_gen,
-                timeout=timeout,
-            )
-        )
 
-    async def _cleanup_exited_worker_if_idle_on_owner_loop(
-        self,
-        *,
-        expected_proc: Any,
-        expected_gen: int | None = None,
-        timeout: float = PROCESS_SHUTDOWN_TIMEOUT,
-    ) -> None:
-        async with self._get_lock():
+        target_key = (expected_gen, id(expected_proc))
+
+        def _is_target_eligible_locked() -> bool:
+            with self._tenants_lock:
+                if self._tenants or self._pending_admissions:
+                    return False
+            if self._active_unloads != 0 or self._starting_worker:
+                return False
+            if expected_gen is not None and self._worker_gen != expected_gen:
+                return False
+            if self._process is expected_proc:
+                return self._is_process_exited(expected_proc)
+            return self._process is None and self._control_transport is not None
+
+        async def _cleanup_exited_worker_bg() -> None:
+            retry_delays = (0.0, *_EXITED_WORKER_CLEANUP_RETRY_DELAYS_S)
+            for delay in retry_delays:
+                if delay > 0.0:
+                    await asyncio.sleep(delay)
+                async with self._get_lock():
+                    if not _is_target_eligible_locked():
+                        return
+                    closed = await self._stop_worker_locked(timeout=2.0)
+                    if closed or (self._process is None and self._control_transport is None):
+                        return
+
+        def _spawn() -> None:
             with self._tenants_lock:
                 if self._tenants or self._pending_admissions:
                     return
-            same_worker = (
-                (
-                    self._process is expected_proc
-                    or (
-                        self._process is None
-                        and self._control_transport is not None
-                    )
+            with self._background_tasks_lock:
+                if target_key in self._exited_cleanup_targets:
+                    return
+                self._exited_cleanup_targets.add(target_key)
+
+            async def _runner() -> None:
+                try:
+                    await _cleanup_exited_worker_bg()
+                finally:
+                    with self._background_tasks_lock:
+                        self._exited_cleanup_targets.discard(target_key)
+
+            try:
+                self._spawn_background_task(
+                    _runner(),
+                    name=f"shared-exited-cleanup:{self.pool_id}",
                 )
-                and (expected_gen is None or expected_gen == self._worker_gen)
-            )
-            if (
-                self._active_unloads == 0
-                and same_worker
-                and self._is_process_exited(expected_proc)
-            ):
-                await self._stop_worker_locked(
-                    timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT)
-                )
+            except Exception:
+                with self._background_tasks_lock:
+                    self._exited_cleanup_targets.discard(target_key)
+
+        owner = self._owner_loop
+        try:
+            cur_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        if owner is not None and not owner.is_closed() and owner.is_running():
+            if cur_loop is owner:
+                _spawn()
+            else:
+                try:
+                    owner.call_soon_threadsafe(_spawn)
+                except RuntimeError:
+                    if cur_loop is not None:
+                        _spawn()
+        elif cur_loop is not None:
+            _spawn()
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
         return await self._run_on_owner_loop(
