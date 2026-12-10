@@ -1856,6 +1856,8 @@
             upgradeTimer = 0;
             document.removeEventListener('keydown', onKey);
             window.removeEventListener('resize', onResize);
+            window.removeEventListener('neko-theme-changed', onThemeChange);
+            window.removeEventListener('neko-palette-changed', onThemeChange);
             overlay.remove();
             if (typeof options.onClose === 'function') options.onClose();
         }
@@ -1871,6 +1873,15 @@
             if (sizeCanvases()) paint(true);
         };
         window.addEventListener('resize', onResize);
+
+        const onThemeChange = () => {
+            if (disposed) return;
+            drawStrip();
+            if (drawer.classList.contains('is-open')) drawLibraryPreview();
+            drawStage(true);
+        };
+        window.addEventListener('neko-theme-changed', onThemeChange);
+        window.addEventListener('neko-palette-changed', onThemeChange);
 
         const onKey = (event) => {
             if (event.key !== 'Escape') return;
@@ -2000,6 +2011,8 @@
                 disposed = true;
                 thumbWatcher?.disconnect();
                 window.removeEventListener('resize', onResize);
+                window.removeEventListener('neko-theme-changed', onThemeChange);
+                window.removeEventListener('neko-palette-changed', onThemeChange);
                 if (upgradeTimer) window.clearTimeout(upgradeTimer);
                 if (playTimer) cancelAnimationFrame(playTimer);
                 playTimer = 0;

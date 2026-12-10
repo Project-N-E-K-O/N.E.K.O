@@ -28,15 +28,20 @@ TEMPLATES = jinja2.Environment(
 BASE_ORIGIN = "http://127.0.0.1:48911"
 
 MOCK_BUILTINS = {
-    "templates": [
+    "success": True,
+    "packages": [
         {
             "id": "builtin:yui",
-            "key": "builtin:yui",
-            "name": "YUI 内置模板",
-            "builtIn": True,
-            "size": 1245184,
+            "format": "neko-emote-template",
+            "source": {"builtIn": True, "kind": "builtin"},
+            "model": {"id": "builtin:yui", "displayName": "YUI Built-in"},
+            "counts": {"animations": 0, "scenes": 0, "skinGroups": 0, "activeSkins": 0},
+            "capabilities": {"spineRender": False, "staticPngExport": False, "animatedExport": False},
+            "catalogs": {"animations": [], "skinGroups": [], "slots": []},
+            "character": {"skins": [], "slots": []},
+            "scenes": [],
         }
-    ]
+    ],
 }
 
 
@@ -94,6 +99,7 @@ def _mount_emote_maker(
     theme: str = "light",
     palette: str | None = None,
     viewport: dict[str, int] | None = None,
+    with_builtins: bool = False,
 ) -> None:
     page.set_viewport_size(viewport or {"width": 1280, "height": 820})
 
@@ -107,7 +113,8 @@ def _mount_emote_maker(
             _serve_static(route, path)
             return
         if path == "/api/emote-maker/builtins":
-            route.fulfill(status=200, body=json.dumps(MOCK_BUILTINS), content_type="application/json")
+            payload = MOCK_BUILTINS if with_builtins else {"success": True, "packages": []}
+            route.fulfill(status=200, body=json.dumps(payload), content_type="application/json")
             return
         if path.startswith("/api/emote-maker/library"):
             route.fulfill(status=200, body=json.dumps({"templates": [], "entries": []}), content_type="application/json")
@@ -344,6 +351,8 @@ def test_emote_maker_redesigned_studio_layout_chips_and_license_dialog(page: Pag
             if (status) status.hidden = true;
             const emptyInsp = document.getElementById('inspector-empty-state');
             if (emptyInsp) emptyInsp.hidden = true;
+            const dock = document.querySelector('.animation-dock');
+            if (dock) dock.hidden = false;
             const list = document.getElementById('animation-list');
             if (list && !list.querySelector('.animation-card')) {
                 list.innerHTML = '';
@@ -381,6 +390,8 @@ def test_emote_maker_redesigned_studio_layout_chips_and_license_dialog(page: Pag
             const importBtn = document.getElementById('select-template-archive-btn').getBoundingClientRect();
             const animCards = Array.from(document.querySelectorAll('#animation-list .animation-card'));
             const animWidths = animCards.map((c) => Math.round(c.getBoundingClientRect().width));
+            const animDock = document.querySelector('.animation-dock');
+            const playbackRect = document.querySelector('.playback-controls')?.getBoundingClientRect();
             const animFontSize = parseFloat(getComputedStyle(animCards[0]).fontSize);
             const partCards = Array.from(document.querySelectorAll('#template-attachment-controls .template-compat-row'));
             const partSameRow = partCards.length >= 2 &&
@@ -396,7 +407,10 @@ def test_emote_maker_redesigned_studio_layout_chips_and_license_dialog(page: Pag
                 squareFrame: Math.abs(frame.width - frame.height) <= 2,
                 importDockedBottom: importCard.bottom >= asset.bottom - 24,
                 importNotFullBar: importBtn.width < importCard.width - 20,
+                animDockVisible: Boolean(animDock && !animDock.hidden && animDock.getBoundingClientRect().height > 0),
+                playbackVisible: Boolean(playbackRect && playbackRect.width > 0 && playbackRect.height > 0),
                 animFontSize,
+                animMinWidth: Math.min(...animWidths),
                 animMaxWidth: Math.max(...animWidths),
                 partTwoCol: partSameRow,
                 primaryIds: primaryBtns.map((el) => el.id),
@@ -409,8 +423,10 @@ def test_emote_maker_redesigned_studio_layout_chips_and_license_dialog(page: Pag
     assert studio["squareFrame"] is True, studio
     assert studio["importDockedBottom"] is True, studio
     assert studio["importNotFullBar"] is True, studio
+    assert studio["animDockVisible"] is True, studio
+    assert studio["playbackVisible"] is True, studio
     assert studio["animFontSize"] >= 15, studio
-    assert studio["animMaxWidth"] <= 210, studio
+    assert 0 < studio["animMinWidth"] <= studio["animMaxWidth"] <= 210, studio
     assert studio["partTwoCol"] is True, studio
     assert studio["primaryIds"] == ["export-png-btn"], studio
 
@@ -435,10 +451,14 @@ def test_emote_maker_redesigned_studio_layout_chips_and_license_dialog(page: Pag
     assert audit["fontIssues"] == [], audit["fontIssues"]
     assert audit["colorIssues"] == [], audit["colorIssues"]
 
-    # Open built-in license dialog: full text starts collapsed in <details>, expands cleanly
-    page.evaluate("() => document.getElementById('builtin-template-license').showModal()")
+
+@pytest.mark.frontend
+@pytest.mark.template_license
+def test_emote_maker_builtin_license_dialog_opens_automatically_and_expands(page: Page) -> None:
+    """Verify production /builtins payload automatically opens the license dialog with collapsed details."""
+    _mount_emote_maker(page, theme="dark", viewport={"width": 1280, "height": 820}, with_builtins=True)
     dialog = page.locator("#builtin-template-license")
-    expect(dialog).to_be_visible()
+    expect(dialog).to_be_visible(timeout=5000)
     details = dialog.locator("details.builtin-license-full")
     assert details.evaluate("el => el.open") is False
     details.locator("summary").click()
@@ -642,6 +662,8 @@ def test_emote_maker_zero_overflow_across_all_8_locales(page: Page, locale: str)
                     parts.append(row);
                 });
             }
+            const dock = document.querySelector('.animation-dock');
+            if (dock) dock.hidden = false;
             const list = document.getElementById('animation-list');
             if (list) {
                 list.innerHTML = ['Idle', 'Happy', 'Wave', 'Blink'].map((n, i) =>
@@ -652,6 +674,9 @@ def test_emote_maker_zero_overflow_across_all_8_locales(page: Page, locale: str)
         [in_use_label, no_runtime_label],
     )
     page.wait_for_timeout(100)
+    expect(page.locator(".animation-dock")).to_be_visible()
+    expect(page.locator("#animation-list .animation-card").first).to_be_visible()
+    expect(page.locator(".playback-controls")).to_be_visible()
 
     def _measure_overflows() -> dict:
         return page.evaluate(

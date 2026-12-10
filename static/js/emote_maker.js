@@ -1369,11 +1369,15 @@
                     select.appendChild(option);
                 });
             }
-            row.classList.toggle('is-customized', Boolean(selected?.value));
+            const defaultSelected = (templatePackage?.character?.skins || []).find(
+                (item) => normalizeTemplateToken(item.group) === normalizeTemplateToken(groupId),
+            );
+            const defaultValue = defaultSelected?.value || '';
+            row.classList.toggle('is-customized', Boolean(selected?.value) && selected.value !== defaultValue);
             select.addEventListener('change', () => {
                 const value = select.value;
                 if (!value) return;
-                row.classList.add('is-customized');
+                row.classList.toggle('is-customized', value !== defaultValue);
                 const next = selections.filter((item) => normalizeTemplateToken(item.group) !== normalizeTemplateToken(groupId));
                 next.push({ group: groupId, value });
                 recordChange('templateSkins', next);
@@ -5156,6 +5160,7 @@
         let left = anchor.left;
         let top = anchor.top;
         if (scope === 'changed') {
+            editor.style.maxHeight = `${Math.max(0, window.innerHeight - 2 * gap)}px`;
             const leftOfSwatch = anchor.left - editor.offsetWidth - gap;
             left = leftOfSwatch >= gap ? leftOfSwatch : anchor.right + gap;
         } else {
@@ -9369,7 +9374,16 @@
             }
         });
         window.addEventListener('localechange', renderAll);
+        const onThemeVisualChange = () => {
+            if (templatePackage && !hasSpineRenderer()) {
+                void renderCanvas();
+            }
+        };
+        window.addEventListener('neko-theme-changed', onThemeVisualChange);
+        window.addEventListener('neko-palette-changed', onThemeVisualChange);
         window.addEventListener('pagehide', () => {
+            window.removeEventListener('neko-theme-changed', onThemeVisualChange);
+            window.removeEventListener('neko-palette-changed', onThemeVisualChange);
             persistTemplateSession();
             spineRendererGeneration += 1;
             disposeSpineRenderer();
