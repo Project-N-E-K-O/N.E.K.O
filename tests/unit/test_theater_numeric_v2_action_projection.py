@@ -94,7 +94,7 @@ def test_structured_left_scene_projects_departure_across_languages(message):
 @pytest.mark.parametrize("message,quote", [
     ("（背起书包走向门口）嗯，明天见。", "背起书包走向门口"),
     ("I pack my bag and walk toward the door.", "walk toward the door"),
-    ("ドアの方へ歩いていく。", ""),
+    ("ドアの方へ歩いていく。", "ドアの方へ歩いていく。"),
 ])
 def test_structured_approaching_exit_sets_pending_without_claiming_left_scene(message, quote):
     projection = project_player_action_result(
@@ -108,7 +108,7 @@ def test_structured_approaching_exit_sets_pending_without_claiming_left_scene(me
         "kind": "approach_scene_exit",
         "status": "performed",
         "source": "player_input",
-        "evidence_quote": quote or message,
+        "evidence_quote": quote,
     }]
     assert normalize_player_action_projection(projection)["player_departure_pending"] is True
 
@@ -134,6 +134,7 @@ def test_runtime_results_are_projected_without_claiming_player_success():
         route_changed=True,
         fact_operations=({"key": "scene:start:signed", "value": True},),
         departure_state="left_scene",
+        departure_quote="我已经签了。",
     )
 
     assert [row["kind"] for row in projection["confirmed_actions"]] == [

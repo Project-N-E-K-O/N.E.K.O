@@ -45,9 +45,8 @@ def project_player_action_result(
     with legacy fields remain losslessly readable via ``normalize_player_action_projection``.
     """
 
-    text = " ".join(str(message or "").strip().split())
     normalized_departure = normalize_player_departure_state(departure_state)
-    quote = _evidence(departure_quote) if isinstance(departure_quote, str) and departure_quote.strip() else _evidence(text)
+    quote = _evidence(departure_quote) if isinstance(departure_quote, str) and departure_quote.strip() else ""
 
     confirmed: list[dict[str, Any]] = []
     if normalized_departure == "left_scene" and quote:

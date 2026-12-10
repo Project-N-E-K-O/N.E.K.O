@@ -64,6 +64,7 @@ def test_prompt_copy_removes_only_current_runtime_fact_results(intent):
         route_changed=intent != "unclear",
         fact_operations=(*_operations(), {"key": OTHER, "value": False}),
         departure_state="approaching_exit",
+        departure_quote=MESSAGE,
     )
     # Include a non-empty legacy future_return_or_follow_up entry to verify both prompt
     # filtering and persistence normalization retain legacy future references losslessly.
@@ -101,6 +102,7 @@ def test_actor_uses_committed_session_instead_of_current_fact_operation(formal, 
         fact_operations=_operations(value),
         transition_intent="initiate" if formal else "unclear",
         departure_state="approaching_exit",
+        departure_quote=MESSAGE,
     )
     original = deepcopy((session, outcome))
     messages = _actor_messages(engine, session, outcome)
@@ -145,7 +147,8 @@ def test_evaluator_current_input_copy_does_not_promote_a_model_result():
     engine = _engine()
     session = engine.create_session(session_id="evaluator-projection", catgirl_binding=_binding(), opening_performance=_opening())
     source = projection.project_player_action_result(
-        MESSAGE, revision=1, fact_operations=_operations(), departure_state="approaching_exit",
+        MESSAGE, revision=1, fact_operations=_operations(),
+        departure_state="approaching_exit", departure_quote=MESSAGE,
     )
     original = deepcopy((session, source))
     data = _payload(evaluator._build_messages(engine, session, MESSAGE, player_action_projection=source))
@@ -184,7 +187,8 @@ def test_full_and_completion_reviews_receive_the_same_nonselfconfirming_copy(com
     engine = _engine()
     session = engine.create_session(session_id="review-projection", catgirl_binding=_binding(), opening_performance=_opening())
     source = projection.project_player_action_result(
-        MESSAGE, revision=1, fact_operations=_operations(), departure_state="approaching_exit",
+        MESSAGE, revision=1, fact_operations=_operations(),
+        departure_state="approaching_exit", departure_quote=MESSAGE,
     )
     candidate = {"performance": "我先看看记录。", "suggested_inputs": [],
                  "fact_candidates": [{"key": KEY, "value": True, "evidence_quote": "我先看看记录。"}]}

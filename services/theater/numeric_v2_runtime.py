@@ -1669,22 +1669,27 @@ class NumericV2Engine:
             # Version 2 authorizes player-handoff facts via structured Evaluator verdicts persisted in the Ledger; pre-v2 saves replay compatibly.
             "player_handoff_guard_version": 2,
         }
-        cleaned_departure_quote = departure_quote.strip() if departure_state != "none" else ""
-        # Generate this projection only from Evaluator-confirmed departure state and Runtime-confirmed route/fact outcomes;
-        # Actor, clients, and author goals cannot retroactively write completed player actions.
+        cleaned_departure_quote = (
+            departure_quote.strip()
+            if (departure_state != "none" and isinstance(departure_quote, str))
+            else ""
+        )
+        effective_departure_state = departure_state if cleaned_departure_quote else "none"
+        # Generate this projection only from Evaluator-confirmed departure state with verbatim quote
+        # and Runtime-confirmed route/fact outcomes; Actor, clients, and author goals cannot
+        # retroactively write completed player actions.
         event["player_action_projection"] = project_player_action_result(
             request.message,
             revision=revision,
             transition_intent=effective_transition_intent,
             route_changed=route is not None,
             fact_operations=fact_operations,
-            departure_state=departure_state,
+            departure_state=effective_departure_state,
             departure_quote=cleaned_departure_quote,
         )
-        if departure_state != "none" and not (reinvitation or invitation_acceptance):
-            event["player_departure_state"] = departure_state
-            if cleaned_departure_quote:
-                event["player_departure_quote"] = cleaned_departure_quote
+        if effective_departure_state != "none" and not (reinvitation or invitation_acceptance):
+            event["player_departure_state"] = effective_departure_state
+            event["player_departure_quote"] = cleaned_departure_quote
         if (
             effective_authorized_handoffs
             and not hold_current_scene

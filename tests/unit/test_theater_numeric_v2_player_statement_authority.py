@@ -40,7 +40,7 @@ def _ordinary_story():
     return story
 
 
-def _frame(message, *, completed=False, blocked=True, departure_state="none"):
+def _frame(message, *, completed=False, blocked=True, departure_state="none", departure_quote=""):
     engine = NumericV2Engine.from_mapping(_pending_departure_story() if blocked else _ordinary_story())
     session = engine.create_session(session_id="statement_authority", catgirl_binding=_binding(),
                                     opening_performance=_opening())
@@ -49,6 +49,7 @@ def _frame(message, *, completed=False, blocked=True, departure_state="none"):
     outcome = engine.resolve_turn(
         session, TurnRequestV2("reply", 0, message), (),
         fact_operations=facts, departure_state=departure_state,
+        departure_quote=departure_quote or (message if departure_state != "none" else ""),
     )
     return engine, session, outcome
 
@@ -219,7 +220,8 @@ def test_stage_projection_filter_keeps_local_actions_and_authorized_transition_r
     message = "我签了字。我离开了。周六见。"
     engine, session, outcome = _frame(message, completed=completed, departure_state="left_scene")
     projection = project_player_action_result(
-        message, transition_intent="initiate", route_changed=completed, departure_state="left_scene",
+        message, transition_intent="initiate", route_changed=completed,
+        departure_state="left_scene", departure_quote=message,
     )
     local = {
         "kind": "player_action", "status": "performed", "action_term": "签",

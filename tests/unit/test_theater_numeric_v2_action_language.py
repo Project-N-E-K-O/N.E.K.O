@@ -165,6 +165,7 @@ def test_player_input_evidence_references_keep_actions_and_future_agreements():
     outcome = engine.resolve_turn(
         session, TurnRequestV2("leave_and_return", 0, message), (),
         departure_state="left_scene",
+        departure_quote=message,
     )
     stored = deepcopy(outcome.ledger_event["player_action_projection"])
     assert stored["confirmed_actions"][0]["evidence_quote"] == message

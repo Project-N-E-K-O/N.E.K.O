@@ -1335,6 +1335,8 @@ class NumericV2SessionStore:
                 if not isinstance(raw_departure_quote, str):
                     raise ValueError("player_departure_quote_shape")
                 stripped_departure_quote = raw_departure_quote.strip()
+                if raw_departure_state != "none" and not stripped_departure_quote:
+                    raise ValueError("player_departure_quote_missing")
                 if stripped_departure_quote and stripped_departure_quote not in request.message:
                     raise ValueError("player_departure_quote_ungrounded")
                 replayed = self.engine.resolve_turn(

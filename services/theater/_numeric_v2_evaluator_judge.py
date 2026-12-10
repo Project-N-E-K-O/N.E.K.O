@@ -1915,19 +1915,17 @@ def _parse_output(
                 public_destination_quote = _ev._entry_invitation_quote(engine, session, message)
     raw_departure_quote = payload.get("departure_attempt_quote")
     raw_departure_quote_str = raw_departure_quote.strip() if isinstance(raw_departure_quote, str) else ""
-    fabricated_departure_quote = bool(raw_departure_quote_str and raw_departure_quote_str not in message)
     departure_attempt_quote = (
-        raw_departure_quote_str if (raw_departure_quote_str and not fabricated_departure_quote) else ""
+        raw_departure_quote_str
+        if (raw_departure_quote_str and raw_departure_quote_str in message)
+        else ""
     )
-    player_departure_state = (
-        "none"
-        if fabricated_departure_quote
-        else normalize_player_departure_state(payload.get("player_departure_state"))
-    )
+    player_departure_state = normalize_player_departure_state(payload.get("player_departure_state"))
+    if not departure_attempt_quote:
+        player_departure_state = "none"
     departure_attempt_observed = (
         transition_intent == "initiate"
         or bool(departure_attempt_quote)
-        or player_departure_state == "left_scene"
     )
     allowed_handoff_keys = (
         set(pending_handoffs)

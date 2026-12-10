@@ -408,8 +408,9 @@ def _turn_messages(
             + ("确实需要回忆既往事实且已给原文不足时，另填 history_query:string，写清待查的对象和问题。"
                "当前稿只回应能证实的部分，不补造旧事；无需补查时省略 history_query 或填空字符串。"
                if combined_history_lookup else "")
-            + "departure_attempt_quote与player_departure_state：仅当玩家本轮明确宣称已离开当前场景、正走向出口或尝试推进到下一阶段时，"
-            "摘player_input原词并填left_scene(已离开/推进)或approaching_exit(走向/停在出口)；否认离开、单纯提及或留在原处填\"\"与none。"
+            + "departure_attempt_quote与player_departure_state：仅当玩家本轮明确宣称已离开当前场景时，"
+            "摘player_input原词并填left_scene；正走向或停在出口时摘原词填approaching_exit；"
+            "只是提议推进、打算、否认、疑问、条件或留在原处一律填none（尝试离场仍可摘原词，否则填\"\"）。"
             "scene_complete 仅表示当前互动已有自然收束点，不授权换幕或结局；"
             "没有已展示结果支持时为false，不把打算、推荐、后续目标当成完成。"
             "下列作者准则只用于 turn_evaluation 的 metric_changes；不进入演出、旁白或推荐，也不证明未来选项已经公开。"

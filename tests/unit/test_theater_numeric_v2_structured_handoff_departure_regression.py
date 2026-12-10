@@ -601,9 +601,10 @@ async def test_evaluator_prompt_reflects_verified_suggestion_provenance(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state,quote,expect_left,expect_pending,expect_observed", [
     ("left_scene", "I push open the door and leave.", True, False, True),
-    ("left_scene", "", True, False, True),
+    ("left_scene", "", False, False, False),
+    ("left_scene", "I vanished into thin air", False, False, False),
     ("approaching_exit", "I walk toward the door", False, True, True),
-    ("approaching_exit", "", False, True, False),
+    ("approaching_exit", "", False, False, False),
     ("none", "", False, False, False),
     ("unknown_garbage", "", False, False, False),
 ])
@@ -863,6 +864,9 @@ def test_combined_turn_schema_prompt_and_parser_carry_departure_verdicts():
     )
     assert "departure_attempt_quote" in msgs[0].content
     assert "player_departure_state" in msgs[0].content
+    # Combined prompt must align with Evaluator: proposing progression is NOT left_scene.
+    assert "left_scene(已离开/推进)" not in msgs[0].content
+    assert "只是提议推进、打算、否认、疑问、条件或留在原处一律填none" in msgs[0].content
 
 
 @pytest.mark.asyncio
@@ -1263,6 +1267,13 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
     with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
         await runtime.restore_session("v2-departure-integrity")
 
+    # 1b. Drop player_departure_quote while keeping player_departure_state="left_scene" -> cold replay rejects.
+    missing_quote = deepcopy(baseline)
+    missing_quote["ledger_events"][-1].pop("player_departure_quote")
+    path.write_text(json.dumps(missing_quote, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
+        await runtime.restore_session("v2-departure-integrity")
+
     # 2. Tamper player_handoff_guard_version to float 2.0 -> rejected as invalid.
     float_ver = deepcopy(baseline)
     float_ver["ledger_events"][-1]["player_handoff_guard_version"] = 2.0
@@ -1338,6 +1349,8 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
 
 
 def test_fabricated_departure_quote_degrades_departure_state_instead_of_substituting_input():
+    from services.theater.numeric_v2_action_projection import project_player_action_result
+
     engine = NumericV2Engine.from_mapping(_non_ending_story())
     session = engine.create_session(
         session_id="dep-quote-grounding", catgirl_binding=_binding(), opening_performance=_opening(),
@@ -1352,31 +1365,47 @@ def test_fabricated_departure_quote_degrades_departure_state_instead_of_substitu
         "natural_ending_ready": False,
         "confirmed_player_handoffs": [],
     }
-    # 1. Non-empty quote absent from message degrades BOTH quote and departure state.
+    # 1. Non-empty quote absent from message degrades BOTH quote and departure state,
+    # and projection never substitutes the full player utterance ("我不走，就在这儿等你。").
     fabricated = {
         **base_payload,
         "player_departure_state": "left_scene",
-        "departure_attempt_quote": "我已离开",
+        "departure_attempt_quote": "我走了",
     }
     res_fab = ev._parse_output(
-        json.dumps(fabricated, ensure_ascii=False), engine, "谢谢。", session=session,
+        json.dumps(fabricated, ensure_ascii=False), engine, "我不走，就在这儿等你。", session=session,
     )
     assert res_fab.player_departure_state == "none"
     assert res_fab.departure_attempt_quote == ""
     assert res_fab.departure_attempt_observed is False
+    proj_fab = project_player_action_result(
+        "我不走，就在这儿等你。",
+        departure_state=res_fab.player_departure_state,
+        departure_quote=res_fab.departure_attempt_quote,
+    )
+    assert proj_fab["player_left_current_scene"] is False
+    assert proj_fab["confirmed_actions"] == []
 
-    # 2. Omitted empty quote still respects left_scene (legacy/concise contract).
+    # 2. Omitted empty quote ALSO fails closed to "none" — both at parser and projection level!
     omitted = {
         **base_payload,
         "player_departure_state": "left_scene",
         "departure_attempt_quote": "",
     }
     res_omitted = ev._parse_output(
-        json.dumps(omitted, ensure_ascii=False), engine, "谢谢。", session=session,
+        json.dumps(omitted, ensure_ascii=False), engine, "我不走，就在这儿等你。", session=session,
     )
-    assert res_omitted.player_departure_state == "left_scene"
+    assert res_omitted.player_departure_state == "none"
     assert res_omitted.departure_attempt_quote == ""
-    assert res_omitted.departure_attempt_observed is True
+    assert res_omitted.departure_attempt_observed is False
+    # Direct projection call with left_scene + empty quote also emits NO leave_current_scene row.
+    proj_empty_quote = project_player_action_result(
+        "我不走，就在这儿等你。",
+        departure_state="left_scene",
+        departure_quote="",
+    )
+    assert proj_empty_quote["player_left_current_scene"] is False
+    assert proj_empty_quote["confirmed_actions"] == []
 
     # 3. Verbatim quote present in message preserves both state and quote.
     verbatim = {
@@ -1390,6 +1419,69 @@ def test_fabricated_departure_quote_degrades_departure_state_instead_of_substitu
     assert res_ok.player_departure_state == "left_scene"
     assert res_ok.departure_attempt_quote == "我转身离开"
     assert res_ok.departure_attempt_observed is True
+    proj_ok = project_player_action_result(
+        "（我转身离开）明天见。",
+        departure_state=res_ok.player_departure_state,
+        departure_quote=res_ok.departure_attempt_quote,
+    )
+    assert proj_ok["player_left_current_scene"] is True
+    assert proj_ok["confirmed_actions"][0]["evidence_quote"] == "我转身离开"
+
+
+@pytest.mark.asyncio
+async def test_combined_turn_progression_proposal_is_not_left_scene(tmp_path, monkeypatch):
+    story = _non_ending_story()
+    gate = deepcopy(story["nodes"][0]["route_gates"][1])
+    gate["conditions"] = {"all": [{"type": "fact_equals", "key": "scene:start:done", "value": True}]}
+    story["nodes"][0]["route_gates"] = [gate]
+    story["nodes"] = [n for n in story["nodes"] if n["id"] != "ending_stay"]
+    story["endings"] = [e for e in story["endings"] if e["id"] != "stay"]
+    engine = NumericV2Engine.from_mapping(story)
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="combined-propose-next", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+
+    async def forbidden_eval(*_args, **_kwargs):
+        raise AssertionError("combined turn should not call separate Evaluator")
+
+    async def fake_generate(self, **kwargs):
+        assert kwargs.get("combined_evaluation") is True
+        return {
+            "performance": "（轻笑）行呀，等把手头的事收个尾我们就过去。",
+            "suggested_inputs": [],
+            "fact_candidates": [],
+            "_turn_evaluation": {
+                "scene_complete": False,
+                "metric_changes": {},
+                "fact_candidates": [],
+                "departure_attempt_quote": "",
+                "player_departure_state": "none",
+            },
+        }
+
+    async def fake_contract(self, **kwargs):
+        return ()
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", forbidden_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    result = await wf._execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("propose-next", 0, "我们去下一个地方吧"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert result.diagnostics["ordinary_turn_combined"] is True
+    event = result.stored.ledger_events[-1]
+    assert "player_departure_state" not in event
+    assert event["player_action_projection"]["player_left_current_scene"] is False
+    assert event["player_action_projection"]["player_departure_pending"] is False
 
 
 @pytest.mark.asyncio

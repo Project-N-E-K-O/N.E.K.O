@@ -47,7 +47,9 @@ def test_bad_locations_preserve_rejection_and_cannot_enable_local_repair(issues)
     assert review.body_issues == ()
     assert workflow._safe_degrade_conflicting_scene_update(
         {'performance': '明天见。', 'scene_narration': '你重新回到店里。'},
-        review, workflow.project_player_action_result('（推门离开）明天见。', departure_state='left_scene'),
+        review, workflow.project_player_action_result(
+            '（推门离开）明天见。', departure_state='left_scene', departure_quote='推门离开',
+        ),
     ) is None
 
 
@@ -57,7 +59,9 @@ def test_verified_locations_enable_only_departure_scene_update_repair():
         'performance': '明天见。', 'scene_narration': '你重新回到店里。',
         'fact_candidates': [{'key': 'returned', 'value': True}],
     }
-    projection = workflow.project_player_action_result('（推门离开）明天见。', departure_state='left_scene')
+    projection = workflow.project_player_action_result(
+        '（推门离开）明天见。', departure_state='left_scene', departure_quote='推门离开',
+    )
     repaired = workflow._safe_degrade_conflicting_scene_update(candidate, review, projection)
     assert repaired == {'performance': '明天见。', 'transition_offered': False}
     assert 'scene_narration' in candidate  # The uncommitted candidate is not mutated.
@@ -98,6 +102,7 @@ def test_location_contract_is_requested_only_for_confirmed_departure(player_inpu
         player_input=player_input,
         player_action_projection=workflow.project_player_action_result(
             player_input, departure_state=departure_state,
+            departure_quote='推门离开' if departure_state == 'left_scene' else '',
         ),
     )
     assert ('"body_issues"' in messages[0].content) is expected
@@ -149,6 +154,7 @@ async def test_location_output_room_does_not_add_calls_or_change_deadline(monkey
         actor_performance={'performance': '再见。', 'suggested_inputs': []},
         player_action_projection=workflow.project_player_action_result(
             player_input, departure_state='left_scene' if departed else 'none',
+            departure_quote='推门离开' if departed else '',
         ),
     )
     assert len(calls) == 1
