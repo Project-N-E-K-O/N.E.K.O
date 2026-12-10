@@ -28,11 +28,12 @@ const P = 'live2d';
 const DROP = 2;   // 色差小到人眼分不出的那一截不算
 
 // 已知、等定的：这几处悬停用的是所在底上的「主色的字」，在晴窗里比平时的字浅（晴空上对比度不到 4.5）。
-// 换色还是豁免定了以后，从这里删掉。只打印数，不算不及格
+// 换色还是豁免定了以后，从这里删掉。只打印数，不算不及格。按整个类名比（nk-pillrow 不带上 nk-pillrow__* 子控件）
 const PENDING = {
-  light: /nk-toggle-row|nk-pillrow|nk-setrow--legacy|nk-setrow--link|nk-set__card|nk-disclosure__head|nk-mutebtn|nk-keyrec__clear|neko-social-hub-presence-toggle/,
-  dark: null,
+  light: ['nk-toggle-row', 'nk-pillrow', 'nk-setrow--legacy', 'nk-setrow--link', 'nk-set__card', 'nk-disclosure__head', 'nk-mutebtn', 'nk-keyrec__clear', 'neko-social-hub-presence-toggle'],
+  dark: [],
 };
+const isPending = (classes) => String(classes).split(/\s+/).some((name) => PENDING[theme].includes(name));
 
 // ── 颜色 ───────────────────────────────────────────────────
 function decodePng(buf) {
@@ -73,11 +74,15 @@ function lab(rgb) {
   return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)];
 }
 const deltaE = (a, b) => { const p = lab(a); const q = lab(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+// 算出来的颜色有两种写法：rgb()/rgba()（0–255），用了 color-mix() 的是 color(srgb …)（0–1）
 function parseColor(text) {
-  const m = String(text).match(/rgba?\(([^)]+)\)/);
+  const s = String(text);
+  const srgb = s.match(/color\(srgb\s+([^)]+)\)/);
+  const m = srgb || s.match(/rgba?\(([^)]+)\)/);
   if (!m) return null;
   const parts = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
-  return { rgb: parts.slice(0, 3), a: parts.length > 3 ? parts[3] : 1 };
+  if (parts.length < 3 || parts.some((v) => !Number.isFinite(v))) return null;
+  return { rgb: parts.slice(0, 3).map((c) => (srgb ? c * 255 : c)), a: parts.length > 3 ? parts[3] : 1 };
 }
 const over = (fg, bg) => fg.rgb.map((c, i) => c * fg.a + bg[i] * (1 - fg.a));
 const hex = (rgb) => '#' + rgb.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('');
@@ -142,6 +147,8 @@ async function collect(page, label, rootSelector) {
         const own = Array.from(node.childNodes).some((child) => child.nodeType === 3 && child.textContent.trim());
         const box = node.getBoundingClientRect();
         if (!own || box.width < 2 || box.height < 2 || getComputedStyle(node).visibility === 'hidden') return;
+        // 能点的套着能点的（行里放一个按钮）：字归先记下它的外层，里面那个不改编号，不然外层按编号取不到
+        if (node.hasAttribute('data-hover-ink-text')) return;
         node.setAttribute('data-hover-ink-text', `${id}-${texts}`);
         texts += 1;
       });
@@ -196,6 +203,7 @@ function onLitGradient(bg, lit) {
 
 function measure(colorText, bg) {
   const fg = parseColor(colorText);
+  if (!fg) throw new Error(`认不出的字色写法：${colorText}（parseColor 只认 rgb()/rgba()/color(srgb …)）`);
   const ink = over(fg, bg);
   return { ink: hex(ink), bg: hex(bg), contrast: +contrast(ink, bg).toFixed(2), deltaE: +deltaE(ink, bg).toFixed(1) };
 }
@@ -234,7 +242,7 @@ async function auditHover(page, label, rootSelector, restInside) {
       const backed = deltaE(restBg, hoverBg) > 3;
       if (!backed && b.deltaE < a.deltaE - DROP) problems.push('比平时更不显眼');
       if (a.contrast >= 4.5 && b.contrast < 4.5) problems.push('悬停后对比度不到 4.5');
-      const pending = !!(problems.length && PENDING[theme] && PENDING[theme].test(target.classes));
+      const pending = !!(problems.length && isPending(target.classes));
       // 悬停时整颗点亮（晴窗是蓝到粉的渐变上白字）：规范 5.2 登记过的已知例外，palette-check.cjs 也只打印不算不及格。
       // 只认真的点亮：字是点亮上的字色，身后的底也确实在点亮渐变上；别处的白字照常判
       let known = false;
