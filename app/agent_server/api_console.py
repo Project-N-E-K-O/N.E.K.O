@@ -1662,6 +1662,21 @@ def build_console_router(
             raise tree_refused(exc) from None
         return {"success": True, **landed}
 
+    @router.post("/worktrees/{tree_id}/auto-repair-pr")
+    async def set_worktree_pr_auto_repair(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None),
+    ) -> dict[str, Any]:
+        """Set whether GitHub can resume a familiar in this worktree."""
+        enabled = (payload or {}).get("enabled")
+        if not isinstance(enabled, bool):
+            raise _refuse(400, "bad_pr_auto_repair")
+        host = await get_host()
+        try:
+            await host.set_worktree_pr_auto_repair(tree_id, enabled)
+        except (LookupError, ValueError) as exc:
+            raise tree_refused(exc) from None
+        return {"success": True}
+
     @router.post("/worktrees/{tree_id}/repair-pr")
     async def repair_worktree_pr(tree_id: str) -> dict[str, Any]:
         """Resume its existing task in the same worktree for failing checks or review feedback."""

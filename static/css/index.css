@@ -577,6 +577,13 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
         `{prefix}-return-button-container` / `{prefix}-lock-icon` 三组 ID
         命名约定（live2d / vrm / mmd 各一份）注入到 body，靠属性后缀
         匹配统一收掉，避免漏一个 prefix 留个浮动按钮挡鼠标。 */
+/* 浮动圆钮栏的布局与 pointer-events 兜底：
+   与下方 [id$="-lock-icon"] 同理，整页以 html,body{pointer-events:none} 作点击穿透底，
+   圆钮栏创建时写的 inline pointer-events:auto 会被 showLive2d /
+   restoreYuiGuideLive2DPreparingControls 的 removeProperty('pointer-events') 抹掉，
+   导致相邻圆钮之间 12px gap 掉回穿透并触发桌面壳误切点击穿透。
+   这里用非 !important 的 auto 兜底，拖拽 / 探身 / 游戏态 / 隐藏态 / 教程 preparing
+   的 pointer-events: none !important 仍能正常压住它。 */
 #live2d-floating-buttons,
 #vrm-floating-buttons,
 #mmd-floating-buttons,
@@ -584,6 +591,7 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    pointer-events: auto;
 }
 
 body.neko-live2d-peek #live2d-floating-buttons,

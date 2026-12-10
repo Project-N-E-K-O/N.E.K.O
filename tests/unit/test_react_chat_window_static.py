@@ -3363,3 +3363,28 @@ def test_special_enter_submission_paths_request_auto_collapse_only_after_accepta
     assert icebreaker_block.index("dispatchHostEvent('icebreaker-free-text-submit'") < icebreaker_block.index(
         "requestAutoCollapseAfterAcceptedEnter(detail)"
     )
+
+
+def test_composer_submit_hands_the_host_send_result_back_to_react():
+    # 紧凑条点发送就亮「等她回复」的三个点；宿主没发出去（会话没起来、图片处理失败）时要靠这个返回值收掉
+    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+    submit_block = script.split("function handleComposerSubmit(payload)", 1)[1].split(
+        "function prepareCompactHistoryDropSubmit",
+        1,
+    )[0]
+    lock_block = submit_block.split("getEffectiveComposerHidden()", 1)[1].split("var requestId", 1)[0]
+    assert "return false;" in lock_block
+    assert "submitResult = state.onComposerSubmit(detail);" in submit_block
+    assert "submitResult = window.appButtons.sendTextPayload(detail.text, {" in submit_block
+    after_dispatch = submit_block.split("dispatchHostEvent('submit', detail);", 1)[1]
+    assert "return submitResult;" in after_dispatch
+    # 串门：过了阶段检查返回的是真正发没发出去的 Promise，原样交回
+    visit_block = submit_block.split("isVisitChatActive()", 1)[1].split("new_user_icebreaker", 1)[0]
+    assert "return visitResult;" in visit_block
+    # 选项模式点选项也走 handleComposerSubmit，结果接着往回交
+    galgame_block = script.split("function handleGalgameOptionSelect(option)", 1)[1].split(
+        "function handleChoiceSelect",
+        1,
+    )[0]
+    assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
+    assert "return submitResult;" in galgame_block

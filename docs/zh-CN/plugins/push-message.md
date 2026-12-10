@@ -99,6 +99,9 @@ inline `data: bytes` 由 SDK 自动 base64 编码后随 payload 传出。需要�
 
 ### 大小限制
 
+单条推送给角色的文本最多使用 1,000 个模型 token。一次合并的回调提示共用 3,000 token 上限。HUD 预览独立使用 200 token 上限，插件聊天和卡片继续使用原始 parts。
+
+
 inline part 通过 message_plane 走 ZMQ，整条 payload 上限是 `MESSAGE_PLANE_PAYLOAD_MAX_BYTES` = 524288（512 **KiB** = 512*1024，不是十进制的 512 KB）。这是出厂默认值，部署方可以用环境变量 `NEKO_MESSAGE_PLANE_PAYLOAD_MAX_BYTES` 覆盖，下文所有数字都按默认值算。这个数字量的是**打包后**的信封，不是原图字节数——inline 图片以 base64 放在 `parts[].binary_base64` 里，是原始字节的 4/3（+33%）。所以一张 inline 图的原始字节上限是 512 KiB × 3/4 = **约 384 KiB**，再减掉几百字节的信封开销和同一条消息里的 text part。实测：一张 256 KiB 的图加一句短文字打包出来是 341.8 KiB，离上限还有约 170 KiB 余量；恰好卡满 524288 字节的原始图片大小约为 383.6 KiB。本地检查（见下）还会再预留 227 字节余量，所以同样形状的消息实际在本地被拦的位置要再低约 0.2 KiB——按大约 383 KiB 留量，不要压着最后一位小数。
 
 这个「实际上限」曾经低得多。wire envelope 以前为了照顾还没迁到 v2 的下游消费者，把同一张 inline 图带**两遍**：一份 base64 在 `parts[].binary_base64`，一份原始 bytes 在 legacy 的 `binary_data` 字段，加起来约是原图的 2.34 倍，于是当时 256 KiB 的上限实际只兜得住约 110 KiB 的图。现在 `_build_wire_payload`（`plugin/core/context.py`）只在「调用方同时传了 `parts=` 和 `binary_data=`」这一种形状下才填 legacy 字段，普通的 inline 图片只走 base64 那一遍；双份去掉、上限又提到 512 KiB，两件事合起来才让 256 KiB 的图能过。
@@ -303,7 +306,7 @@ return await self.finish(
 
 ## 角色回复与插件展示
 
-用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实。插件也可以建议回应重点、语气或参考说法，由角色用自己的口吻组织回复。需要时可以原样引用名称和按钮文字。路径、数字和按钮名称等需要展示给用户的细节，可以放在插件聊天消息、HUD 通知或卡片里。
+用 `finish(data={"summary": ..., "detail": ...})` 或 `push_message(ai_behavior="respond", ...)` 提供事实、情境、感受或建议台词。角色可以原样采用合适的台词，也可以用自己的口吻演绎。希望用户直接看到的信息可以放在插件聊天、HUD 或卡片里。示例见[给角色写工具说明和推送内容](./character-dialogue.md)。
 
 当用户需要看到比角色更多的细节时，可用 `visibility=["chat", "hud"]` 和 `ai_behavior="blind"` 展示详情。有必要让角色回应时，再用 `visibility=[]` 和 `ai_behavior="respond"` 单独发送简短的事实摘要。
 

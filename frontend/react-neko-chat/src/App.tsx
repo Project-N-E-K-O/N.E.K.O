@@ -90,7 +90,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onComposerImportImage?: () => void;
   onComposerScreenshot?: () => void;
   onComposerRemoveAttachment?: (attachmentId: ComposerAttachment['id']) => void;
-  onComposerSubmit?: (payload: ComposerSubmitPayload) => void;
+  onComposerSubmit?: (payload: ComposerSubmitPayload) => unknown;
   onTheaterSubmit?: (text: string) => void;
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
@@ -98,7 +98,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
-  onGalgameOptionSelect?: (option: GalgameOption) => void;
+  onGalgameOptionSelect?: (option: GalgameOption) => unknown;
   onTheaterSuggestedInputSelect?: (text: string) => void;
   onTheaterEnd?: () => void;
   // ChoicePrompt remains part of ChatWindowSchemaProps. Keep the legacy galgame
@@ -194,6 +194,11 @@ const COMPACT_SPEECH_COLLAPSE_DELAY_MS = 300;
 const COMPACT_SPEECH_LONG_PRESS_MS = 450;
 // 发出去以后等她回话：三个点最多挂这么久（她一直不回就回到空着的样子）
 const COMPACT_AWAITING_REPLY_MAX_MS = 60000;
+// 「是不是同一轮」：同一轮在字幕预览和消息预览里 turnStartId 前缀不同（compact-caption: / assistant-turn:），
+// 优先比原始的 turnId，没有才退回 turnStartId
+function getCompactPreviewTurnKey(preview: { turnId?: string; turnStartId?: string } | null | undefined): string {
+  return preview?.turnId || preview?.turnStartId || '';
+}
 
 // 读样式库的时长变量（晴窗、星辉各一套），读不到用兜底值
 function readCompactMotionMs(name: string, fallback: number): number {
@@ -781,6 +786,9 @@ function CompactChatApp({
   const appShellRef = useRef<HTMLElement | null>(null);
   const compactInputShellRef = useRef<HTMLDivElement | null>(null);
   const compactInputToolToggleRef = useRef<HTMLButtonElement | null>(null);
+  // 键盘打开抽屉：等格子能点了把焦点放到第一个工具上
+  const compactDrawerFocusFirstToolRef = useRef(false);
+  const compactToggleKeyActivationRef = useRef(false);
   // compact surface 控件（毛线球、右边圆钮、玻璃空白处）的「按住拖动对话框」手势追踪。
   const compactToolOriginDragRef = useRef<{
     pointerId: number;
@@ -1834,10 +1842,20 @@ function CompactChatApp({
     draftRef.current = visibleDraft;
   }, [visibleDraft]);
 
+  // 等她回复：发出去时记下当时条上是哪一轮（baselineTurn）。
+  // settled：等不到了（超时、这一轮她没出声就结束）——三个点收掉，但发送前那一轮的旧话照样不回来，换了新的一轮才清掉。
+  // id：这一次发送的编号，标「已停」时跟着保留，宿主晚到的发送结果按它认是不是同一次
+  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ id: number; baselineTurn: string; since: number; settled?: boolean } | null>(null);
+  const compactAwaitingReplySeqRef = useRef(0);
+  // 等不到她回了，条上还是发送前那一轮：旧话不回来，显示平时没话时的提示
+  const compactSpeechHidesOldTurn = !!compactAwaitingReply?.settled
+    && getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn;
+
   useReplyTailPresentation(
     messages,
     chatSurfaceMode === 'compact',
-    compactMessagePreview?.turnId,
+    // 旧话藏起来时条上没有她那一轮的字幕：不认领，迟到的回复尾巴走历史里的原消息
+    compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId,
     compactCaptionState?.isEnded === true
       || (compactAssistantStreamingGap?.turnId === compactMessagePreview?.turnId
         && compactAssistantStreamingGap?.turnEnded === true),
@@ -2688,6 +2706,13 @@ function CompactChatApp({
       observer.observe(layerNode);
       // 玻璃往下长（附件、抽屉）时外框不变高，要看玻璃本身
       if (compactFrameRef.current) observer.observe(compactFrameRef.current);
+      // 她那一行在条外面（上沿小字）展开、收起时，外框和玻璃都不变：要看那一行自己，选项在上方时跟着让开
+      const speechNode = compactSpeechRef.current;
+      if (speechNode) {
+        observer.observe(speechNode);
+        const speechLabel = speechNode.querySelector('.compact-chat-speech-label');
+        if (speechLabel) observer.observe(speechLabel);
+      }
       const visitLayerNode = compactVisitLayerRef.current;
       if (visitBarVisible && visitLayerNode) observer.observe(visitLayerNode);
     }
@@ -3237,6 +3262,9 @@ function CompactChatApp({
       }, COMPACT_GEOMETRY_REFRESH_THROTTLE_MS - elapsed);
     });
     observer.observe(frame);
+    // 她那一行在条外面（上沿小字）展开、收起时外框和玻璃都不变：也要盯着它
+    const speechNode = compactSpeechRef.current;
+    if (speechNode) observer.observe(speechNode);
     return () => {
       observer.disconnect();
       if (trailingTimer) window.clearTimeout(trailingTimer);
@@ -3246,8 +3274,13 @@ function CompactChatApp({
   // ── 工具抽屉（取代原来的工具轮盘） ──────────────────────────────────────
   // 点右边的加号（打了字以后是圆钮左边那颗小加号），同一块玻璃往下（下方放不下就往上）长出一行；只能点开，悬停不展开。
   // 抽屉是聊天条的一部分：点外面不收；Esc、再点一次加号、一次性的工具用完才收。
+  // 从锚线量起：打字框（输入态）、「点进去打字」的透明按钮（字幕态）底边都钉在锚线上，不跟着玻璃往下长。
+  // 外框在网页上不含往下长的那一截、桌面端含，量外框的话抽屉（或附件）开着时会把它们自己也算成占掉的地方
   const measureCompactSpaceBelow = useCallback(() => {
-    const rect = compactInputShellRef.current?.getBoundingClientRect();
+    const anchorRect = compactFrameRef.current
+      ?.querySelector<HTMLElement>('.composer-input, .compact-chat-capsule-button')
+      ?.getBoundingClientRect();
+    const rect = anchorRect && anchorRect.height > 0 ? anchorRect : compactInputShellRef.current?.getBoundingClientRect();
     if (!rect || !(rect.height > 0)) return Number.POSITIVE_INFINITY;
     const layout = (window as typeof window & {
       __nekoDesktopCompactLayout?: DesktopCompactChoicePlacementLayout | null;
@@ -3283,6 +3316,14 @@ function CompactChatApp({
       return;
     }
     clearCompactToolDrawerTimers();
+    compactDrawerFocusFirstToolRef.current = false;
+    // 焦点还在抽屉里（键盘在里面走）：收起后那些格子都点不了，焦点交回现在露着的开关
+    const drawer = document.getElementById('compact-input-tool-drawer');
+    const focused = document.activeElement;
+    if (drawer && focused instanceof HTMLElement && drawer.contains(focused)) {
+      const plusOut = compactInputShellRef.current?.querySelector<HTMLButtonElement>('.compact-input-tool-plus[data-out="true"]');
+      (plusOut ?? compactInputToolToggleRef.current)?.focus();
+    }
     compactToolDrawerOpenRef.current = false;
     setCompactToolDrawerOpen(false);
     setCompactToolDrawerSettling(false);
@@ -3330,17 +3371,18 @@ function CompactChatApp({
     theaterActive,
   ]);
 
-  const toggleCompactToolDrawer = useCallback(() => {
+  const toggleCompactToolDrawer = useCallback((options?: { keyboard?: boolean }) => {
     lastCompactToolDrawerToggleAtRef.current = Date.now();
     if (compactToolDrawerOpenRef.current) {
       closeCompactToolDrawer();
       return;
     }
-    openCompactToolDrawer();
+    // 键盘（Enter / 空格）打开：抽屉在页面顺序上排在开关前面，往后 Tab 走不进去，焦点直接放进去；鼠标点开不动焦点
+    if (openCompactToolDrawer() && options?.keyboard) compactDrawerFocusFirstToolRef.current = true;
   }, [closeCompactToolDrawer, openCompactToolDrawer]);
 
-  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）
-  const previousCompactAttachmentCountRef = useRef(composerAttachments.length);
+  // 附件从无到有的那一刻定往哪边长（抽屉开着时跟着抽屉，不翻）。从 0 算起：从完整模式切过来时紧凑条是带着附件新挂上的，挂上那一下也要量
+  const previousCompactAttachmentCountRef = useRef(0);
   useLayoutEffect(() => {
     const previous = previousCompactAttachmentCountRef.current;
     previousCompactAttachmentCountRef.current = composerAttachments.length;
@@ -3934,10 +3976,11 @@ function CompactChatApp({
     submittingRef.current = true;
     let shouldRefocusCompactInput = false;
     try {
+      let hostResult: unknown;
       if (theaterActive) {
         onTheaterSubmit?.(text);
       } else {
-        onComposerSubmit?.({ text, submitMethod });
+        hostResult = onComposerSubmit?.({ text, submitMethod });
       }
       if (theaterActive) {
         setTheaterDraft('');
@@ -3947,7 +3990,7 @@ function CompactChatApp({
         setDraft('');
       }
       restoreCompactExportHistoryToBottomForOutgoingMessage();
-      noteCompactSubmit({ stamp: true });
+      noteCompactSubmit({ stamp: true, hostResult });
       shouldRefocusCompactInput = refocusCompactInput
         && isCompactSurface
         && effectiveCompactChatState === 'input'
@@ -4021,12 +4064,16 @@ function CompactChatApp({
     compactPointerGuardRef.current?.guardSoft();
   }, []);
 
-  // 选项冒出来：鼠标底下可能换成了选项
-  const previousCompactChoiceLayerOpenRef = useRef(compactChoiceLayerOpen);
+  // 选项冒出来：鼠标底下可能换成了选项。和选项按钮自己的可点条件一致：加载占位、加载中的旧选项、
+  // 输入框禁用时（比如在录音）都是灰的，变成能点的那一刻也算冒出来
+  const compactChoicesClickable = compactChoiceLayerOpen
+    && !composerDisabled
+    && (choicePromptHasOptions || (visibleGalgameStyleOptions.length > 0 && !visibleGalgameStyleLoading));
+  const previousCompactChoicesClickableRef = useRef(compactChoicesClickable);
   useEffect(() => {
-    const wasOpen = previousCompactChoiceLayerOpenRef.current;
-    previousCompactChoiceLayerOpenRef.current = compactChoiceLayerOpen;
-    if (wasOpen || !compactChoiceLayerOpen) return undefined;
+    const wasClickable = previousCompactChoicesClickableRef.current;
+    previousCompactChoicesClickableRef.current = compactChoicesClickable;
+    if (wasClickable || !compactChoicesClickable) return undefined;
     // 选项层的位置下一帧才摆好（见上面的 updatePlacement），之后还要从条边上依次浮出来：
     // 只在某一帧看一次的话，它那时可能还没浮到鼠标底下。浮出来的这一段里每帧看一次，真落到鼠标底下才挡上
     // （鼠标停在条上别处、选项没碰到它时不挡，照常能点输入框和圆钮）
@@ -4055,7 +4102,7 @@ function CompactChatApp({
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, [compactChoiceLayerOpen, guardCompactPointerHard]);
+  }, [compactChoicesClickable, guardCompactPointerHard]);
 
   // 最后一张图删掉：附件那一行收起，鼠标底下换了东西
   const previousCompactAttachmentPresenceRef = useRef(composerAttachments.length > 0);
@@ -4122,17 +4169,29 @@ function CompactChatApp({
   }, []);
 
   // ── 发出去以后：你的字往上淡出，她这一行直接出三个点（她上一句不回来），然后她的回复逐字出现 ──
-  const [compactAwaitingReply, setCompactAwaitingReply] = useState<{ baselineTurn: string; since: number } | null>(null);
+  // （等她回复的状态 compactAwaitingReply 在前面、回复尾巴那里就要用）
   const [compactAfterSend, setCompactAfterSend] = useState(false);
   const compactAfterSendTimerRef = useRef<number | null>(null);
   // awaitReply: false 的（比如小游戏邀请的接受、拒绝）不是发出一句话：只挡误触，不出三个点等她回
-  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean }) => {
+  const noteCompactSubmit = useCallback((options?: { stamp?: boolean; awaitReply?: boolean; hostResult?: unknown }) => {
     if (!isCompactSurface) return;
     guardCompactPointerHard();
     if (options?.stamp) startCompactSendStamp();
     if (options?.awaitReply === false) return;
     if (theaterActive || catLocalTextOnly || composerHidden) return;
-    setCompactAwaitingReply({ baselineTurn: compactMessagePreview?.turnStartId || '', since: Date.now() });
+    // 宿主说没发出去（图片处理失败、会话没起来等）就不等她回；宿主异步才知道结果的，先亮三个点，结果是没发出去再收掉这一次的
+    const hostResult = options?.hostResult;
+    if (hostResult === false) return;
+    compactAwaitingReplySeqRef.current += 1;
+    const awaiting = { id: compactAwaitingReplySeqRef.current, baselineTurn: getCompactPreviewTurnKey(compactMessagePreview), since: Date.now() };
+    setCompactAwaitingReply(awaiting);
+    if (hostResult && typeof (hostResult as PromiseLike<unknown>).then === 'function') {
+      // 已经等到超时（标了「已停」）也认：同一次发送没发出去，旧话回来；更新的发送不动
+      const dropIfStillThisSend = () => setCompactAwaitingReply(current => (current?.id === awaiting.id ? null : current));
+      (hostResult as PromiseLike<unknown>).then(sent => {
+        if (sent === false) dropIfStillThisSend();
+      }, dropIfStillThisSend);
+    }
     setCompactAfterSend(true);
     if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
     compactAfterSendTimerRef.current = window.setTimeout(() => {
@@ -4151,24 +4210,35 @@ function CompactChatApp({
   useEffect(() => () => {
     if (compactAfterSendTimerRef.current !== null) window.clearTimeout(compactAfterSendTimerRef.current);
   }, []);
-  // 她开口了（新的一轮有字了）就不再是三个点
+  // 她开口了（新的一轮有字了）就不再是三个点；已经停了的等待，换了新的一轮就不用再藏旧话
   useEffect(() => {
-    if (!compactAwaitingReply || !compactMessagePreview || !compactPreviewDisplayText) return;
-    if ((compactMessagePreview.turnStartId || '') === compactAwaitingReply.baselineTurn) return;
-    if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
+    if (!compactAwaitingReply || !compactMessagePreview) return;
+    if (getCompactPreviewTurnKey(compactMessagePreview) === compactAwaitingReply.baselineTurn) return;
+    if (!compactAwaitingReply.settled) {
+      if (!compactPreviewDisplayText) return;
+      if (!compactMessagePreview.isStreaming && !compactMessagePreview.isRichCompanion) return;
+    }
     setCompactAwaitingReply(null);
   }, [
     compactAwaitingReply,
     compactMessagePreview,
     compactPreviewDisplayText,
   ]);
-  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉
+  // 这一轮她没出声就结束了（或者一直不回）：三个点收掉，旧话不回来
+  const settleCompactAwaitingReply = (current: typeof compactAwaitingReply) => (
+    current && !current.settled ? { ...current, settled: true } : current
+  );
   useEffect(() => {
-    if (compactAssistantStreamingGap?.turnEnded) setCompactAwaitingReply(null);
+    if (!compactAssistantStreamingGap?.turnEnded) return;
+    const endedTurn = compactAssistantStreamingGap.turnId;
+    // 结束的是发送前那一轮（她还没说完你就发了）：还在等新的一轮，三个点不收
+    setCompactAwaitingReply(current => (
+      current && current.baselineTurn && current.baselineTurn === endedTurn ? current : settleCompactAwaitingReply(current)
+    ));
   }, [compactAssistantStreamingGap]);
   useEffect(() => {
-    if (!compactAwaitingReply) return undefined;
-    const timer = window.setTimeout(() => setCompactAwaitingReply(null), COMPACT_AWAITING_REPLY_MAX_MS);
+    if (!compactAwaitingReply || compactAwaitingReply.settled) return undefined;
+    const timer = window.setTimeout(() => setCompactAwaitingReply(settleCompactAwaitingReply), COMPACT_AWAITING_REPLY_MAX_MS);
     return () => window.clearTimeout(timer);
   }, [compactAwaitingReply]);
   useEffect(() => {
@@ -4176,7 +4246,7 @@ function CompactChatApp({
   }, [catLocalTextOnly, composerHidden, isCompactSurface, theaterActive]);
 
   // ── 中间那一行：你在写显示你写的，没在写显示她说的 ──────────────────────
-  const compactSpeechDots = !!compactAwaitingReply && !compactAfterSend;
+  const compactSpeechDots = !!compactAwaitingReply && !compactAwaitingReply.settled && !compactAfterSend;
   // 「她正在说」：三个点，或者这句的字还在流、还没按语音的节奏露完。
   // compactPreviewIsStreaming 是「留着她最后那句」的模式，说完以后也一直为真，单拿它当「正在说」的话，
   // 你打字时上沿那行小字永远不淡出。
@@ -4202,10 +4272,11 @@ function CompactChatApp({
   }, [compactSpeechLingering]);
   const compactSpeechLive = compactSpeechSpeaking || compactSpeechLingering;
   const compactUserTyping = compactTextInputVisible && visibleDraft.length > 0;
-  const compactSpeechShowsEmptyState = !compactSpeechDots
-    && !!compactPreviewText
-    && compactPreviewText === compactEmptyStateText
-    && !compactMessagePreview?.text;
+  const compactSpeechShowsEmptyState = !compactSpeechDots && (compactSpeechHidesOldTurn
+    ? !!compactEmptyStateText
+    : (!!compactPreviewText
+      && compactPreviewText === compactEmptyStateText
+      && !compactMessagePreview?.text));
   const compactSpeechBlocked = composerHidden || audioMessageActive || compactTextEntryLocked;
   const [compactSpeechExpanded, setCompactSpeechExpanded] = useState(false);
   const [compactSpeechRows, setCompactSpeechRows] = useState(1);
@@ -4423,7 +4494,70 @@ function CompactChatApp({
   );
   const compactDrawerGrid = toolMenuOpen ? compactDrawerPropsGrid : compactDrawerToolGrid;
   const compactDrawerOpenHeight = getCompactDrawerHeight(compactDrawerGrid, compactGrowDirection);
+  // 抽屉往下开着时，条被拖窄（或道具变多、加了附件）格子多折出几行，或者条被挪动、窗口变小：
+  // 往下已经放不下就整块翻到上面；还放得下就不动
+  useLayoutEffect(() => {
+    if (!compactToolDrawerOpen || compactGrowDirection !== 'down') return undefined;
+    const fitsBelow = () => chooseCompactDrawerGrowDirection(measureCompactSpaceBelow(), {
+      attachmentsVisible: composerAttachments.length > 0,
+      drawerGrids: [compactDrawerToolGrid, compactDrawerPropsGrid],
+    }) === 'down';
+    if (!fitsBelow()) {
+      setCompactGrowDirection('up');
+      return undefined;
+    }
+    let frameId = 0;
+    const scheduleRecheck = () => {
+      if (frameId) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        if (!fitsBelow()) setCompactGrowDirection('up');
+      });
+    };
+    const visualViewport = window.visualViewport;
+    window.addEventListener('resize', scheduleRecheck);
+    window.addEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+    window.addEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+    visualViewport?.addEventListener('resize', scheduleRecheck);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      window.removeEventListener('resize', scheduleRecheck);
+      window.removeEventListener('neko:compact-surface-layout-change', scheduleRecheck);
+      window.removeEventListener('neko:desktop-compact-layout-change', scheduleRecheck);
+      visualViewport?.removeEventListener('resize', scheduleRecheck);
+    };
+    // 只在行数、附件、开合、方向变了时重新挂；格子对象每次渲染都是新的
+  }, [
+    compactDrawerPropsGrid.rows,
+    compactDrawerToolGrid.rows,
+    compactGrowDirection,
+    compactToolDrawerOpen,
+    composerAttachments.length,
+    measureCompactSpaceBelow,
+  ]);
   const compactDrawerShown = compactToolDrawerOpen && !compactToolDrawerBlocked;
+  // 键盘在抽屉里翻页（道具 ↔ 工具）：离开的那一页都点不了了，焦点跟到新的一页上——进道具页落在「返回工具」，
+  // 回工具页落在「道具」。焦点不在抽屉里（鼠标点的，焦点还在输入框）就不动
+  const previousCompactToolMenuOpenRef = useRef(toolMenuOpen);
+  useLayoutEffect(() => {
+    const previous = previousCompactToolMenuOpenRef.current;
+    previousCompactToolMenuOpenRef.current = toolMenuOpen;
+    if (previous === toolMenuOpen || !compactDrawerShown) return;
+    const drawer = document.getElementById('compact-input-tool-drawer');
+    const focused = document.activeElement;
+    if (!drawer || !(focused instanceof HTMLElement) || !drawer.contains(focused)) return;
+    const target = toolMenuOpen
+      ? drawer.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-back')
+      : drawer.querySelector<HTMLButtonElement>('.compact-input-tool-item-avatar > .composer-emoji-btn');
+    target?.focus();
+  }, [compactDrawerShown, toolMenuOpen]);
+  useEffect(() => {
+    if (!compactDrawerShown || !compactDrawerFocusFirstToolRef.current) return;
+    compactDrawerFocusFirstToolRef.current = false;
+    document.getElementById('compact-input-tool-drawer')
+      ?.querySelector<HTMLButtonElement>('.compact-input-tool-drawer-page-tools button:not(:disabled)')
+      ?.focus();
+  }, [compactDrawerShown]);
   // 收起时抽屉不挪，只是被玻璃盖掉：位置按它最后开着时的高度算
   const lastCompactDrawerHeightRef = useRef(compactDrawerOpenHeight);
   if (compactDrawerShown) lastCompactDrawerHeightRef.current = compactDrawerOpenHeight;
@@ -4691,6 +4825,20 @@ function CompactChatApp({
       ? compactToolDrawerCloseLabel
       : overflowMenuAriaLabel;
   const compactToolToggleSubmits = compactToolToggleFace === 'send' && !compactSendStamping;
+  // 键盘打开抽屉：Enter / 空格按在开关上，接着来的那一下 click 才算。不能只看 click 的 detail 为 0——
+  // 新手引导用脚本 .click() 开抽屉，那一下的 detail 也是 0，焦点不该被挪进抽屉
+  const noteCompactToggleKey = (event: { key: string }) => {
+    compactToggleKeyActivationRef.current = event.key === 'Enter' || event.key === ' ';
+  };
+  const releaseCompactToggleKey = () => {
+    // 空格是抬起时才 click：等这一下 click 过去再清
+    window.setTimeout(() => { compactToggleKeyActivationRef.current = false; }, 0);
+  };
+  const takeCompactToggleKeyActivation = (event: { detail: number }) => {
+    const keyboard = compactToggleKeyActivationRef.current && event.detail === 0;
+    compactToggleKeyActivationRef.current = false;
+    return keyboard;
+  };
   const compactInputToolToggleButton = compactToolToggleVisible ? (
     <button
       key="compact-input-tool-toggle"
@@ -4721,6 +4869,8 @@ function CompactChatApp({
         event.preventDefault();
       }}
       onBlur={scheduleCompactInputCollapse}
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
       onClick={compactToolToggleSubmits ? (event) => {
         // A real pointer click is explicit user intent to send, even if an IME
         // composition is still active. Implicit keyboard submits have detail=0.
@@ -4738,7 +4888,7 @@ function CompactChatApp({
           event.preventDefault();
           return;
         }
-        toggleCompactToolDrawer();
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
       }}
     >
       <span className="compact-orb-disc" aria-hidden="true">
@@ -4773,9 +4923,11 @@ function CompactChatApp({
       tabIndex={compactPlusOut ? 0 : -1}
       disabled={composerDisabled}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
+      onKeyDown={noteCompactToggleKey}
+      onKeyUp={releaseCompactToggleKey}
+      onClick={(event) => {
         if (!compactPlusOut) return;
-        toggleCompactToolDrawer();
+        toggleCompactToolDrawer({ keyboard: takeCompactToggleKeyActivation(event) });
       }}
     >
       <NekoIcon name="plus" className="compact-input-tool-plus-icon" />
@@ -4909,6 +5061,14 @@ function CompactChatApp({
   // 她的话：和你的话共用中间那一行。同一个元素在条里、上沿外面的小字之间连续地移动、缩小；
   // 放不下时鼠标停一会儿往上长成全文。它不接点击（点这一行是下面那颗透明的「点进去打字」），只有展开着、或者是上沿的小字时接鼠标。
   const compactSpeechTickerInteractive = compactSpeechPosition === 'ticker' && compactSpeechOverflowing;
+  // 她那一行变成能点 / 展开（带上几何标记），或者不再能点：宿主上报的可点范围要加上或去掉它
+  useEffect(() => {
+    if (!isCompactSurface) return undefined;
+    const frameId = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [compactSpeechExpanded, compactSpeechTickerInteractive, isCompactSurface]);
   const compactSpeechNode = isCompactSurface ? (
     <div
       ref={compactSpeechRef}
@@ -4945,11 +5105,11 @@ function CompactChatApp({
           <span
             ref={compactPreviewTextRef}
             className="compact-chat-capsule-text"
-            data-reply-tail-caption-turn-id={compactMessagePreview?.turnId}
+            data-reply-tail-caption-turn-id={compactSpeechHidesOldTurn ? undefined : compactMessagePreview?.turnId}
             data-compact-preview-streaming={compactPreviewIsStreaming ? 'true' : 'false'}
             data-compact-preview-scrollable={compactPreviewAllowsScroll ? 'true' : 'false'}
           >
-            {compactPreviewDisplayContent}
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayContent}
           </span>
         </span>
         <span
@@ -4963,7 +5123,9 @@ function CompactChatApp({
             view.style.setProperty('--compact-speech-fade-b', over && scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 ? '10px' : '0px');
           }}
         >
-          <span className="compact-chat-speech-wrap" aria-hidden="true">{compactPreviewDisplayText}</span>
+          <span className="compact-chat-speech-wrap" aria-hidden="true">
+            {compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewDisplayText}
+          </span>
         </span>
       </span>
       <span className="compact-chat-speech-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -5084,13 +5246,14 @@ function CompactChatApp({
                       submittingRef.current = true;
                       try {
                         restoreCompactExportHistoryToBottomForOutgoingMessage();
+                        let hostResult: unknown;
                         if (theaterOptionsVisible) {
                           // 小剧场推荐输入是“点击即提交”的快捷动作，不写入胶囊输入框草稿。
                           onTheaterSuggestedInputSelect?.(option.text);
                         } else {
-                          onGalgameOptionSelect?.(option);
+                          hostResult = onGalgameOptionSelect?.(option);
                         }
-                        noteCompactSubmit();
+                        noteCompactSubmit({ hostResult });
                         requestCompactChatState('default');
                       } finally {
                         requestAnimationFrame(() => { submittingRef.current = false; });
@@ -5737,7 +5900,7 @@ function CompactChatApp({
                           data-compact-hit-region="true"
                           data-compact-hit-region-id="capsule:text"
                           data-compact-hit-region-kind="capsule-text"
-                          aria-label={compactPreviewText || inputPlaceholder}
+                          aria-label={(compactSpeechHidesOldTurn ? compactEmptyStateText : compactPreviewText) || inputPlaceholder}
                           disabled={compactTextEntryLocked}
                           onClick={() => {
                             if (composerHidden) return;
@@ -5745,7 +5908,8 @@ function CompactChatApp({
                             requestCompactChatState('input');
                           }}
                         >
-                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText ? (
+                          {compactMessagePreview?.isAssistant && !compactSuppressAssistantFallback && compactPreviewDisplayText
+                            && !compactSpeechHidesOldTurn ? (
                             <ScreenObservationExposure messages={messages} turnId={compactMessagePreview.turnId}
                               onAction={onMessageAction} />
                           ) : null}

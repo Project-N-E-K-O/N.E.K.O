@@ -224,6 +224,22 @@ async def test_a_project_is_given_its_leader_once(consoles, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+async def test_replacing_a_tracked_pr_does_not_transfer_its_auto_repair_permission(consoles, tmp_path):
+    console = consoles(tmp_path)
+    earlier = "https://github.com/org/repo/pull/42"
+    replacement = "https://github.com/org/repo/pull/43"
+    ledger = console.host.ledger
+    row = await ledger.add_tree(
+        id="tree", state="pr_open", path=str(tmp_path), project_dir=str(tmp_path), workdir=str(tmp_path),
+        pr_url=earlier, pr_repository="github.com/org/repo", pr_auto_repair=1, pr_last_auto_repair_head="a" * 40,
+    )
+    await ledger.record_project_pr(row, replacement)
+
+    recorded = await ledger.get_tree(row.id)
+    assert recorded.pr_url == replacement
+    assert not recorded.pr_auto_repair and not recorded.pr_last_auto_repair_head
+
+
 async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is_gone(consoles, tmp_path, monkeypatch):
     console = consoles(tmp_path)
     session = await _project(console)
@@ -251,6 +267,12 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
         "url": url, "number": 42, "state": "draft", "checks": "checksFailed", "review": "changesRequested",
     }
 
+    live = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert live["auto_repair_checks_failed"] is True
+    data["statusCheckRollup"][0]["conclusion"] = "CANCELLED"
+    cancelled = await console.host.task_agents.worktrees.pull_request_status(url)
+    assert cancelled["checks"] == "checksFailed" and "auto_repair_checks_failed" not in cancelled
+
     head = "a" * 40
     data.update(headRefName="nekopower/copy", headRefOid=head, baseRefName="main", isCrossRepository=False)
     assert (await console.get(path)).json()["pull_request"]["head"] == {
@@ -275,7 +297,7 @@ async def test_the_last_github_delivery_still_has_a_status_after_the_worktree_is
     }
 
 
-@pytest.mark.parametrize("result", ["complete", "head_changed", "unavailable"])
+@pytest.mark.parametrize("result", ["complete", "trusted", "head_changed", "unavailable"])
 async def test_github_review_feedback_pages_both_connections_and_replies(result):
     from nekopower.host._github_pull_requests import ReviewHeadChanged, read_review_feedback
 
@@ -286,9 +308,13 @@ async def test_github_review_feedback_pages_both_connections_and_replies(result)
     def connection(nodes, cursor=None):
         return {"nodes": nodes, "pageInfo": {"hasPreviousPage": cursor is not None, "startCursor": cursor}}
 
-    def comment(number, *, commit=head, state="COMMENTED", login="reviewer", reply=False, link=None):
+    def comment(
+        number, *, commit=head, state="COMMENTED", login="reviewer", reply=False, link=None,
+        association="CONTRIBUTOR", actor_type="User",
+    ):
         return {
-            "url": link or f"{url}#discussion_r{number}", "author": {"login": login},
+            "url": link or f"{url}#discussion_r{number}", "author": {"login": login, "__typename": actor_type},
+            "authorAssociation": association,
             "replyTo": {"id": "old-comment"} if reply else None,
             "pullRequestReview": {
                 "state": state,
@@ -324,18 +350,27 @@ async def test_github_review_feedback_pages_both_connections_and_replies(result)
                 thread(1, [comment(1)]), thread(2, [comment(2)], resolved=True),
                 thread(3, [comment(3)], outdated=True), thread(4, [comment(4, commit=older)]),
                 thread(5, [comment(5, state="PENDING")]),
+                thread(11, [comment(11, login="coderabbitai", actor_type="Bot")]),
+                thread(12, [comment(12, login="unknown-app", actor_type="Bot", association="MEMBER")]),
                 thread(6, [comment(6, link="https://github.com/org/elsewhere/pull/42#discussion_r6")]),
                 thread(7, [comment(7, reply=True, login="author")], cursor="earlier-replies"),
             ], "earlier-threads"),
         ),
-        response(node=thread(7, [comment(8, commit=older), comment(9, reply=True)])),
+        response(node=thread(7, [comment(8, commit=older), comment(9, reply=True, association="COLLABORATOR")])),
         response(
             reviews=connection([], "oldest-reviews"),
             threads=connection([thread(10, [comment(1)])]),
         ),
         response(
             reviews=connection([
-                {"state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-22", "commit": {"oid": head}},
+                {
+                    "state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-22", "commit": {"oid": head},
+                    "authorAssociation": "OWNER", "author": {"login": "maintainer", "__typename": "User"},
+                },
+                {
+                    "state": "CHANGES_REQUESTED", "url": f"{url}#pullrequestreview-25", "commit": {"oid": head},
+                    "authorAssociation": "NONE", "author": {"login": "outside", "__typename": "User"},
+                },
             ]),
             live_head=older if result == "head_changed" else head,
         ),
@@ -354,9 +389,16 @@ async def test_github_review_feedback_pages_both_connections_and_replies(result)
         with pytest.raises(ReviewHeadChanged):
             await read_review_feedback(url, head, run)
     else:
-        observed = await read_review_feedback(url, head, run)
-        expected = (f"{url}#discussion_r1", f"{url}#discussion_r9", f"{url}#pullrequestreview-22")
-        assert observed == (expected if result == "complete" else None)
+        observed = await read_review_feedback(url, head, run, trusted_only=result == "trusted")
+        if result == "trusted":
+            assert observed == (f"{url}#discussion_r11", f"{url}#discussion_r9", f"{url}#pullrequestreview-22")
+        elif result == "complete":
+            assert observed == (
+                f"{url}#discussion_r1", f"{url}#discussion_r11", f"{url}#discussion_r12",
+                f"{url}#discussion_r9", f"{url}#pullrequestreview-22", f"{url}#pullrequestreview-25",
+            )
+        else:
+            assert observed is None
     assert len(queries) == 4
     assert "before=earlier-replies" in queries[1] and "thread=thread-7" in queries[1]
     assert "reviewBefore=earlier-reviews" in queries[2] and "threadBefore=earlier-threads" in queries[2]

@@ -199,6 +199,28 @@ describe('compact pointer guard', () => {
       expect(clicks).toEqual(['second']);
     });
 
+    it('lets touch and pen taps through after a mouse-armed soft guard', () => {
+      for (const pointerType of ['touch', 'pen']) {
+        moveMouse(30, 20, first);
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => first });
+        guard.guardSoft();
+        clicks = [];
+        // 换成手指 / 笔原地点另一个钮：按下、抬起、click 都照常
+        const down = pointer('pointerdown', { x: 60, y: 20, pointerType });
+        second.dispatchEvent(down);
+        expect(down.defaultPrevented).toBe(false);
+        const event = click(second);
+        expect(event.defaultPrevented).toBe(false);
+        expect(clicks).toEqual(['second']);
+      }
+      // 鼠标的按下照旧拦
+      moveMouse(30, 20, first);
+      guard.guardSoft();
+      const mouseDown = pointer('pointerdown', { x: 30, y: 20, pointerType: 'mouse' });
+      second.dispatchEvent(mouseDown);
+      expect(mouseDown.defaultPrevented).toBe(true);
+    });
+
     it('never puts up the hard shield', () => {
       moveMouse(30, 20, first);
       Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => first });
