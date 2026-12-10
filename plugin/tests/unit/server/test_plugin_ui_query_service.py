@@ -788,6 +788,18 @@ def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, cla
             "function g() { let y; for ((y) of /[(]/.exec('(') || []) {} const of = 4; return of / 2 }\n",
             id="nested-for-of-and-of-division",
         ),
+        pytest.param(
+            "const of = 4; for (let i = of / 2; i < of / 2; i += of / 2) {}\n",
+            id="classic-for-header-of-division",
+        ),
+        pytest.param(
+            "const of = 4; const o = { for: (n) => n }; o.for(of / 2);\n",
+            id="member-call-named-for",
+        ),
+        pytest.param(
+            "for (let i = 0; i < 1; i++) {}\nfor (const m of /[(]/.exec('(') || []) {}\n",
+            id="for-of-regex-after-classic-for",
+        ),
     ],
 )
 def test_surface_source_keeps_import_after_contextual_of(tmp_path, prefix) -> None:

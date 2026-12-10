@@ -202,24 +202,43 @@ const EXPORT_DEFAULT_KIND = 'export-default'
 
 // Token kind for an identifier-like word. `of` is a contextual keyword: it is
 // the for...of operator only directly inside a `for (...)` / `for await (...)`
-// header (`inForHeader`) and not as the binding name right after `const` /
-// `let` / `var` (kind 'decl'). Elsewhere (`const of = 4; of / 2`, `x as of / 2`)
-// it is a plain identifier, so a following `/` is division, not a regex. Any
-// assignment target works before it: `for ((x) of ...)`, `for (o.const of ...)`.
+// header that has not turned into a classic `for (init; test; update)` header
+// (`inForHeader`), and only right after a complete assignment target: an
+// identifier (`x`, `o.const`) or a closing `)` / `]` / `}` (`(x)`, `[a]`,
+// `{a}`). Elsewhere (`const of = 4; of / 2`, `x as of / 2`, `for (i = of / 2;`,
+// `const of` as a binding name) it is a plain identifier, so a following `/`
+// is division, not a regex. The `for` keyword gets its own kind so a member
+// call `obj.for(...)` (kind 'ident') does not open a loop header.
 // Mirrors `_hosted_word_kind` in ui_query_service.py.
+const FOR_KEYWORD_KIND = 'for'
+
 function wordKind(word, prevKind, prevText, inForHeader) {
   if (prevText === '.') return 'ident'
+  if (word === 'for') return FOR_KEYWORD_KIND
   if (VAR_DECLARATION_KEYWORDS.has(word)) return 'decl'
-  if (word === 'of') return inForHeader && prevKind !== 'decl' ? 'keyword' : 'ident'
+  if (word === 'of') {
+    const afterTarget = prevKind === 'ident' || prevText === ')' || prevText === ']' || prevText === '}'
+    return inForHeader && afterTarget ? 'keyword' : 'ident'
+  }
   return EXPR_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'ident'
 }
 
 const VAR_DECLARATION_KEYWORDS = new Set(['const', 'let', 'var'])
 
-// Paren depths of currently open `for (...)` headers; `of` is the for...of
-// operator only at the innermost header's own depth.
+// Stack of open `for (` headers, by paren depth. A header that reaches a `;` at
+// its own depth is a classic for-header and is stored negated: it still closes
+// at that depth, but no longer allows the `of` operator.
 function isInForHeader(forHeaderDepths, depth) {
   return forHeaderDepths.length > 0 && forHeaderDepths[forHeaderDepths.length - 1] === depth
+}
+
+function closesForHeader(forHeaderDepths, depth) {
+  const top = forHeaderDepths[forHeaderDepths.length - 1]
+  return forHeaderDepths.length > 0 && (top === depth || top === -depth)
+}
+
+function markClassicForHeader(forHeaderDepths, depth) {
+  if (isInForHeader(forHeaderDepths, depth)) forHeaderDepths[forHeaderDepths.length - 1] = -depth
 }
 
 function canStartRegexLiteral(prevKind, prevText) {
@@ -667,6 +686,8 @@ function skipBalancedBraces(source, index, options = {}) {
     cursor = skipped.index
     if (cursor >= source.length) break
     const char = source[cursor]
+    // A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+    if (char === ';') markClassicForHeader(forHeaderDepths, parenDepth)
 
     if (
       inTypeAnnotation
@@ -781,7 +802,7 @@ function skipBalancedBraces(source, index, options = {}) {
         typeParenHasArrow = false
       }
       parenDepth += 1
-      if (char === '(' && prevText === 'for') forHeaderDepths.push(parenDepth)
+      if (char === '(' && prevKind === FOR_KEYWORD_KIND) forHeaderDepths.push(parenDepth)
       cursor += 1
       prevKind = 'punct'
       prevText = char
@@ -791,7 +812,7 @@ function skipBalancedBraces(source, index, options = {}) {
       if (inTypeAnnotation && parenDepth === typeBaseParenDepth && typeAngleDepth === 0) {
         inTypeAnnotation = false
       }
-      if (char === ')' && isInForHeader(forHeaderDepths, parenDepth)) forHeaderDepths.pop()
+      if (char === ')' && closesForHeader(forHeaderDepths, parenDepth)) forHeaderDepths.pop()
       parenDepth = Math.max(0, parenDepth - 1)
       cursor += 1
       prevKind = 'punct'
@@ -894,7 +915,7 @@ function skipBalancedBraces(source, index, options = {}) {
         }
       }
       // `for await (`: keep `for` as the previous token so the header is tracked.
-      if (ident.value === 'await' && prevText === 'for') continue
+      if (ident.value === 'await' && prevKind === FOR_KEYWORD_KIND) continue
       prevKind = wordKind(ident.value, prevKind, prevText, isInForHeader(forHeaderDepths, parenDepth))
       prevText = ident.value
       continue
@@ -1414,6 +1435,8 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
     index = skipped.index
     if (index >= source.length) break
     const char = source[index]
+    // A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+    if (char === ';') markClassicForHeader(forHeaderDepths, depth)
 
     if (
       inTypeAnnotation
@@ -1567,7 +1590,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
         typeParenHasArrow = false
       }
       depth += 1
-      if (char === '(' && prevText === 'for') forHeaderDepths.push(depth)
+      if (char === '(' && prevKind === FOR_KEYWORD_KIND) forHeaderDepths.push(depth)
       index += 1
       prevKind = 'punct'
       prevText = char
@@ -1577,7 +1600,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
       if (inTypeAnnotation && depth === typeBaseParenDepth && typeAngleDepth === 0) {
         inTypeAnnotation = false
       }
-      if (char === ')' && isInForHeader(forHeaderDepths, depth)) forHeaderDepths.pop()
+      if (char === ')' && closesForHeader(forHeaderDepths, depth)) forHeaderDepths.pop()
       depth = Math.max(0, depth - 1)
       index += 1
       prevKind = 'punct'
@@ -1667,7 +1690,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
         }
       }
       // `for await (`: keep `for` as the previous token so the header is tracked.
-      if (ident.value === 'await' && prevText === 'for') continue
+      if (ident.value === 'await' && prevKind === FOR_KEYWORD_KIND) continue
       if (ident.value === 'default' && prevKind === 'keyword' && prevText === 'export') {
         // `export default <jsx/>` / `export default /re/`: expression position.
         prevKind = EXPORT_DEFAULT_KIND

@@ -1054,6 +1054,9 @@ export default function Fake() {}
       // (not named `h`: that would shadow the JSX factory used by the panel below)
       'async function loadAll() { for await (const v of /[(]/.exec("(") || []) { void v } } void loadAll;\n',
       'function g() { let y: any; for ((y) of /[(]/.exec("(") || []) { void y } const of = 4; return of / 2 } void g;\n',
+      'const of = 4; for (let i = of / 2; i < of / 2; i += of / 2) { void i }\n',
+      'const of = 4; const o: any = { for: (n: number) => n }; o.for(of / 2);\n',
+      'for (let i = 0; i < 1; i++) { void i }\nfor (const m of /[(]/.exec("(") || []) { void m }\n',
     ]
     for (const prefix of prefixes) {
       const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"

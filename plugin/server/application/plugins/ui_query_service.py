@@ -887,25 +887,45 @@ def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, in_for_header: 
     """Token kind for an identifier-like word.
 
     `of` is a contextual keyword: the for...of operator only directly inside a
-    `for (...)` / `for await (...)` header (`in_for_header`) and not as the
-    binding name right after `const` / `let` / `var` (kind "decl"). Elsewhere
-    (`const of = 4; of / 2`, `x as of / 2`) it is a plain identifier, so a
-    following `/` is division, not a regex. Any assignment target works before
-    it: `for ((x) of ...)`, `for (o.const of ...)`. Mirrors `wordKind` in
-    hostedTsxModule.mjs.
+    `for (...)` / `for await (...)` header that has not turned into a classic
+    `for (init; test; update)` header (`in_for_header`), and only right after a
+    complete assignment target: an identifier (`x`, `o.const`) or a closing
+    `)` / `]` / `}`. Elsewhere (`const of = 4; of / 2`, `x as of / 2`,
+    `for (i = of / 2;`, `const of` as a binding name) it is a plain identifier,
+    so a following `/` is division, not a regex. The `for` keyword gets its own
+    kind so a member call `obj.for(...)` (kind "ident") does not open a loop
+    header. Mirrors `wordKind` in hostedTsxModule.mjs.
     """
     if prev_text == ".":
         return "ident"
+    if word == "for":
+        return _HOSTED_FOR_KEYWORD_KIND
     if word in {"const", "let", "var"}:
         return "decl"
     if word == "of":
-        return "keyword" if in_for_header and prev_kind != "decl" else "ident"
+        after_target = prev_kind == "ident" or prev_text in {")", "]", "}"}
+        return "keyword" if in_for_header and after_target else "ident"
     return "keyword" if word in _HOSTED_EXPR_PREFIX_KEYWORDS else "ident"
 
 
+_HOSTED_FOR_KEYWORD_KIND = "for"
+
+
+# Stack of open `for (` headers, by paren depth. A header that reaches a `;` at
+# its own depth is a classic for-header and is stored negated: it still closes
+# at that depth, but no longer allows the `of` operator.
 def _hosted_in_for_header(for_header_depths: list[int], depth: int) -> bool:
-    """Whether `depth` is the innermost open `for (...)` header's own paren depth."""
+    """Whether `depth` is the innermost open for...in/of-capable header's own paren depth."""
     return bool(for_header_depths) and for_header_depths[-1] == depth
+
+
+def _hosted_closes_for_header(for_header_depths: list[int], depth: int) -> bool:
+    return bool(for_header_depths) and for_header_depths[-1] in {depth, -depth}
+
+
+def _hosted_mark_classic_for_header(for_header_depths: list[int], depth: int) -> None:
+    if _hosted_in_for_header(for_header_depths, depth):
+        for_header_depths[-1] = -depth
 
 
 def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
@@ -1288,6 +1308,9 @@ def _hosted_skip_balanced_braces(
         if cursor >= len(source):
             break
         char = source[cursor]
+        if char == ";":
+            # A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+            _hosted_mark_classic_for_header(for_header_depths, paren_depth)
 
         if (
             in_type_annotation
@@ -1381,7 +1404,7 @@ def _hosted_skip_balanced_braces(
             if in_type_annotation and paren_depth == type_base_paren_depth:
                 type_paren_has_arrow = False
             paren_depth += 1
-            if char == "(" and prev_text == "for":
+            if char == "(" and prev_kind == _HOSTED_FOR_KEYWORD_KIND:
                 for_header_depths.append(paren_depth)
             cursor += 1
             prev_kind, prev_text = "punct", char
@@ -1389,7 +1412,7 @@ def _hosted_skip_balanced_braces(
         if char in {")", "]"}:
             if in_type_annotation and paren_depth == type_base_paren_depth and type_angle_depth == 0:
                 in_type_annotation = False
-            if char == ")" and _hosted_in_for_header(for_header_depths, paren_depth):
+            if char == ")" and _hosted_closes_for_header(for_header_depths, paren_depth):
                 for_header_depths.pop()
             paren_depth = max(0, paren_depth - 1)
             cursor += 1
@@ -1464,7 +1487,7 @@ def _hosted_skip_balanced_braces(
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
-            if word == "await" and prev_text == "for":
+            if word == "await" and prev_kind == _HOSTED_FOR_KEYWORD_KIND:
                 # `for await (`: keep `for` as the previous token so the header is tracked.
                 continue
             prev_kind = _hosted_word_kind(
@@ -1764,6 +1787,9 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
         if index >= len(source):
             break
         char = source[index]
+        if char == ";":
+            # A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+            _hosted_mark_classic_for_header(for_header_depths, depth)
 
         if (
             in_type_annotation
@@ -1868,7 +1894,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
             if in_type_annotation and depth == type_base_paren_depth:
                 type_paren_has_arrow = False
             depth += 1
-            if char == "(" and prev_text == "for":
+            if char == "(" and prev_kind == _HOSTED_FOR_KEYWORD_KIND:
                 for_header_depths.append(depth)
             index += 1
             prev_kind, prev_text = "punct", char
@@ -1876,7 +1902,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
         if char in {")", "]"}:
             if in_type_annotation and depth == type_base_paren_depth and type_angle_depth == 0:
                 in_type_annotation = False
-            if char == ")" and _hosted_in_for_header(for_header_depths, depth):
+            if char == ")" and _hosted_closes_for_header(for_header_depths, depth):
                 for_header_depths.pop()
             depth = max(0, depth - 1)
             index += 1
@@ -1946,7 +1972,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
-            if word == "await" and prev_text == "for":
+            if word == "await" and prev_kind == _HOSTED_FOR_KEYWORD_KIND:
                 # `for await (`: keep `for` as the previous token so the header is tracked.
                 continue
             if word == "default" and prev_kind == "ident" and prev_text == "export":
