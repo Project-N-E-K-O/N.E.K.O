@@ -1026,7 +1026,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 # capture below is queued, the periodic check still finds it.
                 adapter.write_local(binding, epoch, pending=None, republish=unpublished, base={
                     'revision': remote['revision'], 'document': remote['document'], 'nativeEntries': native_entries,
-                    **({'synthesisSeeds': published_seeds} if published_seeds else {})})
+                    **({'synthesisSeeds': published_seeds} if published_seeds else {}),
+                    **({'settledVoteScores': report['settledVoteScores']} if report.get('settledVoteScores') else {})})
                 _replace_fact_index(name, views)
                 runtime.fact_store._facts.pop(name, None)
                 runtime.persona_manager._personas.pop(name, None)

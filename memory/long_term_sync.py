@@ -760,20 +760,73 @@ def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections, bas
     return {**incoming, 'entries': entries}
 
 
+def _project_settled_vote_scores(current, base, remote):
+    """Project only an old writer whose score this device already settled at the cap."""
+    from config import EVIDENCE_REINFORCEMENT_CAP as cap, USER_FACT_REINFORCE_DELTA
+    from memory.evidence import fact_combo_bonus
+
+    if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
+        return base, remote, []
+    def targets(rows):
+        return {(r['kind'], r['subject'], r['id']): r for r in rows if r['kind'] != 'fact'}
+
+    native, published, mine, theirs = (targets(rows) for rows in
+        (base['nativeEntries'], base['document']['entries'], current['entries'], remote['entries']))
+    previous = {tuple(marker[:3]): marker[3] for marker in base.get('settledVoteScores', ())
+                if isinstance(marker, list) and len(marker) == 4 and all(isinstance(k, str) for k in marker[:3])
+                and type(marker[3]) in (int, float) and math.isfinite(marker[3]) and marker[3] <= cap}
+    old_scores, next_scores, markers = {}, {}, []
+    for key in native.keys() & published.keys() & mine.keys() & theirs.keys():
+        rows = (native[key], mine[key], published[key], theirs[key])
+        if len({r['text'] for r in rows}) != 1 or any(r['metadata'].get('permanentSuppression') for r in rows):
+            continue
+        old, local, prior, incoming = (r['metadata'] for r in rows)
+        prior_score, score = prior.get('reinforcement', 0), incoming.get('reinforcement', 0)
+        count = prior.get('userFactReinforceCount', 0)
+        added = incoming.get('userFactReinforceCount', 0) - count
+        if key in previous and prior_score > cap and added >= 0:
+            old_scores[key] = previous[key]
+            if score <= cap:
+                continue  # A capped peer already published a score we can use directly.
+            gain = added * USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count, added)
+            delta = score - prior_score
+            projected = min(cap, previous[key] + max(delta, gain)) + min(0, delta - gain)
+            next_scores[key] = projected
+        elif score > cap and crossing_fact_vote_settlement(old, local, prior, incoming) is not None:
+            gain = added * USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count, added)
+            projected = cap + min(0, score - (prior_score + gain))
+        else:
+            continue
+        markers.append([*key, projected])
+
+    def project(rows, scores):
+        result = []
+        for row in rows:
+            key = row['kind'], row['subject'], row['id']
+            if key in scores:
+                row = {**row, 'metadata': {**row['metadata'], 'reinforcement': scores[key]}}
+            result.append(row)
+        return result
+
+    if old_scores:
+        base = {**base, 'nativeEntries': project(base['nativeEntries'], old_scores),
+                'document': {**base['document'], 'entries': project(base['document']['entries'], old_scores)}}
+    if next_scores:
+        remote = {**remote, 'entries': project(remote['entries'], next_scores)}
+    return base, remote, sorted(markers)
+
+
 def merge_reconciled_fact_votes(current, views, base, remote, completed_at, *, repriced=None, report=None):
     from memory.long_term_merge import merge_documents
 
+    base, remote, markers = _project_settled_vote_scores(current, base, remote)
     crossing_scores = {}
     adjusted = reconcile_fact_votes(current, views, base, remote, repriced=repriced, crossing_scores=crossing_scores)
     merged = merge_documents(base if base and base.get('document') is not None else None,
-                             adjusted, remote, completed_at, report=report)
-    if crossing_scores:
-        # Removing the duplicate vote can make one writer appear unchanged. Keep the score
-        # settled from both original writes, but only on targets the ordinary merge retained.
-        for row in merged['entries']:
-            key = row['kind'], row['subject'], row['id']
-            if key in crossing_scores:
-                row['metadata']['reinforcement'] = crossing_scores[key]
+                             adjusted, remote, completed_at, report=report, crossing_scores=crossing_scores)
+    if markers and report is not None:
+        kept = {(r['kind'], r['subject'], r['id']) for r in merged['entries']}
+        report['settledVoteScores'] = [marker for marker in markers if tuple(marker[:3]) in kept]
     return merged
 
 
@@ -802,8 +855,18 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossin
     # Use native sources before the 200-message wire limit so a missing fresh message never loses a vote.
     local_proof = {(row.get('entity'), row.get('id')): row.get('source_message_ids') or []
                    for group in ('archive', 'facts') for row in views.get(group, []) if isinstance(row, dict) and private(row)}
+    retired_words = {(row['kind'], row['subject'], row['metadata'].get('retiredOriginalId', row['id']), row['text'])
+                     for packet in (current, remote) for row in packet['entries'] if row['metadata'].get('permanentSuppression')}
+    separate = set()
+    if retired_words:
+        local_words = {(r['kind'], r['subject'], r['id']): r['text'] for r in current['entries']}
+        for row in remote['entries']:
+            key = row['kind'], row['subject'], row['id']
+            if key in local_words and local_words[key] != row['text'] and (
+                    (*key, local_words[key]) in retired_words or (*key, row['text']) in retired_words):
+                separate.add(key)
     for key, target in _vote_targets(views):
-        if key not in mine:
+        if key not in mine or key in separate:
             continue
         votes = dict(target['_local_fact_votes'])
         for fid, vote in votes.items():
@@ -936,7 +999,11 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None):
               for row in remote['entries'] if row['metadata'].get('signalVotes')}
     reported = {(row['kind'], row['subject'], row['id']): row['metadata']['signalFactIds']
                 for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
+    retiring = {(r['kind'], r['subject'], r['id']): r['text'] for r in remote['entries']
+                if r['metadata'].get('permanentSuppression')}
     for target_key, target in _vote_targets(views):
+        if target_key in retiring and target.get('text') != retiring[target_key]:
+            continue
         receipts = target['_local_fact_votes']
         completed = completed_votes.get(target_key, ())
         finished = {fid for fid, v in receipts.items() if (v.get('subject') or target_key[1], v['id']) in completed}
@@ -1480,7 +1547,9 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native['counted_fact_ids'] = sorted(native['source_fact_ids'])
             _carried_fact_accounting(native, meta, incoming_fact_sources, withdrawn_facts, previous, shared_ids)
             result['reflections'].append(native)
-        if merged and kind != 'fact' and previous.get('_local_fact_votes'):
+        if (merged and kind != 'fact' and previous.get('_local_fact_votes')
+                and (previous.get('text') == native['text'] or not (
+                    is_permanently_suppressed(previous) or is_permanently_suppressed(native)))):
             carry_target_votes(native, previous, meta, subject)
     # A row left untouched may still rest on facts this document changed: one upgraded
     # to the user's own words, or withdrawn. Its counts follow the facts as they now stand.

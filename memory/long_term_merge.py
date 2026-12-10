@@ -496,7 +496,7 @@ def merge_evidence(old, local, remote):
     return merged, dropped_here
 
 
-def merge_documents(base, local, remote, completed_at, *, report=None):
+def merge_documents(base, local, remote, completed_at, *, report=None, crossing_scores=None):
     """Merge this device's document with a newer published one.
 
     base is None, or {'document': the published document both started from,
@@ -551,6 +551,10 @@ def merge_documents(base, local, remote, completed_at, *, report=None):
             chosen = _merge_entry(old_ours, ours, old_yours, yours, shared_seed)
         if chosen is not None:
             entries[key] = deepcopy(chosen)
+            if crossing_scores and key in crossing_scores and ours and yours and ours['text'] == yours['text']:
+                # Removing a duplicate can make one writer appear unchanged. Restore the
+                # score settled from both original writes before any whole-row replacement.
+                entries[key]['metadata']['reinforcement'] = crossing_scores[key]
             # An older peer may omit receipts while retaining the target's judged fact IDs.
             if ours and yours and 'signalVotes' not in chosen['metadata']:
                 retained = set(chosen['metadata'].get('signalFactIds', []))

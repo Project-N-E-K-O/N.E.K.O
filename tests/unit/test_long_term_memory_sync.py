@@ -3830,3 +3830,99 @@ async def test_capture_keeps_confirmed_detached_retirement_if_only_the_local_mar
     atomic_write_json(owner.directory / FILES[field], native[field])
     assert owner.native._capture('Neko', True)
     assert receipt not in local_state(owner)['pending']['document']['entries']
+
+
+async def _receive_vote_history(owner):
+    row = {'id': 'r', 'entity': 'master', 'status': 'pending', 'text': 'Prefers tea',
+           'created_at': '2026-04-22T10:00:00+00:00', 'source_fact_ids': [],
+           'reinforcement': 2.8, 'user_fact_reinforce_count': 2}
+    atomic_write_json(owner.directory / FILES['reflections'], [row])
+    epoch = owner.runtime.writer.epoch()
+    fingerprint = (await owner.runtime._session())[1]
+
+    def accept(snapshot, revision):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': snapshot['completedAt'], 'document': snapshot}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(epoch),
+                                                     'head': head, 'sessionFingerprint': fingerprint})
+
+    assert owner.native._capture('Neko', True)
+    common = local_state(owner)['pending']['document']
+    accept(common, 1)
+    return row, common, accept
+
+
+def _native_target_vote(owner, row, fid, chat, amount):
+    row['_local_fact_votes'] = {'master:' + fid: {
+        'id': fid, 'subject': 'master', 'at': '2026-04-23T10:00:00+00:00', 'order': 1,
+        'field': 'reinforcement', 'amount': amount, 'sourceMessageIds': [chat]}}
+    fact = {'id': fid, 'entity': 'master', 'text': fid, 'source': 'user_observation',
+            'source_message_ids': [chat], 'signal_processed': True}
+    atomic_write_json(owner.directory / FILES['facts'], [fact])
+    atomic_write_json(owner.directory / FILES['reflections'], [row])
+
+
+@pytest.mark.parametrize('receive_intermediate', [False, True])
+async def test_capped_score_survives_intermediate_legacy_revision(owner, receive_intermediate):
+    row, _, accept = await _receive_vote_history(owner)
+    row.update(reinforcement=3.8, user_fact_reinforce_count=3)
+    _native_target_vote(owner, row, 'peer', 'peer-turn', 1)
+    peer = export_document(read_views(owner.directory), 2000)
+    row.update(reinforcement=3)
+    _native_target_vote(owner, row, 'local', 'local-turn', 0.2)
+    if receive_intermediate:
+        accept(peer, 2)
+        assert read_views(owner.directory)['reflections'][0]['reinforcement'] == 3
+        assert local_state(owner)['base']['document'] == peer
+        owner.adapter._cache.clear()
+    later = deepcopy(peer)
+    later['completedAt'] += 1
+    next(r for r in later['entries'] if r['id'] == 'r')['metadata']['reinforcement'] = 3.6
+    accept(later, 3)
+    for revision in [3, 4]:
+        accept(later, revision)
+        [result] = read_views(owner.directory)['reflections']
+        assert result['reinforcement'] == pytest.approx(2.8)
+        assert result['user_fact_reinforce_count'] == 4
+        assert local_state(owner)['base']['document'] == later
+        assert 'settledVoteScores' not in export_document(read_views(owner.directory), 3000)
+    # A later legacy vote recovers only the available room. A subsequent new-scale
+    # publication replaces that remembered scale and still preserves the independent vote.
+    third = deepcopy(later)
+    target = next(r for r in third['entries'] if r['id'] == 'r')['metadata']
+    target.update(reinforcement=4.6, userFactReinforceCount=4)
+    accept(third, 5)
+    [after] = read_views(owner.directory)['reflections']
+    assert (after['reinforcement'], after['user_fact_reinforce_count']) == (3, 5)
+    capped = deepcopy(third)
+    next(r for r in capped['entries'] if r['id'] == 'r')['metadata']['reinforcement'] = 2.6
+    accept(capped, 6)
+    assert read_views(owner.directory)['reflections'][0]['reinforcement'] == pytest.approx(2.6)
+    assert 'settledVoteScores' not in local_state(owner)['base']
+
+
+@pytest.mark.parametrize('local_rewritten', [False, True])
+async def test_retiring_other_wording_cannot_reprice_or_acknowledge_rewrite(owner, local_rewritten):
+    row, _, accept = await _receive_vote_history(owner)
+    def writer(rewritten):
+        target = {**row, 'user_fact_reinforce_count': 3}
+        if rewritten:
+            target.update(text='Prefers mint tea', reinforcement=3.8)
+        else:
+            target.update(reinforcement=2.8, permanent_suppression={
+                'at': '2026-04-25T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'})
+        _native_target_vote(owner, target, 'rewrite' if rewritten else 'retired', 'same-turn', 1 if rewritten else .2)
+        return export_document(read_views(owner.directory), 2000)
+    peer = writer(not local_rewritten)
+    writer(local_rewritten)
+    accept(peer, 2)
+    for revision in (2, 3):
+        accept(peer, revision)
+        packet = export_document(read_views(owner.directory), 3000)
+        target = next(r for r in packet['entries'] if r['id'] == 'r')
+        assert target['text'] == 'Prefers mint tea'
+        assert target['metadata']['reinforcement'] == 3.8
+        assert target['metadata']['userFactReinforceCount'] == 3
+        assert target['metadata']['signalVotes'] == [
+            {'factId': 'rewrite', 'subject': 'master', 'sourceMessageIds': ['same-turn']}]
+        assert any(r['text'] == row['text'] and r['metadata'].get('retiredOriginalId') == 'r' for r in packet['entries'])
