@@ -15,8 +15,8 @@ from uuid import uuid4
 from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
 from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
-from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, reconcile_fact_votes
-from memory.long_term_merge import EVIDENCE_MAX, coldened, merge_documents, prune_cold, prune_evidence, same_content, upgraded
+from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes
+from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
 from services.chat_sync.long_term_protocol import head
@@ -972,10 +972,9 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                                       base_document=base_document if base_document and
                                       base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
             repriced = {}
-            current = reconcile_fact_votes(current, existing, base, remote['document'], repriced=repriced)
             report = {}
-            merged = merge_documents(base if base and base['document'] is not None else None,
-                                     current, remote['document'], remote['completedAt'], report=report)
+            merged = merge_reconciled_fact_votes(current, existing, base, remote['document'], remote['completedAt'],
+                                                 repriced=repriced, report=report)
             if len(merged['entries']) > MAX_ENTRIES:
                 raise LongTermMemoryCapacityExceeded()
             unpublished = not same_content(merged, remote['document'])

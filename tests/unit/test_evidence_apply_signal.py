@@ -1097,6 +1097,8 @@ async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_sc
     (3, 2, ('support', 'ignore'), ('support',), 2.8),
     (8, 2, ('support', 'ignore'), ('support',), 2.8),
     (2.8, 2, ('support',), ('legacy_support',), 3),
+    (2.8, 2, ('overlap',), ('legacy_overlap',), 3),
+    (2.8, 2, ('overlap', 'ignore'), ('legacy_overlap',), 2.8),
     (2.8, 2, ('support', 'ignore'), ('legacy_support',), 2.8),
     (2.8, 2, ('support',), ('legacy_support', 'legacy_ignore'), 2.8),
     (2.8, 2, ('support', 'ignore'), ('legacy_support', 'legacy_ignore'), 2.6),
@@ -1119,7 +1121,7 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
     from config import IGNORED_REINFORCEMENT_DELTA
     from memory.event_log import EVIDENCE_SOURCE_USER_IGNORE
     from memory.long_term_merge import merge_documents
-    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, read_views, reconcile_fact_votes, view_files
+    from memory.long_term_sync import acknowledge_fact_votes, export_document, import_document, merge_reconciled_fact_votes, read_views, reconcile_fact_votes, view_files
     from utils.file_utils import atomic_write_json
 
     _, _, _, engine, _ = _install(str(tmp_path))
@@ -1131,7 +1133,7 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
     base = {'document': start, 'nativeEntries': start['entries']}
     for device, actions in [('Local', local_actions), ('Peer', peer_actions)]:
         facts = [{'id': device + action, 'entity': 'master', 'text': action, 'source': 'user_observation',
-                  'source_message_ids': ['shared-turn' if action == 'overlap' else device + '-turn'], 'signal_processed': True}
+                  'source_message_ids': ['shared-turn' if action in ('overlap', 'legacy_overlap') else device + '-turn'], 'signal_processed': True}
                  for action in actions if action not in ('ignore', 'legacy_ignore')]
         (tmp_path / device / 'facts.json').write_text(json.dumps(facts))
         for action in actions:
@@ -1147,7 +1149,7 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
                 delta, source = {'reinforcement': 0.5, 'source_fact_id': device + action,
                                  'source_fact_subject': 'master'}, 'user_fact'
             assert await engine.aapply_signal(device, 'r', delta, source=source)
-            if action == 'legacy_support':
+            if action in ('legacy_support', 'legacy_overlap'):
                 # An uncapped writer stores its third vote at full price on the original scale.
                 [row] = await engine.aload_reflections(device)
                 row['reinforcement'] = prior_score + 1
@@ -1161,7 +1163,7 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
         native = read_views(tmp_path / mine)
         local = export_document(native, 101)
         repriced = {}
-        merged = merge_documents(base, reconcile_fact_votes(local, native, base, remote, repriced=repriced), remote, 102)
+        merged = merge_reconciled_fact_votes(local, native, base, remote, 102, repriced=repriced)
         if prior_score <= 3 and 'legacy_support' in peer_actions and local_actions:
             wire = merge_documents(base, local, remote, 102)
             assert _find_by_id(wire['entries'], 'r')['metadata']['reinforcement'] == pytest.approx(expected)

@@ -760,7 +760,24 @@ def _freeze_legacy_votes(incoming, sender, local_persona, local_reflections, bas
     return {**incoming, 'entries': entries}
 
 
-def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
+def merge_reconciled_fact_votes(current, views, base, remote, completed_at, *, repriced=None, report=None):
+    from memory.long_term_merge import merge_documents
+
+    crossing_scores = {}
+    adjusted = reconcile_fact_votes(current, views, base, remote, repriced=repriced, crossing_scores=crossing_scores)
+    merged = merge_documents(base if base and base.get('document') is not None else None,
+                             adjusted, remote, completed_at, report=report)
+    if crossing_scores:
+        # Removing the duplicate vote can make one writer appear unchanged. Keep the score
+        # settled from both original writes, but only on targets the ordinary merge retained.
+        for row in merged['entries']:
+            key = row['kind'], row['subject'], row['id']
+            if key in crossing_scores:
+                row['metadata']['reinforcement'] = crossing_scores[key]
+    return merged
+
+
+def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossing_scores=None):
     """Remove duplicate votes and price independent supports at their merged ordinal."""
     if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
         return current
@@ -869,9 +886,11 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     peer_score = min(EVIDENCE_REINFORCEMENT_CAP, peer_meta.get(field, 0))
                     room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
                             else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_score - other_delta))
-                    crossing = None if removed else crossing_fact_vote_settlement(old, meta, prior_target, peer_meta)
+                    crossing = crossing_fact_vote_settlement(old, meta, prior_target, peer_meta)
                     if crossing is not None:
                         room = crossing[1]
+                        if removed and crossing_scores is not None:
+                            crossing_scores[key] = crossing[0]
                     count = peer_meta.get('userFactReinforceCount', 0)
                     has_debit = other_delta < 0 or reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
                     total = 0
