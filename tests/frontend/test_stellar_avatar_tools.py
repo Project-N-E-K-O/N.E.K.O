@@ -612,27 +612,56 @@ def test_avatar_tool_editor_interactive_canvas_presets_inspector_and_surprise(pa
     page.wait_for_selector(".avatar-tool-interaction-inspector", timeout=5000)
     assert page.locator(".avatar-tool-interaction-inspector .nk-btn--secondary").count() >= 1
     assert page.locator(".avatar-tool-interaction-inspector .nk-btn--danger").count() >= 1
+    select_style = page.evaluate(
+        """() => {
+            const sel = document.querySelector('.avatar-tool-interaction-field select');
+            const wrap = document.querySelector('.avatar-tool-select-wrap');
+            const cs = sel ? getComputedStyle(sel) : null;
+            const caret = wrap ? getComputedStyle(wrap, '::after') : null;
+            return {
+                appearance: cs ? cs.appearance : '',
+                paddingRight: cs ? parseFloat(cs.paddingRight) : 0,
+                textOverflow: cs ? cs.textOverflow : '',
+                caretMask: caret ? (caret.maskImage || caret.webkitMaskImage || '') : '',
+            };
+        }"""
+    )
+    assert select_style["appearance"] == "none"
+    assert select_style["paddingRight"] >= 32
+    assert select_style["textOverflow"] == "ellipsis"
+    assert "url(" in select_style["caretMask"]
     audit_inspector = _audit_typography_and_theme(page, theme="light")
     assert audit_inspector["fontIssues"] == []
     assert audit_inspector["colorIssues"] == []
 
-    # 4. Switch back to Tool settings tab and verify native .nk-switch and .nk-slider.
+    # 4. Switch back to Tool settings tab and verify star radio, native .nk-switch and .nk-slider.
     page.locator('.avatar-tool-create-pane-tabs [role="tab"]').first.click()
     page.wait_for_selector(".avatar-tool-create-special-toggle input.nk-switch", timeout=5000)
-    slider_state = page.evaluate(
+    controls_state = page.evaluate(
         """() => {
+            const radio = document.querySelector('.avatar-tool-image-detail-initial-control input[type="radio"]');
+            const radioCs = radio ? getComputedStyle(radio) : null;
+            const radioStar = radio ? getComputedStyle(radio, '::after') : null;
             const sw = document.querySelector('.avatar-tool-create-special-toggle input.nk-switch');
             const sl = document.querySelector('.avatar-tool-create-special-probability input.nk-slider');
             return {
+                radioChecked: radio ? radio.checked : false,
+                radioAppearance: radioCs ? radioCs.appearance : '',
+                radioStarOpacity: radioStar ? Number(radioStar.opacity) : 0,
+                radioStarMask: radioStar ? (radioStar.maskImage || radioStar.webkitMaskImage || '') : '',
                 switchChecked: sw ? sw.checked : false,
                 hasNkSlider: sl ? sl.classList.contains('nk-slider') : false,
                 pVar: sl ? sl.style.getPropertyValue('--p').trim() : '',
             };
         }"""
     )
-    assert slider_state["switchChecked"] is True
-    assert slider_state["hasNkSlider"] is True
-    assert slider_state["pVar"].endswith("%")
+    assert controls_state["radioChecked"] is True
+    assert controls_state["radioAppearance"] == "none"
+    assert controls_state["radioStarOpacity"] == 1
+    assert "url(" in controls_state["radioStarMask"]
+    assert controls_state["switchChecked"] is True
+    assert controls_state["hasNkSlider"] is True
+    assert controls_state["pVar"].endswith("%")
 
 
 @pytest.mark.frontend

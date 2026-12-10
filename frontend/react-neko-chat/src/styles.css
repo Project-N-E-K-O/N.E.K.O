@@ -9694,8 +9694,42 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
 }
 
+.avatar-tool-select-wrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+
+.avatar-tool-select-wrap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background: var(--nk-ink-2);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+  mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-select-wrap:hover::after,
+.avatar-tool-select-wrap:focus-within::after {
+  background: var(--nk-primary-ink);
+}
+
 .avatar-tool-interaction-field select {
-  padding: 0 28px 0 var(--nk-s-3);
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 0;
+  padding: 0 34px 0 var(--nk-s-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .avatar-tool-interaction-field input {
@@ -10236,7 +10270,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 .avatar-tool-image-detail-initial-control {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   color: var(--nk-ink-2);
   cursor: pointer;
   font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
@@ -10244,11 +10278,54 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   white-space: nowrap;
 }
 
-.avatar-tool-image-detail-initial-control input {
-  width: 14px;
-  height: 14px;
+.avatar-tool-image-detail-initial-control input[type="radio"] {
+  position: relative;
+  flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
   margin: 0;
-  accent-color: var(--nk-primary);
+  border: 1.5px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  cursor: pointer;
+  transition: border-color var(--nk-t-base) var(--nk-ease),
+    background var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  background: var(--nk-on-lit);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-image-detail-initial-control:hover input[type="radio"]:not(:disabled):not(:checked) {
+  border-color: var(--nk-primary);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked {
+  border-color: transparent;
+  background: var(--nk-lit);
+  box-shadow: 0 2px 6px var(--nk-lit-glow);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
 }
 
 .avatar-tool-image-detail-initial-control:has(input:disabled) {
@@ -10725,7 +10802,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   }
 
   .avatar-tool-create-special-probability input.nk-slider,
-  .avatar-tool-create-special-toggle input.nk-switch {
+  .avatar-tool-create-special-toggle input.nk-switch,
+  .avatar-tool-image-detail-initial-control input[type="radio"] {
     forced-color-adjust: auto;
   }
 }

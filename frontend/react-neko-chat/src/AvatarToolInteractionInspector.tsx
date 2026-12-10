@@ -159,21 +159,23 @@ function ImageActionSelect({
       <span>{label}</span>
       <div className="avatar-tool-interaction-image-choice">
         <InteractionImagePreview image={selectedImage} imageNumber={selectedImageNumber} />
-        <select
-          value={action.kind === 'keep' ? 'keep' : action.imageId}
-          aria-invalid={invalid ? 'true' : undefined}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value === 'keep'
-            ? { kind: 'keep' }
-            : { kind: 'show', imageId: event.target.value as AvatarToolImageId })}
-        >
-          <option value="keep">{i18n('chat.avatarToolInteractionKeepImage', 'Keep image')}</option>
-          {images.map((image, index) => (
-            <option key={image.id} value={image.id}>
-              {imageLabel(image, index + 1)}{image.meaning.trim() ? ` — ${image.meaning.trim()}` : ''}
-            </option>
-          ))}
-        </select>
+        <span className="avatar-tool-select-wrap">
+          <select
+            value={action.kind === 'keep' ? 'keep' : action.imageId}
+            aria-invalid={invalid ? 'true' : undefined}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value === 'keep'
+              ? { kind: 'keep' }
+              : { kind: 'show', imageId: event.target.value as AvatarToolImageId })}
+          >
+            <option value="keep">{i18n('chat.avatarToolInteractionKeepImage', 'Keep image')}</option>
+            {images.map((image, index) => (
+              <option key={image.id} value={image.id}>
+                {imageLabel(image, index + 1)}{image.meaning.trim() ? ` — ${image.meaning.trim()}` : ''}
+              </option>
+            ))}
+          </select>
+        </span>
       </div>
     </label>
   );
@@ -538,30 +540,32 @@ export default function AvatarToolInteractionInspector({
                   image={delayTargetImage}
                   imageNumber={delayTargetImageNumber}
                 />
-                <select
-                  value={delayCompleteAction?.kind === 'keep'
-                    ? 'keep'
-                    : delayCompleteAction?.imageId ?? ''}
-                  aria-invalid={issues.some(issue => issue.interactionId === selectedItem.id && issue.field === 'complete') ? 'true' : undefined}
-                  disabled={busy}
-                  onChange={event => dispatch({
-                    type: 'update-delay-action',
-                    interactionId: selectedItem.id,
-                    action: event.target.value === 'keep'
-                      ? { kind: 'keep' }
-                      : event.target.value
-                        ? { kind: 'show', imageId: event.target.value as AvatarToolImageId }
-                        : null,
-                  })}
-                >
-                  <option value="">{i18n('chat.avatarToolInteractionChooseImage', 'Choose an image')}</option>
-                  <option value="keep">{i18n('chat.avatarToolInteractionKeepImage', 'Keep image')}</option>
-                  {images.map((image, index) => (
-                    <option key={image.id} value={image.id}>
-                      {imageLabel(image, index + 1)}{image.meaning.trim() ? ` — ${image.meaning.trim()}` : ''}
-                    </option>
-                  ))}
-                </select>
+                <span className="avatar-tool-select-wrap">
+                  <select
+                    value={delayCompleteAction?.kind === 'keep'
+                      ? 'keep'
+                      : delayCompleteAction?.imageId ?? ''}
+                    aria-invalid={issues.some(issue => issue.interactionId === selectedItem.id && issue.field === 'complete') ? 'true' : undefined}
+                    disabled={busy}
+                    onChange={event => dispatch({
+                      type: 'update-delay-action',
+                      interactionId: selectedItem.id,
+                      action: event.target.value === 'keep'
+                        ? { kind: 'keep' }
+                        : event.target.value
+                          ? { kind: 'show', imageId: event.target.value as AvatarToolImageId }
+                          : null,
+                    })}
+                  >
+                    <option value="">{i18n('chat.avatarToolInteractionChooseImage', 'Choose an image')}</option>
+                    <option value="keep">{i18n('chat.avatarToolInteractionKeepImage', 'Keep image')}</option>
+                    {images.map((image, index) => (
+                      <option key={image.id} value={image.id}>
+                        {imageLabel(image, index + 1)}{image.meaning.trim() ? ` — ${image.meaning.trim()}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </span>
               </div>
             </label>
             <FieldIssue item={selectedItem} field="complete" />
