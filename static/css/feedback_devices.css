@@ -33,11 +33,14 @@ body.feedback-devices-page {
 .feedback-devices-brand {
   display: flex;
   align-items: center;
+  flex: 1 1 auto;
   min-width: 0;
   gap: var(--nk-s-3);
 }
 
-.feedback-devices-brand .nk-page-header__title {
+body.feedback-devices-page .feedback-devices-brand .nk-page-header__title {
+  flex-shrink: 1;
+  min-width: 0;
   overflow-x: clip;
   overflow-y: visible;
   text-overflow: ellipsis;
@@ -102,15 +105,15 @@ body.feedback-devices-page {
 }
 
 /* 仅切换日夜双版插画资产，不涉及颜色覆写 */
-.coming-soon-art-dark {
+.coming-soon-art .coming-soon-art-dark {
   display: none;
 }
 
-[data-theme="dark"] .coming-soon-art-light {
+[data-theme="dark"] .coming-soon-art .coming-soon-art-light {
   display: none;
 }
 
-[data-theme="dark"] .coming-soon-art-dark {
+[data-theme="dark"] .coming-soon-art .coming-soon-art-dark {
   display: block;
 }
 
@@ -387,10 +390,11 @@ body.feedback-devices-page .feedback-device-remove.nk-btn--sm {
           mask: var(--nk-caret-mask) center / contain no-repeat;
 }
 
-/* ---------- 卡外静默脚注（不包碎盒、与卡片左垂线轨严格对齐） ---------- */
+/* ---------- 静默脚注（位于 #device-controls 内，未登录/停用时同步隐藏，与卡片垂线轨对齐） ---------- */
 .feedback-footnote {
   margin: 0;
-  padding: 0 var(--nk-s-6);
+  padding: var(--nk-s-3) var(--feedback-rail) var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
   color: var(--nk-ink-3);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
@@ -514,10 +518,6 @@ body.feedback-devices-page .feedback-device-remove.nk-btn--sm {
     width: 100%;
   }
 
-  .feedback-footnote {
-    padding: 0 var(--nk-s-4);
-  }
-
   .coming-soon {
     padding: var(--nk-s-6) var(--nk-s-4);
   }
@@ -532,6 +532,12 @@ body.feedback-devices-page .feedback-device-remove.nk-btn--sm {
 
   .feedback-information form button {
     width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  body.feedback-devices-page .feedback-devices-brand .nk-page-header__title {
+    white-space: normal;
   }
 }
 

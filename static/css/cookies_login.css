@@ -1058,9 +1058,10 @@ body.cookies-login-page.neko-page-minimized .console-main {
 }
 
 body.cookies-login-page .del-btn.nk-btn {
-  width: 32px;
-  height: 32px;
-  min-height: 32px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 50%;
   text-indent: 0;
