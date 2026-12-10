@@ -547,6 +547,68 @@ def test_a_modal_dialog_that_scrolls_itself_keeps_the_thumb_on_top(spage: Page) 
     assert state == {"on": True, "host": "dlg", "onTop": True}
 
 
+HIDDEN_ON_PURPOSE = """
+<style>.tabs { scrollbar-width: none; }</style>
+<div data-nk-scrollbar="float" style="position:fixed;left:20px;top:20px;display:flex;gap:30px">
+  <div id="tabs" class="tabs" style="width:200px;height:120px;overflow:auto"><div id="tabs-content" style="height:600px"></div></div>
+  <div id="inline" style="width:200px;height:120px;overflow:auto;scrollbar-width:none"><div style="height:600px"></div></div>
+  <div id="plain" style="width:200px;height:120px;overflow:auto"><div style="height:600px"></div></div>
+</div>
+"""
+
+
+@pytest.mark.frontend
+def test_scrollers_the_page_hides_on_purpose_get_no_thumb_and_stay_clickable(spage: Page) -> None:
+    # A tab strip or a list that hints "more" with a fade: the page wrote scrollbar-width: none
+    # itself and wants no scrollbar at all. The thumb must not appear there, and the strip along
+    # its edge keeps taking clicks.
+    _install(spage, HIDDEN_ON_PURPOSE)
+    spage.evaluate("window.__hits = 0; document.getElementById('tabs-content').addEventListener('click', () => { window.__hits += 1; })")
+    shown = {}
+    for name in ["tabs", "inline", "plain"]:
+        box = spage.locator(f"#{name}").bounding_box()
+        spage.mouse.move(box["x"] + 60, box["y"] + 60)
+        spage.wait_for_timeout(FADE_MS)
+        shown[name] = spage.evaluate("() => { const b = document.querySelector('.nk-floatbar--y'); return !!b && b.classList.contains('is-on'); }")
+    assert shown == {"tabs": False, "inline": False, "plain": True}
+    tabs = spage.locator("#tabs").bounding_box()
+    spage.mouse.click(tabs["x"] + tabs["width"] - 5, tabs["y"] + 20)
+    assert spage.evaluate("window.__hits") == 1
+
+
+@pytest.mark.frontend
+def test_the_page_thumb_stays_above_a_sticky_header(spage: Page) -> None:
+    # Standalone pages keep their header stuck to the top (z-index --nk-z-dock). The page's own
+    # thumb starts right under the top edge, so it has to sit above that header.
+    _install(
+        spage,
+        "<header style='position:sticky;top:0;z-index:100;height:60px;background:#ddd'>header</header>"
+        "<main style='height:3000px'>long page</main>",
+    )
+    spage.mouse.move(300, 300)
+    spage.wait_for_timeout(FADE_MS)
+    state = spage.evaluate(
+        """() => {
+            const bar = document.querySelector('.nk-floatbar--y');
+            const t = bar.querySelector('.nk-floatbar__thumb').getBoundingClientRect();
+            const hit = document.elementFromPoint(t.left + t.width / 2, t.top + 5);
+            return { on: bar.classList.contains('is-on'), top: t.top, onTop: !!hit && hit.classList.contains('nk-floatbar__thumb') };
+        }"""
+    )
+    assert state["on"] is True and state["top"] < 60
+    assert state["onTop"] is True
+
+
+@pytest.mark.frontend
+def test_the_voice_panel_column_lets_the_library_draw_its_thumb() -> None:
+    # The voice panel once drew its own thumb and hid the native bar with scrollbar-width: none.
+    # Its own thumb is gone; keeping the none would now read as "no scrollbar here" and leave the
+    # column with none at all.
+    source = (ROOT / "static" / "app" / "app-audio-capture.js").read_text(encoding="utf-8")
+    assert ".neko-mic-popup-scroll{scrollbar-width:none" not in source
+    assert "attachTransientMicPopupScrollbar" not in source
+
+
 @pytest.mark.frontend
 def test_the_chat_window_keeps_its_own_scrollbars() -> None:
     # The chat draws its own thumbs (message list, history), and the desktop compact chat window

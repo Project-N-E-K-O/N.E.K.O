@@ -3285,8 +3285,8 @@
             '#vrm-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#mmd-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#pngtuber-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
-            '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}',
-            '.neko-mic-popup-scroll{scrollbar-width:none;-ms-overflow-style:none;}'
+            // 左栏不写 scrollbar-width: none：写了样式库就当成「不要滚动条」、不画浮动滑块；它的滚动条是样式库的浮动滚动条
+            '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}'
         ].join('');
         document.head.appendChild(style);
     }

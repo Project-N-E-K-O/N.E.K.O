@@ -2282,6 +2282,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
    平时（鼠标在里面）很淡，用户滚的时候深一点，鼠标移到滑块上、拖着的时候换成「鼠标移上去」的颜色（--nk-hover-ink）、宽一点。
    颜色只用变量，所有配色都成立。
    范围里想留着自带滚动条的标 data-nk-scrollbar="native"（整页不要的在模板的 <html> 上写）；
+   页面自己写了 scrollbar-width: none 的滚动区（页签条、靠渐隐提示的列表）就是不要滚动条，浮动滑块也不画；
    原生下拉 <select> 和 Element Plus 自己画了滚动条的 el-scrollbar 不动。
    藏的那几条带 !important、权重是两个属性加一个元素：压过夜间 dark-mode.css 给所有元素设的 scrollbar-color（带 !important），
    也压过各页自己写的 scrollbar-width（独立页 neko-page.css 那条是一个类加一个元素） */

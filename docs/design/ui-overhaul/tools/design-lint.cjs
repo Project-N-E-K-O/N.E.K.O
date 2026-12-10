@@ -217,7 +217,7 @@ function withoutStrings(text) {
   return out;
 }
 function lintScrollbars() {
-  const SCROLLBAR_FIX = '滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），页面不再写自己的；要藏掉自带的写 scrollbar-width: none。';
+  const SCROLLBAR_FIX = '滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），页面不再写自己的；这一块不要滚动条的写 scrollbar-width: none（浮动滑块也不画）。';
   for (const file of PAGE_CSS) {
     for (const decl of declarations(file)) {
       const text = decl.text;

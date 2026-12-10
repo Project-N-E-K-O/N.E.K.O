@@ -1359,6 +1359,7 @@
     // 移到滑块上、拖着的时候换成「鼠标移上去」的那个颜色（--nk-hover-ink）、稍微宽一点；内容放得下就不显示。
     // 只换样子不接管滚动：滚轮、键盘、触摸板、读屏照常由浏览器处理；滑块能拖，在滑块上滚滚轮照样滚它下面那一块。
     // 范围里想留着自带滚动条的（自己画了滚动条的编辑器之类）标 data-nk-scrollbar="native"。原生下拉 <select> 不处理。
+    // 页面自己写了 scrollbar-width: none 的滚动区，就是作者不要滚动条：浮动滑块也不画（floatbarHiddenByAuthor）。
     const FLOATBAR = {
         minThumb: 32,     // 滑块最短
         edge: 3,          // 两头离开容器边缘
@@ -1382,7 +1383,42 @@
     function floatbarServes(el) {
         if (!el || el.nodeType !== 1) return false;
         const mark = el.closest('[data-nk-scrollbar]');
-        return !!mark && mark.getAttribute('data-nk-scrollbar') === 'float' && !el.matches(FLOATBAR_SKIP);
+        return !!mark && mark.getAttribute('data-nk-scrollbar') === 'float' && !el.matches(FLOATBAR_SKIP) && !floatbarHiddenByAuthor(el);
+    }
+
+    // 页面自己写了 scrollbar-width: none 的滚动区（横着滚的页签条、靠渐隐提示还有内容的列表）：作者本来就不要滚动条，
+    // 浮动滑块也不画，不然悬停会冒出一条、还会挡住边上那一截的点击。
+    // 样式库自己藏滚动条的那条规则也是 none，分不出来，所以读一遍页面上的样式表，把作者写的那些选择器记下来（样式表增减时重读）
+    const floatbarAuthor = { key: '', selector: '' };
+    function floatbarAuthorSelector() {
+        const sheets = document.styleSheets;
+        let key = String(sheets.length);
+        Array.prototype.forEach.call(sheets, (sheet) => {
+            try { key += `:${sheet.cssRules.length}`; } catch (_) { key += ':x'; }   // 还在加载、跨源读不到的
+        });
+        if (key === floatbarAuthor.key) return floatbarAuthor.selector;
+        const found = [];
+        const walk = (rules) => {
+            Array.prototype.forEach.call(rules, (rule) => {
+                if (!rule.selectorText) { if (rule.cssRules) walk(rule.cssRules); return; }   // @media、@supports、@layer 里面
+                if (!rule.style || rule.style.getPropertyValue('scrollbar-width').trim() !== 'none') return;
+                if (rule.selectorText.indexOf('data-nk-scrollbar') !== -1) return;   // 样式库自己藏的那条
+                try { document.documentElement.matches(rule.selectorText); found.push(rule.selectorText); } catch (_) { /* 带伪元素、认不出的选择器 */ }
+            });
+        };
+        Array.prototype.forEach.call(sheets, (sheet) => {
+            let rules = null;
+            try { rules = sheet.cssRules; } catch (_) { return; }
+            if (rules) walk(rules);
+        });
+        floatbarAuthor.key = key;
+        floatbarAuthor.selector = found.join(', ');
+        return floatbarAuthor.selector;
+    }
+    function floatbarHiddenByAuthor(el) {
+        if (el.style && el.style.getPropertyValue('scrollbar-width').trim() === 'none') return true;
+        const selector = floatbarAuthorSelector();
+        return !!selector && el.matches(selector);
     }
 
     // el 在这个方向上能不能滚（axis：'y' 竖着、'x' 横着）
@@ -1447,6 +1483,12 @@
         for (let el = target; el && el !== host && el !== document.documentElement; el = el.parentElement) {
             const value = parseInt(getComputedStyle(el).zIndex, 10);
             if (!Number.isNaN(value) && value > z) z = value;
+        }
+        // 挂在 body 上的（整页、独立页的内容区）：粘在顶上的页头（--nk-z-dock）、页里浮起来的小菜单（--nk-z-popover）会盖住它那一溜，
+        // 原来的自带滚动条在它们旁边、盖不到。所以至少放到 --nk-z-sheet 那一层，弹窗（--nk-z-dialog）、提示条照样在它上面
+        if (host === document.body) {
+            const sheet = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--nk-z-sheet'), 10);
+            z = Math.max(z, Number.isNaN(sheet) ? 300 : sheet);
         }
         return z + 1;
     }
