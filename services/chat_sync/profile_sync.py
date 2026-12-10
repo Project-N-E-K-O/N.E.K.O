@@ -21,6 +21,10 @@ from services.chat_sync.profile_protocol import (
 from utils.config_manager.reserved_schema import get_character_uid
 
 
+class StaleProfileChoice(ValueError):
+    """The displayed choice expired after a successful read; the next review can proceed."""
+
+
 def _canonical(value):
     """Keep pending operation bytes fixed across response loss and process restarts."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -436,7 +440,7 @@ class ProfileStore:
             row = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if (row is None or row["local_hash"] != expected_hash or row["head_revision"] != expected_revision
                     or row["head"] is None or (head_hash is not None and row["head_hash"] != head_hash)):
-                raise ValueError("character_profile_changed")
+                raise StaleProfileChoice("character_profile_changed")
             conn.execute("UPDATE profile_outbox SET status='superseded' WHERE domain=? AND status IN ('pending','conflict')", (domain,))
             conn.execute("UPDATE profile_state SET dirty=0,apply_pending=1 WHERE domain=?", (domain,))
 
@@ -549,6 +553,7 @@ class DesktopProfileAdapter:
             builtin = (builtin_yui.native_identity(current["name"], raw) and (not previous_prompt or detect_default_prompt_info(previous_prompt))
                        and builtin_yui.portable_default(target))
             if not builtin:
+                builtin_yui.remember_native_identity(current["name"], raw)
                 builtin_yui.remember_reference(raw, target)
                 delete_reserved(raw, "synced_yui_template")
                 for key in list(raw):
@@ -575,14 +580,12 @@ class DesktopProfileAdapter:
             cleared_persona_state = target["persona"] is None and (
                 had_persona_override or removed_generated_persona_prompt
             )
-            from config.prompts.prompts_chara import detect_default_prompt_version
-
             raw["昵称"] = target["nickname"]
             if not builtin:
                 set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
             raw.pop("system_prompt", None)
-            detected_base_version = (target.get("defaultPromptVersion") if builtin_yui.portable_default(target) else None) or detect_default_prompt_version(target["systemPrompt"])
+            detected_base_version = builtin_yui.runtime_base_version(target)
             if detected_base_version is not None:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
@@ -647,7 +650,6 @@ class DesktopProfileAdapter:
     async def import_new(self, uid, profile, commit):
         """Explicit imports create once with the cloud UID and local avatar/voice defaults."""
         from config.character_defaults import DEFAULT_LANLAN_TEMPLATE
-        from config.prompts.prompts_chara import detect_default_prompt_version
         from utils import api_config_loader
         from utils.character_memory import character_config_mutation_lock
         from utils.config_manager import delete_reserved, set_reserved
@@ -670,14 +672,14 @@ class DesktopProfileAdapter:
                 if not key.startswith("_"):
                     raw.pop(key)
             raw.update({field["key"]: field["value"] for field in profile["fields"]})
-            from services.chat_sync.builtin_yui import portable_default, remember_reference
+            from services.chat_sync.builtin_yui import remember_reference, runtime_base_version
             remember_reference(raw, profile, separate=True)
             raw["昵称"] = profile["nickname"]
             set_reserved(raw, "character_uid", uid)
             ensure_catgirl_character_id(raw)
             set_reserved(raw, "voice_id", api_config_loader.get_new_character_default_voice_id())
             set_reserved(raw, "system_prompt", profile["systemPrompt"])
-            detected_base_version = (profile.get("defaultPromptVersion") if portable_default(profile) else None) or detect_default_prompt_version(profile["systemPrompt"])
+            detected_base_version = runtime_base_version(profile)
             if detected_base_version is not None:
                 set_reserved(raw, "persona_prompt_version", detected_base_version)
             else:
@@ -948,6 +950,10 @@ class DesktopProfileSync:
                         raise ValueError("chat_sync_retry_later")
                 await asyncio.to_thread(scheduler.success, state["domain"], "profile")
                 return await asyncio.to_thread(self.store.status, state["domain"])
+            except StaleProfileChoice:
+                # Transport succeeded. Clear its claim so a fresh manual choice can run immediately.
+                await asyncio.to_thread(scheduler.success, state["domain"], "profile", pending=True)
+                raise
             except (ValueError, OSError) as exc:
                 await asyncio.to_thread(scheduler.failure, state["domain"], "profile", binding["generation"], presence, exc)
                 raise

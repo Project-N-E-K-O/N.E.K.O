@@ -1885,6 +1885,9 @@ async def _rename_catgirl_transaction(
             reretire_names = (new_name,)
             await _await_thread_mutation(journal.advance, "memory_renamed")
 
+            # Preserve the verified built-in slot before its original name disappears.
+            from services.chat_sync.builtin_yui import remember_native_identity
+            remember_native_identity(old_name, characters['猫娘'][old_name])
             # Rename the authoritative character source.
             characters['猫娘'][new_name] = characters['猫娘'].pop(old_name)
             _append_profile_rename_event(characters['猫娘'][new_name], old_name, new_name)

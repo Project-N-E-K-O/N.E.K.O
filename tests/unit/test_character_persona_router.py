@@ -2883,3 +2883,27 @@ def test_builtin_recovery_uses_original_card_evidence_with_an_empty_base_and_ren
     card["明信片"] = "背面留白，只画一把小伞。"
     remember_reference(card, typed, separate=True)
     assert recovery_preview("Postcard", card) is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_after_save", [False, True])
+async def test_postcard_restore_rolls_back_when_session_starts_during_refresh(monkeypatch, active_after_save):
+    from types import SimpleNamespace
+    from main_routers.characters_router import persona as router
+    from services.chat_sync.builtin_yui import recovery_preview
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["_reserved"]["system_prompt"] = "Keep the blue umbrella postcard."
+    documents = {"猫娘": {"YUI": card}, "当前猫娘": "YUI"}
+    saved = AsyncMock()
+    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(aload_characters=AsyncMock(return_value=documents), asave_characters=saved))
+    manager = SimpleNamespace(is_active=False, session=object(), end_session=AsyncMock())
+    saved.side_effect = lambda _: setattr(manager, "is_active", active_after_save)
+    monkeypatch.setattr(router, "_PERSONA_RUNTIME_UNSYNCED", set())
+    monkeypatch.setattr(router, "_PERSONA_RUNTIME_UNSYNCED_TOKENS", {})
+    monkeypatch.setattr(router, "get_session_manager", lambda: {"YUI": manager})
+    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
+    # Starting and already-active managers both retain their identity during initialization.
+    monkeypatch.setattr(router, "get_init_one_catgirl", lambda: AsyncMock())
+    response = await router.restore_builtin_yui("YUI", _DummyRequest({"proof": recovery_preview("YUI", card)["proof"]}))
+    assert response.status_code == 423
+    assert saved.await_args.args[0]["猫娘"]["YUI"]["_reserved"]["system_prompt"] == "Keep the blue umbrella postcard."
+    manager.end_session.assert_not_awaited()

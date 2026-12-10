@@ -620,6 +620,7 @@ async def _rollback_character_persona_selection_change(
     runtime_touched: bool = False,
     was_runtime_unsynced: bool = True,
     recent_snapshot: dict | None = None,
+    preserve_conversation: bool = False,
 ) -> None:
     await config_manager.asave_characters(previous_characters)
     if name and recent_snapshot is not None:
@@ -632,12 +633,12 @@ async def _rollback_character_persona_selection_change(
     # config so a later same-value request (which skips the refresh) cannot
     # leave the runtime out of sync with the saved settings.
     try:
-        await _refresh_session_and_track_runtime_sync(name, previous_characters)
+        await _refresh_session_and_track_runtime_sync(name, previous_characters, preserve_conversation=preserve_conversation)
     except Exception as e:
         logger.error(f"回滚人格设定后重建会话失败: {e}")
 
 
-async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> bool:
+async def _refresh_character_session_after_persona_change(name: str, characters: dict, *, preserve_conversation: bool = False) -> bool:
     """Restart the active session and recreate the manager without inheriting a dying reload WS.
 
     Returns True when the runtime is known to follow the saved config: the
@@ -648,7 +649,8 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
     session_manager = get_session_manager()
     is_current_catgirl = (name == characters.get('当前猫娘', ''))
     mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
-    expected_session = getattr(mgr, "session", None) if mgr and mgr.is_active else None
+    # Recovery must never end a chat which started while the reviewed card was being saved.
+    expected_session = getattr(mgr, "session", None) if mgr and not preserve_conversation and mgr.is_active else None
     old_websocket = getattr(mgr, "websocket", None) if mgr is not None else None
     reload_sent = False
     if expected_session is not None:
@@ -692,15 +694,17 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
     return runtime_confirmed
 
 
-async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -> None:
+async def _refresh_session_and_track_runtime_sync(name: str, characters: dict, *, preserve_conversation: bool = False) -> bool:
     """Refresh the session and record whether the runtime now follows the saved config.
 
     The character is marked unsynced before the refresh starts, so an exception
     anywhere (including a failed rollback save afterwards) keeps the shortcuts off.
     """
     _mark_persona_runtime_unsynced(name)
-    if await _refresh_character_session_after_persona_change(name, characters):
+    confirmed = await _refresh_character_session_after_persona_change(name, characters, preserve_conversation=preserve_conversation)
+    if confirmed:
         _discard_persona_runtime_unsynced(name)
+    return confirmed
 
 
 @router.get('/persona-presets')
@@ -1083,10 +1087,13 @@ async def restore_builtin_yui(name: str, request: Request):
         restore_native(card, get_global_language_full())
         await config.asave_characters(characters)
         try:
-            await _refresh_session_and_track_runtime_sync(name, characters)
+            confirmed = await _refresh_session_and_track_runtime_sync(name, characters, preserve_conversation=True)
         except Exception:
-            await _rollback_character_persona_selection_change(config, previous, name=name, runtime_touched=True)
+            await _rollback_character_persona_selection_change(config, previous, name=name, runtime_touched=True, preserve_conversation=True)
             raise
+        if not confirmed:
+            await _rollback_character_persona_selection_change(config, previous, name=name, runtime_touched=True, preserve_conversation=True)
+            return JSONResponse({"success": False, "error_code": "character_profile_busy"}, status_code=423)
         return {"success": True, "selection": _build_persona_selection_payload(card)}
 
 

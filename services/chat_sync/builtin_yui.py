@@ -71,10 +71,33 @@ def portable_default(profile):
     return normalized is not None and len(normalized) == len(fields)
 
 
+def runtime_base_version(profile):
+    """An empty frame uses the received selector even when the archive fields are authored."""
+    from config.prompts.prompts_chara import detect_default_prompt_version
+    if profile.get("defaultPromptVersion") and (not profile["systemPrompt"] or portable_default(profile)):
+        return profile["defaultPromptVersion"]
+    return detect_default_prompt_version(profile["systemPrompt"])
+
+
+def _known_slot(name, raw):
+    return (get_reserved(raw, "builtin_yui_identity") is True or bool(get_reserved(raw, "synced_yui_template"))
+            or _is_default_yui_character(name, raw))
+
+
+def remember_native_identity(name, raw):
+    """Pin an already verified native slot before rename or replacement changes its evidence."""
+    from utils.config_manager import set_reserved
+    reference = get_reserved(raw, "synced_yui_reference")
+    if isinstance(reference, dict) and reference.get("separate"):
+        return
+    if _known_slot(name, raw):
+        set_reserved(raw, "builtin_yui_identity", True)
+
+
 def native_identity(name, raw):
     """A matching card must also belong to the built-in slot or a previously verified binding."""
     return (not get_reserved(raw, "synced_yui_reference")
-            and (_is_default_yui_character(name, raw) or bool(get_reserved(raw, "synced_yui_template")))
+            and _known_slot(name, raw)
             and native_fields(raw) is not None)
 
 
@@ -87,9 +110,8 @@ def remember_reference(raw, profile, *, separate=False):
     from utils.config_manager import delete_reserved, set_reserved
     previous = get_reserved(raw, "synced_yui_reference")
     was_imported = isinstance(previous, dict) and previous.get("separate") is True
-    recognized = portable_default(profile)
     typed = profile.get("schemaVersion") == 2
-    reference = {"separate": True} if was_imported or (separate and (recognized or typed)) else {}
+    reference = {"separate": True} if was_imported or separate else {}
     # Carry the accepted selector on custom cards only while their authored base is unchanged.
     if typed:
         reference.update(version=profile["defaultPromptVersion"],
@@ -146,7 +168,7 @@ def recovery_available(name, raw):
     reference = get_reserved(raw, "synced_yui_reference")
     if isinstance(reference, dict) and reference.get("separate"):
         return False
-    return ((_is_default_yui_character(name, raw) or bool(get_reserved(raw, "synced_yui_template")))
+    return (_known_slot(name, raw)
             and (bool(reference) or _has_custom_system_prompt(raw) or native_fields(raw) is None))
 
 
@@ -179,5 +201,6 @@ def restore_native(raw, language):
     version = get_reserved(raw, "persona_prompt_version")
     set_reserved(raw, "persona_prompt_version", version if version in ("v1", "v2") else "v2")
     # The explicit recovery proves this slot even when neither display name still says Yui.
-    set_reserved(raw, "synced_yui_template", True)
+    set_reserved(raw, "builtin_yui_identity", True)
+    delete_reserved(raw, "synced_yui_template")
     delete_reserved(raw, "synced_yui_reference")

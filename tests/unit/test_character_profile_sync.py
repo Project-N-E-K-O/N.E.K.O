@@ -2197,3 +2197,80 @@ async def test_rolled_back_service_preserves_verified_typed_head_and_can_resume(
         assert (await runtime.profiles.step(UID, manual=True))["head"] == typed
     finally:
         await runtime.close()
+
+async def test_verified_postcard_identity_survives_rename_and_custom_download(config, tmp_path, monkeypatch):
+    from services.chat_sync.builtin_yui import recovery_preview
+    from tests.unit.test_visit_lifecycle_guard import _backfilled_manager, _rename
+    from utils.config_manager import set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["昵称"] = "Mint"
+    set_reserved(card, "character_uid", UID)
+    cm, _ = _backfilled_manager(tmp_path, {"Current": {"昵称": "Current"}, "YUI": card})
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    status, body = await _rename(cm, "YUI", "Postcard")
+    assert status == 200 and body["success"]
+    config.data["猫娘"] = {"Postcard": cm.load_characters()["猫娘"]["Postcard"]}
+    adapter = DesktopProfileAdapter(config)
+    previous = await adapter.read(UID)
+    assert previous["schemaVersion"] == 2
+    async def commit(fn, *args):
+        return fn(*args)
+    target = {**previous, "systemPrompt": "Keep the blue umbrella postcard.", "fields": []}
+    assert await adapter.apply(UID, {"local_hash": head(previous)["profileHash"], "head": target}, commit)
+    assert recovery_preview("Postcard", config.data["猫娘"]["Postcard"])["text"].endswith(target["systemPrompt"])
+    assert await adapter.import_new("e" * 32, {**target, "name": "Copy"}, commit) == ("Copy", False)
+    assert recovery_preview("Copy", config.data["猫娘"]["Copy"]) is None
+    legacy = {**PROFILE, "name": "YUI", "nickname": "Yui", "systemPrompt": "An independent postcard."}
+    assert await adapter.import_new("d" * 32, legacy, commit) == ("YUI", False)
+    assert recovery_preview("YUI", config.data["猫娘"]["YUI"]) is None
+
+
+async def test_empty_base_custom_postcard_uses_received_classic_version_on_import_and_apply(config):
+    from utils.config_manager import get_reserved
+    adapter = DesktopProfileAdapter(config)
+    profile = {**PROFILE, "name": "Postcard", "schemaVersion": 2, "templateId": "builtin:yui",
+               "defaultPromptVersion": "v1", "systemPrompt": "", "fields": [{"key": "Notes", "value": "Blue umbrella"}]}
+    async def commit(fn, *args):
+        return fn(*args)
+    uid = "e" * 32
+    await adapter.import_new(uid, profile, commit)
+    assert get_reserved(config.data["猫娘"]["Postcard"], "persona_prompt_version") == "v1"
+    for version in ("v2", "v1"):
+        local = await adapter.read(uid)
+        assert await adapter.apply(uid, {"local_hash": head(local)["profileHash"], "head": {**profile, "defaultPromptVersion": version}}, commit)
+        assert get_reserved(config.data["猫娘"]["Postcard"], "persona_prompt_version") == version
+
+
+async def test_stale_postcard_choice_allows_immediate_review_of_verified_head(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        service.versioned = True
+        local = await runtime.profiles.local(UID)
+        service.head = head({**PROFILE, "systemPrompt": "Keep the blue umbrella postcard."})
+        with pytest.raises(ValueError, match="character_profile_changed"):
+            await runtime.profiles.step(UID, manual=True, choose_remote=True, local_hash=local["local_hash"],
+                                        revision=1, head_hash="0" * 64)
+        reviewed = await runtime.profiles.local(UID)
+        applied = await runtime.profiles.step(UID, manual=True, choose_remote=True, local_hash=reviewed["local_hash"],
+                                              revision=1, head_hash=service.head["profileHash"])
+        assert applied["local"] == service.head["profile"] and not applied["apply_pending"]
+    finally:
+        await runtime.close()
+
+async def test_renamed_slot_keeps_recovery_proof_after_accepting_custom_postcard(config):
+    from services.chat_sync.builtin_yui import recovery_preview
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["昵称"] = "Mint"
+    set_reserved(card, "character_uid", UID)
+    set_reserved(card, "synced_yui_template", True)  # Origin evidence written by earlier releases.
+    config.data["猫娘"] = {"Postcard": card}
+    adapter = DesktopProfileAdapter(config)
+    source = await adapter.read(UID)
+    target = {**source, "systemPrompt": "Handwritten blue umbrella", "fields": []}
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.apply(UID, {"local_hash": head(source)["profileHash"], "head": target}, commit)
+    saved = config.data["猫娘"]["Postcard"]
+    assert not get_reserved(saved, "synced_yui_template") and recovery_preview("Postcard", saved)
+    assert await adapter.read(UID) == target

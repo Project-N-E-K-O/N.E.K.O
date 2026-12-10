@@ -85,6 +85,9 @@
         document.body.appendChild(dialog); dialog.showModal();
         return dialog;
     }
+    function reviewKey(uid, state) {
+        return uid + ':' + state.local_hash + ':' + state.head_revision + ':' + state.head_hash;
+    }
     async function review(uid, state) {
         // Raw versions are text nodes. Neither candidate is overwritten by opening
         // or dismissing this dialog, including a pending remote profile rename.
@@ -122,7 +125,7 @@
                 } catch (error) {
                     // A newer third revision must be reviewed, never force-replaced.
                     status.textContent = failureText(error, 'profileChanged');
-                    reviewed.delete(uid + ':' + state.local_hash + ':' + state.head_revision + ':' + state.head_hash);
+                    reviewed.delete(reviewKey(uid, state));
                 } finally { button.disabled = false; resolving = false; }
             });
             actions.appendChild(button);
@@ -271,12 +274,16 @@
                 } else { reviewed.delete(updateKey); }
                 var profile = role.binding && role.binding.profile;
                 if (!profile) continue;
-                var key = role.characterSyncId + ':' + profile.local_hash + ':' + profile.head_revision + ':' + profile.head_hash;
+                var key = reviewKey(role.characterSyncId, profile);
                 if ((profile.conflict || (profile.renameRequired && profile.apply_pending)) && !reviewed.has(key)
                     && (failedUntil.get(key) || 0) <= Date.now()) {
                     try {
-                        if (await review(role.characterSyncId, await api('/characters/' + role.characterSyncId + '/profile/local', {}))) reviewed.add(key);
+                        // The full read can advance after status. Mark only the candidate actually displayed.
+                        var candidate = await api('/characters/' + role.characterSyncId + '/profile/local', {});
+                        var shownKey = reviewKey(role.characterSyncId, candidate);
                         failedUntil.delete(key);
+                        if (reviewed.has(shownKey) || !(candidate.conflict || (candidate.renameRequired && candidate.apply_pending))) continue;
+                        if (await review(role.characterSyncId, candidate)) reviewed.add(shownKey);
                     } catch (_) {
                         // Let later roles through without hiding a conflict after a transient read failure.
                         failedUntil.set(key, Date.now() + 60000);

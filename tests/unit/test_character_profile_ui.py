@@ -816,3 +816,16 @@ def test_background_profile_update_notice_is_deduplicated_and_resets_after_recov
             assert.equal(shown.length,2);
         })().catch(e=>{console.error(e);process.exitCode=1;});
     """)
+
+def test_poll_records_the_postcard_hash_shown_after_status_changes():
+    run_script(r"""
+        (async()=>{
+            let statusHash='classic';
+            response=path=>path.endsWith('/status') ? {characters:[{characterSyncId:uid,binding:{profile:{
+                ...candidate,head_hash:statusHash,conflict:true}}}]} : {...candidate,head_hash:'modern'};
+            await window.nekoCharacterProfileSync.poll();
+            const panel=body.children[0];assert(panel?.open);await choice(panel,'close').events.click();
+            statusHash='modern';
+            await window.nekoCharacterProfileSync.poll();assert.equal(body.children.length,0);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
