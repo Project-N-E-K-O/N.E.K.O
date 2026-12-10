@@ -35,6 +35,9 @@ const PAGE_CSS = [
   'static/css/minimized-chat-message.css',
   'static/css/visit_persona_window.css',
   'static/css/card_maker.css',
+  'static/css/cookies_login.css',
+  'static/css/cookies_guide.css',
+  'static/css/feedback_devices.css',
   'static/css/subtitle.css',
   'static/css/toast_window.css',
 ].map((f) => path.join(ROOT, f));
