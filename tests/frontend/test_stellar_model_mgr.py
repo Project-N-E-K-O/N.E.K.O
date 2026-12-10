@@ -644,6 +644,8 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
     locales = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
     _mount_model_manager(page, theme="light", model_workshop_enabled=True, viewport=(1280, 820))
     page.wait_for_function("() => Boolean(window.i18next && window.i18next.isInitialized)", timeout=10000)
+    page.wait_for_selector("#model-workshop-btn span", state="attached", timeout=5000)
+    page.wait_for_selector("#touch-anim-btn span", state="attached", timeout=5000)
 
     failures: dict[str, list] = {}
     for loc in locales:
@@ -662,6 +664,7 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                     ? (window.i18next.resolvedLanguage || window.i18next.language)
                     : null;
                 document.documentElement.lang = locale;
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: locale } }));
                 if (typeof window.updatePageTexts === 'function') window.updatePageTexts();
                 if (window._profilerUI && typeof window._profilerUI._refreshI18n === 'function') {
                     window._profilerUI._refreshI18n();
@@ -670,10 +673,12 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                 if (ec) ec.style.display = 'flex';
                 const save = document.getElementById('save-position-btn');
                 if (save) save.disabled = false;
+                const expectedWorkshopText = window.i18next ? window.i18next.t('modelWorkshop.title') : '';
+                const expectedTouchText = window.i18next ? window.i18next.t('live2d.touchAnim.title') : '';
                 const wsSpan = document.querySelector('#model-workshop-btn span');
-                if (wsSpan && window.i18next) wsSpan.textContent = window.i18next.t('modelWorkshop.title');
                 const touchSpan = document.querySelector('#touch-anim-btn span');
-                if (touchSpan && window.i18next) touchSpan.textContent = window.i18next.t('live2d.touchAnim.title');
+                const actualWorkshopText = wsSpan ? wsSpan.textContent.trim() : null;
+                const actualTouchText = touchSpan ? touchSpan.textContent.trim() : null;
 
                 const sidebar = document.getElementById('sidebar');
                 if (sidebar && typeof sidebar.getAnimations === 'function') {
@@ -806,6 +811,10 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
                     i18nInitialized,
                     hasBundle,
                     activeLang,
+                    expectedWorkshopText,
+                    actualWorkshopText,
+                    expectedTouchText,
+                    actualTouchText,
                     profilerPrimaryMeasured,
                     profilerDebugMeasured,
                     issues,
@@ -816,6 +825,12 @@ def test_model_manager_all_8_locales_compact_zero_overflow(page: Page) -> None:
         assert report["i18nInitialized"] is True, f"i18next not initialized for {loc}"
         assert report["hasBundle"] is True, f"missing translation resource bundle for {loc}"
         assert report["activeLang"] == loc, f"expected active language {loc}, got {report['activeLang']}"
+        assert report["actualWorkshopText"] == report["expectedWorkshopText"], (
+            f"workshop label mismatch for {loc}: got {report['actualWorkshopText']!r}, expected {report['expectedWorkshopText']!r}"
+        )
+        assert report["actualTouchText"] == report["expectedTouchText"], (
+            f"touch-anim label mismatch for {loc}: got {report['actualTouchText']!r}, expected {report['expectedTouchText']!r}"
+        )
         assert report["profilerPrimaryMeasured"] >= 4, f"expected >=4 primary profiler buttons measured for {loc}"
         assert report["profilerDebugMeasured"] >= 6, f"expected >=6 debug profiler buttons measured for {loc}"
         if report["issues"]:
@@ -859,21 +874,44 @@ def test_model_manager_dark_theme_touch_config_and_skip_button(page: Page) -> No
                 const skip = document.getElementById('neko-tutorial-skip-btn');
                 return {
                     winBg: getComputedStyle(win).backgroundColor,
+                    winBgImg: getComputedStyle(win).backgroundImage,
                     hdrBg: getComputedStyle(hdr).backgroundColor,
+                    hdrBgImg: getComputedStyle(hdr).backgroundImage,
                     skipBg: getComputedStyle(skip).backgroundColor,
                 };
             }"""
         )
-        win_r, win_g, win_b, win_a = _parse_rgba(colors["winBg"])
-        assert win_a >= 0.7 and max(win_r, win_g, win_b) < 120, f"{palette_id or 'xinghui'} winBg should be dark surface, got {colors['winBg']}"
+
+        def _extract_surface_rgba(bg_color: str, bg_img: str) -> tuple[int, int, int, float]:
+            r, g, b, a = _parse_rgba(bg_color)
+            if a >= 0.1:
+                return (r, g, b, a)
+            tokens = re.findall(r"(?:rgba?\([^)]+\)|color\([^)]+\))", bg_img or "")
+            assert tokens, f"expected opaque backgroundColor or gradient backgroundImage, got {bg_color!r} / {bg_img!r}"
+            parsed = [_parse_rgba(tok) for tok in tokens]
+            # Use the brightest stop so any light gradient stop fails the dark-surface check.
+            return max(parsed, key=lambda c: max(c[0], c[1], c[2]))
+
+        win_r, win_g, win_b, win_a = _extract_surface_rgba(colors["winBg"], colors["winBgImg"])
+        assert win_a >= 0.7 and max(win_r, win_g, win_b) < 120, (
+            f"{palette_id or 'xinghui'} winBg should be dark surface, got {colors['winBg']} / {colors['winBgImg']}"
+        )
         skip_r, skip_g, skip_b, skip_a = _parse_rgba(colors["skipBg"])
-        assert skip_a >= 0.7 and max(skip_r, skip_g, skip_b) < 120, f"{palette_id or 'xinghui'} skipBg should be dark surface, got {colors['skipBg']}"
-        # Header sits over the dark touch-config-window: either dark solid or low-alpha tint (--nk-surface-2).
-        hdr_r, hdr_g, hdr_b, hdr_a = _parse_rgba(colors["hdrBg"])
+        assert skip_a >= 0.7 and max(skip_r, skip_g, skip_b) < 120, (
+            f"{palette_id or 'xinghui'} skipBg should be dark surface, got {colors['skipBg']}"
+        )
+        # Header sits over the dark touch-config-window: either dark solid/gradient or low-alpha tint.
+        hdr_r, hdr_g, hdr_b, hdr_a = (
+            _extract_surface_rgba(colors["hdrBg"], colors["hdrBgImg"])
+            if colors["hdrBgImg"] and colors["hdrBgImg"] != "none"
+            else _parse_rgba(colors["hdrBg"])
+        )
         comp_r = round(hdr_r * hdr_a + win_r * (1 - hdr_a))
         comp_g = round(hdr_g * hdr_a + win_g * (1 - hdr_a))
         comp_b = round(hdr_b * hdr_a + win_b * (1 - hdr_a))
-        assert max(comp_r, comp_g, comp_b) < 120, f"{palette_id or 'xinghui'} composited hdrBg should be dark, got {colors['hdrBg']} over {colors['winBg']}"
+        assert max(comp_r, comp_g, comp_b) < 120, (
+            f"{palette_id or 'xinghui'} composited hdrBg should be dark, got {colors['hdrBg']} / {colors['hdrBgImg']} over {colors['winBg']}"
+        )
 
 
 @pytest.mark.frontend
@@ -1121,11 +1159,36 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     def _voice_mode_deferred(route):
         pending_voice_routes.append(route)
 
+    page.evaluate(
+        """() => {
+            window.__voiceCheckSettled = [];
+            window.__origFetchForVoiceCheck = window.fetch.bind(window);
+            window.fetch = (...args) => {
+                const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                const p = window.__origFetchForVoiceCheck(...args);
+                if (url.includes('/voice_mode_status')) {
+                    const idx = window.__voiceCheckSettled.length;
+                    window.__voiceCheckSettled.push(false);
+                    return p.then((resp) => {
+                        const origJson = resp.json.bind(resp);
+                        resp.json = () => origJson().then((data) => {
+                            Promise.resolve().then(() => Promise.resolve()).then(() => {
+                                window.__voiceCheckSettled[idx] = true;
+                            });
+                            return data;
+                        });
+                        return resp;
+                    });
+                }
+                return p;
+            };
+        }"""
+    )
     page.route("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_deferred)
     page.locator('[data-model-type-tab="live2d"]').focus()
     page.keyboard.press("ArrowRight")  # triggers live3d (route 0)
     page.keyboard.press("ArrowRight")  # triggers pngtuber (route 1)
-    page.wait_for_timeout(120)
+    page.wait_for_function("() => window.__voiceCheckSettled.length === 2", timeout=5000)
     assert len(pending_voice_routes) == 2
     # Resolve the LATER pngtuber check first, then the EARLIER live3d check
     pending_voice_routes[1].fulfill(
@@ -1139,9 +1202,19 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
         content_type="application/json",
         body=json.dumps({"success": True, "is_voice_mode": False, "is_current": False}),
     )
-    page.wait_for_timeout(160)
+    # Wait deterministically until the stale 3D voice check JSON & handler continuation have fully processed
+    page.wait_for_function("() => window.__voiceCheckSettled[0] === true", timeout=5000)
+    page.evaluate("() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     assert page.locator('[data-model-type-tab="pngtuber"]').get_attribute("aria-selected") == "true"
     assert page.evaluate("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')") is True
+    page.evaluate(
+        """() => {
+            if (window.__origFetchForVoiceCheck) {
+                window.fetch = window.__origFetchForVoiceCheck;
+                delete window.__origFetchForVoiceCheck;
+            }
+        }"""
+    )
     page.unroute("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_deferred)
 
     # 4e. Clicking the active PNGTuber tab again while its model list is still loading must not invalidate the switch
@@ -1214,15 +1287,159 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     )
     assert pngtuber_check == {"imgMaxWOk": True, "imgMaxHOk": True, "menuCompact": True}
 
-    # 6. Narrow viewport (<=720px) keeps status live-region visible
+    # 6. Narrow viewport (<=720px) keeps status live-region visible and wraps warning/error text without truncation
     page.set_viewport_size({"width": 640, "height": 760})
     page.wait_for_timeout(80)
     narrow_status = page.evaluate(
         """() => {
             const el = document.getElementById('status');
+            const textEl = document.getElementById('status-text');
             const cs = getComputedStyle(el);
             const r = el.getBoundingClientRect();
-            return { visible: cs.display !== 'none' && r.width > 20 && r.height > 10 };
+            const okWhiteSpace = getComputedStyle(textEl).whiteSpace;
+
+            // Simulate narrow-window English voice-mode warning
+            el.dataset.tone = 'warning';
+            const dot = el.querySelector('.nk-status-dot');
+            if (dot) {
+                dot.classList.remove('nk-status-dot--ok');
+                dot.classList.add('nk-status-dot--warn');
+            }
+            textEl.textContent = 'Cannot change model type in voice mode, please stop voice conversation first';
+            const warnCs = getComputedStyle(textEl);
+            const warnRect = textEl.getBoundingClientRect();
+            const warnOverflow = textEl.scrollWidth - textEl.clientWidth;
+
+            return {
+                visible: cs.display !== 'none' && r.width > 20 && r.height > 10,
+                okWhiteSpace,
+                warnWhiteSpace: warnCs.whiteSpace,
+                warnTextOverflow: warnCs.textOverflow,
+                warnOverflow,
+                warnHeight: warnRect.height,
+            };
         }"""
     )
     assert narrow_status["visible"] is True
+    assert narrow_status["okWhiteSpace"] == "nowrap"
+    assert narrow_status["warnWhiteSpace"] == "normal"
+    assert narrow_status["warnTextOverflow"] == "clip"
+    assert narrow_status["warnOverflow"] <= 1, narrow_status
+
+    # 7. Legacy model-type bridge is hidden from a11y tree and all 3 icon-only delete buttons have static aria-label
+    a11y_attrs = page.evaluate(
+        """() => ({
+            legacyBridgeHidden: Boolean(document.querySelector('.mm-legacy-type-bridge')?.hidden),
+            deleteModelAria: document.getElementById('delete-model-btn')?.getAttribute('aria-label') || '',
+            deleteMmdAria: document.getElementById('delete-mmd-model-btn')?.getAttribute('aria-label') || '',
+            deleteAnimAria: document.getElementById('delete-mmd-animation-btn')?.getAttribute('aria-label') || '',
+        })"""
+    )
+    assert a11y_attrs["legacyBridgeHidden"] is True
+    assert a11y_attrs["deleteModelAria"] != ""
+    assert a11y_attrs["deleteMmdAria"] != ""
+    assert a11y_attrs["deleteAnimAria"] != ""
+
+    # 8. Confirm guard catches showConfirm throw and blocks close with error status
+    guard_error_result = page.evaluate(
+        """async () => {
+            window.hasUnsavedChanges = true;
+            const origShowConfirm = window.showConfirm;
+            window.showConfirm = () => { throw new Error('confirm unavailable'); };
+            try {
+                const allowed = await window.nekoBeforeWindowClose();
+                return {
+                    allowed,
+                    tone: document.getElementById('status')?.dataset?.tone || '',
+                    errorDot: Boolean(document.querySelector('#status .nk-status-dot--error')),
+                    stillUnsaved: window.hasUnsavedChanges === true,
+                };
+            } finally {
+                window.showConfirm = origShowConfirm;
+                window.hasUnsavedChanges = false;
+            }
+        }"""
+    )
+    assert guard_error_result == {
+        "allowed": False,
+        "tone": "error",
+        "errorDot": True,
+        "stillUnsaved": True,
+    }
+
+    # 9. Stopped profiler chart redraws on data-theme / data-nk-palette mutation and disconnects on unmount
+    profiler_theme_redraw = page.evaluate(
+        """async () => {
+            const ui = window._profilerUI;
+            if (!ui) return { skipped: true };
+            ui.profiler.fpsHistory = [
+                { time: 1000, fps: 60 },
+                { time: 2000, fps: 58 },
+            ];
+            let drawCount = 0;
+            const origDraw = ui._drawChart.bind(ui);
+            ui._drawChart = () => { drawCount += 1; return origDraw(); };
+            document.documentElement.setAttribute('data-theme', 'dark');
+            await new Promise((r) => setTimeout(r, 30));
+            const afterTheme = drawCount;
+            document.documentElement.setAttribute('data-nk-palette', 'blackgold');
+            await new Promise((r) => setTimeout(r, 30));
+            const afterPalette = drawCount;
+            ui._drawChart = origDraw;
+            return { skipped: false, afterTheme, afterPalette };
+        }"""
+    )
+    assert profiler_theme_redraw["skipped"] is False
+    assert profiler_theme_redraw["afterTheme"] >= 1
+    assert profiler_theme_redraw["afterPalette"] > profiler_theme_redraw["afterTheme"]
+
+    # 10. Superseded DropdownManager.showDropdown() after hideDropdown() must not open or steal focus
+    dropdown_stale_open = page.evaluate(
+        """async () => {
+            const wrap = document.createElement('div');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = 'test-stale-dd-btn';
+            const sel = document.createElement('select');
+            sel.id = 'test-stale-dd-sel';
+            const opt = document.createElement('option');
+            opt.value = 'a';
+            opt.textContent = 'Option A';
+            sel.appendChild(opt);
+            const dd = document.createElement('div');
+            dd.id = 'test-stale-dd-menu';
+            dd.style.display = 'none';
+            const otherBtn = document.createElement('button');
+            otherBtn.type = 'button';
+            otherBtn.textContent = 'Other';
+            wrap.append(btn, sel, dd, otherBtn);
+            document.body.appendChild(wrap);
+
+            let resolveBefore = null;
+            const mgr = new DropdownManager({
+                buttonId: 'test-stale-dd-btn',
+                selectId: 'test-stale-dd-sel',
+                dropdownId: 'test-stale-dd-menu',
+                onBeforeShow: () => new Promise((resolve) => { resolveBefore = resolve; }),
+            });
+            const openPromise = mgr.showDropdown({ focus: true });
+            await new Promise((r) => setTimeout(r, 10));
+            otherBtn.focus();
+            mgr.hideDropdown();
+            resolveBefore();
+            await openPromise;
+            const out = {
+                display: dd.style.display,
+                expanded: btn.getAttribute('aria-expanded'),
+                focusStayedOnOther: document.activeElement === otherBtn,
+            };
+            DropdownManager.instances = DropdownManager.instances.filter((x) => x !== mgr);
+            wrap.remove();
+            return out;
+        }"""
+    )
+    assert dropdown_stale_open == {
+        "display": "none",
+        "expanded": "false",
+        "focusStayedOnOther": True,
+    }

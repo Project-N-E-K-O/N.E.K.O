@@ -148,26 +148,46 @@ document.addEventListener('DOMContentLoaded', async () => {
         return { dot, textSpan: currentSpan };
     };
 
+    let statusResetTimer = null;
+
     const setStatusDotTone = (tone) => {
         const { dot } = ensureStatusDom();
+        let normalizedTone = 'ok';
+        if (tone === 'error') {
+            normalizedTone = 'error';
+        } else if (tone === 'warn' || tone === 'warning') {
+            normalizedTone = 'warning';
+        } else if (tone === 'neutral') {
+            normalizedTone = 'neutral';
+        }
+        if (statusDiv) {
+            statusDiv.dataset.tone = normalizedTone;
+        }
         if (!dot) return;
         dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--error', 'nk-status-dot--primary');
-        if (tone === 'error') {
+        if (normalizedTone === 'error') {
             dot.classList.add('nk-status-dot--error');
-        } else if (tone === 'warn' || tone === 'warning') {
+        } else if (normalizedTone === 'warning') {
             dot.classList.add('nk-status-dot--warn');
-        } else if (tone === 'neutral') {
+        } else if (normalizedTone === 'neutral') {
             // 保留基础 .nk-status-dot 中性色
         } else {
             dot.classList.add('nk-status-dot--ok');
         }
     };
 
-    // 初始化状态文本（保留状态圆点结构，全程用 textContent 避免 HTML 注入）
+    // 初始化状态文本（保留状态圆点结构，全程用 textContent 避免 HTML 注入，同时推进状态序列号作废旧定时回退）
     const updateStatusText = (text, tone) => {
+        if (statusResetTimer) {
+            clearTimeout(statusResetTimer);
+            statusResetTimer = null;
+        }
+        window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
         const { textSpan } = ensureStatusDom();
+        const safeText = String(text ?? '');
         if (textSpan) {
-            textSpan.textContent = String(text ?? '');
+            textSpan.textContent = safeText;
+            textSpan.title = safeText;
         }
         if (tone) {
             setStatusDotTone(tone);
@@ -524,14 +544,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             return false;
         }
         showStatus(message, 0);
+        const statusSeq = window._nekoModelManagerStatusSeq;
         if (timeout > 0) {
-            setTimeout(() => {
+            statusResetTimer = setTimeout(() => {
+                statusResetTimer = null;
+                if (window._nekoModelManagerStatusSeq !== statusSeq) {
+                    return;
+                }
                 if (!isMMDLoadingSessionActive(canvas, loadingSessionId)) {
                     return;
                 }
                 if (currentModelInfo) {
                     const modelMsg = t('live2d.currentModel', `当前模型: ${currentModelInfo.name}`, { model: currentModelInfo.name });
-                    updateStatusText(modelMsg);
+                    updateStatusText(modelMsg, 'ok');
                 }
             }, timeout);
         }
@@ -1182,10 +1207,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     const showStatus = (msg, duration = 0, tone = 'ok') => {
-        // 更新状态文本与圆点语义色（保持图标结构）
+        // 更新状态文本与圆点语义色（保持图标结构）；仅当本条提示仍是当前提示时才在到期后回退
         updateStatusText(msg, tone);
+        const statusSeq = window._nekoModelManagerStatusSeq;
         if (duration > 0) {
-            setTimeout(() => {
+            statusResetTimer = setTimeout(() => {
+                statusResetTimer = null;
+                if (window._nekoModelManagerStatusSeq !== statusSeq) {
+                    return;
+                }
                 if (currentModelInfo) {
                     const modelMsg = t('live2d.currentModel', `当前模型: ${currentModelInfo.name}`, { model: currentModelInfo.name });
                     updateStatusText(modelMsg, 'ok');
@@ -2975,15 +3005,24 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                     showStatus(t('live2d.waitingVRMLoader', '正在初始化 VRM 管理器...'));
 
+                    const isStillCurrentVrmSwitch = () => (
+                        switchGeneration === modelDisplaySwitchGeneration
+                        && !(typeof options.isStale === 'function' && options.isStale())
+                    );
+
                     // 等待 VRM 模块加载（带超时和错误处理）
                     try {
                         await waitForVRM();
                     } catch (error) {
-                        // 如果是超时错误，显示更友好的提示
-                        if (error.message && error.message.includes('Timeout')) {
-                            showStatus(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'), 5000);
+                        // 如果是超时错误，显示更友好的提示（仅在当前切换未被取代时写入）
+                        if (isStillCurrentVrmSwitch() && error.message && error.message.includes('Timeout')) {
+                            showStatus(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'), 5000, 'error');
                         }
                         throw error;
+                    }
+
+                    if (!isStillCurrentVrmSwitch()) {
+                        return false;
                     }
 
                     if (typeof window.VRMManager === 'undefined') {
@@ -2994,10 +3033,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     vrmManager = window.vrmManager || new window.VRMManager();
                     window.vrmManager = vrmManager;
                 } catch (error) {
+                    if (switchGeneration !== modelDisplaySwitchGeneration || (typeof options.isStale === 'function' && options.isStale())) {
+                        return false;
+                    }
                     console.error('VRM 管理器创建失败:', error);
                     const errMsg = (error && typeof error.message === 'string') ? error.message : String(error ?? 'Unknown error');
-                    showStatus(t('live2d.vrmInitFailed', `VRM 管理器创建失败: ${errMsg}`, { error: errMsg }));
-                    return;
+                    showStatus(t('live2d.vrmInitFailed', `VRM 管理器创建失败: ${errMsg}`, { error: errMsg }), 0, 'error');
+                    return 'init-failed';
                 }
             }
 
@@ -3233,10 +3275,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 切换时恢复 live3d 子类型（如有保存）
             const restoredSubType = (type === 'live3d') ? (localStorage.getItem('live3dSubType') || '') : '';
-            const switched = await switchModelDisplay(type, restoredSubType, {
+            const switchOutcome = await switchModelDisplay(type, restoredSubType, {
                 isStale: () => committedSeq !== committedModelSwitchSeq
             });
-            if (!switched || committedSeq !== committedModelSwitchSeq) {
+            // 仅在切换已被更新请求取代（false）时退出；类别已提交但模块初始化失败（'init-failed'）时
+            // 保留已提交的类别变更脏标记与既有配置模型匹配流程。
+            if (switchOutcome === false || committedSeq !== committedModelSwitchSeq) {
                 return;
             }
 
@@ -5056,13 +5100,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    function syncDeleteModalFocusAfterConfirm(modal, fallbackTrigger) {
-        if (!modal) return;
-        if (modal.classList?.contains('show')) {
-            ensureDeleteModalFocus(modal);
-        } else {
-            closeDeleteModalFocus(modal, fallbackTrigger, true);
-        }
+    function syncDeleteModalFocusAfterConfirm(modal) {
+        if (!modal || !modal.classList?.contains('show')) return;
+        ensureDeleteModalFocus(modal);
     }
 
     // ======================== MMD 模型删除 ========================
@@ -5074,9 +5114,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cancelDeleteMMDBtn = document.getElementById('cancel-delete-mmd-btn');
     const closeDeleteMMDModal = document.getElementById('close-delete-mmd-modal');
     let selectedDeleteMMDModels = new Set();
+    let deleteMMDModelModalGeneration = 0;
 
     function showDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
+            deleteMMDModelModalGeneration++;
             deleteMMDModelModal.style.removeProperty('display');
             deleteMMDModelModal.classList.add('show');
             selectedDeleteMMDModels.clear();
@@ -5089,6 +5131,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function hideDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
             const wasOpen = deleteMMDModelModal.classList.contains('show');
+            deleteMMDModelModalGeneration++;
             deleteMMDModelModal.classList.remove('show');
             deleteMMDModelModal.style.removeProperty('display');
             selectedDeleteMMDModels.clear();
@@ -5172,6 +5215,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedMMDModels() {
         if (selectedDeleteMMDModels.size === 0) return;
+        const generation = deleteMMDModelModalGeneration;
 
         const confirmDelete = await showConfirm(
             `确定要删除选中的 ${selectedDeleteMMDModels.size} 个MMD模型吗？模型文件夹（含纹理）将一并删除，此操作不可恢复。`,
@@ -5179,7 +5223,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             { danger: true }
         );
         if (!confirmDelete) {
-            syncDeleteModalFocusAfterConfirm(deleteMMDModelModal, deleteMMDModelBtn);
+            if (generation === deleteMMDModelModalGeneration) {
+                syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
+            }
             return;
         }
 
@@ -5220,7 +5266,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (failCount > 0) {
             showStatus(`删除失败: ${failCount} 个模型`, 3000, 'error');
         }
-        syncDeleteModalFocusAfterConfirm(deleteMMDModelModal, deleteMMDModelBtn);
+        if (generation === deleteMMDModelModalGeneration) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
+        }
     }
 
     if (deleteMMDModelBtn) {
@@ -5244,9 +5292,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const cancelDeleteMMDAnimationBtn = document.getElementById('cancel-delete-mmd-animation-btn');
     const closeDeleteMMDAnimationModal = document.getElementById('close-delete-mmd-animation-modal');
     let selectedDeleteMMDAnimations = new Set();
+    let deleteMMDAnimationModalGeneration = 0;
 
     function showDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
+            deleteMMDAnimationModalGeneration++;
             deleteMMDAnimationModal.style.removeProperty('display');
             deleteMMDAnimationModal.classList.add('show');
             selectedDeleteMMDAnimations.clear();
@@ -5259,6 +5309,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function hideDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
             const wasOpen = deleteMMDAnimationModal.classList.contains('show');
+            deleteMMDAnimationModalGeneration++;
             deleteMMDAnimationModal.classList.remove('show');
             deleteMMDAnimationModal.style.removeProperty('display');
             selectedDeleteMMDAnimations.clear();
@@ -5330,6 +5381,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedMMDAnimations() {
         if (selectedDeleteMMDAnimations.size === 0) return;
+        const generation = deleteMMDAnimationModalGeneration;
 
         const confirmDelete = await showConfirm(
             t('live2d.mmdAnimation.deleteConfirmMessage', '确定要删除选中的 {{count}} 个VMD动画吗？此操作不可恢复。', { count: selectedDeleteMMDAnimations.size }),
@@ -5337,7 +5389,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             { danger: true }
         );
         if (!confirmDelete) {
-            syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal, deleteMmdAnimationBtn);
+            if (generation === deleteMMDAnimationModalGeneration) {
+                syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
+            }
             return;
         }
 
@@ -5411,7 +5465,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (failCount > 0) {
             showStatus(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000, 'error');
         }
-        syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal, deleteMmdAnimationBtn);
+        if (generation === deleteMMDAnimationModalGeneration) {
+            syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
+        }
     }
 
     if (deleteMmdAnimationBtn) {
@@ -8639,7 +8695,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (window.hasUnsavedChanges) {
             const message = t('dialogs.unsavedChanges', '您有未保存的设置，确定要离开吗？');
             const title = t('dialogs.confirmLeave', '确认离开');
-            const confirmLeave = await showConfirm(message, title, { danger: true });
+            let confirmLeave;
+            try {
+                confirmLeave = await showConfirm(message, title, { danger: true });
+            } catch (error) {
+                console.error('[模型管理] 确认对话框加载失败:', error);
+                showStatus(t('dialogs.confirmUnavailable', '无法显示确认对话框，设置未丢弃。'), 0, 'error');
+                return false;
+            }
             if (!confirmLeave) {
                 return false; // 用户取消，不离开
             }
@@ -9790,7 +9853,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const confirmDelete = await showConfirm(message, title, { danger: true });
         if (!confirmDelete || generation !== deleteModelModalGeneration) {
             if (!confirmDelete && generation === deleteModelModalGeneration && typeof syncDeleteModalFocusAfterConfirm === 'function') {
-                syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+                syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null);
             }
             return;
         }
@@ -9984,8 +10047,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 全部被拦下：不弹「失败 0 个」误报，但弹窗是唯一持久的结果反馈
             await showAlert(skippedMessage);
         }
-        if (typeof syncDeleteModalFocusAfterConfirm === 'function') {
-            syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null, typeof deleteModelBtn !== 'undefined' ? deleteModelBtn : null);
+        if (generation === deleteModelModalGeneration && typeof syncDeleteModalFocusAfterConfirm === 'function') {
+            syncDeleteModalFocusAfterConfirm(typeof deleteModelModal !== 'undefined' ? deleteModelModal : null);
         }
     }
 
@@ -10823,8 +10886,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, 500);
   } catch (_fatalError) {
     console.error('[模型管理] DOMContentLoaded 致命错误:', _fatalError);
+    window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
+    const _statusEl = document.getElementById('status');
+    if (_statusEl) _statusEl.dataset.tone = 'error';
     const _s = document.getElementById('status-text');
-    if (_s) _s.textContent = `初始化失败: ${_fatalError.message}`;
+    if (_s) {
+      _s.textContent = `初始化失败: ${_fatalError.message}`;
+      _s.title = _s.textContent;
+    }
   }
 });
 

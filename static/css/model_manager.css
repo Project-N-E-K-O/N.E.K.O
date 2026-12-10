@@ -110,6 +110,44 @@ body.model-manager-page .mm-page-header {
   line-height: 1.45;
 }
 
+/* 警告与错误提示允许完整换行阅读，避免窄窗下操作指引被单行省略截断；普通模型名仍保持单行省略 */
+.mm-status-pill[data-tone="warning"],
+.mm-status-pill[data-tone="error"],
+.mm-status-pill:has(.nk-status-dot--warn, .nk-status-dot--error) {
+  height: auto;
+  min-height: 30px;
+  padding: 5px 12px;
+  align-items: flex-start;
+  border-radius: var(--nk-r-ctl);
+}
+
+.mm-status-pill[data-tone="warning"] .nk-status-dot,
+.mm-status-pill[data-tone="error"] .nk-status-dot,
+.mm-status-pill:has(.nk-status-dot--warn, .nk-status-dot--error) .nk-status-dot {
+  margin-top: 5px;
+}
+
+.mm-status-pill[data-tone="warning"] #status-text,
+.mm-status-pill[data-tone="error"] #status-text,
+.mm-status-pill:has(.nk-status-dot--warn, .nk-status-dot--error) #status-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+body.model-manager-page .mm-page-header:has(
+  .mm-status-pill[data-tone="warning"],
+  .mm-status-pill[data-tone="error"],
+  .mm-status-pill .nk-status-dot--warn,
+  .mm-status-pill .nk-status-dot--error
+) {
+  height: auto;
+  min-height: var(--mm-header-h);
+  padding-block: 6px;
+}
+
 .mm-header-actions {
   display: inline-flex;
   align-items: center;
@@ -2024,6 +2062,14 @@ body.nk.model-manager-page #neko-page-tutorial-skip-btn:hover {
     height: 28px;
     padding: 0 9px;
     gap: 6px;
+  }
+
+  .mm-status-pill[data-tone="warning"],
+  .mm-status-pill[data-tone="error"],
+  .mm-status-pill:has(.nk-status-dot--warn, .nk-status-dot--error) {
+    height: auto;
+    min-height: 28px;
+    padding: 4px 9px;
   }
 }
 

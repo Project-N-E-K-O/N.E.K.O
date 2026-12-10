@@ -45,6 +45,7 @@ class ModelProfilerUI {
         this._lastSnapshot = null;
         this._lastAssessment = null;
         this._onLocaleChange = () => this._refreshI18n();
+        this._themeObserver = null;
     }
 
     // i18n helper：window.t 不可用时回退到中文
@@ -69,6 +70,17 @@ class ModelProfilerUI {
         if (window.i18n && typeof window.i18n.on === 'function') {
             window.i18n.on('languageChanged', this._onLocaleChange);
         }
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+            this._themeObserver = new MutationObserver(() => {
+                if (this._mounted && this.profiler.fpsHistory.length >= 2) {
+                    this._drawChart();
+                }
+            });
+            this._themeObserver.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['data-theme', 'data-nk-palette']
+            });
+        }
     }
 
     unmount() {
@@ -81,6 +93,10 @@ class ModelProfilerUI {
         if (this._resizeObserver) {
             this._resizeObserver.disconnect();
             this._resizeObserver = null;
+        }
+        if (this._themeObserver) {
+            this._themeObserver.disconnect();
+            this._themeObserver = null;
         }
         window.removeEventListener('localechange', this._onLocaleChange);
         if (window.i18n && typeof window.i18n.off === 'function') {

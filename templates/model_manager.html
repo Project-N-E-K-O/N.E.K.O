@@ -86,8 +86,8 @@
                 <button type="button" class="mm-type-seg-btn" data-model-type-tab="pngtuber" role="tab" aria-selected="false" tabindex="-1">PNGTuber</button>
             </div>
 
-            <!-- 兼容桥接：保留原下拉控件钩子给既有脚本与 DropdownManager -->
-            <div class="control-group mm-legacy-type-bridge">
+            <!-- 兼容桥接：保留原下拉控件钩子给既有脚本与 DropdownManager，并从无障碍树隐藏 -->
+            <div class="control-group mm-legacy-type-bridge" hidden>
                 <div id="model-type-select-wrapper" class="mm-select-wrapper">
                     <button id="model-type-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.modelType" tabindex="-1">
                         <img src="/static/icons/model_type_icon.png?v=1" data-i18n-alt="live2d.modelType" class="model-type-icon" alt="">
@@ -113,7 +113,7 @@
             <section class="mm-section mm-section--model" aria-labelledby="mm-card-model-heading">
                 <div class="mm-section-head">
                     <span id="mm-card-model-heading" class="mm-section-title" data-i18n="live2d.selectModel">选择模型</span>
-                    <button id="delete-model-btn" class="nk-btn nk-btn--danger mm-header-danger-btn mm-delete-btn" type="button" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
+                    <button id="delete-model-btn" class="nk-btn nk-btn--danger mm-header-danger-btn mm-delete-btn" type="button" aria-label="删除模型" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
                         <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.deleteModel" alt="">
                     </button>
                 </div>
@@ -166,7 +166,7 @@
                             </select>
                             <div id="mmd-model-dropdown" class="mmd-model-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
-                        <button id="delete-mmd-model-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" data-i18n-title="live2d.mmdModel.deleteModel" data-i18n-aria="live2d.mmdModel.deleteModel">
+                        <button id="delete-mmd-model-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" aria-label="删除MMD模型" data-i18n-title="live2d.mmdModel.deleteModel" data-i18n-aria="live2d.mmdModel.deleteModel">
                             <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdModel.deleteModel" alt="">
                         </button>
                     </div>
@@ -328,7 +328,7 @@
                             <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.uploadAnimation" class="upload-mmd-animation-icon" alt="">
                             <span class="round-stroke-text" id="upload-mmd-animation-text" data-i18n="live2d.mmdAnimation.uploadAnimation" data-text="导入VMD动画">导入VMD动画</span>
                         </button>
-                        <button id="delete-mmd-animation-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" data-i18n-title="live2d.mmdAnimation.deleteAnimation" data-i18n-aria="live2d.mmdAnimation.deleteAnimation">
+                        <button id="delete-mmd-animation-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" aria-label="删除VMD动画" data-i18n-title="live2d.mmdAnimation.deleteAnimation" data-i18n-aria="live2d.mmdAnimation.deleteAnimation">
                             <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdAnimation.deleteAnimation" alt="">
                         </button>
                     </div>

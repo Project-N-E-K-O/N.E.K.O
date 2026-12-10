@@ -1,6 +1,11 @@
 
 // ===== 全局错误捕获：在页面状态栏显示错误信息 =====
 const _markGlobalStatusErrorDot = () => {
+    window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
+    const statusDiv = document.getElementById('status');
+    if (statusDiv) {
+        statusDiv.dataset.tone = 'error';
+    }
     const dot = document.querySelector('#status .nk-status-dot');
     if (!dot) return;
     dot.classList.remove('nk-status-dot--ok', 'nk-status-dot--warn', 'nk-status-dot--primary');
@@ -12,7 +17,10 @@ window.addEventListener('error', (event) => {
     if (msg.includes('message channel closed') || msg.includes('Extension context invalidated')) return;
     console.error('[model_manager] 全局错误:', event.error || msg);
     const statusSpan = document.getElementById('status-text');
-    if (statusSpan) statusSpan.textContent = `初始化错误: ${msg}`;
+    if (statusSpan) {
+        statusSpan.textContent = `初始化错误: ${msg}`;
+        statusSpan.title = statusSpan.textContent;
+    }
     _markGlobalStatusErrorDot();
 });
 window.addEventListener('unhandledrejection', (event) => {
@@ -21,7 +29,10 @@ window.addEventListener('unhandledrejection', (event) => {
     if (reason.includes('message channel closed') || reason.includes('Extension context invalidated')) return;
     console.error('[model_manager] 未处理的 Promise 拒绝:', event.reason);
     const statusSpan = document.getElementById('status-text');
-    if (statusSpan) statusSpan.textContent = `异步错误: ${reason}`;
+    if (statusSpan) {
+        statusSpan.textContent = `异步错误: ${reason}`;
+        statusSpan.title = statusSpan.textContent;
+    }
     _markGlobalStatusErrorDot();
 });
 
@@ -380,12 +391,17 @@ class DropdownManager {
     async showDropdown(options = {}) {
         if (!this.dropdown || this.config.disabled) return;
 
-        // 在显示当前下拉菜单前，先隐藏所有其他的下拉菜单
+        // 在显示当前下拉菜单前，先隐藏并作废所有其他下拉菜单尚未完成的打开请求
         DropdownManager.hideAll();
+        const openRequestSeq = (this._openRequestSeq || 0) + 1;
+        this._openRequestSeq = openRequestSeq;
 
-        // 如果有 onBeforeShow 回调，先执行它
+        // 如果有 onBeforeShow 回调，先执行它；等待期间若被关闭或被更新请求取代则放弃展开与聚焦
         if (typeof this.config.onBeforeShow === 'function') {
             await this.config.onBeforeShow();
+            if (openRequestSeq !== this._openRequestSeq || !this.dropdown || this.config.disabled) {
+                return;
+            }
         }
 
         this.updateDropdown();
@@ -422,6 +438,7 @@ class DropdownManager {
     }
 
     hideDropdown(options = {}) {
+        this._openRequestSeq = (this._openRequestSeq || 0) + 1;
         if (this._scrollbarRafId) {
             cancelAnimationFrame(this._scrollbarRafId);
             this._scrollbarRafId = null;
