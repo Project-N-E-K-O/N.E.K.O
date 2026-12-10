@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from plugin.neko_plugin_cli.core.fs_links import is_link
@@ -24,14 +25,36 @@ def check_target(target: Path, root: Path, *, label: str) -> Path:
     return resolved
 
 
-def create_target(target: Path, root: Path, *, label: str) -> Path:
-    """Check ``target``, then create it at once so no link can be placed in between.
+class CreatedTargets:
+    """The directories one operation created, so a failure can undo exactly those.
 
-    Between the check and the first write another process could replace the
-    target with a link. Creating the directory right after the check closes that
-    gap: a directory that already exists here was not made by this call, so it
-    is reported as a conflict rather than written through.
+    A directory is recorded as soon as it has been created, never earlier, so
+    the undo never removes a directory the operation did not make. A target
+    that is already recorded is reused instead of created again: the plugin
+    directory and the profile directory are the same one when both roots are
+    the same and the names match.
     """
-    resolved = check_target(target, root, label=label)
-    resolved.mkdir(parents=True, exist_ok=False)
-    return resolved
+
+    def __init__(self) -> None:
+        self._created: set[Path] = set()
+
+    def __contains__(self, target: Path) -> bool:
+        return target in self._created
+
+    def create(self, target: Path, root: Path, *, label: str) -> Path:
+        """Check ``target`` and create it at once, unless this operation already did."""
+        if target in self._created:
+            return target
+        resolved = check_target(target, root, label=label)
+        # Creating the directory right after the check leaves no gap in which a
+        # link could replace the checked target. A directory that exists here
+        # was not made by this operation and is reported as a conflict.
+        resolved.mkdir(parents=True, exist_ok=False)
+        self._created.add(resolved)
+        return resolved
+
+    def undo(self) -> None:
+        """Remove what this operation created; nothing else is touched."""
+        for created in self._created:
+            shutil.rmtree(created, ignore_errors=True)
+        self._created.clear()

@@ -7,7 +7,7 @@ import zipfile
 from .models import UnpackedPlugin, UnpackResult
 from ..core.fs_links import is_link
 from ..core.install import PackageInstaller
-from ..core.install_targets import check_target, create_target
+from ..core.install_targets import check_target, CreatedTargets
 from .archive_utils import (
     collect_plugin_folders,
     compute_archive_payload_hash,
@@ -71,24 +71,15 @@ class PackageUnpacker:
                 package_id=package_id,
                 on_conflict=on_conflict,
             )
-            PackageInstaller.create_target_dirs(folder_mapping, plugins_root_path)
-            created_profile_dir: Path | None = None
-            try:
-                self.extract_plugins(archive, folder_mapping)
-                created_profile_dir = self.extract_profiles(
-                    archive,
-                    profiles_root=profiles_root_path,
-                    package_id=package_id,
-                    on_conflict=on_conflict,
-                    preflighted_target=profile_dir,
-                )
-                profile_dir = created_profile_dir
-            except BaseException:
-                # Anything left on disk makes the retry fail with "already
-                # exists". Only directories this unpack created are removed, so
-                # a profile directory that already existed is never touched.
-                self.remove_created_targets(folder_mapping, created_profile_dir)
-                raise
+            profile_dir = self.extract_members(
+                archive,
+                folder_mapping=folder_mapping,
+                plugins_root=plugins_root_path,
+                profiles_root=profiles_root_path,
+                package_id=package_id,
+                on_conflict=on_conflict,
+                preflighted_target=profile_dir,
+            )
 
         return UnpackResult(
             package_path=package_path,
@@ -128,6 +119,39 @@ class PackageUnpacker:
     @staticmethod
     def resolve_plugin_target_dir(target_dir: Path) -> Path:
         return check_target(target_dir, target_dir.parent, label="plugin target")
+
+    def extract_members(
+        self,
+        archive: zipfile.ZipFile,
+        *,
+        folder_mapping: dict[str, Path],
+        plugins_root: Path,
+        profiles_root: Path,
+        package_id: str,
+        on_conflict: str,
+        preflighted_target: Path | None,
+    ) -> Path | None:
+        """Create the target directories, then write every member into them.
+
+        Plugins and profiles share one record of what this unpack created: a
+        later failure undoes exactly that, and a directory created for the
+        plugins is reused for the profiles when the two are the same.
+        """
+        created = CreatedTargets()
+        try:
+            PackageInstaller.create_target_dirs(folder_mapping, plugins_root, created)
+            self.extract_plugins(archive, folder_mapping)
+            return self.extract_profiles(
+                archive,
+                profiles_root=profiles_root,
+                package_id=package_id,
+                on_conflict=on_conflict,
+                preflighted_target=preflighted_target,
+                created=created,
+            )
+        except BaseException:
+            created.undo()
+            raise
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
@@ -170,6 +194,7 @@ class PackageUnpacker:
         package_id: str,
         on_conflict: str,
         preflighted_target: Path | None = None,
+        created: CreatedTargets,
     ) -> Path | None:
         profile_names = [
             name for name in archive.namelist()
@@ -182,9 +207,9 @@ class PackageUnpacker:
             profiles_root / package_id,
             on_conflict=on_conflict,
         )
-        # Created before the first member is written, so a link cannot replace
-        # the checked target in between.
-        create_target(target_dir, profiles_root, label="profile target")
+        # Recorded by ``created`` the moment it exists, so a member that fails
+        # to be written afterwards still has this directory undone.
+        target_dir = created.create(target_dir, profiles_root, label="profile target")
         for name in profile_names:
             path = safe_archive_path(name)
             relative_parts = path.parts[2:]
@@ -220,15 +245,6 @@ class PackageUnpacker:
             counter += 1
             candidate = desired.with_name(f"{desired.name}_{counter}")
         return check_target(candidate, root, label="profile target")
-
-    @staticmethod
-    def remove_created_targets(folder_mapping: dict[str, Path], profile_dir: Path | None) -> None:
-        """Remove what this unpack created, so a failed attempt leaves nothing behind."""
-        targets = list(folder_mapping.values())
-        if profile_dir is not None:
-            targets.append(profile_dir)
-        for target_dir in targets:
-            shutil.rmtree(target_dir, ignore_errors=True)
 
     def require_string(self, data: dict[str, object], key: str) -> str:
         value = data.get(key)

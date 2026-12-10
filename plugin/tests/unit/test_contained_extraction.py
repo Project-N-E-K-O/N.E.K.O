@@ -52,14 +52,6 @@ def planted_root(tmp_path: Path, target: Path) -> Path:
     return plugins_root
 
 
-def install_escapes(plugins_root: Path, package: Path) -> bool:
-    try:
-        PackageInstaller().install_package(package, plugins_root=plugins_root)
-    except (ValueError, FileExistsError):
-        return False
-    return True
-
-
 def test_install_rejects_link_to_outside_root(tmp_path):
     outside = tmp_path / "escape-target"
     plugins_root = planted_root(tmp_path, outside)

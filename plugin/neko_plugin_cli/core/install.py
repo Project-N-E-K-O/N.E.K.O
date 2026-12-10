@@ -6,7 +6,7 @@ import shutil
 import zipfile
 
 from .inspect import PackageInspector
-from .install_targets import check_target, create_target
+from .install_targets import check_target, CreatedTargets
 from .models import InstalledPlugin, InstallResult
 from .archive_utils import read_metadata, safe_archive_path
 
@@ -69,16 +69,14 @@ class PackageInstaller:
                 plugins_root_path,
                 on_conflict=on_conflict,
             )
-            # All targets are checked first, so a conflict on a later plugin
-            # leaves nothing behind. Each directory is then created before any
-            # member is written, which closes the gap where a link could replace
-            # a checked target.
-            self.create_target_dirs(folder_mapping, plugins_root_path)
+            # Every target is checked before anything is created, so a conflict
+            # on a later plugin is found while nothing is on disk yet.
+            created = CreatedTargets()
             try:
+                self.create_target_dirs(folder_mapping, plugins_root_path, created)
                 self.extract_plugins(archive, folder_mapping)
             except BaseException:
-                for target_dir in folder_mapping.values():
-                    shutil.rmtree(target_dir, ignore_errors=True)
+                created.undo()
                 raise
 
         return InstallResult(
@@ -132,10 +130,18 @@ class PackageInstaller:
         return check_target(target_dir, target_dir.parent, label="plugin target")
 
     @staticmethod
-    def create_target_dirs(folder_mapping: dict[str, Path], plugins_root: Path) -> None:
-        """Create every planned target, refusing one that appeared since it was checked."""
+    def create_target_dirs(
+        folder_mapping: dict[str, Path],
+        plugins_root: Path,
+        created: CreatedTargets,
+    ) -> None:
+        """Create every planned target, refusing one that appeared since it was checked.
+
+        A target taken by another process part-way through makes this raise;
+        the directories created before it are undone by the caller.
+        """
         for target_dir in folder_mapping.values():
-            create_target(target_dir, plugins_root, label="plugin target")
+            created.create(target_dir, plugins_root, label="plugin target")
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
