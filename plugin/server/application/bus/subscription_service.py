@@ -150,21 +150,25 @@ class BusSubscriptionService:
         host_lookup_failed = False
         sender_lookup_failed = False
         host_obj: object | None = None
-        try:
-            with state.acquire_plugin_hosts_read_lock():
-                host_obj = state.plugin_hosts.get(from_plugin)
-        except Exception:
-            host_lookup_failed = True
+        acquire_hosts_lock = getattr(state, "acquire_plugin_hosts_read_lock", None)
+        if callable(acquire_hosts_lock):
+            try:
+                with acquire_hosts_lock():
+                    host_obj = state.plugin_hosts.get(from_plugin)
+            except Exception:
+                host_lookup_failed = True
 
         raw_hid = getattr(host_obj, "_host_instance_id", None) if host_obj is not None else None
         if isinstance(raw_hid, str) and raw_hid:
             host_instance_id = raw_hid
         else:
             dl_sender: object | None = None
-            try:
-                dl_sender = state.get_downlink_sender(from_plugin)
-            except Exception:
-                sender_lookup_failed = True
+            get_downlink_sender = getattr(state, "get_downlink_sender", None)
+            if callable(get_downlink_sender):
+                try:
+                    dl_sender = get_downlink_sender(from_plugin)
+                except Exception:
+                    sender_lookup_failed = True
             sender_owner = getattr(dl_sender, "__self__", None)
             raw_sender_hid = getattr(sender_owner, "_host_instance_id", None)
             if isinstance(raw_sender_hid, str) and raw_sender_hid:
