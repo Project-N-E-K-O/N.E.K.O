@@ -701,6 +701,17 @@
 
     // ======================== Screenshot helpers ========================
 
+    function ensureScreenshotsList() {
+        if (S.dom.screenshotsList) return S.dom.screenshotsList;
+        if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            var fallback = document.createElement('div');
+            fallback.id = 'screenshots-list';
+            S.dom.screenshotsList = fallback;
+            return fallback;
+        }
+        return null;
+    }
+
     /**
      * Add a screenshot thumbnail to the pending list.
      * @param {string} dataUrl - image data URL
@@ -709,7 +720,7 @@
         options = options || {};
         S.screenshotCounter++;
 
-        const screenshotsList = S.dom.screenshotsList;
+        const screenshotsList = ensureScreenshotsList();
         const screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
 
         // Create screenshot item container
@@ -762,17 +773,23 @@
         item.appendChild(indexLabel);
 
         // Add to list
-        screenshotsList.appendChild(item);
+        if (screenshotsList) {
+            screenshotsList.appendChild(item);
+        }
 
         // Update count and show container
         mod.updateScreenshotCount();
-        screenshotThumbnailContainer.classList.add('show');
+        if (screenshotThumbnailContainer) {
+            screenshotThumbnailContainer.classList.add('show');
+        }
         mod.syncPendingComposerAttachments();
 
         // Auto-scroll to latest screenshot
-        setTimeout(function () {
-            screenshotsList.scrollLeft = screenshotsList.scrollWidth;
-        }, 100);
+        if (screenshotsList) {
+            setTimeout(function () {
+                screenshotsList.scrollLeft = screenshotsList.scrollWidth;
+            }, 100);
+        }
         return item;
     };
     // Backward compat
@@ -1090,12 +1107,14 @@
     function refreshPendingComposerAttachmentList() {
         var screenshotsList = S.dom.screenshotsList;
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer;
-        if (!screenshotsList || !screenshotThumbnailContainer) return;
+        if (!screenshotsList) return;
         mod.updateScreenshotCount();
-        if (getActiveScreenshotItems().length > 0) {
-            screenshotThumbnailContainer.classList.add('show');
-        } else {
-            screenshotThumbnailContainer.classList.remove('show');
+        if (screenshotThumbnailContainer) {
+            if (getActiveScreenshotItems().length > 0) {
+                screenshotThumbnailContainer.classList.add('show');
+            } else {
+                screenshotThumbnailContainer.classList.remove('show');
+            }
         }
         mod.syncPendingComposerAttachments();
     }
@@ -2576,7 +2595,7 @@
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
-        var screenshotsList      = S.dom.screenshotsList      = document.getElementById('screenshots-list');
+        S.dom.screenshotsList = document.getElementById('screenshots-list') || ensureScreenshotsList();
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
         var screenshotCountEl    = S.dom.screenshotCount      = document.getElementById('screenshot-count');
         var clearAllScreenshots  = S.dom.clearAllScreenshots   = document.getElementById('clear-all-screenshots');
@@ -3289,8 +3308,8 @@
             screenButton.classList.remove('active');
 
             // Clear all screenshots
-            screenshotsList.innerHTML = '';
-            screenshotThumbnailContainer.classList.remove('show');
+            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
             mod.updateScreenshotCount();
             mod.syncPendingComposerAttachments();
             S.screenshotCounter = 0;
@@ -3948,8 +3967,8 @@
                             }
 
                             // Clear screenshot list
-                            screenshotsList.innerHTML = '';
-                            screenshotThumbnailContainer.classList.remove('show');
+                            if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                            if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
                             mod.updateScreenshotCount();
                             mod.syncPendingComposerAttachments();
                         }
@@ -5064,8 +5083,8 @@
                 window.t ? window.t('dialogs.clearScreenshots') : '\u6E05\u7A7A\u622A\u56FE',
                 { danger: true }
             )) {
-                screenshotsList.innerHTML = '';
-                screenshotThumbnailContainer.classList.remove('show');
+                if (S.dom.screenshotsList) S.dom.screenshotsList.innerHTML = '';
+                if (screenshotThumbnailContainer) screenshotThumbnailContainer.classList.remove('show');
                 mod.updateScreenshotCount();
                 mod.syncPendingComposerAttachments();
             }

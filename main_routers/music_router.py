@@ -396,7 +396,7 @@ async def search_music(
     """
     query = query.strip()
     
-    logger.info(f"[音乐API] 收到搜索请求: '{query}'")
+    logger.info(f"[音乐API] 收到搜索请求: query_len={len(query)}, limit={limit}")
     
     # Validate blank input
     if not query:
