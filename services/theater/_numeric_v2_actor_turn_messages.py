@@ -409,7 +409,7 @@ def _turn_messages(
                "当前稿只回应能证实的部分，不补造旧事；无需补查时省略 history_query 或填空字符串。"
                if combined_history_lookup else "")
             + "departure_attempt_quote与player_departure_state（先摘原句再判状态，引文为空或拿不准一律填none）："
-            "仅当玩家本轮明确宣称已离开/抵达时逐字摘player_input原词并填left_scene（如“我推门离开”/“I walk out”）；"
+            "仅当玩家本轮明确宣称已离开当前场景/已抵达别处时逐字摘player_input原词并填left_scene（如“我推门离开”/“I walk out”）；"
             "正走向或停在出口未离开时摘原词填approaching_exit（如“走到门口”）；"
             "提议推进、打算、否认、疑问、条件或留在原处一律填none（如“我们去下一处吧”“等会儿再走”；仅尝试离场可摘原词，否则填\"\"）。"
             "scene_complete 仅表示当前互动已有自然收束点，不授权换幕或结局；"

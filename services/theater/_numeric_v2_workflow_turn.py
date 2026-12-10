@@ -2038,6 +2038,7 @@ async def _execute_numeric_v2_turn_impl(
         ):
             remaining_audit = model_deadline - _wf.time.monotonic() - 0.5
             if handoff_contract_audit_for_review and remaining_audit <= 0.05:
+                diagnostics["handoff_contract_audit_timed_out"] = True
                 raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
             started = _wf.time.monotonic()
             diagnostics["contract_check_calls"] = diagnostics.get("contract_check_calls", 0) + 1
@@ -2113,6 +2114,7 @@ async def _execute_numeric_v2_turn_impl(
                         # per-request timeouts.
                         raw_problems = await asyncio.wait_for(audit_call, timeout=remaining_audit)
                     except asyncio.TimeoutError as exc:
+                        diagnostics["handoff_contract_audit_timed_out"] = True
                         raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified") from exc
                 else:
                     raw_problems = await audit_call
@@ -2128,6 +2130,7 @@ async def _execute_numeric_v2_turn_impl(
                             problems.extend(dict.fromkeys(str(finding["rule"]) for finding in handoff_findings))
                             check_diagnostics["findings"] = handoff_findings
                         else:
+                            check_diagnostics["findings"] = []
                             handoff_raw = [
                                 str(item) for item in raw_problems
                                 if str(item).startswith(PLAYER_HANDOFF_BLOCKED_RULE_PREFIX)
@@ -2135,7 +2138,13 @@ async def _execute_numeric_v2_turn_impl(
                             if handoff_raw:
                                 problems.extend(dict.fromkeys(handoff_raw))
                             else:
-                                problems.append(f"{PLAYER_HANDOFF_BLOCKED_RULE_PREFIX}未授权递交）")
+                                blocked_labels = [
+                                    "/".join(str(name) for name in names if str(name).strip())
+                                    for names in active_blocked.values()
+                                    if names
+                                ]
+                                label_text = "、".join(item for item in blocked_labels if item) or "受保护物品"
+                                problems.append(f"{PLAYER_HANDOFF_BLOCKED_RULE_PREFIX}{label_text}）")
                 else:
                     problems.extend(raw_problems)
                 if check_diagnostics.get("player_handoff_unverified") is True and problems:

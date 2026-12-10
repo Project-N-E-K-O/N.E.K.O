@@ -2081,7 +2081,7 @@ async def test_full_review_handoff_audit_filters_by_exact_prefix_and_fails_close
     assert any(t > wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS for t in seen_wait_timeouts)
     assert len(seen_hints) == 2
     assert "无关路由冲突规则" not in seen_hints[1]
-    assert "玩家尚未亲自递交受保护物品（" in seen_hints[1]
+    assert "玩家尚未亲自递交受保护物品（剑匣）" in seen_hints[1]
     assert res_a.diagnostics.get("safe_delivery_fallback") is not True
 
     # Subcase B: When model_deadline is exhausted before full-Review handoff audit, fail closed without invoking audit.
@@ -2118,3 +2118,4 @@ async def test_full_review_handoff_audit_filters_by_exact_prefix_and_fails_close
     assert audit_invoked["called"] is False
     assert res_b.diagnostics["safe_delivery_fallback"] is True
     assert res_b.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert res_b.diagnostics.get("handoff_contract_audit_timed_out") is True
