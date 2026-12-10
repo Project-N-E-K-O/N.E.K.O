@@ -26,7 +26,10 @@
     // 「记住窗口」时才写入，与 selectedScreenWindowTitle 受同一个开关约束。
     const SCREEN_SOURCE_LABEL_KEY = 'selectedScreenSourceLabel';
     const MAX_REMEMBERED_WINDOW_TITLE_LENGTH = 512;
+    const screenCaptureStreamSources = new WeakMap();
+    window.getScreenCaptureStreamSourceId = stream => screenCaptureStreamSources.get(stream);
     var screenSourceSelectionGeneration = 0;
+    window.getScreenSourceSelectionGeneration = () => screenSourceSelectionGeneration;
     var explicitScreenSourceSelectionGeneration = null;
     // 来源列表里最近一次点击的令牌：所有列表（宠物窗口菜单、设置面板等）共用，
     // 后点的那次让更早、还在确认来源是否存在的点击作废。
@@ -61,11 +64,33 @@
     var explicitScreenSourceSelectionTitle = null;
 
     // 调用方先写好 S.selectedScreenSourceId 再调用。
-    function markScreenSourceSelectionChanged() {
+    // options.notifyBackend === false: the same window found again under a
+    // new ID (remembered title, unique match) -- no notice to the backend.
+    function markScreenSourceSelectionChanged(options) {
         screenSourceSelectionGeneration += 1;
         if (S.selectedScreenSourceId) screenSourceChoiceGeneration += 1;
         explicitScreenSourceSelectionGeneration = null;
         explicitScreenSourceSelectionTitle = null;
+        // The backend may hold evidence of the former source (a screen-read
+        // reply's frames, window list and snapshot ids) and send it on before
+        // it asks here again. This message moves its revocation epoch, so
+        // that evidence is released; like a shared-tab switch, it also stops
+        // proactive rounds in flight from using the screen. A remap by the
+        // remembered title is the same window under a new ID: the notice
+        // would void the very screenshot a proactive round is waiting for.
+        if (options && options.notifyBackend === false) return;
+        notifyScreenScopeChanged();
+    }
+
+    // Moves the backend's revocation epoch: screen evidence of an earlier
+    // scope (a screen-read reply's frames, window list and snapshot ids) is
+    // released, and proactive rounds in flight stop using the screen.
+    function notifyScreenScopeChanged() {
+        try {
+            if (S.socket && S.socket.readyState === WebSocket.OPEN) {
+                S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
+            }
+        } catch (_) { }
     }
 
     function markCurrentScreenSourceSelectionExplicit(sourceTitle) {
@@ -579,7 +604,7 @@
                 if (S.selectedScreenSourceId !== titleMatches[0].id) {
                     var previousSourceId = S.selectedScreenSourceId;
                     S.selectedScreenSourceId = titleMatches[0].id;
-                    markScreenSourceSelectionChanged();
+                    markScreenSourceSelectionChanged({ notifyBackend: false });
                     try { localStorage.setItem('selectedScreenSourceId', titleMatches[0].id); } catch (_) { }
                     rememberScreenSourceLabel(titleMatches[0], null);
                     pushSelectedSourceToMain(titleMatches[0].id);
@@ -628,7 +653,24 @@
     }
     mod.reconcileRememberedWindowSource = reconcileRememberedWindowSource;
 
-    async function prepareRememberedWindowCapture() {
+    function rememberedSelectionAllowed(sources, sourceId, rememberedTitle) {
+        var selected = sources.find(function (source) {
+            return source.id === sourceId && source.id.startsWith('window:');
+        });
+        var matches = rememberedTitle ? sources.filter(function (source) {
+            return source.id.startsWith('window:')
+                && normalizeScreenSourceTitle(source.name) === rememberedTitle;
+        }) : [];
+        var selectedIsTitleMatch = !!selected && matches.some(function (source) {
+            return source.id === selected.id;
+        });
+        return !!selected && (rememberedTitle
+            ? (matches.length === 1 && matches[0].id === selected.id)
+                || (selectedIsTitleMatch && isCurrentScreenSourceSelectionExplicit(selected))
+            : isCurrentScreenSourceSelectionExplicit(selected));
+    }
+
+    async function prepareRememberedWindowCapture(options) {
         var rememberedTitle = normalizeScreenSourceTitle(readRememberedWindowTitle());
         var titleMatchEnabled = isScreenSourceTitleMatchEnabled();
         var selectedWindowIsBounded = typeof S.selectedScreenSourceId === 'string'
@@ -690,6 +732,20 @@
                 || rememberedTitle !== normalizeScreenSourceTitle(readRememberedWindowTitle())
                 || !isScreenSourceTitleMatchEnabled()) {
                 return buildCaptureResult(false, 'superseded');
+            }
+
+            if (options && options.readOnly) {
+                var allowed = rememberedSelectionAllowed(sources, resolutionSourceId, rememberedTitle);
+                var readOnlyResult = buildCaptureResult(allowed, allowed ? 'matched' : 'scope-changed');
+                // Callers that enumerate again (screen inspection) re-apply the
+                // same identity rule to that later list: a window ID can be reused.
+                readOnlyResult.allowsSources = function (laterSources) {
+                    return rememberedSelectionAllowed(
+                        Array.isArray(laterSources) ? laterSources : [],
+                        resolutionSourceId, rememberedTitle
+                    );
+                };
+                return readOnlyResult;
             }
 
             var selectedBeforeReconcile = S.selectedScreenSourceId;
@@ -1128,11 +1184,23 @@
     mod.getStreamCaptureSourceId = getStreamCaptureSourceId;
     // getDisplayMedia numbered by the mask module (#3474), so frames of an
     // older stream are not masked at a newer request's source.
+    // Every getDisplayMedia pick behind S.screenCaptureStream comes through
+    // here (the cached-stream path and the manual share start). The user just
+    // chose what to share, possibly narrower than what a screen read already
+    // took (the whole-desktop backend fallback, another tab or window), even
+    // with no stream before. Tell the backend as soon as the pick arrives, as
+    // for a native source change, so that evidence is released before the
+    // next request. A pick dropped later (stale or cancelled) only voids more.
     function requestDisplayMediaStream(constraints) {
         var mask = window.appCaptureMask;
-        return mask && typeof mask.requestDisplayMedia === 'function'
+        // Called synchronously: the picker needs the transient user activation.
+        var request = mask && typeof mask.requestDisplayMedia === 'function'
             ? mask.requestDisplayMedia(navigator.mediaDevices, constraints)
             : navigator.mediaDevices.getDisplayMedia(constraints);
+        return Promise.resolve(request).then(function (stream) {
+            if (stream) notifyScreenScopeChanged();
+            return stream;
+        });
     }
     function recordStreamCaptureSource(stream, sourceId) {
         if (stream && sourceId && streamCaptureSourceIds) streamCaptureSourceIds.set(stream, sourceId);
@@ -1298,6 +1366,7 @@
                             stream.getTracks().forEach(function (t) { t.stop(); });
                             return null;
                         }
+                        screenCaptureStreamSources.set(stream, captureSourceId);
                         return stream;
                     })(),
                     new Promise(function (_, reject) {
@@ -2275,6 +2344,12 @@
             releaseScreenSharing(true, false, { resumeProactiveVision: false });
             return;
         }
+        // Only cached (a picker stream proactive vision or a screen read
+        // took): no manual share ends, so no screen_share_stopped. The backend
+        // may still hold evidence read from this stream; as for a shared-tab
+        // switch (capturehandlechange), move its revocation epoch so that
+        // evidence is released before the next request.
+        notifyScreenScopeChanged();
         S.screenCaptureStream = null;
         S.screenCaptureStreamLastUsed = null;
         if (S.screenCaptureStreamIdleTimer) {
@@ -2338,6 +2413,9 @@
             }
 
             if (S.screenCaptureStream === stream) {
+                // A screen read may have used the cancelled pick meanwhile;
+                // the scope goes back to the earlier stream (or none).
+                notifyScreenScopeChanged();
                 S.screenCaptureStream = attempt.initialStream || null;
                 S.screenCaptureStreamLastUsed = null;
                 if (S.screenCaptureStreamIdleTimer) {
@@ -2735,6 +2813,7 @@
                             }));
                             recordStreamCaptureSource(captureStream, selectedSourceId);
                             if (discardSupersededManualCapture()) return;
+                            screenCaptureStreamSources.set(captureStream, selectedSourceId);
                         } catch (captureErr) {
                             if (discardCancelledScreenSharingStart(attempt)) return;
                             if (!manualCaptureIdentityIsCurrent()) {
@@ -2774,6 +2853,7 @@
                                         recordStreamCaptureSource(captureStream, fallbackSources[0].id);
                                         if (discardCancelledScreenSharingStart(attempt)) return;
                                         if (discardSupersededManualCapture()) return;
+                                        screenCaptureStreamSources.set(captureStream, fallbackSources[0].id);
                                         S.selectedScreenSourceId = fallbackSources[0].id;
                                         try { localStorage.setItem('selectedScreenSourceId', fallbackSources[0].id); } catch (e) { }
                                         rememberScreenSourceLabel(fallbackSources[0], 0);

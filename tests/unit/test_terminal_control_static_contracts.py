@@ -168,6 +168,7 @@ READONLY_DROPPED = {
     "voice_play_start": "playback state is reported by the controller only",
     "voice_play_end": "playback state is reported by the controller only",
     "screenshot_response": "screenshots come from the controller only",
+    "screen_inspection_response": "screen reads come from the controller only",
     "screen_share_stopped": "screen share belongs to the controller",
     "capture_bridge_response": "screen capture comes from the controller only",
     "capture_bridge_region_response": "screen capture comes from the controller only",

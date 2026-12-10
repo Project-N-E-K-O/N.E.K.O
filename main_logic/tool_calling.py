@@ -209,6 +209,18 @@ class ToolResult:
     # offline client replaces it with an expiry receipt when the reply ends,
     # so it never becomes context of later turns.
     expires_with_reply: bool = field(default=False, repr=False, compare=False)
+    # Host-only capture ownership; never serialized into the model-facing
+    # output. Keyword-only, so positional construction is unchanged.
+    screen_capture_owner: Any = field(default=None, repr=False, kw_only=True)
+    # Host-only: the result came from the built-in screen reader (e.g.
+    # ``toolkit`` ``screen`` component) and must receive screen-evidence
+    # handling (turn-scoped release receipts, consent rechecks, image budget).
+    screen_evidence: bool = field(default=False, repr=False, kw_only=True)
+    # Host-only: a tool of another source ran under the built-in screen
+    # reader's name. The offline client then keeps it an ordinary result (no
+    # screen receipt, redaction or image budget). Unset means the built-in's
+    # handling, the stricter side, so a result never marked stays covered.
+    not_screen_evidence: bool = field(default=False, repr=False, kw_only=True)
 
     def output_as_json_string(self) -> str:
         """Render ``output`` as the JSON string that OpenAI Realtime / GLM /

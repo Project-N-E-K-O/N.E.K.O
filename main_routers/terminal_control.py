@@ -96,6 +96,7 @@ UNMIRRORED_TYPES = frozenset({
     "reviewed_input_activity",
     "auto_close_mic",
     "request_screenshot",
+    "request_screen_inspection",
     "cozy_audio",
 })
 UNMIRRORED_TYPE_PREFIXES = (
