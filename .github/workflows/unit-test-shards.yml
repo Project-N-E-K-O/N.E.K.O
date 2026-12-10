@@ -338,7 +338,11 @@ jobs:
         with:
           playwright: python -m playwright
 
-      - name: Run shared cat interactions on the actual page
+      # The floating scrollbar layout checks ride along in this existing browser job (no job of
+      # their own). They launch their own browser without --hide-scrollbars: headless Chromium
+      # hides scrollbars and takes away their width by default, so the layout shift they guard
+      # against could not show up otherwise.
+      - name: Run shared cat interactions and floating scrollbar layout on the actual page
         run: >-
           python -m pytest -c /dev/null --confcutdir=tests/frontend
           tests/frontend/test_avatar_ui_buttons_split.py
@@ -347,6 +351,7 @@ jobs:
           tests/frontend/test_cat_playground_small_move.py
           tests/frontend/test_cat_playground_yarn_movement.py
           tests/frontend/test_cat_playground_yarn_action.py
+          tests/frontend/test_neko_ui_float_scrollbar.py
           --browser chromium -q -o cache_dir=${{ runner.temp }}/cat-basic-pytest-cache
 
   agent-task-hud-motion-browser:

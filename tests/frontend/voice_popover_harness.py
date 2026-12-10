@@ -236,7 +236,6 @@ def install_voice_popover_harness(
         }
     }
     function ensureMicPopupScrollbarStyle() {}
-    function attachTransientMicPopupScrollbar() { return () => {}; }
     // Sharing state is the hidden #screenButton's .active class in production;
     // tests flip either that class (the panel watches it) or __screenActive.
     window.__screenToggleCalls = 0;
