@@ -2057,13 +2057,28 @@ async def test_full_review_handoff_audit_filters_by_exact_prefix_and_fails_close
     monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
     monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
 
-    res_a = await wf.execute_numeric_v2_turn(
-        config_manager=object(),
-        runtime=runtime_a,
-        current=current_a,
-        turn=TurnRequestV2("prefix-filter", current_a.session.revision, "剑匣放哪儿？"),
-        ensure_current_binding=lambda _: _binding(),
-    )
+    import asyncio
+
+    seen_wait_timeouts: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(awaitable, timeout=None, *args, **kwargs):
+        if timeout is not None:
+            seen_wait_timeouts.append(float(timeout))
+        return await real_wait_for(awaitable, timeout=timeout, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait_for", spy_wait_for)
+    try:
+        res_a = await wf.execute_numeric_v2_turn(
+            config_manager=object(),
+            runtime=runtime_a,
+            current=current_a,
+            turn=TurnRequestV2("prefix-filter", current_a.session.revision, "剑匣放哪儿？"),
+            ensure_current_binding=lambda _: _binding(),
+        )
+    finally:
+        monkeypatch.setattr(asyncio, "wait_for", real_wait_for)
+    assert any(t > wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS for t in seen_wait_timeouts)
     assert len(seen_hints) == 2
     assert "无关路由冲突规则" not in seen_hints[1]
     assert "玩家尚未亲自递交受保护物品（" in seen_hints[1]

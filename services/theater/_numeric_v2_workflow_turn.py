@@ -2108,10 +2108,10 @@ async def _execute_numeric_v2_turn_impl(
                     **({"blocked_player_handoffs": active_blocked} if active_blocked else {}))
                 if handoff_contract_audit_for_review:
                     try:
-                        raw_problems = await asyncio.wait_for(
-                            audit_call,
-                            timeout=min(_wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS, remaining_audit),
-                        )
+                        # Bound the aggregate audit only by remaining_audit so initial audit
+                        # and confirmation inside verify_contract_boundaries keep their own
+                        # per-request timeouts.
+                        raw_problems = await asyncio.wait_for(audit_call, timeout=remaining_audit)
                     except asyncio.TimeoutError as exc:
                         raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified") from exc
                 else:
