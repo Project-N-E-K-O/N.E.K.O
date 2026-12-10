@@ -65,11 +65,9 @@ def _mount_visit_persona(
     page: Page,
     *,
     theme: str = "light",
-    palette: str | None = None,
     viewport: tuple[int, int] = (820, 720),
     query: str = "catgirl=%E5%B0%8F%E8%91%B5&request_id=req-stellar&require_confirm=1",
     persona_payload: dict | None = None,
-    settle_ms: int = 200,
 ) -> None:
     html = TEMPLATES.get_template("visit_persona.html").render(static_asset_version="stellar-test")
     payload_data = persona_payload or MOCK_VISIT_PERSONA
@@ -116,14 +114,16 @@ def _mount_visit_persona(
     page.goto(f"http://neko.test/visit_persona?{query}", wait_until="domcontentloaded")
     page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
     page.wait_for_selector(".visit-persona-editor:not([disabled])", timeout=10000)
-    if palette:
-        page.evaluate("(id) => window.nekoTheme && window.nekoTheme.palettes && window.nekoTheme.palettes.set(id)", palette)
-    elif theme == "dark":
+    if theme == "dark":
         page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+        page.wait_for_function("() => document.documentElement.getAttribute('data-theme') === 'dark'", timeout=5000)
     else:
         page.evaluate("() => document.documentElement.removeAttribute('data-theme')")
-    if settle_ms > 0:
-        page.wait_for_timeout(settle_ms)
+        page.wait_for_function("() => !document.documentElement.hasAttribute('data-theme')", timeout=5000)
+    # Wait for entrance animations/transitions to settle before reading computed styles.
+    page.evaluate(
+        "() => Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {})))"
+    )
 
 
 def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) -> dict:
@@ -282,7 +282,11 @@ def test_visit_persona_switches_cleanly_to_blackgold_palette(page: Page):
         "() => ({ sky: getComputedStyle(document.documentElement).getPropertyValue('--nk-sky-a').trim(), lit: getComputedStyle(document.documentElement).getPropertyValue('--nk-lit-a').trim() })"
     )
     page.evaluate("() => window.nekoTheme.palettes.set('blackgold')")
-    page.wait_for_timeout(80)
+    page.wait_for_function(
+        "(prevSky) => document.documentElement.getAttribute('data-nk-palette') === 'blackgold' && getComputedStyle(document.documentElement).getPropertyValue('--nk-sky-a').trim() !== prevSky",
+        arg=xinghui_tokens["sky"],
+        timeout=5000,
+    )
     blackgold_tokens = page.evaluate(
         "() => ({ sky: getComputedStyle(document.documentElement).getPropertyValue('--nk-sky-a').trim(), lit: getComputedStyle(document.documentElement).getPropertyValue('--nk-lit-a').trim(), palette: document.documentElement.getAttribute('data-nk-palette') })"
     )
@@ -304,40 +308,100 @@ def test_visit_persona_anti_flat_geometry_and_editing_flow(page: Page):
             const doc = document.querySelector('.visit-persona-document').getBoundingClientRect();
             const editor = document.querySelector('.visit-persona-editor');
             const editorRect = editor.getBoundingClientRect();
+            const editorCs = getComputedStyle(editor);
             const actions = document.querySelector('.visit-persona-actions').getBoundingClientRect();
             const primary = document.querySelector('.visit-persona-actions .nk-btn--primary');
             const secondary = document.querySelector('.visit-persona-actions .nk-btn--secondary');
+            const root = document.querySelector('#visit-persona-window-root');
             return {
                 docWidth: doc.width,
                 editorTop: editorRect.top,
+                editorHeight: editorRect.height,
+                editorMinHeight: editorCs.minHeight,
+                editorMaxHeight: editorCs.maxHeight,
+                editorOverflowY: editorCs.overflowY,
                 editorValue: editor.value,
                 hasTextareaClass: editor.classList.contains('nk-textarea'),
                 actionsSticky: getComputedStyle(document.querySelector('.visit-persona-actions')).position,
                 hasPrimary: Boolean(primary),
                 hasSecondary: Boolean(secondary),
                 primaryLabel: primary ? primary.textContent.trim() : '',
-                overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+                rootOverflowX: root.scrollWidth > root.clientWidth + 1,
                 actionsBottom: actions.bottom,
             };
         }"""
     )
     assert geom["docWidth"] <= 720
     assert geom["editorTop"] < 340
+    assert geom["editorMinHeight"] == "260px"
+    assert geom["editorMaxHeight"] == "none"
+    assert geom["editorOverflowY"] == "hidden"
+    assert geom["editorHeight"] >= 260
     assert "小葵" in geom["editorValue"] and "{LANLAN_NAME}" not in geom["editorValue"]
     assert geom["hasTextareaClass"] is True
     assert geom["actionsSticky"] == "sticky"
     assert geom["hasPrimary"] is True
     assert geom["hasSecondary"] is True
-    assert geom["overflowX"] is False
+    assert geom["rootOverflowX"] is False
 
-    # Editing text switches primary action from Confirm to Save & Confirm
-    page.fill(".visit-persona-editor", "我是小葵，晴天时最爱泡一杯茉莉花茶。")
-    page.wait_for_timeout(80)
+    # Disabled standalone editor retains wait cursor and 0.68 opacity (not overridden by neko-ui.css).
+    disabled_style = page.evaluate(
+        """() => {
+            const editor = document.querySelector('.visit-persona-editor');
+            editor.disabled = true;
+            const cs = getComputedStyle(editor);
+            const res = { cursor: cs.cursor, opacity: Number.parseFloat(cs.opacity) };
+            editor.disabled = false;
+            return res;
+        }"""
+    )
+    assert disabled_style["cursor"] == "wait"
+    assert disabled_style["opacity"] == pytest.approx(0.68, abs=0.02)
+
+    # Long text grows editor height beyond 38vh without an inner scrollbar, and switches primary action to Save & Confirm.
+    long_text = "\n".join(
+        f"第 {i} 段：我是小葵，晴天时最爱泡一杯茉莉花茶，遇到新朋友也会热情打招呼并分享日常趣事。"
+        for i in range(1, 20)
+    )
+    page.fill(".visit-persona-editor", long_text)
     save_btn = page.locator("[data-visit-persona-button='save']")
-    assert save_btn.is_visible()
+    save_btn.wait_for(state="visible", timeout=5000)
     assert "nk-btn--primary" in (save_btn.get_attribute("class") or "")
+    grown = page.evaluate(
+        """() => {
+            const editor = document.querySelector('.visit-persona-editor');
+            return {
+                height: editor.getBoundingClientRect().height,
+                clientHeight: editor.clientHeight,
+                scrollHeight: editor.scrollHeight,
+            };
+        }"""
+    )
+    assert grown["height"] > 400, grown
+    assert grown["clientHeight"] >= grown["scrollHeight"] - 2, grown
 
-    # Narrow viewport stays overflow-free
-    page.set_viewport_size({"width": 540, "height": 680})
-    page.wait_for_timeout(80)
-    assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
+    # Narrow viewports keep title bar, window controls, document, and actions within window bounds.
+    for width in (540, 420):
+        page.set_viewport_size({"width": width, "height": 680})
+        page.wait_for_function("(w) => window.innerWidth === w", arg=width, timeout=5000)
+        bounds = page.evaluate(
+            """() => {
+                const w = window.innerWidth;
+                const root = document.querySelector('#visit-persona-window-root');
+                const selectors = [
+                    '.page-title-bar',
+                    '.neko-window-controls',
+                    '.visit-persona-document',
+                    '.visit-persona-actions',
+                ];
+                const overflowEls = selectors.filter((sel) => {
+                    const el = document.querySelector(sel);
+                    return el && el.getBoundingClientRect().right > w + 1;
+                });
+                return {
+                    rootOverflowX: root.scrollWidth > root.clientWidth + 1,
+                    overflowEls,
+                };
+            }"""
+        )
+        assert bounds == {"rootOverflowX": False, "overflowEls": []}, (width, bounds)

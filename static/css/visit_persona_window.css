@@ -59,6 +59,17 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar::after {
   animation-fill-mode: both;
 }
 
+/* 标题允许在窄窗下收缩，避免长标题将右上角窗口控制钮顶出视口 */
+body.nk-standalone-page.visit-persona-window-page .page-title-bar .nk-page-header__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.visit-persona-window-page .page-title-bar .neko-window-controls {
+  flex: 0 0 auto;
+}
+
 /* Electron frameless 标题栏：整个标题区可拖动，控件组必须显式参与原生命中测试。 */
 .visit-persona-window-page .page-title-bar .neko-window-controls,
 .visit-persona-window-page .page-title-bar .neko-window-control-btn,
@@ -242,12 +253,13 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar::after {
   letter-spacing: var(--nk-type-note-track);
 }
 
-/* 主角编辑框：叠用样式库 .nk-textarea，首屏即见 */
-.visit-persona-editor.nk-textarea,
-.visit-persona-editor {
+/* 主角编辑框：叠用样式库 .nk-textarea，抬高优先级压过 :root textarea.nk-textarea 的 38vh 上限与框内滚动 */
+:root textarea.visit-persona-editor.nk-textarea,
+:root textarea.visit-persona-editor {
   display: block;
   width: 100%;
   min-height: 260px;
+  max-height: none;
   padding: var(--nk-s-4) var(--nk-s-4);
   resize: none;
   overflow: hidden;
@@ -256,7 +268,8 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar::after {
   letter-spacing: var(--nk-track);
 }
 
-.visit-persona-editor:disabled {
+:root textarea.visit-persona-editor.nk-textarea:disabled,
+:root textarea.visit-persona-editor:disabled {
   cursor: wait;
   opacity: 0.68;
 }
@@ -292,10 +305,6 @@ body.nk-standalone-page.visit-persona-window-page .page-title-bar::after {
 
 .visit-persona-action.nk-btn {
   min-width: 96px;
-}
-
-.visit-persona-action.nk-btn--danger {
-  margin-inline-start: auto;
 }
 
 @media (max-width: 720px) {
