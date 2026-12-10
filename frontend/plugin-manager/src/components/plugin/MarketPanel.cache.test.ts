@@ -318,6 +318,24 @@ describe('an install that was running when the window was reloaded', () => {
     expect(order).toEqual(['reserve', 'track', 'release'])
   })
 
+  it('is not picked up by a page that left while the catalog was still being read', async () => {
+    installTask.stored.mockReturnValue({ taskId: 'kept', context: { pluginId: '1', name: 'Demo', mode: 'install' } })
+    try {
+      let answer!: (value: unknown) => void
+      vi.mocked(fetchMarketCatalog).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }) as never)
+      mount()
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      cleanup()
+      answer([])
+      await flush()
+      expect(installTask.reserve).not.toHaveBeenCalled()
+      expect(installTask.track).not.toHaveBeenCalled()
+    } finally {
+      installTask.stored.mockReturnValue(null)
+    }
+  })
+
   it('is left for later when another install holds the slot', async () => {
     installTask.stored.mockReturnValueOnce({ taskId: 'kept', context: { pluginId: '1', name: 'Demo', mode: 'install' } })
     installTask.reserve.mockReturnValueOnce(false)
@@ -361,6 +379,32 @@ describe('market categories', () => {
     sort.dispatchEvent(new Event('change'))
     await flush()
     expect(ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')).toBe('all')
+  })
+
+  it('keeps the chosen category when a read fails, and drops it when the catalog read is empty', async () => {
+    const catalog = (zones: string[]) => zones.map((zone, i) => ({ id: String(i), slug: `p-${i}`, name: `p-${i}`, zone, version: '1.0.0', has_release: true }))
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(catalog(['tool', 'game']) as never)
+    const ui = mount()
+    await flush()
+    ;(ui.root.querySelector('[data-category="zone:tool"]') as HTMLButtonElement).click()
+    await flush()
+    const chosen = () => ui.root.querySelector('[data-testid="market-categories"]')?.getAttribute('data-value')
+    const sort = ui.root.querySelector('[data-testid="market-sort"]') as HTMLSelectElement
+
+    // A failed read empties the list too; the choice waits for the retry.
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce(null as never)
+    sort.value = 'name'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    expect(ui.root.querySelector('[data-testid="market-load-failed"]')).not.toBeNull()
+    expect(chosen()).toBe('zone:tool')
+
+    // A catalog that was read and has nothing (a channel without plugins): no category to keep.
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce([] as never)
+    sort.value = 'download_count'
+    sort.dispatchEvent(new Event('change'))
+    await flush()
+    expect(chosen()).toBe('all')
   })
 })
 

@@ -41,9 +41,14 @@ let pages = 0
 /** Which refresh may still write its outcome (the latest one, while a page is there to show it). */
 let refreshSequence = 0
 
-/** The Installed page came on screen (a quick switch can mount it before the last one faded out). */
+/**
+ * The Installed page came on screen (a quick switch can mount it before the last one faded out).
+ * It starts unfiltered, with no drawer and no old failure, whether or not the last one is still
+ * fading out; the import's busy mark is the page's own business (views/PluginList.vue).
+ */
 export function claimInstalledView() {
   pages += 1
+  resetVisit()
 }
 
 /**
@@ -59,14 +64,18 @@ export function releaseInstalledView() {
   }
 }
 
-export function resetInstalledView() {
+function resetVisit() {
   installedView.query = ''
   installedView.filter = 'all'
   installedView.drawer = null
-  installedView.importOpen = false
-  installedView.importing = false
   installedView.failed = false
   installedView.warning = ''
+}
+
+export function resetInstalledView() {
+  resetVisit()
+  installedView.importOpen = false
+  installedView.importing = false
 }
 
 type Translate = (key: string, values?: Record<string, unknown>) => string

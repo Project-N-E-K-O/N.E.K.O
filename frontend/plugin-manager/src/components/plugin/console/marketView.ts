@@ -27,12 +27,14 @@ export function loadMarketWebUrl(): Promise<void> {
 
 /**
  * Pages showing the market. Switching tabs quickly can mount the next market page before the last
- * one has faded out: the shared state is cleared only when the last one goes.
+ * one has faded out: whether the market is set up is forgotten only when the last one goes (the head
+ * would hide its search and channel meanwhile), while each visit starts with an empty search.
  */
 let pages = 0
 
 export function claimMarketView() {
   pages += 1
+  marketView.query = ''
 }
 
 export function releaseMarketView() {

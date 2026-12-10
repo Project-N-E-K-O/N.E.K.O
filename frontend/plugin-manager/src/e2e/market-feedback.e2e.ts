@@ -253,10 +253,12 @@ appearanceTest(
     expect(submittedComments[0]?.reply_to_id).toBe(181)
 
     await dialog.getByRole('tab', { name: '反馈', exact: true }).click()
-    await dialog.getByRole('button', { name: /Cannot load the plugin/ }).click()
-    await dialog.getByRole('textbox').fill('Issue reply from the desktop')
-    await dialog.getByRole('button', { name: '发送', exact: true }).click()
-    await expect(dialog.getByText('Issue reply from the desktop', { exact: true })).toBeVisible()
+    // The comments still fade out for a moment beside the feedback, with their own box and button.
+    const issues = dialog.locator('[data-section="issues"]')
+    await issues.getByRole('button', { name: /Cannot load the plugin/ }).click()
+    await issues.getByRole('textbox').fill('Issue reply from the desktop')
+    await issues.getByRole('button', { name: '发送', exact: true }).click()
+    await expect(issues.getByText('Issue reply from the desktop', { exact: true })).toBeVisible()
     await expect(badge).toHaveCount(0)
     await dialog.getByRole('button', { name: '关闭 Issue', exact: true }).click()
     await expect(dialog.getByText('已关闭', { exact: true })).toBeVisible()

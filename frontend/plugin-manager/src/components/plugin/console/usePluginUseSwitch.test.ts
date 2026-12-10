@@ -165,6 +165,9 @@ describe('whether a plugin is in use', () => {
     expect(inUse(plugin({ status: 'stopped', autoStart: true }))).toBe(true)
     expect(inUse(plugin({ status: 'stopped' }))).toBe(false)
     expect(inUse(plugin({ status: 'stopped', autoStart: true, source: 'project' }))).toBe(false)
+    // Set to start, but the approval of a new install is still awaited: it would not start next time.
+    expect(inUse(plugin({ status: 'stopped', autoStart: true, autostart_pending: true }))).toBe(false)
+    expect(inUse(plugin({ status: 'running', autoStart: true, autostart_pending: true }))).toBe(true)
   })
 })
 

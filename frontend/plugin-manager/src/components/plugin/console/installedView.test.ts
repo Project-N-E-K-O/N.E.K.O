@@ -47,6 +47,16 @@ describe('the Installed tab’s shared state', () => {
     releaseInstalledView()
   })
 
+  it('starts each visit clean, also when the last page is still fading out', () => {
+    claimInstalledView()
+    Object.assign(installedView, { query: 'mail', filter: 'error', drawer: 'mirror', failed: true, warning: 'partly' })
+    // Back on the tab before the last page went: a second page comes while the first fades out.
+    claimInstalledView()
+    expect(installedView).toMatchObject({ query: '', filter: 'all', drawer: null, failed: false, warning: '' })
+    releaseInstalledView()
+    releaseInstalledView()
+  })
+
   it('keeps the read of the page still there when another one leaves', async () => {
     let fail = (_error: Error) => {}
     store.ensurePluginListRegistrySynced.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))

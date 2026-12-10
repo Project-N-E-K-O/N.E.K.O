@@ -28,9 +28,12 @@ export interface SwitchablePlugin {
 /**
  * Whether the plugin is in use, as its switch shows it: running now, or set to start with N.E.K.O
  * (stopped from its menu, or stopped by an error, it is still in use and comes back next time).
+ * Set to start but not yet approved, it does not start next time, so it is not in use: turning it
+ * on gives the approval.
  */
 export function inUse(plugin: SwitchablePlugin): boolean {
-  return plugin.status === 'running' || (plugin.autoStart === true && plugin.source !== 'project')
+  return plugin.status === 'running'
+    || (plugin.autoStart === true && plugin.autostart_pending !== true && plugin.source !== 'project')
 }
 
 /** Plugins whose switch is under way, shared by every card: a second flip waits for the first. */

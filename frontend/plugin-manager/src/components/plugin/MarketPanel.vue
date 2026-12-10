@@ -467,10 +467,11 @@ const categoryChoices = computed(() => [
 watch(category, (value) => {
   selectedGroupIds.value = [value === 'recommended' ? 'recommended' : 'all']
 }, { immediate: true })
-// A category whose plugins went away (another channel) falls back to all, judged on a catalog that
-// was read: a new sort or channel empties the list while it loads, and that is no reason to drop it.
+// A category whose plugins went away (another channel, or one with no plugins at all) falls back to
+// all, judged on a catalog that was read: a new sort or channel empties the list while it loads, and
+// that is no reason to drop it (nor is a read that then fails, which leaves the list as it was).
 watch(categoryChoices, (choices) => {
-  if (loading.value || plugins.value.length === 0) return
+  if (loading.value) return
   if (!choices.some((choice) => choice.id === category.value)) category.value = 'all'
 })
 const filteredByCategory = computed(() => {
@@ -992,11 +993,16 @@ function isYanked(plugin: MarketWorkbenchItem): boolean {
   return false
 }
 
+/** Set when this page goes: what it was still reading no longer touches what the next one shows. */
+let disposed = false
+
 /**
  * An install that was running when the window was reloaded: its progress is picked up again on its
  * card (the task kept running on the server).
  */
 async function resumeStoredTask(): Promise<void> {
+  // A page that already left does not take the slot: the one shown next picks the task up.
+  if (disposed) return
   const stored = storedMarketTask()
   if (!stored || marketInstallBusy.value) return
   // Held like an install from a card: the finished task is kept until its outcome was told and the
@@ -1011,9 +1017,6 @@ async function resumeStoredTask(): Promise<void> {
   }
 }
 
-/** Set when this page goes: what it was still reading no longer touches what the next one shows. */
-let disposed = false
-
 async function initialize() {
   const available = await isMarketAvailable()
   if (disposed) return
@@ -1026,6 +1029,7 @@ async function initialize() {
   if (marketAvailable.value) {
     void refreshFeedbackBadges()
     await loadPlugins()
+    if (disposed) return
     yankSweep().catch(() => {})
     void resumeStoredTask()
   }
