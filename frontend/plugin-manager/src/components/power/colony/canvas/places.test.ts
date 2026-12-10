@@ -151,6 +151,23 @@ describe('the places of the groups, kept by the host', () => {
     expect(useColonyPlaces().places.value).toEqual({})
   })
 
+  it('tidied before the host was read, then a group moved and taken: that move is not forgotten once read', async () => {
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    // Taken, and nothing said of the rest.
+    api.saveColonyLayout.mockResolvedValue({ success: true })
+    const reading = loadPlaces()
+    forgetAllPlaces([])
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    await flushPlaces()
+    // The read answers with what the host kept before the tidying.
+    answer({ positions: { 'colony.group:project:Blog': { x: 80, y: 80 }, 'colony.group:project:Away': { x: 10, y: 10 } } })
+    await reading
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Away': null }, { merge: true })
+    expect(useColonyPlaces().places.value).toEqual({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+  })
+
   it('tidied once the host was read: forgets what it keeps at once, and nothing more after', async () => {
     api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:project:Away': { x: 10, y: 10 } } })
     api.saveColonyLayout.mockResolvedValue({ positions: {} })

@@ -158,6 +158,8 @@ export class ColonyEngine {
   private padDrag: { key: string; dx: number; dy: number } | null = null
   private firstDone = false
   private frozen = false
+  /** Whether the groups may be moved (not before where the user left them was read from the host, or that read failed). */
+  private editable = true
   private onScreen = true
   private raf = 0
   private last = 0
@@ -280,6 +282,11 @@ export class ColonyEngine {
   }
 
   /** While what happened is replayed: nobody strolls, and nobody is picked up. */
+  /** Moving the groups (drags, arrow keys) is allowed, or held back. Pressing a familiar still opens it. */
+  setEditable(on: boolean) { this.editable = on }
+  /** Whether a group can be moved now. */
+  canEdit() { return this.editable && !this.frozen }
+
   setFrozen(frozen: boolean) {
     if (this.frozen === frozen) return
     this.frozen = frozen
@@ -888,9 +895,9 @@ export class ColonyEngine {
     const hot = L.clusters.find(c => c.key === key)
     if (hot && snapping) {
       const others = L.clusters.filter(c => c !== hot).map(c => ({ ...c, o: memory.pos[c.key] ?? c.o }))
-      const m = memory.manual!
+      // Inside the canvas as it is drawn now (drawn smaller than the user left it, where the window got narrower).
       const probe = { ...hot, o: { x: o.x, y: o.y } }
-      keepInside(probe, L.W, L.H, m.s, m.mx, m.my)
+      keepInside(probe, L.W, L.H, L.s, L.mx, L.my)
       o = { x: probe.o.x, y: probe.o.y }
       const snap = snapShift(probe, others)
       this.lastSnap = { key, gaps: Object.fromEntries(others.map(c => [c.key, +gapBetween(probe, c).gap.toFixed(3)])), to: snap?.to ?? null }
@@ -913,7 +920,7 @@ export class ColonyEngine {
   nudge(id: string, dx: number, dy: number) {
     const rec = this.cats.get(id)
     const L = this.scene?.layout
-    if (!rec || !L || this.frozen || rec.facts.still) return
+    if (!rec || !L || !this.canEdit() || rec.facts.still) return
     const was = this.host.memory.pos[rec.group] ?? L.clusters.find(c => c.key === rec.group)?.o
     if (!was) return
     for (const r of this.cats.values()) if (r.group === rec.group && !r.leaving && r.sl) this.startBody(r, true)
@@ -926,7 +933,7 @@ export class ColonyEngine {
 
   /** Pressing a pad: a click opens what it is of (the page's business); a drag moves the whole group, each by its mass. */
   padDown(key: string, e: PointerEvent) {
-    if (e.button !== 0 || !this.scene || this.frozen || this.endDrags) return
+    if (e.button !== 0 || !this.scene || !this.canEdit() || this.endDrags) return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false
@@ -973,7 +980,7 @@ export class ColonyEngine {
   /** Pressing a familiar: a click opens it (the page's business); a drag carries it; let go, it waits for its group to gather. */
   catDown(id: string, e: PointerEvent) {
     const rec = this.cats.get(id)
-    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || this.frozen || !this.scene || this.endDrags) return
+    if (e.button !== 0 || !rec || rec.leaving || rec.facts.still || !this.canEdit() || !this.scene || this.endDrags) return
     const start = { x: e.clientX, y: e.clientY }
     const pointer = e.pointerId
     let dragging = false

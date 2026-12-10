@@ -263,7 +263,7 @@ const bubbleSide = ref<BubbleSide>('right')
 // Where the tail meets the bubble's edge: down its side beside the familiar, across its top or bottom under or above the group.
 const tailY = ref(40)
 const tailX = ref(40)
-const { places, loaded: placesLoaded, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetPlaces } = useColonyPlaces()
+const { places, loaded: placesLoaded, tried: placesTried, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetPlaces } = useColonyPlaces()
 
 /** The canvas's height: the window's, below where it starts, never less than MIN_H. */
 function fitHeight() {
@@ -332,7 +332,8 @@ function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
     if (!movedEarly.size) return
     const L = scene?.layout
     const m = memory.manual
-    const H = m.h ?? L?.H ?? roomHeight
+    // The height it is drawn at now (as below): the window may have grown since the user moved a group.
+    const H = Math.max(roomHeight, m.h ?? roomHeight)
     if (L) {
       for (const g of groups) {
         const at = places.value[placeKey(g.key)]
@@ -461,6 +462,8 @@ function loadEngine() {
     if (unmounted || engine) return
     engine = new ColonyEngine(host)
     engine.setFrozen(props.replaying)
+    // Not moved before where they were left is known (or could not be read): nothing to undo once it is.
+    engine.setEditable(placesTried.value)
     // Measured and probed through the canvas element (tests, the PR's timings).
     Object.defineProperty(world.value!, '__colony', { value: engine, configurable: true })
     if (scene) engine.setScene(scene)
@@ -512,8 +515,8 @@ function keyed(cat: CatView, event: KeyboardEvent) {
     return
   }
   const step = ARROWS[event.key]
-  // Until the frame loop is there (or where it could not be loaded) the keys do what they always do.
-  if (!step || !engine) return
+  // Until the frame loop is there and the groups may be moved (or where it could not be loaded) the keys do what they always do.
+  if (!step || !engine?.canEdit()) return
   event.preventDefault()
   engine.nudge(cat.id, step[0], step[1])
 }
@@ -594,6 +597,7 @@ watch(hanging, () => {
 }, { flush: 'post' })
 watch(() => props.replaying, frozen => { engine?.setFrozen(frozen); if (scene) relayout() })
 watch(placesLoaded, loaded => { if (loaded && (!memory.manual || movedEarly.size)) relayout() })
+watch(placesTried, on => engine?.setEditable(on))
 // A held one that went (its project put away elsewhere) is let go: nothing is said of the gate any more.
 watch(present, now => { if (heldId.value && !now.some(cat => cat.id === heldId.value)) host.held(null, 0) })
 

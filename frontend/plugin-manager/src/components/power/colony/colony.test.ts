@@ -557,10 +557,37 @@ describe('the colony canvas', () => {
     await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Blog': null }, { merge: true }), { timeout: 3000 })
   })
 
-  it('moved before the host was read: sends only that group, and the others stand where the host kept them once read', async () => {
+  it('moves no group before where they were left was read from the host', async () => {
     sized()
     let answer: (value: unknown) => void = () => {}
     api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    const press = () => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+      cat('kid')!.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    // Still on its way: the keys are the page's, and nothing is moved (nor sent).
+    expect(press()).toBe(false)
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 300)
+    pointer(window, 'pointermove', 100, 300)
+    pointer(window, 'pointerup', 100, 300)
+    await flush()
+    expect(colonyEngine()!.debug().manual).toBe(false)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    answer({ positions: {} })
+    await flush()
+    expect(press()).toBe(true)
+    expect(colonyEngine()!.debug().manual).toBe(true)
+  })
+
+  it('moved after the first read failed: sends only that group, and the others stand where the host kept them once read', async () => {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
     const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
     const { props } = canvas([pair(), loose])
     await mount(ColonyCanvas, props)
@@ -571,13 +598,20 @@ describe('the colony canvas', () => {
     // Not the loose ones too, though they stand somewhere: where the host keeps them is not known yet.
     expect(Object.keys(api.saveColonyLayout.mock.calls[0]![0])).toEqual(['colony.group:project:Blog'])
     const blog = (colonyEngine()!.debug().pads as Record<string, { cx: number }>)['project:Blog']!.cx
-    // The host answers late: the loose ones were kept at the far right, the group moved here as it was.
-    answer({ positions: { 'colony.group:loose': { x: 90, y: 50 }, 'colony.group:project:Blog': { x: 5, y: 5 } } })
+    // The window grows higher meanwhile; then the host is read again (the network is back), and answers.
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1500)
+    window.dispatchEvent(new Event('resize'))
+    await flush()
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { 'colony.group:loose': { x: 15, y: 85 }, 'colony.group:project:Blog': { x: 5, y: 5 } } })
     await vi.waitFor(() => {
-      const pads = colonyEngine()!.debug().pads as Record<string, { cx: number }>
-      const W = (document.querySelector('[data-testid="colony-field"]') as HTMLElement).clientWidth
-      expect(pads.loose!.cx / W).toBeGreaterThan(0.75)
-      expect(Math.abs(pads['project:Blog']!.cx - blog)).toBeLessThan(40)
+      const d = colonyEngine()!.debug()
+      // Where the loose one is to stand: where the host keeps it, on the canvas as it is drawn now (not as high as it was).
+      const odd = (d.cats as Array<{ id: string; ax: number; ay: number }>).find(each => each.id === 'odd')!
+      expect(Math.abs(odd.ax / d.W - 0.15)).toBeLessThan(0.04)
+      expect(Math.abs(odd.ay / d.H - 0.85)).toBeLessThan(0.04)
+      // The group moved here stays where it was moved to.
+      expect(Math.abs((d.pads as Record<string, { cx: number }>)['project:Blog']!.cx - blog)).toBeLessThan(40)
     }, { timeout: 3000 })
   })
 

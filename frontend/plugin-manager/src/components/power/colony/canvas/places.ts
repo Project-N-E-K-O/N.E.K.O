@@ -21,6 +21,8 @@ const SEND_AFTER_MS = 400
 const known = shallowRef<Record<string, Pt>>({})
 /** Whether the host was read once. */
 const loaded = ref(false)
+/** Whether a first read came back at all (read, or failed): until then the groups are not moved. */
+const tried = ref(false)
 /** Whether something changed here is not taken yet. */
 const dirty = ref(false)
 const pending = new Map<string, Pt | null>()
@@ -101,12 +103,14 @@ export function loadPlaces(): Promise<void> {
       if (forgetOnRead) {
         forgetOnRead = false
         const forget: Record<string, null> = {}
-        for (const key of Object.keys(read)) if (isPlaceKey(key) && !pending.has(key)) forget[key] = null
+        // Not what was changed here since and is waiting, nor a move the host took during this read (newer than the tidying).
+        for (const key of Object.keys(read)) if (isPlaceKey(key) && !pending.has(key) && !confirmed.get(key)) forget[key] = null
         putPlaces(forget)
       }
     } catch {
       // Tried again on the next tick: the colony is laid out without until then.
     } finally {
+      tried.value = true
       reading = null
       if (confirmedDuringRead === confirmed) confirmedDuringRead = null
     }
@@ -165,7 +169,7 @@ export function forgetAllPlaces(keys: string[], onError?: (failure: unknown) => 
 }
 
 export function useColonyPlaces() {
-  return { places: known, loaded, dirty, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetAllPlaces }
+  return { places: known, loaded, tried, dirty, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetAllPlaces }
 }
 
 /** Back to nothing read and nothing waiting (for tests). */
@@ -175,6 +179,7 @@ export function resetColonyPlaces() {
   pending.clear()
   known.value = {}
   loaded.value = false
+  tried.value = false
   dirty.value = false
   chain = Promise.resolve()
   reading = null

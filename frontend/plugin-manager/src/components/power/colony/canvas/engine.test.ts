@@ -28,7 +28,7 @@ const ONE: Group[] = [{
 }]
 const TWO: Group[] = [...ONE, { key: 'q', loose: false, tag: { w: 90, h: 26 }, bodies: [{ id: 'q1', leader: true, parent: null, mood: 'idle' }, { id: 'q2', leader: false, parent: 'q1', mood: 'idle' }] }]
 
-function colony(groups: Group[] = ONE) {
+function colony(groups: Group[] = ONE, size = { W: 1000, H: 600 }) {
   const world = document.createElement('div')
   document.body.append(world)
   const memory: Memory = newMemory()
@@ -41,7 +41,7 @@ function colony(groups: Group[] = ONE) {
   }))
   const facts = new Map<string, CatFacts>(bodies.map(b => [b.id, { kind: b.leader ? 'lead' : 'member', mood: b.mood, still: false, partable: true, related: [] }]))
   let engine: ColonyEngine
-  const scene = (): Scene => ({ layout: arrange({ groups, W: 1000, H: 600, ask: null }, memory), facts, bubble: null, tags: new Map() })
+  const scene = (): Scene => ({ layout: arrange({ groups, W: size.W, H: size.H, ask: null }, memory), facts, bubble: null, tags: new Map() })
   const host: EngineHost = {
     world, memory,
     catEl: id => els.get(id) ?? null, padEl: () => null, tagEl: () => null, hangers: () => [], bubbleEl: () => null, tipEl: () => null,
@@ -50,7 +50,7 @@ function colony(groups: Group[] = ONE) {
   }
   engine = new ColonyEngine(host)
   engine.setScene(scene())
-  return { engine, world, memory, host }
+  return { engine, world, memory, host, size }
 }
 
 /** Run the frames asked for, `ms` apart, as many as `count`. */
@@ -140,6 +140,39 @@ describe('the frame loop', () => {
     // Nothing put anywhere by the user: the layout stays worked out, and the one let go walks back.
     expect(engine.debug().manual).toBe(false)
     expect(engine.debug().cats.find(c => c.id === 'a')!.hold).toBe(false)
+  })
+
+  it('lets a group be dropped anywhere in the canvas as drawn now, though drawn smaller since the window got narrower', () => {
+    const { engine, memory, host, size } = colony()
+    run(2)
+    memory.manual = { s: 160, mx: 0, my: 0, h: 600 }
+    memory.pos.p = { x: 0, y: 0 }
+    memory.hot = 'p'
+    size.W = 390
+    host.relayout()
+    const s = engine.debug().s
+    expect(s).toBeLessThan(160)
+    // Its pad dragged down by 210 pixels: room enough below as it is drawn now (not as it was drawn before).
+    engine.padDown('p', Object.assign(new Event('pointerdown'), { clientX: 100, clientY: 100, pointerId: 1, button: 0 }) as PointerEvent)
+    pointer('pointermove', 100, 110)
+    pointer('pointermove', 100, 310)
+    pointer('pointerup', 100, 310)
+    expect(memory.pos.p!.y).toBeCloseTo(210 / s, 1)
+  })
+
+  it('moves nothing while moving is held back, and opens up again', () => {
+    const { engine } = colony()
+    run(2)
+    engine.setEditable(false)
+    expect(engine.canEdit()).toBe(false)
+    engine.nudge('lead', 1, 0)
+    engine.padDown('p', Object.assign(new Event('pointerdown'), { clientX: 100, clientY: 100, pointerId: 1, button: 0 }) as PointerEvent)
+    pointer('pointermove', 160, 100)
+    pointer('pointerup', 160, 100)
+    expect(engine.debug().manual).toBe(false)
+    engine.setEditable(true)
+    engine.nudge('lead', 1, 0)
+    expect(engine.debug().manual).toBe(true)
   })
 
   it('moves a group dragged by its pad only with the pointer that pressed it', () => {
