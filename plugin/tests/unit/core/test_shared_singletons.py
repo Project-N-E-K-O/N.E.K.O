@@ -6527,3 +6527,76 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         pool_b._tenants.pop("dual_plug", None)
         host_a_unloading.transport.close()
         host_b_running.transport.close()
+
+    # 5. Codex P2 (4877228051): SharedPluginHost.shutdown_sync() runs worker-side UNLOAD_PLUGIN
+    #    on the pool's owner loop from both a worker thread and the owner loop itself.
+    unload_calls_sync: list[str] = []
+    pool_sync = mgr.get_or_create_pool("r14_pool_b")
+    pool_sync._owner_loop = asyncio.get_running_loop()
+
+    # 5a. Cross-thread shutdown_sync() blocks until owner loop completes pool.unload_tenant().
+    host_st_xthread = SharedPluginHost(
+        "sync_xthread_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr
+    )
+    host_st_xthread._pool = pool_sync
+    host_st_xthread._loaded = True
+    host_st_xthread._stopped = False
+    pool_sync._tenants["sync_xthread_plug"] = host_st_xthread
+
+    async def _fake_unload_sync(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        unload_calls_sync.append(h.plugin_id)
+        pool_sync._tenants.pop(h.plugin_id, None)
+        return {"success": True, "data": {"clean": True}}
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_sync, "unload_tenant", _fake_unload_sync)
+        mp.setattr(host_st_xthread.comm_manager, "shutdown", AsyncMock())
+        await asyncio.to_thread(host_st_xthread.shutdown_sync, 2.0)
+
+    assert unload_calls_sync == ["sync_xthread_plug"]
+    assert host_st_xthread.is_alive() is False
+    assert "sync_xthread_plug" not in pool_sync._tenants
+
+    # 5b. Same-loop shutdown_sync() revokes liveness, holds unload fences synchronously,
+    #     schedules remote UNLOAD_PLUGIN, and is idempotent on repeat calls.
+    same_loop_started = asyncio.Event()
+    same_loop_release = asyncio.Event()
+    host_st_same = SharedPluginHost(
+        "sync_sameloop_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr
+    )
+    host_st_same._pool = pool_sync
+    host_st_same._loaded = True
+    host_st_same._stopped = False
+    pool_sync._tenants["sync_sameloop_plug"] = host_st_same
+
+    async def _fake_unload_same_loop(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        same_loop_started.set()
+        await same_loop_release.wait()
+        unload_calls_sync.append(h.plugin_id)
+        pool_sync._tenants.pop(h.plugin_id, None)
+        return {"success": True, "data": {"clean": True}}
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_sync, "unload_tenant", _fake_unload_same_loop)
+            mp.setattr(host_st_same.comm_manager, "shutdown", AsyncMock())
+            host_st_same.shutdown_sync(timeout=2.0)
+            assert host_st_same.is_alive() is False
+            assert pool_sync._active_unloads >= 1
+            assert pool_sync._active_unload_ops >= 1
+            scheduled_task = host_st_same._unreported_exit_unload_task
+            assert scheduled_task is not None
+            # Repeat call on same loop must not spawn a duplicate unload or leak fences.
+            prev_unloads = pool_sync._active_unloads
+            host_st_same.shutdown_sync(timeout=2.0)
+            assert pool_sync._active_unloads == prev_unloads
+            await asyncio.wait_for(same_loop_started.wait(), timeout=2.0)
+            same_loop_release.set()
+            await asyncio.wait_for(scheduled_task, timeout=2.0)
+        assert unload_calls_sync == ["sync_xthread_plug", "sync_sameloop_plug"]
+        assert pool_sync._active_unloads == 0
+        assert pool_sync._active_unload_ops == 0
+    finally:
+        same_loop_release.set()
+        pool_sync._tenants.pop("sync_sameloop_plug", None)
+        host_st_same.transport.close()

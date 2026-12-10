@@ -221,11 +221,15 @@ class PluginRouter:
                 operation=dispatch_request.get("type"),
                 reply_sender=bound_sender,
             ):
-                await self._send_response(
-                    response,
-                    bounded=operation in _BOUNDED_REPLY_OPERATIONS,
-                    reply_sender=reply_sender,
-                )
+                bounded = operation in _BOUNDED_REPLY_OPERATIONS
+                if reply_sender is not None:
+                    await self._send_response(
+                        response,
+                        bounded=bounded,
+                        reply_sender=reply_sender,
+                    )
+                else:
+                    await self._send_response(response, bounded=bounded)
 
             if not self._dispatcher.submit(dispatch_request, send_response):
                 self._reply_busy(dispatch_request, reply_sender=bound_sender)
@@ -265,17 +269,20 @@ class PluginRouter:
         reply_sender: object = None,
     ) -> None:
         try:
+            reply = rpc_reply(
+                request,
+                error={
+                    "code": "BUSY",
+                    "message": "Plugin RPC dispatcher is busy",
+                },
+            )
+            send_coro = (
+                self._send_response(reply, reply_sender=reply_sender)
+                if reply_sender is not None
+                else self._send_response(reply)
+            )
             await asyncio.wait_for(
-                self._send_response(
-                    rpc_reply(
-                        request,
-                        error={
-                            "code": "BUSY",
-                            "message": "Plugin RPC dispatcher is busy",
-                        },
-                    ),
-                    reply_sender=reply_sender,
-                ),
+                send_coro,
                 timeout=_BUSY_REPLY_TIMEOUT_SECONDS,
             )
         except asyncio.CancelledError:

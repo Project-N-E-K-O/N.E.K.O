@@ -668,10 +668,125 @@ class SharedPluginHost(PluginHostBase):
         self._startup_aborted = True
         if getattr(self, "comm_manager", None) is not None:
             self.comm_manager.reject_startup_results()
+        self._revoke_model_gateway_access()
+        self._revoke_service_access()
+
+        pool = self._pool
+        in_flight_exit = self._unreported_exit_unload_task
+        has_in_flight = in_flight_exit is not None and not in_flight_exit.done()
+        needs_remote_unload = pool is not None and (self._loaded or has_in_flight)
+
+        if needs_remote_unload and pool is not None:
+            try:
+                running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+
+            owner_loop = getattr(pool, "_owner_loop", None)
+            if (
+                owner_loop is not None
+                and not owner_loop.is_closed()
+                and owner_loop.is_running()
+            ):
+                target_loop: asyncio.AbstractEventLoop | None = owner_loop
+            elif has_in_flight and in_flight_exit is not None:
+                exit_loop = in_flight_exit.get_loop()
+                target_loop = (
+                    exit_loop
+                    if not exit_loop.is_closed() and exit_loop.is_running()
+                    else running_loop
+                )
+            else:
+                target_loop = running_loop
+
+            if target_loop is not None:
+                if running_loop is target_loop:
+                    # Cannot block synchronously on the pool's own loop: revoke liveness,
+                    # hold unload fences synchronously, and schedule remote UNLOAD_PLUGIN.
+                    if not has_in_flight:
+                        self._draining_shutdown_rpc = True
+                        self._stopped = True
+                        pool._mark_unload_started()
+                        pool._mark_unload_op_started()
+
+                        async def _run_sync_unload() -> dict[str, Any] | None:
+                            try:
+                                return await self._shutdown_with_result(timeout=timeout)
+                            except Exception:
+                                self.logger.exception(
+                                    "Failed scheduled sync unload for shared tenant '{}'",
+                                    self.plugin_id,
+                                )
+                                return None
+                            finally:
+                                if self._unreported_exit_unload_task is asyncio.current_task():
+                                    self._unreported_exit_unload_task = None
+                                pool._mark_unload_finished()
+                                pool._mark_unload_op_finished()
+                                pool._schedule_idle_worker_cleanup()
+
+                        self._unreported_exit_unload_task = pool._spawn_background_task(
+                            _run_sync_unload(),
+                            name=f"shared-sync-unload:{pool.pool_id}:{self.plugin_id}",
+                        )
+                    return
+
+                # Called from another thread while target_loop is running: run full remote
+                # UNLOAD_PLUGIN + host teardown on target_loop and wait boundedly without
+                # disturbing roommates.
+                self._draining_shutdown_rpc = True
+                self._stopped = True
+
+                async def _run_remote_unload_on_owner() -> dict[str, Any] | None:
+                    cur_task = asyncio.current_task()
+                    owned_slot = False
+                    if (
+                        self._unreported_exit_unload_task is None
+                        or self._unreported_exit_unload_task.done()
+                    ):
+                        self._unreported_exit_unload_task = cur_task
+                        owned_slot = True
+                    pool._mark_unload_started()
+                    pool._mark_unload_op_started()
+                    try:
+                        return await self._shutdown_with_result(timeout=timeout)
+                    finally:
+                        if owned_slot and self._unreported_exit_unload_task is cur_task:
+                            self._unreported_exit_unload_task = None
+                        pool._mark_unload_finished()
+                        pool._mark_unload_op_finished()
+                        pool._schedule_idle_worker_cleanup()
+
+                coro = _run_remote_unload_on_owner()
+                try:
+                    cf = asyncio.run_coroutine_threadsafe(coro, target_loop)
+                except RuntimeError:
+                    coro.close()
+                else:
+                    wait_timeout = max(0.5, float(timeout) + 1.5)
+                    try:
+                        cf.result(timeout=wait_timeout)
+                        return
+                    except TimeoutError:
+                        # Let UNLOAD_PLUGIN finish on target_loop while unload fences stay held.
+                        self.logger.warning(
+                            "shutdown_sync timed out waiting for shared tenant '{}' unload after {:.2f}s; continuing on owner loop",
+                            self.plugin_id,
+                            wait_timeout,
+                        )
+                        return
+                    except Exception:
+                        self.logger.exception(
+                            "shutdown_sync remote unload failed for shared tenant '{}'",
+                            self.plugin_id,
+                        )
+                        if not target_loop.is_closed() and target_loop.is_running():
+                            return
+
         self._mark_locally_stopped()
-        if self._pool is not None:
-            self._pool.clear_cold_start_deadline(self.plugin_id)
-            self._pool.detach_tenant(self.plugin_id)
+        if pool is not None:
+            pool.clear_cold_start_deadline(self.plugin_id)
+            pool.detach_tenant(self.plugin_id)
         if getattr(self, "comm_manager", None) is not None:
             ev = getattr(self.comm_manager, "_shutdown_event", None)
             if ev is not None:
