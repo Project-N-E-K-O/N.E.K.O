@@ -803,11 +803,9 @@ class NotifyMixin:
         """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
 
         The return value answers one question only: did the FRONTEND socket
-        take this status. The sync-queue mirror below is a separate,
-        best-effort plane and must never be able to un-deliver it -- callers
-        keep a per-plane retry ledger, so reporting a delivered status as
-        failed leaves their episode uncommitted and re-sends it on every
-        later microphone frame.
+        take this status. Callers keep a per-plane retry ledger, so once the
+        socket write commits we return True and never turn a later error into
+        False.
         """
         delivered = False
         _, _, check_start = self._start_notification_context()
@@ -824,19 +822,6 @@ class NotifyMixin:
                     return False
                 await self.websocket.send_text(data)
                 delivered = True
-
-                # Mirror to sync_message_queue (best-effort).
-                try:
-                    check_start()
-                except asyncio.CancelledError:
-                    # Ownership changed after the display write committed.
-                    # Stop mirroring, but preserve the caller's delivery receipt.
-                    return delivered
-                if callable(check_tts) and not check_tts():
-                    return delivered
-                self.sync_message_queue.put(
-                    {"type": "json", "data": {"type": "status", "message": message}}
-                )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             return delivered
