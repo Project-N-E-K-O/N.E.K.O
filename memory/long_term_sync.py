@@ -172,14 +172,29 @@ def iso(value):
         return None
 
 
+def _fact_clock(fact, native, portable):
+    value = fact.get(native)
+    if value is None:
+        return None
+    meta = fact.get('_sync_metadata') or {}
+    # Both event fields set one native clock; the importer applies eventAt last.
+    keys = ('eventAt', 'eventStartAt') if native == 'event_start_at' else (portable,)
+    for key in keys:
+        saved = meta.get(key)
+        if saved is not None and iso(saved) == value:
+            return saved
+    return timestamp(value)
+
+
 def merge_fact_source_evidence(previous, incoming):
     """Keep complete local proof; a bounded snapshot is not an evidence deletion."""
     old_ids = previous.get('source_message_ids', [])
     new_ids = incoming.get('source_message_ids', [])
     times = []
-    for value in (previous.get('source_created_at') if old_ids else None, incoming.get('source_created_at')):
+    for fact in (previous if old_ids else {}, incoming):
+        value = fact.get('source_created_at')
         try:
-            times.append(timestamp(value) if type(value) in (int, float)
+            times.append(_fact_clock(fact, 'source_created_at', 'sourceCreatedAt') if type(value) in (int, float)
                          or isinstance(value, str) and value.strip() else None)
         except (ValueError, OverflowError, OSError):
             times.append(None)
@@ -487,7 +502,9 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
         for original, portable in [('event_start_at', 'eventStartAt'), ('event_end_at', 'eventEndAt'),
                                   ('source_created_at', 'sourceCreatedAt'), ('archived_at', 'archivedAt'),
                                   ('voided_at', 'voidedAt'), ('confirmed_at', 'confirmedAt')]:
-            if native.get(original) is not None: metadata[portable] = timestamp(native[original])
+            if native.get(original) is not None:
+                metadata[portable] = (_fact_clock(native, original, portable) if kind == 'fact' and portable in ('sourceCreatedAt', 'eventStartAt')
+                                      else timestamp(native[original]))
         for original, portable in [('event_when_raw', 'eventWhen'), ('status', 'status'), ('relation_type', 'relationType'),
                                   ('temporal_scope', 'temporalScope')]:
             if native.get(original) is not None: metadata[portable] = deepcopy(native[original])
@@ -533,7 +550,9 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             elif not archived:
                 metadata.pop('archiveReason', None)
             if native.get('event_start_at') and ('eventAt' in metadata or not native.get('_sync_metadata')):
-                metadata['eventAt'] = timestamp(native['event_start_at'])
+                metadata['eventAt'] = _fact_clock(native, 'event_start_at', 'eventAt')
+            else:
+                metadata.pop('eventAt', None)
         if kind == 'reflection':
             if native.get('status') not in ('pending', 'confirmed', 'promoted', 'promote_blocked', 'merged', 'denied', 'archived', 'superseded', 'retracted'):
                 return
@@ -716,6 +735,9 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
             meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
         if judged:
             meta['signalFactIds'] = list(dict.fromkeys([*meta.get('signalFactIds', []), *judged]))[-1000:]
+    old_partials = _upgraded_partial_receipts(rows.values(), views['facts'])
+    for (subject, rid, _text, _old), marker in old_partials.items():
+        rows['reflection', subject, rid]['metadata']['synthesisBatchId'] = marker
     binding_base = base_document if base_document and base_document.get('lineage', 0) == state.get('lineage', 0) else {}
     _filter_scoped_vote_sources(views, rows.values(), rows.keys() | cold_keys, state.get('scopedVoteSources', {}),
                                 binding_key=binding_key, published=binding_base,
@@ -1108,46 +1130,86 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, ret
             del target['_local_fact_votes']
 
 
-def _portable_partial_receipt(members):
+def _partial_parts(members):
     parts = []
     for row in sorted(members, key=lambda item: item['id']):
         meta = row['metadata']
         importance = meta.get('importance', 5)
         if isinstance(importance, float) and importance.is_integer():
             importance = int(importance)
-        parts.append([row['id'], row['subject'], row['text'], meta['source'], importance,
+        parts.append([row['id'], row['subject'], row['text'], meta.get('source', 'user_observation'), importance,
                       meta.get('sourceCreatedAt'), meta.get('eventAt'), sorted(meta.get('sourceMessageIds') or [])])
-    return _partial_receipt_digest(parts)
+    return parts
 
 
-def _partial_receipt_digest(parts):
+def _partial_receipt_digest(parts, *, raw=False):
+    if not raw:
+        parts = [[*part[:-1], sorted(vote_message_ids(part[-1]))] for part in parts]
     data = json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode()
     return 'partial:v2:' + hashlib.sha256(data).hexdigest()
 
 
+def _portable_partial_receipt(members):
+    return _partial_receipt_digest(_partial_parts(members))
+
+
+def _legacy_partial_digest(parts, saved_facts):
+    # A former writer hashed the exact source spellings. Its snapshot can authenticate
+    # those spellings only while all of the same distinct chats are still represented.
+    legacy = []
+    for part in parts:
+        saved = saved_facts.get((part[1], part[0]), {}).get('_sync_metadata') or {}
+        sources = saved.get('sourceMessageIds', [])
+        legacy.append([*part[:-1], sorted(sources)] if vote_message_ids(sources) == vote_message_ids(part[-1]) else part)
+    return _partial_receipt_digest(legacy, raw=True)
+
+
+def _upgraded_partial_receipts(entries, saved_facts=None):
+    receipts = [r for r in entries if r['kind'] == 'reflection'
+                and str(r['metadata'].get('synthesisBatchId', '')).startswith('partial:v2:')]
+    if not receipts:
+        return {}
+    saved_by_key = {(f.get('entity'), f['id']): f for f in saved_facts or () if isinstance(f, dict) and f.get('id') and private(f)}
+    facts = {}
+    for r in entries:
+        if r['kind'] == 'fact':
+            # A bare citation is ambiguous when multiple subjects use the same fact ID.
+            facts[r['id']] = None if r['id'] in facts else r
+    upgraded = {}
+    for row in receipts:
+        meta = row['metadata']
+        marker = meta['synthesisBatchId']
+        cited = meta.get('sourceFactIds', [])
+        voted = set(meta.get('signalFactIds', ()))
+        original = [fid for fid in cited if fid not in voted]
+        for ids in ([cited, original] if original != cited else [cited]):
+            if not 0 < len(ids) <= 20 or len(set(ids)) != len(ids) or not all(facts.get(fid) for fid in ids):
+                continue
+            parts = _partial_parts(facts[fid] for fid in ids)
+            canonical = _partial_receipt_digest(parts)
+            if marker == canonical:
+                break
+            if (marker == _partial_receipt_digest(parts, raw=True)
+                    or saved_by_key and marker == _legacy_partial_digest(parts, saved_by_key)):
+                upgraded[row['subject'], row['id'], row['text'], marker] = canonical
+                break
+    return upgraded
+
+
 def matches_mobile_partial_synthesis(facts, marker, source_evidence=None):
     """Verify the cited subset against native facts as they stand at commit."""
-    parts = []
-    for fact in sorted(facts, key=lambda row: row['id']):
+    members = []
+    for fact in facts:
         meta = fact.get('_sync_metadata') or {}
-
-        def clock(native, portable):
-            value = fact.get(native)
-            if value is None:
-                return None
-            saved = meta.get(portable)
-            # A timestamp imported at millisecond precision must round-trip exactly.
-            return saved if saved is not None and iso(saved) == value else timestamp(value)
-
-        importance = fact.get('importance', 5)
-        if isinstance(importance, float) and importance.is_integer():
-            importance = int(importance)
-        event = clock('event_start_at', 'eventAt') if 'eventAt' in meta or not meta else None
-        projected = {'sourceCreatedAt': clock('source_created_at', 'sourceCreatedAt')}
+        projected = {'importance': fact.get('importance', 5), 'source': fact.get('source', 'user_observation'),
+                     'sourceCreatedAt': _fact_clock(fact, 'source_created_at', 'sourceCreatedAt')}
+        if 'eventAt' in meta or not meta:
+            projected['eventAt'] = _fact_clock(fact, 'event_start_at', 'eventAt')
         _project_fact_chats(fact, projected, source_evidence)
-        parts.append([fact['id'], fact.get('entity'), fact['text'], fact.get('source', 'user_observation'),
-                      importance, projected.get('sourceCreatedAt'), event, sorted(projected.get('sourceMessageIds') or [])])
-    return marker == _partial_receipt_digest(parts)
+        members.append({'id': fact['id'], 'subject': fact.get('entity'), 'text': fact['text'], 'metadata': projected})
+    parts = _partial_parts(members)
+    return (marker in (_partial_receipt_digest(parts), _partial_receipt_digest(parts, raw=True))
+            or marker == _legacy_partial_digest(parts, {(f.get('entity'), f['id']): f for f in facts}))
 
 
 def _member_stamp(marker, row, *, kind='member'):
@@ -1262,6 +1324,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     # Capture the sender's entire batch before terminal siblings move to cold storage.
     receipt_document = published if published is not None else incoming
     incoming = coldened(incoming)
+    upgraded = _upgraded_partial_receipts(receipt_document['entries'])
+    if upgraded:
+        for row in incoming['entries']:
+            old = row['metadata'].get('synthesisBatchId')
+            key = row['subject'], row['id'], row['text'], old
+            if row['kind'] == 'reflection' and key in upgraded:
+                row['metadata']['synthesisBatchId'] = upgraded[key]
     recovery_proofs = _mobile_recovery_proofs(receipt_document)
     topic_groups = {}
     for entry in receipt_document['entries']:

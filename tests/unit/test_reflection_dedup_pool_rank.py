@@ -1889,6 +1889,77 @@ def test_shared_synthesis_seed_change_counts_once(tmp_path, prior_points, feedba
     assert export_document(received, 105)['entries'][-1]['metadata']['reinforcement'] == pytest.approx(expected)
 
 
+@pytest.mark.parametrize('saved, expected', [
+    ({'eventAt': 2002}, {'eventAt': 2002, 'eventStartAt': 2002}),
+    ({'eventStartAt': 2002}, {'eventStartAt': 2002}),
+    ({'eventAt': 2002, 'eventStartAt': 1001}, {'eventAt': 2002, 'eventStartAt': 2002}),
+])
+def test_partial_fact_time_uses_the_timestamp_imported_by_the_native_row(tmp_path, saved, expected):
+    from memory.long_term_sync import export_document, import_document, read_views
+    packet = {'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+              'evidence': {'retirements': [], 'confirmations': []}, 'entries': [
+                  {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Music', 'metadata': saved}]}
+    native = import_document(packet, read_views(tmp_path))
+    result = export_document(native, 200)['entries'][0]['metadata']
+    assert {key: result[key] for key in ('eventAt', 'eventStartAt') if key in result} == expected
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.asyncio
+async def test_partial_handoff_preserves_exact_clocks_and_aliases(tmp_path, legacy):
+    import hashlib
+    from memory.long_term_sync import (_portable_partial_receipt, export_document, import_document,
+                                      iso, matches_mobile_partial_synthesis, read_views)
+    from memory.reflection import _reflection_id_from_facts
+
+    old_chat = 'recent:' + 'a' * 32
+    alias = 'sync:' + 'a' * 32
+    original = [{'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'text': f'Observation {i}',
+                 'metadata': {'source': 'user_observation', 'importance': 7, 'sourceMessageIds': [old_chat],
+                              'sourceCreatedAt': 1001, 'eventStartAt': 1001, 'eventAt': 1001}} for i in range(5)]
+    def previous_digest(spelling):
+        fields = [['f0', 'master', 'Observation 0', 'user_observation', 7, 1001, 1001, [spelling]]]
+        raw = json.dumps(fields, ensure_ascii=False, separators=(',', ':')).encode()
+        return 'partial:v2:' + hashlib.sha256(raw).hexdigest()
+    canonical = previous_digest(alias)
+    marker = previous_digest(old_chat) if legacy else _portable_partial_receipt([original[0]])
+    if not legacy:
+        assert marker == canonical
+    reflection = {'kind': 'reflection', 'subject': 'master', 'id': _reflection_id_from_facts([f['id'] for f in original]),
+                  'text': 'A verified observation', 'metadata': {'evidenceReview': 'supported', 'status': 'pending',
+                      'sourceFactIds': ['f0'], 'synthesisBatchId': marker}}
+    packet = {'schemaVersion': 3, 'completedAt': 100, 'entries': [*original, reflection],
+              'progress': {'a': [], 'b': []}, 'evidence': {'retirements': [], 'confirmations': []}}
+    # A receiver already has its own spelling for the same chat.
+    local = import_document({**packet, 'entries': [{**original[0], 'metadata': {
+        **original[0]['metadata'], 'sourceMessageIds': [alias]}}]}, read_views(tmp_path / CHAR))
+    installed = import_document(packet, local, merged=True, published=packet)
+    cited = next(f for f in installed['facts'] if f['id'] == 'f0')
+    assert set(cited['source_message_ids']) == {old_chat, alias}
+    assert cited['source_created_at'] == iso(1001)
+    sent = export_document(installed, 200)
+    out = next(row['metadata'] for row in sent['entries'] if row['id'] == 'f0')
+    assert (out['sourceCreatedAt'], out['eventAt'], out['eventStartAt']) == (1001, 1001, 1001)
+    proof = next(row['metadata']['synthesisBatchId'] for row in sent['entries'] if row['kind'] == 'reflection')
+    assert proof == canonical and matches_mobile_partial_synthesis([cited], proof)
+    changed = {**cited, 'source_created_at': iso(1002), 'event_start_at': iso(1002)}
+    changed_meta = next(r['metadata'] for r in export_document({**installed, 'facts': [changed]}, 201)['entries'] if r['id'] == 'f0')
+    assert (changed_meta['sourceCreatedAt'], changed_meta['eventAt']) == (1002, 1002)
+    for change in ({'source_message_ids': [alias, 'another-chat']}, {'source_message_ids': []}, {'text': 'Edited'},
+                   {'source_created_at': iso(1002)}, {'event_start_at': iso(1002)}):
+        assert not matches_mobile_partial_synthesis([{**cited, **change}], proof)
+    native = import_document(sent, read_views(tmp_path / CHAR))
+    for partition in ('facts', 'reflections'):
+        _write_json(str(tmp_path), partition + '.json', native[partition])
+    _, _, engine = _install(str(tmp_path))
+    with _patch_vectors(_FakeEmbeddingService()), _llm({}, calls := []):
+        await engine.synthesize_reflections(CHAR)
+        await engine.synthesize_reflections(CHAR)
+    assert not calls
+    persisted = read_views(tmp_path / CHAR)
+    assert [f['id'] for f in [*persisted['facts'], *persisted['archive']] if f.get('absorbed')] == ['f0']
+
+
 @pytest.mark.asyncio
 async def test_interrupted_partial_batch_carries_the_same_facts_on_a_new_device(tmp_path, monkeypatch):
     from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
