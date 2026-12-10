@@ -18,6 +18,7 @@ behavior change). The package ``__init__`` re-exports every name defined here,
 so existing ``main_logic.core.<name>`` imports and test monkeypatches keep
 working unchanged.
 """
+import asyncio
 import contextvars
 import json
 import re
@@ -347,6 +348,33 @@ class FreshScreenshot:
 
 
 @dataclass(eq=False)
+class _PendingScreenshot:
+    """One frontend screenshot request awaiting its reply.
+
+    Each ``request_fresh_screenshot`` call owns its own record, keyed by its
+    request ID, so concurrent callers (a proactive round and a main-chat
+    capture) never resolve or clear each other's future or avatar position.
+
+    ``avatar_position`` is deliberately separate from ``_avatar_position``,
+    which every stream_data frame (screen-share frames, proactive single-frame
+    vision) overwrites: only ``resolve_screenshot_request`` writes it, and only
+    the paired request reads it.
+    """
+
+    future: asyncio.Future
+    avatar_position: dict | None = None
+
+
+def _screenshot_requests(manager) -> dict:
+    """The manager's pending screenshot requests by request ID (created lazily)."""
+    pending = getattr(manager, "_screenshot_requests", None)
+    if pending is None:
+        pending = {}
+        manager._screenshot_requests = pending
+    return pending
+
+
+@dataclass(eq=False)
 class _ReplyTurn:
     """The host turn one Offline reply was started for.
 
@@ -414,6 +442,13 @@ _toolkit_call_arrival_owner: contextvars.ContextVar[str] = contextvars.ContextVa
 # fills in what the call did. None outside such a call.
 _toolkit_call_outcome_entry: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "toolkit_call_outcome_entry",
+    default=None,
+)
+# Whether the session that invoked a running toolkit call allows offline-only
+# components, decided once in ToolCallingMixin._on_tool_call. None outside a
+# dispatched call (direct callers fall back to inspecting ``self.session``).
+_toolkit_include_offline_only: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "toolkit_include_offline_only",
     default=None,
 )
 # Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``

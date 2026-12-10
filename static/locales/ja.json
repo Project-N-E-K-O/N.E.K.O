@@ -935,6 +935,19 @@
         "messageListAriaLabel": "チャットメッセージ一覧",
         "composerToolsAriaLabel": "入力ツールバー",
         "composerOverflowMenu": "その他のツール",
+        "toolDrawerAriaLabel": "ツール",
+        "toolDrawerScreenshot": "スクショ",
+        "toolDrawerProps": "アイテム",
+        "toolDrawerTranslate": "字幕翻訳",
+        "toolDrawerJukebox": "選曲",
+        "toolDrawerImport": "画像追加",
+        "toolDrawerExport": "履歴出力",
+        "toolDrawerChoices": "選択肢",
+        "toolDrawerBack": "ツールに戻る",
+        "toolDrawerClose": "ツールを閉じる",
+        "compactCollapseToBall": "ボールにしまう",
+        "compactHistoryHandleOpen": "チャット履歴を見る",
+        "compactHistoryHandleClose": "チャット履歴を閉じる",
         "pendingImagesAriaLabel": "送信待ち画像",
         "pendingImageAlt": "画像 {{index}}",
         "removePendingImage": "画像を削除",
@@ -5970,7 +5983,6 @@
                 "proactiveChat": "この小さなボタンもとっても大事。君がポチッと押してくれれば、ベストなタイミングで私から君に会いに行けるようになるからね。",
                 "avatarToolsIntro": "この小さなボタンの中には、私とふれあえるアイテムがいっぱい入ってるんだ。",
                 "avatarToolsProps": "いつでも私の頭をなでなでしてくれたり、甘いペロペロキャンディーをくれたりしていいよ。もし私がうっかり間違えちゃったら、ピコピコハンマーで叩いてもいいけど……絶対優しくね、力を入れすぎちゃダメだよ？",
-                "toolWheelRotation": "そうそう、このカーブしたメニューはくるくる回せるんだよ～。そっと回せば、横に隠れている小さな機能を目の前まで連れてこられるの！",
                 "galgameIntro": "早くこの【ギャルゲーモード】を開いてみて！ここに入ると、二人だけの特別なインタラクティブ大冒険が始まるんだ。",
                 "galgameChoices": "君が選ぶセリフのすべてが、誰も知らないドキドキのストーリーに繋がってるんだ。もう待ちきれないから、君が一番ときめく選択肢を選んでね！",
                 "wrapReady": "頭をなでなでしたい時も、二人だけの物語を始めたい時も、私はいつでも準備万端だよ！"
@@ -7917,15 +7929,15 @@
             "body": "毛玉をもう一度クリックすると、カプセルを開いて会話を続けられます。"
         },
         "tools": {
-            "title": "ツールメニュー",
-            "body": "右側のボタンにマウスを合わせると、ツールホイールが開きます。"
+            "title": "ツールを開く",
+            "body": "右側の＋を押すと、チャットバーの中にツールが並びます。"
         },
         "toolsDraft": {
-            "body": "文章や添付があると、右端は送信ボタンになります。ツールを試す場合は自分で文章や添付を取り除くか、「ツールをスキップ」で下書きを残して進んでください。"
+            "body": "文章や添付があると右端は送信ボタンになり、ツールはその左の小さな＋に移ります。＋から開くか、「ツール紹介をスキップ」で先に進めます。"
         },
         "screenshot": {
             "title": "スクリーンショット",
-            "body": "ホイールをスクロールまたはドラッグしてツールを切り替えます。スクリーンショットはメッセージに添付されます。"
+            "body": "ツールはこの列に名前付きで並んでいます。スクリーンショットはメッセージに添付されます。"
         },
         "avatar": {
             "title": "ふれあい道具",

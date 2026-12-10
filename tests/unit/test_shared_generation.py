@@ -252,7 +252,7 @@ async def test_desktop_and_runtime_actually_use_shared_entry(monkeypatch):
     scoped = [{"role": "user", "content": "desktop-only"}]
     desk = SimpleNamespace(llm=desk_llm)
     assert [chunk.content async for chunk in desktop._ToolingMixin._astream_declining_tools(
-        desk, scoped, {"max_completion_tokens": 20},
+        desk, lambda: scoped, {"max_completion_tokens": 20},
     )] == ["desktop-reply"]
     platform_llm = Probe([LLMStreamChunk(content="group-reply", finish_reason="stop")])
 
@@ -298,7 +298,8 @@ async def test_desktop_tool_refusal_closes_old_request_before_retry():
         llm=Client(), model="fake", _classify_openai_tools_refusal=lambda exc: "model",
     )
     options = {"tools": [{"type": "function"}], "tool_choice": "auto", "max_completion_tokens": 20}
-    chunks = [chunk async for chunk in _ToolingMixin._astream_declining_tools(desk, [], options)]
+    desk._astream_declining_tools = _ToolingMixin._astream_declining_tools.__get__(desk)
+    chunks = [chunk async for chunk in desk._astream_declining_tools(lambda: [], options)]
     assert chunks[0].content == "reply"
     assert order == ["request", "close", "request", "close"]
     assert options == {"max_completion_tokens": 20}

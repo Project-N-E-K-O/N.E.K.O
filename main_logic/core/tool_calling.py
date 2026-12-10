@@ -37,6 +37,7 @@ from main_logic.core._shared import (
     _tool_call_fallback_turn_id,
     _toolkit_call_arrival_owner,
     _toolkit_call_outcome_entry,
+    _toolkit_include_offline_only,
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from main_logic.toolkit.turn_check import (
@@ -145,6 +146,12 @@ class ToolCallingMixin:
             is_error=True, error_message="dialogue_tool_not_allowed",
         )
 
+    @staticmethod
+    def _held_by_builtin(registry, name: str) -> bool:
+        """Whether ``name`` is held by the built-in tool (or by nothing yet)."""
+        held = registry.get(name) if registry is not None else None
+        return held is None or (held.metadata or {}).get("source") == "builtin"
+
     def _self_settings_tool_name(self) -> str:
         """Return the built-in self_settings tool name without requiring an eager import."""
         try:
@@ -177,7 +184,9 @@ class ToolCallingMixin:
         that turn. A tool of another source that holds one of these names is
         not known to only look up.
         """
-        if tool_name not in ("recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME):
+        if tool_name not in (
+            "recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME,
+        ):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or held.metadata.get("source") == "builtin"
@@ -283,6 +292,15 @@ class ToolCallingMixin:
 
         return _handle
 
+    @staticmethod
+    def _is_screen_toolkit_call(call: ToolCall) -> bool:
+        """Whether ``call`` targets the ``screen`` component of ``toolkit``."""
+        return (
+            call.name == TOOLKIT_TOOL_NAME
+            and isinstance(call.arguments, dict)
+            and str(call.arguments.get("component") or "").strip().lower() == "screen"
+        )
+
     async def _on_tool_call(
         self,
         call: ToolCall,
@@ -295,6 +313,43 @@ class ToolCallingMixin:
         """
         if not self._is_dialogue_tool_allowed(call.name):
             return self._denied_dialogue_tool_result(call)
+        # Only the built-in toolkit's ``screen`` component (on offline sessions)
+        # gets screen-capture gates and tracking: realtime sessions do not offer
+        # ``screen``, and other toolkit components (e.g. ``music``) or a plugin
+        # tool registered under the name take the ordinary path.
+        current_session = getattr(self, "session", None)
+        turn_session = invoking_session if invoking_session is not None else current_session
+        include_offline_only = not isinstance(turn_session, OmniRealtimeClient)
+        screen_toolkit_call = self._is_screen_toolkit_call(call) and include_offline_only
+        builtin_screen_reader = screen_toolkit_call and ToolCallingMixin._held_by_builtin(
+            self.tool_registry, TOOLKIT_TOOL_NAME
+        )
+        if builtin_screen_reader:
+            from main_logic.screen_inspection import failure
+
+            if (invoking_session is not None and invoking_session is not current_session) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
+            ):
+                rejected = failure(self, "superseded")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
+            # Only a reply to the user's own input may look. Agent-callback,
+            # greeting and other proactive replies run through prompt_ephemeral
+            # with tools too, and complete as "agent_callback". An avatar
+            # interaction (poke / pat) completes as "response" but is not a
+            # question about the screen; its reply turn carries that kind.
+            turn_owner = call.reply_owner if call.reply_owner is not None else getattr(
+                turn_session, "_active_reply_owner", None)
+            turn_meta = getattr(turn_owner, "meta", None)
+            if getattr(turn_session, "_active_completion_kind", "response") != "response" or (
+                isinstance(turn_meta, dict) and turn_meta.get("kind") == "avatar_interaction"
+            ):
+                rejected = failure(self, "not_user_turn")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
@@ -334,7 +389,7 @@ class ToolCallingMixin:
         # runs, and the post-turn check must still see that she called it.
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
-        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin():
+        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin() and not builtin_screen_reader:
             # Under the user turn the reply answers, read now: a newer turn
             # may start (and an older reply close) while it runs.
             if call.reply_owner is not None:
@@ -389,6 +444,67 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
+        # Lighting the bubble can yield to a replacement session or reply.
+        # Recheck immediately before capture, with no intervening await.
+        capture_owner = None
+        if screen_toolkit_call and ToolCallingMixin._held_by_builtin(
+            self.tool_registry, TOOLKIT_TOOL_NAME
+        ) != builtin_screen_reader:
+            # Another registration took ``toolkit`` meanwhile: the screen gates
+            # applied (or skipped) above were for the other holder, so this call is void.
+            from main_logic.screen_inspection import failure
+
+            provisional = getattr(self, "_turn_provisional_acts", None)
+            if provisional_entry is not None and isinstance(provisional, set):
+                provisional.discard(provisional_entry)
+            if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                toolkit_entry[1] = NOT_COUNTED
+            rejected = failure(self, "superseded")
+            return ToolResult(call_id=call.call_id, name=call.name,
+                              output=rejected["output"], is_error=True,
+                              screen_evidence=builtin_screen_reader,
+                              not_screen_evidence=not builtin_screen_reader)
+        if builtin_screen_reader:
+            from main_logic.screen_inspection import _owner, failure
+
+            current_session = getattr(self, "session", None)
+            if (invoking_session is not None and invoking_session is not current_session) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(current_session, "_active_reply_owner", None)
+            ):
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    toolkit_entry[1] = NOT_COUNTED
+                rejected = failure(self, "superseded")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
+            capture_owner = _owner(self)
+            if isinstance(invoking_session, OmniOfflineClient):
+                async def screen_capture_still_valid(owner):
+                    from main_logic.screen_inspection import _check_permission, InspectionError
+
+                    def clear_owned_snapshot():
+                        state = getattr(self, "_screen_inspection_state", None)
+                        if isinstance(state, dict) and state.get("owner") == owner:
+                            images = state.get("images")
+                            if isinstance(images, dict):
+                                images.clear()
+
+                    try:
+                        await _check_permission(self, owner)
+                        return True
+                    except InspectionError:
+                        clear_owned_snapshot()
+                        return False
+                    except Exception:
+                        clear_owned_snapshot()
+                        logger.warning(
+                            "Screen capture consent revalidation failed; dropping evidence",
+                            exc_info=True,
+                        )
+                        return False
+
+                invoking_session.screen_capture_still_valid = screen_capture_still_valid
         if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
@@ -419,6 +535,7 @@ class ToolCallingMixin:
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
             entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
+            offline_only_token = _toolkit_include_offline_only.set(include_offline_only)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
@@ -430,6 +547,7 @@ class ToolCallingMixin:
                         # Cancelled (or failed) before the handler filled it in:
                         # called, but it did not act.
                         toolkit_entry[1] = INTERRUPTED
+                _toolkit_include_offline_only.reset(offline_only_token)
                 _toolkit_call_outcome_entry.reset(entry_token)
                 _toolkit_call_arrival_owner.reset(owner_at_arrival_token)
                 _tool_call_fallback_turn_id.reset(turn_token)
@@ -447,14 +565,63 @@ class ToolCallingMixin:
             result = await self.tool_registry.execute(call)
         if not self._is_dialogue_tool_allowed(call.name):
             return self._denied_dialogue_tool_result(call)
-        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and self._toolkit_result_expires(call):
+        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and self._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
-        if result.images:
+        def capture_rejection():
+            # Keep the capture's original revocation epoch, even if consent
+            # is enabled again.
+            if getattr(self, "_proactive_vision_enabled", None) is False:
+                return "disabled"
+            if capture_owner != _owner(self) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(getattr(self, "session", None), "_active_reply_owner", None)
+            ):
+                return "superseded"
+            return None
+
+        if builtin_screen_reader:
+            result.screen_evidence = True
+        elif screen_toolkit_call:
+            # Another source's tool ran under ``toolkit`` with component=screen:
+            # the client keeps its result as an ordinary tool result.
+            result.not_screen_evidence = True
+        # A capture that is already stale must not move the session to the
+        # vision model on behalf of a reply that no longer owns it.
+        stale_before_route = capture_owner is not None and capture_rejection() is not None
+        if result.images and not stale_before_route:
             await self._route_tool_images(
                 result, invoking_session=invoking_session,
+                abandon_if=(
+                    (lambda: capture_rejection() is not None)
+                    if capture_owner is not None else None
+                ),
             )
             if not self._is_dialogue_tool_allowed(call.name):
                 return self._denied_dialogue_tool_result(call)
+        # Preparing the vision route can yield after capture's final check.
+        if capture_owner is not None:
+            reason = capture_rejection()
+            # The handler's own report that consent or the shared source is
+            # gone moved the owner itself (earlier evidence is void); it
+            # reaches the model as is, with its own guidance.
+            # Only that move: a replaced session or reply still wins.
+            if reason == "superseded" and result.is_error and isinstance(result.output, dict) and (
+                result.output.get("reason") in ("disabled", "scope_changed")
+            ) and capture_owner[:-1] == _owner(self)[:-1] and (
+                call.reply_owner is None
+                or call.reply_owner == getattr(getattr(self, "session", None), "_active_reply_owner", None)
+            ):
+                reason = None
+            if reason:
+                rejected = failure(self, reason)
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True,
+                                  screen_evidence=True)
+            # Only a result that carries capture evidence (frames, snapshot
+            # ids, window titles) is tracked for consent; a refusal such as
+            # ``disabled`` must reach the model as is.
+            if not result.is_error:
+                result.screen_capture_owner = capture_owner
         return result
 
     async def _route_tool_images(
@@ -462,6 +629,7 @@ class ToolCallingMixin:
         result: ToolResult,
         *,
         invoking_session=None,
+        abandon_if=None,
     ) -> None:
         """Get a tool's pictures in front of the model, or say they never got there.
 
@@ -481,12 +649,15 @@ class ToolCallingMixin:
         in ``_image_warnings``. Dropping them silently would be worse than
         either: she would answer as though she had looked.
         """
-        session = invoking_session if invoking_session is not None else self.session
+        session = invoking_session if invoking_session is not None else getattr(self, "session", None)
         if isinstance(session, OmniRealtimeClient):
             reason = "a realtime session can only hand a tool result back as text"
         elif not isinstance(session, OmniOfflineClient):
             reason = f"session type {type(session).__name__} has no image channel"
-        elif await session.prepare_for_tool_images():
+        elif await (
+            session.prepare_for_tool_images(abandon_if=abandon_if)
+            if abandon_if is not None else session.prepare_for_tool_images()
+        ):
             # The client owns that call: only it knows which endpoint and SDK
             # it is currently speaking, and therefore whether it can reach a
             # vision model without breaking the tool loop that is running.
@@ -697,17 +868,36 @@ class ToolCallingMixin:
         current = self.tool_registry.get(TOOLKIT_TOOL_NAME)
         if current is not None and (current.metadata or {}).get("source") != "builtin":
             return False
-        bound = ToolDefinition(
+        realtime_def = ToolDefinition(
             name=TOOLKIT_TOOL_NAME,
-            description=toolkit_registry.build_description(self.user_language, self),
-            parameters=toolkit_registry.build_parameters(self.user_language, self),
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=False,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=False,
+            ),
             handler=self._handle_toolkit_call,
             metadata={"source": "builtin"},
         )
+        bound = ToolDefinition(
+            name=TOOLKIT_TOOL_NAME,
+            description=toolkit_registry.build_description(
+                self.user_language, self, include_offline_only=True,
+            ),
+            parameters=toolkit_registry.build_parameters(
+                self.user_language, self, include_offline_only=True,
+            ),
+            handler=self._handle_toolkit_call,
+            metadata={"source": "builtin", "realtime_definition": realtime_def},
+        )
+        current_rt = (current.metadata or {}).get("realtime_definition") if current is not None else None
         if (
             current is not None
             and current.description == bound.description
             and current.parameters == bound.parameters
+            and isinstance(current_rt, ToolDefinition)
+            and current_rt.description == realtime_def.description
+            and current_rt.parameters == realtime_def.parameters
         ):
             return False
         self.tool_registry.register(bound, replace=True)
@@ -839,11 +1029,15 @@ class ToolCallingMixin:
         current = str(getattr(self, "current_speech_id", "") or "")
         return origin_turn_id not in self._toolkit_turn_lineage(current)
 
-    def _toolkit_result_expires(self, call) -> bool:
+    def _toolkit_result_expires(self, call, *, include_offline_only: bool | None = None) -> bool:
         from main_logic.toolkit import registry as toolkit_registry
 
+        if include_offline_only is None:
+            include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
         _component, action, _params = toolkit_registry.resolve_call(
-            toolkit_registry.clean_arguments(call.arguments), self,
+            toolkit_registry.clean_arguments(call.arguments),
+            self,
+            include_offline_only=include_offline_only,
         )
         return bool(action is not None and action.expires_with_reply)
 
@@ -862,7 +1056,17 @@ class ToolCallingMixin:
             outcome = await action.handler(self, params, is_stale)
         except Exception as e:
             logger.warning("[%s] toolkit %s failed: %s", self.lanlan_name, choice, type(e).__name__)
-            outcome = toolkit_registry.ActionOutcome("unavailable")
+            if choice.startswith("screen."):
+                from main_logic.screen_inspection import failure
+
+                failed = failure(self, "capture_failed")
+                outcome = toolkit_registry.ActionOutcome(
+                    status="capture_failed",
+                    output=failed["output"],
+                    is_error=True,
+                )
+            else:
+                outcome = toolkit_registry.ActionOutcome("unavailable")
         # Read by the builtin post-turn check of the call's own turn.
         record(choice, outcome.status)
         if not is_stale() and action.acts and outcome.definitive:
@@ -891,7 +1095,28 @@ class ToolCallingMixin:
         # on every way out, so a refused or invalid call still counts as called.
         entry = _toolkit_call_outcome_entry.get()
 
+        args = toolkit_registry.clean_arguments(arguments)
+        ctx_offline_only = _toolkit_include_offline_only.get()
+        include_offline_only = (
+            ctx_offline_only
+            if ctx_offline_only is not None
+            else not isinstance(getattr(self, "session", None), OmniRealtimeClient)
+        )
+        component, action, params = toolkit_registry.resolve_call(
+            args, self, include_offline_only=include_offline_only,
+        )
+        origin_turn_id = self._toolkit_call_turn_id()
+
+        def _is_stale() -> bool:
+            return self._toolkit_call_is_stale(origin_turn_id)
+
+        counts_component = component is None or component.counts_for_turn_check
+
         def _record(choice: str, status: str) -> None:
+            if not counts_component:
+                if entry is not None:
+                    entry[:] = [choice, NOT_COUNTED]
+                return
             if entry is not None:
                 entry[:] = [choice, status]
             elif not _is_stale():
@@ -899,24 +1124,23 @@ class ToolCallingMixin:
                 if isinstance(outcomes, list):
                     outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
 
-        args = toolkit_registry.clean_arguments(arguments)
-        component, action, params = toolkit_registry.resolve_call(args, self)
-        origin_turn_id = self._toolkit_call_turn_id()
-
-        def _is_stale() -> bool:
-            return self._toolkit_call_is_stale(origin_turn_id)
-
         owner = _toolkit_call_arrival_owner.get()
         if action is None:
             # Malformed, but a call of the user's turn only if its turn could
             # use the toolkit at all (as a refused call, _run_toolkit_action).
             counts = self._toolkit_call_is_user_turn(origin_turn_id, owner=owner)
             _record(TOOLKIT_TOOL_NAME, "invalid_request" if counts else NOT_COUNTED)
+            if component is not None and component.name == "screen":
+                from main_logic.screen_inspection import failure
+
+                return failure(self, "invalid_request")
             return {
                 "status": "invalid_request",
                 "note": toolkit_result_note(
                     "invalid_request", language,
-                    actions=toolkit_registry.valid_combinations(self),
+                    actions=toolkit_registry.valid_combinations(
+                        self, include_offline_only=include_offline_only,
+                    ),
                 ),
             }
         choice = f"{component.name}.{action.name}"
@@ -933,11 +1157,21 @@ class ToolCallingMixin:
             async with lock:
                 outcome = await self._run_toolkit_action(action, params, origin_turn_id, _is_stale, _record, choice)
         if outcome is None:
+            if component.name == "screen":
+                from main_logic.screen_inspection import failure
+
+                return failure(self, "superseded" if _is_stale() else "not_user_turn")
             return {"status": "not_user_turn", "note": toolkit_result_note("not_user_turn", language)}
         logger.info(
             "[%s] toolkit %s.%s -> %s",
             self.lanlan_name, component.name, action.name, outcome.status,
         )
+        if outcome.images or outcome.is_error:
+            return {
+                "output": outcome.output if outcome.output is not None else {"status": outcome.status},
+                "images": outcome.images,
+                "is_error": outcome.is_error,
+            }
         if outcome.output is not None:
             return outcome.output
         output = {"status": outcome.status}
