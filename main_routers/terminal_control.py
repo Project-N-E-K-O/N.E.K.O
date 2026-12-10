@@ -1423,6 +1423,14 @@ async def _end_old_voice_session(roster: _Roster, manager: Any, *, wait_for_repl
         if not _voice_session_active(manager):
             return "ok"
         voice_session = current
+    if roster.holder is not None:
+        # A game, theater or visit may have started during the waits: control
+        # stays with the controller, so its voice session is left running.
+        # One that left meanwhile is taken over, as in _switch.
+        reason = _backend_busy_reason(roster)
+        if reason is not None:
+            _deny_all(roster, reason)
+            return "abandoned"
     try:
         manager.active_session_is_idle = False
         task = manager.request_end_session(expected_session=voice_session)
