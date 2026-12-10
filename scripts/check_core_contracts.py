@@ -121,6 +121,14 @@ VOICE_IDENTITY_LAYERING
     runtimes, or persistence/cryptography libraries. Trusted outer layers may
     consume these provider-neutral contracts without reversing that direction.
 
+REALTIME_LAYERING
+    ``main_logic/core`` stays decoupled from concrete Realtime transport
+    internals: it queries neutral public capability/guard methods on
+    ``OmniRealtimeClient`` instead of reading private provider or transport
+    attributes (``_is_gemini``, ``_realtime_dialect``, ``_is_free_proxy``,
+    ``_is_free_provider``, ``_supports_native_image``,
+    ``_visual_delivery_mode``, ``_response_arbiter``).
+
 Every violation prints as ``path:line:col  CODE  message``. Exit 1 on any
 violation, 0 otherwise, 2 when the expected layout itself is missing (this
 gate hard-fails rather than silently skipping when paths move — see the
@@ -2419,6 +2427,61 @@ def check_voice_identity_contracts(root: Path) -> list[Violation]:
     return violations
 
 
+_REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS = frozenset(
+    {
+        "_is_gemini",
+        "_realtime_dialect",
+        "_is_free_proxy",
+        "_is_free_provider",
+        "_supports_native_image",
+        "_visual_delivery_mode",
+        "_response_arbiter",
+    }
+)
+_REFLECTIVE_ATTR_BUILTINS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
+
+
+def check_realtime_layering(core_dir: Path) -> list[Violation]:
+    """Ensure ``main_logic/core`` does not reach into private Realtime provider/transport attributes."""
+    violations: list[Violation] = []
+    for path in sorted(core_dir.glob("*.py")):
+        tree = parse(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in _REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS:
+                violations.append(
+                    Violation(
+                        path,
+                        node.lineno,
+                        node.col_offset,
+                        "REALTIME_LAYERING",
+                        f"main_logic/core must not access private realtime attribute '{node.attr}' — "
+                        "expose a neutral capability or guard method on OmniRealtimeClient instead",
+                    )
+                )
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                fname = fn.id if isinstance(fn, ast.Name) else ""
+                if fname not in _REFLECTIVE_ATTR_BUILTINS or len(node.args) < 2:
+                    continue
+                attr_arg = node.args[1]
+                if (
+                    isinstance(attr_arg, ast.Constant)
+                    and isinstance(attr_arg.value, str)
+                    and attr_arg.value in _REALTIME_FORBIDDEN_CORE_PRIVATE_ATTRS
+                ):
+                    violations.append(
+                        Violation(
+                            path,
+                            node.lineno,
+                            node.col_offset,
+                            "REALTIME_LAYERING",
+                            f"main_logic/core must not probe private realtime attribute '{attr_arg.value}' via {fname}() — "
+                            "expose a neutral capability or guard method on OmniRealtimeClient instead",
+                        )
+                    )
+    return violations
+
+
 def run(root: Path) -> list[Violation]:
     core_dir = root / "main_logic" / "core"
     tests_dir = root / "tests"
@@ -2433,6 +2496,7 @@ def run(root: Path) -> list[Violation]:
 
     violations: list[Violation] = []
     violations.extend(check_voice_identity_contracts(root))
+    violations.extend(check_realtime_layering(core_dir))
     violations.extend(check_fail_closed_chokepoint(core_dir))
     violations.extend(check_session_lock_atomicity(core_dir, manager_path))
     init_tree = parse(init_path)
