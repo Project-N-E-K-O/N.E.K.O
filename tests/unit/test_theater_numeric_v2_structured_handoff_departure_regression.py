@@ -17,7 +17,6 @@ from services.theater import (
 from services.theater.numeric_v2_runtime import (
     NumericV2Engine,
     NumericV2Runtime,
-    NumericV2RuntimeError,
     TurnRequestV2,
 )
 from services.theater.numeric_v2_store import NumericV2StoreError
@@ -1016,12 +1015,13 @@ async def test_combined_performance_turn_departure_triggers_departure_repair(tmp
             return {"performance": "（点头）既然你已经出去了，我们直接进下一幕。", "suggested_inputs": []}
         return {"performance": "（叫住你）这边的事还没做完，我们还在房间里呢。", "suggested_inputs": []}
 
-    async def fake_contract(self, **kwargs):
+    async def fake_contract(self, **kwargs) -> tuple[str, ...]:
         contract_pass["count"] += 1
         assert kwargs.get("departure_attempt_observed") is True
+        problems: list[str] = []
         if contract_pass["count"] == 1:
-            return ("越界推进到下一幕",)
-        return ()
+            problems.append("越界推进到下一幕")
+        return tuple(problems)
 
     monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
     monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
@@ -1356,6 +1356,19 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
             through_revision=committed.session.revision,
         )
 
+    # 7d. Tamper player_action_projection.future_references to None on performance_history -> mismatch!
+    tampered_future = deepcopy(baseline)
+    tampered_future["session"]["performance_history"][-1]["player_action_projection"]["future_references"] = None
+    path.write_text(json.dumps(tampered_future, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.fork_session_for_test(
+            "v2-departure-integrity",
+            session_id="v2-departure-fork-bad-future",
+            through_revision=committed.session.revision,
+        )
+
     # 8. Restore clean baseline -> restore and fork both succeed cleanly.
     path.write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
     restored = await runtime.restore_session("v2-departure-integrity")
@@ -1637,14 +1650,15 @@ async def test_full_review_mode_enforces_blocked_handoff_audit_and_pauses_instea
             return {"performance": "（指向木架）放高处就好。", "suggested_inputs": [], "fact_candidates": []}
         return {"performance": "保管员接过剑匣并放进柜里。", "suggested_inputs": [], "fact_candidates": []}
 
-    async def fake_contract_b(self, **kwargs):
+    async def fake_contract_b(self, **kwargs) -> tuple[str, ...]:
         text = str(kwargs["actor_performance"].get("performance") or "")
         contract_b_texts.append(text)
+        problems: list[str] = []
         if "接过剑匣" in text:
             if kwargs.get("diagnostics") is not None:
                 kwargs["diagnostics"]["player_handoff_unverified"] = True
-            return ("玩家尚未亲自递交受保护物品（剑匣）",)
-        return ()
+            problems.append("玩家尚未亲自递交受保护物品（剑匣）")
+        return tuple(problems)
 
     async def fake_review_b(self, **kwargs):
         return ev.NumericV2TransitionOfferReview(

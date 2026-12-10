@@ -176,15 +176,16 @@ async def test_authored_handoff_requires_player_action_before_body_and_fact_comm
                 "suggested_inputs": [], "fact_candidates": ([{"key": key, "value": True, "evidence_quote": receipt}]
                                                             if case != "reject" else [])}
 
-    async def verify_contract(self, **kwargs):
+    async def verify_contract(self, **kwargs) -> tuple[str, ...]:
         blocked = kwargs.get("blocked_player_handoffs") or {}
         candidate = kwargs.get("actor_performance") or {}
+        problems: list[str] = []
         if blocked and receipt in str(candidate.get("scene_narration") or ""):
             diag = kwargs.get("diagnostics")
             if isinstance(diag, dict):
                 diag["player_handoff_unverified"] = True
-            return ("玩家尚未亲自递交受保护物品（剑匣/木匣）",)
-        return ()
+            problems.append("玩家尚未亲自递交受保护物品（剑匣/木匣）")
+        return tuple(problems)
 
     monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
     monkeypatch.setattr(workflow, "aload_theater_module_options", options.aload_theater_module_options)

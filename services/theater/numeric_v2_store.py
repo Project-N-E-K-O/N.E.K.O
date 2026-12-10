@@ -68,7 +68,8 @@ def _v2_departure_projection_view(projection: Any) -> dict[str, Any] | None:
     if type(left_scene) is not bool or type(departure_pending) is not bool:
         return None
     actions = projection.get("confirmed_actions")
-    if not isinstance(actions, list):
+    future_references = projection.get("future_references")
+    if not isinstance(actions, list) or not isinstance(future_references, list):
         return None
     departure_actions: list[dict[str, Any]] = []
     for row in actions:
