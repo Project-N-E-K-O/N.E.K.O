@@ -110,6 +110,14 @@ function declarations(file) {
       else if (ch === quote) quote = '';
       continue;
     }
+    // 引号外面的转义（选择器里的 .icon\"mark）：反斜杠连同后面那个字一起收下，那个引号不开字符串
+    if (ch === '\\' && i + 1 < text.length) {
+      if (!buffer.trim()) startLine = line;
+      buffer += ch + text[i + 1];
+      if (text[i + 1] === '\n') line += 1;
+      i += 1;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       if (!buffer.trim()) startLine = line;
       quote = ch;
@@ -198,7 +206,9 @@ function lintScrollbars() {
       let what = '';
       // 只看选择器：属性值里写着同样的字（content: "::-webkit-scrollbar"）不算
       if (decl.selector) {
-        if (!text.startsWith('@') && /::-webkit-scrollbar/i.test(text)) what = '选择器里有 ::-webkit-scrollbar';
+        // 选择器里的字符串（[data-label="::-webkit-scrollbar"]）只是字，先去掉再认
+        const bare = text.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+        if (!bare.startsWith('@') && /::-webkit-scrollbar/i.test(bare)) what = '选择器里有 ::-webkit-scrollbar';
       } else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
       else if (/^scrollbar-gutter\s*:/i.test(text)) what = 'scrollbar-gutter';
       else {

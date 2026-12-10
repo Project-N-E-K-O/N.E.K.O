@@ -503,12 +503,22 @@ def test_only_ancestors_that_really_clip_a_fixed_scroller_cut_its_thumb(spage: P
     assert free["clip"] == ""
     # A transformed parent is its containing block and does clip it: the thumb is cut at the
     # parent's bottom edge, like the content.
-    _install(spage, FIXED_IN_SMALL_PARENT % "transform:translateX(0);width:400px;height:160px")
+    def bottom_cut(state: dict) -> bool:
+        return state["on"] is True and state["clip"].startswith("inset(0px 0px ") and not state["clip"].startswith("inset(0px 0px 0px")
+
+    for transform in ["transform:translateX(0)", "translate:0px"]:   # the standalone property counts too
+        _install(spage, FIXED_IN_SMALL_PARENT % f"{transform};width:400px;height:160px")
+        spage.mouse.move(150, 150)
+        spage.wait_for_timeout(FADE_MS)
+        assert bottom_cut(spage.evaluate(read)), transform
+    # The same page, the parent only becomes the containing block later: the cut follows.
+    _install(spage, FIXED_IN_SMALL_PARENT % "width:400px;height:160px")
     spage.mouse.move(150, 150)
     spage.wait_for_timeout(FADE_MS)
-    cut = spage.evaluate(read)
-    assert cut["on"] is True
-    assert cut["clip"].startswith("inset(0px 0px ") and not cut["clip"].startswith("inset(0px 0px 0px")
+    assert spage.evaluate(read)["clip"] == ""
+    spage.evaluate("document.getElementById('parent').style.transform = 'translateX(0)'; NekoUI.updateScrollbars()")
+    spage.wait_for_timeout(300)
+    assert bottom_cut(spage.evaluate(read))
 
 
 @pytest.mark.frontend

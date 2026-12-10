@@ -1454,7 +1454,9 @@
     // 只顺着包含块那条链找：position: fixed 的只被能当它包含块的祖先（带 transform、filter 之类）裁，
     // absolute 的跳过中间没定位的祖先；普通的祖先管不到它们，算进来会把滚动条整条裁没
     function floatbarHoldsFixed(style) {
-        return style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none'
+        const set = (value) => !!value && value !== 'none';   // 单独写的 translate / rotate / scale 和 transform 一样算
+        return set(style.transform) || set(style.translate) || set(style.rotate) || set(style.scale)
+            || style.perspective !== 'none' || style.filter !== 'none'
             || (!!style.backdropFilter && style.backdropFilter !== 'none')
             || /paint|layout|strict|content/.test(style.contain || '')
             || /transform|perspective|filter/.test(style.willChange || '');
@@ -1567,18 +1569,17 @@
     function floatbarMeasure(bar) {
         const target = bar.drag || bar.active || bar.hover;
         if (!target || !target.isConnected || !floatbarCanScroll(target, bar.axis)) return null;
-        if (bar.target !== target || !bar.meta) {
-            const host = floatbarHost(target);
-            const style = getComputedStyle(target);
-            bar.meta = {
-                host,
-                z: floatbarLayer(target, host),
-                clippers: floatbarClippers(target),
-                grip: target.tagName === 'TEXTAREA' && style.resize !== 'none'
-            };
-        }
-        // 颜色取它所在的那块玻璃上的：导航栏、内容区的「字的第二档」不一样。每次都重读：在设置里换了日夜，滚动条跟着换
+        // 挂在哪一层、压过谁、被谁裁，每次量都重算：祖先的定位、变换随时会变（面板进场、页面切换），
+        // 只在换了目标时算一次的话，裁切和层叠会停在旧的样子上。祖先链很短、样式都是现成的，一帧算一次不费事
         const style = getComputedStyle(target);
+        const host = floatbarHost(target);
+        bar.meta = {
+            host,
+            z: floatbarLayer(target, host),
+            clippers: floatbarClippers(target),
+            grip: target.tagName === 'TEXTAREA' && style.resize !== 'none'
+        };
+        // 颜色取它所在的那块玻璃上的：导航栏、内容区的「字的第二档」不一样。每次都重读：在设置里换了日夜，滚动条跟着换
         const ink = style.getPropertyValue('--nk-ink-2').trim();
         const hot = (style.getPropertyValue('--nk-hover-ink') || style.getPropertyValue('--nk-primary')).trim();
         const y = bar.axis === 'y';
