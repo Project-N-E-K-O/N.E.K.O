@@ -213,15 +213,28 @@
     root.setAttribute('data-neko-visit-cat-world', '');
 
     var header = makeElement('header', 'neko-visit-cat-header');
-    var titleGroup = makeElement('div', 'neko-visit-cat-title-group');
-    titleGroup.appendChild(makeElement('strong', 'neko-visit-cat-title', t('visit.catScene.title', '猫猫串门')));
-    scene.status = makeElement('span', 'neko-visit-cat-status', t('visit.catScene.active', '正在串门'));
-    titleGroup.appendChild(scene.status);
-    scene.returnButton = makeElement('button', 'neko-visit-cat-return', t('visit.catScene.returnModel', '返回模型'));
+    var meta = makeElement('div', 'neko-visit-cat-meta');
+    var statusDot = makeElement('span', 'neko-visit-cat-dot');
+    statusDot.setAttribute('aria-hidden', 'true');
+    var titleEl = makeElement('strong', 'neko-visit-cat-title nk-capbox', t('visit.catScene.title', '猫猫串门'));
+    var sepEl = makeElement('span', 'neko-visit-cat-sep');
+    sepEl.setAttribute('aria-hidden', 'true');
+    scene.status = makeElement('span', 'neko-visit-cat-status nk-capbox', t('visit.catScene.active', '正在串门'));
+    meta.appendChild(statusDot);
+    meta.appendChild(titleEl);
+    meta.appendChild(sepEl);
+    meta.appendChild(scene.status);
+
+    scene.returnButton = makeElement('button', 'neko-visit-cat-return nk-btn nk-btn--secondary nk-btn--sm');
     scene.returnButton.type = 'button';
     scene.returnButton.setAttribute('data-visit-cat-return', '');
+    var returnIcon = makeElement('span', 'neko-visit-cat-return-icon');
+    returnIcon.setAttribute('aria-hidden', 'true');
+    var returnLabel = makeElement('span', '', t('visit.catScene.returnModel', '返回模型'));
+    scene.returnButton.appendChild(returnIcon);
+    scene.returnButton.appendChild(returnLabel);
     scene.returnButton.addEventListener('click', function () { requestModelReturn(); });
-    header.appendChild(titleGroup);
+    header.appendChild(meta);
     header.appendChild(scene.returnButton);
 
     var cats = makeElement('div', 'neko-visit-cat-world-layer');
@@ -232,7 +245,7 @@
     cats.appendChild(peerCard.card);
     cats.appendChild(peerCard.label);
 
-    var toolbar = makeElement('div', 'neko-visit-cat-toolbar');
+    var toolbar = makeElement('div', 'neko-visit-cat-toolbar nk nk-glass--sky nk-shell-enter nk-surface-enter');
     toolbar.setAttribute('data-neko-visit-cat-input', 'dock');
     toolbar.appendChild(header);
     root.appendChild(cats);

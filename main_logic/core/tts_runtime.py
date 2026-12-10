@@ -2367,7 +2367,6 @@ class TtsRuntimeMixin:
                 except Exception:
                     logger.warning("Failed to close stalled TTS audio transport", exc_info=True)
                 raise WebSocketDisconnect(code=1011) from None
-            self.sync_message_queue.put({"type": "binary", "data": tts_audio})
 
         writing = asyncio.create_task(write_frame())
         cancelled = False
@@ -2524,9 +2523,8 @@ class TtsRuntimeMixin:
 
         Best-effort by design: a dropped signal only costs the frontend its
         fast path (it still has its own give-up timer plus a watchdog), so any
-        failure is swallowed instead of propagating to the caller. Unlike
-        ``send_speech`` this is not mirrored to ``sync_message_queue``: no
-        monitor/viewer surface consumes audio.
+        failure is swallowed instead of propagating to the caller. It is not
+        mirrored to ``sync_message_queue``.
         """
         if not speech_id or not self._tts_output_is_current():
             # Ownerless signals would finalize the wrong frontend turn; prefer not sending.

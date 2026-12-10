@@ -89,7 +89,6 @@ bash docker/nginx/test-render.sh
 |---------|------|--------|
 | `NEKO_MAIN_SERVER_PORT` | 主服务器端口 | `48911` |
 | `NEKO_MEMORY_SERVER_PORT` | 记忆服务器端口 | `48912` |
-| `NEKO_MONITOR_SERVER_PORT` | 监控服务器端口 | `48913` |
 | `NEKO_TOOL_SERVER_PORT` | 工具服务器端口 | `48915` |
 
 ### 方式二：配置文件（高级用户）
@@ -465,7 +464,6 @@ NEKO_ASSIST_API=qwen        # 辅助 API: qwen|openai|glm|step|silicon
 ```bash
 NEKO_MAIN_SERVER_PORT=48911
 NEKO_MEMORY_SERVER_PORT=48912
-NEKO_MONITOR_SERVER_PORT=48913
 NEKO_TOOL_SERVER_PORT=48915
 ```
 

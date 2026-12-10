@@ -814,3 +814,70 @@ vm.runInContext({json.dumps(helper + loader)}, context);
     }}
 }})().catch(error=>{{console.error(error);process.exit(1);}});
 """)
+
+
+def test_emotion_manager_popups_use_compact_right_biased_features():
+    """Verify Live2D/VRM/MMD emotion popups open at 760x520 with right-biased placement."""
+    source = Path("static/js/model_manager/page-controller.js").read_text(encoding="utf-8")
+    start = source.index("function buildEmotionManagerWindowFeatures()")
+    end = source.index("// 返回主页/关闭按钮", start)
+    emotion_block = source[start:end]
+    helper_source = source[start:source.index("\n    // 情感配置按钮", start)]
+
+    assert emotion_block.count("buildEmotionManagerWindowFeatures()") == 3
+    assert "const width = 900;" not in emotion_block
+    assert "const height = 800;" not in emotion_block
+    assert "const height = 640;" not in emotion_block
+    assert "'/live2d_emotion_manager'" in emotion_block
+    assert "'/vrm_emotion_manager'" in emotion_block
+    assert "'/mmd_emotion_manager'" in emotion_block
+
+    run_model_manager_node(f"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const helperSrc = {json.dumps(helper_source)};
+
+function evalFeatures(screenObj) {{
+    const ctx = vm.createContext({{ window: {{ screen: screenObj }}, screen: screenObj }});
+    vm.runInContext(helperSrc, ctx);
+    const raw = vm.runInContext('buildEmotionManagerWindowFeatures()', ctx);
+    const parsed = Object.fromEntries(raw.split(',').map(part => part.split('=')));
+    return {{
+        raw,
+        width: Number(parsed.width),
+        height: Number(parsed.height),
+        left: Number(parsed.left),
+        top: Number(parsed.top),
+        resizable: parsed.resizable,
+        scrollbars: parsed.scrollbars,
+    }};
+}}
+
+const fhd = evalFeatures({{ availWidth: 1920, availHeight: 1040, width: 1920, height: 1080, availLeft: 0, availTop: 0 }});
+assert.equal(fhd.width, 760);
+assert.equal(fhd.height, 520);
+assert.equal(fhd.left, 1075);
+assert.equal(fhd.top, 260);
+assert.ok(fhd.left > (1920 - 760) / 2, 'popup must be right-biased on 1920px screen');
+assert.equal(fhd.resizable, 'yes');
+assert.equal(fhd.scrollbars, 'yes');
+
+const laptop = evalFeatures({{ availWidth: 1440, availHeight: 900, width: 1440, height: 900, availLeft: 0, availTop: 0 }});
+assert.equal(laptop.width, 760);
+assert.equal(laptop.height, 520);
+assert.equal(laptop.left, 656);
+assert.equal(laptop.top, 190);
+assert.ok(laptop.left + laptop.width <= 1440 - 24);
+
+const hd = evalFeatures({{ availWidth: 1280, availHeight: 800, width: 1280, height: 800, availLeft: 0, availTop: 0 }});
+assert.equal(hd.left, 496);
+assert.equal(hd.top, 140);
+
+const secondary = evalFeatures({{ availWidth: 1920, availHeight: 1080, width: 1920, height: 1080, availLeft: 1920, availTop: 0 }});
+assert.equal(secondary.left, 1920 + 1075);
+assert.equal(secondary.top, 280);
+
+const tiny = evalFeatures({{ availWidth: 720, availHeight: 500, width: 720, height: 500, availLeft: 0, availTop: 0 }});
+assert.equal(tiny.left, 0);
+assert.equal(tiny.top, 0);
+""")

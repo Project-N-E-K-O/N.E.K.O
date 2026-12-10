@@ -2428,8 +2428,8 @@ async def test_overflow_abort_prefix_lands_before_ingress_accepts_another_frame(
 
 async def test_voice_control_status_reaches_the_lease_holding_socket():
     # Codex P2. send_status targets the manager's CURRENT socket, and
-    # sync_message_queue feeds the monitor process on a separate port that no
-    # app window connects to -- there is no fan-out. So when a recorder is
+    # sync_message_queue feeds cross_server (memory ingest / turn checks)
+    # rather than app WebSocket connections -- there is no fan-out. So when a recorder is
     # superseded by a newer chat window, mic control-plane notices (lifecycle
     # BLOCKED, blocked-route notices, lease resync) reached only the window
     # holding no microphone, and the teardown never ran where the hardware was.

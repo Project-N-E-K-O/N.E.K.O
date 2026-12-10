@@ -3829,14 +3829,23 @@ class LifecycleMixin:
                     _lang, input_mode=self.input_mode,
                 ).format(name=self.lanlan_name, master=self.master_name)
                 # Passive read piggyback: this branch has no proactive extras,
-                # so passive content gets the whole budget. Non-Gemini uses unified
-                # skipped=True injection after if/else; Gemini merges it here into the branch's only
-                # skipped=True prime. Gemini has no instructions channel and every
-                # prime is a turn; two turns in one swap would be discarded in the wrong order by the global
-                # skip flag (Codex P1), so require one turn: skip-guard discards its response
-                # while content remains in context, preserving read semantics.
-                if (isinstance(self.pending_session, OmniRealtimeClient)
-                        and getattr(self.pending_session, "_is_gemini", False)):
+                # so passive content gets the whole budget. Sessions that support
+                # separate instructions-channel priming use the unified skipped=True
+                # injection after if/else; sessions where every prime opens a turn
+                # merge passive content into this branch's single skipped=True prime
+                # so the skip-guard discards its response while preserving context.
+                supports_separate_passive = getattr(
+                    self.pending_session, "supports_separate_passive_swap_prime", None
+                )
+                can_separate_passive = (
+                    bool(supports_separate_passive())
+                    if callable(supports_separate_passive)
+                    else True
+                )
+                if (
+                    isinstance(self.pending_session, OmniRealtimeClient)
+                    and not can_separate_passive
+                ):
                     _passive_sel, _ = (
                         self._select_passive_callbacks_for_swap_prime(
                             require_media_ready=False,
@@ -3885,23 +3894,33 @@ class LifecycleMixin:
                     await self._reset_preparation_state(clear_main_cache=True)
                     self.is_hot_swap_imminent = False
                     return
-                # Gemini merged piggyback succeeded: prime already contains the passive block; account for it now.
-                # The unified injection point skips _is_gemini, preventing duplicate delivery.
+                # Merged piggyback succeeded: prime already contains the passive block; account for it now.
+                # The unified injection point runs only for sessions supporting separate instructions priming.
                 if _passive_swap_text:
                     _prime_selected_passive_cbs = _passive_sel
 
-            # Unified passive-read piggyback injection point for non-Gemini; Gemini merges a single turn in the
-            # no-extras branch and never piggybacks with extras.
+            # Unified passive-read piggyback injection point for sessions supporting separate
+            # instructions-channel priming; turn-based prime sessions merge a single turn in the
+            # no-extras branch and never piggyback with extras.
             # Select after awaiting main prime: updated same-key cues enqueued during prime
             # retract old queued entries, so selecting now avoids injecting an expired
             # snapshot into the new session (Codex P2). Only this injection's own await
-            # remains, matching extras' accepted residual window. Non-Gemini skipped=True
-            # uses session instructions (Qwen too), creating no
-            # turn and staying physically separate from announcement prime. Once provider invocation begins, errors cannot
-            # prove whether remote writes occurred; abandon and close this pending session,
-            # never promote while retaining cues for future retry and duplicate delivery.
-            if (isinstance(self.pending_session, OmniRealtimeClient)
-                    and not getattr(self.pending_session, "_is_gemini", False)):
+            # remains, matching extras' accepted residual window. Instructions-channel skipped=True
+            # creates no turn and stays physically separate from announcement prime. Once provider
+            # invocation begins, errors cannot prove whether remote writes occurred; abandon and
+            # close this pending session, never promote while retaining cues for future retry.
+            supports_separate_passive = getattr(
+                self.pending_session, "supports_separate_passive_swap_prime", None
+            )
+            can_separate_passive = (
+                bool(supports_separate_passive())
+                if callable(supports_separate_passive)
+                else True
+            )
+            if (
+                isinstance(self.pending_session, OmniRealtimeClient)
+                and can_separate_passive
+            ):
                 _passive_sel, _ = (
                     self._select_passive_callbacks_for_swap_prime(
                         extras_selected=_extras_for_budget,

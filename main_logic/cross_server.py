@@ -15,8 +15,7 @@
 """
 This module forwards lanlan's messages to all related servers, including:
 1. Bullet Server: listens to real-time content and interacts with live-stream chat (danmaku).
-2. Monitor Server: forwards real-time content to all secondary terminals. Secondary terminals play exactly the same content as the primary terminal but are non-interactive. Only one primary terminal can interact at a time.
-3. Memory Server: summarizes and analyzes conversation history and converts it into persistent memory.
+2. Memory Server: summarizes and analyzes conversation history and converts it into persistent memory.
 Note that the cross server is a one-way forwarder and never sends anything back to the main process. If a backchannel is needed, a dedicated bidirectional connection still has to be established.
 """
 
@@ -31,8 +30,6 @@ import time
 import pickle
 import aiohttp
 from config import (
-    MONITOR_SYNC_URL,
-    MONITOR_TOKEN,
     MEMORY_SERVER_PORT,
     COMMENTER_SERVER_PORT,
     AVATAR_INTERACTION_DEDUPE_WINDOW_MS,
@@ -868,12 +865,11 @@ async def _slot_maintainer(
     *,
     backoff_min: float = 0.25,
     backoff_max: float = 1.5,
-    auth_retry: float = 30.0,
 ) -> None:
     """Per-slot reconnect loop, event-driven + exponential backoff.
 
-    The monitor is an optional add-on; when absent, this task silently retries at the
-    backoff_max cadence and the main sync loop is completely unaware.
+    Optional downstream sockets silently retry at the backoff_max cadence when
+    absent, and the main sync loop is completely unaware.
 
     Cycle guarantee: each attempt = ``wait_for(ws_connect, timeout=backoff)``, so the
     cycle duration is clamped by backoff on both sides —
@@ -884,7 +880,6 @@ async def _slot_maintainer(
     failure can take ~4s (TCP SYN timeout); without wait_for this guarantee would break.
     """
     backoff = backoff_min
-    auth_warned = False
     while True:
         await slot.dead_event.wait()
 
@@ -912,16 +907,6 @@ async def _slot_maintainer(
             # Reap failed sessions in the background immediately to prevent lingering.
             asyncio.create_task(_safe_close(new_session))
             slot.session = None
-            if isinstance(e, aiohttp.WSServerHandshakeError) and e.status in (401, 403):
-                # Token mismatch cannot recover through fast retries; notify once and slow retries rather than flooding Monitor every 1.5 s.
-                if not auth_warned:
-                    logger.warning(
-                        f"[{slot.lanlan_name}] {slot.name} Monitor 拒绝认证 (HTTP {e.status})，"
-                        f"请检查主服务与 Monitor 的 NEKO_MONITOR_TOKEN 是否一致；{auth_retry:.0f}s 后重试"
-                    )
-                    auth_warned = True
-                await asyncio.sleep(auth_retry)
-                continue
             logger.debug(
                 f"[{slot.lanlan_name}] {slot.name} ws_connect 失败: "
                 f"{type(e).__name__}: {e} (backoff {backoff:.2f}s)"
@@ -937,28 +922,12 @@ async def _slot_maintainer(
         # Ordering matters: install ws and clear dead_event before creating its reader;
         # otherwise reader mark_dead may occur before clear(), which erases the signal.
         slot.ws = new_ws
-        auth_warned = False
         slot.dead_event.clear()
         slot.reader = asyncio.create_task(
             _slot_reader(slot, new_ws),
             name=f"WSReader-{slot.name}-{slot.lanlan_name}",
         )
         backoff = backoff_min
-
-
-async def _try_send_json(slot: _WSSlot | None, payload: dict) -> bool:
-    """Fail-soft send. Returns False when the slot is missing / ws is dead / send raises; never propagates upward."""
-    if slot is None:
-        return False
-    ws = slot.ws
-    if ws is None:
-        return False
-    try:
-        await ws.send_json(payload)
-        return True
-    except Exception:
-        _mark_dead(slot)
-        return False
 
 
 async def _try_send_bytes(slot: _WSSlot | None, payload: bytes) -> bool:
@@ -1120,12 +1089,10 @@ MEMORY_LANE_BACKLOG_WARN = 50
 async def run_sync_connector(
     message_queue: asyncio.Queue,
     lanlan_name,
-    sync_server_url=MONITOR_SYNC_URL,
     config=None,
     status_callback=None,
     user_language_provider=None,
     render_language_provider=None,
-    monitor_auth_token: str | None = MONITOR_TOKEN or None,
     tool_names_provider=None,
     agent_enabled_provider=None,
     conversation_id_provider=None,
@@ -1133,13 +1100,14 @@ async def run_sync_connector(
     """Async-native sync connector, running on the caller's main event loop.
 
     Architecture:
-    - Main loop: blocks on ``await message_queue.get()`` for messages, then pushes data
-      into the ws via ``_try_send_*``; fail-soft skips when the ws is dead/missing.
-      **The main loop never calls ws_connect / session.close / ws.close**, so a monitor
-      that hasn't started or is disconnected never blocks other await paths like memory.
-    - One :func:`_slot_maintainer` background task per ws: woken by ``dead_event`` +
-      exponential-backoff reconnect (0.25s → capped at 2s). Retries silently on failure
-      without disturbing the main loop.
+    - Main loop: blocks on ``await message_queue.get()`` for messages, updates
+      in-memory conversation history, dispatches memory writes / turn checks,
+      and forwards optional bullet-server snapshots via ``_try_send_bytes``.
+      **The main loop never calls ws_connect / session.close / ws.close**, so
+      an absent or disconnected external endpoint never blocks memory writes.
+    - One :func:`_slot_maintainer` background task per enabled optional ws:
+      woken by ``dead_event`` + exponential-backoff reconnect (0.25s → capped
+      at 1.5s). Retries silently on failure without disturbing the main loop.
     - One :func:`_slot_reader` background task per live ws: detects server close →
       ``_mark_dead`` → wakes the maintainer.
     - The application-level heartbeat has been removed: aiohttp's underlying
@@ -1153,15 +1121,12 @@ async def run_sync_connector(
         user_language_provider: optional callable returning the live session locale.
         render_language_provider: optional callable returning the current renderer
             locale when the session has no explicit language preference.
-        monitor_auth_token: Monitor bearer token, defaulting to the configured
-            ``MONITOR_TOKEN``. When set it is sent as an Authorization header on
-            Monitor sync WebSocket connections.
         tool_names_provider: optional callable returning the session's registered
             tool names, used to cut tool calls a reply spoke as text
             (``normalize_assistant_text``) before it is stored.
     """
     chat_history: list = []
-    default_config = {'bullet': True, 'monitor': True}
+    default_config = {'bullet': True}
     if config is None:
         config = {}
     config = default_config | config
@@ -1341,27 +1306,7 @@ async def run_sync_connector(
     shutdown_event = _NeverShutdown()
 
     # WS slots: disabled config endpoints create no maintainer and cost nothing.
-    sync_slot: _WSSlot | None = None
-    binary_slot: _WSSlot | None = None
     bullet_slot: _WSSlot | None = None
-    if config['monitor']:
-        monitor_ws_kwargs = {'heartbeat': 10}
-        if monitor_auth_token:
-            monitor_ws_kwargs['headers'] = {
-                'Authorization': f'Bearer {monitor_auth_token}',
-            }
-        sync_slot = _WSSlot(
-            'sync',
-            f"{sync_server_url}/sync/{lanlan_name}",
-            lanlan_name,
-            ws_kwargs=monitor_ws_kwargs,
-        )
-        binary_slot = _WSSlot(
-            'binary',
-            f"{sync_server_url}/sync_binary/{lanlan_name}",
-            lanlan_name,
-            ws_kwargs=monitor_ws_kwargs.copy(),
-        )
     if config['bullet']:
         bullet_slot = _WSSlot(
             'bullet',
@@ -1369,7 +1314,7 @@ async def run_sync_connector(
             lanlan_name,
             ws_kwargs={'ssl': ssl._create_unverified_context()},
         )
-    slots: list[_WSSlot] = [s for s in (sync_slot, binary_slot, bullet_slot) if s is not None]
+    slots: list[_WSSlot] = [s for s in (bullet_slot,) if s is not None]
     for s in slots:
         s.maintainer = asyncio.create_task(
             _slot_maintainer(s),
@@ -1621,9 +1566,6 @@ async def run_sync_connector(
             if message is not None:
                 try:
                     if message["type"] == "json":
-                        # Forward to monitor if enabled, failing softly by skipping absent monitors.
-                        await _try_send_json(sync_slot, message["data"])
-
                         # Only treat assistant turn when it's a gemini_response
                         if message["data"].get("type") == "gemini_response":
                             if is_mirror_assistant_message(message["data"]):
@@ -1680,9 +1622,6 @@ async def run_sync_connector(
                             except Exception:
                                 pass
 
-                    elif message["type"] == "binary":
-                        await _try_send_bytes(binary_slot, message["data"])
-
                     elif message["type"] == "user":  # Prepare transcription.
                         data = message["data"].get("data")
                         input_type = message["data"].get("input_type")
@@ -1707,36 +1646,28 @@ async def run_sync_connector(
                                     user_input_playing_game = incoming_game
                             if user_input_cache == '':
                                 user_input_proof = message['data'].get('chat_original_source')
-                                await _try_send_json(sync_slot, {'type': 'user_activity'})  # Interrupt frontend audio playback.
                             user_input_cache += data
-                            # Send user transcripts to monitor for secondary-terminal display.
-                            if data:
-                                await _try_send_json(sync_slot, {'type': 'user_transcript', 'text': data})
                         elif input_type in MIRROR_USER_INPUT_TYPES:
                             # Mirror channel user inputs (e.g. text/voice that
                             # was hijacked into an external controller) are
-                            # logged for monitor display but **never** flushed
-                            # into chat_history as a UserMessage — the chat
-                            # LLM did not "hear" them; they belong to the
-                            # external controller's transcript log.
-                            if data:
-                                await _try_send_json(sync_slot, {'type': 'user_transcript', 'text': data})
-                            await _try_send_json(sync_slot, {'type': 'user_activity'})
+                            # intentionally **never** flushed into chat_history
+                            # as a UserMessage — the chat LLM did not "hear"
+                            # them; they belong to the external controller's
+                            # transcript log.
+                            pass
                         elif input_type in _USER_IMAGE_INPUT_TYPES:
                             if input_type in {"screen", "camera"}:
                                 last_screen = data
                                 # Marks the lines said soon after it, not every
                                 # later line until a reply happens to start.
                                 user_input_live_frame_at = time.monotonic()
-                            appended_image = _append_pending_user_image(
+                            _append_pending_user_image(
                                 pending_user_images,
                                 data,
                                 message["data"].get("request_id") or "",
                                 input_type,
                                 source=message["data"].get("source"),
                             )
-                            if not appended_image and message["data"].get("has_image"):
-                                await _try_send_json(sync_slot, {'type': 'user_activity'})
 
                     elif message["type"] == "system":
                         try:
@@ -1855,7 +1786,6 @@ async def run_sync_connector(
                                         current_turn = 'user'
                                         current_turn_start_index = len(chat_history)
                                         had_user_input_this_turn = False
-                                    await _try_send_json(sync_slot, {'type': 'turn end'})
                                     logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", lanlan_name)
                                     continue
                                 # Snapshot write generation and conversation_id BEFORE awaiting original_output.finish()
@@ -1906,7 +1836,6 @@ async def run_sync_connector(
                                 # For proactive turns without user input, merge unsynced consecutive assistant messages without /cache writes.
                                 if not had_user_input_this_turn and not is_avatar_interaction_turn:
                                     merge_unsynced_tail_assistants(chat_history, last_synced_index)
-                                await _try_send_json(sync_slot, {'type': 'turn end'})
                                 if is_avatar_interaction_turn:
                                     # Avatar tool turns are handled in an isolated
                                     # memory path so they never leak into analyzer
