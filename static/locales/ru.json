@@ -1616,6 +1616,7 @@
             "cheaperinference": "Cheaper Inference (шлюз моделей)",
             "martllm": "MartLLM (шлюз моделей)",
             "worldrouter": "WorldRouter (мультимодельный шлюз)",
+            "nodecode": "Nodecode (Cyber v1)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
@@ -1706,6 +1707,7 @@
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Бесплатная версия не требует API Key",

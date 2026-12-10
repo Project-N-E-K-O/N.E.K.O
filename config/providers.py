@@ -306,6 +306,13 @@ MODELS_EXTRA_BODY_MAP: dict[str, dict] = {
     # OpenRouter reasoning dialect; measured 2026-11-11 (PR #3664): effort none gave 0
     # reasoning tokens, while thinking:{type:disabled} was ignored.
     "StandardCompute": EXTRA_BODY_OPENROUTER,
+    # Nodecode Cyber v1 (api.nodecode.ai/v1). Observed (2026-12-10): thinks by default
+    # (18-90 reasoning tokens on short arithmetic/logic prompts), drops to 0 reasoning
+    # tokens with top-level reasoning_effort=none (thinking:{type:disabled} and nested
+    # reasoning:{effort:none} are ignored), enables Focus thinking with
+    # reasoning_effort=low, supports image_url vision inputs, and enforces
+    # max_completion_tokens.
+    "nodecode-cyber-v1": EXTRA_BODY_OPENAI_NATIVE,
 }
 
 

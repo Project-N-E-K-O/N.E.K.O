@@ -1616,6 +1616,7 @@
             "cheaperinference": "Cheaper Inference (pasarela de modelos)",
             "martllm": "MartLLM (pasarela de modelos)",
             "worldrouter": "WorldRouter (pasarela multimodelo)",
+            "nodecode": "Nodecode (Cyber v1)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (autoalojado)"
         },
@@ -1706,6 +1707,7 @@
             "cheaperinference": "Cheaper Inference (pasarela de modelos)",
             "martllm": "MartLLM",
             "worldrouter": "WorldRouter (pasarela multimodelo)",
+            "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "La versión gratuita no requiere clave API",

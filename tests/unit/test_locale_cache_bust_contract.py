@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-10-terminal-control-i18n-audit-merge",
         # Both sides of the second 2026-12-10 terminal-control main merge.
         "2026-12-10-terminal-control-visit-denied",
         "2026-12-10-i18n-audit-missing-keys-and-aria",
@@ -847,7 +848,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "068ac76a9e379828d03a5b0e156a948bb475b713044dfaabb0deefe81a0b70f3"
+LOCALE_KEY_SIGNATURE = "d4a5aac5cee8377ab65f2fe5bcece88169d4bb92796df570713e2d71d8ec611f"
 
 
 _BUMP_INSTRUCTIONS = (

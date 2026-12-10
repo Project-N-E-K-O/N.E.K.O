@@ -433,6 +433,19 @@
       "vision_model": "claude-sonnet-4-6:value-lite",
       "agent_model": "claude-sonnet-4-6:value-lite"
     },
+    "nodecode": {
+      "key": "nodecode",
+      "name": "Nodecode",
+      "description": "Foresight Labs（欧盟）零数据留存 AI 接口，OpenAI 兼容，搭载 Cyber v1 模型，国内版不支持",
+      "openrouter_url": "https://api.nodecode.ai/v1",
+      "conversation_model": "nodecode-cyber-v1",
+      "memory_model": "nodecode-cyber-v1",
+      "recognition_model": "nodecode-cyber-v1",
+      "decision_model": "nodecode-cyber-v1",
+      "decision_protocol": "chat_fallback",
+      "vision_model": "nodecode-cyber-v1",
+      "agent_model": "nodecode-cyber-v1"
+    },
     "vllm_omni": {
       "key": "vllm_omni",
       "name": "vLLM-Omni (TTS)",
@@ -518,6 +531,7 @@
     "cheaperinference": "ASSIST_API_KEY_CHEAPERINFERENCE",
     "martllm": "ASSIST_API_KEY_MARTLLM",
     "worldrouter": "ASSIST_API_KEY_WORLDROUTER",
+    "nodecode": "ASSIST_API_KEY_NODECODE",
     "qwen_token_plan": "ASSIST_API_KEY_QWEN_TOKEN_PLAN"
   },
   "api_key_registry": {
@@ -623,6 +637,10 @@
     },
     "worldrouter": {
       "config_field": "assistApiKeyWorldrouter",
+      "restricted": true
+    },
+    "nodecode": {
+      "config_field": "assistApiKeyNodecode",
       "restricted": true
     },
     "vllm_omni": {
