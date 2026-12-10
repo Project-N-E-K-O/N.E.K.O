@@ -8788,30 +8788,51 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             le_unloads.append(cmd)
             return {"success": True, "data": {"unloaded": True}}
 
+        async def _reap_pool_bg(target_pool: Any) -> None:
+            pending = [t for t in list(target_pool._background_tasks) if not t.done()]
+            if not pending:
+                return
+            for t in pending:
+                t.cancel()
+            done_r, _ = await asyncio.wait(pending, timeout=0.5)
+            for t in done_r:
+                if not t.cancelled():
+                    t.exception()
+
         try:
             with monkeypatch.context() as mp:
                 mp.setattr(pool_le, "_send_control_request", _le_ctrl)
                 mp.setattr(ctrl_le._dl_sock, "close", _flaky_le_dl_close)
                 mp.setattr(host_le.comm_manager, "shutdown", AsyncMock())
-                # Hold pool lock across host_le.shutdown(): tenant exit confirmation must NOT
-                # block on pool-level idle transport cleanup.
-                async with pool_le._get_lock():
-                    await asyncio.wait_for(host_le.shutdown(timeout=1.0), timeout=0.5)
-                    assert le_unloads == []
-                    assert pool_le._tenants == {}
-                    assert pool_le._background_tasks  # Pool-tracked background cleanup scheduled
-                # After lock releases, attempt 1 fails transiently and bounded retry closes transport.
-                bg_tasks = list(pool_le._background_tasks)
-                if bg_tasks:
-                    done_bg, pending_bg = await asyncio.wait(bg_tasks, timeout=2.0)
-                    assert not pending_bg
-                    for t in done_bg:
-                        assert not t.cancelled()
-                        assert t.exception() is None
-                assert le_dl_close_calls == 2
-                assert pool_le._process is None
-                assert pool_le._control_transport is None
-                assert ctrl_le._resources_closed is True
+                # Prove exited-process cleanup never submits _terminate_process_sync to the
+                # default executor while holding the pool lock.
+                mp.setattr(
+                    pool_le,
+                    "_terminate_process_sync",
+                    MagicMock(side_effect=AssertionError("must not submit exited proc to executor")),
+                )
+                try:
+                    # Hold pool lock across host_le.shutdown(): tenant exit confirmation must NOT
+                    # block on pool-level idle transport cleanup.
+                    async with pool_le._get_lock():
+                        await asyncio.wait_for(host_le.shutdown(timeout=1.0), timeout=0.5)
+                        assert le_unloads == []
+                        assert pool_le._tenants == {}
+                        assert pool_le._background_tasks  # Pool-tracked background cleanup scheduled
+                    # After lock releases, attempt 1 fails transiently and bounded retry closes transport.
+                    bg_tasks = list(pool_le._background_tasks)
+                    if bg_tasks:
+                        done_bg, pending_bg = await asyncio.wait(bg_tasks, timeout=2.0)
+                        assert not pending_bg
+                        for t in done_bg:
+                            assert not t.cancelled()
+                            assert t.exception() is None
+                    assert le_dl_close_calls == 2
+                    assert pool_le._process is None
+                    assert pool_le._control_transport is None
+                    assert ctrl_le._resources_closed is True
+                finally:
+                    await _reap_pool_bg(pool_le)
         finally:
             pool_le._tenants.clear()
             pool_le._process = None
@@ -8847,28 +8868,110 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         try:
             with monkeypatch.context() as mp:
                 mp.setattr(pool_du, "_send_control_request", _du_ctrl)
-                du_res = await pool_du.unload_tenant(host_du, timeout=1.0)
-                assert du_res is not None
-                assert du_res["success"] is True
-                assert du_res["data"]["worker_exited"] is True
-                assert du_unloads == []
-                bg_du = list(pool_du._background_tasks)
-                if bg_du:
-                    done_du, pending_du = await asyncio.wait(bg_du, timeout=2.0)
-                    assert not pending_du
-                    for t in done_du:
-                        assert not t.cancelled()
-                        assert t.exception() is None
-                assert pool_du._tenants == {}
-                assert pool_du._process is None
-                assert pool_du._control_transport is None
-                assert ctrl_du._resources_closed is True
+                mp.setattr(
+                    pool_du,
+                    "_terminate_process_sync",
+                    MagicMock(side_effect=AssertionError("must not submit exited proc to executor")),
+                )
+                try:
+                    du_res = await pool_du.unload_tenant(host_du, timeout=1.0)
+                    assert du_res is not None
+                    assert du_res["success"] is True
+                    assert du_res["data"]["worker_exited"] is True
+                    assert du_unloads == []
+                    bg_du = list(pool_du._background_tasks)
+                    if bg_du:
+                        done_du, pending_du = await asyncio.wait(bg_du, timeout=2.0)
+                        assert not pending_du
+                        for t in done_du:
+                            assert not t.cancelled()
+                            assert t.exception() is None
+                    assert pool_du._tenants == {}
+                    assert pool_du._process is None
+                    assert pool_du._control_transport is None
+                    assert ctrl_du._resources_closed is True
+                finally:
+                    await _reap_pool_bg(pool_du)
         finally:
             pool_du._tenants.clear()
             pool_du._process = None
             pool_du._control_transport = None
             ctrl_du.close()
             host_du.transport.close()
+
+        # Pool shutdown() reports settled=True when its own initial transport close fails
+        # transiently (exited=False) but the in-flight background retry closes the transport
+        # during drain; if transport still cannot close, shutdown() continues returning False.
+        store.create_pool(pool_id="r14_shutdown_retry_pool", max_plugins=4)
+        pool_sr = mgr.get_or_create_pool("r14_shutdown_retry_pool")
+        proc_sr = _GenProc(alive=False)
+        ctrl_sr = HostTransport()
+        orig_sr_dl_close = ctrl_sr._dl_sock.close
+        sr_close_calls = 0
+        sr_first_failed = asyncio.Event()
+
+        def _flaky_sr_dl_close(linger: int | None = None) -> None:
+            nonlocal sr_close_calls
+            sr_close_calls += 1
+            if sr_close_calls <= 2:
+                # Call 1: background retry attempt 1 fails -> sleeps 0.05s;
+                # Call 2: explicit pool.shutdown() initial _stop_worker_locked() fails;
+                # Call 3: background retry attempt 2 succeeds during pool.shutdown() drain!
+                if sr_close_calls == 1:
+                    sr_first_failed.set()
+                raise RuntimeError("transient close error before retry succeeds")
+            orig_sr_dl_close(linger=linger)
+
+        pool_sr._worker_gen = 1
+        pool_sr._process = proc_sr
+        pool_sr._control_transport = ctrl_sr
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(ctrl_sr._dl_sock, "close", _flaky_sr_dl_close)
+                try:
+                    pool_sr.schedule_exited_worker_cleanup(expected_proc=proc_sr, expected_gen=1)
+                    await asyncio.wait_for(sr_first_failed.wait(), timeout=2.0)
+                    settled_sr = await pool_sr.shutdown(timeout=1.0, retire=True)
+                    assert settled_sr is True
+                    assert sr_close_calls == 3
+                    assert pool_sr._retired is True
+                    assert pool_sr._process is None
+                    assert pool_sr._control_transport is None
+                    assert ctrl_sr._resources_closed is True
+                finally:
+                    await _reap_pool_bg(pool_sr)
+        finally:
+            pool_sr._process = None
+            pool_sr._control_transport = None
+            ctrl_sr.close()
+
+        store.create_pool(pool_id="r14_shutdown_unclosed_pool", max_plugins=4)
+        pool_su = mgr.get_or_create_pool("r14_shutdown_unclosed_pool")
+        proc_su = _GenProc(alive=False)
+        ctrl_su = HostTransport()
+        orig_su_dl_close = ctrl_su._dl_sock.close
+        pool_su._worker_gen = 1
+        pool_su._process = proc_su
+        pool_su._control_transport = ctrl_su
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(
+                    ctrl_su._dl_sock,
+                    "close",
+                    MagicMock(side_effect=RuntimeError("persistent socket close failure")),
+                )
+                try:
+                    settled_su = await pool_su.shutdown(timeout=0.3, retire=True)
+                    assert settled_su is False
+                    assert pool_su._retired is False
+                    assert pool_su._control_transport is ctrl_su
+                finally:
+                    await _reap_pool_bg(pool_su)
+        finally:
+            ctrl_su._dl_sock.close = orig_su_dl_close
+            pool_su._process = None
+            pool_su._control_transport = None
+            ctrl_su.close()
     finally:
         pool_gp._tenants.clear()
         pool_gp._pending_admissions.clear()

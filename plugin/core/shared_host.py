@@ -4144,7 +4144,7 @@ class SharedWorkerPool:
                     self._pending_admissions.clear()
                 for host in hosts_to_stop:
                     host._mark_locally_stopped()
-                exited = await self._stop_worker_locked(timeout=timeout)
+                await self._stop_worker_locked(timeout=timeout)
             bg_settled = True
             running_loop = asyncio.get_running_loop()
             cur_task = asyncio.current_task()
@@ -4278,13 +4278,16 @@ class SharedWorkerPool:
                         task.exception()
                     except Exception:
                         pass
+            # Re-evaluate final worker and transport state after draining background
+            # retries and pending host cleanups: a background retry may have closed
+            # a control transport whose initial close returned False, while still
+            # returning False if the worker has not exited or transport stays open.
             settled = bool(
-                exited
-                and bg_settled
-                and pending_cleanup_settled
-                and self._is_process_exited(self._process)
+                self._process is None
                 and self._control_transport is None
                 and not self._starting_worker
+                and bg_settled
+                and pending_cleanup_settled
             )
             if settled and retire:
                 self._retired = True
@@ -4349,7 +4352,14 @@ class SharedWorkerPool:
         proc = self._process
         proc_exited = True
         if proc is not None:
-            proc_exited = await asyncio.to_thread(self._terminate_process_sync, proc, join_timeout)
+            if self._is_process_exited(proc):
+                # Avoid queuing already-exited process checks onto the default executor
+                # while holding the pool lock.
+                proc_exited = True
+            else:
+                proc_exited = await asyncio.to_thread(
+                    self._terminate_process_sync, proc, join_timeout
+                )
             if proc_exited and self._process is proc:
                 self._process = None
 
