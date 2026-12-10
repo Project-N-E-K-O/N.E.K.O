@@ -1,7 +1,7 @@
 <template>
   <div class="mcp-tools">
     <header class="page-heading">
-      <div>
+      <div v-if="!embedded">
         <h1>{{ t('power.mcp.title') }}</h1>
         <p>{{ t('power.mcp.subtitle') }}</p>
       </div>
@@ -68,6 +68,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { useRouter } from 'vue-router'
 import { getMcp, setMcpPermission } from '@/api/console'
 import type { McpView, PermissionMode } from '@/api/console'
@@ -82,6 +83,8 @@ const MODES: PermissionMode[] = ['auto', 'first_ask', 'always_ask', 'allow', 'de
 const OWN_MODES = MODES.filter(mode => mode !== 'auto')
 const ADAPTER = 'mcp_adapter'
 const { t, te } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const router = useRouter()
 const view = ref<McpView | null>(null)
 const loading = ref(true)
@@ -140,6 +143,8 @@ onMounted(load)
 <style scoped>
 .mcp-tools { max-width: 1100px; margin: 0 auto; padding: var(--nk-s-6); }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+/* Stays on the right when the heading is left out under the settings' head. */
+.page-heading > .el-button { margin-inline-start: auto; }
 h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); }
 .page-heading p { margin: 0; color: var(--nk-ink-2); line-height: 1.6; }
 .block { margin-bottom: 12px; }

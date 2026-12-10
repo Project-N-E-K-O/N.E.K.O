@@ -1,6 +1,6 @@
 <template>
   <div class="power-home">
-    <PowerBar @changed="board?.load()" />
+    <PowerBar />
     <div class="actions">
       <div class="views" role="group" :aria-label="t('power.home.view')">
         <button
@@ -24,6 +24,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import FamiliarColony from '@/components/power/colony/FamiliarColony.vue'
 import PowerBar from '@/components/power/home/PowerBar.vue'
+import { onPowerFlipped } from '@/composables/usePowerState'
 import { nkFlash } from '@/motion/nkFlash'
 
 const FamiliarBoard = defineAsyncComponent(() => import('@/components/power/home/FamiliarBoard.vue'))
@@ -35,6 +36,8 @@ const { t } = useI18n()
 const router = useRouter()
 // Whichever of the two is shown: both can be asked to read the board anew.
 const board = ref<{ load: () => unknown } | null>(null)
+// The switch is in the titlebar: once it was flipped, the board is read anew.
+onPowerFlipped(() => { void board.value?.load() })
 // The colony unless the user chose the list; kept in this browser.
 const view = ref<View>(kept())
 

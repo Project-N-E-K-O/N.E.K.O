@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { PREVIEW_ORIGIN, appearanceTest, installCardLayoutFixture } from './plugin-manager-test-helpers'
+import { motionPolicy } from '../motion/policy'
 
 type Rect = { x: number; y: number; w: number; h: number }
 type Frame = { t: number; compact: boolean; running: boolean; marketArrowOffset: number; rects: (Rect | null)[] }
@@ -119,14 +120,18 @@ function settledIssues(recording: Recording): string[] {
     if (frame.running) lastRunning = i
   })
   if (lastRunning < 0) return ['data-motion-running never appeared on .plugin-workbench']
-  const settle = lastRunning + 1
-  if (settle >= frames.length) return ['animation still running at the end of the recording']
+  if (lastRunning + 1 >= frames.length) return ['animation still running at the end of the recording']
+  // data-motion-running ends with the drawer and the header; the cards glide as a wave, the last one
+  // up to reflowMaxDelay later (RUN_MS counts it). Settled is checked from where the last card is due.
+  const cleared = frames[lastRunning + 1]!.t
+  const settle = frames.findIndex(frame => frame.t >= cleared + motionPolicy.reflowMaxDelay)
+  if (settle < 0) return [`recording ends less than ${motionPolicy.reflowMaxDelay}ms after data-motion-running cleared`]
   const reference = frames.find(frame => frame.t >= frames[settle]!.t + SETTLE_MS)
-  if (!reference) return [`recording ends less than ${SETTLE_MS}ms after data-motion-running cleared`]
+  if (!reference) return [`recording ends less than ${SETTLE_MS}ms after the cards' wave ended`]
   return recording.labels.flatMap((label, index) => {
     for (let i = settle; i < frames.length; i++) {
       if (!sameRect(rectAt(frames[i]!, index), rectAt(reference, index), TOLERANCE)) {
-        return [`${label} still changes at frame ${i} after data-motion-running cleared`]
+        return [`${label} still changes at frame ${i} after the cards' wave ended`]
       }
     }
     return []

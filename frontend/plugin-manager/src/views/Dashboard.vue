@@ -731,11 +731,12 @@ function handleStartTutorial() {
       allowMissing: true,
       durationMs: 2200,
     },
+    // Runs and the server logs are no entries of the sidebar any more: the developer center's rows lead there.
     {
-      targetId: 'sidebar-runs',
+      targetId: 'dev-center-runs',
       title: t('yuiTutorial.steps.runs.title'),
       body: t('yuiTutorial.steps.runs.body'),
-      route: '/runs',
+      route: '/dev',
       motion: 'click',
       durationMs: 2200,
     },
@@ -754,10 +755,10 @@ function handleStartTutorial() {
       durationMs: 2400,
     },
     {
-      targetId: 'sidebar-server-logs',
+      targetId: 'dev-center-server-logs',
       title: t('yuiTutorial.steps.logs.title'),
       body: t('yuiTutorial.steps.logs.body'),
-      route: '/logs/_server',
+      route: '/dev',
       motion: 'click',
       durationMs: 2200,
     },

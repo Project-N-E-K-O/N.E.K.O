@@ -168,7 +168,7 @@ def run_dir(tmp_path, monkeypatch):
             {"loop": "review", "wake_ups": 0},
         ],
         "child_totals": {"loopback_calls": 50, "loopback_failed": 40},
-        "local_calls_by_port": [{"port": 47913, "service": "monitor", "calls": 40, "failed": 40, "started_by_sandbox": False}],
+        "local_calls_by_port": [{"port": 47916, "service": "user_plugin", "calls": 40, "failed": 40, "started_by_sandbox": False}],
     })
     return run
 
@@ -973,7 +973,7 @@ def test_what_a_run_cost_is_summed_from_its_records(run_dir, box):
     assert cost["simuser"]["cost_usd"] == pytest.approx(0.5 * 2.0 + 0.5 * 0.10 + 0.01 * 10.0)
     assert cost["judge"]["calls"] == 2 and cost["total_usd"] == pytest.approx(cost["simuser"]["cost_usd"] + cost["judge"]["cost_usd"], abs=1e-3)
     assert cost["neko"] == {"free_tier_requests": 1, "prompt_tokens": 9000, "completion_tokens": 400, "billed": False}
-    assert cost["local_calls"]["failed"] == 40 and cost["local_calls"]["failed_by_port"][0]["service"] == "monitor"
+    assert cost["local_calls"]["failed"] == 40 and cost["local_calls"]["failed_by_port"][0]["service"] == "user_plugin"
 
 
 def test_the_report_is_written_as_two_files_with_the_full_results_beside_them(run_dir, box):

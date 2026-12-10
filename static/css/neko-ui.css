@@ -23,7 +23,7 @@
    - 胶囊只给能拨、能按的东西（开关、滑块、按钮）。一行设置、一个分组都不是胶囊，行与行之间只用细线。
    - 动效：两个主题是两种动作，不是同一种动作调参数。晴窗是「漫」（光从窗外漫进来：铺过去、浮上来、斜光横穿玻璃，慢、不闪）；
      星辉是「点」（光从她身上点起来：一下就亮、过曝、金光散开、星迸星芒，余辉慢慢收）。变量在第 1 节，动画在第 8.5 节。
-   - 会滚动的容器加 .nk-scrollbar：细的圆头滑块，日夜一样宽（见「滚动条」那一节）。
+   - 滚动条：加载了样式库的页面自动换成浮动滚动条（浮在内容上、不占宽度、跟主题走，见「浮动滚动条」那一段）；页面不写自己的滚动条样式。
    - 组件都挂在 .nk 容器下面；变量 (--nk-*) 是全局的，别处也能用。
    - 界面文字用系统里的思源系列（没有就回退到系统黑体、宋体），本文件不打包字体。
    ===================================================================== */
@@ -1172,7 +1172,7 @@ body.nk-standalone-page,
 .nk-select[aria-expanded="true"] .nk-select__arrow { transform: rotate(180deg); }
 .nk-select__menu {
   position: fixed; z-index: 100060; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 6px;
-  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto;   /* 滚动条的样子在「滚动条」那一节（.nk-scrollbar 的名单里有它） */
+  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段） */
   border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
 }
 /* 下拉菜单按展开方向动：从触发框下沿往下垂落（data-nk-placement="down"），向上弹出时再往上浮（up） */
@@ -1337,7 +1337,7 @@ body.nk-standalone-page,
   background: var(--nk-surface-solid); color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track);
   resize: none; field-sizing: content; overflow-y: auto;
-  outline: 0; box-shadow: none;   /* 滚动条的样子在「滚动条」那一节（.nk-scrollbar 的名单里有它） */
+  outline: 0; box-shadow: none;   /* 滚动条是浮动滚动条（「浮动滚动条」那一段），右下角给拖柄让开 */
   transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 :root textarea.nk-textarea::placeholder { color: var(--nk-ink-3); opacity: 1; }
@@ -2272,37 +2272,62 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
 .nk-scroll-settle { animation: nk-scroll-settle var(--nk-scroll-settle, 600ms) linear; }
 @keyframes nk-scroll-settle { from, to { overflow: hidden; } }
 
-/* 滚动条：会滚动的容器加 .nk-scrollbar（样式库自己的下拉菜单、多行输入框已经写在下面的名单里）。
-   样子：细的圆头胶囊滑块，四边离开 3px；槽是透明的；没有上下箭头；滑块平时是主题的线条色、偏淡，鼠标移到滑块上和拖动时亮一档。
-   占的宽度是 10px，和以前 scrollbar-width: thin 画出来的一样宽，日夜一样，带 scrollbar-gutter: stable 的容器内容区宽度不变。
-   圆头和留白只能用 ::-webkit-scrollbar 画（桌面壳和 Chrome 都是 Chromium）。可元素上只要有标准的 scrollbar-width / scrollbar-color，
-   新内核就不理 ::-webkit-scrollbar：夜间的 dark-mode.css 给所有元素都设了标准的 scrollbar-color（带 !important），
-   以前日夜差过 9px 宽就是这个原因。所以在认 ::-webkit-scrollbar 的内核里把这两个标准属性复位成 auto（写在后面、同样的权重压过去），
-   不认的内核（Firefox）照旧用标准属性画细滚动条兜底。
-   dark-mode.css 还给夜间所有的 ::-webkit-scrollbar 定了 8px 宽、灰色的槽（都带 !important），下面每一条也带 !important，靠更高的权重压过去。
-   选择器用 html 开头、不用 :root：Chromium 里带 :root 的 ::-webkit-scrollbar-thumb:hover 匹配不上，鼠标移上去不变色。 */
-html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) {
-  scrollbar-width: thin !important;
-  scrollbar-color: color-mix(in srgb, var(--nk-line-strong) 55%, transparent) transparent !important;
+/* 浮动滚动条：自带的滚动条要占版面的宽度，长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳
+   （居中的内容跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。
+   所以在标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉：滚轮、键盘、触摸板、读屏照常能滚，
+   换成 neko-ui.js 画的一条细圆头（.nk-floatbar）：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳。
+   加载了样式库的页面自动生效（neko-ui.js 在 <html> 上标 float），页面不用写；页面也不再写自己的 ::-webkit-scrollbar、scrollbar-color、
+   scrollbar-width（藏掉的 none 除外）、scrollbar-gutter（槽不再有东西可放，只剩一条空白），design-lint 查这一条。
+   整页只有一条竖的、一条横的，鼠标在哪一块里、用户正在滚哪一块、正在拖哪一块，就画在哪一块的边上；内容放得下就不显示。
+   平时（鼠标在里面）很淡，用户滚的时候深一点，鼠标移到滑块上、拖着的时候换成「鼠标移上去」的颜色（--nk-hover-ink）、宽一点。
+   颜色只用变量，所有配色都成立。
+   范围里想留着自带滚动条的标 data-nk-scrollbar="native"（整页不要的在模板的 <html> 上写）；
+   页面自己写了 scrollbar-width: none 的滚动区（页签条、靠渐隐提示的列表）就是不要滚动条，浮动滑块也不画；
+   原生下拉 <select> 和 Element Plus 自己画了滚动条的 el-scrollbar 不动。
+   藏的那几条带 !important、权重是两个属性加一个元素：压过夜间 dark-mode.css 给所有元素设的 scrollbar-color（带 !important），
+   也压过各页自己写的 scrollbar-width（独立页 neko-page.css 那条是一个类加一个元素） */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select) {
+  scrollbar-width: none !important;
 }
-@supports selector(::-webkit-scrollbar) {
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) { scrollbar-width: auto !important; scrollbar-color: auto !important; }
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar { width: 10px !important; height: 10px !important; background: transparent !important; }
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-track,
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-corner { background: transparent !important; border-radius: 0 !important; }
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-button { display: none !important; width: 0 !important; height: 0 !important; }
-  /* 透明的边框就是留白：边框也算滑块，点、拖的范围还是整条 10px */
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb {
-    min-height: 28px; min-width: 28px;
-    border: 3px solid transparent !important; border-radius: 999px !important;
-    background: color-mix(in srgb, var(--nk-line-strong) 55%, transparent) padding-box !important;
-  }
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:hover,
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:active {
-    /* 写完整的 background 带 padding-box：夜间 dark-mode.css 的滑块悬停规则权重比上面那条高，它的 background 简写会把裁剪复位，
-       只改颜色的话悬停时滑块会铺满 10px、留白没了 */
-    background: var(--nk-line-strong) padding-box !important;
-  }
+html[data-nk-scrollbar="float"] { scrollbar-width: none !important; }
+/* 不认 scrollbar-width 的旧内核（Chromium 121 以前）认这个 */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select)::-webkit-scrollbar,
+html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+/* 滚动条本身：脚本把它挂在可滚动元素所在的那一层浮层里（没有就挂 body），position: fixed，位置、长短、z-index 由脚本写。
+   那一溜 14px 宽，自己不接鼠标；只有显示着的滑块接（藏起来时不能只靠透明：透明的东西照样挡住下面的点击，
+   桌面壳的透明窗口也会把它当成「这里能点」）。
+   滑块 6px 宽、离外边 4px；颜色取它所在那块玻璃上「字的第二档」（--nk-floatbar-ink，脚本从那一块上抄过来；没有就用 --nk-ink-2），
+   平时 26%、用户滚的时候 50%；悬停和拖着时是那一块上「鼠标移上去」的颜色（--nk-floatbar-hot，脚本从 --nk-hover-ink 抄过来：
+   晴窗是主色的字 #215f97，星辉是金），宽到 8px */
+.nk-floatbar {
+  position: fixed; left: 0; top: 0; z-index: 1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none;
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+.nk-floatbar--y { width: 14px; }
+.nk-floatbar--x { height: 14px; }
+.nk-floatbar.is-on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.nk-floatbar__thumb {
+  position: absolute; box-sizing: border-box; border-radius: var(--nk-r-pill); pointer-events: none; cursor: default; touch-action: none;
+  background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 26%, transparent);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), width var(--nk-t-fast) var(--nk-ease), height var(--nk-t-fast) var(--nk-ease),
+    right var(--nk-t-fast) var(--nk-ease), bottom var(--nk-t-fast) var(--nk-ease);
+}
+.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; }
+.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; }
+.nk-floatbar.is-on .nk-floatbar__thumb { pointer-events: auto; }
+/* 好抓一点：能按住的范围比看得见的宽，往里多 6px、往外到边 */
+.nk-floatbar__thumb::before { content: ""; position: absolute; }
+.nk-floatbar--y .nk-floatbar__thumb::before { inset: 0 -4px 0 -6px; }
+.nk-floatbar--x .nk-floatbar__thumb::before { inset: -6px 0 -4px 0; }
+.nk-floatbar.is-active .nk-floatbar__thumb { background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 50%, transparent); }
+.nk-floatbar.is-on .nk-floatbar__thumb:hover,
+.nk-floatbar.is-dragging .nk-floatbar__thumb { background: var(--nk-floatbar-hot, var(--nk-hover-ink, var(--nk-primary))); }
+.nk-floatbar--y.is-on .nk-floatbar__thumb:hover, .nk-floatbar--y.is-dragging .nk-floatbar__thumb { right: 3px; width: 8px; }
+.nk-floatbar--x.is-on .nk-floatbar__thumb:hover, .nk-floatbar--x.is-dragging .nk-floatbar__thumb { bottom: 3px; height: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-floatbar, .nk-floatbar__thumb { transition: none !important; }
 }
 
 /* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。

@@ -190,6 +190,21 @@ describe('Dashboard.vue (4A briefing layout)', () => {
     expect(root.querySelectorAll('.gauge-card, .metric-mini')).toHaveLength(0)
   })
 
+  it('points the tutorial at the developer center for runs and the server logs, which left the sidebar', async () => {
+    const root = await mountDashboard()
+    ;(root.querySelector('[data-yui-guide-id="plugin-dashboard-guide-button"]') as HTMLElement).click()
+    await vi.waitFor(() => expect(startTutorial).toHaveBeenCalled())
+    const steps = startTutorial.mock.calls.at(-1)![0].steps as Array<{ targetId: string; route?: string }>
+    const at = (id: string) => steps.find((step) => step.targetId === id)
+    // The only sidebar entry left to point at is the plugins one.
+    expect(steps.filter((step) => step.targetId.startsWith('sidebar-')).map((step) => step.targetId)).toEqual(['sidebar-plugins'])
+    expect(at('dev-center-runs')?.route).toBe('/dev')
+    expect(at('dev-center-server-logs')?.route).toBe('/dev')
+    // Their pages come right after, at the paths they always had.
+    expect(steps[steps.indexOf(at('dev-center-runs')!) + 1]?.route).toBe('/runs')
+    expect(steps[steps.indexOf(at('dev-center-server-logs')!) + 1]?.route).toBe('/logs/_server')
+  })
+
   it('shows semantic warning inline alert when server info fails to load', async () => {
     apiPlugins.getServerInfo.mockRejectedValueOnce(new Error('offline'))
     const root = await mountDashboard()

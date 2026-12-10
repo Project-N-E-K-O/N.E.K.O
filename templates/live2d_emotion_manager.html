@@ -1,804 +1,238 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+    <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title data-i18n="emotionManager.title">Live2D 情感映射管理器 - Project N.E.K.O.</title>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
-    <script src="/static/i18n-i18next.js"></script>
-    <style>
-        :root {
-            /* 品牌核心色 */
-            --color-n-main: #40C5F1;
-            --color-n-deep: #22b3ff;
-            --color-n-light: #e3f4ff;
-            --color-n-border: #b3e5fc;
-
-            /* 语义状态色 */
-            --color-success: #2ecc71;
-            --color-error: #ff5252;
-            --color-warning: #f39c12;
-
-            /* 文字色 */
-            --color-text-main: #40C5F1;
-            --color-text-dark: #222222;
-            --color-text-muted: #666666;
-
-            /* 圆角与间距 */
-            --radius-capsule: 50px;
-            --radius-card: 20px;
-            --spacing-sm: 8px;
-            --spacing-md: 12px;
-            --spacing-lg: 16px;
-            --spacing-xl: 24px;
-        }
-
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: 'Source Han Sans CN', 'Noto Sans SC', '微软雅黑', 'Segoe UI', Arial, sans-serif;
-            background: transparent;
-            color: var(--color-text-dark);
-            padding: 0;
-            margin: 0;
-            min-height: 100vh;
-        }
-
-        .container {
-            max-width: 100%;
-            margin: 0;
-            background: white;
-            border-radius: 0;
-            box-shadow: none;
-            overflow: hidden;
-            min-height: 100vh;
-        }
-
-        .header {
-            background: var(--color-n-main);
-            padding: 24px;
-            border-radius: 0;
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            -webkit-app-region: drag;
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            z-index: 100;
-        }
-
-        .header-content {
-            flex: 1;
-        }
-
-        .close-btn {
-            background: transparent;
-            border: none;
-            cursor: pointer;
-            padding: 4px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: transform 0.2s ease, opacity 0.2s ease;
-            opacity: 0.9;
-            -webkit-app-region: no-drag;
-        }
-
-        .close-btn:hover {
-            transform: scale(1.1);
-            opacity: 1;
-        }
-
-        .close-btn:active {
-            transform: scale(0.95);
-        }
-
-        .close-btn img {
-            width: 32px;
-            height: 32px;
-            object-fit: contain;
-            -webkit-user-drag: none;
-            user-select: none;
-        }
-
-        .header h1 {
-            position: relative;
-            color: transparent;
-            font-size: 28px;
-            font-weight: bold;
-            margin-bottom: var(--spacing-sm);
-            display: inline-block;
-            --button-text-stroke-color: var(--color-n-deep);
-        }
-
-        .header h1::before {
-            content: attr(data-text);
-            position: absolute;
-            left: 0;
-            top: 0;
-            -webkit-text-stroke: 1px var(--button-text-stroke-color);
-            text-shadow:
-                2px 0 0 var(--button-text-stroke-color), -2px 0 0 var(--button-text-stroke-color),
-                0 2px 0 var(--button-text-stroke-color), 0 -2px 0 var(--button-text-stroke-color),
-                1px 1px 0 var(--button-text-stroke-color), -1px -1px 0 var(--button-text-stroke-color),
-                1px -1px 0 var(--button-text-stroke-color), -1px 1px 0 var(--button-text-stroke-color),
-                2px 2px 0 var(--button-text-stroke-color), -2px -2px 0 var(--button-text-stroke-color),
-                2px -2px 0 var(--button-text-stroke-color), -2px 2px 0 var(--button-text-stroke-color);
-            z-index: -1;
-        }
-
-        .header h1::after {
-            content: attr(data-text);
-            position: absolute;
-            left: 0;
-            top: 0;
-            background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
-            -webkit-background-clip: text;
-            background-clip: text;
-            color: transparent;
-            z-index: 10;
-        }
-
-        .header p {
-            color: white;
-            font-size: 14px;
-            margin: 0;
-        }
-
-        .container-content {
-            padding: var(--spacing-xl);
-            padding-top: 130px;
-        }
-
-        .field-row {
-            margin-bottom: var(--spacing-lg);
-        }
-
-        .field-row label {
-            display: block;
-            color: var(--color-text-main);
-            font-size: 14px;
-            font-weight: 500;
-            margin-bottom: var(--spacing-sm);
-        }
-
-        .field-row select {
-            display: none;
-        }
-
-        /* Custom Single-select Styles (for model select) */
-        .custom-singleselect {
-            position: relative;
-            width: 100%;
-        }
-
-        .singleselect-header {
-            width: 100%;
-            padding: 12px 16px;
-            background: white;
-            border: 2px solid var(--color-n-border);
-            border-radius: var(--radius-capsule);
-            color: var(--color-text-main);
-            font-size: 14px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            min-height: 46px;
-            user-select: none;
-        }
-
-        .singleselect-header:hover {
-            border-color: var(--color-n-main);
-            transform: translateY(-1px);
-        }
-
-        .singleselect-header::after {
-            content: '';
-            width: 12px;
-            height: 12px;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2340C5F1' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-            background-repeat: no-repeat;
-            background-position: center;
-            transition: transform 0.2s ease;
-        }
-
-        .custom-singleselect.active .singleselect-header::after {
-            transform: rotate(180deg);
-        }
-
-        .singleselect-options {
-            position: absolute;
-            top: calc(100% + 8px);
-            left: 0;
-            width: 100%;
-            background: white;
-            border: 2px solid var(--color-n-border);
-            border-radius: var(--radius-card);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-            z-index: 100;
-            max-height: 250px;
-            overflow-y: auto;
-            display: none;
-            padding: var(--spacing-sm);
-            scrollbar-width: thin;
-            scrollbar-color: #96e8ff #f0f8ff;
-        }
-
-        .singleselect-options.has-scrollbar {
-            border-radius: var(--radius-card) 0 0 var(--radius-card);
-        }
-
-        .singleselect-options::-webkit-scrollbar {
-            width: 8px;
-        }
-
-        .singleselect-options::-webkit-scrollbar-track {
-            background: #f0f8ff;
-            border-radius: 4px;
-        }
-
-        .singleselect-options::-webkit-scrollbar-thumb {
-            background: #96e8ff;
-            border-radius: 4px;
-        }
-
-        .singleselect-options::-webkit-scrollbar-thumb:hover {
-            background: #7dd3ff;
-        }
-
-        .custom-singleselect.active .singleselect-options {
-            display: block;
-        }
-
-        .custom-singleselect.active.open-up .singleselect-options {
-            top: auto;
-            bottom: calc(100% + 8px);
-        }
-
-        .custom-singleselect.active.open-up .singleselect-header::after {
-            transform: rotate(180deg);
-        }
-
-        .custom-singleselect.active.open-down .singleselect-header::after {
-            transform: rotate(0deg);
-        }
-
-        .singleselect-item {
-            padding: 10px 12px;
-            border-radius: var(--spacing-sm);
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            transition: background 0.2s ease;
-            font-size: 14px;
-            color: var(--color-text-dark);
-        }
-
-        .singleselect-item:hover {
-            background: var(--color-n-light);
-        }
-
-        .singleselect-item.selected {
-            background: var(--color-n-light);
-            color: var(--color-n-deep);
-        }
-
-        /* Custom Multi-select Styles */
-        .custom-multiselect {
-            position: relative;
-            width: 100%;
-        }
-
-        .multiselect-header {
-            width: 100%;
-            padding: 12px 16px;
-            background: white;
-            border: 2px solid var(--color-n-border);
-            border-radius: var(--radius-capsule);
-            color: var(--color-text-main);
-            font-size: 14px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            min-height: 46px;
-            user-select: none;
-        }
-
-        .multiselect-header:hover {
-            border-color: var(--color-n-main);
-            transform: translateY(-1px);
-        }
-
-        .multiselect-header::after {
-            content: '';
-            width: 12px;
-            height: 12px;
-            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2340C5F1' d='M6 9L1 4h10z'/%3E%3C/svg%3E");
-            background-repeat: no-repeat;
-            background-position: center;
-            transition: transform 0.2s ease;
-        }
-
-        .custom-multiselect.active .multiselect-header::after {
-            transform: rotate(180deg);
-        }
-
-        .multiselect-options {
-            position: absolute;
-            top: calc(100% + 8px);
-            left: 0;
-            width: 100%;
-            background: white;
-            border: 2px solid var(--color-n-border);
-            border-radius: var(--radius-card);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-            z-index: 100;
-            max-height: 250px;
-            overflow-y: auto;
-            display: none;
-            padding: var(--spacing-sm);
-            scrollbar-width: thin;
-            scrollbar-color: #96e8ff #f0f8ff;
-        }
-
-        .multiselect-options.has-scrollbar {
-            border-radius: var(--radius-card) 0 0 var(--radius-card);
-        }
-
-        .multiselect-options::-webkit-scrollbar {
-            width: 8px;
-        }
-
-        .multiselect-options::-webkit-scrollbar-track {
-            background: #f0f8ff;
-            border-radius: 4px;
-        }
-
-        .multiselect-options::-webkit-scrollbar-thumb {
-            background: #96e8ff;
-            border-radius: 4px;
-        }
-
-        .multiselect-options::-webkit-scrollbar-thumb:hover {
-            background: #7dd3ff;
-        }
-
-        .custom-multiselect.active .multiselect-options {
-            display: block;
-        }
-
-        .custom-multiselect.active.open-up .multiselect-options {
-            top: auto;
-            bottom: calc(100% + 8px);
-        }
-
-        .custom-multiselect.active.open-up .multiselect-header::after {
-            transform: rotate(180deg);
-        }
-
-        .custom-multiselect.active.open-down .multiselect-header::after {
-            transform: rotate(0deg);
-        }
-
-        .multiselect-item {
-            padding: 10px 12px;
-            border-radius: var(--spacing-sm);
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            transition: background 0.2s ease;
-            font-size: 13px;
-            color: var(--color-text-dark);
-        }
-
-        .multiselect-item:hover {
-            background: var(--color-n-light);
-        }
-
-        .multiselect-item input[type="checkbox"] {
-            width: 16px;
-            height: 16px;
-            cursor: pointer;
-            accent-color: var(--color-n-main);
-        }
-
-        .multiselect-item span {
-            flex: 1;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .multiselect-header .selected-text {
-            flex: 1;
-            display: flex;
-            flex-wrap: wrap;
-            gap: 4px;
-            overflow: hidden;
-            max-height: 70px; /* 限制高度，防止过多标签撑开太大 */
-        }
-
-        .selected-tag {
-            background: var(--color-n-light);
-            color: var(--color-n-deep);
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 11px;
-            border: 1px solid var(--color-n-border);
-            white-space: nowrap;
-            max-width: 120px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .multiselect-header .selected-count {
-            background: var(--color-n-main);
-            color: white;
-            padding: 2px 8px;
-            border-radius: 10px;
-            font-size: 12px;
-            margin-left: 8px;
-            flex-shrink: 0;
-        }
-
-        .emotion-section {
-            margin-bottom: var(--spacing-xl);
-            padding: var(--spacing-lg);
-            background: var(--color-n-light);
-            border-radius: var(--radius-card);
-            border: 2px solid var(--color-n-border);
-        }
-
-        .emotion-header {
-            color: var(--color-text-main);
-            font-size: 16px;
-            font-weight: 600;
-            margin-bottom: var(--spacing-md);
-            display: flex;
-            align-items: center;
-            gap: var(--spacing-sm);
-        }
-
-        .emotion-header::before {
-            content: '';
-            width: 4px;
-            height: 20px;
-            background: var(--color-n-main);
-            border-radius: 2px;
-        }
-
-        .select-group {
-            margin-bottom: var(--spacing-md);
-        }
-
-        .select-group:last-child {
-            margin-bottom: 0;
-        }
-
-        .select-group label {
-            display: block;
-            color: var(--color-text-muted);
-            font-size: 13px;
-            margin-bottom: 6px;
-        }
-
-        .button-group {
-            display: flex;
-            gap: var(--spacing-md);
-            margin-top: var(--spacing-xl);
-        }
-
-        .btn {
-            flex: 1;
-            padding: 14px 24px;
-            border: none;
-            border-radius: var(--radius-capsule);
-            font-size: 16px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .btn:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        }
-
-        .btn:active {
-            transform: translateY(1px) scale(0.98);
-        }
-
-        .btn-primary {
-            background: linear-gradient(135deg, var(--color-n-main) 0%, var(--color-n-deep) 100%);
-            color: white;
-        }
-
-        .btn-secondary {
-            background: white;
-            color: var(--color-text-main);
-            border: 2px solid var(--color-n-border);
-        }
-
-        .btn-secondary:hover {
-            border-color: var(--color-n-main);
-            background: var(--color-n-light);
-        }
-
-        .status-message {
-            margin-top: var(--spacing-lg);
-            padding: var(--spacing-md);
-            border-radius: var(--radius-card);
-            font-size: 14px;
-            display: none;
-            animation: slideIn 0.3s ease;
-        }
-
-        @keyframes slideIn {
-            from {
-                opacity: 0;
-                transform: translateY(-10px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
-        }
-
-        .status-success {
-            background: rgba(46, 204, 113, 0.1);
-            border: 2px solid var(--color-success);
-            color: var(--color-success);
-        }
-
-        .status-error {
-            background: rgba(255, 82, 82, 0.1);
-            border: 2px solid var(--color-error);
-            color: var(--color-error);
-        }
-
-        .status-info {
-            background: rgba(64, 197, 241, 0.1);
-            border: 2px solid var(--color-n-main);
-            color: var(--color-text-main);
-        }
-
-        .loading {
-            text-align: center;
-            padding: 40px;
-            color: var(--color-text-muted);
-        }
-
-        .loading::after {
-            content: '...';
-            animation: dots 1.5s steps(4, end) infinite;
-        }
-
-        @keyframes dots {
-            0%, 20% { content: '.'; }
-            40% { content: '..'; }
-            60%, 100% { content: '...'; }
-        }
-
-        @media (max-width: 600px) {
-            body {
-                padding: var(--spacing-md);
-            }
-
-            .container {
-                padding: var(--spacing-lg);
-            }
-
-            .header h1 {
-                font-size: 24px;
-            }
-
-            .button-group {
-                flex-direction: column;
-            }
-        }
-    </style>
-
-    <link rel="stylesheet" href="/static/css/window_controls.css">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
-    <script src="/static/js/window_controls.js" defer></script>
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0', true) }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0', true) }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/emotion_manager_shared.css?v={{ static_asset_version | default('0', true) }}">
+    <link rel="stylesheet" href="/static/css/live2d_emotion_manager.css?v={{ static_asset_version | default('0', true) }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0', true) }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0', true) }}" defer></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0', true) }}" defer></script>
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version|default('0', true) }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version|default('0', true) }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-standalone-page emotion-manager-page emotion-manager-page--live2d">
     <div class="container">
-        <div class="header">
-            <div class="header-content">
-                <h1 data-text="Live2D 情感映射管理器" data-i18n="emotionManager.pageTitle">Live2D 情感映射管理器</h1>
-                <p data-i18n="emotionManager.subtitle">配置不同情绪下的动作和表情</p>
-            </div>
-            <div class="neko-window-controls">
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                    <span class="neko-window-minimize-icon"></span>
-                </button>
-                <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                    <span class="neko-window-maximize-icon"></span>
-                </button>
-                <button class="close-btn" data-neko-window-control="close" title="关闭" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
-                    <img src="/static/icons/close_button.png" alt="关闭" data-i18n-alt="common.close" draggable="false">
-                </button>
+        <div class="container-header nk-page-header">
+            <h2 class="nk-page-header__title" data-text="Live2D 情感映射管理器" data-i18n="emotionManager.pageTitle">Live2D 情感映射管理器</h2>
+            <div class="neko-window-actions">
+                <div class="neko-window-controls">
+                    <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+                        <span class="neko-window-minimize-icon"></span>
+                    </button>
+                    <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+                        <span class="neko-window-maximize-icon"></span>
+                    </button>
+                    <button type="button" class="close-btn" data-neko-window-control="close" title="关闭" data-i18n-title="common.close" data-i18n-aria="common.close" aria-label="关闭">
+                        <img src="/static/icons/close_button.png" alt="关闭" data-i18n-alt="common.close" draggable="false">
+                    </button>
+                </div>
             </div>
         </div>
 
         <div class="container-content">
-            <div class="field-row">
-                <label for="model-select" data-i18n="emotionManager.selectModel">选择 Live2D 模型</label>
-                <select id="model-select" style="display: none;">
-                    <option value="" data-i18n="common.loading">加载中...</option>
-                </select>
-                <div class="custom-singleselect" id="model-singleselect">
-                    <div class="singleselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                        <span class="selected-text" data-i18n="common.loading">加载中...</span>
+            <div class="emotion-stage">
+                <header class="emotion-toolbar nk-card">
+                    <div class="field-row emotion-toolbar__model">
+                        <label for="model-select" class="emotion-model-label" data-i18n="emotionManager.selectModel">选择 Live2D 模型</label>
+                        <div class="emotion-model-control">
+                            <select id="model-select" style="display: none;">
+                                <option value="" data-i18n="common.loading">加载中...</option>
+                            </select>
+                            <div class="custom-singleselect" id="model-singleselect">
+                                <div class="singleselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-singleselect-options">
+                                    <span class="selected-text" data-i18n="common.loading">加载中...</span>
+                                </div>
+                                <div class="singleselect-options" id="model-singleselect-options" role="listbox"></div>
+                            </div>
+                        </div>
+                        <div id="live2d-asset-summary" class="emotion-asset-summary" hidden>
+                            <div class="emotion-asset-metric">
+                                <span class="emotion-asset-metric__label" data-i18n="emotionManager.motion">动作</span>
+                                <span id="live2d-motion-count" class="emotion-asset-metric__value">0</span>
+                            </div>
+                            <div class="emotion-asset-metric">
+                                <span class="emotion-asset-metric__label" data-i18n="emotionManager.expression">表情</span>
+                                <span id="live2d-expression-count" class="emotion-asset-metric__value">0</span>
+                            </div>
+                        </div>
                     </div>
-                    <div class="singleselect-options"></div>
-                </div>
-            </div>
 
-            <div id="emotion-config" style="display: none;">
-            <!-- Happy -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.happy">开心 (Happy)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="happy">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
+                    <div class="button-group emotion-action-bar">
+                        <button type="button" id="save-btn" class="btn btn-primary nk-btn nk-btn--primary nk-btn--sm" data-i18n="emotionManager.saveConfig" disabled>保存配置</button>
+                        <button type="button" id="reset-btn" class="btn btn-secondary nk-btn nk-btn--secondary nk-btn--sm" data-i18n="common.reset" disabled>重置</button>
                     </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="happy">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                </header>
 
-            <!-- Sad -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.sad">悲伤 (Sad)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="sad">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="sad">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                <div id="status-message" class="status-message" role="status" aria-live="polite"></div>
 
-            <!-- Angry -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.angry">生气 (Angry)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="angry">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="angry">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                <main class="emotion-main">
+                    <div class="emotion-empty-hint nk-card" data-i18n="emotionManager.pleaseSelectModel">请选择模型</div>
 
-            <!-- Neutral -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.neutral">平静 (Neutral)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="neutral">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="neutral">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                    <div id="emotion-config" style="display: none;">
+                        <div class="emotion-grid">
+                            <!-- Happy -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.happy">开心</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="happy">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="happy">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
 
-            <!-- Surprised -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.surprised">惊讶 (Surprised)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="surprised">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="surprised">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                            <!-- Sad -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.sad">悲伤</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="sad">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="sad">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
 
-            <!-- Idle -->
-            <div class="emotion-section">
-                <div class="emotion-header" data-i18n="emotionManager.emotions.idle">待机 (Idle)</div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.motion">动作</label>
-                    <div class="custom-multiselect emotion-motion-select" data-emotion="Idle">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-                <div class="select-group">
-                    <label data-i18n="emotionManager.expression">表情</label>
-                    <div class="custom-multiselect emotion-expression-select" data-emotion="Idle">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
-                        </div>
-                        <div class="multiselect-options"></div>
-                    </div>
-                </div>
-            </div>
+                            <!-- Angry -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.angry">生气</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="angry">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="angry">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
 
-            <div class="button-group">
-                <button id="save-btn" class="btn btn-primary" data-i18n="emotionManager.saveConfig">保存配置</button>
-                <button id="reset-btn" class="btn btn-secondary" data-i18n="common.reset">重置</button>
-            </div>
+                            <!-- Neutral -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.neutral">平静</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="neutral">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="neutral">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
 
-            <div id="status-message" class="status-message"></div>
-        </div>
+                            <!-- Surprised -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.surprised">惊讶</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="surprised">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="surprised">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+
+                            <!-- Idle -->
+                            <section class="emotion-section nk-card">
+                                <div class="emotion-header" data-i18n="emotionManager.emotions.idle">待机</div>
+                                <div class="emotion-section-fields">
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.motion">动作</label>
+                                        <div class="custom-multiselect emotion-motion-select" data-emotion="Idle">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectMotion">选择动作</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                    <div class="select-group">
+                                        <label data-i18n="emotionManager.expression">表情</label>
+                                        <div class="custom-multiselect emotion-expression-select" data-emotion="Idle">
+                                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                                <span class="selected-text" data-i18n="emotionManager.selectExpression">选择表情</span>
+                                            </div>
+                                            <div class="multiselect-options"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </section>
+                        </div>
+                    </div>
+                </main>
+            </div>
         </div>
     </div>
 
@@ -812,15 +246,27 @@
         const saveBtn = document.getElementById('save-btn');
         const resetBtn = document.getElementById('reset-btn');
         const statusMessage = document.getElementById('status-message');
+        const emptyHint = document.querySelector('.emotion-empty-hint');
+        const assetSummary = document.getElementById('live2d-asset-summary');
+        const motionCountEl = document.getElementById('live2d-motion-count');
+        const expressionCountEl = document.getElementById('live2d-expression-count');
 
         const emotions = ['happy', 'sad', 'angry', 'neutral', 'surprised', 'Idle'];
         let currentModelInfo = null;
+        let modelListState = 'loading';
+        let selectionLoadState = 'idle';
         let availableMotions = [];
         let availableExpressions = [];
         let currentSelectionId = 0;
         let isModelConfigReady = false;
         let loadedSelectionId = 0;
         let activeSelectionAbortController = null;
+        let _statusHideTimer = null;
+        let _statusMessageSource = null;
+
+        function resolveLocalizedMessage(spec) {
+            return typeof spec === 'function' ? spec() : (spec || '');
+        }
 
         // 下拉菜单位置计算辅助函数
         function computeDropdownPlacement(header, options, maxHeight = 250) {
@@ -828,8 +274,10 @@
             const headerRect = header.getBoundingClientRect();
             const optionsHeight = Math.min(options.scrollHeight, maxHeight);
             const gap = 8;
-            const spaceBelow = viewportHeight - headerRect.bottom - gap;
-            const spaceAbove = headerRect.top - gap;
+            const pageHeader = document.querySelector('.nk-page-header');
+            const topBound = pageHeader ? Math.max(0, pageHeader.getBoundingClientRect().bottom) : 0;
+            const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
+            const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
             
             let placement, maxHeightValue;
             
@@ -925,14 +373,73 @@
             });
         }
 
+        function getModelPlaceholderText() {
+            if (modelListState === 'empty') {
+                return t('emotionManager.noModelsFound');
+            }
+            if (modelListState === 'error') {
+                return t('emotionManager.loadModelListFailed');
+            }
+            if (modelListState === 'ready') {
+                return t('emotionManager.pleaseSelectModel');
+            }
+            return t('common.loading');
+        }
+
+        function getEmptyHintText() {
+            if (modelListState === 'empty') {
+                return t('emotionManager.noModelsFound');
+            }
+            if (modelListState === 'error') {
+                return t('emotionManager.loadModelListFailed');
+            }
+            if (selectionLoadState === 'loading') {
+                return t('common.loading');
+            }
+            if (selectionLoadState === 'failed') {
+                return t('emotionManager.loadModelFilesFailed');
+            }
+            return t('emotionManager.pleaseSelectModel');
+        }
+
+        function syncEmptyHint() {
+            if (emptyHint) {
+                emptyHint.textContent = getEmptyHintText();
+            }
+        }
+
+        function refreshLocalizedLabels() {
+            const placeholder = getModelPlaceholderText();
+            const activeModelName = currentModelInfo ? currentModelInfo.name : modelSelect.value;
+            if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+                modelSelect.options[0].textContent = placeholder;
+            }
+            if (activeModelName) {
+                modelSingleselectText.textContent = activeModelName;
+            } else {
+                modelSingleselectText.textContent = placeholder;
+            }
+            syncEmptyHint();
+            document.querySelectorAll('.custom-multiselect').forEach(ms => {
+                updateMultiselectHeader(ms);
+            });
+            if (_statusMessageSource && statusMessage.style.display !== 'none') {
+                statusMessage.textContent = resolveLocalizedMessage(_statusMessageSource);
+            }
+        }
+
         // 显示状态消息
         function showStatus(message, type = 'info') {
-            statusMessage.textContent = message;
+            _statusMessageSource = message;
+            statusMessage.textContent = resolveLocalizedMessage(message);
             statusMessage.className = `status-message status-${type}`;
             statusMessage.style.display = 'block';
 
-            setTimeout(() => {
+            clearTimeout(_statusHideTimer);
+            _statusHideTimer = setTimeout(() => {
                 statusMessage.style.display = 'none';
+                _statusMessageSource = null;
+                _statusHideTimer = null;
             }, 3000);
         }
 
@@ -946,7 +453,9 @@
                 const models = await response.json();
 
                 if (Array.isArray(models) && models.length > 0) {
-                    modelSelect.innerHTML = `<option value="">${t('emotionManager.pleaseSelectModel')}</option>`;
+                    modelListState = 'ready';
+                    const placeholder = getModelPlaceholderText();
+                    modelSelect.innerHTML = `<option value="">${placeholder}</option>`;
                     modelSingleselectOptions.innerHTML = '';
 
                     models.forEach(model => {
@@ -976,16 +485,26 @@
                         modelSingleselectOptions.appendChild(item);
                     });
 
-                    modelSingleselectText.textContent = t('emotionManager.pleaseSelectModel');
+                    modelSingleselectText.textContent = placeholder;
+                    syncEmptyHint();
                 } else {
-                    modelSelect.innerHTML = `<option value="">${t('emotionManager.noModelsFound')}</option>`;
+                    modelListState = 'empty';
+                    const emptyText = getModelPlaceholderText();
+                    modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                     modelSingleselectOptions.innerHTML = '';
-                    modelSingleselectText.textContent = t('emotionManager.noModelsFound');
-                    showStatus(t('emotionManager.noModelsFound'), 'error');
+                    modelSingleselectText.textContent = emptyText;
+                    syncEmptyHint();
+                    showStatus(() => t('emotionManager.noModelsFound'), 'error');
                 }
             } catch (error) {
                 console.error('加载模型列表失败:', error);
-                showStatus(t('emotionManager.loadModelListFailed') + ': ' + error.message, 'error');
+                modelListState = 'error';
+                const errorText = getModelPlaceholderText();
+                modelSelect.innerHTML = `<option value="">${errorText}</option>`;
+                modelSingleselectOptions.innerHTML = '';
+                modelSingleselectText.textContent = errorText;
+                syncEmptyHint();
+                showStatus(() => t('emotionManager.loadModelListFailed') + ': ' + error.message, 'error');
             }
         }
 
@@ -996,6 +515,7 @@
             availableMotions = [];
             availableExpressions = [];
             emotionConfig.style.display = 'none';
+            if (assetSummary) assetSummary.hidden = true;
             saveBtn.disabled = true;
             resetBtn.disabled = true;
             document.querySelectorAll('.custom-multiselect').forEach(ms => {
@@ -1020,6 +540,8 @@
             const signal = abortController ? abortController.signal : undefined;
 
             resetEmotionConfigForSelection();
+            selectionLoadState = 'loading';
+            syncEmptyHint();
             modelSelect.value = modelName;
             modelSingleselectText.textContent = modelName;
             modelSingleselect.classList.remove('active', 'open-up', 'open-down');
@@ -1033,16 +555,31 @@
 
             (async () => {
                 const filesLoaded = await loadModelFiles(modelName, modelInfo, selectionId, signal);
-                if (!filesLoaded || selectionId !== currentSelectionId) {
+                if (selectionId !== currentSelectionId) {
+                    return;
+                }
+                if (!filesLoaded) {
+                    selectionLoadState = 'failed';
+                    syncEmptyHint();
                     return;
                 }
                 const mappingLoaded = await loadEmotionMapping(modelName, selectionId, signal);
-                if (!mappingLoaded || selectionId !== currentSelectionId) {
+                if (selectionId !== currentSelectionId) {
+                    return;
+                }
+                if (!mappingLoaded) {
+                    selectionLoadState = 'failed';
+                    syncEmptyHint();
                     return;
                 }
                 currentModelInfo = modelInfo;
                 loadedSelectionId = selectionId;
                 isModelConfigReady = true;
+                selectionLoadState = 'ready';
+                syncEmptyHint();
+                if (motionCountEl) motionCountEl.textContent = String(availableMotions.length);
+                if (expressionCountEl) expressionCountEl.textContent = String(availableExpressions.length);
+                if (assetSummary) assetSummary.hidden = false;
                 emotionConfig.style.display = 'block';
                 saveBtn.disabled = false;
                 resetBtn.disabled = false;
@@ -1113,7 +650,8 @@
                     populateSelects();
                     return true;
                 } else {
-                    showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + (data.error || t('common.unknownError')), 'error');
+                    const detail = data.error;
+                    showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                     return false;
                 }
             } catch (error) {
@@ -1127,7 +665,7 @@
                     return false;
                 }
                 
-                showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
+                showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
                 return false;
             }
         }
@@ -1217,19 +755,33 @@
                         checkbox.type = 'checkbox';
                         checkbox.value = motion;
                         checkbox.setAttribute('aria-label', cleanFileName);
-                        
+
+                        const pawmark = document.createElement('i');
+                        pawmark.className = 'nk-pawmark';
+                        pawmark.setAttribute('aria-hidden', 'true');
+
                         const span = document.createElement('span');
                         span.textContent = cleanFileName;
-                        
+
                         item.appendChild(checkbox);
+                        item.appendChild(pawmark);
                         item.appendChild(span);
 
-                        item.addEventListener('click', (e) => {
-                            if (e.target.tagName !== 'INPUT') {
-                                checkbox.checked = !checkbox.checked;
+                        const syncCheckboxFeedback = () => {
+                            if (window.NekoUI) {
+                                if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                                else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                             }
                             updateMultiselectHeader(motionContainer.closest('.custom-multiselect'));
+                        };
+
+                        checkbox.addEventListener('change', syncCheckboxFeedback);
+
+                        item.addEventListener('click', (e) => {
                             e.stopPropagation(); // 再次确保不冒泡
+                            if (e.target.tagName === 'INPUT') return;
+                            checkbox.checked = !checkbox.checked;
+                            syncCheckboxFeedback();
                         });
                         motionContainer.appendChild(item);
                     });
@@ -1262,19 +814,33 @@
                         checkbox.type = 'checkbox';
                         checkbox.value = expression;
                         checkbox.setAttribute('aria-label', cleanFileName);
-                        
+
+                        const pawmark = document.createElement('i');
+                        pawmark.className = 'nk-pawmark';
+                        pawmark.setAttribute('aria-hidden', 'true');
+
                         const span = document.createElement('span');
                         span.textContent = cleanFileName;
-                        
+
                         item.appendChild(checkbox);
+                        item.appendChild(pawmark);
                         item.appendChild(span);
 
-                        item.addEventListener('click', (e) => {
-                            if (e.target.tagName !== 'INPUT') {
-                                checkbox.checked = !checkbox.checked;
+                        const syncCheckboxFeedback = () => {
+                            if (window.NekoUI) {
+                                if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                                else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                             }
                             updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                        };
+
+                        checkbox.addEventListener('change', syncCheckboxFeedback);
+
+                        item.addEventListener('click', (e) => {
                             e.stopPropagation(); // 再次确保不冒泡
+                            if (e.target.tagName === 'INPUT') return;
+                            checkbox.checked = !checkbox.checked;
+                            syncCheckboxFeedback();
                         });
                         expressionContainer.appendChild(item);
                     });
@@ -1434,10 +1000,11 @@
                         }
                     });
 
-                    showStatus(t('emotionManager.configLoadSuccess'), 'success');
+                    showStatus(() => t('emotionManager.configLoadSuccess'), 'success');
                     return true;
                 }
-                showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + ((data && data.error) || t('common.unknownError')), 'error');
+                const detail = data && data.error;
+                showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                 return false;
             } catch (error) {
                 if (error && error.name === 'AbortError') {
@@ -1445,7 +1012,7 @@
                 }
                 console.error('加载情感映射配置失败:', error);
                 if (selectionId === currentSelectionId) {
-                    showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
+                    showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
                 }
                 return false;
             }
@@ -1459,7 +1026,7 @@
                 || !isModelConfigReady
                 || loadedSelectionId !== currentSelectionId
                 || modelSelect.value !== currentModelInfo.name) {
-                showStatus(t('emotionManager.pleaseSelectModelFirst'), 'error');
+                showStatus(() => t('emotionManager.pleaseSelectModelFirst'), 'error');
                 return;
             }
 
@@ -1527,16 +1094,17 @@
                 }
 
                 if (data.success) {
-                    showStatus(t('emotionManager.configSaveSuccess'), 'success');
+                    showStatus(() => t('emotionManager.configSaveSuccess'), 'success');
                 } else {
-                    showStatus(t('emotionManager.saveFailed') + ': ' + (data.error || t('common.unknownError')), 'error');
+                    const detail = data.error;
+                    showStatus(() => t('emotionManager.saveFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                 }
             } catch (error) {
                 if (savingSelectionId !== currentSelectionId) {
                     return;
                 }
                 console.error('保存情感映射配置失败:', error);
-                showStatus(t('emotionManager.saveFailed') + ': ' + error.message, 'error');
+                showStatus(() => t('emotionManager.saveFailed') + ': ' + error.message, 'error');
             } finally {
                 if (typeof releaseModelSave === 'function') {
                     releaseModelSave();
@@ -1557,12 +1125,13 @@
                 updateMultiselectHeader(ms);
             });
 
-            showStatus(t('emotionManager.configReset'), 'info');
+            showStatus(() => t('emotionManager.configReset'), 'info');
         }
 
         // 事件监听
         saveBtn.addEventListener('click', saveEmotionMapping);
         resetBtn.addEventListener('click', resetConfig);
+        window.addEventListener('localechange', refreshLocalizedLabels);
 
         // 初始化
         (async () => {

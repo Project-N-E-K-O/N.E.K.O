@@ -81,10 +81,9 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   await expect(card.locator('.status-stopped')).toBeVisible()
 
   runtimeStatus = 'running'
-  await page
-    .locator('.header__actions')
-    .getByRole('button', { name: 'Refresh', exact: true })
-    .click()
+  // Refreshing is the plugin list's own ("More" menu); the titlebar has no refresh any more.
+  await page.getByTestId('plugin-list-more-actions').click()
+  await page.locator('[data-yui-guide-id="plugin-list-refresh"]').click()
   await expect(card.locator('.status-running')).toBeVisible()
   await expect(card.locator('.status-stopped')).toHaveCount(0)
   await card.getByRole('button', { name: plugin.name, exact: true }).click()
@@ -97,11 +96,15 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
     page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })
   ).toHaveCount(0)
 
+  // The titlebar's refresh is gone and the detail page has none of its own yet: it reads its plugin's
+  // state each time it opens, so the state is read again by opening it again.
+  const reopenDetail = async () => {
+    await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
+    await card.getByRole('button', { name: plugin.name, exact: true }).click()
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
+  }
   runtimeStatus = 'stopped'
-  await page
-    .locator('.header__actions')
-    .getByRole('button', { name: 'Refresh', exact: true })
-    .click()
+  await reopenDetail()
   await expect(page.locator('.plugin-detail .status-stopped')).toBeVisible()
   await expect(
     page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })
@@ -114,8 +117,9 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   for (const reported of ['running', 'idle']) {
     runtimeSource = 'child_process'
     runtimeStatus = reported
-    await page.locator('.header__actions').getByRole('button', { name: 'Refresh', exact: true }).click()
-    await expect(page.locator('.header__actions').getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+    const statusRead = page.waitForResponse((response) => new URL(response.url()).pathname.startsWith('/plugin/status'))
+    await reopenDetail()
+    await statusRead
     await expect(page.locator('.plugin-detail .status-stopped')).toBeVisible()
     await expect(page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })).toBeVisible()
   }

@@ -27,7 +27,7 @@ Storage selection が block されている場合、browser が startup barrier 
 - 明示的な text `OmniOfflineClient` または audio `OmniRealtimeClient` model session
 - 外部 TTS worker thread と frontend 48 kHz PCM delivery
 - Memory/Agent control 用 HTTP client と Main-owned ZeroMQ socket
-- memory persistence と任意 Monitor mirror 用の character 別 cross-server stream
+- memory persistence、turn check、および任意の bullet 転送用の character 別 cross-server stream
 
 該当 native realtime provider path の音声は 24 kHz で届き、session manager が 48 kHz へ resample します。外部 TTS worker はすでにアプリの output PCM contract で返します。
 

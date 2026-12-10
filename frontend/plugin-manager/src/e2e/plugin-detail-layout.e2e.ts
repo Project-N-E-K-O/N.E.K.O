@@ -158,6 +158,9 @@ test('断连横幅出现后，多 surface 与长日志仍贴合剩余容器', as
   await stubLayoutPluginApis(page)
   await page.route('**/health', (route) => route.fulfill({ status: 503, json: { status: 'offline' } }))
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/${PLUGIN_ID}`, { waitUntil: 'load' })
+  // The service is gone: the titlebar's NekoPower switch, read every few seconds on every page,
+  // no longer gets an answer from it either (an answer would count as the service being back).
+  await page.route('**/console/switches', (route) => route.abort('connectionrefused'))
   await expect(page.locator('[data-yui-guide-id="plugin-detail-tabs"]')).toBeVisible()
   // Successful initial API reads reset the health failure count. Allow three
   // subsequent failed checks, letting each fetch settle before the next one.

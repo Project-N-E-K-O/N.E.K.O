@@ -254,7 +254,6 @@ import {
 } from '@/views/pluginDetailHostedPanelRefresh'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import { useWorkspaceFocusOwner } from '@/composables/useWorkspaceFocus'
-import { useSidebarConfigCompactOwner } from '@/composables/useSidebarRuntimeState'
 import { providePluginDisplayPage } from '@/composables/usePluginDisplay'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import {
@@ -305,8 +304,6 @@ const { visible: displayDialogVisible } = usePluginDisplayDialog()
 const focusActive = computed(() => focusRequested.value && activeTab.value === 'panel')
 const focusAvailable = computed(() => activeTab.value === 'panel' && !focusActive.value)
 useWorkspaceFocusOwner(focusActive)
-const configLayoutActive = computed(() => activeTab.value === 'config')
-useSidebarConfigCompactOwner(configLayoutActive)
 watch(activeTab, (tab) => {
   if (tab !== 'panel') focusRequested.value = false
 })
@@ -800,27 +797,23 @@ watch(
   :global(.app-shell:has(.config-layout-active) > .app-sidebar) {
     width: var(--sidebar-collapsed-width);
   }
-  :global(.app-shell:has(.config-layout-active) .sidebar-footer),
-  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle),
-  :global(.app-shell:has(.config-layout-active) .nav-parent-toggle),
-  :global(.app-shell:has(.config-layout-active) .nav-group-count) {
+  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle) {
     display: none;
   }
   :global(.app-shell:has(.config-layout-active) .sidebar-nav) {
-    padding: 10px 10px 16px;
+    padding: 22px 10px 12px;
   }
-  :global(.app-shell:has(.config-layout-active) :is(.nav-group-toggle, .nav-item, .nav-item--sub)) {
+  :global(.app-shell:has(.config-layout-active) .sidebar-foot) {
+    margin-inline: 10px;
+  }
+  :global(.app-shell:has(.config-layout-active) :is(.nav-item, .nav-dev)) {
     justify-content: center;
     padding-inline: 0;
     gap: 0;
     --nk-starcorner-size: 7px;
   }
-  :global(.app-shell:has(.config-layout-active) .nav-divider) {
-    margin-inline: 6px;
-  }
   :global(.app-shell:has(.config-layout-active) .nav-item__label),
-  :global(.app-shell:has(.config-layout-active) .nav-group-label),
-  :global(.app-shell:has(.config-layout-active) .sidebar-customize-btn__label) {
+  :global(.app-shell:has(.config-layout-active) .nav-dev__label) {
     position: absolute;
     width: 1px;
     height: 1px;
