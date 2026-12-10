@@ -31,6 +31,17 @@ body.nk-standalone-page.avatar-tool-editor-page {
   flex: 0 0 auto;
 }
 
+.avatar-tool-editor-header.nk-page-header .nk-page-header__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.avatar-tool-editor-header .neko-window-controls {
+  flex: 0 0 auto;
+}
+
 .avatar-tool-editor-header .neko-window-controls .neko-window-control-btn {
   min-height: 0;
 }

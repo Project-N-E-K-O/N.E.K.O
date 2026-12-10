@@ -103,7 +103,7 @@ export default function AvatarToolEditorWorkspace({
             <div className="avatar-tool-workspace-settings-heading">
               <h3>{i18n('chat.avatarToolWorkspaceEditorTitle', 'Tool editor')}</h3>
               <details className="avatar-tool-privacy-disclosure">
-                <summary className="avatar-tool-privacy-summary">
+                <summary className="avatar-tool-privacy-summary" tabIndex={0}>
                   <span className="nk-status-dot nk-status-dot--ok" aria-hidden="true" />
                   <span>{i18n('chat.avatarToolWorkspaceLocalOnly', 'Saved on this device')}</span>
                   <span className="avatar-tool-privacy-caret" aria-hidden="true" />
