@@ -283,7 +283,6 @@ export class ColonyEngine {
     this.kick()
   }
 
-  /** While what happened is replayed: nobody strolls, and nobody is picked up. */
   /** The groups in the user's hand: dragged by the pad or by one of their familiars, or waiting to gather after that. */
   inHand(): Set<string> {
     const keys = new Set(this.regroupAt.keys())
@@ -298,6 +297,7 @@ export class ColonyEngine {
   /** Whether a group can be moved now. */
   canEdit() { return this.editable && !this.frozen }
 
+  /** While what happened is replayed: nobody strolls, and nobody is picked up. */
   setFrozen(frozen: boolean) {
     if (this.frozen === frozen) return
     this.frozen = frozen
@@ -895,11 +895,12 @@ export class ColonyEngine {
     const L = this.scene?.layout
     const cl = L?.clusters.find(c => c.key === key)
     const recs = [...this.cats.values()].filter(r => r.group === key && !r.leaving && r.anc)
-    if (!L || !cl || !recs.length) return
+    // Nothing to gather after all: the group is out of the user's hand all the same (what waited for that may follow).
+    if (!L || !cl || !recs.length) { this.host.released?.(); return }
     const say = sayWeights(recs.map(r => ({ id: r.id, kind: r.facts.kind, held: r.hold })))
     const at = new Map(recs.map(r => [r.id, r.anc!] as const))
     const gathered = gatherAt(L, cl.spots, at, say)
-    if (!gathered) return
+    if (!gathered) { this.host.released?.(); return }
     this.settled[key] = { x: gathered.at.x, y: gathered.at.y, say: Object.fromEntries(say) }
     this.commit(key, gathered.o)
   }

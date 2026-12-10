@@ -190,6 +190,19 @@ describe('the whole colony', () => {
     }
   })
 
+  it('works the scale out anew where room for the bubble is kept or no longer, though the canvas kept its size', () => {
+    const memory = newMemory()
+    const groups = [group('p', [body('L', { leader: true }), body('a', { parent: 'L' }), body('b', { parent: 'L' })])]
+    const L0 = arrange({ groups, W: 1400, H: 700, ask: null }, memory)
+    memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: 700 }
+    memory.hot = 'p'
+    const ask = { id: 'a', w: 300, h: 260, place: 'below' as const }
+    const withBubble = arrange({ groups, W: 390, H: 700, ask }, memory)
+    // The question answered: no room kept for the bubble any more, and the colony is drawn as large as it fits.
+    const without = arrange({ groups, W: 390, H: 700, ask: null }, memory)
+    expect(without.s).toBeGreaterThan(withBubble.s + 1)
+  })
+
   it('keeps every group inside the canvas while giving way', () => {
     const memory = newMemory()
     const groups = daily()

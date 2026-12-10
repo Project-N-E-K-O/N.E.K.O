@@ -571,6 +571,13 @@ describe('the colony canvas', () => {
     }
     // Still on its way: the keys are the page's, and nothing is moved (nor sent).
     expect(press()).toBe(false)
+    // A swipe from a pad scrolls the page then (nothing would be dragged).
+    const touch = () => {
+      const start = new Event('touchstart', { bubbles: true, cancelable: true })
+      document.querySelector('path[data-pad="project:Blog"]')!.dispatchEvent(start)
+      return start.defaultPrevented
+    }
+    expect(touch()).toBe(false)
     pointer(cat('lead'), 'pointerdown', 300, 300)
     pointer(window, 'pointermove', 320, 300)
     pointer(window, 'pointermove', 100, 300)
@@ -580,6 +587,7 @@ describe('the colony canvas', () => {
     expect(api.saveColonyLayout).not.toHaveBeenCalled()
     answer({ positions: {} })
     await flush()
+    expect(touch()).toBe(true)
     expect(press()).toBe(true)
     expect(colonyEngine()!.debug().manual).toBe(true)
   })

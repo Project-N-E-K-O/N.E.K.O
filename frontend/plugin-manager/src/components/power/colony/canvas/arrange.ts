@@ -564,7 +564,8 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
     // (nor make them stand elsewhere on the canvas); one taken past an edge is kept inside instead.
     const m = memory.manual
     // Worked out anew where the canvas or what is in the groups (who, how many) changed: a group grown wider may not fit.
-    const shape = clusters.map(c => `${c.key}:${c.spots.length}`).join(',')
+    // And the bubble: room kept for it (or no longer) changes what the canvas has to hold.
+    const shape = `${clusters.map(c => `${c.key}:${c.spots.length}`).join(',')}|${ask ? `${ask.id}:${ask.w}:${ask.h}:${ask.place ?? 'side'}` : ''}`
     if (!m.fit || m.fit.W !== W || m.fit.H !== H || m.fit.shape !== shape) m.fit = { W, H, shape, s: fitsIn(clusters, memory, W, H) }
     const fit = m.fit.s
     if (fit < s) {

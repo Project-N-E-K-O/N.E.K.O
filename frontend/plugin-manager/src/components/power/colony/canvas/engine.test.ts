@@ -42,15 +42,16 @@ function colony(groups: Group[] = ONE, size = { W: 1000, H: 600 }) {
   const facts = new Map<string, CatFacts>(bodies.map(b => [b.id, { kind: b.leader ? 'lead' : 'member', mood: b.mood, still: false, partable: true, related: [] }]))
   let engine: ColonyEngine
   const scene = (): Scene => ({ layout: arrange({ groups, W: size.W, H: size.H, ask: null }, memory), facts, bubble: null, tags: new Map() })
+  const told = { released: 0 }
   const host: EngineHost = {
-    world, memory,
+    world, memory, released: () => { told.released += 1 },
     catEl: id => els.get(id) ?? null, padEl: () => null, tagEl: () => null, hangers: () => [], bubbleEl: () => null, tipEl: () => null,
     linesEl: () => null, gateEl: () => null, held() {}, gateOver() {}, parted() {}, moved() {}, gone() {},
     relayout: () => engine.setScene(scene()),
   }
   engine = new ColonyEngine(host)
   engine.setScene(scene())
-  return { engine, world, memory, host, size }
+  return { engine, world, memory, host, size, told }
 }
 
 /** Run the frames asked for, `ms` apart, as many as `count`. */
@@ -173,6 +174,22 @@ describe('the frame loop', () => {
     engine.setEditable(true)
     engine.nudge('lead', 1, 0)
     expect(engine.debug().manual).toBe(true)
+  })
+
+  it('says the group is out of hand where it was to gather but there is nothing left to gather', () => {
+    const { engine, told, memory } = colony()
+    run(2)
+    const a = engine.debug().cats.find(c => c.id === 'a')!
+    engine.catDown('a', Object.assign(new Event('pointerdown'), { clientX: a.x, clientY: a.y, pointerId: 1, button: 0 }) as PointerEvent)
+    pointer('pointermove', a.x + 10, a.y)
+    pointer('pointermove', a.x + 250, a.y)
+    pointer('pointerup', a.x + 250, a.y)
+    const afterDrop = told.released
+    // The group goes before it gathers (its project put away elsewhere).
+    engine.setScene({ layout: arrange({ groups: [], W: 1000, H: 600, ask: null }, memory), facts: new Map(), bubble: null, tags: new Map() })
+    run(1, 1200)
+    expect(engine.debug().pending).toEqual([])
+    expect(told.released).toBeGreaterThan(afterDrop)
   })
 
   it('moves a group dragged by its pad only with the pointer that pressed it', () => {

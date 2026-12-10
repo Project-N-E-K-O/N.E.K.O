@@ -246,7 +246,8 @@ function keepHang(id: string, kind: string, el: Element | ComponentPublicInstanc
 
 /** A touch that starts on a pad drags it, never scrolls the page (the pointer events go on as they do). */
 function holdTouch(e: TouchEvent) {
-  if (e.cancelable && engine && !props.replaying) e.preventDefault()
+  // Only where the pad can be dragged now (not while groups may not be moved yet): otherwise the page scrolls.
+  if (e.cancelable && engine?.canEdit() && !props.replaying) e.preventDefault()
 }
 
 const ready = ref(false)
@@ -394,6 +395,9 @@ function relayout() {
       const w = toWorld(L, fromPercent(at, L.W, L.H))
       memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
     }
+    // Where they now stand may not fit at the scale worked out before: worked out anew after the first pass; the
+    // second puts them at that scale, and the layout keeps it (as they were put).
+    if (pass === 0 && memory.manual) memory.manual.fit = undefined
     L = arrange({ groups, W, H: manualH(), ask, pinned }, memory)
   }
   const H = L.H
