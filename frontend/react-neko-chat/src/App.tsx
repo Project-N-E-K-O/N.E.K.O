@@ -919,6 +919,10 @@ function CompactChatApp({
   // 小麦克风这些正藏着（往小球收的一路，和从小球放线还没放到头的一路）；历史把手按它淡出（#2）。
   // 玻璃、线、圈、球的每一帧由控制器直接写 DOM，不经 React 渲染。
   const [compactCollapsing, setCompactCollapsing] = useState(false);
+  // 与 compactCollapsing 同步写入的 ref：useLayoutEffect 里 beginUnfold({ hold: true }) 虽会调
+  // setCompactCollapsing(true)，但首帧渲染已排队的被动 useEffect 闭包里 compactCollapsing 仍为 false；
+  // 用 ref 拦住该首帧被动 effect，避免毛线球定格在 m=1 期间提前把历史区弹开。
+  const compactContentHiddenRef = useRef(false);
   const compactBallRef = useRef<HTMLButtonElement | null>(null);
   const compactBallIconRef = useRef<HTMLSpanElement | null>(null);
   const compactYarnUnderRef = useRef<SVGSVGElement | null>(null);
@@ -948,7 +952,10 @@ function CompactChatApp({
         request();
         return true;
       },
-      onContentHidden: (hidden) => setCompactCollapsing(hidden),
+      onContentHidden: (hidden) => {
+        compactContentHiddenRef.current = hidden;
+        setCompactCollapsing(hidden);
+      },
       onUnfoldPainted: () => onCompactUnfoldPaintedRef.current?.(),
       onRollingChange: (phase) => {
         if (typeof window === 'undefined') return;
@@ -1557,15 +1564,21 @@ function CompactChatApp({
     // compactUnfoldFrom 只在模式变化的这一刻读：它跟着同一次渲染进来
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
-  // 往小球收到一半又点回来（条没收成小球）：折叠时临时关掉的历史区照旧开回来
+  // 往小球收到一半又点回来（条没收成小球），或桌面端 holdUnfold 放线到 openM 后：折叠时临时关掉的历史区照旧开回来
   useEffect(() => {
-    if (compactCollapsing || chatSurfaceMode !== 'compact' || !compactHistoryReopenAfterRestoreRef.current) return;
+    if (
+      compactCollapsing
+      || compactContentHiddenRef.current
+      || chatSurfaceMode !== 'compact'
+      || !compactHistoryReopenAfterRestoreRef.current
+    ) return;
     compactHistoryReopenAfterRestoreRef.current = false;
     openCompactExportHistory({ persist: false });
   }, [compactCollapsing, chatSurfaceMode, openCompactExportHistory]);
   // 收成小球（mode→minimized）后复位 compactCollapsing：此刻条已随 isCompactSurface 卸载，只为下次恢复干净。
   useEffect(() => {
     if (chatSurfaceMode === 'minimized' && compactCollapsing) {
+      compactContentHiddenRef.current = false;
       setCompactCollapsing(false);
     }
   }, [chatSurfaceMode, compactCollapsing]);
@@ -1576,6 +1589,7 @@ function CompactChatApp({
     prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
     clearCompactUnfoldHoldFallbackTimer();
     compactYarnFold.reset();
+    compactContentHiddenRef.current = false;
     setCompactCollapsing(false);
     if (compactHistoryReopenAfterRestoreRef.current) {
       compactHistoryReopenAfterRestoreRef.current = false;

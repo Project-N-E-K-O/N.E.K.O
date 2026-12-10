@@ -443,4 +443,37 @@ describe('compact yarn fold', () => {
     expect(shell(container)).not.toHaveAttribute('data-compact-yarn-rolling');
     expect(shell(container)).not.toHaveAttribute('data-compact-yarn-folded');
   });
+
+  it('defers reopening compact history until held desktop unfold releases past openM', async () => {
+    window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+    (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff = {
+      shouldHoldUnfold: () => true,
+    };
+    const props = { onCompactMinimizeRequest: vi.fn(), onCompactUnfoldPainted: vi.fn() };
+    const view = render(<App chatSurfaceMode="compact" compactChatState="input" {...props} />);
+    const handle = () => view.container.querySelector('.compact-history-visibility-handle');
+    try {
+      expect(handle()).toHaveAttribute('aria-expanded', 'true');
+      // 带着展开的历史区收起成毛线球
+      fireEvent.click(ball(view.container));
+      await advance(FOLD_MS * 1.2);
+      expect(props.onCompactMinimizeRequest).toHaveBeenCalledTimes(1);
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+
+      // 切到 minimized 后以 holdUnfold 恢复到 compact：在桌面端释放前历史区必须保持关闭
+      view.rerender(<App chatSurfaceMode="minimized" compactChatState="input" {...props} />);
+      view.rerender(<App chatSurfaceMode="compact" compactChatState="input" {...props} />);
+      expect(shell(view.container)).toHaveAttribute('data-compact-yarn-folded');
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+      await advance(300);
+      expect(handle()).toHaveAttribute('aria-expanded', 'false');
+
+      // 桌面端释放展开后，拉线经过 openM 才把历史区重新打开
+      act(() => { window.dispatchEvent(new CustomEvent('neko:compact-yarn-unfold-release')); });
+      await advance(FOLD_MS * 1.2);
+      expect(handle()).toHaveAttribute('aria-expanded', 'true');
+    } finally {
+      delete (window as unknown as { __nekoDesktopCompactBallHandoff?: unknown }).__nekoDesktopCompactBallHandoff;
+    }
+  });
 });
