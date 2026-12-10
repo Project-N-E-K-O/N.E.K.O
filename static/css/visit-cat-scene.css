@@ -185,7 +185,10 @@
 }
 
 .neko-visit-cat-title {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--nk-ink);
   font: 500 var(--nk-fs-md)/1 var(--nk-font);
   letter-spacing: calc(var(--nk-ls, 1) * .08em);

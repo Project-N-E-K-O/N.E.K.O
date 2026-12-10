@@ -241,9 +241,11 @@
   display: inline-block;
   max-width: 100%;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: center;
   color: var(--bubble-text);
-  font-size: var(--nk-fs-lg);
+  font-size: min(var(--nk-fs-lg), calc(var(--bubble-width) * 0.085));
   font-weight: 400;
   line-height: 1.3;
   letter-spacing: calc(var(--nk-ls, 1) * .06em);

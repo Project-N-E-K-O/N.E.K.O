@@ -9,8 +9,22 @@
   'use strict';
 
   var BACKDROP_ID = 'neko-social-embed-backdrop';
+  var leavingBackdrop = null;
+  var leavingHandle = null;
+
+  function flushLeavingBackdrop() {
+    var handle = leavingHandle;
+    var stale = leavingBackdrop;
+    leavingHandle = null;
+    leavingBackdrop = null;
+    if (handle && typeof handle.cancel === 'function') {
+      try { handle.cancel(); } catch (_) {}
+    }
+    if (stale && stale.parentNode) stale.parentNode.removeChild(stale);
+  }
 
   function close(immediate) {
+    flushLeavingBackdrop();
     var el = document.getElementById(BACKDROP_ID);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('pointermove', onDragMove, true);
@@ -36,11 +50,16 @@
     el.removeAttribute('id');
     var win = el.querySelector('.neko-social-embed-window');
     var removeEl = function () {
+      if (leavingBackdrop === el) {
+        leavingBackdrop = null;
+        leavingHandle = null;
+      }
       if (el && el.parentNode) el.parentNode.removeChild(el);
     };
     if (!immediate && win && window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
       el.classList.add('is-leaving');
-      window.NekoUI.playLeave(win, removeEl);
+      leavingBackdrop = el;
+      leavingHandle = window.NekoUI.playLeave(win, removeEl);
     } else {
       removeEl();
     }

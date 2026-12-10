@@ -144,23 +144,36 @@ AUDIT_OFF_THEME_JS = """([rootSelector, isDark]) => {
     const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
     for (const node of nodes) {
         if (node.tagName === 'IMG' || node.tagName === 'CANVAS' || node.tagName === 'IFRAME') continue;
-        const rect = node.getBoundingClientRect();
-        if (rect.width < 1 || rect.height < 1) continue;
+        const isSvgStop = node.tagName.toLowerCase() === 'stop';
+        const ownerSvg = isSvgStop ? node.closest('svg') : null;
+        if (isSvgStop) {
+            if (!ownerSvg) continue;
+            const svgCs = getComputedStyle(ownerSvg);
+            const svgRect = ownerSvg.getBoundingClientRect();
+            if (svgCs.display === 'none' || svgCs.visibility === 'hidden' || svgRect.width < 1 || svgRect.height < 1) continue;
+        } else {
+            const rect = node.getBoundingClientRect();
+            if (rect.width < 1 || rect.height < 1) continue;
+        }
         const clsStr = String(typeof node.className === 'string' ? node.className : (node.className?.baseVal || ''));
-        for (const pseudo of ['', '::before', '::after']) {
+        for (const pseudo of (isSvgStop ? [''] : ['', '::before', '::after'])) {
             const cs = getComputedStyle(node, pseudo || null);
-            if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+            if (!isSvgStop && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0)) continue;
             if (pseudo && (cs.content === 'none' || cs.content === 'normal')) continue;
             const key = `${node.tagName.toLowerCase()}.${clsStr}${pseudo}`;
             if (!isDark && DAY_GOLD_ALLOWED.some((w) => key.includes(w))) continue;
-            const props = [
-                ['bg', cs.backgroundColor],
-                ['img', cs.backgroundImage],
-                ['shadow', cs.boxShadow],
-                ['bt', parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none' ? cs.borderTopColor : ''],
-                ['bl', parseFloat(cs.borderLeftWidth) > 0 && cs.borderLeftStyle !== 'none' ? cs.borderLeftColor : ''],
-                ['outline', parseFloat(cs.outlineWidth) > 0 && cs.outlineStyle !== 'none' ? cs.outlineColor : ''],
-            ];
+            const props = isSvgStop
+                ? [['stopColor', cs.stopColor]]
+                : [
+                    ['bg', cs.backgroundColor],
+                    ['img', cs.backgroundImage],
+                    ['shadow', cs.boxShadow],
+                    ['bt', parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none' ? cs.borderTopColor : ''],
+                    ['bl', parseFloat(cs.borderLeftWidth) > 0 && cs.borderLeftStyle !== 'none' ? cs.borderLeftColor : ''],
+                    ['outline', parseFloat(cs.outlineWidth) > 0 && cs.outlineStyle !== 'none' ? cs.outlineColor : ''],
+                    ['fill', node instanceof SVGElement && cs.fill && !cs.fill.startsWith('url(') ? cs.fill : ''],
+                    ['stroke', node instanceof SVGElement && cs.stroke && cs.stroke !== 'none' ? cs.stroke : ''],
+                ];
             const ownText = !pseudo && Array.from(node.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim());
             if (ownText || (pseudo && cs.content && cs.content !== '""')) {
                 props.push(['color', cs.color]);
@@ -566,6 +579,7 @@ def test_avatar_reaction_bubble_stellar_three_palettes(page: Page, theme: str, p
 
     page.evaluate(
         """() => {
+            document.querySelectorAll('#avatar-reaction-bubble').forEach((el) => el.remove());
             const b = document.createElement('div');
             b.id = 'avatar-reaction-bubble';
             b.className = 'avatar-reaction-bubble nk is-visible';
@@ -642,6 +656,35 @@ def test_avatar_reaction_bubble_stellar_three_palettes(page: Page, theme: str, p
 
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, "#avatar-reaction-bubble") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"]) == []
+
+    # Negative check: off-theme SVG gradient stop color must be caught by AUDIT_OFF_THEME_JS
+    bad_color = "rgb(36, 170, 244)" if theme == "dark" else "rgb(255, 200, 60)"
+    page.evaluate(
+        "(c) => { document.querySelector('.avatar-reaction-bubble-svg--wide .avatar-reaction-bubble-stop-top').style.stopColor = c; }",
+        bad_color,
+    )
+    neg_issues = page.evaluate(AUDIT_OFF_THEME_JS, ["#avatar-reaction-bubble", theme == "dark"])
+    assert any("stopColor" in item for item in neg_issues), neg_issues
+    page.evaluate("() => { document.querySelector('.avatar-reaction-bubble-svg--wide .avatar-reaction-bubble-stop-top').style.stopColor = ''; }")
+
+    # Small scaled avatar: thinking text scales down and stays within shell bounds
+    tiny_check = page.evaluate(
+        """() => {
+            const b = document.querySelector('#avatar-reaction-bubble');
+            const prevW = b.style.getPropertyValue('--bubble-width');
+            const prevH = b.style.getPropertyValue('--bubble-height');
+            b.style.setProperty('--bubble-width', '54px');
+            b.style.setProperty('--bubble-height', '34px');
+            const shell = b.querySelector('.avatar-reaction-bubble-shell').getBoundingClientRect();
+            const content = b.querySelector('.avatar-reaction-bubble-content');
+            const cr = content.getBoundingClientRect();
+            const fs = parseFloat(getComputedStyle(content).fontSize);
+            b.style.setProperty('--bubble-width', prevW || '248px');
+            b.style.setProperty('--bubble-height', prevH || '128px');
+            return { fits: cr.left >= shell.left - 1 && cr.right <= shell.right + 1, fs };
+        }"""
+    )
+    assert tiny_check["fits"] is True and tiny_check["fs"] < 12, tiny_check
 
     # Emotion switch to happy/angry/surprised switches to plump art SVG & keeps valid theme accents
     for emotion in ("happy", "angry", "surprised"):
@@ -770,11 +813,45 @@ def test_visit_cat_scene_and_social_embed_stellar_three_palettes(page: Page, the
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, "#neko-visit-cat-scene") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, ["#neko-visit-cat-scene", theme == "dark"]) == []
 
+    # Narrow 320px viewport with long Russian labels: title shrinks/ellipsizes without overlapping return button
+    page.set_viewport_size({"width": 320, "height": 640})
+    narrow_cat = page.evaluate(
+        """() => {
+            const title = document.querySelector('.neko-visit-cat-title');
+            const retBtn = document.querySelector('.neko-visit-cat-return');
+            const retLabel = retBtn.querySelector('span:last-child');
+            const origTitle = title.textContent;
+            const origRet = retLabel.textContent;
+            title.textContent = 'Кошачий визит';
+            retLabel.textContent = 'Вернуться к модели';
+            const tr = title.getBoundingClientRect();
+            const rr = retBtn.getBoundingClientRect();
+            title.textContent = origTitle;
+            retLabel.textContent = origRet;
+            return { titleRight: tr.right, retLeft: rr.left, noOverlap: tr.right <= rr.left + 1 };
+        }"""
+    )
+    page.set_viewport_size({"width": 1280, "height": 820})
+    assert narrow_cat["noOverlap"] is True, narrow_cat
+
     # Open Social Embed Window
     opened = page.evaluate("() => window.openSocialEmbed('http://neko.test/embed_mock')")
     assert opened is True
     page.wait_for_selector("#neko-social-embed-backdrop .neko-social-embed-window", timeout=5000)
     page.wait_for_timeout(350)
+
+    # Replacing during non-immediate leave animation must clean up the leaving node immediately
+    reopen_counts = page.evaluate(
+        """() => {
+            window.closeSocialEmbed(false);
+            window.openSocialEmbed('http://neko.test/embed_mock?v=2');
+            return {
+                backdrops: document.querySelectorAll('.neko-social-embed-backdrop').length,
+                iframes: document.querySelectorAll('.neko-social-embed-iframe').length,
+            };
+        }"""
+    )
+    assert reopen_counts == {"backdrops": 1, "iframes": 1}, reopen_counts
 
     embed_info = page.evaluate(
         """() => {
