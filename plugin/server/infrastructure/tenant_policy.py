@@ -23,7 +23,8 @@ import platform
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -100,11 +101,26 @@ def _resolve_versions() -> tuple[str, str]:
     return neko_version, sdk_version
 
 
+def _current_operation_wait_deadline() -> float | None:
+    try:
+        from plugin.server.application.plugins.operation_lock import _wait_deadline
+
+        return _wait_deadline()
+    except Exception:
+        return None
+
+
+def _make_policy_busy_error(message: str = "another runtime policy operation is holding the lock") -> Exception:
+    try:
+        from plugin.server.application.plugins.operation_lock import PluginOperationBusy
+
+        return PluginOperationBusy(message)
+    except Exception:
+        return TimeoutError(message)
+
+
 def resolve_tenant_policy_path(*, state_root: Path | None = None) -> Path:
     """Resolve the active ``plugin_host_state.json`` path holding ``runtime_policy``."""
-    env_override = os.getenv(ENV_TENANT_POLICY_PATH, "").strip()
-    if env_override:
-        return Path(env_override).expanduser().resolve(strict=False)
     return resolve_host_state_path(state_root=state_root)
 
 
@@ -136,8 +152,6 @@ class TenantPolicyStore:
         self._bound_host_store: HostStateStore | None = host_state_store
         if self._bound_host_store is None and self._explicit_path is not None:
             self._bound_host_store = HostStateStore(path=self._explicit_path)
-        self._env_host_store_path: Path | None = None
-        self._env_host_store: HostStateStore | None = None
         self._explicit_fault_events_path = (
             Path(fault_events_path).expanduser().resolve(strict=False)
             if fault_events_path is not None
@@ -148,6 +162,9 @@ class TenantPolicyStore:
         self._fault_lock = threading.RLock()
         self._last_good_path: Path | None = None
         self._last_good_snapshot: TenantPolicySnapshot | None = None
+        self._fault_cache_path: Path | None = None
+        self._fault_cache_sig: tuple[int, int, int] | None = None
+        self._fault_cache_events: list[MarketplaceFaultEvent] | None = None
         self._fault_dedup_seconds = max(0.0, float(fault_dedup_seconds))
         self._fault_dedup_seen: dict[tuple[str, str, str], float] = {}
         self._fault_pending_persist: dict[
@@ -156,16 +173,25 @@ class TenantPolicyStore:
         self._reputation_provider: MarketReputationProvider | None = None
         self._fault_reporter: MarketplaceFaultReporter | None = None
 
+    @contextmanager
+    def _acquire_policy_lock(self, lock_deadline: float | None = None) -> Iterator[None]:
+        if lock_deadline is None:
+            self._lock.acquire()
+        else:
+            remaining = lock_deadline - time.monotonic()
+            if remaining <= 0:
+                if not self._lock.acquire(blocking=False):
+                    raise _make_policy_busy_error()
+            elif not self._lock.acquire(timeout=remaining):
+                raise _make_policy_busy_error()
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def _resolve_host_store(self) -> HostStateStore:
         if self._bound_host_store is not None:
             return self._bound_host_store
-        env_override = os.getenv(ENV_TENANT_POLICY_PATH, "").strip()
-        if env_override:
-            target = Path(env_override).expanduser().resolve(strict=False)
-            if self._env_host_store is None or self._env_host_store_path != target:
-                self._env_host_store_path = target
-                self._env_host_store = HostStateStore(path=target)
-            return self._env_host_store
         return get_host_state_store()
 
     @property
@@ -240,6 +266,7 @@ class TenantPolicyStore:
         fn: Callable[[TenantPolicySnapshot], Any],
         *,
         skip_if_unchanged: bool = False,
+        lock_deadline: float | None = None,
     ) -> Any:
         host_store = self._resolve_host_store()
         committed_snap: TenantPolicySnapshot | None = None
@@ -261,7 +288,12 @@ class TenantPolicyStore:
             committed_snap = snap
             return res
 
-        result = host_store.mutate(_apply, skip_if_unchanged=skip_if_unchanged)
+        result = host_store.mutate(
+            _apply,
+            skip_if_unchanged=skip_if_unchanged,
+            lock_deadline=lock_deadline,
+            lock_timeout_error=_make_policy_busy_error if lock_deadline is not None else None,
+        )
         if committed_snap is not None:
             self._last_good_path = host_store.path
             self._last_good_snapshot = copy.deepcopy(committed_snap)
@@ -271,11 +303,34 @@ class TenantPolicyStore:
     # Regenerable fault-event ring buffer (<STATE_ROOT>/runtime_fault_events.json)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _stat_sig(path: Path) -> tuple[int, int, int] | None:
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
     def _read_fault_events_locked(self) -> list[MarketplaceFaultEvent]:
         target = self.fault_events_path
+        sig = self._stat_sig(target)
+        if (
+            self._fault_cache_path == target
+            and self._fault_cache_sig == sig
+            and self._fault_cache_events is not None
+        ):
+            return list(self._fault_cache_events)
+        if sig is None:
+            self._fault_cache_path = target
+            self._fault_cache_sig = None
+            self._fault_cache_events = []
+            return []
         try:
             raw = read_json_tolerating_replace(target)
         except FileNotFoundError:
+            self._fault_cache_path = target
+            self._fault_cache_sig = None
+            self._fault_cache_events = []
             return []
         except Exception as exc:
             logger.debug(
@@ -295,20 +350,35 @@ class TenantPolicyStore:
                 parsed = MarketplaceFaultEvent.from_dict(item)
                 if parsed is not None:
                     events.append(parsed)
+        self._fault_cache_path = target
+        self._fault_cache_sig = self._stat_sig(target)
+        self._fault_cache_events = list(events)
         return events
 
     def _write_fault_events_locked(self, events: list[MarketplaceFaultEvent]) -> None:
         target = self.fault_events_path
+        trimmed = list(events[-_MAX_FAULT_EVENTS:])
         payload = {
             "schema_version": FAULT_EVENTS_SCHEMA_VERSION,
             "updated_at": _utc_now_iso(),
-            "events": [ev.to_dict() for ev in events[-_MAX_FAULT_EVENTS:]],
+            "events": [ev.to_dict() for ev in trimmed],
         }
         atomic_write_json(target, payload, ensure_ascii=False, indent=2)
+        self._fault_cache_path = target
+        self._fault_cache_sig = self._stat_sig(target)
+        self._fault_cache_events = trimmed
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    def policy_snapshot(self) -> TenantPolicySnapshot:
+        """Return control-plane policy snapshot without reading fault telemetry from disk."""
+        with self._lock:
+            return self._load_policy_locked()
+
+    async def apolicy_snapshot(self) -> TenantPolicySnapshot:
+        return await asyncio.to_thread(self.policy_snapshot)
 
     def snapshot(self) -> TenantPolicySnapshot:
         with self._lock:
@@ -327,17 +397,32 @@ class TenantPolicyStore:
         with self._lock:
             return self._load_policy_locked().shared_host_enabled
 
-    def set_shared_host_enabled(self, enabled: bool) -> TenantPolicySnapshot:
-        with self._lock:
+    def set_shared_host_enabled(
+        self,
+        enabled: bool,
+        *,
+        lock_deadline: float | None = None,
+    ) -> TenantPolicySnapshot:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> TenantPolicySnapshot:
                 snap.shared_host_enabled = bool(enabled)
                 return snap
 
-            snap = self._mutate_policy_locked(_mut)
+            snap = self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
             return copy.deepcopy(snap)
 
-    async def aset_shared_host_enabled(self, enabled: bool) -> TenantPolicySnapshot:
-        return await asyncio.to_thread(self.set_shared_host_enabled, enabled)
+    async def aset_shared_host_enabled(
+        self,
+        enabled: bool,
+        *,
+        lock_deadline: float | None = None,
+    ) -> TenantPolicySnapshot:
+        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
+        return await asyncio.to_thread(
+            self.set_shared_host_enabled,
+            enabled,
+            lock_deadline=deadline,
+        )
 
     def list_pools(self) -> list[PoolPolicy]:
         with self._lock:
@@ -372,13 +457,14 @@ class TenantPolicyStore:
         watchdog_sensitivity: WatchdogSensitivity = "standard",
         auto_demote: bool = True,
         description: str = "",
+        lock_deadline: float | None = None,
     ) -> PoolPolicy:
         pid = validate_pool_id(pool_id, allow_builtin=False)
         if watchdog_sensitivity not in _VALID_SENSITIVITIES:
             raise ValueError(f"invalid watchdog_sensitivity: {watchdog_sensitivity}")
         if not isinstance(max_plugins, int) or isinstance(max_plugins, bool) or not (1 <= max_plugins <= 64):
             raise ValueError("max_plugins must be an integer between 1 and 64")
-        with self._lock:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> PoolPolicy:
                 if pid in snap.pools:
                     raise FileExistsError(f"pool '{pid}' already exists")
@@ -394,9 +480,11 @@ class TenantPolicyStore:
                 snap.pools[pid] = pool
                 return pool
 
-            return self._mutate_policy_locked(_mut)
+            return self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
 
     async def acreate_pool(self, **kwargs: Any) -> PoolPolicy:
+        if "lock_deadline" not in kwargs or kwargs["lock_deadline"] is None:
+            kwargs = {**kwargs, "lock_deadline": _current_operation_wait_deadline()}
         return await asyncio.to_thread(self.create_pool, **kwargs)
 
     def update_pool(
@@ -407,9 +495,10 @@ class TenantPolicyStore:
         watchdog_sensitivity: WatchdogSensitivity | None = None,
         auto_demote: bool | None = None,
         description: str | None = None,
+        lock_deadline: float | None = None,
     ) -> PoolPolicy:
         pid = validate_pool_id(pool_id, allow_builtin=True)
-        with self._lock:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> PoolPolicy:
                 existing = snap.pools.get(pid)
                 if existing is None:
@@ -444,15 +533,17 @@ class TenantPolicyStore:
                 snap.pools[pid] = updated
                 return updated
 
-            return self._mutate_policy_locked(_mut)
+            return self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
 
     async def aupdate_pool(self, pool_id: str, **kwargs: Any) -> PoolPolicy:
+        if "lock_deadline" not in kwargs or kwargs["lock_deadline"] is None:
+            kwargs = {**kwargs, "lock_deadline": _current_operation_wait_deadline()}
         return await asyncio.to_thread(self.update_pool, pool_id, **kwargs)
 
-    def delete_pool(self, pool_id: str) -> list[str]:
+    def delete_pool(self, pool_id: str, *, lock_deadline: float | None = None) -> list[str]:
         """Delete a custom pool and return plugin_ids whose override fell back to auto."""
         pid = validate_pool_id(pool_id, allow_builtin=True)
-        with self._lock:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> list[str]:
                 existing = snap.pools.get(pid)
                 if existing is None:
@@ -475,10 +566,16 @@ class TenantPolicyStore:
                             snap.user_overrides.pop(plugin_id, None)
                 return sorted(affected)
 
-            return self._mutate_policy_locked(_mut)
+            return self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
 
-    async def adelete_pool(self, pool_id: str) -> list[str]:
-        return await asyncio.to_thread(self.delete_pool, pool_id)
+    async def adelete_pool(
+        self,
+        pool_id: str,
+        *,
+        lock_deadline: float | None = None,
+    ) -> list[str]:
+        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
+        return await asyncio.to_thread(self.delete_pool, pool_id, lock_deadline=deadline)
 
     def set_assignment(
         self,
@@ -487,13 +584,14 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        lock_deadline: float | None = None,
     ) -> PluginAssignmentOverride | None:
         pid = str(plugin_id or "").strip()
         if not pid:
             raise ValueError("plugin_id must be non-empty")
         if target_mode not in _VALID_TARGET_MODES:
             raise ValueError(f"invalid target_mode: {target_mode}")
-        with self._lock:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> PluginAssignmentOverride | None:
                 if target_mode == "auto" and not lock_assignment:
                     snap.user_overrides.pop(pid, None)
@@ -514,7 +612,7 @@ class TenantPolicyStore:
                 snap.user_overrides[pid] = override
                 return override
 
-            return self._mutate_policy_locked(_mut)
+            return self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
 
     async def aset_assignment(
         self,
@@ -523,13 +621,16 @@ class TenantPolicyStore:
         target_mode: TargetIsolationMode,
         pool_id: str | None = None,
         lock_assignment: bool = False,
+        lock_deadline: float | None = None,
     ) -> PluginAssignmentOverride | None:
+        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
         return await asyncio.to_thread(
             self.set_assignment,
             plugin_id,
             target_mode=target_mode,
             pool_id=pool_id,
             lock_assignment=lock_assignment,
+            lock_deadline=deadline,
         )
 
     def get_active_demotion(
@@ -537,7 +638,7 @@ class TenantPolicyStore:
         plugin_id: str,
         current_version: str | None = None,
     ) -> WatchdogDemotionRecord | None:
-        """Return active watchdog demotion for ``plugin_id``, ignoring stale versions."""
+        """Return active watchdog demotion for ``plugin_id``, ignoring mismatched versions read-only."""
         pid = str(plugin_id or "").strip()
         if not pid:
             return None
@@ -548,13 +649,8 @@ class TenantPolicyStore:
                 return None
             ver = str(current_version or "").strip()
             if ver and rec.plugin_version and ver != rec.plugin_version:
-                try:
-                    self._mutate_policy_locked(
-                        lambda s: s.watchdog_demotions.pop(pid, None),
-                        skip_if_unchanged=True,
-                    )
-                except Exception:
-                    pass
+                # Keep the older version's demotion record intact on read so an upgrade
+                # rollback back to the demoted version still enforces dedicated placement.
                 return None
             return rec
 
@@ -589,16 +685,28 @@ class TenantPolicyStore:
     async def arecord_demotion(self, plugin_id: str, **kwargs: Any) -> WatchdogDemotionRecord:
         return await asyncio.to_thread(self.record_demotion, plugin_id, **kwargs)
 
-    def clear_demotion(self, plugin_id: str) -> bool:
+    def clear_demotion(self, plugin_id: str, *, lock_deadline: float | None = None) -> bool:
         pid = str(plugin_id or "").strip()
-        with self._lock:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> bool:
                 return snap.watchdog_demotions.pop(pid, None) is not None
 
-            return bool(self._mutate_policy_locked(_mut, skip_if_unchanged=True))
+            return bool(
+                self._mutate_policy_locked(
+                    _mut,
+                    skip_if_unchanged=True,
+                    lock_deadline=lock_deadline,
+                )
+            )
 
-    async def aclear_demotion(self, plugin_id: str) -> bool:
-        return await asyncio.to_thread(self.clear_demotion, plugin_id)
+    async def aclear_demotion(
+        self,
+        plugin_id: str,
+        *,
+        lock_deadline: float | None = None,
+    ) -> bool:
+        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
+        return await asyncio.to_thread(self.clear_demotion, plugin_id, lock_deadline=deadline)
 
     def set_market_reputation(
         self,
@@ -665,16 +773,31 @@ class TenantPolicyStore:
             return None
         return stored
 
-    def set_fault_reporting_enabled(self, enabled: bool) -> bool:
-        with self._lock:
+    def set_fault_reporting_enabled(
+        self,
+        enabled: bool,
+        *,
+        lock_deadline: float | None = None,
+    ) -> bool:
+        with self._acquire_policy_lock(lock_deadline):
             def _mut(snap: TenantPolicySnapshot) -> bool:
                 snap.marketplace_fault_reporting_enabled = bool(enabled)
                 return snap.marketplace_fault_reporting_enabled
 
-            return bool(self._mutate_policy_locked(_mut))
+            return bool(self._mutate_policy_locked(_mut, lock_deadline=lock_deadline))
 
-    async def aset_fault_reporting_enabled(self, enabled: bool) -> bool:
-        return await asyncio.to_thread(self.set_fault_reporting_enabled, enabled)
+    async def aset_fault_reporting_enabled(
+        self,
+        enabled: bool,
+        *,
+        lock_deadline: float | None = None,
+    ) -> bool:
+        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
+        return await asyncio.to_thread(
+            self.set_fault_reporting_enabled,
+            enabled,
+            lock_deadline=deadline,
+        )
 
     def record_fault_event(
         self,
@@ -774,11 +897,12 @@ class TenantPolicyStore:
             self._last_good_snapshot = None
             if self._bound_host_store is not None:
                 self._bound_host_store.reset_cache()
-            elif self._env_host_store is not None:
-                self._env_host_store.reset_cache()
             else:
                 get_host_state_store().reset_cache()
         with self._fault_lock:
+            self._fault_cache_path = None
+            self._fault_cache_sig = None
+            self._fault_cache_events = None
             self._fault_dedup_seen.clear()
             self._fault_pending_persist.clear()
 

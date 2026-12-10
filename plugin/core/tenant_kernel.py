@@ -38,8 +38,8 @@ from plugin.sdk.shared.core.finish import normalize_structured_data
 from plugin.sdk.shared.core.result_contract import model_schema_from_type
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
 
-# Minimum provider budget worth launching an async UI context call for.
-UI_CONTEXT_MIN_SENSIBLE_BUDGET = 0.05
+# Minimum provider budget matching child_runner._UI_CONTEXT_MIN_SENSIBLE_BUDGET (1 ms).
+UI_CONTEXT_MIN_SENSIBLE_BUDGET = 0.001
 
 
 def build_plugin_context(
@@ -166,10 +166,24 @@ async def restore_frozen_plugin_state(
             logger.debug("{} Restoring saved state...", log_prefix)
             loaded_raw = await state_persistence.load(instance)
             if bool(_unwrap("load", loaded_raw)):
-                cleared_raw = await state_persistence.clear()
-                if not bool(_unwrap("clear", cleared_raw)):
-                    raise RuntimeError("state persistence clear returned falsy result")
+                # State has already been mutated into instance; keep _restored_from_freeze=True
+                # so the unfreeze hook still runs even if checkpoint deletion fails.
                 ctx._restored_from_freeze = True
+                try:
+                    cleared_raw = await state_persistence.clear()
+                    if not bool(_unwrap("clear", cleared_raw)):
+                        logger.warning(
+                            "{} Restored saved freeze state, but clearing the checkpoint "
+                            "returned a falsy result; checkpoint may remain on disk",
+                            log_prefix,
+                        )
+                except Exception as clear_exc:
+                    logger.warning(
+                        "{} Restored saved freeze state, but clearing the checkpoint "
+                        "failed ({}); checkpoint may remain on disk",
+                        log_prefix,
+                        clear_exc,
+                    )
                 return True
     except Exception as exc:
         logger.warning("{} Failed to restore saved state: {}", log_prefix, exc)
@@ -427,6 +441,7 @@ class TenantCommandKernel:
         wrap_awaitable_fn: Callable[[Any, str], Any] | None = None,
         notify_receiver_ready_plugin_id: str | None = None,
         send_response_via_thread: bool = True,
+        send_control_response_via_thread: bool | None = None,
         log_prefix: str = "[Plugin Process]",
     ) -> None:
         self.plugin_id = plugin_id
@@ -456,6 +471,11 @@ class TenantCommandKernel:
         self._wrap_awaitable_fn = wrap_awaitable_fn
         self._notify_receiver_ready_plugin_id = notify_receiver_ready_plugin_id
         self._send_response_via_thread = send_response_via_thread
+        self._send_control_response_via_thread = (
+            send_response_via_thread
+            if send_control_response_via_thread is None
+            else bool(send_control_response_via_thread)
+        )
         self._log_prefix = log_prefix
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
@@ -478,9 +498,16 @@ class TenantCommandKernel:
             return self._spawn_task_fn(coro, name)
         return asyncio.create_task(coro, name=name)
 
-    async def _send_reply(self, payload: dict[str, Any], *, label: str) -> None:
+    async def _send_reply(
+        self,
+        payload: dict[str, Any],
+        *,
+        label: str,
+        use_thread: bool | None = None,
+    ) -> None:
+        via_thread = self._send_response_via_thread if use_thread is None else use_thread
         try:
-            if self._send_response_via_thread:
+            if via_thread:
                 await asyncio.to_thread(self.res_sender.put, payload, timeout=10.0)
             else:
                 self.res_sender.put(payload, timeout=10.0)
@@ -673,7 +700,11 @@ class TenantCommandKernel:
             except Exception as exc:
                 self.logger.exception("{} Freeze failed", self._log_prefix)
                 ret["error"] = str(exc)
-            await self._send_reply(ret, label="FREEZE")
+            await self._send_reply(
+                ret,
+                label="FREEZE",
+                use_thread=self._send_control_response_via_thread,
+            )
             if ret["success"]:
                 return False
             self.ctx._image_uploads_blocked = False

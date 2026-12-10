@@ -1447,15 +1447,15 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """PUT /fault-reporting & PUT /settings enforce bounded_operation_wait (409 on busy),
-    and PUT /settings(shared_host_enabled=false, apply_now=true) drains live shared pools."""
+    """PUT /fault-reporting & PUT /settings enforce bounded_operation_wait under real lock
+    contention (409 without mutating), and PUT /settings(shared_host_enabled=false, apply_now=true)
+    drains live shared pools."""
+    import threading
     from unittest.mock import MagicMock
 
-    from plugin.server.application.plugins.operation_lock import (
-        PluginOperationBusy,
-        _wait_deadline,
-    )
+    from plugin.server.application.plugins.operation_lock import _wait_deadline
 
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
     store = TenantPolicyStore(path=tmp_path / "settings_drain_policy.json")
     store.create_pool(pool_id="custom_drain_s", max_plugins=4)
 
@@ -1537,6 +1537,7 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             data = resp.json()
             assert data["success"] is True
             assert data["shared_host_enabled"] is False
+            assert data["superseded"] is False
             assert sorted(data["migrated_plugins"]) == ["plug_b1", "plug_c1"]
             assert sorted(data["shutdown_pools"]) == ["builtin_shared", "custom_drain_s"]
             assert data["remaining_shared_plugins"] == []
@@ -1546,38 +1547,192 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             ]
             assert sorted(shutdown_called) == ["builtin_shared", "custom_drain_s"]
 
-            # 2. PUT /fault-reporting sets bounded_operation_wait and maps PluginOperationBusy -> 409!
-            saw_deadline = {"fault": False}
+            # 2. Real lock contention on TenantPolicyStore._lock and HostStateStore._lock:
+            #    BOTH PUT /fault-reporting and PUT /settings (apply_now=False) must return 409
+            #    within _OPERATION_WAIT_BUDGET_SECONDS and leave disk state unmodified!
+            monkeypatch.setattr(routes_mod, "_OPERATION_WAIT_BUDGET_SECONDS", 0.08)
 
-            async def _busy_fault(_enabled: bool):
-                saw_deadline["fault"] = _wait_deadline() is not None
-                raise PluginOperationBusy("lock busy")
+            def _hold_lock_in_thread(lock_obj: threading.RLock) -> tuple[threading.Event, threading.Thread]:
+                acquired = threading.Event()
+                release = threading.Event()
 
-            monkeypatch.setattr(svc, "set_fault_reporting_enabled", _busy_fault)
-            resp_busy_fault = await client.put(
-                "/plugin/runtime/fault-reporting",
-                json={"enabled": True},
-                headers=_trusted_headers(),
-            )
-            assert saw_deadline["fault"] is True
-            assert resp_busy_fault.status_code == 409
-            assert resp_busy_fault.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                def _holder() -> None:
+                    with lock_obj:
+                        acquired.set()
+                        release.wait(timeout=5.0)
 
-            # 3. PUT /settings maps PluginOperationBusy -> 409!
-            async def _busy_settings(_enabled: bool, *, apply_now: bool = False):
-                del apply_now
-                assert _wait_deadline() is not None
-                raise PluginOperationBusy("lock busy")
+                t = threading.Thread(target=_holder, daemon=True)
+                t.start()
+                assert acquired.wait(timeout=2.0)
+                return release, t
 
-            monkeypatch.setattr(svc, "set_shared_host_enabled", _busy_settings)
-            resp_busy_settings = await client.put(
-                "/plugin/runtime/settings",
-                json={"shared_host_enabled": False, "apply_now": True},
-                headers=_trusted_headers(),
-            )
-            assert resp_busy_settings.status_code == 409
-            assert resp_busy_settings.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+            # 2a. Contend TenantPolicyStore._lock for PUT /fault-reporting & PUT /settings.
+            rel_p, th_p = _hold_lock_in_thread(store._lock)
+            try:
+                resp_busy_fault = await client.put(
+                    "/plugin/runtime/fault-reporting",
+                    json={"enabled": True},
+                    headers=_trusted_headers(),
+                )
+                assert resp_busy_fault.status_code == 409
+                assert resp_busy_fault.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+
+                resp_busy_settings = await client.put(
+                    "/plugin/runtime/settings",
+                    json={"shared_host_enabled": True, "apply_now": False},
+                    headers=_trusted_headers(),
+                )
+                assert resp_busy_settings.status_code == 409
+                assert resp_busy_settings.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+            finally:
+                rel_p.set()
+                th_p.join(timeout=2.0)
+
+            assert store.policy_snapshot().marketplace_fault_reporting_enabled is False
+            assert store.policy_snapshot().shared_host_enabled is False
+
+            # 2b. Contend HostStateStore._lock directly for PUT /fault-reporting & PUT /settings.
+            rel_h, th_h = _hold_lock_in_thread(store.host_state_store._lock)
+            try:
+                resp_busy_fault_hs = await client.put(
+                    "/plugin/runtime/fault-reporting",
+                    json={"enabled": True},
+                    headers=_trusted_headers(),
+                )
+                assert resp_busy_fault_hs.status_code == 409
+                assert resp_busy_fault_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+
+                resp_busy_settings_hs = await client.put(
+                    "/plugin/runtime/settings",
+                    json={"shared_host_enabled": True, "apply_now": False},
+                    headers=_trusted_headers(),
+                )
+                assert resp_busy_settings_hs.status_code == 409
+                assert resp_busy_settings_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+            finally:
+                rel_h.set()
+                th_h.join(timeout=2.0)
+
+            assert store.policy_snapshot().marketplace_fault_reporting_enabled is False
+            assert store.policy_snapshot().shared_host_enabled is False
     finally:
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts.pop("plug_b1", None)
             state.plugin_hosts.pop("plug_c1", None)
+
+
+@pytest.mark.asyncio
+async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsistent_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover Major 4874035624 (offline retry recovery) and Minor #13 (success/superseded contract)."""
+    from unittest.mock import MagicMock
+
+    from plugin.server.application.plugins import lifecycle_service as lc_mod
+
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
+    store = TenantPolicyStore(path=tmp_path / "retry_disable_policy.json")
+
+    live_members = ["retry_plug"]
+    pool_b = MagicMock()
+    pool_b.pool_id = "builtin_shared"
+    pool_b.member_plugin_ids.side_effect = lambda: list(live_members)
+    pool_b.wait_for_active_unloads = AsyncMock(return_value=True)
+    active_pools = {"builtin_shared": pool_b}
+
+    shared_mgr = MagicMock()
+    shared_mgr.list_pools.side_effect = lambda: list(active_pools.values())
+    shared_mgr.get_pool.side_effect = lambda pid: active_pools.get(pid)
+    shared_mgr.shutdown_pool = AsyncMock(return_value=True)
+
+    attempt = {"n": 0}
+    calls: list[tuple[str, bool, str | None]] = []
+
+    async def _flaky_reload(
+        pid: str,
+        *,
+        only_if_running: bool = False,
+        only_if_in_pool: str | None = None,
+    ) -> dict:
+        attempt["n"] += 1
+        calls.append((pid, only_if_running, only_if_in_pool))
+        if attempt["n"] == 1:
+            # Stopped from shared pool, then dedicated start failed -> plugin left offline
+            # and flagged in _hot_reload_failed.
+            if pid in live_members:
+                live_members.remove(pid)
+            with state.acquire_plugin_hosts_write_lock():
+                state.plugin_hosts.pop(pid, None)
+            lc_mod._hot_reload_failed.add(pid)
+            raise RuntimeError("transient dedicated start failure")
+        # Attempt 2: only_if_running=True WITHOUT only_if_in_pool recovers the offline plugin!
+        assert only_if_running is True
+        assert only_if_in_pool is None
+        lc_mod._hot_reload_failed.discard(pid)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts[pid] = MagicMock(isolation_mode="dedicated", pool_id=None)
+        return {"success": True, "skipped": False}
+
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_flaky_reload)
+
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["retry_plug"] = MagicMock(isolation_mode="shared", pool_id="builtin_shared")
+
+    try:
+        res1 = await svc.set_shared_host_enabled(False, apply_now=True)
+        assert res1["success"] is False
+        assert len(res1["failed_migrations"]) == 1
+        assert res1["failed_migrations"][0]["plugin_id"] == "retry_plug"
+        assert "retry_plug" in svc._pending_global_disable_drains
+
+        # Retry: plugin is offline (not in pool, not in state.plugin_hosts), yet retry recovers it!
+        res2 = await svc.set_shared_host_enabled(False, apply_now=True)
+        assert res2["success"] is True
+        assert res2["migrated_plugins"] == ["retry_plug"]
+        assert res2["failed_migrations"] == []
+        assert "retry_plug" not in svc._pending_global_disable_drains
+        assert calls == [
+            ("retry_plug", True, "builtin_shared"),
+            ("retry_plug", True, None),
+        ]
+
+        # Superseded / remaining_shared_plugins check (Minor #13):
+        # If out-of-band write re-enables shared_host_enabled during drain and a plugin stays shared,
+        # success MUST be False, superseded MUST be True, and shared_host_enabled matches actual state.
+        store.set_shared_host_enabled(True)
+        live_members.append("sticky_plug")
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["sticky_plug"] = MagicMock(isolation_mode="shared", pool_id="builtin_shared")
+
+        async def _superseded_reload(
+            pid: str,
+            *,
+            only_if_running: bool = False,
+            only_if_in_pool: str | None = None,
+        ) -> dict:
+            del pid, only_if_running, only_if_in_pool
+            # Out-of-band re-enable while drain is running; plugin stays in shared pool.
+            store.set_shared_host_enabled(True)
+            return {"success": True, "skipped": True}
+
+        lifecycle_svc.reload_plugin = AsyncMock(side_effect=_superseded_reload)
+        res_sup = await svc.set_shared_host_enabled(False, apply_now=True)
+        assert res_sup["success"] is False
+        assert res_sup["superseded"] is True
+        assert res_sup["shared_host_enabled"] is True
+        assert res_sup["policy_shared_host_enabled"] is True
+        assert res_sup["remaining_shared_plugins"] == ["sticky_plug"]
+    finally:
+        lc_mod._hot_reload_failed.discard("retry_plug")
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("retry_plug", None)
+            state.plugin_hosts.pop("sticky_plug", None)

@@ -1085,6 +1085,13 @@ class MultiPluginSystemAuditor:
         pairs.sort(key=lambda item: len(item[0]), reverse=True)
         self._dir_index = tuple(pairs)
 
+    def match_plugin_frame(self, frame) -> str | None:
+        """Return the owning ``plugin_id`` if ``frame`` belongs to a registered plugin, else ``None``."""
+        kind, pid = self._match_frame(frame)
+        if kind == _PLUGIN and pid:
+            return pid
+        return None
+
     def _match_frame(self, frame) -> tuple[int, str | None]:
         """Classify one stack frame as ``(_PLUGIN, plugin_id)``, ``(_HOST, None)``, or ``(_OTHER, None)``."""
         code = frame.f_code

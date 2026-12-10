@@ -1702,6 +1702,7 @@ def _plugin_process_runner(
             run_with_downlink_fn=_run_with_downlink_for_kernel,
             handle_config_update_fn=_config_update_for_kernel,
             send_response_via_thread=True,
+            send_control_response_via_thread=False,
             log_prefix="[Plugin Process]",
         )
 

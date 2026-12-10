@@ -1292,12 +1292,25 @@ class SharedWorkerPool:
         budget = raw_timeout
         try:
             async with asyncio.timeout(budget):
-                await transport.send_command(wire)
+                try:
+                    await transport.send_command(wire)
+                except Exception:
+                    if fut.done() and not fut.cancelled():
+                        fut_exc = fut.exception()
+                        if isinstance(fut_exc, _WorkerStoppedError):
+                            raise fut_exc from None
+                    if self._stopping_worker or self._control_transport is not transport:
+                        raise _WorkerStoppedError(
+                            f"Shared worker pool '{self.pool_id}' stopped before '{cmd_type}' was sent"
+                        ) from None
+                    raise
                 result = await fut
             self._last_worker_heartbeat = time.monotonic()
             return dict(result) if isinstance(result, Mapping) else {"success": False, "error": "invalid reply"}
         finally:
             self._pending_control.pop(req_id, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     async def _consume_control_uplink(self, transport: HostTransport) -> None:
         while self._control_transport is transport:
@@ -1540,7 +1553,8 @@ class SharedWorkerPool:
         policy = self._pool_policy()
         if not policy.auto_demote:
             return False
-        snap = self._policy_store.snapshot()
+        policy_snap_fn = getattr(self._policy_store, "policy_snapshot", None)
+        snap = policy_snap_fn() if callable(policy_snap_fn) else self._policy_store.snapshot()
         override = snap.user_overrides.get(plugin_id)
         if override is not None and override.lock_assignment:
             return False
@@ -1832,6 +1846,9 @@ class SharedWorkerPool:
                     return "startup_timeout"
                 if self._retired or self._manager.get_pool(self.pool_id) is not self:
                     return "pool_retired"
+                eff_enabled_fn = getattr(self._policy_store, "effective_shared_host_enabled", None)
+                if callable(eff_enabled_fn) and not eff_enabled_fn():
+                    return "shared_host_disabled"
                 if policy is None:
                     with self._tenants_lock:
                         no_tenants = not self._tenants and not self._pending_admissions
@@ -2883,7 +2900,8 @@ class SharedHostManager:
             self._evict_if_same(pid, pool)
         return exited
 
-    async def shutdown_all(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+    async def shutdown_all(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> bool:
+        all_settled = True
         with self._lock:
             items = list(self._pools.items())
             recovery_tasks = list(self._recovery_tasks)
@@ -2896,6 +2914,8 @@ class SharedHostManager:
                 for (pid, pool), exited in zip(items, results):
                     if exited is True and self._pools.get(pid) is pool:
                         self._pools.pop(pid, None)
+                    elif exited is not True:
+                        all_settled = False
         with self._lock:
             recovery_tasks = list(set(recovery_tasks) | set(self._recovery_tasks))
         if recovery_tasks:
@@ -2949,9 +2969,21 @@ class SharedHostManager:
             )
             if awaitables:
                 await asyncio.gather(*awaitables, return_exceptions=True)
+            unsettled_names: list[str] = []
             with self._lock:
                 for task in recovery_tasks:
-                    self._recovery_tasks.discard(task)
+                    if task.done():
+                        self._recovery_tasks.discard(task)
+                    else:
+                        unsettled_names.append(task.get_name())
+            if unsettled_names:
+                all_settled = False
+                logger.warning(
+                    "SharedHostManager.shutdown_all() left {} unsettled recovery task(s): {}",
+                    len(unsettled_names),
+                    ", ".join(sorted(unsettled_names)),
+                )
+        return all_settled
 
     def clear_inherited_references_after_fork(self) -> None:
         """Scrub all inherited shared pool/tenant references & secrets in a forked child."""

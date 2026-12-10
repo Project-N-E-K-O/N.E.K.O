@@ -696,6 +696,34 @@ class _SharedWorkerRuntime:
         finally:
             self._internal_task_coros.discard(coro_id)
 
+    def _direct_plugin_caller_id(self) -> str | None:
+        """Return ``plugin_id`` if the immediate caller outside ``asyncio`` is plugin code.
+
+        Preserves cleanup ownership when plugin code passes an explicit empty
+        ``context=contextvars.Context()`` (or runs inside ``Context().run(...)``)
+        without claiming tasks spawned intentionally by host code or shared async
+        libraries with a clean context.
+        """
+        try:
+            frame = sys._getframe(1)
+        except (AttributeError, ValueError):
+            return None
+        own_globals = globals()
+        for _ in range(32):
+            if frame is None:
+                return None
+            if frame.f_globals is own_globals:
+                frame = frame.f_back
+                continue
+            mod_name = frame.f_globals.get("__name__") or ""
+            if isinstance(mod_name, str) and (
+                mod_name == "asyncio" or mod_name.startswith("asyncio.")
+            ):
+                frame = frame.f_back
+                continue
+            return self.multi_auditor.match_plugin_frame(frame)
+        return None
+
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned for a tenant context (honoring explicit ``context=``)."""
 
@@ -706,31 +734,31 @@ class _SharedWorkerRuntime:
         ) -> asyncio.Task[Any]:
             explicit_ctx = kwargs.get("context")
             if explicit_ctx is not None:
-                tenant_id = explicit_ctx.get(_ACTIVE_TENANT_ID)
+                exec_tenant_id = explicit_ctx.get(_ACTIVE_TENANT_ID)
                 cold_start_active = bool(explicit_ctx.get(_ACTIVE_COLD_START))
             else:
-                tenant_id = _ACTIVE_TENANT_ID.get()
+                exec_tenant_id = _ACTIVE_TENANT_ID.get()
                 cold_start_active = bool(_ACTIVE_COLD_START.get())
             is_internal = id(coro) in self._internal_task_coros
-            tenant = self.tenants.get(tenant_id) if tenant_id else None
+            tenant = self.tenants.get(exec_tenant_id) if exec_tenant_id else None
             provisional_entry = (
-                self._provisional_bg_tasks.get(tenant_id)
-                if tenant is None and tenant_id
+                self._provisional_bg_tasks.get(exec_tenant_id)
+                if tenant is None and exec_tenant_id
                 else None
             )
             provisional_tasks = provisional_entry[1] if provisional_entry is not None else None
             if tenant is not None:
                 service_name: str | None = tenant.service_name
                 watcher_gen: int | None = tenant.watcher_gen or None
-            elif tenant_id:
-                prov_svc = self._provisional_service_names.get(tenant_id)
+            elif exec_tenant_id:
+                prov_svc = self._provisional_service_names.get(exec_tenant_id)
                 service_name = prov_svc[1] if prov_svc is not None else None
-                watcher_gen = self._active_watcher_gens.get(tenant_id)
+                watcher_gen = self._active_watcher_gens.get(exec_tenant_id)
             else:
                 service_name = None
                 watcher_gen = None
             if (
-                tenant_id
+                exec_tenant_id
                 and (tenant is not None or provisional_tasks is not None)
                 and service_name
                 and not is_internal
@@ -741,13 +769,13 @@ class _SharedWorkerRuntime:
                     # Bind spawned startup tasks to the current cold-start load generation
                     # so protection ends automatically once startup completes.
                     active_cs_gen = (
-                        self._cold_start_gens.get(tenant_id)
+                        self._cold_start_gens.get(exec_tenant_id)
                         if cold_start_active
                         else None
                     )
                     coro = _drive_timed_coro(
                         coro,
-                        tenant_id,
+                        exec_tenant_id,
                         service_name,
                         str(handler_name),
                         self,
@@ -756,11 +784,24 @@ class _SharedWorkerRuntime:
                         watcher_gen=watcher_gen,
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
-            if tenant_id and not is_internal:
-                if tenant is not None:
-                    tenant.bg_tasks.add(task)
-                elif provisional_tasks is not None:
-                    provisional_tasks.add(task)
+            if not is_internal:
+                cleanup_tenant_id = exec_tenant_id or self._direct_plugin_caller_id()
+                if cleanup_tenant_id:
+                    cleanup_tenant = (
+                        tenant
+                        if cleanup_tenant_id == exec_tenant_id
+                        else self.tenants.get(cleanup_tenant_id)
+                    )
+                    if cleanup_tenant is not None:
+                        cleanup_tenant.bg_tasks.add(task)
+                    else:
+                        cleanup_prov = (
+                            provisional_entry
+                            if cleanup_tenant_id == exec_tenant_id
+                            else self._provisional_bg_tasks.get(cleanup_tenant_id)
+                        )
+                        if cleanup_prov is not None:
+                            cleanup_prov[1].add(task)
             return task
 
         loop.set_task_factory(_factory)

@@ -807,19 +807,26 @@ def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
     import inspect
     import re
 
-    from plugin.core import host as host_mod
+    from plugin.core import child_runner as runner_mod
+    from plugin.core import shared_worker as worker_mod
+    from plugin.core.tenant_kernel import TenantCommandKernel
 
-    src = inspect.getsource(host_mod._plugin_process_runner)
+    src = inspect.getsource(TenantCommandKernel.dispatch_message)
     block = src[src.index('if msg_type == "CONFIG_UPDATE":'):]
     block = block[: block.index('if msg_type == "TRIGGER_CUSTOM":')]
 
-    clear_at = block.index("ctx._downlink_ready.clear()")
-    await_at = block.index("_handle_config_update_command(")
-    set_at = block.index("ctx._downlink_ready.set()")
+    clear_at = block.index("self.ctx._downlink_ready.clear()")
+    await_at = block.index("self._handle_config_update_fn(")
+    set_at = block.index("self.ctx._downlink_ready.set()")
 
     assert clear_at < await_at < set_at, "flag must fall before the await and rise after"
     # Restored even if the handler raises: otherwise one bad config_change
     # blocks every later upload for the life of the process.
-    assert re.search(r"finally:\s*\n\s*ctx\._downlink_ready\.set\(\)", block), (
+    assert re.search(r"finally:\s*\n\s*self\.ctx\._downlink_ready\.set\(\)", block), (
         "the restore must be in a finally"
+    )
+    # Both dedicated and shared workers must delegate command dispatch through TenantCommandKernel.
+    assert "TenantCommandKernel(" in inspect.getsource(runner_mod._plugin_process_runner)
+    assert "TenantCommandKernel(" in inspect.getsource(
+        worker_mod._SharedWorkerRuntime._build_tenant_command_kernel
     )

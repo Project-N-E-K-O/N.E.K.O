@@ -672,6 +672,7 @@ class PluginHostBase:
                     config_path=Path(self.config_path),
                     include_effective_config=True,
                     validate_schema=False,
+                    strict_profile_read=fail_closed,
                 )
                 effective = resolved.get("effective_config")
                 if not isinstance(effective, dict):

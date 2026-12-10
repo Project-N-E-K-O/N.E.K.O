@@ -58,7 +58,9 @@ import json
 import os
 import sys
 import threading
-from contextlib import suppress
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, TypeVar
@@ -77,6 +79,7 @@ from utils.plugin_host_state import (
     ENV_HOST_STATE_PATH,
     ENV_INSTALL_LOCK_PATH,
     ENV_PLUGIN_CONFIG_ROOT,
+    ENV_RUNTIME_POLICY_PATH,
     HOST_STATE_FILENAME,
     HOST_STATE_SCHEMA_VERSION,
     LEGAL_AUTOSTART_GATES,
@@ -130,15 +133,18 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
     Resolution priority:
 
     1. ``NEKO_PLUGIN_HOST_STATE_PATH`` (explicit override).
-    2. ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` (compatibility sibling override):
-       when set without ``NEKO_PLUGIN_HOST_STATE_PATH``, places the host state
-       beside the overridden lock file (``plugin_host_state.json`` for
+    2. ``NEKO_PLUGIN_RUNTIME_POLICY_PATH`` (legacy explicit host-state override
+       shared with runtime policy and uninstall transactions).
+    3. ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` (compatibility sibling override):
+       when set without ``NEKO_PLUGIN_HOST_STATE_PATH`` /
+       ``NEKO_PLUGIN_RUNTIME_POLICY_PATH``, places the host state beside the
+       overridden lock file (``plugin_host_state.json`` for
        ``plugins.lock.json``, or ``plugin_host_state.<16hex>.json`` keyed by
        the custom lock path to prevent collisions in shared temp directories).
-    3. ``<state_root.parent>/plugin_host_state.<16hex_scope>.json`` when an
+    4. ``<state_root.parent>/plugin_host_state.<16hex_scope>.json`` when an
        explicit ``PLUGIN_CONFIG_ROOT`` differs from the default user plugin
        execution root (``<state_root.parent>/.neko-plugin-installations/plugins``).
-    4. ``<state_root.parent>/plugin_host_state.json`` (default).
+    5. ``<state_root.parent>/plugin_host_state.json`` (default).
     """
     env_override = resolve_env_host_state_override()
     if env_override is not None:
@@ -370,6 +376,7 @@ class HostStateStore:
     def _location_cache_key(self) -> tuple[Any, ...]:
         env_key = (
             os.environ.get(ENV_HOST_STATE_PATH, "").strip(),
+            os.environ.get(ENV_RUNTIME_POLICY_PATH, "").strip(),
             os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip(),
             os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip(),
             os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip(),
@@ -382,7 +389,8 @@ class HostStateStore:
             and self._state_root_override is None
             and not env_key[0]
             and not env_key[1]
-            and not env_key[3]
+            and not env_key[2]
+            and not env_key[4]
         ):
             settings_mod = sys.modules.get("plugin.settings")
             settings_getter = (
@@ -918,11 +926,35 @@ class HostStateStore:
     # Atomic mutation
     # ------------------------------------------------------------------
 
+    @staticmethod
+    @contextmanager
+    def _acquire_rlock(
+        lock: threading.RLock,
+        *,
+        deadline: float | None,
+        timeout_error_factory: Callable[[], Exception],
+    ) -> Iterator[None]:
+        if deadline is None:
+            lock.acquire()
+        else:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if not lock.acquire(blocking=False):
+                    raise timeout_error_factory()
+            elif not lock.acquire(timeout=remaining):
+                raise timeout_error_factory()
+        try:
+            yield
+        finally:
+            lock.release()
+
     def mutate(
         self,
         fn: Callable[[dict[str, Any]], T],
         *,
         skip_if_unchanged: bool = False,
+        lock_deadline: float | None = None,
+        lock_timeout_error: Callable[[], Exception] | None = None,
     ) -> T:
         """Atomically read-modify-write ``plugin_host_state.json``.
 
@@ -934,9 +966,25 @@ class HostStateStore:
         5. Enforce monotonic ``state_rev`` increment and validate schema + relative paths.
         6. Atomically write via temp file + ``fsync`` + ``os.replace`` + parent dir ``fsync``.
         7. On any error, leave on-disk file and in-memory snapshot untouched.
+
+        When ``lock_deadline`` (a ``time.monotonic()`` timestamp) is supplied, lock
+        acquisition fails before running ``fn`` if the deadline expires.
         """
-        with self._import_lock:
-            with self._lock:
+        err_factory: Callable[[], Exception] = (
+            lock_timeout_error
+            if lock_timeout_error is not None
+            else lambda: TimeoutError("timed out waiting for host state store lock")
+        )
+        with self._acquire_rlock(
+            self._import_lock,
+            deadline=lock_deadline,
+            timeout_error_factory=err_factory,
+        ):
+            with self._acquire_rlock(
+                self._lock,
+                deadline=lock_deadline,
+                timeout_error_factory=err_factory,
+            ):
                 path, scope = self._resolve_location()
                 if not self._corrupt_locked and not self._importing_legacy and not path.exists():
                     self._importing_legacy = True

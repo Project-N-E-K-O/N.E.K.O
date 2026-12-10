@@ -468,7 +468,7 @@ async def test_shared_worker_preserves_completed_unclean_unload_and_pending_load
     from unittest.mock import MagicMock
 
     from plugin.core.shared_worker import _SharedWorkerRuntime
-    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor, SystemAuditor
 
     multi = MultiPluginSystemAuditor(project_root=tmp_path)
     runtime = _SharedWorkerRuntime(
@@ -2972,8 +2972,11 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         finally:
             monkeypatch.setattr(runtime4, "_record_sync_block", orig_rec_block)
 
-        # 27. Real two-loop cross-loop pre-admission deadline expiry keeps _admission_rolled_back=True
-        #     so start() never blocks on release_reserved_slot() / pool._get_lock().
+        # 27. Real two-loop cross-loop deadline expiry:
+        #     (a) Post-admission control: pool lock held -> expires waiting for shared pool lock;
+        #     (b) Pre-admission control: policy lock held via sync signal -> expires BEFORE/DURING
+        #         admission (never reaching pool lock), keeping _admission_rolled_back=True so
+        #         start() never blocks on release_reserved_slot().
         store.create_pool(pool_id="xloop_preadmit_pool", max_plugins=4)
         pool_xlp = mgr.get_or_create_pool("xloop_preadmit_pool")
         host_xlp = SharedPluginHost("xlp_plug", "x:Y", cfg_r, pool_id="xloop_preadmit_pool", pool_manager=mgr)
@@ -3014,22 +3017,64 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                 pool_xlp._get_lock().release()
 
         orig_load_on_owner = pool_xlp._load_tenant_on_owner_loop
+        pre_admit_entered = threading.Event()
+        pre_admit_release = threading.Event()
 
         async def _spy_load_on_owner(host_arg, load_payload, **kwargs):
             xlp_observed_loops.append(asyncio.get_running_loop())
             xlp_submitted.set()
+            if host_arg.plugin_id == "xlp_pre_plug":
+                pre_admit_entered.set()
+                await asyncio.to_thread(pre_admit_release.wait, 2.0)
             return await orig_load_on_owner(host_arg, load_payload, **kwargs)
 
         monkeypatch.setattr(pool_xlp, "_load_tenant_on_owner_loop", _spy_load_on_owner)
         xlp_lock_fut = asyncio.run_coroutine_threadsafe(_hold_xlp_pool_lock(), xlp_owner_loop)
         assert xlp_lock_held.wait(timeout=2.0)
         try:
-            with pytest.raises(PluginLifecycleError):
+            # (a) Post-admission control: pool lock held -> expires waiting for shared pool lock.
+            with pytest.raises(PluginLifecycleError) as post_exc:
                 await asyncio.wait_for(host_xlp.start(startup_timeout=0.08), timeout=2.0)
             assert xlp_submitted.wait(timeout=1.0)
             assert xlp_observed_loops and xlp_observed_loops[0] is xlp_owner_loop
+            assert "waiting for shared pool lock" in str(post_exc.value.__cause__ or post_exc.value)
             assert xlp_release_called == []
             assert host_xlp._admission_rolled_back is True
+
+            # (b) Pre-admission control: gate _load_tenant_on_owner_loop with a sync signal
+            #     so the request enters the real owner-loop admission path only after the
+            #     startup budget is already exhausted — proving timeout happens BEFORE admission
+            #     (not waiting on pool._get_lock()) while pool lock is still held!
+            host_xlp_pre = SharedPluginHost(
+                "xlp_pre_plug", "x:Y", cfg_r, pool_id="xloop_preadmit_pool", pool_manager=mgr
+            )
+            monkeypatch.setattr(
+                host_xlp_pre,
+                "_prepare_startup_config_snapshot",
+                lambda: ({"plugin_runtime": {}}, 1, "fp"),
+            )
+
+            async def _release_after_budget() -> None:
+                await asyncio.to_thread(pre_admit_entered.wait, 2.0)
+                await asyncio.sleep(0.12)
+                pre_admit_release.set()
+
+            gate_task = asyncio.create_task(_release_after_budget())
+            try:
+                with pytest.raises(PluginLifecycleError) as pre_exc:
+                    await asyncio.wait_for(host_xlp_pre.start(startup_timeout=0.06), timeout=2.0)
+                await asyncio.wait_for(gate_task, timeout=2.0)
+                cause_text = str(pre_exc.value.__cause__ or pre_exc.value)
+                assert "startup deadline expired before loading" in cause_text
+                assert "waiting for shared pool lock" not in cause_text
+                assert xlp_release_called == []
+                assert host_xlp_pre._admission_rolled_back is True
+            finally:
+                pre_admit_release.set()
+                if not gate_task.done():
+                    gate_task.cancel()
+                    await asyncio.gather(gate_task, return_exceptions=True)
+                host_xlp_pre.transport.close()
         finally:
             xlp_release_lock.set()
             xlp_lock_fut.result(timeout=2.0)
@@ -3340,7 +3385,7 @@ def test_multi_auditor_does_not_classify_shared_helper_module_as_host(tmp_path: 
     import types
 
     from plugin.core import system_audit as sa_mod
-    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor, SystemAuditor
 
     alpha_dir = tmp_path / "alpha"
     alpha_dir.mkdir()
@@ -3386,63 +3431,81 @@ def test_multi_auditor_does_not_classify_shared_helper_module_as_host(tmp_path: 
 
 def test_plugin_spawned_thread_logging_routes_to_tenant_sink_not_shared_worker(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Bug #5: get_plugin_logger / PluginBase.get_logger / PluginFileLogger / get_logger('plugin.<id>.*')
-    called from a plugin-spawned threading.Thread must land in Plugin_<id>.log, NOT SharedWorker_<pool>.log."""
-    from plugin import logging_config
-    from plugin.core.plugin_logger import PluginFileLogger
-    from plugin.sdk.shared.logging import get_plugin_logger
+    """Bug #5: get_plugin_logger / PluginFileLogger / get_logger('plugin.<id>.*') called from
+    a plugin-spawned threading.Thread must land in Plugin_<id>.log, NOT SharedWorker_<pool>.log.
 
-    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))
-    monkeypatch.setattr(
-        "utils.logger_config._get_development_log_directory",
-        lambda: tmp_path / "application" / "logs",
-    )
-    monkeypatch.setattr(
-        "utils.logger_config._get_writable_application_directory",
-        lambda: tmp_path / "application",
-    )
-    monkeypatch.delenv("NEKO_PLUGIN_SERVICE_NAME", raising=False)
-    monkeypatch.setattr(logging_config, "_runtime_pid", None)
-    monkeypatch.setattr(logging_config, "_runtime_service", None)
-    monkeypatch.setattr(logging_config, "_runtime_result", None)
+    Runs in an isolated child process so own_root=True never mutates pytest's process-wide
+    root/project logger handlers.
+    """
+    import os
+    import subprocess
+    import sys
 
-    logging_config.setup_plugin_logging("SharedWorker_pool_t5", own_root=True)
-    _adapter, cfg = logging_config.setup_tenant_plugin_logging("thread_plug", log_level=logging.INFO)
-    assert cfg is not None
+    repo_root = Path(__file__).resolve().parents[4]
+    script = f"""
+import logging
+import threading
+from pathlib import Path
+from utils import logger_config
+from plugin import logging_config
+from plugin.core.plugin_logger import PluginFileLogger
+from plugin.sdk.shared.logging import get_plugin_logger
 
-    errors: list[BaseException] = []
+tmp = Path({str(tmp_path)!r})
+logger_config._get_development_log_directory = lambda: tmp / "application" / "logs"
+logger_config._get_writable_application_directory = lambda: tmp / "application"
 
-    def _bg_thread_work() -> None:
-        try:
-            # In a freshly spawned threading.Thread, _PLUGIN_LOG_SERVICE ContextVar is None!
-            assert logging_config._PLUGIN_LOG_SERVICE.get() is None
-            get_plugin_logger("thread_plug", "worker").info("bg-get-plugin-logger-marker")
-            PluginFileLogger("thread_plug", tmp_path).setup().info("bg-file-logger-marker")
-            logging_config.get_logger("plugin.thread_plug.raw").info("bg-raw-logger-marker")
-        except BaseException as exc:  # pragma: no cover - surfaced below
-            errors.append(exc)
+logging_config.setup_plugin_logging("SharedWorker_pool_t5", own_root=True)
+_adapter, cfg = logging_config.setup_tenant_plugin_logging("thread_plug", log_level=logging.INFO)
+assert cfg is not None
 
+errors = []
+def _bg():
     try:
-        t = threading.Thread(target=_bg_thread_work)
-        t.start()
-        t.join(timeout=5.0)
-        assert not t.is_alive()
-        assert not errors, errors
+        assert logging_config._PLUGIN_LOG_SERVICE.get() is None
+        get_plugin_logger("thread_plug", "worker").info("bg-get-plugin-logger-marker")
+        PluginFileLogger("thread_plug", tmp).setup().info("bg-file-logger-marker")
+        logging_config.get_logger("plugin.thread_plug.raw").info("bg-raw-logger-marker")
+    except BaseException as exc:
+        errors.append(exc)
 
-        plugin_log_text = cfg.log_file.read_text(encoding="utf-8")
-        assert "bg-get-plugin-logger-marker" in plugin_log_text
-        assert "bg-file-logger-marker" in plugin_log_text
-        assert "bg-raw-logger-marker" in plugin_log_text
+try:
+    t = threading.Thread(target=_bg)
+    t.start()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+    assert not errors, errors
 
-        worker_logs = list((tmp_path / "logs").glob("N.E.K.O_SharedWorker_pool_t5_*.log"))
-        worker_text = "\n".join(p.read_text(encoding="utf-8") for p in worker_logs)
-        assert "bg-get-plugin-logger-marker" not in worker_text
-        assert "bg-file-logger-marker" not in worker_text
-        assert "bg-raw-logger-marker" not in worker_text
-    finally:
-        logging_config.close_tenant_plugin_logging("thread_plug")
+    plugin_log_text = cfg.log_file.read_text(encoding="utf-8")
+    assert "bg-get-plugin-logger-marker" in plugin_log_text
+    assert "bg-file-logger-marker" in plugin_log_text
+    assert "bg-raw-logger-marker" in plugin_log_text
+
+    worker_logs = list((tmp / "logs").glob("N.E.K.O_SharedWorker_pool_t5_*.log"))
+    worker_text = "\\n".join(p.read_text(encoding="utf-8") for p in worker_logs)
+    assert "bg-get-plugin-logger-marker" not in worker_text
+    assert "bg-file-logger-marker" not in worker_text
+    assert "bg-raw-logger-marker" not in worker_text
+finally:
+    logging_config.close_tenant_plugin_logging("thread_plug")
+"""
+    env = dict(os.environ)
+    env["NEKO_STORAGE_SELECTED_ROOT"] = str(tmp_path)
+    env.pop("NEKO_PLUGIN_SERVICE_NAME", None)
+    env["PYTHONPATH"] = str(repo_root) + (
+        os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
 @pytest.mark.asyncio
@@ -3543,7 +3606,7 @@ async def test_shared_host_coderabbit_round7_policy_cache_stale_gen_recycle_and_
        confirms old process exit, returns unloaded=True, and does NOT falsely demote the roommate;
     4) shutdown_all() cancels and awaits foreign-loop recovery tasks on their owning loop without ValueError.
     """
-    from unittest.mock import AsyncMock, MagicMock
+    from unittest.mock import MagicMock
 
     from plugin.core.shared_host import SharedHostManager, SharedPluginHost
     from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
@@ -3684,3 +3747,457 @@ async def test_shared_host_coderabbit_round7_policy_cache_stale_gen_recycle_and_
         foreign_loop.call_soon_threadsafe(foreign_loop.stop)
         foreign_thread.join(timeout=2.0)
         foreign_loop.close()
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_round8_core_worker_and_host_hardening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover CodeRabbit Review 6281972725 core runtime fixes:
+    1) Dedicated FREEZE reply bypasses a saturated default threadpool executor;
+    2) restore_frozen_plugin_state sets _restored_from_freeze=True even if clear() fails;
+    3) handle_ui_context preserves the 1ms remaining-budget floor (20ms -> ~10ms, not 0.0);
+    4) install_task_factory tracks direct plugin-frame create_task(..., context=Context())
+       in tenant.bg_tasks while preserving clean execution context and excluding host tasks;
+    5) unsent UNLOAD_PLUGIN hitting closed transport during worker recycle converts to
+       _WorkerStoppedError, consumes fut.exception(), and does not demote roommate;
+    6) _admit_tenant_locked rejects stale shared placement after global disable with
+       PoolUnavailableError(..., 'shared_host_disabled');
+    7) shutdown_all() keeps unsettled foreign-loop recovery tasks in _recovery_tasks and
+       returns False until their done callback cleans them up;
+    8) SharedPluginHost._prepare_startup_config_snapshot_core(fail_closed=True) passes
+       strict_profile_read=True to resolve_plugin_config_from_path.
+    """
+    import concurrent.futures
+    import contextvars
+    import importlib.util
+    import sys
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core import child_runner as cr_mod
+    from plugin.core.shared_host import (
+        PoolUnavailableError,
+        SharedHostManager,
+        SharedPluginHost,
+    )
+    from plugin.core.shared_worker import (
+        _ACTIVE_TENANT_ID,
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+        _tenant_execution_scope,
+    )
+    from plugin.core.system_audit import MultiPluginSystemAuditor, SystemAuditor
+    from plugin.core.tenant_kernel import TenantCommandKernel, restore_frozen_plugin_state
+    from plugin.core.zmq_transport import CH_CMD
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    # 1. Dedicated FREEZE reply bypasses saturated default executor (send_control_response_via_thread=False).
+    loop = asyncio.get_running_loop()
+    tiny_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    exec_busy = threading.Event()
+    exec_release = threading.Event()
+
+    def _hog_executor() -> None:
+        exec_busy.set()
+        exec_release.wait(timeout=5.0)
+
+    hog_fut = tiny_exec.submit(_hog_executor)
+    assert exec_busy.wait(timeout=2.0)
+    prev_default_exec = loop._default_executor  # type: ignore[attr-defined]
+    loop.set_default_executor(tiny_exec)
+    sent_replies: list[dict] = []
+
+    class _RecordingSender:
+        def put(self, payload: dict, timeout: float | None = None) -> None:
+            assert timeout == 10.0
+            sent_replies.append(payload)
+
+    try:
+        ctx_frz = SimpleNamespace(_image_uploads_blocked=False)
+        kernel_frz = TenantCommandKernel(
+            plugin_id="frz_plug",
+            ctx=ctx_frz,
+            instance=object(),
+            logger=MagicMock(),
+            res_sender=_RecordingSender(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="off",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _inst: [],
+            ui_context_budget_fn=cr_mod._ui_context_provider_budget,
+            await_within_budget_fn=cr_mod._await_within_budget,
+            resolve_cancel_run_id_fn=lambda _m: None,
+            resolve_trigger_task_key_fn=lambda m: str(m.get("req_id") or "k"),
+            persist_state_fn=AsyncMock(),
+            run_with_downlink_fn=AsyncMock(),
+            handle_config_update_fn=AsyncMock(),
+            send_response_via_thread=True,
+            send_control_response_via_thread=False,
+        )
+        keep_running = await asyncio.wait_for(
+            kernel_frz.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-1"}),
+            timeout=1.0,
+        )
+        assert keep_running is False
+        assert len(sent_replies) == 1
+        assert sent_replies[0]["success"] is True
+        assert sent_replies[0]["data"]["frozen"] is True
+    finally:
+        exec_release.set()
+        hog_fut.result(timeout=2.0)
+        loop._default_executor = prev_default_exec  # type: ignore[attr-defined]
+        tiny_exec.shutdown(wait=True)
+
+    # 2. restore_frozen_plugin_state keeps _restored_from_freeze=True even when clear() fails.
+    class _FailClearPersistence:
+        async def has_saved_state(self):
+            return SimpleNamespace(is_ok=lambda: True, value=True)
+
+        async def load(self, inst):
+            inst.counter = 42
+            return SimpleNamespace(is_ok=lambda: True, value=True)
+
+        async def clear(self):
+            return SimpleNamespace(is_ok=lambda: False, error="EACCES")
+
+    inst_rst = SimpleNamespace(_state_persistence=_FailClearPersistence(), counter=0)
+    ctx_rst = SimpleNamespace(_restored_from_freeze=False)
+    warn_log = MagicMock()
+    restored = await restore_frozen_plugin_state(
+        inst_rst,
+        ctx_rst,
+        ["counter"],
+        logger=warn_log,
+        log_prefix="[Test]",
+    )
+    assert restored is True
+    assert inst_rst.counter == 42
+    assert ctx_rst._restored_from_freeze is True
+    assert warn_log.warning.called
+
+    # 3. handle_ui_context preserves the 1ms floor when 20ms remains (budget ~10ms, NOT 0.0).
+    ui_replies: list[dict] = []
+    seen_budgets: list[float] = []
+
+    async def _capture_budget(awaitable, budget: float):
+        seen_budgets.append(budget)
+        return await cr_mod._await_within_budget(awaitable, budget)
+
+    async def _fast_provider():
+        return {"ok": True}
+
+    class _UiSender:
+        def put(self, payload: dict, timeout: float | None = None) -> None:
+            del timeout
+            ui_replies.append(payload)
+
+    kernel_ui = TenantCommandKernel(
+        plugin_id="ui_plug",
+        ctx=SimpleNamespace(),
+        instance=object(),
+        logger=MagicMock(),
+        res_sender=_UiSender(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={"main": _fast_provider},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _inst: [],
+        ui_context_budget_fn=cr_mod._ui_context_provider_budget,
+        await_within_budget_fn=_capture_budget,
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda m: str(m.get("req_id") or "k"),
+        persist_state_fn=AsyncMock(),
+        run_with_downlink_fn=AsyncMock(),
+        handle_config_update_fn=AsyncMock(),
+        send_response_via_thread=False,
+    )
+    await kernel_ui.handle_ui_context(
+        {
+            "req_id": "ui-20ms",
+            "context_id": "main",
+            "timeout": 5.0,
+            "_request_deadline_monotonic": time.monotonic() + 0.02,
+        }
+    )
+    assert len(seen_budgets) == 1
+    assert 0.0 < seen_budgets[0] <= 0.02
+    assert ui_replies[-1]["success"] is True
+    assert ui_replies[-1]["data"]["state"] == {"ok": True}
+    assert ui_replies[-1]["data"]["context_error"] is None
+
+    # Expired deadline still degrades cleanly with budget=0.0.
+    async def _slow_provider():
+        await asyncio.sleep(1.0)
+        return {"ok": False}
+
+    kernel_ui.ui_context_map["slow"] = _slow_provider
+    await kernel_ui.handle_ui_context(
+        {
+            "req_id": "ui-expired",
+            "context_id": "slow",
+            "timeout": 5.0,
+            "_request_deadline_monotonic": time.monotonic() - 0.01,
+        }
+    )
+    assert seen_budgets[-1] == 0.0
+    assert ui_replies[-1]["success"] is True
+    assert ui_replies[-1]["data"]["context_error"] is not None
+
+    # 4. install_task_factory tracks direct plugin-frame create_task(..., context=Context())
+    #    in tenant.bg_tasks while keeping clean execution context, and excludes host/non-plugin tasks.
+    plug_dir = tmp_path / "clean_ctx_plugin"
+    plug_dir.mkdir()
+    plug_mod_file = plug_dir / "spawner_mod.py"
+    plug_mod_file.write_text(
+        "import asyncio\n"
+        "import contextvars\n"
+        "def spawn_empty_ctx(coro):\n"
+        "    return asyncio.create_task(coro, context=contextvars.Context())\n"
+        "def spawn_ctx_run(coro):\n"
+        "    return contextvars.Context().run(asyncio.create_task, coro)\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("spawner_mod_r8", plug_mod_file)
+    assert spec is not None and spec.loader is not None
+    spawner_mod = importlib.util.module_from_spec(spec)
+    sys.modules["spawner_mod_r8"] = spawner_mod
+    spec.loader.exec_module(spawner_mod)
+
+    multi_r8 = MultiPluginSystemAuditor(project_root=tmp_path)
+    multi_r8.register(
+        "ctx_owner_p",
+        SystemAuditor(
+            plugin_dir=plug_dir,
+            sender=lambda _payload: None,
+            project_root=tmp_path,
+        ),
+    )
+    runtime_r8 = _SharedWorkerRuntime(
+        pool_id="ctx_r8_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi_r8,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    cfg_r8 = plug_dir / "plugin.toml"
+    cfg_r8.write_text('[plugin]\nid = "ctx_owner_p"\nversion = "1.0.0"\nentry = "x:Y"\n', encoding="utf-8")
+    tenant_r8 = _SharedPluginTenant(
+        plugin_id="ctx_owner_p",
+        service_name="Plugin_ctx_owner_p",
+        entry_point="x:Y",
+        config_path=cfg_r8,
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=MagicMock(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime_r8.tenants["ctx_owner_p"] = tenant_r8
+    prev_factory_r8 = loop.get_task_factory()
+    runtime_r8.install_task_factory(loop)
+    try:
+        seen_plug_ctx: list[str | None] = []
+        seen_run_ctx: list[str | None] = []
+        gate = asyncio.Event()
+
+        async def _plug_bg(bucket: list[str | None]) -> None:
+            bucket.append(_ACTIVE_TENANT_ID.get())
+            await gate.wait()
+
+        with _tenant_execution_scope("ctx_owner_p", "Plugin_ctx_owner_p"):
+            t_plugin_empty = spawner_mod.spawn_empty_ctx(_plug_bg(seen_plug_ctx))
+            t_plugin_run = spawner_mod.spawn_ctx_run(_plug_bg(seen_run_ctx))
+            t_host_clean = loop.create_task(_plug_bg([]), context=contextvars.Context())
+            t_internal = runtime_r8._create_internal_task(_plug_bg([]), name="worker-internal-r8")
+
+        assert t_plugin_empty in tenant_r8.bg_tasks
+        assert t_plugin_run in tenant_r8.bg_tasks
+        assert t_host_clean not in tenant_r8.bg_tasks
+        assert t_internal not in tenant_r8.bg_tasks
+
+        await asyncio.sleep(0.02)
+        assert seen_plug_ctx == [None]
+        assert seen_run_ctx == [None]
+
+        # Draining tenant bg_tasks cancels both plugin-spawned tasks while leaving host/internal intact.
+        unclean = await runtime_r8._cancel_and_drain_tasks(
+            list(tenant_r8.bg_tasks),
+            tracked_set=tenant_r8.bg_tasks,
+            deadline=time.monotonic() + 1.0,
+        )
+        assert unclean == 0
+        assert t_plugin_empty.cancelled()
+        assert t_plugin_run.cancelled()
+        assert not t_host_clean.done()
+        assert not t_internal.done()
+        gate.set()
+        await asyncio.gather(t_host_clean, t_internal)
+    finally:
+        loop.set_task_factory(prev_factory_r8)
+        multi_r8.close()
+        sys.modules.pop("spawner_mod_r8", None)
+
+    # 5. Unsent UNLOAD_PLUGIN whose send_command fails on transport close during recycle
+    #    converts to _WorkerStoppedError, consumes fut.exception(), and never demotes roommate.
+    store_r8 = TenantPolicyStore(path=tmp_path / "r8_policy.json")
+    mgr_r8 = SharedHostManager(policy_store=store_r8)
+    store_r8.create_pool(pool_id="r8_unsent_pool", max_plugins=4, auto_demote=True)
+    pool_u = mgr_r8.get_or_create_pool("r8_unsent_pool")
+    host_u = SharedPluginHost("r8_roommate", "x:Y", cfg_r8, pool_id="r8_unsent_pool", pool_manager=mgr_r8)
+    send_entered = asyncio.Event()
+    send_release = asyncio.Event()
+    fake_proc_u = MagicMock()
+    fake_proc_u.is_alive.return_value = True
+    fake_proc_u.exitcode = None
+
+    class _ClosingTransport:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def send_command(self, _wire: dict) -> None:
+            send_entered.set()
+            await send_release.wait()
+            raise RuntimeError("Downlink is closed")
+
+        def close(self) -> None:
+            self.closed = True
+            send_release.set()
+
+    fake_transport_u = _ClosingTransport()
+    pool_u._process = fake_proc_u
+    pool_u._control_transport = fake_transport_u  # type: ignore[assignment]
+    pool_u._worker_gen = 9
+    pool_u._owner_loop = loop
+    pool_u._tenants["r8_roommate"] = host_u
+    host_u._worker_gen = 9
+    host_u._in_pool = True
+
+    def _term_u(proc, _t: float) -> bool:
+        proc.is_alive.return_value = False
+        proc.exitcode = 0
+        return True
+
+    monkeypatch.setattr(pool_u, "_terminate_process_sync", _term_u)
+    try:
+        unload_u_task = asyncio.create_task(pool_u.unload_tenant(host_u, timeout=2.0))
+        await asyncio.wait_for(send_entered.wait(), timeout=2.0)
+        # Recycle tears down worker while UNLOAD_PLUGIN is still awaiting send_command()!
+        await pool_u._cleanup_worker_resources_locked(join_timeout=1.0)
+        res_u = await asyncio.wait_for(unload_u_task, timeout=2.0)
+        assert res_u["success"] is True
+        assert res_u["data"]["unloaded"] is True
+        assert res_u["data"]["clean"] is True
+        assert res_u["data"]["worker_exited"] is True
+        assert store_r8.policy_snapshot().watchdog_demotions.get("r8_roommate") is None
+    finally:
+        host_u.transport.close()
+
+    # 6. _admit_tenant_locked rejects stale shared placement right after global disable.
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
+    store_r8.create_pool(pool_id="r8_disable_pool", max_plugins=4)
+    pool_dis = mgr_r8.get_or_create_pool("r8_disable_pool")
+    store_r8.set_shared_host_enabled(False)
+    host_dis = SharedPluginHost("r8_dis_plug", "x:Y", cfg_r8, pool_id="r8_disable_pool", pool_manager=mgr_r8)
+    try:
+        with pytest.raises(PoolUnavailableError) as dis_exc:
+            await pool_dis.load_tenant(host_dis, {"plugin_id": "r8_dis_plug"}, timeout=2.0)
+        assert "shared_host_disabled" in dis_exc.value.reason
+        assert pool_dis.member_plugin_ids() == []
+    finally:
+        host_dis.transport.close()
+
+    # 7. shutdown_all() retains unsettled foreign-loop recovery tasks in _recovery_tasks and
+    #    returns False until they finish and their done callback discards them.
+    foreign_loop_u = asyncio.new_event_loop()
+    foreign_ready_u = threading.Event()
+    stubborn_started = threading.Event()
+    stubborn_release = threading.Event()
+
+    def _run_foreign_u() -> None:
+        asyncio.set_event_loop(foreign_loop_u)
+        foreign_ready_u.set()
+        foreign_loop_u.run_forever()
+
+    foreign_thread_u = threading.Thread(target=_run_foreign_u, daemon=True)
+    foreign_thread_u.start()
+    assert foreign_ready_u.wait(timeout=2.0)
+
+    async def _stubborn_recovery() -> None:
+        stubborn_started.set()
+        while not stubborn_release.is_set():
+            try:
+                await asyncio.sleep(0.02)
+            except asyncio.CancelledError:
+                # Simulate shielded inner stop/operation lock that ignores outer cancel briefly.
+                continue
+
+    async def _spawn_stubborn() -> asyncio.Task:
+        return mgr_r8.spawn_recovery_task(_stubborn_recovery(), name="stubborn-foreign-recovery")
+
+    try:
+        stubborn_task = asyncio.run_coroutine_threadsafe(_spawn_stubborn(), foreign_loop_u).result(timeout=2.0)
+        assert stubborn_started.wait(timeout=2.0)
+        settled_first = await asyncio.wait_for(mgr_r8.shutdown_all(timeout=0.05), timeout=3.0)
+        assert settled_first is False
+        assert not stubborn_task.done()
+        assert stubborn_task in mgr_r8._recovery_tasks
+
+        # Once the inner operation settles, a second shutdown_all() (or done callback) completes cleanly.
+        stubborn_release.set()
+        settled_second = await asyncio.wait_for(mgr_r8.shutdown_all(timeout=2.0), timeout=3.0)
+        assert settled_second is True
+        assert stubborn_task.done()
+        assert stubborn_task not in mgr_r8._recovery_tasks
+    finally:
+        stubborn_release.set()
+        foreign_loop_u.call_soon_threadsafe(foreign_loop_u.stop)
+        foreign_thread_u.join(timeout=2.0)
+        foreign_loop_u.close()
+
+    # 8. _prepare_startup_config_snapshot_core passes strict_profile_read=fail_closed.
+    from plugin.server.infrastructure import config_resolver as cr_cfg_mod
+
+    observed_strict: list[bool] = []
+
+    def _spy_resolve_cfg(*args, strict_profile_read: bool = False, **kwargs):
+        del args, kwargs
+        observed_strict.append(strict_profile_read)
+        if strict_profile_read:
+            raise OSError("unreadable active profile")
+        return {"effective_config": {"plugin": {}}, "config_fingerprint": "fp-ok"}
+
+    monkeypatch.setattr(cr_cfg_mod, "resolve_plugin_config_from_path", _spy_resolve_cfg)
+    host_strict = SharedPluginHost("r8_strict", "x:Y", cfg_r8, pool_id="r8_disable_pool", pool_manager=mgr_r8)
+    try:
+        with pytest.raises(OSError, match="unreadable active profile"):
+            host_strict._prepare_startup_config_snapshot_core(fail_closed=True)
+        res_non_strict = host_strict._prepare_startup_config_snapshot_core(fail_closed=False)
+        assert res_non_strict is not None
+        assert observed_strict == [True, False]
+    finally:
+        host_strict.transport.close()

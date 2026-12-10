@@ -1481,52 +1481,106 @@ async def _async_false() -> bool:
     return False
 
 
+def _iter_imported_module_targets(
+    source: str,
+    *,
+    current_module: str,
+    filename: str = "<string>",
+) -> set[str]:
+    """Return every dotted module/symbol target referenced by Import/ImportFrom statements."""
+    import ast
+
+    tree = ast.parse(source, filename=filename)
+    package_parts = current_module.split(".")[:-1]
+    targets: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                targets.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            level = getattr(node, "level", 0) or 0
+            mod = node.module or ""
+            if level > 0:
+                if level == 1:
+                    base_parts = list(package_parts)
+                elif level - 1 <= len(package_parts):
+                    base_parts = list(package_parts[: -(level - 1)])
+                else:
+                    base_parts = []
+                if mod:
+                    base_parts.extend(mod.split("."))
+                base_mod = ".".join(p for p in base_parts if p)
+            else:
+                base_mod = mod
+            if base_mod:
+                targets.add(base_mod)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                full = f"{base_mod}.{alias.name}" if base_mod else alias.name
+                targets.add(full)
+    return targets
+
+
+def _matches_forbidden_prefix(targets: set[str], prefix: str) -> list[str]:
+    return sorted(t for t in targets if t == prefix or t.startswith(prefix + "."))
+
+
 def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
     """AST guard: plugin/core/ shared-host modules never import plugin.server.*, and
     tenant_kernel.py preserves #4700 slim child imports."""
-    import ast
+    # Self-test the shared import resolver on tricky ImportFrom & relative forms.
+    assert _matches_forbidden_prefix(
+        _iter_imported_module_targets("from plugin import server\n", current_module="plugin.core.shared_host"),
+        "plugin.server",
+    ) == ["plugin.server"]
+    assert _matches_forbidden_prefix(
+        _iter_imported_module_targets("from .. import server\n", current_module="plugin.core.shared_host"),
+        "plugin.server",
+    ) == ["plugin.server"]
+    assert _matches_forbidden_prefix(
+        _iter_imported_module_targets("from plugin.core import host\n", current_module="plugin.core.tenant_kernel"),
+        "plugin.core.host",
+    ) == ["plugin.core.host"]
+    assert _matches_forbidden_prefix(
+        _iter_imported_module_targets("from . import host\n", current_module="plugin.core.tenant_kernel"),
+        "plugin.core.host",
+    ) == ["plugin.core.host"]
+    assert _matches_forbidden_prefix(
+        _iter_imported_module_targets("from plugin.core import rpc\n", current_module="plugin.core.tenant_kernel"),
+        "plugin.core.host",
+    ) == []
 
     repo_root = Path(__file__).resolve().parents[4]
     no_server_files = (
-        repo_root / "plugin" / "core" / "shared_host.py",
-        repo_root / "plugin" / "core" / "tenant_policy_types.py",
-        repo_root / "plugin" / "core" / "tenant_kernel.py",
+        (repo_root / "plugin" / "core" / "shared_host.py", "plugin.core.shared_host"),
+        (repo_root / "plugin" / "core" / "tenant_policy_types.py", "plugin.core.tenant_policy_types"),
+        (repo_root / "plugin" / "core" / "tenant_kernel.py", "plugin.core.tenant_kernel"),
     )
-    for file_path in no_server_files:
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith("plugin.server"), (
-                        f"{file_path.name} must not import {alias.name}"
-                    )
-            elif isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                assert not mod.startswith("plugin.server"), (
-                    f"{file_path.name} must not import from {mod}"
-                )
+    for file_path, mod_name in no_server_files:
+        targets = _iter_imported_module_targets(
+            file_path.read_text(encoding="utf-8"),
+            current_module=mod_name,
+            filename=str(file_path),
+        )
+        bad_server = _matches_forbidden_prefix(targets, "plugin.server")
+        assert not bad_server, f"{file_path.name} must not import {bad_server}"
 
     kernel_path = repo_root / "plugin" / "core" / "tenant_kernel.py"
-    kernel_tree = ast.parse(kernel_path.read_text(encoding="utf-8"), filename=str(kernel_path))
+    kernel_targets = _iter_imported_module_targets(
+        kernel_path.read_text(encoding="utf-8"),
+        current_module="plugin.core.tenant_kernel",
+        filename=str(kernel_path),
+    )
     forbidden_child_imports = (
         "plugin.settings",
         "plugin.core.host",
         "plugin.core.communication",
         "utils.config_manager",
     )
-    for node in ast.walk(kernel_tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                for bad in forbidden_child_imports:
-                    assert alias.name != bad and not alias.name.startswith(bad + "."), (
-                        f"tenant_kernel.py must keep slim child imports; found {alias.name}"
-                    )
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            for bad in forbidden_child_imports:
-                assert mod != bad and not mod.startswith(bad + "."), (
-                    f"tenant_kernel.py must keep slim child imports; found from {mod}"
-                )
+    for bad in forbidden_child_imports:
+        hits = _matches_forbidden_prefix(kernel_targets, bad)
+        assert not hits, f"tenant_kernel.py must keep slim child imports; found {hits}"
 
 
 def test_1b_static_scanner_covers_tests_dir_hidden_native_ext_and_local_alias_shadowing(
@@ -1597,3 +1651,233 @@ def test_1b_static_scanner_covers_tests_dir_hidden_native_ext_and_local_alias_sh
     )
     assert elig_shadow_exec.technically_eligible is False
     assert "dynamic_blind_spot" in elig_shadow_exec.hard_blocked_reasons
+
+
+@pytest.mark.asyncio
+async def test_coderabbit_round8_host_state_policy_and_scanner_hardening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cover CodeRabbit Review 6281972725 fixes in host_state, tenant_policy, and tenant_planner."""
+    import json
+    import os
+
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
+    )
+    from plugin.server.application.runtime import tenant_planner as tp_mod
+    from plugin.server.infrastructure import host_state_store as hss_mod
+    from utils.plugin_host_state import (
+        InvalidHostStateSchemaError,
+        load_host_state_readonly,
+        make_empty_host_state,
+        make_install_key,
+        validate_host_state_document,
+    )
+
+    # 1. Missing schema_version inside an existing runtime_policy section is rejected,
+    #    while legacy docs omitting runtime_policy altogether remain valid.
+    legacy_doc = make_empty_host_state(exec_root_scope="default")
+    assert validate_host_state_document(legacy_doc)["schema_version"] == 1
+    no_ver_doc = make_empty_host_state(exec_root_scope="default")
+    no_ver_doc["runtime_policy"] = {"shared_host_enabled": True}
+    with pytest.raises(InvalidHostStateSchemaError, match="schema_version is required"):
+        validate_host_state_document(no_ver_doc)
+
+    # 2. Oversized int in min_market_reputation_score (10**309) fails validation cleanly
+    #    without OverflowError in both read-only lookup and HostStateStore loading.
+    huge_score_file = tmp_path / "huge_score_state.json"
+    huge_doc = make_empty_host_state(exec_root_scope="default")
+    huge_doc["runtime_policy"] = {
+        "schema_version": 1,
+        "min_market_reputation_score": 10**309,
+    }
+    huge_score_file.write_text(json.dumps(huge_doc), encoding="utf-8")
+    ro = load_host_state_readonly(huge_score_file)
+    assert ro.status == "corrupt_or_unsupported"
+    huge_store = hss_mod.HostStateStore(path=huge_score_file)
+    huge_store.refresh_if_changed()
+    assert huge_store.corrupt_locked is True
+
+    # Valid boundary scores (0 and 100) still pass.
+    for boundary in (0, 100, 0.0, 100.0):
+        ok_doc = make_empty_host_state(exec_root_scope="default")
+        ok_doc["runtime_policy"] = {
+            "schema_version": 1,
+            "min_market_reputation_score": boundary,
+        }
+        validate_host_state_document(ok_doc)
+
+    # 3. NEKO_PLUGIN_RUNTIME_POLICY_PATH is resolved uniformly by HostStateStore,
+    #    TenantPolicyStore, PluginCodeCatalog, and PluginInstallationTransaction.uninstall().
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+    override_state_file = tmp_path / "shared_override_policy_state.json"
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+    monkeypatch.setenv("NEKO_PLUGIN_RUNTIME_POLICY_PATH", str(override_state_file))
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".env_op.lock"))
+    shared_hs = hss_mod.get_host_state_store()
+    shared_hs.reset_cache()
+    try:
+        assert shared_hs.path == override_state_file.resolve()
+        env_policy_store = TenantPolicyStore()
+        assert env_policy_store.path == override_state_file.resolve()
+        env_policy_store.set_assignment("env_uninst", target_mode="dedicated", lock_assignment=True)
+        env_policy_store.record_demotion(
+            "env_uninst",
+            plugin_version="1.0.0",
+            reason_code="unclean_stop_threads",
+            pool_id="builtin_shared",
+        )
+        env_policy_store.set_market_reputation("env_uninst", version="1.0.0", reputation_score=88.0)
+
+        user_root = tmp_path / "env_user_plugins"
+        gen_dir = user_root / ".g" / "1234abcd" / "env_uninst"
+        gen_dir.mkdir(parents=True)
+        env_toml = gen_dir / "plugin.toml"
+        env_toml.write_text(
+            '[plugin]\nid = "env_uninst"\nversion = "1.0.0"\nentry = "main:Demo"\n',
+            encoding="utf-8",
+        )
+        (gen_dir / "__init__.py").write_text("class Demo: pass\n", encoding="utf-8")
+
+        def _seed_env_install(draft: dict) -> None:
+            draft["installs"][make_install_key("user", ".g/1234abcd/env_uninst")] = {
+                "root_id": "user",
+                "rel_code_path": ".g/1234abcd/env_uninst",
+                "plugin_id": "env_uninst",
+                "channel": "market",
+                "reason": "user_requested",
+                "removed": False,
+                "installed_at": "2026-12-10T00:00:00Z",
+                "updated_at": "2026-12-10T00:00:00Z",
+                "last_seen_at": "2026-12-10T00:00:00Z",
+            }
+
+        shared_hs.mutate(_seed_env_install)
+
+        env_builtin = tmp_path / "env_builtin"
+        env_builtin.mkdir(exist_ok=True)
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=env_builtin,
+        )
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            stop_plugin=lambda _pid: _async_noop(),
+            start_plugin=lambda _pid: _async_noop(),
+            is_running=lambda _pid: _async_false(),
+            refresh_registry=None,
+            forget_consent=lambda _pid: None,
+            forget_capability_analysis=lambda _pid: None,
+            check_root_separation=False,
+        )
+        await tx.uninstall(
+            "env_uninst",
+            plugin_dir=gen_dir,
+            config_path=env_toml,
+            verify_ownership=True,
+        )
+        snap_after_uninst = env_policy_store.policy_snapshot()
+        assert "env_uninst" not in snap_after_uninst.user_overrides
+        assert "env_uninst" not in snap_after_uninst.watchdog_demotions
+        assert "env_uninst" not in snap_after_uninst.market_reputations
+    finally:
+        monkeypatch.delenv("NEKO_PLUGIN_RUNTIME_POLICY_PATH", raising=False)
+        shared_hs.reset_cache()
+
+    # 4. get_active_demotion is read-only on version mismatch: v2 ignores v1's demotion,
+    #    but rolling back to v1 still enforces v1's demotion!
+    dem_store = TenantPolicyStore(path=tmp_path / "demotion_ro.json")
+    dem_store.record_demotion(
+        "rollback_plug",
+        plugin_version="1.0.0",
+        reason_code="event_loop_blocking_demotion",
+        pool_id="market_shared",
+    )
+    assert dem_store.get_active_demotion("rollback_plug", current_version="2.0.0") is None
+    rec_v1 = dem_store.get_active_demotion("rollback_plug", current_version="1.0.0")
+    assert rec_v1 is not None
+    assert rec_v1.plugin_version == "1.0.0"
+
+    # 5. Placement queries use policy_snapshot() and do NOT touch runtime_fault_events.json.
+    perf_store = TenantPolicyStore(path=tmp_path / "perf_policy.json")
+    perf_store.record_fault_event(
+        plugin_id="perf_plug",
+        plugin_version="1.0.0",
+        event_code="unclean_stop_threads",
+    )
+    fault_reads: list[int] = []
+    orig_read_faults = perf_store._read_fault_events_locked
+
+    def _spy_read_faults():
+        fault_reads.append(1)
+        return orig_read_faults()
+
+    monkeypatch.setattr(perf_store, "_read_fault_events_locked", _spy_read_faults)
+    perf_cfg = _make_plugin(tmp_path, "perf_plug", code="class Demo: pass\n")
+    planner = TenantPlanner(policy_store=perf_store)
+    decision = planner.resolve_placement("perf_plug", perf_cfg, install_channel="builtin")
+    assert decision.isolation_mode == "shared"
+    assert fault_reads == [], "Placement evaluation must not read fault telemetry file"
+    assert len(perf_store.list_fault_events(plugin_id="perf_plug")) == 1
+    assert len(fault_reads) == 1
+
+    # 6. os.walk PermissionError during native extension scan fails closed via incomplete_static_scan.
+    perm_cfg = _make_plugin(tmp_path, "perm_walk_plug", code="class Demo: pass\n")
+    real_os_walk = os.walk
+
+    def _failing_os_walk(top, *args, onerror=None, **kwargs):
+        if onerror is not None:
+            onerror(PermissionError("simulated unreadable subdir"))
+        yield from real_os_walk(top, *args, onerror=onerror, **kwargs)
+
+    monkeypatch.setattr(tp_mod.os, "walk", _failing_os_walk)
+    elig_walk_err = evaluate_shared_host_eligibility(
+        "perm_walk_plug",
+        perm_cfg,
+        install_channel="builtin",
+        policy_store=perf_store,
+    )
+    assert elig_walk_err.technically_eligible is False
+    assert "incomplete_static_scan" in elig_walk_err.hard_blocked_reasons
+    monkeypatch.setattr(tp_mod.os, "walk", real_os_walk)
+    elig_walk_ok = evaluate_shared_host_eligibility(
+        "perm_walk_plug",
+        perm_cfg,
+        install_channel="builtin",
+        policy_store=perf_store,
+    )
+    assert elig_walk_ok.technically_eligible is True
+
+    # 7. Adversarial alias fan-out (600 unrelated aliases + 600 calls + 1 dangerous alias) stays fast
+    #    and still catches the dangerous call; exceeding _MAX_ALIAS_EXPANSIONS_PER_FILE fails closed.
+    fanout_lines = [f"from harmless_mod_{i} import fn as fan_x" for i in range(600)]
+    fanout_lines.append("from os import chdir as fan_x")
+    fanout_lines.extend("fan_x('/tmp')" for _ in range(600))
+    fanout_cfg = _make_plugin(tmp_path, "fanout_plug", code="\n".join(fanout_lines) + "\n")
+    elig_fanout = evaluate_shared_host_eligibility(
+        "fanout_plug",
+        fanout_cfg,
+        install_channel="builtin",
+        policy_store=perf_store,
+    )
+    assert elig_fanout.technically_eligible is False
+    assert "global_state_mutation" in elig_fanout.hard_blocked_reasons
+
+    # When expansion budget is capped low, scanner fails closed with incomplete_static_scan.
+    monkeypatch.setattr(tp_mod, "_MAX_ALIAS_EXPANSIONS_PER_FILE", 5)
+    many_calls_cfg = _make_plugin(
+        tmp_path,
+        "cap_plug",
+        code="\n".join(f"noop_{i}()" for i in range(20)) + "\n",
+    )
+    elig_capped = evaluate_shared_host_eligibility(
+        "cap_plug",
+        many_calls_cfg,
+        install_channel="builtin",
+        policy_store=perf_store,
+    )
+    assert elig_capped.technically_eligible is False
+    assert "incomplete_static_scan" in elig_capped.hard_blocked_reasons

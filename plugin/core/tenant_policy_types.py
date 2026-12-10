@@ -281,10 +281,13 @@ class MarketReputationRecord:
     def from_dict(cls, plugin_id: str, data: Mapping[str, Any]) -> "MarketReputationRecord":
         raw_score = data.get("reputation_score")
         score: float | None = None
-        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
-            val = float(raw_score)
-            if math.isfinite(val) and 0.0 <= val <= 100.0:
-                score = round(val, 2)
+        if (
+            isinstance(raw_score, (int, float))
+            and not isinstance(raw_score, bool)
+            and (not isinstance(raw_score, float) or math.isfinite(raw_score))
+            and 0 <= raw_score <= 100
+        ):
+            score = round(float(raw_score), 2)
         raw_tier = data.get("reputation_tier")
         tier: ReputationTier | None = None
         if isinstance(raw_tier, str) and raw_tier.strip().lower() in _VALID_REPUTATION_TIERS:
@@ -430,10 +433,13 @@ class TenantPolicySnapshot:
                 raise ValueError(f"Invalid runtime policy schema_version: {raw_version}")
         snap.shared_host_enabled = bool(raw.get("shared_host_enabled", True))
         raw_min = raw.get("min_market_reputation_score", _DEFAULT_MIN_MARKET_REPUTATION_SCORE)
-        if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool):
-            val = float(raw_min)
-            if math.isfinite(val) and 0.0 <= val <= 100.0:
-                snap.min_market_reputation_score = round(val, 2)
+        if (
+            isinstance(raw_min, (int, float))
+            and not isinstance(raw_min, bool)
+            and (not isinstance(raw_min, float) or math.isfinite(raw_min))
+            and 0 <= raw_min <= 100
+        ):
+            snap.min_market_reputation_score = round(float(raw_min), 2)
         snap.marketplace_fault_reporting_enabled = bool(
             raw.get("marketplace_fault_reporting_enabled", False)
         )
@@ -531,6 +537,10 @@ class TenantPolicyStoreProtocol(Protocol):
 
     def snapshot(self) -> TenantPolicySnapshot: ...
 
+    def policy_snapshot(self) -> TenantPolicySnapshot: ...
+
+    def effective_shared_host_enabled(self) -> bool: ...
+
     def get_pool(self, pool_id: str) -> PoolPolicy | None: ...
 
     def run_with_pool_lock(
@@ -561,6 +571,17 @@ class _InMemoryFallbackPolicyStore:
     def snapshot(self) -> TenantPolicySnapshot:
         with self._lock:
             return copy.deepcopy(self._snap)
+
+    def policy_snapshot(self) -> TenantPolicySnapshot:
+        with self._lock:
+            return copy.deepcopy(self._snap)
+
+    def effective_shared_host_enabled(self) -> bool:
+        env_override = is_shared_host_env_enabled()
+        if env_override is not None:
+            return env_override
+        with self._lock:
+            return bool(self._snap.shared_host_enabled)
 
     def get_pool(self, pool_id: str) -> PoolPolicy | None:
         with self._lock:
