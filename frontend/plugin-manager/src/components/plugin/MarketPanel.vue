@@ -129,7 +129,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
 import ConsolePager from '@/components/console/ConsolePager.vue'
 import MarketTile, { type TileProgress } from '@/components/plugin/console/MarketTile.vue'
-import { marketView, resetMarketView } from '@/components/plugin/console/marketView'
+import { claimMarketView, loadMarketWebUrl, marketView, releaseMarketView } from '@/components/plugin/console/marketView'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import {
   fetchMarketCatalog,
@@ -467,8 +467,10 @@ const categoryChoices = computed(() => [
 watch(category, (value) => {
   selectedGroupIds.value = [value === 'recommended' ? 'recommended' : 'all']
 }, { immediate: true })
-// A category whose plugins went away (another channel) falls back to all.
+// A category whose plugins went away (another channel) falls back to all, judged on a catalog that
+// was read: a new sort or channel empties the list while it loads, and that is no reason to drop it.
 watch(categoryChoices, (choices) => {
+  if (loading.value || plugins.value.length === 0) return
   if (!choices.some((choice) => choice.id === category.value)) category.value = 'all'
 })
 const filteredByCategory = computed(() => {
@@ -995,14 +997,25 @@ function isYanked(plugin: MarketWorkbenchItem): boolean {
  * card (the task kept running on the server).
  */
 async function resumeStoredTask(): Promise<void> {
-  if (installTask.running || installTask.reservation) return
   const stored = storedMarketTask()
-  if (!stored) return
-  await runInstallTask(stored.taskId, stored.context)
+  if (!stored || marketInstallBusy.value) return
+  // Held like an install from a card: the finished task is kept until its outcome was told and the
+  // list caught up (with the slot free, the page would let the finished task go at once).
+  if (!installTask.reserve('panel')) return
+  marketInstallBusy.value = true
+  try {
+    await runInstallTask(stored.taskId, stored.context)
+  } finally {
+    marketInstallBusy.value = false
+    installTask.release('panel')
+  }
 }
 
 async function initialize() {
   marketAvailable.value = await isMarketAvailable()
+  // The head's search, channel and account follow this answer (marketView).
+  marketView.available = marketAvailable.value
+  if (marketAvailable.value) void loadMarketWebUrl()
   await ensureBridgeToken()
   if (marketAvailable.value) {
     void refreshFeedbackBadges()
@@ -1016,6 +1029,7 @@ async function initialize() {
 }
 
 onMounted(() => {
+  claimMarketView()
   badgesMounted = true
   window.addEventListener('focus', refreshFeedbackBadges)
   window.addEventListener(MARKET_AUTH_CHANGED_EVENT, refreshFeedbackBadges)
@@ -1024,7 +1038,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   badgesMounted = false
-  resetMarketView()
+  releaseMarketView()
   // 让在途 loadPlugins 的 mySeq 全部失效
   loadSeq++
   feedbackRequest?.abort()

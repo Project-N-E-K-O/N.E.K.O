@@ -1,7 +1,7 @@
 <template>
   <!-- The Market tab's buttons in the page head: the search, the channel, the market account, the market in a browser. -->
   <!-- With no market set up there is nothing to search, pick a channel of or sign in to: the page says so. -->
-  <div v-if="marketView.webUrl" class="market-head" data-testid="market-head-actions">
+  <div v-if="marketView.available" class="market-head" data-testid="market-head-actions">
     <el-input
       v-model="marketView.query"
       class="market-head__search"
@@ -75,14 +75,14 @@
       <span>{{ w('market.account.login') }}</span>
     </el-button>
 
-    <button type="button" class="nk-winbtn market-head__external" :aria-label="w('market.openInBrowser')" :title="w('market.openInBrowser')" data-testid="market-open-browser" @click="openExternalUrl(marketView.webUrl)">
+    <button v-if="marketView.webUrl" type="button" class="nk-winbtn market-head__external" :aria-label="w('market.openInBrowser')" :title="w('market.openInBrowser')" data-testid="market-open-browser" @click="openExternalUrl(marketView.webUrl)">
       <ConsoleIcon name="external" />
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
@@ -127,11 +127,12 @@ async function confirmLogout() {
   }
 }
 
-onMounted(async () => {
-  await loadMarketWebUrl()
-  // The account is the market's: with no market set up there is nothing to sign in to.
-  if (marketView.webUrl) loadMarketAuthStatus().catch(() => {})
-})
+// The account is the market's: asked for once the page found the market there.
+watch(() => marketView.available, (available) => {
+  if (!available) return
+  if (!marketView.webUrl) void loadMarketWebUrl()
+  loadMarketAuthStatus().catch(() => {})
+}, { immediate: true })
 </script>
 
 <style scoped>

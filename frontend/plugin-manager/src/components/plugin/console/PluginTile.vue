@@ -80,7 +80,10 @@ const { t } = useI18n()
 const { w } = usePluginConsoleWords()
 const partly = computed(() => isPartlyUnconfirmed(props.plugin.consent))
 // Where it came from: one more entry of the menu, kept here until the plugin's own page shows it.
+// The menu reports commands in two spaces, so a plugin's own action can have any id, `__source` too.
 const SOURCE_ITEM = '__source'
+const SOURCE_COMMAND = 'tile:source'
+const ACTION_COMMAND = 'action:'
 const hasSource = computed(() => props.plugin.source === 'project'
   || (!!props.plugin.install_source?.source && props.plugin.install_source.source !== 'unknown'))
 const menu = ref<InstanceType<typeof ActionMenu> | null>(null)
@@ -123,10 +126,11 @@ const menuItems = computed<ActionMenuItem[]>(() => {
   for (const group of [nav, runtime, own, tail]) {
     group.forEach((action, index) => {
       if (group === tail && index === 0 && hasSource.value) {
-        items.push({ id: SOURCE_ITEM, label: w('installed.source'), icon: 'box', note: w('installed.menu.later'), divided: true })
+        items.push({ id: SOURCE_ITEM, command: SOURCE_COMMAND, label: w('installed.source'), icon: 'box', note: w('installed.menu.later'), divided: true })
       }
       items.push({
         id: action.id,
+        command: `${ACTION_COMMAND}${action.id}`,
         label: action.label,
         icon: ICON_OF[action.id] ?? 'action',
         disabled: action.disabled,
@@ -138,11 +142,13 @@ const menuItems = computed<ActionMenuItem[]>(() => {
   return items
 })
 
-function onSelect(id: string) {
-  if (id === SOURCE_ITEM) {
+function onSelect(command: string) {
+  if (command === SOURCE_COMMAND) {
     emit('source')
     return
   }
+  if (!command.startsWith(ACTION_COMMAND)) return
+  const id = command.slice(ACTION_COMMAND.length)
   const action = props.actions.find((candidate) => candidate.id === id)
   if (action && !action.disabled) emit('action', action)
 }

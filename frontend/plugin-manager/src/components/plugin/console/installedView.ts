@@ -32,12 +32,30 @@ export const installedView = reactive({
   warning: '',
 })
 
-/** Leaving the tab: the next visit starts unfiltered, with no old failure shown. */
+/**
+ * Leaving the tab: the next visit starts unfiltered, with no old failure shown. The import dialog
+ * goes with the page, and with it the only thing that would ever report its upload as done: the
+ * busy mark goes too, or importing would stay refused until the window is reloaded.
+ */
+let pages = 0
+
+/** The Installed page came on screen (a quick switch can mount it before the last one faded out). */
+export function claimInstalledView() {
+  pages += 1
+}
+
+/** The Installed page left: the shared state is cleared when the last one goes. */
+export function releaseInstalledView() {
+  pages = Math.max(0, pages - 1)
+  if (pages === 0) resetInstalledView()
+}
+
 export function resetInstalledView() {
   installedView.query = ''
   installedView.filter = 'all'
   installedView.drawer = null
   installedView.importOpen = false
+  installedView.importing = false
   installedView.failed = false
   installedView.warning = ''
 }

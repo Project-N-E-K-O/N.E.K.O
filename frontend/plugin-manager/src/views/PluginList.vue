@@ -138,7 +138,7 @@ import { findDuplicatePluginDisplayNameIds } from '@/utils/pluginDisplay'
 import PluginDangerConfirmDialog from '@/components/plugin/PluginDangerConfirmDialog.vue'
 import PluginImportDialog from '@/components/plugin/PluginImportDialog.vue'
 import PluginTile from '@/components/plugin/console/PluginTile.vue'
-import { ERROR_STATUSES, installedView, refreshInstalled, resetInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
+import { claimInstalledView, ERROR_STATUSES, installedView, refreshInstalled, releaseInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
 import { usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { isRequestTimeout } from '@/utils/request'
@@ -325,6 +325,9 @@ function handleTutorialAction(event: Event) {
 }
 
 // Read before the first paint, so a failure from an earlier visit is not shown in the meantime.
+claimInstalledView()
+// This page's import dialog is a new one: a busy mark left by a page that went away is not its own.
+installedView.importing = false
 void refresh('initial-open')
 
 onMounted(() => {
@@ -335,7 +338,7 @@ onBeforeUnmount(() => {
   window.removeEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)
   closeDanger()
   sourceId.value = null
-  resetInstalledView()
+  releaseInstalledView()
 })
 </script>
 

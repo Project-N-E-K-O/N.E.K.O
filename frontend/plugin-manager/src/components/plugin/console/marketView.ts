@@ -1,13 +1,16 @@
 /**
- * What the Market tab and its buttons in the head share: the search, and the market's web address
- * (no address: the market is not set up, and the head leaves out the account and the browser link).
+ * What the Market tab and its buttons in the head share: the search, whether the market is set up
+ * (the page finds out; the head follows, so the two never disagree), and the market's web address
+ * for "open in browser" (read on its own: failing to read it hides only that link).
  */
 import { reactive } from 'vue'
 import { getMarketUrl } from '@/api/market'
 
 export const marketView = reactive({
   query: '',
-  /** The market's web address; empty while unknown or when the market is not set up. */
+  /** Set by the page once it has asked: true when the market is set up and reachable. */
+  available: null as boolean | null,
+  /** The market's web address; empty while unknown. */
   webUrl: '',
 })
 
@@ -22,6 +25,19 @@ export function loadMarketWebUrl(): Promise<void> {
   return webUrlRequest
 }
 
-export function resetMarketView() {
+/**
+ * Pages showing the market. Switching tabs quickly can mount the next market page before the last
+ * one has faded out: the shared state is cleared only when the last one goes.
+ */
+let pages = 0
+
+export function claimMarketView() {
+  pages += 1
+}
+
+export function releaseMarketView() {
+  pages = Math.max(0, pages - 1)
+  if (pages > 0) return
   marketView.query = ''
+  marketView.available = null
 }

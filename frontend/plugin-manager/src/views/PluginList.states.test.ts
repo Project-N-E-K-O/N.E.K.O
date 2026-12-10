@@ -278,7 +278,7 @@ describe('the Installed tab through its real store and search', () => {
     ] }
     vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [withUi], message: '' } as never)
     const { root } = await mount()
-    const item = root.querySelector('[data-plugin-id="demo"] [data-command="open_ui"]') as HTMLButtonElement
+    const item = root.querySelector('[data-plugin-id="demo"] [data-action="open_ui"]') as HTMLButtonElement
     expect(item).not.toBeNull()
     item.click()
     await flush()
@@ -288,7 +288,7 @@ describe('the Installed tab through its real store and search', () => {
     vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [{ ...demo, list_actions: [{ id: 'open_ui', kind: 'ui' }] }], message: '' } as never)
     menuItem(root, 'refresh').click()
     await flush()
-    ;(root.querySelector('[data-plugin-id="demo"] [data-command="open_ui"]') as HTMLButtonElement).click()
+    ;(root.querySelector('[data-plugin-id="demo"] [data-action="open_ui"]') as HTMLButtonElement).click()
     await flush()
     expect(push).not.toHaveBeenCalled()
     expect(openExternalUrl).toHaveBeenCalledWith(JSON.stringify({ path: '/plugins/demo', query: { tab: 'ui' } }))
@@ -299,7 +299,7 @@ describe('the Installed tab through its real store and search', () => {
     const { root } = await mount()
     const dialog = root.querySelector('[data-testid="danger-dialog"]')!
     expect(dialog.getAttribute('data-visible')).toBe('false')
-    ;(root.querySelector('[data-plugin-id="demo"] [data-command="delete"]') as HTMLButtonElement).click()
+    ;(root.querySelector('[data-plugin-id="demo"] [data-action="delete"]') as HTMLButtonElement).click()
     await flush()
     expect(dialog.getAttribute('data-visible')).toBe('true')
     expect(deletePlugin).not.toHaveBeenCalled()
@@ -310,8 +310,19 @@ describe('the Installed tab through its real store and search', () => {
 
   it('offers the old right-click menu’s actions on each card, removing last', async () => {
     const { root } = await mount()
-    const items = [...root.querySelectorAll('[data-plugin-id="demo"] [data-command]')].map((item) => item.getAttribute('data-command'))
+    const items = [...root.querySelectorAll('[data-plugin-id="demo"] [data-action]')].map((item) => item.getAttribute('data-action'))
     expect(items).toEqual(['open_detail', 'open_config', 'open_logs', 'stop', 'reload', 'build', 'delete'])
+  })
+
+  it('does not keep importing refused after the page went away mid-upload', async () => {
+    const { root } = await mount()
+    ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()
+    await flush()
+    expect(installedView.importing).toBe(true)
+    cleanup(); cleanup = () => {}
+    expect(installedView.importing).toBe(false)
+    const again = await mount()
+    expect(menuItem(again.root, 'import').disabled).toBe(false)
   })
 })
 

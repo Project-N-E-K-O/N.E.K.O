@@ -38,6 +38,7 @@
 
     <div
       id="market-plugin-panel"
+      :key="openings"
       class="market-plugin-detail"
       role="tabpanel"
       :aria-labelledby="`market-plugin-tab-${activeTab}`"
@@ -45,9 +46,13 @@
       data-testid="market-plugin-detail"
     >
       <p v-if="loadFailed" class="market-plugin-detail__load-error" role="alert">{{ t('market.detailLoadFailed') }}</p>
+      <!-- One section at a time; the sections already opened are kept while the drawer is open (a comment
+           still being sent when the user looks at the versions lands in the list they come back to). -->
       <MotionTransition preset="page">
-        <section :key="activeTab" class="market-plugin-detail__section" :data-section="activeTab">
-          <template v-if="activeTab === 'readme'">
+        <KeepAlive>
+        <DrawerSection :key="activeTab" v-slot="{ tab }" :tab="activeTab">
+        <section class="market-plugin-detail__section" :data-section="tab">
+          <template v-if="tab === 'readme'">
             <!-- README 经过转义后再渲染有限 Markdown，远端内容不能注入 HTML。 -->
             <div
               v-if="readmeSource"
@@ -63,7 +68,7 @@
               <span v-if="displayPlugin.rating_count">{{ t('market.detailRatings', { count: displayPlugin.rating_count }) }} · {{ formatRating(displayPlugin.rating_average ?? Number.NaN) }}</span>
             </p>
           </template>
-          <template v-else-if="activeTab === 'versions'">
+          <template v-else-if="tab === 'versions'">
             <ol v-if="versions.length" class="market-plugin-detail__versions">
               <li v-for="version in versions" :key="version.id" class="market-plugin-detail__version">
                 <div class="market-plugin-detail__version-head">
@@ -78,7 +83,7 @@
             <p v-else class="market-plugin-detail__none">{{ loading ? t('common.loading') : t('common.noData') }}</p>
           </template>
           <MarketPluginComments
-            v-else-if="activeTab === 'comments'"
+            v-else-if="tab === 'comments'"
             :key="`comments-${plugin.rawId}`"
             :plugin-id="plugin.rawId"
             @feedback-changed="emit('feedback-changed')"
@@ -90,6 +95,8 @@
             @feedback-changed="emit('feedback-changed')"
           />
         </section>
+        </DrawerSection>
+        </KeepAlive>
       </MotionTransition>
     </div>
 
@@ -118,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
 import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.vue'
@@ -174,6 +181,15 @@ const detail = ref<MarketPlugin | null>(null)
 const versions = ref<MarketPluginVersion[]>([])
 const repositoryReadme = ref<MarketPluginReadme | null>(null)
 const activeTab = ref('readme')
+/** One section of the drawer, kept alive by its tab: what it shows depends on its own `tab` only. */
+const DrawerSection = defineComponent({
+  name: 'MarketDrawerSection',
+  props: { tab: { type: String, required: true } },
+  setup: (props, { slots }) => () => slots.default?.({ tab: props.tab }),
+})
+/** Bumped each time the drawer opens: the sections kept from the last opening start over. */
+const openings = ref(0)
+
 let detailLoadSeq = 0
 const displayPlugin = computed(() => detail.value || props.plugin)
 const actionablePlugin = computed<MarketWorkbenchItem>(() => ({
@@ -283,6 +299,7 @@ watch(
   () => [props.visible, props.plugin.rawId, props.channel] as const,
   ([visible]) => {
     if (visible) {
+      openings.value += 1
       void loadDetail()
     } else {
       // 让关闭时仍在途的请求无法写回状态；下次打开会拥有新的序号。

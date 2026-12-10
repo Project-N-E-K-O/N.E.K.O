@@ -32,6 +32,12 @@ const props = withDefaults(defineProps<{
 })
 
 function enter(element: Element, done: () => void) {
+  // A view kept alive (KeepAlive) comes back as it left: pinned in place and inert.
+  const node = element as HTMLElement
+  if (node.inert) {
+    releasePin(node)
+    node.inert = false
+  }
   if (props.side !== null) {
     const { frames, timing } = sideSwapMotion(false, props.side)
     playFrames(element as HTMLElement, frames, timing, done)
@@ -46,6 +52,13 @@ function leave(element: Element, done: () => void) {
   node.inert = true
   if (props.side !== null) {
     const { frames, timing } = sideSwapMotion(true, props.side)
+    // Still coming in (a quick switch back): fade from where it is now, its shift kept, never
+    // flashing to full first.
+    if (typeof node.getAnimations === 'function' && node.getAnimations().length > 0) {
+      const now = getComputedStyle(node)
+      const transform = now.transform && now.transform !== 'none' ? now.transform : 'none'
+      frames.splice(0, frames.length, { opacity: now.opacity, transform }, { opacity: 0, transform })
+    }
     playFrames(node, frames, timing, done)
     return
   }

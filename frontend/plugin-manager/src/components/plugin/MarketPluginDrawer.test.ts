@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import MarketPluginDrawer from './MarketPluginDrawer.vue'
 import type { MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
 
@@ -50,11 +50,11 @@ async function flush(): Promise<void> {
   await nextTick()
 }
 
-async function mountDialog() {
+async function mountDialog(visible = ref(true)) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp(defineComponent(() => () => h(MarketPluginDrawer, {
-    visible: true,
+    visible: visible.value,
     plugin,
     channel: 'stable',
   })))
@@ -124,6 +124,36 @@ describe('a market plugin’s drawer', () => {
     expect(panel.getAttribute('data-section')).toBe('versions')
     expect(panel.querySelectorAll('.market-plugin-detail__version')).toHaveLength(1)
     expect(drawer.container.textContent).not.toContain('Hello readme')
+    drawer.unmount()
+  })
+
+  it('keeps the comments it opened while the drawer stays open, and starts over on the next opening', async () => {
+    apiMocks.fetchMarketPlugin.mockResolvedValue({ ...plugin, id: 15 })
+    apiMocks.fetchMarketPluginVersions.mockResolvedValue([])
+    apiMocks.fetchMarketPluginReadme.mockResolvedValue(null)
+    readMarketComments.mockReset().mockResolvedValue({ data: { messages: [], next_cursor: null }, session: null })
+    const visible = ref(true)
+    const drawer = await mountDialog(visible)
+    const go = async (tab: string) => {
+      ;(drawer.container.querySelector(`[data-tab="${tab}"]`) as HTMLButtonElement).click()
+      await flush()
+      await vi.waitFor(() => expect(drawer.container.querySelectorAll('[data-section]')).toHaveLength(1))
+    }
+    await go('comments')
+    expect(readMarketComments).toHaveBeenCalledTimes(1)
+    const list = drawer.container.querySelector('[data-section="comments"]')!.firstElementChild
+    await go('versions')
+    await go('comments')
+    // The same list, not a new one reading again: a comment sent meanwhile stays in it.
+    expect(readMarketComments).toHaveBeenCalledTimes(1)
+    expect(drawer.container.querySelector('[data-section="comments"]')!.firstElementChild).toBe(list)
+
+    visible.value = false
+    await flush()
+    visible.value = true
+    await flush()
+    await go('comments')
+    expect(readMarketComments).toHaveBeenCalledTimes(2)
     drawer.unmount()
   })
 })

@@ -26,8 +26,8 @@
       <el-dropdown-menu class="action-menu" :data-yui-guide-id="menuGuideId">
         <el-dropdown-item
           v-for="item in items"
-          :key="item.id"
-          :command="item.id"
+          :key="item.command ?? item.id"
+          :command="item.command ?? item.id"
           :disabled="item.disabled"
           :divided="item.divided"
           :class="{ 'action-menu__item--danger': item.danger }"
@@ -49,7 +49,10 @@ import { ref } from 'vue'
 import ConsoleIcon, { type ConsoleIconName } from './ConsoleIcon.vue'
 
 export interface ActionMenuItem {
+  /** Marks the item in the page (`data-action`). */
   id: string
+  /** What `select` reports, when it must differ from `id` (items from two sources whose ids could meet). */
+  command?: string
   label: string
   icon?: ConsoleIconName
   /** A few words on the right: the current value, or where the item leads. */
@@ -98,12 +101,15 @@ defineExpose({
 /* The list lives in a layer outside the component. */
 .action-menu__popper .action-menu { min-width: 220px; padding: 6px; }
 .action-menu__popper .action-menu .el-dropdown-menu__item {
-  height: 40px; padding: 0 12px; color: var(--nk-ink);
+  height: 40px; padding: 0 12px;
   font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track);
 }
+/* Only items that can be used get the full ink: a disabled one keeps Element Plus's disabled color. */
+.action-menu__popper .action-menu .el-dropdown-menu__item:not(.is-disabled) { color: var(--nk-ink); }
+.action-menu__popper .action-menu .el-dropdown-menu__item.is-disabled .action-menu__icon { color: inherit; }
 .action-menu__popper .action-menu .el-dropdown-menu__item--divided { margin-top: 5px; }
 .action-menu__popper .action-menu .el-dropdown-menu__item--divided::before { margin: 0 8px; background: var(--nk-line); }
-.action-menu__popper .action-menu .action-menu__item--danger,
-.action-menu__popper .action-menu .action-menu__item--danger .action-menu__icon { color: var(--nk-danger); }
+.action-menu__popper .action-menu .action-menu__item--danger:not(.is-disabled),
+.action-menu__popper .action-menu .action-menu__item--danger:not(.is-disabled) .action-menu__icon { color: var(--nk-danger); }
 .action-menu__popper .action-menu .action-menu__item--danger:not(.is-disabled):hover { background: var(--nk-danger-soft); color: var(--nk-danger); }
 </style>

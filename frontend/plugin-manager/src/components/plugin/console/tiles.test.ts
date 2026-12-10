@@ -100,11 +100,11 @@ describe('an installed plugin’s card', () => {
 
   it('groups the menu: where to go, the process, the plugin’s own, then packing and removing last', async () => {
     const { root, events } = await mount(PluginTile, { plugin: installed(), actions: ACTIONS })
-    const items = [...root.querySelectorAll('[data-command]')]
-    expect(items.map((item) => item.getAttribute('data-command'))).toEqual([
+    const items = [...root.querySelectorAll('[data-action]')]
+    expect(items.map((item) => item.getAttribute('data-action'))).toEqual([
       'open_detail', 'open_config', 'open_logs', 'open_panel', 'stop', 'reload', 'quiz_now', '__source', 'build', 'delete',
     ])
-    expect(items.filter((item) => item.getAttribute('data-divided') === 'true').map((item) => item.getAttribute('data-command')))
+    expect(items.filter((item) => item.getAttribute('data-divided') === 'true').map((item) => item.getAttribute('data-action')))
       .toEqual(['stop', 'quiz_now', '__source'])
     expect(items.at(-1)?.classList.contains('action-menu__item--danger')).toBe(true)
 
@@ -118,13 +118,26 @@ describe('an installed plugin’s card', () => {
     })
     expect(root.querySelector('[data-testid="plugin-identity"]')?.textContent).toBe('ID: word book')
     expect(root.querySelector('[data-testid="plugin-blind-spots"]')?.textContent?.trim()).toBe('pluginConsent.findings.partialTag')
-    root.querySelector<HTMLElement>('[data-command="__source"]')!.click()
+    root.querySelector<HTMLElement>('[data-action="__source"]')!.click()
     expect(events).toContainEqual(['onSource', []])
     cleanup()
     const plain = await mount(PluginTile, { plugin: installed({ install_source: { source: 'unknown' } }), actions: ACTIONS })
     expect(plain.root.querySelector('[data-testid="plugin-identity"]')).toBeNull()
     expect(plain.root.querySelector('[data-testid="plugin-blind-spots"]')).toBeNull()
-    expect(plain.root.querySelector('[data-command="__source"]')).toBeNull()
+    expect(plain.root.querySelector('[data-action="__source"]')).toBeNull()
+  })
+
+  it('keeps a plugin’s own action apart from the card’s source entry, whatever its id', async () => {
+    const own = action('__source', 'plugin', 'plugin')
+    const { root, events } = await mount(PluginTile, { plugin: installed(), actions: [...ACTIONS, own] })
+    expect(root.querySelectorAll('[data-action="__source"]')).toHaveLength(2)
+    const ours = root.querySelector<HTMLElement>('[data-command="tile:source"]')
+    const theirs = root.querySelector<HTMLElement>('[data-command="action:__source"]')
+    theirs!.click()
+    expect(events).toContainEqual(['onAction', [own]])
+    expect(events.some(([name]) => name === 'onSource')).toBe(false)
+    ours!.click()
+    expect(events).toContainEqual(['onSource', []])
   })
 
   it('opens the same menu on a right click', async () => {

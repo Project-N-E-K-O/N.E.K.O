@@ -1,8 +1,10 @@
 <template>
-  <!-- Slides in from the right. Element Plus's drawer carries the layer, the focus and Esc;
-       the head (title, one line under it, the close button) is the console's own. -->
+  <!-- Slides in from the right. Element Plus's drawer carries the layer, the focus and Esc, and
+       names the dialog with `title` (its own header is off); the head (title, one line under it,
+       the close button) is the console's own. -->
   <el-drawer
     :model-value="modelValue"
+    :title="title"
     :size="size"
     :with-header="false"
     :append-to-body="true"
