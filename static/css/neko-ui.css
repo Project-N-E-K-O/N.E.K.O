@@ -185,9 +185,10 @@
   --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
   /* --nk-hover-ink：鼠标移上去时变色的字（行的名字、折叠组的标题、链接行）和跟着它变的小箭头。悬停规则一律写
-     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗这里不设，落回所在那块底上的 --nk-primary-ink
-     （晴空上是 --nk-icon，冰晶和卡片上是 --nk-primary-ink-base）。规矩：悬停以后的字不能比平时更不显眼，
-     docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
+     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗在哪块底上都是主色的字 --nk-primary-ink-base：
+     不能落回所在底的 --nk-primary-ink，晴空玻璃把它换成了图标色 #3a86c5，悬停的字反而变浅（对比度 3.18）。
+     规矩：悬停以后的字不能比平时更不显眼，docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(64 197 241 / .18);
   --nk-tonal-hover-bg: rgb(64 197 241 / .28);
   --nk-tonal-active-bg: rgb(64 197 241 / .34);
