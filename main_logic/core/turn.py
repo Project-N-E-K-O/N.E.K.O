@@ -3534,12 +3534,11 @@ class TurnMixin:
     ) -> None:
         """Record an external-controller user input into the sync stream.
 
-        The text is logged for monitor/display purposes but does not
-        flush into ``chat_history`` as a UserMessage (cross_server skips
-        ``input_type`` values listed in ``mirror_meta.MIRROR_USER_INPUT_TYPES``).
-        Use this when an external controller (e.g. a game route) has
-        captured what the user said but the ordinary chat LLM should not
-        see it.
+        ``cross_server`` intentionally ignores ``input_type`` values listed in
+        ``mirror_meta.MIRROR_USER_INPUT_TYPES`` so the text never flushes into
+        ``chat_history`` as a UserMessage. Use this when an external controller
+        (e.g. a game route) has captured what the user said so engagement timers
+        stay updated while the ordinary chat LLM does not see it.
         """
         from main_logic.mirror_meta import MIRROR_USER_TEXT_INPUT_TYPE
 
