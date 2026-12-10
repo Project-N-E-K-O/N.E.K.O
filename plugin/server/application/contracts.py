@@ -55,21 +55,39 @@ class MessageQueryResponse(TypedDict):
 MetricRecord = dict[str, object]
 
 
+class ProcessMetricsGroup(TypedDict):
+    pid: int
+    tenant_id: str | None
+    isolation_mode: str
+    plugin_ids: list[str]
+    plugin_count: int
+    cpu_percent: float
+    memory_mb: float
+    memory_uss_mb: float | None
+    memory_percent: float
+    num_threads: int
+    pending_requests: int
+
+
 class GlobalMetricsSummary(TypedDict):
     total_cpu_percent: float
     total_memory_mb: float
-    # Sum of the per-plugin USS values that are actually known. ``None`` when no
-    # plugin reported USS, which is different from a real total of 0 MiB.
+    # Sum of the per-process USS values that are actually known (deduplicated
+    # by PID so co-located plugins do not double-count shared worker memory).
+    # ``None`` when no process reported USS.
     total_memory_uss_mb: float | None
     total_memory_percent: float
     total_threads: int
     active_plugins: int
+    process_count: int
+    shared_process_count: int
 
 
 AllPluginMetricsResponse = TypedDict(
     "AllPluginMetricsResponse",
     {
         "metrics": list[MetricRecord],
+        "processes": list[ProcessMetricsGroup],
         "count": int,
         "global": GlobalMetricsSummary,
         "time": str,

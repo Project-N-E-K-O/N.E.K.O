@@ -72,6 +72,17 @@ def _read_uss_mb(ps_process: object) -> float | None:
     return uss / 1024 / 1024
 
 
+@dataclass(frozen=True, slots=True)
+class _ProcessSample:
+    """One psutil snapshot of an OS process shared within a single collection tick."""
+
+    cpu_percent: float
+    memory_mb: float
+    memory_uss_mb: float | None
+    memory_percent: float
+    num_threads: int
+
+
 @dataclass
 class PluginMetrics:
     """Plugin performance metrics."""
@@ -90,6 +101,11 @@ class PluginMetrics:
     memory_percent: float = 0.0
     num_threads: int = 0
     
+    # Runtime isolation / tenant metadata.
+    tenant_id: str | None = None
+    isolation_mode: str = "dedicated"
+    startup_ms: float | None = None
+
     # Execution statistics, obtained elsewhere.
     total_executions: int = 0
     successful_executions: int = 0
@@ -126,9 +142,13 @@ class MetricsCollector:
         # it moves, so an ordinary append does not discard an in-flight snapshot.
         self._liveness_version = 0
 
-        # Reuse psutil.Process per plugin_id, storing (pid, Process),
+        # Reuse psutil.Process per plugin_id or shared PID key, storing (pid, Process),
         # so cpu_percent(interval=None) computes a nonblocking delta from the previous sample.
         self._ps_processes: dict[str, tuple[int, object]] = {}
+        # Per-tick PID sample cache so multiple plugins sharing one worker PID
+        # sample psutil once per tick (preventing back-to-back cpu_percent()
+        # reads from collapsing to 0.0 for the 2nd..Nth tenant).
+        self._round_pid_samples: dict[int, _ProcessSample | None] | None = None
         # Plugins that produced a sample in the latest collection tick, or whose
         # process is still the one behind their last sample and only missed this
         # tick's read. History is kept for stopped plugins, but "current" metrics
@@ -180,49 +200,53 @@ class MetricsCollector:
                 if PLUGIN_LOG_SERVER_DEBUG:
                     logger.debug(f"Collecting metrics for {len(plugin_hosts)} plugins: {list(plugin_hosts.keys())}")
                 live_plugin_ids: set[str] = set()
-                for plugin_id, host in plugin_hosts.items():
-                    try:
-                        metrics = await asyncio.to_thread(
-                            self._collect_plugin_metrics_sync,
-                            plugin_id,
-                            host,
-                            ps_processes,
-                        )
-                        if metrics:
-                            with self._lock:
-                                if plugin_id not in self._metrics_history:
-                                    self._metrics_history[plugin_id] = []
-                                self._metrics_history[plugin_id].append(metrics)
-                                self._history_version += 1
-                                # Retain only the latest MAX_HISTORY_SIZE records.
-                                if len(self._metrics_history[plugin_id]) > self.MAX_HISTORY_SIZE:
-                                    self._metrics_history[plugin_id].pop(0)
-                                if PLUGIN_LOG_SERVER_DEBUG:
-                                    logger.debug(f"Successfully collected and stored metrics for plugin {plugin_id}")
-                            live_plugin_ids.add(plugin_id)
-                        else:
-                            # Record why metrics were not collected.
-                            process = getattr(host, "process", None)
-                            if not process:
-                                if PLUGIN_LOG_SERVER_DEBUG:
-                                    logger.debug(f"No process object for plugin {plugin_id}")
-                            elif not process.is_alive():
-                                if PLUGIN_LOG_SERVER_DEBUG:
-                                    logger.debug(f"Process for plugin {plugin_id} is not alive (pid: {process.pid if process else 'N/A'})")
-                            else:
-                                if PLUGIN_LOG_SERVER_DEBUG:
-                                    logger.debug(f"Failed to collect metrics for plugin {plugin_id} (process alive but collection returned None)")
-                                # The process is still there. Keep its previous sample in
-                                # the current totals instead of treating one failed read
-                                # as a stop, but only if that sample came from this same
-                                # process: after a restart the old PID's numbers are stale.
+                self._round_pid_samples = {}
+                try:
+                    for plugin_id, host in plugin_hosts.items():
+                        try:
+                            metrics = await asyncio.to_thread(
+                                self._collect_plugin_metrics_sync,
+                                plugin_id,
+                                host,
+                                ps_processes,
+                            )
+                            if metrics:
                                 with self._lock:
-                                    history = self._metrics_history.get(plugin_id)
-                                    same_process = bool(history) and history[-1].pid == process.pid
-                                if same_process:
-                                    live_plugin_ids.add(plugin_id)
-                    except _RUNTIME_ERRORS as e:
-                        logger.warning(f"Exception while collecting metrics for plugin {plugin_id}: {e}", exc_info=True)
+                                    if plugin_id not in self._metrics_history:
+                                        self._metrics_history[plugin_id] = []
+                                    self._metrics_history[plugin_id].append(metrics)
+                                    self._history_version += 1
+                                    # Retain only the latest MAX_HISTORY_SIZE records.
+                                    if len(self._metrics_history[plugin_id]) > self.MAX_HISTORY_SIZE:
+                                        self._metrics_history[plugin_id].pop(0)
+                                    if PLUGIN_LOG_SERVER_DEBUG:
+                                        logger.debug(f"Successfully collected and stored metrics for plugin {plugin_id}")
+                                live_plugin_ids.add(plugin_id)
+                            else:
+                                # Record why metrics were not collected.
+                                process = getattr(host, "process", None)
+                                if not process:
+                                    if PLUGIN_LOG_SERVER_DEBUG:
+                                        logger.debug(f"No process object for plugin {plugin_id}")
+                                elif not process.is_alive():
+                                    if PLUGIN_LOG_SERVER_DEBUG:
+                                        logger.debug(f"Process for plugin {plugin_id} is not alive (pid: {process.pid if process else 'N/A'})")
+                                else:
+                                    if PLUGIN_LOG_SERVER_DEBUG:
+                                        logger.debug(f"Failed to collect metrics for plugin {plugin_id} (process alive but collection returned None)")
+                                    # The process is still there. Keep its previous sample in
+                                    # the current totals instead of treating one failed read
+                                    # as a stop, but only if that sample came from this same
+                                    # process: after a restart the old PID's numbers are stale.
+                                    with self._lock:
+                                        history = self._metrics_history.get(plugin_id)
+                                        same_process = bool(history) and history[-1].pid == process.pid
+                                    if same_process:
+                                        live_plugin_ids.add(plugin_id)
+                        except _RUNTIME_ERRORS as e:
+                            logger.warning(f"Exception while collecting metrics for plugin {plugin_id}: {e}", exc_info=True)
+                finally:
+                    self._round_pid_samples = None
                 self._publish_live_plugin_ids(live_plugin_ids)
                 
             except asyncio.CancelledError:
@@ -253,28 +277,90 @@ class MetricsCollector:
         plugin_hosts: dict[str, object],
         ps_processes: dict[str, tuple[int, object]] | None = None,
     ) -> None:
-        """Discard cached psutil.Process entries for plugins absent from plugin_hosts."""
+        """Discard cached psutil.Process entries for plugins/PIDs absent from plugin_hosts."""
         cache = self._ps_processes if ps_processes is None else ps_processes
+        active_pid_keys: set[str] = set()
+        for host in plugin_hosts.values():
+            proc = getattr(host, "process", None)
+            pid = getattr(proc, "pid", None) if proc is not None else None
+            if isinstance(pid, int) and not isinstance(pid, bool):
+                active_pid_keys.add(f"pid:{pid}")
         with self._lock:
-            for stale_id in [cached_id for cached_id in cache if cached_id not in plugin_hosts]:
-                del cache[stale_id]
+            for stale_key in [
+                cached_key
+                for cached_key in cache
+                if cached_key not in plugin_hosts and cached_key not in active_pid_keys
+            ]:
+                del cache[stale_key]
 
     def _drop_ps_process(self, plugin_id: str, ps_processes: dict[str, tuple[int, object]]) -> None:
         with self._lock:
             ps_processes.pop(plugin_id, None)
 
+    def _drop_pid_ps_process(self, pid: int, ps_processes: dict[str, tuple[int, object]]) -> None:
+        with self._lock:
+            ps_processes.pop(f"pid:{pid}", None)
+
     def _get_ps_process(
         self, plugin_id: str, pid: int, ps_processes: dict[str, tuple[int, object]]
     ) -> object:
-        """Get or create/cache psutil.Process for plugin_id's PID, recreating on PID change."""
+        """Get or create/cache psutil.Process keyed by PID so shared workers share one CPU baseline."""
+        pid_key = f"pid:{pid}"
         with self._lock:
-            cached = ps_processes.get(plugin_id)
+            cached = ps_processes.get(pid_key)
             if cached is not None and cached[0] == pid:
                 return cached[1]
+            legacy = ps_processes.get(plugin_id)
+            if legacy is not None and legacy[0] == pid:
+                ps_processes[pid_key] = legacy
+                return legacy[1]
         ps_process = psutil.Process(pid)
         with self._lock:
-            ps_processes[plugin_id] = (pid, ps_process)
+            ps_processes[pid_key] = (pid, ps_process)
         return ps_process
+
+    def _sample_process_sync(
+        self,
+        plugin_id: str,
+        pid: int,
+        cache: dict[str, tuple[int, object]],
+    ) -> _ProcessSample | None:
+        """Read OS metrics for ``pid`` once per tick and reuse across co-located tenants."""
+        round_samples = self._round_pid_samples
+        if round_samples is not None and pid in round_samples:
+            return round_samples[pid]
+
+        try:
+            ps_process = self._get_ps_process(plugin_id, pid, cache)
+            # Nonblocking sampling returns CPU usage since the previous call.
+            # The first call for a new process or changed PID establishes a baseline and returns 0.0.
+            cpu_percent = ps_process.cpu_percent(interval=None)
+            memory_info = ps_process.memory_info()
+            memory_mb = memory_info.rss / 1024 / 1024
+            # USS is sampled separately so a denial here cannot drop the sample.
+            memory_uss_mb = _read_uss_mb(ps_process)
+            memory_percent = ps_process.memory_percent()
+            num_threads = ps_process.num_threads()
+            sample: _ProcessSample | None = _ProcessSample(
+                cpu_percent=cpu_percent,
+                memory_mb=memory_mb,
+                memory_uss_mb=memory_uss_mb,
+                memory_percent=memory_percent,
+                num_threads=num_threads,
+            )
+        except psutil.NoSuchProcess:
+            self._drop_ps_process(plugin_id, cache)
+            self._drop_pid_ps_process(pid, cache)
+            if PLUGIN_LOG_SERVER_DEBUG:
+                logger.debug(f"Process {pid} for plugin {plugin_id} no longer exists (NoSuchProcess)")
+            sample = None
+        except psutil.AccessDenied:
+            logger.warning(f"Access denied when collecting metrics for plugin {plugin_id} (pid: {pid})")
+            sample = None
+
+        if round_samples is not None:
+            round_samples[pid] = sample
+        return sample
 
     def _collect_plugin_metrics_sync(
         self,
@@ -307,26 +393,11 @@ class MetricsCollector:
                 return None
             
             pid = process.pid
-            
-            # Get process information with psutil.
-            try:
-                ps_process = self._get_ps_process(plugin_id, pid, cache)
-                # Nonblocking sampling returns CPU usage since the previous call.
-                # The first call for a new process or changed PID establishes a baseline and returns 0.0.
-                cpu_percent = ps_process.cpu_percent(interval=None)
-                memory_info = ps_process.memory_info()
-                memory_mb = memory_info.rss / 1024 / 1024
-                # USS is sampled separately so a denial here cannot drop the sample.
-                memory_uss_mb = _read_uss_mb(ps_process)
-                memory_percent = ps_process.memory_percent()
-                num_threads = ps_process.num_threads()
-            except psutil.NoSuchProcess:
-                self._drop_ps_process(plugin_id, cache)
-                if PLUGIN_LOG_SERVER_DEBUG:
-                    logger.debug(f"Process {pid} for plugin {plugin_id} no longer exists (NoSuchProcess)")
+            if not isinstance(pid, int) or isinstance(pid, bool):
                 return None
-            except psutil.AccessDenied:
-                logger.warning(f"Access denied when collecting metrics for plugin {plugin_id} (pid: {pid})")
+
+            sample = self._sample_process_sync(plugin_id, pid, cache)
+            if sample is None:
                 return None
             
             # Get queue state.
@@ -341,16 +412,34 @@ class MetricsCollector:
                         if PLUGIN_LOG_SERVER_DEBUG:
                             logger.debug(f"Failed to get pending requests count for {plugin_id}: {e}")
                         pending_requests = 0
-            
+
+            raw_tenant = getattr(host, "tenant_id", None)
+            tenant_id = str(raw_tenant) if isinstance(raw_tenant, str) and raw_tenant.strip() else None
+            raw_isolation = getattr(host, "isolation_mode", None)
+            isolation_mode = (
+                str(raw_isolation)
+                if isinstance(raw_isolation, str) and raw_isolation.strip()
+                else "dedicated"
+            )
+            raw_startup_ms = getattr(host, "last_startup_ms", None)
+            startup_ms = (
+                float(raw_startup_ms)
+                if isinstance(raw_startup_ms, (int, float)) and not isinstance(raw_startup_ms, bool)
+                else None
+            )
+
             return PluginMetrics(
                 plugin_id=plugin_id,
                 timestamp=now_iso(),
                 pid=pid,
-                cpu_percent=cpu_percent,
-                memory_mb=memory_mb,
-                memory_uss_mb=memory_uss_mb,
-                memory_percent=memory_percent,
-                num_threads=num_threads,
+                cpu_percent=sample.cpu_percent,
+                memory_mb=sample.memory_mb,
+                memory_uss_mb=sample.memory_uss_mb,
+                memory_percent=sample.memory_percent,
+                num_threads=sample.num_threads,
+                tenant_id=tenant_id,
+                isolation_mode=isolation_mode,
+                startup_ms=startup_ms,
                 pending_requests=pending_requests,
             )
         except _RUNTIME_ERRORS as e:
@@ -484,6 +573,11 @@ class MetricsCollector:
             ),
             "memory_percent": round(metrics.memory_percent, 2),
             "num_threads": metrics.num_threads,
+            "tenant_id": metrics.tenant_id,
+            "isolation_mode": metrics.isolation_mode,
+            "startup_ms": (
+                round(metrics.startup_ms, 2) if metrics.startup_ms is not None else None
+            ),
             "total_executions": metrics.total_executions,
             "successful_executions": metrics.successful_executions,
             "failed_executions": metrics.failed_executions,

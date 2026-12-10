@@ -17,13 +17,18 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Set
 
 from plugin._types.events import EventHandler
 from plugin.logging_config import get_logger
-from plugin.settings import (
-    EVENT_QUEUE_MAX,
-    LIFECYCLE_QUEUE_MAX,
-    MESSAGE_PLANE_STORE_MAXLEN,
-    MESSAGE_QUEUE_MAX,
+from plugin.core.child_settings import (
+    get_event_queue_max as _get_event_queue_max,
+    get_lifecycle_queue_max as _get_lifecycle_queue_max,
+    get_message_plane_store_maxlen as _get_message_plane_store_maxlen,
+    get_message_queue_max as _get_message_queue_max,
     resolve_message_plane_rpc_endpoint,
 )
+
+EVENT_QUEUE_MAX = _get_event_queue_max()
+LIFECYCLE_QUEUE_MAX = _get_lifecycle_queue_max()
+MESSAGE_PLANE_STORE_MAXLEN = _get_message_plane_store_maxlen()
+MESSAGE_QUEUE_MAX = _get_message_queue_max()
 
 try:
     import zmq

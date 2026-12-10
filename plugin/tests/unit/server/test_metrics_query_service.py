@@ -433,3 +433,209 @@ async def test_global_uss_total_tolerates_rows_from_an_older_collector(
 
     assert payload["global"]["total_memory_uss_mb"] is None
     assert payload["global"]["total_memory_mb"] == 100.0
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "plugin_id": "alpha",
+            "pid": 100,
+            "tenant_id": "builtin_shared",
+            "isolation_mode": "shared",
+            "cpu_percent": 4.5,
+            "memory_mb": 80.0,
+            "memory_uss_mb": 60.0,
+            "memory_percent": 0.8,
+            "num_threads": 6,
+            "pending_requests": 2,
+        },
+        {
+            "plugin_id": "beta",
+            "pid": 100,
+            "tenant_id": "builtin_shared",
+            "isolation_mode": "shared",
+            "cpu_percent": 4.5,
+            "memory_mb": 80.0,
+            "memory_uss_mb": 60.0,
+            "memory_percent": 0.8,
+            "num_threads": 6,
+            "pending_requests": 3,
+        },
+        {
+            "plugin_id": "gamma",
+            "pid": 200,
+            "tenant_id": None,
+            "isolation_mode": "dedicated",
+            "cpu_percent": 1.5,
+            "memory_mb": 70.0,
+            "memory_uss_mb": 50.0,
+            "memory_percent": 0.7,
+            "num_threads": 4,
+            "pending_requests": 1,
+        },
+    ]
+    monkeypatch.setattr(module.metrics_collector, "get_current_metrics", lambda: rows)
+
+    payload = await module.MetricsQueryService().get_all_plugin_metrics()
+
+    assert payload["global"]["total_cpu_percent"] == 6.0
+    assert payload["global"]["total_memory_mb"] == 150.0
+    assert payload["global"]["total_memory_uss_mb"] == 110.0
+    assert payload["global"]["total_memory_percent"] == 1.5
+    assert payload["global"]["total_threads"] == 10
+    assert payload["global"]["active_plugins"] == 3
+    assert payload["global"]["process_count"] == 2
+    assert payload["global"]["shared_process_count"] == 1
+
+    assert payload["processes"] == [
+        {
+            "pid": 100,
+            "tenant_id": "builtin_shared",
+            "isolation_mode": "shared",
+            "plugin_ids": ["alpha", "beta"],
+            "plugin_count": 2,
+            "cpu_percent": 4.5,
+            "memory_mb": 80.0,
+            "memory_uss_mb": 60.0,
+            "memory_percent": 0.8,
+            "num_threads": 6,
+            "pending_requests": 5,
+        },
+        {
+            "pid": 200,
+            "tenant_id": None,
+            "isolation_mode": "dedicated",
+            "plugin_ids": ["gamma"],
+            "plugin_count": 1,
+            "cpu_percent": 1.5,
+            "memory_mb": 70.0,
+            "memory_uss_mb": 50.0,
+            "memory_percent": 0.7,
+            "num_threads": 4,
+            "pending_requests": 1,
+        },
+    ]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_shared_pid_uss_uses_known_value_when_one_tenant_omits_uss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {"plugin_id": "alpha", "pid": 100, "memory_mb": 80.0, "memory_uss_mb": None},
+        {"plugin_id": "beta", "pid": 100, "memory_mb": 80.0, "memory_uss_mb": 42.0},
+    ]
+    monkeypatch.setattr(module.metrics_collector, "get_current_metrics", lambda: rows)
+
+    payload = await module.MetricsQueryService().get_all_plugin_metrics()
+
+    assert payload["global"]["total_memory_mb"] == 80.0
+    assert payload["global"]["total_memory_uss_mb"] == 42.0
+    assert payload["global"]["process_count"] == 1
+    assert payload["global"]["shared_process_count"] == 1
+    assert payload["processes"][0]["memory_uss_mb"] == 42.0
+
+
+@pytest.mark.plugin_unit
+def test_metrics_collector_samples_shared_pid_once_per_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multiple plugins sharing one PID must not trigger back-to-back cpu_percent() reads."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from plugin.server.monitoring import metrics as metrics_module
+
+    cpu_calls: list[int] = []
+
+    class _FakePsProcess:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def cpu_percent(self, interval=None) -> float:
+            cpu_calls.append(self.pid)
+            # Mimic real psutil: second immediate call in the same tick drops to 0.0.
+            return 12.5 if len(cpu_calls) == 1 else 0.0
+
+        def memory_info(self):
+            return SimpleNamespace(rss=80 * 1024 * 1024)
+
+        def memory_full_info(self):
+            return SimpleNamespace(uss=64 * 1024 * 1024)
+
+        def memory_percent(self) -> float:
+            return 0.5
+
+        def num_threads(self) -> int:
+            return 7
+
+    class _FakeComm:
+        def __init__(self, pending: int) -> None:
+            self._pending = pending
+
+        def get_pending_requests_count(self) -> int:
+            return self._pending
+
+    class _SharedFakeHost:
+        def __init__(self, pid: int, pending: int, startup_ms: float) -> None:
+            self.process = _FakeProcess(pid)
+            self.comm_manager = _FakeComm(pending)
+            self.tenant_id = "shared_pool"
+            self.isolation_mode = "shared"
+            self.last_startup_ms = startup_ms
+
+    monkeypatch.setattr(metrics_module, "PSUTIL_AVAILABLE", True)
+    monkeypatch.setattr(
+        metrics_module,
+        "psutil",
+        SimpleNamespace(
+            Process=_FakePsProcess,
+            NoSuchProcess=type("NoSuchProcess", (Exception,), {}),
+            AccessDenied=type("AccessDenied", (Exception,), {}),
+        ),
+    )
+
+    collector = MetricsCollector()
+    hosts = {
+        "alpha": _SharedFakeHost(555, pending=2, startup_ms=120.5),
+        "beta": _SharedFakeHost(555, pending=4, startup_ms=95.25),
+    }
+    collector._plugin_hosts_getter = lambda: hosts
+    remaining = [1]
+
+    async def _sleep(_seconds: float) -> None:
+        remaining[0] -= 1
+        if remaining[0] <= 0:
+            raise asyncio.CancelledError
+
+    class _ScopedAsyncio:
+        def __init__(self, sleep):
+            self._sleep = sleep
+
+        def __getattr__(self, name: str):
+            if name == "sleep":
+                return self._sleep
+            return getattr(asyncio, name)
+
+    monkeypatch.setattr(metrics_module, "asyncio", _ScopedAsyncio(_sleep))
+    try:
+        asyncio.run(collector._collect_loop({}))
+    except asyncio.CancelledError:
+        pass
+
+    assert cpu_calls == [555]
+    by_id = {row["plugin_id"]: row for row in collector.get_current_metrics()}
+    assert set(by_id) == {"alpha", "beta"}
+    assert by_id["alpha"]["cpu_percent"] == 12.5
+    assert by_id["beta"]["cpu_percent"] == 12.5
+    assert by_id["alpha"]["pending_requests"] == 2
+    assert by_id["beta"]["pending_requests"] == 4
+    assert by_id["alpha"]["tenant_id"] == "shared_pool"
+    assert by_id["alpha"]["isolation_mode"] == "shared"
+    assert by_id["alpha"]["startup_ms"] == 120.5
+    assert by_id["beta"]["startup_ms"] == 95.25
