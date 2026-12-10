@@ -137,6 +137,10 @@ type Snapshot = {
   endLen: number;     // 小球垂着的线头长度（网页 1；桌面端 0，壳的出现动画把它甩出来）
 };
 
+// 网页端收起交接超时兜底（高于桌面桥接 2600ms 取消 + 500ms 硬超时之和，确保正常桌面结算优先，
+// 仅在宿主失联或未回 pending:false / reset 时自动 reset 让输入条恢复可交互、解除几何冻结）。
+const COLLAPSE_HANDOFF_FALLBACK_MS = 3600;
+
 export class CompactYarnFold {
   m = 0;
   dir = 0;
@@ -150,6 +154,7 @@ export class CompactYarnFold {
   private unfoldHeld = false;
   private unfoldFrom: Point | null = null;
   private collapseHandoffPending = false;
+  private collapseHandoffTimer = 0;
   private phase: CompactYarnFoldPhase = 'idle';
   private travel: Point = [0, 0];   // 小球被拖开以后再展开：球先从那里滚回条里
   // 球滚回条里这一段：从 from 出发，m 从 m0 走到 m1 时滚到条里那颗的位置（travel 归零）
@@ -264,22 +269,45 @@ export class CompactYarnFold {
     this.render(performance.now());
   }
 
+  private clearCollapseHandoffTimer() {
+    if (this.collapseHandoffTimer) {
+      window.clearTimeout(this.collapseHandoffTimer);
+      this.collapseHandoffTimer = 0;
+    }
+  }
+
+  private armCollapseHandoffTimer() {
+    this.clearCollapseHandoffTimer();
+    if (typeof window === 'undefined' || this.disposed) return;
+    this.collapseHandoffTimer = window.setTimeout(() => {
+      this.collapseHandoffTimer = 0;
+      if (this.collapseHandoffPending && !this.disposed) {
+        this.reset();
+      }
+    }, COLLAPSE_HANDOFF_FALLBACK_MS);
+  }
+
   /** 桌面端收起到 m = 1 等待外置球窗口上屏接棒期间：钉住无尾球与滚动态，避免中途重排或误触。 */
   setCollapseHandoffPending(pending: boolean) {
     const next = !!pending;
+    if (next && !(this.m === 1 && !this.dir && !this.unfoldHeld)) return;
     if (this.collapseHandoffPending === next) return;
     this.collapseHandoffPending = next;
     const els = this.opts.getElements();
     els?.shell.toggleAttribute('data-compact-yarn-handoff', next);
     if (next) {
+      this.armCollapseHandoffTimer();
       this.setPhase('handoff');
-    } else if (!this.dir) {
-      // 解除交接等待时回到 idle（同步移除 data-compact-yarn-phase，解除几何冻结）；
-      // 仅在已回到 m = 0 时清除 data-compact-yarn-rolling，若仍静态停在 m = 1 则保留它以维持静态球形外框裁剪样式。
-      if (this.m === 0) {
-        els?.shell.removeAttribute('data-compact-yarn-rolling');
+    } else {
+      this.clearCollapseHandoffTimer();
+      if (!this.dir) {
+        // 解除交接等待时回到 idle（同步移除 data-compact-yarn-phase，解除几何冻结）；
+        // 仅在已回到 m = 0 时清除 data-compact-yarn-rolling，若仍静态停在 m = 1 则保留它以维持静态球形外框裁剪样式。
+        if (this.m === 0) {
+          els?.shell.removeAttribute('data-compact-yarn-rolling');
+        }
+        this.setPhase('idle');
       }
-      this.setPhase('idle');
     }
   }
 
@@ -308,6 +336,7 @@ export class CompactYarnFold {
     this.unfoldHeld = false;
     this.unfoldFrom = null;
     this.collapseHandoffPending = false;
+    this.clearCollapseHandoffTimer();
     this.hoverT = -1;
     this.pressed = false;
     this.dragV = [0, 0];
@@ -336,6 +365,7 @@ export class CompactYarnFold {
   attach() {
     this.disposed = false;
     if (this.collapseHandoffPending) {
+      this.armCollapseHandoffTimer();
       this.setPhase('handoff');
     } else if (this.unfoldHeld || this.dir < 0) {
       this.setPhase('unfolding');
@@ -346,6 +376,7 @@ export class CompactYarnFold {
 
   dispose() {
     this.disposed = true;
+    this.clearCollapseHandoffTimer();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.raf = 0;
     // 组件在收起/挂起中途卸载时补发 idle，避免桌面端桥接层一直认为仍在动效中而冻结 relayout；
@@ -540,6 +571,8 @@ export class CompactYarnFold {
         this.setPhase('idle');
       }
     } else {
+      this.collapseHandoffPending = false;
+      this.clearCollapseHandoffTimer();
       this.clear();
       this.snap = null;
       this.travel = [0, 0];

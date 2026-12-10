@@ -106,7 +106,7 @@ export type ChatWindowProps = ChatWindowSchemaProps & {
   onChoiceSelect?: (option: ChoiceOption, source: ChoicePromptSource) => void;
   onVisitBarAction?: (actionId: string) => void;
   onCompactChatStateChange?: (state: CompactChatState) => void;
-  onCompactMinimizeRequest?: () => void;
+  onCompactMinimizeRequest?: () => boolean | void;
   onCompactUnfoldPainted?: () => void;
   // 注：compactMinimizeCancelSeq 在 message-schema.ts 的 chatWindowPropsSchema 里声明
   // （ChatWindowSchemaProps 已含），必须在 schema 里、否则 parse 会 strip 掉（Codex P2）。
@@ -949,8 +949,7 @@ function CompactChatApp({
       onFolded: () => {
         const request = onCompactMinimizeRequestRef.current;
         if (!request) return false;
-        request();
-        return true;
+        return request() !== false;
       },
       onContentHidden: (hidden) => {
         compactContentHiddenRef.current = hidden;

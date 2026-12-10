@@ -113,9 +113,17 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
     const I = windowObj.__appReactChatWindowParts;
 
     // 1. Desktop handoff accepted: does NOT synchronously unmount / switch to minimized before commit()
-    I.handleCompactMinimizeRequest();
+    assert.equal(I.handleCompactMinimizeRequest(), true);
     assert.equal(modeCalls.length, 0);
     assert.equal(typeof handoffCommit, 'function');
+
+    // 1b. If window closes before desktop commit arrives (compactMinimizeCancelSeq increments), late commit is ignored
+    I.compactMinimizeCancelSeq += 1;
+    handoffCommit({ fallbackToLegacy: false });
+    assert.equal(modeCalls.length, 0, 'late commit after window close must be ignored');
+
+    // Re-trigger handoff with fresh cancelSeq
+    assert.equal(I.handleCompactMinimizeRequest(), true);
 
     // 2. Host calls commit() after external ball reveals: passes desktopBallAlreadyTakenOver=true
     handoffCommit({ fallbackToLegacy: false });
@@ -130,7 +138,7 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
 
     // 4. When handoff returns false (e.g. Native Wayland self-ball), immediately falls back
     handoffReturn = false;
-    I.handleCompactMinimizeRequest();
+    assert.equal(I.handleCompactMinimizeRequest(), true);
     assert.equal(modeCalls.length, 3);
     assert.equal(modeCalls[2].mode, 'minimized');
     assert.equal(modeCalls[2].opts.desktopBallAlreadyTakenOver, undefined);
@@ -139,8 +147,13 @@ test('handleCompactMinimizeRequest delegates to desktop seamless handoff when av
     windowObj.__nekoDesktopCompactBallHandoff.requestCollapseHandoff = () => {
         throw new Error('bridge exploded');
     };
-    I.handleCompactMinimizeRequest();
+    assert.equal(I.handleCompactMinimizeRequest(), true);
     assert.equal(modeCalls.length, 4);
     assert.equal(modeCalls[3].mode, 'minimized');
     assert.equal(modeCalls[3].opts.desktopBallAlreadyTakenOver, undefined);
+
+    // 6. When isMinimizeTransitioning is already true, returns false so CompactYarnFold exits collapsing phase
+    I.isMinimizeTransitioning = true;
+    assert.equal(I.handleCompactMinimizeRequest(), false);
+    assert.equal(modeCalls.length, 4);
 });

@@ -7152,10 +7152,10 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-plus,
 .compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-toggle {
   opacity: 0 !important;
-  pointer-events: none !important;
 }
 
-.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) :is(.compact-input-tool-plus, .compact-input-tool-toggle) * {
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-input-tool-plus, .compact-input-tool-toggle),
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-input-tool-plus, .compact-input-tool-toggle) * {
   pointer-events: none !important;
 }
 

@@ -157,7 +157,7 @@ describe('compact yarn fold', () => {
     const css = chatStyles.replace(/\/\*[\s\S]*?\*\//g, '');
     const hidden = css.match(/\[data-compact-yarn-folded\] :is\(\.compact-chat-surface-clip[^{]*\) \* \{[^}]*\}/)?.[0] ?? '';
     expect(hidden).toContain('pointer-events: none !important;');
-    const orbAndPlus = css.match(/\[data-compact-yarn-folded\]:not\(\[data-compact-yarn-rolling\]\) :is\(\.compact-input-tool-plus, \.compact-input-tool-toggle\) \* \{[^}]*\}/)?.[0] ?? '';
+    const orbAndPlus = css.match(/\[data-compact-yarn-folded\] :is\(\.compact-input-tool-plus, \.compact-input-tool-toggle\) \* \{[^}]*\}/)?.[0] ?? '';
     expect(orbAndPlus).toContain('pointer-events: none !important;');
   });
 
@@ -510,17 +510,30 @@ describe('compact yarn fold', () => {
       expect(els.shell).toHaveAttribute('data-compact-yarn-rolling');
       expect(phases[phases.length - 1]).toBe('idle');
 
-      // 2b. When cleared at m=0, data-compact-yarn-rolling is also removed cleanly.
+      // 2b. Late pending:true at m=0 or while unfolding is ignored so bar cannot get stuck locked.
       fold.reset();
-      els.shell.setAttribute('data-compact-yarn-rolling', '');
       fold.setCollapseHandoffPending(true);
-      fold.setCollapseHandoffPending(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(phases[phases.length - 1]).toBe('idle');
+
+      // 2c. Collapse handoff timeout fallback: if host never responds after pending:true, auto-resets after 3600ms
+      vi.advanceTimersByTime(400);
+      fold.toggle();
+      fold.setCollapseHandoffPending(true);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-handoff');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'handoff');
+      vi.advanceTimersByTime(3600);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
       expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
       expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(phases[phases.length - 1]).toBe('idle');
 
       // 3. dispose() while held unfolding emits idle and clears phase attr; attach() restores unfolding phase
       fold.reset();
       fold.beginUnfold([200, 120], { hold: true });
+      fold.setCollapseHandoffPending(true); // ignored while unfoldHeld
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
       expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'unfolding');
       expect(phases[phases.length - 1]).toBe('unfolding');
       fold.dispose();
