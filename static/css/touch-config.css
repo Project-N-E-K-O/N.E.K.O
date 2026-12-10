@@ -131,6 +131,11 @@
   border-bottom: 1px solid var(--tc-line);
   background: var(--tc-surface-header);
   color: var(--nk-ink, var(--tc-ink));
+  -webkit-app-region: no-drag;
+}
+
+:root .touch-config-overlay .touch-config-header button {
+  -webkit-app-region: no-drag;
 }
 
 :root .touch-config-overlay .touch-config-header-title {

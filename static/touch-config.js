@@ -1471,18 +1471,28 @@ function openCustomTouchAreaWindow(options = {}) {
         ctx.restore()
     }
 
+    let _cachedTouchCanvasThemeKey = null
+    let _cachedTouchCanvasThemeColors = null
+
     function readTouchCanvasThemeColors() {
-        const rootStyle = getComputedStyle(document.documentElement)
+        const docEl = document.documentElement
+        const themeKey = `${docEl.getAttribute('data-theme') || ''}|${docEl.getAttribute('data-nk-palette') || ''}|${docEl.className || ''}`
+        if (_cachedTouchCanvasThemeColors && _cachedTouchCanvasThemeKey === themeKey) {
+            return _cachedTouchCanvasThemeColors
+        }
+        const rootStyle = getComputedStyle(docEl)
         const primary = rootStyle.getPropertyValue('--nk-primary').trim()
             || rootStyle.getPropertyValue('--neko-popup-accent').trim()
-            || '#666666'
+            || '#4b7bb5'
         const secondary = rootStyle.getPropertyValue('--nk-pink').trim()
-            || rootStyle.getPropertyValue('--nk-line-strong').trim()
-            || primary
+            || rootStyle.getPropertyValue('--neko-popup-error').trim()
+            || '#b56b96'
         const tertiary = rootStyle.getPropertyValue('--nk-ok').trim()
-            || rootStyle.getPropertyValue('--nk-ink-2').trim()
-            || primary
-        return { primary, palette: [primary, secondary, tertiary] }
+            || rootStyle.getPropertyValue('--neko-popup-success').trim()
+            || '#4b9e78'
+        _cachedTouchCanvasThemeKey = themeKey
+        _cachedTouchCanvasThemeColors = { primary, palette: [primary, secondary, tertiary] }
+        return _cachedTouchCanvasThemeColors
     }
 
     function drawCustomAreaOverlays(ctx, modelRect) {

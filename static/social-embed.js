@@ -39,6 +39,7 @@
       if (el && el.parentNode) el.parentNode.removeChild(el);
     };
     if (!immediate && win && window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+      el.classList.add('is-leaving');
       window.NekoUI.playLeave(win, removeEl);
     } else {
       removeEl();

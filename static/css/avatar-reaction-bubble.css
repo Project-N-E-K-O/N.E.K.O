@@ -67,17 +67,20 @@
 }
 
 /* ---------- 矢量猫耳气泡外壳（双形同源：思考扁宽态 / 情绪饱满态） ---------- */
+/* 正常/大模型保持易读上限，小模型受 min(100%, ...) 与 max-height: 100% 约束不溢出脚本计算的 frame 边界 */
 #avatar-reaction-bubble .avatar-reaction-bubble-shell {
   grid-area: 1 / 1;
   position: relative;
-  width: clamp(208px, calc(var(--bubble-width) * 0.94), 248px);
+  width: min(100%, clamp(208px, calc(var(--bubble-width) * 0.94), 248px));
+  max-width: 100%;
+  max-height: 100%;
   aspect-ratio: 300 / 154;
   pointer-events: none;
   filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--nk-ink) 14%, transparent));
 }
 
 #avatar-reaction-bubble.has-emotion-art .avatar-reaction-bubble-shell {
-  width: clamp(170px, calc(var(--bubble-width) * 0.80), 216px);
+  width: min(100%, clamp(170px, calc(var(--bubble-width) * 0.80), 216px));
   aspect-ratio: 300 / 200;
 }
 

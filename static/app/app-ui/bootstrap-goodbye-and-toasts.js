@@ -1540,11 +1540,13 @@ I.mod = window.appUi;
                     return;
                 }
                 submitting = true;
+                submitBtn.disabled = true;
+                skipBtn.disabled = true;
                 const payload = { action: 'submit', answers: collectAnswers() };
                 const ui = window.NekoUI;
                 if (ui && typeof ui.flash === 'function' && typeof ui.waitFlash === 'function') {
                     ui.flash(submitBtn);
-                    ui.waitFlash(submitBtn).then(() => teardown(payload));
+                    ui.waitFlash(submitBtn).finally(() => teardown(payload));
                 } else {
                     teardown(payload);
                 }
@@ -1552,7 +1554,10 @@ I.mod = window.appUi;
 
             form.addEventListener('submit', onSubmit);
             submitBtn.addEventListener('click', onSubmit);
-            skipBtn.addEventListener('click', () => teardown({ action: 'skip', answers: {} }));
+            skipBtn.addEventListener('click', () => {
+                if (submitting) return;
+                teardown({ action: 'skip', answers: {} });
+            });
 
             document.body.appendChild(overlay);
             try {

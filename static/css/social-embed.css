@@ -16,6 +16,11 @@
   pointer-events: none;
 }
 
+.neko-social-embed-backdrop.is-leaving,
+.neko-social-embed-backdrop.is-leaving * {
+  pointer-events: none !important;
+}
+
 .neko-social-embed-window {
   position: absolute;
   top: max(28px, calc((100vh - min(800px, 88vh)) / 2));
@@ -50,6 +55,7 @@
   color: var(--nk-ink);
   -webkit-user-select: none;
           user-select: none;
+  -webkit-app-region: no-drag;
   cursor: grab;
   touch-action: none;
 }
@@ -99,6 +105,7 @@
   padding: 0;
   margin: 0;
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease,
     transform var(--nk-t-fast) var(--nk-ease);
 }

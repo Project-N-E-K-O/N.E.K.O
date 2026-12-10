@@ -488,6 +488,16 @@ def test_touch_config_stellar_three_palettes_and_interactions(page: Page, theme:
     assert info["hasEmptyToolbar"] is False
     assert info["groupCardClass"] is True
     assert info["itemNotNestedCard"] is True
+    tc_app_region = page.evaluate(
+        """() => {
+            const h = document.querySelector('.touch-config-overlay .touch-config-header');
+            const c = document.querySelector('.touch-config-overlay .touch-config-close');
+            const r = (el) => getComputedStyle(el).webkitAppRegion || getComputedStyle(el).appRegion || '';
+            return { header: r(h), close: r(c) };
+        }"""
+    )
+    assert tc_app_region["header"] != "drag", tc_app_region
+    assert tc_app_region["close"] != "drag", tc_app_region
 
     # Open multiselect dropdown -> verify pawmark checkboxes & toggle chip
     first_header = page.locator(".touch-config-overlay .multiselect-header").first
@@ -759,6 +769,16 @@ def test_visit_cat_scene_and_social_embed_stellar_three_palettes(page: Page, the
     assert embed_info["dotMask"] != "none"
     assert embed_info["closeSvg"] is True
     assert embed_info["closeWinbtn"] is True
+    embed_app_region = page.evaluate(
+        """() => {
+            const b = document.querySelector('#neko-social-embed-backdrop .neko-social-embed-titlebar');
+            const c = document.querySelector('#neko-social-embed-backdrop .neko-social-embed-close');
+            const r = (el) => getComputedStyle(el).webkitAppRegion || getComputedStyle(el).appRegion || '';
+            return { bar: r(b), close: r(c) };
+        }"""
+    )
+    assert embed_app_region["bar"] != "drag", embed_app_region
+    assert embed_app_region["close"] != "drag", embed_app_region
     assert page.evaluate(AUDIT_TYPOGRAPHY_JS, "#neko-social-embed-backdrop") == []
     assert page.evaluate(AUDIT_OFF_THEME_JS, ["#neko-social-embed-backdrop", theme == "dark"]) == []
 
