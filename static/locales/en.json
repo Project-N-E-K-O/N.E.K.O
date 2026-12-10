@@ -2083,6 +2083,8 @@
             "resetAllParameters": "Reset",
             "savingParameters": "Saving...",
             "parametersSaved": "Saved!",
+            "modelDirectoryMirrorSaveWarning": "Parameters saved; failed to write compatibility mirror in the model directory",
+            "loadedModelMismatch": "Loaded model does not match the selected model",
             "parametersSavePartialFailed": "Save failed: {{errors}}",
             "parametersSaveFailed": "Save failed: {{error}}",
             "emptyHint": "Nothing in here!",

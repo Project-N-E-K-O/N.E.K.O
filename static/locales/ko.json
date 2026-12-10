@@ -2083,6 +2083,8 @@
             "resetAllParameters": "재설정",
             "savingParameters": "저장 중...",
             "parametersSaved": "저장되었습니다!",
+            "modelDirectoryMirrorSaveWarning": "파라미터가 저장되었습니다. 모델 폴더 호환 미러 쓰기에 실패했습니다",
+            "loadedModelMismatch": "불러온 모델이 선택한 모델과 일치하지 않습니다",
             "parametersSavePartialFailed": "저장 실패: {{errors}}",
             "parametersSaveFailed": "저장 실패: {{error}}",
             "emptyHint": "여기엔 아무것도 없어요!",

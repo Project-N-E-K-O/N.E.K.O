@@ -1,4 +1,113 @@
 let currentStatusI18nSpec = null;
+let initialParametersListHTML = '';
+
+function triggerEmptyGroupConfetti(container) {
+    const colors = [
+        'var(--nk-lit-a)',
+        'var(--nk-lit-b)',
+        'var(--nk-pink)',
+        'var(--nk-primary)',
+        'var(--nk-star)'
+    ];
+    const shapes = ['circle', 'square', 'triangle'];
+
+    for (let i = 0; i < 30; i++) {
+        setTimeout(() => {
+            const confetti = document.createElement('div');
+            confetti.className = 'confetti';
+
+            const color = colors[Math.floor(Math.random() * colors.length)];
+            const shape = shapes[Math.floor(Math.random() * shapes.length)];
+            const size = Math.random() * 8 + 6;
+
+            confetti.style.left = Math.random() * 100 + '%';
+            confetti.style.top = Math.random() * 30 + '%';
+            confetti.style.width = size + 'px';
+            confetti.style.height = size + 'px';
+            confetti.style.backgroundColor = color;
+
+            if (shape === 'circle') {
+                confetti.style.borderRadius = '50%';
+            } else if (shape === 'triangle') {
+                confetti.style.width = '0';
+                confetti.style.height = '0';
+                confetti.style.backgroundColor = 'transparent';
+                confetti.style.borderLeft = size / 2 + 'px solid transparent';
+                confetti.style.borderRight = size / 2 + 'px solid transparent';
+                confetti.style.borderBottom = size + 'px solid ' + color;
+            }
+
+            container.appendChild(confetti);
+
+            requestAnimationFrame(() => {
+                confetti.classList.add('active');
+            });
+
+            setTimeout(() => {
+                confetti.remove();
+            }, 1000);
+        }, i * 30);
+    }
+}
+
+function bindEmptyGroupPlaceholder() {
+    const emptyGroup = document.querySelector('.parameter-group-empty');
+    const emptyHeader = document.querySelector('.group-header-empty');
+    const emptyHintText = document.querySelector('.empty-hint-text');
+    const confettiContainer = document.querySelector('.confetti-container');
+
+    if (!emptyGroup || !emptyHeader || emptyHeader.dataset.emptyBound === '1') return;
+    emptyHeader.dataset.emptyBound = '1';
+
+    let hintTextTimer = null;
+    let hintClassTimer = null;
+
+    const toggleEmptyGroup = () => {
+        const wasExpanded = emptyGroup.classList.contains('expanded');
+        emptyGroup.classList.toggle('expanded');
+        emptyHeader.setAttribute('aria-expanded', !wasExpanded);
+
+        if (emptyHintText) {
+            if (hintTextTimer) {
+                clearTimeout(hintTextTimer);
+                hintTextTimer = null;
+            }
+            if (hintClassTimer) {
+                clearTimeout(hintClassTimer);
+                hintClassTimer = null;
+            }
+
+            if (!wasExpanded) {
+                emptyHintText.classList.add('flash');
+                hintTextTimer = setTimeout(() => {
+                    if (emptyGroup.classList.contains('expanded')) {
+                        emptyHintText.textContent = translateEditor('live2d.parameterEditor.foundYou', '你找到我了！');
+                    }
+                    hintTextTimer = null;
+                }, 150);
+                hintClassTimer = setTimeout(() => {
+                    emptyHintText.classList.remove('flash');
+                    hintClassTimer = null;
+                }, 500);
+
+                if (confettiContainer) {
+                    triggerEmptyGroupConfetti(confettiContainer);
+                }
+            } else {
+                emptyHintText.classList.remove('flash');
+                emptyHintText.textContent = translateEditor('live2d.parameterEditor.emptyHint', '里面什么也没有！');
+            }
+        }
+    };
+
+    emptyHeader.addEventListener('click', toggleEmptyGroup);
+    emptyHeader.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleEmptyGroup();
+        }
+    });
+}
 
 // 等待i18next初始化完成并更新页面文本
 function updatePageTranslations() {
@@ -60,115 +169,14 @@ function updatePageTranslations() {
 
 // 监听i18next初始化完成事件
 document.addEventListener('DOMContentLoaded', function () {
+    if (parametersList && !initialParametersListHTML) {
+        initialParametersListHTML = parametersList.innerHTML;
+    }
     // 立即尝试更新一次
     updatePageTranslations();
 
     // 空状态下拉框展开/折叠事件
-    const emptyGroup = document.querySelector('.parameter-group-empty');
-    const emptyHeader = document.querySelector('.group-header-empty');
-    const emptyHintText = document.querySelector('.empty-hint-text');
-    const confettiContainer = document.querySelector('.confetti-container');
-    
-    let hintTextTimer = null;
-    let hintClassTimer = null;
-    
-    if (emptyGroup && emptyHeader) {
-        const toggleEmptyGroup = () => {
-            const wasExpanded = emptyGroup.classList.contains('expanded');
-            emptyGroup.classList.toggle('expanded');
-            emptyHeader.setAttribute('aria-expanded', !wasExpanded);
-            
-            if (emptyHintText) {
-                if (hintTextTimer) {
-                    clearTimeout(hintTextTimer);
-                    hintTextTimer = null;
-                }
-                if (hintClassTimer) {
-                    clearTimeout(hintClassTimer);
-                    hintClassTimer = null;
-                }
-                
-                if (!wasExpanded) {
-                    emptyHintText.classList.add('flash');
-                    hintTextTimer = setTimeout(() => {
-                        if (emptyGroup.classList.contains('expanded')) {
-                            emptyHintText.textContent = translateEditor('live2d.parameterEditor.foundYou', '你找到我了！');
-                        }
-                        hintTextTimer = null;
-                    }, 150);
-                    hintClassTimer = setTimeout(() => {
-                        emptyHintText.classList.remove('flash');
-                        hintClassTimer = null;
-                    }, 500);
-                    
-                    if (confettiContainer) {
-                        triggerConfetti(confettiContainer);
-                    }
-                } else {
-                    emptyHintText.classList.remove('flash');
-                    emptyHintText.textContent = translateEditor('live2d.parameterEditor.emptyHint', '里面什么也没有！');
-                }
-            }
-        };
-        
-        emptyHeader.addEventListener('click', toggleEmptyGroup);
-        
-        emptyHeader.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                toggleEmptyGroup();
-            }
-        });
-    }
-
-    function triggerConfetti(container) {
-        const colors = [
-            'var(--nk-lit-a)',
-            'var(--nk-lit-b)',
-            'var(--nk-pink)',
-            'var(--nk-primary)',
-            'var(--nk-star)'
-        ];
-        const shapes = ['circle', 'square', 'triangle'];
-        
-        for (let i = 0; i < 30; i++) {
-            setTimeout(() => {
-                const confetti = document.createElement('div');
-                confetti.className = 'confetti';
-                
-                const color = colors[Math.floor(Math.random() * colors.length)];
-                const shape = shapes[Math.floor(Math.random() * shapes.length)];
-                const size = Math.random() * 8 + 6;
-                
-                confetti.style.left = Math.random() * 100 + '%';
-                confetti.style.top = Math.random() * 30 + '%';
-                confetti.style.width = size + 'px';
-                confetti.style.height = size + 'px';
-                confetti.style.backgroundColor = color;
-                
-                if (shape === 'circle') {
-                    confetti.style.borderRadius = '50%';
-                } else if (shape === 'triangle') {
-                    confetti.style.width = '0';
-                    confetti.style.height = '0';
-                    confetti.style.backgroundColor = 'transparent';
-                    confetti.style.borderLeft = size/2 + 'px solid transparent';
-                    confetti.style.borderRight = size/2 + 'px solid transparent';
-                    confetti.style.borderBottom = size + 'px solid ' + color;
-                }
-                
-                container.appendChild(confetti);
-                
-                requestAnimationFrame(() => {
-                    confetti.classList.add('active');
-                });
-                
-                setTimeout(() => {
-                    confetti.remove();
-                }, 1000);
-            }, i * 30);
-        }
-    }
+    bindEmptyGroupPlaceholder();
 
     // 监听语言变化事件
     window.addEventListener('localechange', function () {
@@ -199,6 +207,7 @@ let parameterCatalogByIndex = new Map();
 // 加载状态与串行切换队列，防止并发调用 live2dManager.loadModel 触发锁冲突或旧加载回写覆盖舞台
 let isLoadingModel = false;
 let activeLoadTask = null;
+let activeLoadingModelName = null;
 let queuedModelName = null;
 
 // 参数名称中文翻译映射
@@ -419,6 +428,9 @@ let modelSelectBtn = document.getElementById('model-select-btn');
 let modelSelectText = document.getElementById('model-select-text');
 const modelDropdown = document.getElementById('model-dropdown');
 const parametersList = document.getElementById('parameters-list');
+if (parametersList && !initialParametersListHTML) {
+    initialParametersListHTML = parametersList.innerHTML;
+}
 const parametersListHeaderText = document.querySelector('.parameters-list-header-text');
 const parameterCategoryBar = document.getElementById('parameter-category-bar');
 const parameterCategoryTabs = document.getElementById('parameter-category-tabs');
@@ -973,7 +985,11 @@ function clearLoadedModelState({ preserveSelect = false } = {}) {
     if (parametersListHeaderText) parametersListHeaderText.hidden = false;
     if (parametersList) {
         parametersList.classList.remove('is-single-category');
-        parametersList.innerHTML = '';
+        parametersList.innerHTML = initialParametersListHTML;
+        if (initialParametersListHTML) {
+            bindEmptyGroupPlaceholder();
+            updatePageTranslations();
+        }
     }
     if (modelSelect && !preserveSelect) {
         modelSelect.value = '';
@@ -1215,6 +1231,11 @@ function normalizeModelPathForMatch(modelPath) {
 // 加载模型（串行排队并合并快速连续切换，保证永远不与 live2dManager 加载锁冲突）
 function loadModel(modelName) {
     if (!modelName) return Promise.resolve();
+    if (activeLoadTask && activeLoadingModelName === modelName) {
+        // 正在加载同一模型时取消待切换的其他模型，不再重复排队加载同一模型
+        queuedModelName = null;
+        return activeLoadTask;
+    }
     queuedModelName = modelName;
     if (activeLoadTask) {
         return activeLoadTask;
@@ -1225,15 +1246,34 @@ function loadModel(modelName) {
 
 async function processModelLoadQueue() {
     isLoadingModel = true;
+    if (resetAllBtn) resetAllBtn.disabled = true;
+    if (saveBtn) saveBtn.disabled = true;
     try {
         while (queuedModelName) {
             const targetModelName = queuedModelName;
             queuedModelName = null;
-            await executeSingleModelLoad(targetModelName);
+            if (
+                targetModelName === lastLoadedModelName
+                && currentModelInfo
+                && currentModelInfo.name === targetModelName
+                && live2dModel
+            ) {
+                continue;
+            }
+            activeLoadingModelName = targetModelName;
+            try {
+                await executeSingleModelLoad(targetModelName);
+            } finally {
+                activeLoadingModelName = null;
+            }
         }
     } finally {
         isLoadingModel = false;
         activeLoadTask = null;
+        activeLoadingModelName = null;
+        const hasActiveModel = Boolean(live2dModel && currentModelInfo);
+        if (resetAllBtn) resetAllBtn.disabled = !hasActiveModel;
+        if (saveBtn) saveBtn.disabled = !hasActiveModel;
         if (live2dModel && lastRenderedParamLocale !== null && getCurrentUiLocale() !== lastRenderedParamLocale) {
             displayParameters({ preserveSelection: true });
         }
@@ -1330,7 +1370,7 @@ async function executeSingleModelLoad(modelName) {
             || (stageModel && stageModel.internalModel && stageModel.internalModel.settings && stageModel.internalModel.settings.url)
             || '';
         if (!stageModel || (loadedPath && normalizeModelPathForMatch(loadedPath) !== normalizeModelPathForMatch(modelJsonUrl))) {
-            throw createLocalizedError('live2d.parameterEditor.cannotGetModelConfig', '无法获取模型配置');
+            throw createLocalizedError('live2d.parameterEditor.loadedModelMismatch', '加载的模型与所选不一致');
         }
 
         // 即使队列中已有更新的模型待加载，此模型已实际切换上舞台，必须同步提交编辑器状态；
@@ -1347,11 +1387,11 @@ async function executeSingleModelLoad(modelName) {
         // 显示参数列表
         displayParameters();
 
-        if (resetAllBtn) resetAllBtn.disabled = false;
-        if (saveBtn) saveBtn.disabled = false;
         document.body.classList.add('has-loaded-model');
 
         if (!queuedModelName) {
+            if (resetAllBtn) resetAllBtn.disabled = false;
+            if (saveBtn) saveBtn.disabled = false;
             hasSelectedModel = true;
             if (modelSelect) {
                 modelSelect.value = modelInfo.name;
@@ -1628,6 +1668,7 @@ function displayParameters({ preserveSelection = false } = {}) {
     }
 
     const prevMode = preserveSelection ? activeCategoryMode : null;
+    const prevScrollTop = preserveSelection && parametersList ? parametersList.scrollTop : 0;
 
     const coreModel = live2dModel.internalModel.coreModel;
     const isZh = isChineseUiLocale();
@@ -2013,6 +2054,9 @@ function displayParameters({ preserveSelection = false } = {}) {
     }
     const targetCategory = initialSelection || pickDefaultParameterCategory(sortedGroups, groupedParams, priorityGroups);
     selectParameterCategory(targetCategory, { fromUser: false, updateGroupIds: shouldSyncGroupIds });
+    if (preserveSelection && parametersList) {
+        parametersList.scrollTop = prevScrollTop;
+    }
 
     // 刷新新生成的元素的翻译
     updatePageTranslations();
@@ -2090,6 +2134,7 @@ function resetParameterOverrides(parameters) {
 
 if (resetAllBtn) {
     resetAllBtn.addEventListener('click', () => {
+        if (isLoadingModel) return;
         if (!live2dModel || !live2dModel.internalModel || !live2dModel.internalModel.coreModel) return;
 
         const coreModel = live2dModel.internalModel.coreModel;
@@ -2186,22 +2231,22 @@ async function persistParameterDraft(modelInfo, model, parameters, dependencies 
 
 if (saveBtn) {
     saveBtn.addEventListener('click', async () => {
+        if (isLoadingModel) return;
         const targetModelInfo = currentModelInfo ? { ...currentModelInfo } : null;
         const targetModel = live2dModel;
         if (!targetModelInfo || !targetModel) return;
 
         showTranslatedStatus('live2d.parameterEditor.savingParameters', '正在保存参数...');
 
-        const manager = window.live2dManager;
-        const coreModel = targetModel.internalModel?.coreModel;
-        const paramsToSave = buildParametersFromDraft(
-            draftParameters,
-            draftParameterIndexes,
-            manager,
-            coreModel
-        );
-
         try {
+            const manager = window.live2dManager;
+            const coreModel = targetModel.internalModel?.coreModel;
+            const paramsToSave = buildParametersFromDraft(
+                draftParameters,
+                draftParameterIndexes,
+                manager,
+                coreModel
+            );
             const { fileSuccess, fileError, prefSuccess, prefError } = await persistParameterDraft(
                 targetModelInfo,
                 targetModel,

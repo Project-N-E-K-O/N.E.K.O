@@ -1688,7 +1688,10 @@ def test_live2d_parameter_editor_clears_state_when_stage_loses_model_or_falls_ba
     page.locator("#model-select-btn").click()
     page.wait_for_selector(".nk-select__menu .nk-select__option")
     page.locator(".nk-select__menu .nk-select__option").nth(1).click()
-    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+    page.wait_for_function(
+        "() => !document.body.classList.contains('has-loaded-model') && document.getElementById('status').dataset.tone === 'danger'",
+        timeout=5000,
+    )
 
     cleared_after_unload = page.evaluate(
         """() => ({
@@ -1718,7 +1721,10 @@ def test_live2d_parameter_editor_clears_state_when_stage_loses_model_or_falls_ba
     page.locator("#model-select-btn").click()
     page.wait_for_selector(".nk-select__menu .nk-select__option")
     page.locator(".nk-select__menu .nk-select__option").nth(1).click()
-    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+    page.wait_for_function(
+        "() => !document.body.classList.contains('has-loaded-model') && document.getElementById('status').dataset.tone === 'danger'",
+        timeout=5000,
+    )
 
     cleared_after_fallback = page.evaluate(
         """() => ({
@@ -2279,7 +2285,10 @@ def test_live2d_parameter_editor_save_uses_captured_model_info_when_switch_clear
     page.locator("#model-select-btn").click()
     page.wait_for_selector(".nk-select__menu .nk-select__option")
     page.locator(".nk-select__menu .nk-select__option").nth(1).click()
-    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+    page.wait_for_function(
+        "() => !document.body.classList.contains('has-loaded-model') && document.getElementById('status').dataset.tone === 'danger'",
+        timeout=5000,
+    )
 
     # Now let A's in-flight save finish: must NOT throw reading null currentModelInfo, must broadcast A!
     page.evaluate("() => window.__resolveSavePref()")
@@ -2411,4 +2420,168 @@ def test_live2d_parameter_editor_preserves_distinct_cdi_group_ids_across_merged_
     assert expanded_after == ["Eyes"], expanded_after
 
 
+@pytest.mark.frontend
+def test_live2d_parameter_editor_aba_load_only_loads_a_once_and_preserves_slider_edits(page: Page) -> None:
+    """Selecting A -> B -> A while A is still loading must cancel B and load A only once without clobbering slider edits."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    page.evaluate(
+        """() => {
+            const origLoadModel = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.__abaLoads = [];
+            window.__releaseFirstLoad = null;
+            window.live2dManager.loadModel = (cfg, opts) => {
+                const url = cfg && cfg.url ? cfg.url : '';
+                const name = url.includes('yui_stellar') ? 'yui_stellar' : 'mao_pro';
+                window.__abaLoads.push(name);
+                if (window.__abaLoads.length === 1) {
+                    return new Promise((resolve, reject) => {
+                        window.__releaseFirstLoad = () => origLoadModel(cfg, opts).then(resolve, reject);
+                    });
+                }
+                return origLoadModel(cfg, opts);
+            };
+        }"""
+    )
+
+    # Start loading A (mao_pro), then while in-flight queue B (yui_stellar) and immediately switch back to A (mao_pro).
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'mao_pro';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function("() => window.__abaLoads.length === 1 && typeof window.__releaseFirstLoad === 'function'", timeout=5000)
+
+    # While loading, Save and Reset All buttons must be disabled.
+    assert page.locator("#save-btn").is_disabled()
+    assert page.locator("#reset-all-btn").is_disabled()
+
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'yui_stellar';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            sel.value = 'mao_pro';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            window.__releaseFirstLoad();
+        }"""
+    )
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'ok'", timeout=5000)
+
+    # Edit a slider, then verify no second reload of A happens and the edit stays intact.
+    page.evaluate(
+        """() => {
+            const input = document.querySelector('.parameter-item[data-param-id="ParamEyeLOpen"] .parameter-input');
+            input.value = '0.42';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_timeout(120)
+    state = page.evaluate(
+        """() => ({
+            loads: window.__abaLoads.slice(),
+            val: document.querySelector('.parameter-item[data-param-id="ParamEyeLOpen"] .parameter-input')?.value,
+            saveDisabled: document.getElementById('save-btn').disabled,
+        })"""
+    )
+    assert state == {"loads": ["mao_pro"], "val": "0.42", "saveDisabled": False}, state
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_first_load_failure_restores_empty_placeholder(page: Page) -> None:
+    """When the very first model load fails and clears the stage, the empty placeholder group must be restored and interactive."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    page.evaluate(
+        """() => {
+            window.live2dManager.loadModel = async () => {
+                throw new Error('forced_first_load_failure');
+            };
+        }"""
+    )
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+
+    restored = page.evaluate(
+        """() => {
+            const group = document.querySelector('#parameters-list .parameter-group-empty');
+            const header = document.querySelector('#parameters-list .group-header-empty');
+            const hint = document.querySelector('#parameters-list .empty-hint-text');
+            return {
+                hasGroup: Boolean(group),
+                headerVisible: Boolean(header && header.getBoundingClientRect().height > 0),
+                headerText: header ? header.textContent.trim() : '',
+                hasHint: Boolean(hint),
+            };
+        }"""
+    )
+    assert restored["hasGroup"] is True, restored
+    assert restored["headerVisible"] is True, restored
+    assert len(restored["headerText"]) > 0, restored
+    assert restored["hasHint"] is True, restored
+
+    # Restored empty group placeholder must still toggle when clicked.
+    page.locator("#parameters-list .group-header-empty").click()
+    assert page.evaluate("() => document.querySelector('#parameters-list .parameter-group-empty').classList.contains('expanded')") is True
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_mirror_save_warning_uses_localized_en_copy_and_preserves_scroll(page: Page) -> None:
+    """Mirror save warning must render English locale copy (not Chinese fallback or raw key), and locale change must preserve scrollTop."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    page.wait_for_function("() => Boolean(window.i18next && window.i18next.isInitialized)", timeout=5000)
+    page.evaluate(
+        """async () => {
+            await window.i18next.changeLanguage('en');
+            document.documentElement.lang = 'en';
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'en' } }));
+        }"""
+    )
+
+    # Intercept mirror parameters POST to fail while user preferences save succeeds.
+    page.route(
+        "**/api/live2d/save_model_parameters/**",
+        lambda route: route.fulfill(
+            status=500,
+            content_type="application/json; charset=utf-8",
+            body=json.dumps({"success": False, "error": "disk_readonly"}),
+        )
+        if route.request.method == "POST"
+        else route.fallback(),
+    )
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'warn'", timeout=5000)
+
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    expected_en_warn = en_locale["live2d"]["parameterEditor"]["modelDirectoryMirrorSaveWarning"]
+    status_text = page.evaluate("() => document.getElementById('status-text').textContent.trim()")
+    assert status_text == expected_en_warn
+
+    # Switch to All mode, expand groups so list scrolls, scroll down, then switch locale and verify scrollTop is preserved.
+    page.locator("#parameter-category-all").click()
+    scroll_check = page.evaluate(
+        """async () => {
+            document.querySelectorAll('.parameter-group:not(.parameter-group-empty) .group-header').forEach((h) => {
+                if (h.getAttribute('aria-expanded') !== 'true') h.click();
+            });
+            const list = document.getElementById('parameters-list');
+            list.style.maxHeight = '120px';
+            list.scrollTop = 48;
+            const before = list.scrollTop;
+            await window.i18next.changeLanguage('ja');
+            document.documentElement.lang = 'ja';
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'ja' } }));
+            const after = list.scrollTop;
+            return { before, after };
+        }"""
+    )
+    assert scroll_check["before"] > 0, scroll_check
+    assert abs(scroll_check["after"] - scroll_check["before"]) <= 2, scroll_check
 

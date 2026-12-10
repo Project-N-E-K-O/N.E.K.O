@@ -22,7 +22,7 @@ function prepareEditor(f) {
     vm.runInContext(`
         var live2dModel = testModel, draftParameters = {};
         var draftParameterIndexes = {}, parameterCatalog = [], parameterCatalogByIndex = new Map();
-        var resetAllBtn = testResetAllButton;
+        var resetAllBtn = testResetAllButton, isLoadingModel = false;
         function updateParameterUIValues() {}
         function showStatus() {}
         function t(_key, fallback) { return fallback; }

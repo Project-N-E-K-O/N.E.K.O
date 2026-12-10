@@ -956,7 +956,9 @@ body.has-loaded-model .l2d-stage-star {
   }
 
   .l2d-stage-backdrop {
-    bottom: 70vh;
+    top: calc(var(--l2d-header-h) + var(--nk-s-2));
+    bottom: var(--nk-s-2);
+    min-height: 96px;
   }
 }
 

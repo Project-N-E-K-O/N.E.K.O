@@ -2083,6 +2083,8 @@
             "resetAllParameters": "Reiniciar",
             "savingParameters": "Salvando...",
             "parametersSaved": "Salvo!",
+            "modelDirectoryMirrorSaveWarning": "Parâmetros salvos; falha ao gravar a cópia de compatibilidade no diretório do modelo",
+            "loadedModelMismatch": "O modelo carregado não corresponde ao modelo selecionado",
             "parametersSavePartialFailed": "Falha ao salvar: {{errors}}",
             "parametersSaveFailed": "Falha ao salvar: {{error}}",
             "emptyHint": "Nada aqui!",

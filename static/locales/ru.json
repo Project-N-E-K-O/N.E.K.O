@@ -2083,6 +2083,8 @@
             "resetAllParameters": "Сброс",
             "savingParameters": "Сохранение...",
             "parametersSaved": "Сохранено!",
+            "modelDirectoryMirrorSaveWarning": "Параметры сохранены; не удалось записать совместимую копию в каталог модели",
+            "loadedModelMismatch": "Загруженная модель не совпадает с выбранной",
             "parametersSavePartialFailed": "Ошибка сохранения: {{errors}}",
             "parametersSaveFailed": "Ошибка сохранения: {{error}}",
             "emptyHint": "Здесь ничего нет!",
