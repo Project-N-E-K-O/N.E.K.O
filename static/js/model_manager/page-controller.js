@@ -180,7 +180,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     const modelTypeSeg = document.getElementById('model-type-seg');
-    let modelTypeSwitchSeq = 0;
+    // 拆分为「未提交的语音检查序号」与「已提交的切换链序号」：
+    // 点当前已激活页签仅取消尚未提交的旧语音检查，绝不中断已提交并正在拉取模型列表的切换。
+    let pendingVoiceCheckSeq = 0;
+    let committedModelSwitchSeq = 0;
     const syncModelTypeTabs = (type) => {
         if (!modelTypeSeg) return;
         const normalized = type === 'vrm' || type === 'mmd' ? 'live3d' : (type || 'live2d');
@@ -601,8 +604,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const targetType = tab?.dataset?.modelTypeTab;
                     if (!targetType) return;
                     if (targetType === currentModelType) {
-                        // 取消任何仍在等待语音检查的旧模型类型切换请求，恢复与当前已提交类型一致的状态
-                        modelTypeSwitchSeq++;
+                        // 仅取消仍在等待语音检查的未提交切换，不影响当前已提交且正在加载列表的切换
+                        pendingVoiceCheckSeq++;
                         if (modelTypeSelect) modelTypeSelect.value = currentModelType;
                         syncModelTypeTabs(currentModelType);
                         return;
@@ -3176,18 +3179,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     let modelTypeChangeHandler = null;
     if (modelTypeSelect) {
         modelTypeChangeHandler = async (e) => {
-            const switchSeq = ++modelTypeSwitchSeq;
             const type = e.target.value;
 
             // 关键修复：自定义下拉会手动 dispatch change，即使值未变也会触发。
-            // 避免重复执行 switchModelDisplay() 导致 Live2D 画布/PIXI 被重置但模型未重新加载。
+            // 避免重复执行 switchModelDisplay() 导致 Live2D 画布/PIXI 被重置，也避免误伤已提交且加载中的切换。
             if (type === currentModelType) {
+                pendingVoiceCheckSeq++;
                 if (modelTypeManager) {
                     modelTypeManager.updateButtonText();
                 }
                 syncModelTypeTabs(currentModelType);
                 return;
             }
+
+            const voiceCheckSeq = ++pendingVoiceCheckSeq;
 
             // 保存请求期间保持原模型上下文，避免切换后的状态被旧请求覆盖。
             if (savingInProgress) {
@@ -3199,9 +3204,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            // 检查语音模式状态（用 switchSeq 防止早发晚到的异步检查覆盖更新的选择）
+            // 检查语音模式状态（用 voiceCheckSeq 防止早发晚到的异步检查覆盖更新的选择）
             const voiceStatus = await checkVoiceModeStatus();
-            if (switchSeq !== modelTypeSwitchSeq) {
+            if (voiceCheckSeq !== pendingVoiceCheckSeq) {
                 return;
             }
             if (savingInProgress) {
@@ -3223,12 +3228,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
+            // 通过语音检查、正式提交切换后才递增已提交切换序号
+            const committedSeq = ++committedModelSwitchSeq;
+
             // 切换时恢复 live3d 子类型（如有保存）
             const restoredSubType = (type === 'live3d') ? (localStorage.getItem('live3dSubType') || '') : '';
             const switched = await switchModelDisplay(type, restoredSubType, {
-                isStale: () => switchSeq !== modelTypeSwitchSeq
+                isStale: () => committedSeq !== committedModelSwitchSeq
             });
-            if (!switched || switchSeq !== modelTypeSwitchSeq) {
+            if (!switched || committedSeq !== committedModelSwitchSeq) {
                 return;
             }
 

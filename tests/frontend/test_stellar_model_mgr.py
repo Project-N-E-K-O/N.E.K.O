@@ -1144,6 +1144,44 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     assert page.evaluate("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')") is True
     page.unroute("**/api/characters/catgirl/*/voice_mode_status", _voice_mode_deferred)
 
+    # 4e. Clicking the active PNGTuber tab again while its model list is still loading must not invalidate the switch
+    page.locator('[data-model-type-tab="live2d"]').click()
+    page.wait_for_function("() => !document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=5000)
+
+    pending_pngtuber_routes = []
+
+    def _pngtuber_models_deferred(route):
+        pending_pngtuber_routes.append(route)
+
+    page.route("**/api/model/pngtuber/models", _pngtuber_models_deferred)
+    page.locator('[data-model-type-tab="pngtuber"]').click()
+    page.wait_for_function("() => document.getElementById('sidebar').classList.contains('mode-pngtuber')", timeout=5000)
+    page.wait_for_timeout(120)
+    assert len(pending_pngtuber_routes) >= 1
+    # Click the already-active PNGTuber tab while /api/model/pngtuber/models is still pending
+    page.locator('[data-model-type-tab="pngtuber"]').click()
+    for deferred_route in pending_pngtuber_routes:
+        deferred_route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({
+                "success": True,
+                "models": [
+                    {
+                        "name": "deferred_pngtuber_demo",
+                        "display_name": "Deferred PNGTuber Demo",
+                        "path": "/static/pngtuber/deferred_pngtuber_demo",
+                        "config": {"idle_image": "/static/pngtuber/deferred_pngtuber_demo/idle.png"},
+                    }
+                ],
+            }),
+        )
+    page.wait_for_function(
+        """() => Array.from(document.querySelectorAll('#model-select option')).some((o) => o.value === 'deferred_pngtuber_demo')""",
+        timeout=5000,
+    )
+    page.unroute("**/api/model/pngtuber/models", _pngtuber_models_deferred)
+
     # 5. PNGTuber image viewport constraints & standalone import menu compact width
     pngtuber_check = page.evaluate(
         """() => {
