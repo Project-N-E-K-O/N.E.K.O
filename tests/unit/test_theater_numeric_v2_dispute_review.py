@@ -233,7 +233,7 @@ async def test_review_cannot_call_the_same_explicit_movement_unauthorized(monkey
 
     async def evaluate(self, **kwargs):
         return evaluator.NumericV2EvaluationResult(
-            (), False, transition_intent='unclear', )
+            (), False, transition_intent='unclear', player_departure_state='left_scene', )
 
     async def generate(self, **kwargs):
         generations.append(kwargs)
@@ -325,7 +325,7 @@ async def test_confirmed_departure_drops_conflicting_scene_update_without_actor_
 
     async def evaluate(self, **kwargs):
         return evaluator.NumericV2EvaluationResult(
-            (), False, transition_intent='unclear', )
+            (), False, transition_intent='unclear', player_departure_state='left_scene', )
 
     async def generate(self, **kwargs):
         generations.append(kwargs)
@@ -399,7 +399,7 @@ def test_confirmed_departure_does_not_trim_conflict_outside_scene_update():
              'quote': '你重新回到店里。', 'violations': ['player_action']},
         ),
     )
-    projection = workflow.project_player_action_result('（推门离开）明天见。')
+    projection = workflow.project_player_action_result('（推门离开）明天见。', departure_state='left_scene')
     candidate = {
         'performance': '（惊讶地抬头）你怎么又回来了？',
         'scene_narration': '你重新回到店里。',

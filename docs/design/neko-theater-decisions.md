@@ -812,3 +812,8 @@ qwen3.8-flash 原8项及新增4项变体的专项事实／证据检查均符合�
 可选character_state.temporal_context含anchor与relation_to_previous：anchor须来自当前开场或入幕桥段原文、最多80字，相对关系仅unspecified／same_day／next_day／after_interval。旧包缺省仍可读。未知时间在摘录层省略；显式空anchor加unspecified也只归为空缺，不能导出为事实，其他坏结构仍拒绝。写稿附带的时序由摘录替换，不为未使用的写稿值重复改稿；结局不继承来源幕入幕时序。Actor普通／正式入口、Review与静态评分接收作者规划，但不据此推进Runtime日期，不把未来约定当成当前事实。原场景访问时间线、Session／Ledger、换幕授权与文本修订权限保持，未实现知识图谱系统，也未新增逐回合模型调用。
 
 最终5333项相关回归通过；固定8项qwen3.8-flash摘录对照均守住主角／配角、递出／接收、放下／持物、伤情主体、当前／未来与同日／次日，包含未知时间归为空缺；它们不是8份整稿或总体90%认证。初版细分时段枚举与未知字段处理不稳定，失败保留，未作为最终协议。旧三字段检查点续写、当前摘录错误只重做摘录、无原文时间拒绝、双端字段验证及各消费者投影均有程序覆盖。
+
+**D-154 清退 `numeric_v2_action_projection.py` 全部中文自然语言正则，改由 Evaluator 结构化字段与单遍契约审计闭环。** 删除 `player_handoff_is_explicit`、`performed_player_handoff` 及全部硬编码中文词表/正则分类器，彻底解决多语言失灵与中文同义表达漏判/误判：
+- 离场投影：既有 Evaluator 输出新增三态枚举 `player_departure_state`（`"none"|"approaching_exit"|"left_scene"`，缺省或非法值 fail-closed 为 `"none"`），配合逐字 `departure_attempt_quote` 驱动 `player_action_projection`、`departure_attempt_observed` 与兜底邀约抑制；精简提示后常规回合输入净减 7 tokens、不增调用。
+- 递交保护：仅当本幕存在未满足的 `player_handoff_item` 目标时，Evaluator 才按需注入 `pending_player_handoffs`（及校验过的 `player_input_verified_suggestion`）并输出逐字锚定原话的 `confirmed_player_handoffs`（每项预留 +64 output tokens，非递交幕 +0）；未授权时禁止普通回合合并，Actor 收到前置防代递提示，既有单遍契约审计（`verify_contract_boundaries`）将受保护递交加入 `blocking_rule_indexes` 拦截对白与旁白中的代递/伪造接收，触发原有一次改稿，再违规即走 `safe_pause_performance(..., pending_handoff_item=...)`。
+- 确定性持久化与兼容：Ledger 新回合写入 `player_handoff_guard_version: 2` 与按需 `handoff_authorized_keys`（及非 `"none"` 时的 `player_departure_state` / `player_departure_quote`），支持同访问跨回合递交承接、隔离 `delivery_fallback` 与跨幕重入，冷恢复/分叉 0 LLM 调用严格防篡改；无 `player_handoff_guard_version` 的历史存档与旧 `player_action_projection` 继续无损兼容重放。

@@ -236,7 +236,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `numeric_v2_narrative_proposer.py` | 独立 `NumericV2NarrativeProposer`：完整审核启用的同步路径在正文 Review 前提案；HTTP 后台提案与独立复核当前关闭，保留实现不改稿、不提交。 |
 | `numeric_v2_actor_output.py`、`numeric_v2_json.py` | 解析 Actor JSON（只解包完整单个围栏）、校验正文/推荐/三段、保护玩家行动归属；不调用模型。 |
 | `numeric_v2_context.py` | Actor/Evaluator/Guard 共用的历史、场景、作者边界（`project_contract_boundaries`）、实际开场与目标幕事实泄露检查。 |
-| `numeric_v2_action_projection.py` | 为当轮结算及账本投影玩家动作、结果与未来约定；当前模型请求使用副本撤下本轮拟写事实的确认行，不推断目的地或意图，不修改持久化投影。 |
+| `numeric_v2_action_projection.py` | 零正则结构化投影：仅由 Evaluator 离场判定（`player_departure_state`）与 Runtime 确定性转场/事实生成当轮投影，保留历史已提交投影的无损规范化；当前模型请求使用副本撤下本轮拟写事实的确认行，不修改持久化投影。 |
 | `numeric_v2_budget.py` | 固定输入预算；`economy / balanced / quality` 只是同预算别名。 |
 | `numeric_v2_history.py` | 证据不足时让模型选择已提交原文编号，再由代码核验还原；不生成摘要事实。 |
 | `numeric_v2_narrative.py` | 核验叙事事件形状、逐阶段原文与末稿绑定；按序重放派生当前状态和记录缺口，过滤角色不可知信息；不调用模型或选路。 |
@@ -586,7 +586,7 @@ Runtime 已选路线时，Actor 同一回合完成三段并按固定顺序存储
 - 关闭复核后的正式换幕：成功进入目标幕时，原邀请由 Runtime 正常消费，不标为无效，也不因来源幕曾有邀请而清空目标推荐；目标推荐仍经过原确定性过滤，目标稿自报的新邀请不获得接受权限。留幕或取消换幕时保留原撤下旧邀请与清理相关推荐的规则。
 - 旧邀请接受：从原邀请 Ledger 数值重建其出口；与当前路线不一致时先留幕并撤下旧邀请，再生成一次普通回应，保留本轮合法计分，不让自然结局另换出口。
 - 邀请状态：Runtime 统一锁存与清除；只有 `offer_present && valid` 才锁存新邀请。经复核的新邀请正文写入 `transition_offer_presented=true`（performance 与 Ledger 同步，恢复与分叉校验）。错误旧邀请可由 `pending_invitation_invalid` 撤下，并记录 `transition_offer_invalidated=true` 作为检索边界；作者写定的 `fallback_offer` 同样不豁免。玩家逐字点击接受按钮只证明接受了刚展示的邀请，不证明邀请有效，也不豁免候选正文：只有目标段正文出错时保留接受并改写，改写后仍错则回滚；只有复核（快检或争议复查同样处理）明确判定邀请本身无效时才撤回接受并撤下邀请。
-- 投影：每条演出记录与 Ledger 带 `fact_projection`（`evidence_only`，玩家输入、可见文本、数值变化与节点迁移）、`timeline_projection`（revision、`scene_entered / scene_left / scene_turn`、访问 ID `<node_id>:r<进入 revision>`，不推断自然日期）和 `player_action_projection`（玩家已确认动作与 `future_references` 分开；疑问、想要、准备、条件句不进入完成动作；动作词与引用取自同一合格分句）。接近出口使用 `approach_scene_exit / performed` 与 `player_departure_pending`，仅抑制本轮作者兜底邀请；不触发已离场的复核/返回约束。`player_left_current_scene` 仅对应完成离场；旧已提交投影读取时保留，不迁移存档。公开历史过滤内部投影字段。输入响应的 `resolved_turn` 只含 `route_changed`，不下发 `route_status`（`conditions_blocked` 等会让玩家反复试探隐藏门槛）；玩家侧 `/stories` 列表不含 `warnings` 与 `metric_count`，二者只在导入等作者接口返回。
+- 投影：每条演出记录与 Ledger 带 `fact_projection`（`evidence_only`，玩家输入、可见文本、数值变化与节点迁移）、`timeline_projection`（revision、`scene_entered / scene_left / scene_turn`、访问 ID `<node_id>:r<进入 revision>`，不推断自然日期）和 `player_action_projection`（由 Evaluator 结构化 `player_departure_state` = `none | approaching_exit | left_scene` 与 Runtime 确定性转场/事实生成，不再使用中文正则猜自然语言动作或未来约定）。接近出口使用 `approach_scene_exit / performed` 与 `player_departure_pending`，仅抑制本轮作者兜底邀请；不触发已离场的复核/返回约束。`player_left_current_scene` 仅对应完成离场；旧已提交投影（含旧 `player_action` 与 `future_references`）读取时无损保留，不迁移存档。受 `player_handoff_item` 保护的事实授权改为 Evaluator 逐字引文校验的 `confirmed_player_handoffs` + 账本 `player_handoff_guard_version: 2` / `handoff_authorized_keys` 持久化 + 既有单遍契约审计阻塞规则，跨八语生效且冷恢复/分叉零模型调用。公开历史过滤内部投影字段。输入响应的 `resolved_turn` 只含 `route_changed`，不下发 `route_status`（`conditions_blocked` 等会让玩家反复试探隐藏门槛）；玩家侧 `/stories` 列表不含 `warnings` 与 `metric_count`，二者只在导入等作者接口返回。
 - 动作判定与证据摘录分离：先用完整、空白规范化的玩家原话判断离场、接近、普通动作和未来安排，仅四类输出的 `evidence_quote` 按原 180 字符上限摘录。否则合法 140-token 输入也可能在第 180 字符之后才出现疑问、准备标记或结束括号，先裁剪会误报已执行或漏掉真实动作。短摘录不作为完整因果证明，Actor／Review 仍有完整玩家输入；Normalizer、旧已提交投影和旧档恢复／分叉不重解释。该修复不提供通用中文主体解析，他人动作误归属仍是独立开放问题。
 - 明确他人主语排除：普通动作、离场和接近出口按各自动作词位读取当前标点分句。分句以“你／您／他／她／它”及对应复数开头、不是“你的……”物主结构且同段没有后续“我／我们／咱们”时，该动作不记到玩家名下；同一括号中的玩家签字不能替他人离开提供主体。省略主语、原合法复合离场及混合第一人称保持旧规则；姓名、引述观察、宾语“我”与逗号后的主语继承仍未解析，不将本规则称为完整主体识别。不改旧已提交投影、存档格式、模型调用或邀请门禁。
 

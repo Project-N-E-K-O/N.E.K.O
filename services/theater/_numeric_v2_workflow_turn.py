@@ -10,7 +10,7 @@ import json
 from typing import Mapping
 from .numeric_v2_actor import _allows_local_suggestions_before_ending
 from .numeric_v2_actor_output import _without_standalone_transition_offer
-from .numeric_v2_action_projection import normalize_player_action_projection, performed_player_handoff
+from .numeric_v2_action_projection import normalize_player_action_projection
 from .numeric_v2_cast import NumericV2CastProjection
 from .numeric_v2_context import (
     contract_boundary_items,
@@ -217,8 +217,12 @@ async def _execute_numeric_v2_turn_impl(
     # Freeze actual persona input before narrative resampling; recommendations degrade internally, but final narrative must use same character generation.
     generation_binding, generation_profile = (generation_context if generation_context is not None else
         (ensure_current_binding(current.session), actor._character_profile()))
-    blocked_handoffs = runtime.engine.blocked_player_handoffs(current.session, turn.message,
-        input_source=turn.input_source)
+    verified_suggestion = runtime.engine.is_displayed_suggestion(
+        current.session, turn.message, input_source=turn.input_source,
+    )
+    blocked_handoffs = runtime.engine.blocked_player_handoffs(
+        current.session, ledger_events=current.ledger_events,
+    )
     source_node = runtime.engine.nodes[current.session.current_node_id]
     source_completion = source_node.get("completion_contract", {})
     routes = source_node.get("route_gates", ())
@@ -285,6 +289,17 @@ async def _execute_numeric_v2_turn_impl(
         diagnostics["program_progress_task"] = True
 
     def respect_player_handoffs(evaluation: _wf.NumericV2EvaluationResult) -> _wf.NumericV2EvaluationResult:
+        nonlocal blocked_handoffs
+        authorized = tuple(getattr(evaluation, "confirmed_player_handoffs", ()) or ())
+        blocked_handoffs = runtime.engine.blocked_player_handoffs(
+            current.session,
+            authorized_handoff_keys=authorized,
+            ledger_events=current.ledger_events,
+        )
+        if authorized:
+            diagnostics["authorized_player_handoffs"] = sorted(authorized)
+        if blocked_handoffs:
+            diagnostics["blocked_player_handoffs"] = sorted(blocked_handoffs)
         rejected = {op["key"] for op in evaluation.fact_operations
                     if op.get("value") is True and op["key"] in blocked_handoffs}
         if rejected:
@@ -355,6 +370,8 @@ async def _execute_numeric_v2_turn_impl(
                 recent_ledger_events=current.ledger_events,
                 player_action_projection=_wf.project_player_action_result(turn.message),
                 allow_history_lookup=bool(module_options.get("history_lookup")),
+                **({"verified_suggestion": True}
+                   if verified_suggestion and runtime.engine.pending_player_handoffs(current.session) else {}),
                 **({"confirmed_silent_choice": True}
                    if confirmed_acceptance_route_id and _wf._pending_silent_receipt(current) is not None else {}),
             )
@@ -664,7 +681,11 @@ async def _execute_numeric_v2_turn_impl(
                     review = await evaluator.validate_transition_offer(
                         engine=runtime.engine, session=current.session, message=turn.message,
                         actor_performance={}, scene_complete=evaluation.scene_complete,
-                        player_action_projection=_wf.project_player_action_result(turn.message),
+                        player_action_projection=_wf.project_player_action_result(
+                            turn.message,
+                            departure_state=getattr(evaluation, "player_departure_state", "none"),
+                            departure_quote=getattr(evaluation, "departure_attempt_quote", ""),
+                        ),
                         evaluator_fact_claims=claims, completion_fact_review_only=True, timeout_seconds=remaining,
                     )
                 # Only original indices grant authority; Review cannot create a
@@ -733,6 +754,9 @@ async def _execute_numeric_v2_turn_impl(
                 fact_operations=() if module_options.get("review") else evaluation.fact_operations,
                 # Conditional fixed narration triggers only through review; with review disabled it must not lock exits.
                 condition_narrations_enabled=bool(module_options.get("review")),
+                authorized_handoff_keys=tuple(getattr(evaluation, "confirmed_player_handoffs", ()) or ()),
+                departure_state=str(getattr(evaluation, "player_departure_state", "none") or "none"),
+                departure_quote=str(getattr(evaluation, "departure_attempt_quote", "") or ""),
             )
             if obsolete_offer and prepared.route is None:
                 prepared, _ = runtime.engine.finalize_transition_offer_state(
@@ -1836,6 +1860,7 @@ async def _execute_numeric_v2_turn_impl(
     contract_verdicts: dict[tuple[str, str, str | None, str | None], tuple[str, ...]] = {}
     contract_findings: dict[tuple[str, str, str | None, str | None], list[dict[str, Any]]] = {}
     departure_repairs: set[tuple[str, str, str | None, str | None]] = set()
+    contract_handoff_violations: set[tuple[str, str, str | None, str | None]] = set()
     offer_verdicts: dict[tuple[str, str, str, str], bool] = {}
     contract_unsafe_suggestions: dict[tuple[str, str, str | None, str | None], set[str]] = {}
     contract_player_absence: dict[tuple[str, str, str | None, str | None], tuple[Mapping[str, Any], ...]] = {}
@@ -1872,12 +1897,6 @@ async def _execute_numeric_v2_turn_impl(
         target_id = str(outcome.ledger_event["to_node_id"])
         changed = target_id != str(outcome.ledger_event["from_node_id"])
         key = contract_key(candidate)
-        if not changed and blocked_handoffs and any(
-                performed_player_handoff("\n".join(block["text"] for block in _wf.performance_content_blocks(candidate)
-                    if block["type"] != "dialogue"), names) for names in blocked_handoffs.values()):
-            # A blocked receipt must constrain visible prose as well as fact writes.
-            # Otherwise an NPC picking up an unoffered item silently completes it.
-            raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
         pending_results = _wf._pending_completion_facts(runtime.engine, outcome.session) if not changed else ()
         for claim in candidate.get("fact_candidates") or ():
             if not isinstance(claim, Mapping) or not isinstance(claim.get("key"), str):
@@ -1966,7 +1985,7 @@ async def _execute_numeric_v2_turn_impl(
             or (candidate.get("transition_offered") and not current.session.transition_offered)
             or candidate.get("fact_candidates") or candidate.get("scene_narration")
             or candidate.get("fixed_narrations") or proposed or contract_verdicts or unconfirmed_stage_claim
-            or claimed_completion_results
+            or claimed_completion_results or (not changed and bool(blocked_handoffs))
         )
         author_boundaries_only = (
             not requires_contract_check and (blocked_route is not None or bool(contract_boundary_items(source))
@@ -2039,7 +2058,10 @@ async def _execute_numeric_v2_turn_impl(
                     **({"reviewed_player_absence": reviewed_transition_player_absence}
                        if changed and reviewed_transition_player_absence else {}),
                     **({"player_fact_evidence": player_fact_evidence} if player_fact_evidence else {}),
-                    **({"proposed_offer": proposed} if proposed is not None else {})))
+                    **({"proposed_offer": proposed} if proposed is not None else {}),
+                    **({"blocked_player_handoffs": blocked_handoffs} if not changed and blocked_handoffs else {})))
+                if check_diagnostics.get("player_handoff_unverified") is True:
+                    contract_handoff_violations.add(key)
                 if offer_key is not None:
                     offer_verdicts[offer_key] = (check_diagnostics.get("offer_actionable") is True
                                                  and not _wf.is_pressure_only_offer(offer_text))
@@ -2111,6 +2133,8 @@ async def _execute_numeric_v2_turn_impl(
         if problems:
             raise _wf.NumericV2ActorOutputError("numeric_v2_contract_violation")
     if problems and diagnostics["semantic_rewrite_attempts"]:
+        if contract_key(performance) in contract_handoff_violations:
+            raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
         recovered = recover_authored_transition("contract_rewrite_exhausted")
         if recovered is None:
             raise _wf.NumericV2ActorOutputError("numeric_v2_contract_violation")
@@ -2131,8 +2155,18 @@ async def _execute_numeric_v2_turn_impl(
                     if route_changed else dict(performance),
                 "issues": findings,
             } if findings else None
+            handoff_prefix = (
+                _wf._output_retry_hint(
+                    last_error_code="numeric_v2_actor_player_handoff_unverified",
+                    retry_number=1,
+                    route_changed=route_changed,
+                ) + "\n"
+                if key in contract_handoff_violations
+                else ""
+            )
             performance = await generate_transition_or_recover(draft_repair_context=repair_context, retry_hint=(
-                "本轮正文合同核对失败：" + "；".join(problems)
+                handoff_prefix
+                + "本轮正文合同核对失败：" + "；".join(problems)
                 + "。按所引原文、当前授权及每段边界删除或修正违规内容。即使玩家在等待该结果，也只交付本阶段获准的新进展。"
                 "保留合法的已完成结果，不重置对象或追加解释矛盾的新设定。"
                 + ("本轮关键结果漏交付时，从已提交状态和同一玩家原话编辑未提交稿，补足获授权的必要后果，"
@@ -2142,6 +2176,7 @@ async def _execute_numeric_v2_turn_impl(
         performance, remaining_problems = await checked_delivery(performance)
         diagnostics["contract_violated_after_rewrite"] = list(remaining_problems)
         if (remaining_problems and contract_key(performance) == key and not route_changed
+                and contract_key(performance) not in contract_handoff_violations
                 and not module_options.get("review") and module_options.get("review_contract")
                 and diagnostics.get("contract_check_calls", 0) < 2
                 and authored_recovery_receipt is None and not current.session.transition_offered
@@ -2185,6 +2220,8 @@ async def _execute_numeric_v2_turn_impl(
                     cropping_authority = False
                 diagnostics["player_authority_crops"] = int(not remaining_problems)
         if remaining_problems:
+            if contract_key(performance) in contract_handoff_violations:
+                raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
             recovered = recover_authored_transition("contract_rewrite_exhausted")
             if recovered is None:
                 raise _wf.NumericV2ActorOutputError("numeric_v2_contract_violation")

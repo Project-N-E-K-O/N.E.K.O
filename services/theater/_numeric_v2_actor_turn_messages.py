@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 import json
-from typing import Mapping
+from typing import Mapping, Sequence
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import theater_system_message
 from .numeric_v2_action_projection import (
@@ -241,6 +241,7 @@ def _turn_messages(
     source_delivery_task: Mapping[str, Any] | None = None,
     entry_part: str = "",
     entry_prefix: Mapping[str, Any] | None = None,
+    blocked_player_handoffs: Mapping[str, Sequence[str]] | None = None,
 ) -> list[Any]:
     from . import numeric_v2_actor as _actor
     cast = NumericV2CastProjection.from_story(
@@ -324,6 +325,19 @@ def _turn_messages(
             "仅按 transition.pending_invitation 的原文、已提交历史与获准转场合同承接，"
             "不新增玩家动作、分工或重要操作的授权，不替玩家执行目标幕尚待决定的事项。"
         )
+    if not route_changed and not reinvitation and blocked_player_handoffs:
+        item_labels = [
+            "/".join(str(name) for name in names if str(name).strip())
+            for names in blocked_player_handoffs.values()
+            if names
+        ]
+        if item_labels:
+            system_prompt += (
+                "\n以下物品尚未得到玩家亲自递交授权："
+                + "、".join(item_labels)
+                + "。本轮禁止把玩家写成已递出、交出或放下该物品，也禁止写角色或NPC已接过、拿走、收下或接稳该物品；"
+                "保持原持有者不变，等待玩家亲自递交。"
+            )
     current_player_input = str(player_input or "")
     projected_player_action = player_action_projection_for_prompt(
         player_action_projection

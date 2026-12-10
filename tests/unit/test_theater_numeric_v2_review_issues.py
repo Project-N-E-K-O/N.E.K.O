@@ -57,7 +57,7 @@ def test_verified_locations_enable_only_departure_scene_update_repair():
         'performance': '明天见。', 'scene_narration': '你重新回到店里。',
         'fact_candidates': [{'key': 'returned', 'value': True}],
     }
-    projection = workflow.project_player_action_result('（推门离开）明天见。')
+    projection = workflow.project_player_action_result('（推门离开）明天见。', departure_state='left_scene')
     repaired = workflow._safe_degrade_conflicting_scene_update(candidate, review, projection)
     assert repaired == {'performance': '明天见。', 'transition_offered': False}
     assert 'scene_narration' in candidate  # The uncommitted candidate is not mutated.
@@ -86,16 +86,19 @@ def test_locations_must_cover_all_reported_violation_kinds():
     assert evaluator._verified_body_issues(issues, ['player_action', 'scene_boundary'], evidence) == tuple(issues)
 
 
-@pytest.mark.parametrize('player_input, expected', [
-    ('（推门离开）明天见。', True), ('我考虑明天离开。', False), ('谢谢。', False),
+@pytest.mark.parametrize('player_input, departure_state, expected', [
+    ('（推门离开）明天见。', 'left_scene', True), ('我考虑明天离开。', 'none', False), ('谢谢。', 'none', False),
 ])
-def test_location_contract_is_requested_only_for_confirmed_departure(player_input, expected):
+def test_location_contract_is_requested_only_for_confirmed_departure(player_input, departure_state, expected):
     engine = NumericV2Engine.from_mapping(numeric_v2_story())
     session = engine.create_session(session_id='issues', catgirl_binding=_binding(),
                                     opening_performance={'performance': '你好。', 'suggested_inputs': []})
     messages, _ = evaluator._build_transition_judge_messages(
         engine, session, actor_performance={'performance': '再见。', 'suggested_inputs': []},
         player_input=player_input,
+        player_action_projection=workflow.project_player_action_result(
+            player_input, departure_state=departure_state,
+        ),
     )
     assert ('"body_issues"' in messages[0].content) is expected
 
@@ -140,9 +143,13 @@ async def test_location_output_room_does_not_add_calls_or_change_deadline(monkey
         monkeypatch.setattr(evaluator, '_pending_completion_facts', lambda *_: [
             {'key': 'done', 'value': True, 'description': '交接完成。'},
         ])
+    player_input = '（推门离开）明天见。' if departed else '谢谢。'
     await evaluator.NumericV2MetricEvaluator(object()).validate_transition_offer(
-        engine=engine, session=session, message='（推门离开）明天见。' if departed else '谢谢。',
+        engine=engine, session=session, message=player_input,
         actor_performance={'performance': '再见。', 'suggested_inputs': []},
+        player_action_projection=workflow.project_player_action_result(
+            player_input, departure_state='left_scene' if departed else 'none',
+        ),
     )
     assert len(calls) == 1
     assert calls[0]['max_completion_tokens'] == max(320, (350 if completion_facts else 190) + (322 if departed else 0))

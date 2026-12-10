@@ -1280,6 +1280,27 @@ class NumericV2SessionStore:
                 if self.engine.node_uses_fact_routes(source) or self.engine.node_has_completion_advance(source):
                     if not isinstance(event.get("routing_fact_operations"), list):
                         raise ValueError("routing_fact_operations_missing")
+                handoff_guard_version = event.get("player_handoff_guard_version")
+                if handoff_guard_version not in (None, 2) or isinstance(handoff_guard_version, bool):
+                    raise ValueError("player_handoff_guard_version_invalid")
+                is_v2_handoff = handoff_guard_version == 2
+                raw_authorized_handoffs = event.get("handoff_authorized_keys")
+                if not is_v2_handoff and "handoff_authorized_keys" in event:
+                    raise ValueError("legacy_handoff_authorized_keys_unexpected")
+                if raw_authorized_handoffs is not None:
+                    if (
+                        not isinstance(raw_authorized_handoffs, list)
+                        or not raw_authorized_handoffs
+                        or any(not isinstance(key, str) or not key for key in raw_authorized_handoffs)
+                        or raw_authorized_handoffs != sorted(set(raw_authorized_handoffs))
+                    ):
+                        raise ValueError("handoff_authorized_keys_shape")
+                raw_departure_state = event.get("player_departure_state", "none")
+                if not isinstance(raw_departure_state, str):
+                    raise ValueError("player_departure_state_shape")
+                raw_departure_quote = event.get("player_departure_quote", "")
+                if not isinstance(raw_departure_quote, str):
+                    raise ValueError("player_departure_quote_shape")
                 replayed = self.engine.resolve_turn(
                     replay_session,
                     request,
@@ -1298,6 +1319,10 @@ class NumericV2SessionStore:
                         for operation in event.get("fact_operations") or []
                         if isinstance(operation, Mapping)
                     ),
+                    authorized_handoff_keys=tuple(raw_authorized_handoffs or ()) if is_v2_handoff else (),
+                    departure_state=raw_departure_state,
+                    departure_quote=raw_departure_quote,
+                    legacy_handoff_replay=not is_v2_handoff,
                 )
                 performance = stored.session.performance_history[event_index]
                 if not isinstance(performance, Mapping):
@@ -1326,9 +1351,15 @@ class NumericV2SessionStore:
                 "routing_fact_operations",
                 "accepted_offer_route_id",
                 "delivery_hold",
+                "player_departure_state",
+                "player_departure_quote",
             ):
                 if event.get(field) != expected_event.get(field):
                     raise NumericV2StoreError("numeric_ledger_replay_mismatch")
+            if event.get("player_handoff_guard_version") == 2 and (
+                event.get("handoff_authorized_keys") != expected_event.get("handoff_authorized_keys")
+            ):
+                raise NumericV2StoreError("numeric_ledger_replay_mismatch")
             replayed_session = replayed.session
             if "delivery_hold" in event and event["delivery_hold"] is not True:
                 raise NumericV2StoreError("numeric_ledger_replay_mismatch")

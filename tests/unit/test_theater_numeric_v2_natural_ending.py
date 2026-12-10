@@ -144,7 +144,12 @@ async def test_authored_handoff_requires_player_action_before_body_and_fact_comm
     opening = "旧友听见敲门声，打开院门。"
     calls = []
     if case in {"earlier_receipt", "earlier_offer"}:
-        prior = runtime.prepare_turn(current, TurnRequestV2("earlier", 0, "（双手将剑匣递上前去）请查收。"), ())
+        prior = runtime.prepare_turn(
+            current,
+            TurnRequestV2("earlier", 0, "（双手将剑匣递上前去）请查收。"),
+            (),
+            authorized_handoff_keys=(key,),
+        )
         current = await runtime.commit_turn(prior, {
             "scene_narration": receipt if case == "earlier_receipt" else "旧友还在门里，没有接匣。",
             "performance": "我等他回应。", "suggested_inputs": [],
@@ -159,7 +164,9 @@ async def test_authored_handoff_requires_player_action_before_body_and_fact_comm
                 ({"key": key, "evidence": [{"source": "actor_performance", "quote": receipt}]},)
                 if case == "earlier_receipt" else ()
             ))
-        return workflow.NumericV2EvaluationResult((), False)
+        return workflow.NumericV2EvaluationResult(
+            (), False, confirmed_player_handoffs=(key,) if case == "handoff" else (),
+        )
 
     async def generate(self, **kwargs):
         calls.append(kwargs["retry_hint"])
@@ -169,9 +176,20 @@ async def test_authored_handoff_requires_player_action_before_body_and_fact_comm
                 "suggested_inputs": [], "fact_candidates": ([{"key": key, "value": True, "evidence_quote": receipt}]
                                                             if case != "reject" else [])}
 
+    async def verify_contract(self, **kwargs):
+        blocked = kwargs.get("blocked_player_handoffs") or {}
+        candidate = kwargs.get("actor_performance") or {}
+        if blocked and receipt in str(candidate.get("scene_narration") or ""):
+            diag = kwargs.get("diagnostics")
+            if isinstance(diag, dict):
+                diag["player_handoff_unverified"] = True
+            return ("玩家尚未亲自递交受保护物品（剑匣/木匣）",)
+        return ()
+
     monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
     monkeypatch.setattr(workflow, "aload_theater_module_options", options.aload_theater_module_options)
     monkeypatch.setattr(workflow.NumericV2MetricEvaluator, "evaluate", evaluate)
+    monkeypatch.setattr(workflow.NumericV2MetricEvaluator, "verify_contract_boundaries", verify_contract)
     monkeypatch.setattr(workflow.NumericV2Actor, "generate_turn", generate)
     monkeypatch.setattr(workflow.NumericV2Actor, "_character_profile", lambda self: "温和。")
 
@@ -231,7 +249,10 @@ async def test_natural_ending_commits_only_the_result_actually_delivered_in_its_
         messages = _build_messages(engine, stored.session, player_input)
         assert "若只待可确定的接收，由本轮来源段交付" in messages[0].content
         assert "尚待演出的结果不写入 fact_candidates" in messages[0].content
-        return evaluator.NumericV2EvaluationResult((), True, natural_ending_ready=True)
+        return evaluator.NumericV2EvaluationResult(
+            (), True, natural_ending_ready=True,
+            confirmed_player_handoffs=(key,) if guarded_handoff else (),
+        )
 
     async def invoke(self, messages, **kwargs):
         calls.append("actor")
