@@ -1919,16 +1919,28 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
             assert overview["policy_shared_host_enabled"] is False
             assert all(tid != main_tid for tid in sync_eff_calls)
 
-        # Round 11 (4876072302): /overview evaluates every plugin against the exact same snap
-        # snapshot, so a concurrent policy mutation between asnapshot() and _evaluate_all_sync()
-        # cannot produce contradictory top-level vs per-plugin placement decisions.
+        # Round 11 (4876072302 + 4876303165): /overview evaluates every plugin against the exact
+        # same snap snapshot (including market_reputations), so concurrent policy or reputation
+        # mutations after asnapshot() cannot produce contradictory top-level vs per-plugin decisions.
         monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
         store.set_shared_host_enabled(True)
+        store.set_market_reputation(
+            "ov_mkt_plug",
+            version="1.0.0",
+            reputation_score=80.0,
+            reputation_tier="trusted",
+            shared_host_eligible=True,
+        )
         plug_dir = tmp_path / "ov_snap_plug"
         plug_dir.mkdir(parents=True, exist_ok=True)
         plug_cfg = plug_dir / "plugin.toml"
         plug_cfg.write_text('[plugin]\nid = "ov_snap_plug"\nversion = "1.0.0"\nentry = "m:P"\n', encoding="utf-8")
         (plug_dir / "m.py").write_text("class P:\n    pass\n", encoding="utf-8")
+        mkt_dir = tmp_path / "ov_mkt_plug"
+        mkt_dir.mkdir(parents=True, exist_ok=True)
+        mkt_cfg = mkt_dir / "plugin.toml"
+        mkt_cfg.write_text('[plugin]\nid = "ov_mkt_plug"\nversion = "1.0.0"\nentry = "m:P"\n', encoding="utf-8")
+        (mkt_dir / "m.py").write_text("class P:\n    pass\n", encoding="utf-8")
         monkeypatch.setattr(
             sched_mod,
             "_snapshot_plugins_and_hosts_sync",
@@ -1938,7 +1950,12 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
                         "name": "ov_snap_plug",
                         "version": "1.0.0",
                         "config_path": str(plug_cfg),
-                    }
+                    },
+                    "ov_mkt_plug": {
+                        "name": "ov_mkt_plug",
+                        "version": "1.0.0",
+                        "config_path": str(mkt_cfg),
+                    },
                 },
                 {},
             ),
@@ -1947,8 +1964,15 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
 
         async def _mutating_asnapshot():
             snap_before = await orig_asnapshot()
-            # Simulate concurrent disable landing right after asnapshot() returns!
+            # Simulate concurrent disable + reputation downgrade right after asnapshot() returns!
             store.set_shared_host_enabled(False)
+            store.set_market_reputation(
+                "ov_mkt_plug",
+                version="1.0.0",
+                reputation_score=20.0,
+                reputation_tier="restricted",
+                shared_host_eligible=False,
+            )
             return snap_before
 
         monkeypatch.setattr(store, "asnapshot", _mutating_asnapshot)
@@ -1956,7 +1980,12 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
         monkeypatch.setattr(
             svc.planner,
             "resolve_placement",
-            lambda pid, path, **kw: real_resolve_p(pid, path, install_channel="builtin", **kw),
+            lambda pid, path, **kw: real_resolve_p(
+                pid,
+                path,
+                install_channel="market" if pid == "ov_mkt_plug" else "builtin",
+                **kw,
+            ),
         )
         ov_consistent = await svc.get_overview(refresh_telemetry=False)
         assert ov_consistent["shared_host_enabled"] is True
@@ -1964,6 +1993,8 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
         ov_rows = {row["plugin_id"]: row for row in ov_consistent["plugins"]}
         assert ov_rows["ov_snap_plug"]["placement"]["isolation_mode"] == "shared"
         assert ov_rows["ov_snap_plug"]["placement"]["reason_code"] != "shared_host_disabled"
+        assert ov_rows["ov_mkt_plug"]["placement"]["isolation_mode"] == "shared"
+        assert ov_rows["ov_mkt_plug"]["eligibility"]["auto_shared_eligible"] is True
     finally:
         lc_mod._hot_reload_failed.discard("retry_plug")
         lc_mod._hot_reload_failed.discard("offline_pending_plug")

@@ -725,20 +725,35 @@ class GlobalState:
         with self._plugin_downlink_senders_lock:
             return self._plugin_downlink_senders.get(pid)
 
-    def remove_downlink_sender(self, plugin_id: str) -> None:
+    def remove_downlink_sender(
+        self,
+        plugin_id: str,
+        *,
+        expected_sender: Any = None,
+        host_instance_id: str | None = None,
+    ) -> None:
         pid = str(plugin_id).strip()
         if not pid:
             return
         with self._plugin_downlink_senders_lock:
-            self._plugin_downlink_senders.pop(pid, None)
+            if expected_sender is not None:
+                if self._plugin_downlink_senders.get(pid) == expected_sender:
+                    self._plugin_downlink_senders.pop(pid, None)
+            else:
+                self._plugin_downlink_senders.pop(pid, None)
         # The process can no longer own observation registrations. Do not keep
         # stale v2 subscriptions through freeze/reload or dispatch them to a new
         # process later started with the same plugin id.
         with self._bus_subscriptions_lock:
             subscriptions = self._bus_subscriptions.get("conversations", {})
             for sid, info in list(subscriptions.items()):
-                if info.get("from_plugin") == pid:
-                    subscriptions.pop(sid, None)
+                if info.get("from_plugin") != pid:
+                    continue
+                if host_instance_id is not None:
+                    sub_host_id = info.get("host_instance_id")
+                    if sub_host_id is not None and sub_host_id != host_instance_id:
+                        continue
+                subscriptions.pop(sid, None)
 
 
     def append_message_record(self, record: Dict[str, Any]) -> None:

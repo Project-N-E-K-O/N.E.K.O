@@ -480,6 +480,7 @@ class TenantCommandKernel:
         self._control_reply_executor = control_reply_executor
         self._log_prefix = log_prefix
         self.unreported_exit_reason: str | None = None
+        self.pending_rollback_future: Any | None = None
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
         return self._execution_scope_fn() if self._execution_scope_fn is not None else nullcontext()
@@ -741,10 +742,17 @@ class TenantCommandKernel:
                     try:
                         if callable(sync_clear) and self._control_reply_executor is not None:
                             loop = asyncio.get_running_loop()
-                            clear_res = await asyncio.wait_for(
-                                loop.run_in_executor(self._control_reply_executor, sync_clear),
-                                timeout=2.0,
-                            )
+                            cf_fut = self._control_reply_executor.submit(sync_clear)
+                            rb_aw = asyncio.wrap_future(cf_fut, loop=loop)
+                            try:
+                                clear_res = await asyncio.wait_for(
+                                    asyncio.shield(rb_aw),
+                                    timeout=2.0,
+                                )
+                            except TimeoutError:
+                                if not cf_fut.cancel() and not cf_fut.done():
+                                    self.pending_rollback_future = cf_fut
+                                raise
                         elif callable(sync_clear) and not self._send_control_response_via_thread:
                             clear_res = sync_clear()
                         elif callable(clear_fn):

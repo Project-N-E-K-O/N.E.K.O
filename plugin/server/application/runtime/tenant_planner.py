@@ -660,11 +660,19 @@ def evaluate_shared_host_eligibility(
         snap = policy_snap_fn() if callable(policy_snap_fn) else store.snapshot()
     resolved_rep = reputation
     if resolved_rep is None and channel == "market":
-        resolved_rep = store.resolve_market_reputation(
-            plugin_id,
-            version=plugin_version or None,
-            package_sha256=resolved_sha,
-        )
+        if policy_snapshot is not None:
+            resolved_rep = store.resolve_market_reputation(
+                plugin_id,
+                version=plugin_version or None,
+                package_sha256=resolved_sha,
+                policy_snapshot=policy_snapshot,
+            )
+        else:
+            resolved_rep = store.resolve_market_reputation(
+                plugin_id,
+                version=plugin_version or None,
+                package_sha256=resolved_sha,
+            )
 
     trust_reasons: list[str] = []
     default_pool_id: str | None = None

@@ -4990,35 +4990,65 @@ async def test_round11_review_6284489430_regressions(
     assert host_a.is_alive() is True
     assert "exit_plug" in pool._tenants
 
-    # Matching host_instance_id revokes liveness, detaches tenant, and cleans state.plugin_hosts.
+    # Matching host_instance_id delivered through real _consume_control_uplink revokes liveness
+    # immediately, runs UNLOAD_PLUGIN before closing comm_manager, cleans state.plugin_hosts,
+    # and schedules idle cleanup.
+    unload_entered = asyncio.Event()
+    unload_release = asyncio.Event()
+    comm_shutdown_before_unload = {"flag": False}
+    orig_comm_shutdown = host_a.comm_manager.shutdown
+
+    async def _spy_comm_shutdown(timeout: float = 5.0):
+        if not unload_release.is_set():
+            comm_shutdown_before_unload["flag"] = True
+        return await orig_comm_shutdown(timeout=timeout)
+
+    monkeypatch.setattr(host_a.comm_manager, "shutdown", _spy_comm_shutdown)
+
+    async def _fake_unload_req(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+        del timeout
+        assert cmd_type == "UNLOAD_PLUGIN"
+        assert payload["plugin_id"] == "exit_plug"
+        unload_entered.set()
+        await unload_release.wait()
+        return {
+            "success": True,
+            "data": {
+                "unloaded": True,
+                "plugin_id": "exit_plug",
+                "lingering_threads": [],
+                "unclean_tasks_count": 0,
+                "clean": True,
+            },
+        }
+
+    monkeypatch.setattr(pool, "_send_control_request", _fake_unload_req)
     idle_scheduled = {"n": 0}
     monkeypatch.setattr(
         pool,
         "_schedule_idle_worker_cleanup",
         lambda: idle_scheduled.__setitem__("n", idle_scheduled["n"] + 1),
     )
-    pool._handle_tenant_exited_event(
-        {
-            "type": TENANT_EXITED_TYPE,
-            "plugin_id": "exit_plug",
-            "host_instance_id": host_a._host_instance_id,
-            "reason": "freeze_rollback_failed",
-        }
-    )
-    await asyncio.sleep(0.02)
-    assert host_a.is_alive() is False
-    assert "exit_plug" not in pool._tenants
-    with state.acquire_plugin_hosts_read_lock():
-        assert "exit_plug" not in state.plugin_hosts
-    assert idle_scheduled["n"] == 1
-    host_a.transport.close()
 
-    # Worker-side _tenant_command_loop emits TENANT_EXITED when FREEZE reply+rollback fail.
-    status_sent: list[dict] = []
+    # Worker-side _tenant_command_loop hits queue.Full on put_nowait, offloads fallback to a
+    # worker-owned control task while REAL _start_cleanup_task runs and cancels command_loop_task,
+    # and feeds the delivered frame straight into host's real _consume_control_uplink loop!
+    uplink_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+    loop_ref = asyncio.get_running_loop()
+    fallback_release = threading.Event()
+    fallback_started = threading.Event()
+    cleanup_ran = asyncio.Event()
 
-    class _FakeStatusSender:
+    class _QueueFullThenBlockingStatusSender:
         def put_nowait(self, payload):
-            status_sent.append(payload)
+            del payload
+            raise queue.Full("busy status uplink")
+
+        def put(self, payload, timeout=None):
+            del timeout
+            fallback_started.set()
+            assert fallback_release.wait(timeout=3.0)
+            loop_ref.call_soon_threadsafe(uplink_queue.put_nowait, (CH_STS, payload))
 
     class _FakeResSender:
         def put(self, payload, timeout=None):
@@ -5035,7 +5065,7 @@ async def test_round11_review_6284489430_regressions(
 
     ctrl_transport = MagicMock()
     ctrl_transport.channel_sender.side_effect = (
-        lambda ch: _FakeStatusSender() if ch == CH_STS else _FakeResSender()
+        lambda ch: _QueueFullThenBlockingStatusSender() if ch == CH_STS else _FakeResSender()
     )
     multi = MultiPluginSystemAuditor()
     worker_rt = _SharedWorkerRuntime(
@@ -5051,14 +5081,24 @@ async def test_round11_review_6284489430_regressions(
     t_transport.recv_downlink = AsyncMock(
         side_effect=[(CH_CMD, {"type": "FREEZE", "req_id": "frz-exit-1"}), None]
     )
+    t_transport.close = MagicMock()
+
+    async def _shutdown_hook() -> None:
+        cleanup_ran.set()
+
     clear_err = AsyncMock(return_value=SimpleNamespace(is_ok=lambda: False, error="EACCES"))
+    t_ctx = MagicMock()
+    t_ctx._image_uploads_blocked = False
+    t_ctx._handler_scope.return_value.__enter__ = lambda _s: None
+    t_ctx._handler_scope.return_value.__exit__ = lambda _s, *a: None
+    t_ctx._models = None
     t_obj = _SharedPluginTenant(
         plugin_id="exit_plug",
         service_name="exit_plug",
         entry_point="x:Y",
         config_path=cfg,
         logger=MagicMock(),
-        ctx=SimpleNamespace(_image_uploads_blocked=False),
+        ctx=t_ctx,
         instance=SimpleNamespace(_state_persistence=SimpleNamespace(clear=clear_err)),
         child_transport=t_transport,
         res_sender=_FullResSender(),
@@ -5067,30 +5107,74 @@ async def test_round11_review_6284489430_regressions(
         comm_sender=MagicMock(),
         entry_map={},
         entry_meta_map={},
-        events_by_type={},
+        events_by_type={"lifecycle": {"shutdown": _shutdown_hook}},
         ui_context_map={},
         freezable_keys=["k"],
         persist_mode="off",
         executor=MagicMock(),
         load_gen=7,
-        host_instance_id="host-exit-7",
+        host_instance_id=host_a._host_instance_id,
     )
     worker_rt.tenants["exit_plug"] = t_obj
-    monkeypatch.setattr(worker_rt, "_start_cleanup_task", MagicMock())
     monkeypatch.setattr("plugin.core.shared_worker._persist_plugin_state", AsyncMock(return_value=None))
+
+    host_uplink_transport = MagicMock()
+
+    async def _host_recv(*, timeout_ms: int = 250):
+        try:
+            return await asyncio.wait_for(uplink_queue.get(), timeout=timeout_ms / 1000.0)
+        except TimeoutError:
+            return None
+
+    host_uplink_transport.recv = _host_recv
+    pool._control_transport = host_uplink_transport
+    uplink_task = asyncio.create_task(pool._consume_control_uplink(host_uplink_transport))
     try:
-        await asyncio.wait_for(worker_rt._tenant_command_loop(t_obj), timeout=2.0)
-        assert any(
-            ev.get("type") == TENANT_EXITED_TYPE
-            and ev.get("plugin_id") == "exit_plug"
-            and ev.get("host_instance_id") == "host-exit-7"
-            and ev.get("reason") == "freeze_rollback_failed"
-            for ev in status_sent
-        )
+        cmd_task = asyncio.create_task(worker_rt._tenant_command_loop(t_obj))
+        t_obj.command_loop_task = cmd_task
+        await asyncio.wait_for(cmd_task, timeout=2.0)
+        # Real _start_cleanup_task runs and cancels command_loop_task while fallback send is queued.
+        await asyncio.wait_for(cleanup_ran.wait(), timeout=2.0)
+        for _ in range(100):
+            if fallback_started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert fallback_started.is_set()
+        fallback_release.set()
+
+        # Host receives TENANT_EXITED via _consume_control_uplink, immediately marks dead,
+        # and keeps comm_manager open while UNLOAD_PLUGIN is in flight!
+        await asyncio.wait_for(unload_entered.wait(), timeout=2.0)
+        assert host_a.is_alive() is False
+        assert comm_shutdown_before_unload["flag"] is False
+        unload_release.set()
+
+        for _ in range(100):
+            if idle_scheduled["n"] >= 1 and "exit_plug" not in pool._tenants:
+                break
+            await asyncio.sleep(0.02)
+        assert host_a.is_alive() is False
+        assert "exit_plug" not in pool._tenants
+        with state.acquire_plugin_hosts_read_lock():
+            assert "exit_plug" not in state.plugin_hosts
+        assert idle_scheduled["n"] >= 1
     finally:
+        fallback_release.set()
+        unload_release.set()
+        pool._control_transport = None
+        uplink_task.cancel()
+        try:
+            await uplink_task
+        except asyncio.CancelledError:
+            pass
+        if worker_rt._control_tasks:
+            await asyncio.gather(*list(worker_rt._control_tasks), return_exceptions=True)
+        if worker_rt._unloading_tasks:
+            await asyncio.gather(*list(worker_rt._unloading_tasks.values()), return_exceptions=True)
         if worker_rt._control_reply_executor is not None:
             worker_rt._control_reply_executor.shutdown(wait=False, cancel_futures=True)
         multi.close()
+        host_a.transport.close()
 
     # 2. _trigger_auto_demotion binds unloading tenant's host_instance_id and skips unbound migration.
     migrated: list[tuple[str, str, str | None]] = []
@@ -5305,3 +5389,424 @@ async def test_round11_review_6284489430_regressions(
             state.plugin_hosts.pop("r11_gen_plug", None)
         with state.acquire_plugins_write_lock():
             state.plugins.pop("r11_gen_plug", None)
+
+
+@pytest.mark.asyncio
+async def test_round12_review_6284777978_regressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6284777978 fixes:
+    1) TENANT_EXITED collects actual UNLOAD_PLUGIN cleanliness: recycles tainted worker on
+       clean=False (preserving roommate recovery) and keeps roommate alive on clean=True;
+    2) WORKER_HEARTBEAT unreported_exits reconciles exited tenants if direct TENANT_EXITED was lost;
+    3) Old host teardown never removes a replacement host's downlink sender;
+    4) WATCHDOG_EVENT carries source host_instance_id (including during shutdown hook) and never
+       blames or migrates a replacement host B already present in _tenants;
+    5) Timed-out FREEZE rollback cancels queued _clear_state or drains running _clear_state in
+       _cleanup_tenant_impl before unload completes.
+    """
+    import concurrent.futures
+    import queue
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.core.shared_worker import (
+        TENANT_EXITED_TYPE,
+        WATCHDOG_EVENT_TYPE,
+        WORKER_HEARTBEAT_TYPE,
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+    )
+    from plugin.core.state import state
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD, CH_STS
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "r12_state.json")
+    store.create_pool(pool_id="r12_pool", max_plugins=4)
+    mgr = SharedHostManager(policy_store=store)
+    cfg = tmp_path / "r12_plugin.toml"
+    cfg.write_text('[plugin]\nid = "p"\nentry = "x:Y"\n', encoding="utf-8")
+
+    # 1a. Unclean TENANT_EXITED with roommate recycles tainted worker for that worker_gen.
+    pool_unclean = mgr.get_or_create_pool("r12_pool")
+    host_a = SharedPluginHost("offender_a", "x:Y", cfg, pool_id="r12_pool", pool_manager=mgr)
+    host_b = SharedPluginHost("roommate_b", "x:Y", cfg, pool_id="r12_pool", pool_manager=mgr)
+    host_a._pool = pool_unclean
+    host_a._loaded = True
+    host_a._worker_gen = 3
+    host_b._pool = pool_unclean
+    host_b._loaded = True
+    host_b._worker_gen = 3
+    pool_unclean._worker_gen = 3
+    pool_unclean._process = MagicMock(is_alive=lambda: True, exitcode=None)
+    pool_unclean._control_transport = MagicMock()
+    pool_unclean._tenants["offender_a"] = host_a
+    pool_unclean._tenants["roommate_b"] = host_b
+    stopped_workers = {"n": 0}
+
+    async def _fake_stop_worker(*, timeout: float) -> bool:
+        del timeout
+        stopped_workers["n"] += 1
+        pool_unclean._process = None
+        pool_unclean._control_transport = None
+        return True
+
+    monkeypatch.setattr(pool_unclean, "_stop_worker_locked", _fake_stop_worker)
+    monkeypatch.setattr(
+        pool_unclean,
+        "_send_control_request",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "data": {
+                    "unloaded": True,
+                    "lingering_threads": ["leaked-t"],
+                    "unclean_tasks_count": 0,
+                    "clean": False,
+                },
+            }
+        ),
+    )
+    try:
+        pool_unclean._handle_tenant_exited_event(
+            {
+                "type": TENANT_EXITED_TYPE,
+                "plugin_id": "offender_a",
+                "host_instance_id": host_a._host_instance_id,
+                "reason": "freeze_rollback_failed",
+            }
+        )
+        assert host_a.is_alive() is False
+        for _ in range(100):
+            if stopped_workers["n"] >= 1 and pool_unclean._active_unloads == 0:
+                break
+            await asyncio.sleep(0.02)
+        assert stopped_workers["n"] == 1
+        assert pool_unclean._tainted_worker_gen == 3
+        assert host_b.is_alive() is False
+    finally:
+        host_a.transport.close()
+        host_b.transport.close()
+
+    # 1b. Clean TENANT_EXITED with roommate keeps roommate alive and does NOT recycle worker.
+    store.create_pool(pool_id="r12_clean_pool", max_plugins=4)
+    pool_clean = mgr.get_or_create_pool("r12_clean_pool")
+    host_c1 = SharedPluginHost("clean_a", "x:Y", cfg, pool_id="r12_clean_pool", pool_manager=mgr)
+    host_c2 = SharedPluginHost("clean_b", "x:Y", cfg, pool_id="r12_clean_pool", pool_manager=mgr)
+    host_c1._pool = pool_clean
+    host_c1._loaded = True
+    host_c1._worker_gen = 2
+    host_c2._pool = pool_clean
+    host_c2._loaded = True
+    host_c2._worker_gen = 2
+    pool_clean._worker_gen = 2
+    pool_clean._process = MagicMock(is_alive=lambda: True, exitcode=None)
+    pool_clean._control_transport = MagicMock()
+    pool_clean._tenants["clean_a"] = host_c1
+    pool_clean._tenants["clean_b"] = host_c2
+    clean_stopped = {"n": 0}
+
+    async def _never_stop_worker(*, timeout: float) -> bool:
+        del timeout
+        clean_stopped["n"] += 1
+        return True
+
+    monkeypatch.setattr(pool_clean, "_stop_worker_locked", _never_stop_worker)
+    monkeypatch.setattr(
+        pool_clean,
+        "_send_control_request",
+        AsyncMock(
+            return_value={
+                "success": True,
+                "data": {
+                    "unloaded": True,
+                    "lingering_threads": [],
+                    "unclean_tasks_count": 0,
+                    "clean": True,
+                },
+            }
+        ),
+    )
+    # 2. Also test reconciliation via WORKER_HEARTBEAT unreported_exits through _consume_control_uplink.
+    hb_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+    hb_transport = MagicMock()
+
+    async def _hb_recv(*, timeout_ms: int = 250):
+        try:
+            return await asyncio.wait_for(hb_queue.get(), timeout=timeout_ms / 1000.0)
+        except TimeoutError:
+            return None
+
+    hb_transport.recv = _hb_recv
+    pool_clean._control_transport = hb_transport
+    hb_task = asyncio.create_task(pool_clean._consume_control_uplink(hb_transport))
+    try:
+        hb_queue.put_nowait(
+            (
+                CH_STS,
+                {
+                    "type": WORKER_HEARTBEAT_TYPE,
+                    "pool_id": "r12_clean_pool",
+                    "p95_lag_ms": 1.0,
+                    "unreported_exits": [
+                        {
+                            "type": TENANT_EXITED_TYPE,
+                            "plugin_id": "clean_a",
+                            "host_instance_id": host_c1._host_instance_id,
+                            "reason": "freeze_rollback_failed",
+                        }
+                    ],
+                },
+            )
+        )
+        for _ in range(100):
+            if "clean_a" not in pool_clean._tenants and pool_clean._active_unloads == 0:
+                break
+            await asyncio.sleep(0.02)
+        assert host_c1.is_alive() is False
+        assert host_c2.is_alive() is True
+        assert "clean_b" in pool_clean._tenants
+        assert clean_stopped["n"] == 0
+    finally:
+        pool_clean._control_transport = None
+        hb_task.cancel()
+        try:
+            await hb_task
+        except asyncio.CancelledError:
+            pass
+        host_c1.transport.close()
+        host_c2.transport.close()
+
+    # 3. Old host teardown never removes replacement host B's downlink sender.
+    host_old = SharedPluginHost("swap_plug", "x:Y", cfg, pool_id="r12_clean_pool", pool_manager=mgr)
+    host_new = SharedPluginHost("swap_plug", "x:Y", cfg, pool_id="r12_clean_pool", pool_manager=mgr)
+    try:
+        state.register_downlink_sender("swap_plug", host_old.comm_manager.send_plugin_response)
+        # Replacement host registers before old host finishes teardown.
+        state.register_downlink_sender("swap_plug", host_new.comm_manager.send_plugin_response)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["swap_plug"] = host_new
+        await host_old._shutdown_with_result(timeout=1.0)
+        assert state.get_downlink_sender("swap_plug") == host_new.comm_manager.send_plugin_response
+        with state.acquire_plugin_hosts_read_lock():
+            assert state.plugin_hosts.get("swap_plug") is host_new
+    finally:
+        state.remove_downlink_sender("swap_plug")
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("swap_plug", None)
+        host_old.transport.close()
+        host_new.transport.close()
+
+    # 4. Watchdog event stamped with old host A's instance ID never blames or migrates replacement host B.
+    store.create_pool(pool_id="r12_wd_pool", max_plugins=4)
+    pool_wd = mgr.get_or_create_pool("r12_wd_pool")
+    host_wd_b = SharedPluginHost(
+        "wd_swap_plug", "x:Y", cfg, pool_id="r12_wd_pool", pool_manager=mgr, plugin_version="2.0.0"
+    )
+    pool_wd._tenants["wd_swap_plug"] = host_wd_b
+    wd_migrated: list[tuple[str, str, str | None]] = []
+
+    async def _wd_migrate(pid: str, reason: str, *, host_instance_id: str | None = None) -> None:
+        wd_migrated.append((pid, reason, host_instance_id))
+
+    mgr.set_migration_handler(_wd_migrate)
+    try:
+        pool_wd._handle_watchdog_event(
+            {
+                "type": WATCHDOG_EVENT_TYPE,
+                "kind": "severe_blocking",
+                "plugin_id": "wd_swap_plug",
+                "host_instance_id": "stale-host-A-id",
+                "duration_ms": 2000.0,
+                "p95_lag_ms": 20.0,
+                "catastrophic": True,
+            }
+        )
+        for _ in range(50):
+            if "wd_swap_plug" in store.snapshot().watchdog_demotions:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.03)
+        assert "wd_swap_plug" in store.snapshot().watchdog_demotions
+        assert wd_migrated == [], "watchdog event from host A must never migrate replacement host B"
+    finally:
+        pool_wd._tenants.pop("wd_swap_plug", None)
+        host_wd_b.transport.close()
+
+    # 5a. Queued FREEZE rollback _clear_state is cancelled on timeout (never executes afterward).
+    tiny_ctrl_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="r12-rb")
+    blocker_started = threading.Event()
+    blocker_release = threading.Event()
+    queued_clear_called = {"n": 0}
+
+    def _block_ctrl() -> None:
+        blocker_started.set()
+        blocker_release.wait(timeout=5.0)
+
+    def _queued_clear():
+        queued_clear_called["n"] += 1
+        return SimpleNamespace(is_ok=lambda: True)
+
+    class _FullSender:
+        def put(self, payload, timeout=None):
+            del payload, timeout
+            raise queue.Full("full")
+
+        def put_nowait(self, payload):
+            del payload
+            raise queue.Full("full")
+
+    loop = asyncio.get_running_loop()
+    orig_wait_for = asyncio.wait_for
+
+    async def _fast_wait_for(aw, timeout=None):
+        if timeout == 2.0:
+            return await orig_wait_for(aw, timeout=0.05)
+        return await orig_wait_for(aw, timeout=timeout)
+
+    blocker_fut = loop.run_in_executor(tiny_ctrl_exec, _block_ctrl)
+    try:
+        for _ in range(100):
+            if blocker_started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert blocker_started.is_set()
+        kernel_q = TenantCommandKernel(
+            plugin_id="rb_q_plug",
+            ctx=SimpleNamespace(_image_uploads_blocked=False),
+            instance=SimpleNamespace(_state_persistence=SimpleNamespace(_clear_state=_queued_clear)),
+            logger=MagicMock(),
+            res_sender=_FullSender(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=["x"],
+            persist_mode="off",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _i: (),
+            ui_context_budget_fn=lambda _t: 1.0,
+            await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+            resolve_cancel_run_id_fn=lambda _m: None,
+            resolve_trigger_task_key_fn=lambda _m: "k",
+            persist_state_fn=AsyncMock(return_value=None),
+            run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+            handle_config_update_fn=lambda _m: asyncio.sleep(0),
+            send_response_via_thread=False,
+            control_reply_executor=tiny_ctrl_exec,
+        )
+        with monkeypatch.context() as mp_to:
+            mp_to.setattr("plugin.core.tenant_kernel.asyncio.wait_for", _fast_wait_for)
+            keep_q = await kernel_q.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-q"})
+        assert keep_q is False
+        assert kernel_q.unreported_exit_reason == "freeze_rollback_failed"
+        assert kernel_q.pending_rollback_future is None
+        blocker_release.set()
+        await blocker_fut
+        await asyncio.sleep(0.03)
+        assert queued_clear_called["n"] == 0, "cancelled queued rollback must never run after timeout"
+    finally:
+        blocker_release.set()
+        if not blocker_fut.done():
+            await blocker_fut
+        tiny_ctrl_exec.shutdown(wait=True)
+
+    # 5b. Already-running FREEZE rollback _clear_state is stored on pending_rollback_future
+    #     and drained inside _cleanup_tenant_impl before unload finishes!
+    run_ctrl_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="r12-rb2")
+    rb_running = threading.Event()
+    rb_release = threading.Event()
+    rb_finished = threading.Event()
+
+    def _running_clear():
+        rb_running.set()
+        rb_release.wait(timeout=5.0)
+        rb_finished.set()
+        return SimpleNamespace(is_ok=lambda: True)
+
+    multi_rb = MultiPluginSystemAuditor()
+    rt_rb = _SharedWorkerRuntime(
+        pool_id="r12_rb_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi_rb,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    try:
+        kernel_run = TenantCommandKernel(
+            plugin_id="rb_run_plug",
+            ctx=SimpleNamespace(_image_uploads_blocked=False),
+            instance=SimpleNamespace(_state_persistence=SimpleNamespace(_clear_state=_running_clear)),
+            logger=MagicMock(),
+            res_sender=_FullSender(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=["x"],
+            persist_mode="off",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _i: (),
+            ui_context_budget_fn=lambda _t: 1.0,
+            await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+            resolve_cancel_run_id_fn=lambda _m: None,
+            resolve_trigger_task_key_fn=lambda _m: "k",
+            persist_state_fn=AsyncMock(return_value=None),
+            run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+            handle_config_update_fn=lambda _m: asyncio.sleep(0),
+            send_response_via_thread=False,
+            control_reply_executor=run_ctrl_exec,
+        )
+        with monkeypatch.context() as mp_to2:
+            mp_to2.setattr("plugin.core.tenant_kernel.asyncio.wait_for", _fast_wait_for)
+            keep_run = await kernel_run.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-run"})
+        assert keep_run is False
+        assert rb_running.is_set()
+        assert kernel_run.pending_rollback_future is not None
+        assert not kernel_run.pending_rollback_future.done()
+
+        rb_ctx = MagicMock()
+        rb_ctx._models = None
+        rb_tenant = _SharedPluginTenant(
+            plugin_id="rb_run_plug",
+            service_name="rb_run_plug",
+            entry_point="x:Y",
+            config_path=cfg,
+            logger=MagicMock(),
+            ctx=rb_ctx,
+            instance=MagicMock(),
+            child_transport=MagicMock(),
+            res_sender=MagicMock(),
+            status_sender=MagicMock(),
+            message_sender=MagicMock(),
+            comm_sender=MagicMock(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="off",
+            executor=MagicMock(),
+            pending_rollback_future=kernel_run.pending_rollback_future,
+        )
+        cleanup_task = asyncio.create_task(
+            rt_rb._cleanup_tenant_impl(rb_tenant, run_shutdown_hook=False, timeout=2.0)
+        )
+        await asyncio.sleep(0.05)
+        assert not cleanup_task.done(), "unload must wait for running rollback before finishing"
+        rb_release.set()
+        cleanup_res = await asyncio.wait_for(cleanup_task, timeout=2.0)
+        assert rb_finished.is_set()
+        assert cleanup_res["clean"] is True
+    finally:
+        rb_release.set()
+        run_ctrl_exec.shutdown(wait=True)
+        multi_rb.close()

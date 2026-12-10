@@ -258,6 +258,8 @@ class SharedPluginHost(PluginHostBase):
         self._remote_load_dispatched: bool = False
         self._admission_rolled_back: bool = False
         self._startup_aborted: bool = False
+        self._unreported_exit_handling: bool = False
+        self._unreported_exit_unload_task: asyncio.Task[Any] | None = None
         self._loaded = False
         self._stopped = False
         self._crashed_exitcode: int | None = None
@@ -571,7 +573,11 @@ class SharedPluginHost(PluginHostBase):
                 except Exception:
                     # Best-effort reserved-slot rollback during pre-dispatch failure/cancel.
                     pass
-        state.remove_downlink_sender(self.plugin_id)
+        state.remove_downlink_sender(
+            self.plugin_id,
+            expected_sender=self.comm_manager.send_plugin_response,
+            host_instance_id=self._host_instance_id,
+        )
         self._clear_host_bus_subscriptions()
         try:
             await self.comm_manager.shutdown(timeout=timeout)
@@ -589,6 +595,13 @@ class SharedPluginHost(PluginHostBase):
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
     ) -> dict[str, Any] | None:
         """Unload only this tenant from the shared worker and return the unload report."""
+        in_flight_exit = self._unreported_exit_unload_task
+        if (
+            in_flight_exit is not None
+            and not in_flight_exit.done()
+            and asyncio.current_task() is not in_flight_exit
+        ):
+            return await asyncio.shield(in_flight_exit)
         self.logger.info("Shutting down shared plugin {}", self.plugin_id)
         self._startup_aborted = True
         self.comm_manager.reject_startup_results()
@@ -610,7 +623,14 @@ class SharedPluginHost(PluginHostBase):
             try:
                 await self.comm_manager.shutdown(timeout=timeout)
             finally:
-                state.remove_downlink_sender(self.plugin_id)
+                with state.acquire_plugin_hosts_write_lock():
+                    if state.plugin_hosts.get(self.plugin_id) is self:
+                        state.plugin_hosts.pop(self.plugin_id, None)
+                    state.remove_downlink_sender(
+                        self.plugin_id,
+                        expected_sender=self.comm_manager.send_plugin_response,
+                        host_instance_id=self._host_instance_id,
+                    )
                 self._clear_host_bus_subscriptions()
                 self.transport.close()
         return unload_result
@@ -1382,6 +1402,11 @@ class SharedWorkerPool:
                         self._last_worker_heartbeat = time.monotonic()
                         if isinstance(payload.get("p95_lag_ms"), (int, float)):
                             self._last_lag_p95_ms = float(payload["p95_lag_ms"])
+                        unreported_exits = payload.get("unreported_exits")
+                        if isinstance(unreported_exits, list):
+                            for exit_item in unreported_exits:
+                                if isinstance(exit_item, Mapping):
+                                    self._handle_tenant_exited_event(exit_item)
                 elif msg_type == WATCHDOG_EVENT_TYPE:
                     self._handle_watchdog_event(payload)
                 elif msg_type == TENANT_EXITED_TYPE:
@@ -1439,12 +1464,13 @@ class SharedWorkerPool:
                     )
                     break
 
-    def _spawn_background_task(self, coro: Awaitable[Any], *, name: str) -> None:
+    def _spawn_background_task(self, coro: Awaitable[Any], *, name: str) -> asyncio.Task[Any]:
         # Use a clean Context so background pool tasks never inherit an HTTP
         # request's bounded_operation_wait budget.
         task = asyncio.create_task(coro, name=name, context=contextvars.Context())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     def _schedule_idle_worker_cleanup(self) -> None:
         """Schedule a non-blocking owner-loop check to stop an idle worker if the pool is empty."""
@@ -1498,51 +1524,47 @@ class SharedWorkerPool:
                 return
             if expected_host_id is not None and host._host_instance_id != expected_host_id:
                 return
-            self._tenants.pop(plugin_id, None)
-            no_tenants = not self._tenants and not self._pending_admissions
+            if host._unreported_exit_handling:
+                return
+            host._unreported_exit_handling = True
 
         self.logger.warning(
-            "Shared tenant '{}' exited unexpectedly in pool '{}' ({}); detaching host proxy",
+            "Shared tenant '{}' exited unexpectedly in pool '{}' ({}); revoking liveness and collecting unload report",
             plugin_id,
             self.pool_id,
             reason,
         )
         self.clear_cold_start_deadline(plugin_id, host._worker_gen)
+        # Immediately revoke liveness & access so start/status never report the exited
+        # tenant as alive, while keeping host._loaded and comm_manager/transport open
+        # until host._shutdown_with_result() collects UNLOAD_PLUGIN's cleanliness report
+        # (allowing in-flight shutdown hooks to finish RPC calls like base_dump()).
         host._startup_aborted = True
+        host._stopped = True
         comm_manager = getattr(host, "comm_manager", None)
         if comm_manager is not None:
             reject_startup = getattr(comm_manager, "reject_startup_results", None)
             if callable(reject_startup):
                 reject_startup()
-        host._mark_locally_stopped()
-        removed_from_state = False
-        with state.acquire_plugin_hosts_write_lock():
-            if state.plugin_hosts.get(plugin_id) is host:
-                state.plugin_hosts.pop(plugin_id, None)
-                removed_from_state = True
-        if removed_from_state:
-            state.remove_downlink_sender(plugin_id)
-
-        async def _cleanup_detached_host() -> None:
-            try:
-                if comm_manager is not None:
-                    shutdown_comm = getattr(comm_manager, "shutdown", None)
-                    if callable(shutdown_comm):
-                        await shutdown_comm(timeout=2.0)
-            except Exception:
-                pass
-            finally:
-                transport = getattr(host, "transport", None)
-                close_fn = getattr(transport, "close", None)
-                if callable(close_fn):
-                    try:
-                        close_fn()
-                    except Exception:
-                        pass
+        host._revoke_model_gateway_access()
+        host._revoke_service_access()
 
         try:
             asyncio.get_running_loop()
         except RuntimeError:
+            with self._tenants_lock:
+                if self._tenants.get(plugin_id) is host:
+                    self._tenants.pop(plugin_id, None)
+            host._mark_locally_stopped()
+            with state.acquire_plugin_hosts_write_lock():
+                if state.plugin_hosts.get(plugin_id) is host:
+                    state.plugin_hosts.pop(plugin_id, None)
+                sender = getattr(comm_manager, "send_plugin_response", None)
+                state.remove_downlink_sender(
+                    plugin_id,
+                    expected_sender=sender,
+                    host_instance_id=host._host_instance_id,
+                )
             transport = getattr(host, "transport", None)
             close_fn = getattr(transport, "close", None)
             if callable(close_fn):
@@ -1550,17 +1572,56 @@ class SharedWorkerPool:
                     close_fn()
                 except Exception:
                     pass
-        else:
-            self._spawn_background_task(
-                _cleanup_detached_host(),
-                name=f"shared-tenant-exit-cleanup:{self.pool_id}:{plugin_id}",
-            )
-            if no_tenants:
+            return
+
+        # Hold an active-unload fence synchronously before yielding so any replacement
+        # load_tenant waits until UNLOAD_PLUGIN + unclean worker recycle + teardown complete.
+        self._mark_unload_started()
+
+        async def _collect_unload_and_teardown() -> dict[str, Any] | None:
+            try:
+                return await host._shutdown_with_result(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            except Exception:
+                self.logger.exception(
+                    "Failed to collect unload result for unexpectedly exited tenant '{}' in pool '{}'",
+                    plugin_id,
+                    self.pool_id,
+                )
+                return None
+            finally:
+                host._unreported_exit_unload_task = None
+                self._mark_unload_finished()
                 self._schedule_idle_worker_cleanup()
+
+        host._unreported_exit_unload_task = self._spawn_background_task(
+            _collect_unload_and_teardown(),
+            name=f"shared-tenant-exit-unload:{self.pool_id}:{plugin_id}",
+        )
+
+    def _match_watchdog_host(
+        self,
+        plugin_id: str,
+        event_host_instance_id: str | None,
+    ) -> SharedPluginHost | None:
+        """Resolve the tenant host matching ``event_host_instance_id`` without blaming a replacement."""
+        with self._tenants_lock:
+            cur_tenant = self._tenants.get(plugin_id)
+            unloading_tenant = self._unloading_tenants.get(plugin_id)
+        if event_host_instance_id is not None:
+            if cur_tenant is not None and cur_tenant._host_instance_id == event_host_instance_id:
+                return cur_tenant
+            if (
+                unloading_tenant is not None
+                and unloading_tenant._host_instance_id == event_host_instance_id
+            ):
+                return unloading_tenant
+            return None
+        return cur_tenant or unloading_tenant
 
     def _handle_watchdog_event(self, payload: dict[str, Any]) -> None:
         kind = str(payload.get("kind") or "soft_lag")
         plugin_id = str(payload.get("plugin_id") or "").strip()
+        event_host_instance_id = str(payload.get("host_instance_id") or "").strip() or None
         duration_ms = float(payload.get("duration_ms") or 0.0)
         p95_lag_ms = float(payload.get("p95_lag_ms") or 0.0)
         handler = str(payload.get("handler") or "")
@@ -1589,7 +1650,7 @@ class SharedWorkerPool:
 
         if kind == "sustained_blocking":
             profile = self._profile_for(plugin_id)
-            active_host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
+            active_host = self._match_watchdog_host(plugin_id, event_host_instance_id)
             if active_host is not None:
                 profile.sync_version(
                     active_host.plugin_version,
@@ -1621,7 +1682,7 @@ class SharedWorkerPool:
 
         self._last_worker_heartbeat = time.monotonic()
         profile = self._profile_for(plugin_id)
-        active_host = self._tenants.get(plugin_id) or self._unloading_tenants.get(plugin_id)
+        active_host = self._match_watchdog_host(plugin_id, event_host_instance_id)
         if active_host is not None:
             profile.sync_version(
                 active_host.plugin_version,
@@ -1658,11 +1719,11 @@ class SharedWorkerPool:
                 plugin_id,
                 reason_code="event_loop_blocking_demotion",
                 evidence=evidence,
-                migrate_now=True,
+                migrate_now=active_host is not None,
                 host_instance_id=(
                     getattr(active_host, "_host_instance_id", None)
                     if active_host is not None
-                    else None
+                    else event_host_instance_id
                 ),
             )
 

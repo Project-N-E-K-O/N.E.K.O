@@ -807,15 +807,21 @@ class TenantPolicyStore:
         version: str | None = None,
         package_sha256: str | None = None,
         lock_deadline: Any = _UNSET_DEADLINE,
+        policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> MarketReputationRecord | None:
         """Resolve reputation via registered provider first, then stored snapshot."""
         pid = str(plugin_id or "").strip()
         if not pid:
             return None
-        deadline = _resolve_lock_deadline(lock_deadline)
-        with self._acquire_policy_lock(deadline):
-            provider = self._reputation_provider
-            stored = self._load_policy_locked(lock_deadline=deadline).market_reputations.get(pid)
+        if policy_snapshot is not None:
+            with self._lock:
+                provider = self._reputation_provider
+            stored = policy_snapshot.market_reputations.get(pid)
+        else:
+            deadline = _resolve_lock_deadline(lock_deadline)
+            with self._acquire_policy_lock(deadline):
+                provider = self._reputation_provider
+                stored = self._load_policy_locked(lock_deadline=deadline).market_reputations.get(pid)
         if provider is not None:
             try:
                 live = provider(pid, version, package_sha256)
