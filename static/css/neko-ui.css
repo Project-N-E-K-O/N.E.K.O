@@ -183,6 +183,10 @@
   --nk-primary-ink: #215f97;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按浅底按钮在内容卡、冰晶上的底量到 4.5 以上 */
   --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
+  /* --nk-hover-ink：鼠标移上去时变色的字（行的名字、折叠组的标题、链接行）和跟着它变的小箭头。悬停规则一律写
+     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗这里不设，落回所在那块底上的 --nk-primary-ink
+     （晴空上是 --nk-icon，冰晶和卡片上是 --nk-primary-ink-base）。规矩：悬停以后的字不能比平时更不显眼，
+     docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
   --nk-primary-soft: rgb(64 197 241 / .18);
   --nk-tonal-hover-bg: rgb(64 197 241 / .28);
   --nk-tonal-active-bg: rgb(64 197 241 / .34);
@@ -347,6 +351,9 @@
   --nk-primary-ink: #ffd88a;
   --nk-primary-ink-base: #ffd88a;
   --nk-icon: #c9c4ee;
+  /* 悬停时变色的字（见晴窗那一组的说明）：在哪块底上都是金。晴空里 --nk-primary-ink 被换成了图标色，
+     比夜空上平时的字暗，拿它当悬停的字，名字一悬停反而变暗 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(255 208 116 / .18);
   --nk-tonal-hover-bg: rgb(255 208 116 / .22);
   --nk-tonal-active-bg: rgb(255 208 116 / .26);
@@ -1239,7 +1246,7 @@ body.nk-standalone-page,
   transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
 }
 :root .nk-mutebtn > .nk-icon { width: 18px; height: 18px; }
-:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-mutebtn:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 :root .nk-mutebtn:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
@@ -1360,8 +1367,8 @@ body.nk-standalone-page,
   transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
 }
 .nk-disclosure[data-open="true"] > .nk-disclosure__head > .nk-disclosure__arrow { transform: rotate(180deg); }
-:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-primary-ink); }
-:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-primary-ink); opacity: 1; }
+:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-hover-ink, var(--nk-primary-ink)); opacity: 1; }
 :root .nk-disclosure__head:active { background: var(--nk-primary-soft); }
 :root .nk-disclosure__head:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
 .nk-disclosure__body[hidden] { display: none; }
@@ -1410,7 +1417,7 @@ body.nk-standalone-page,
   content: ""; width: 12px; height: 12px; background: currentColor;
   -webkit-mask: var(--nk-x-mask) center / contain no-repeat; mask: var(--nk-x-mask) center / contain no-repeat;
 }
-:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-keyrec > .nk-keyrec__clear:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-keyrec > .nk-keyrec__clear:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
 /* 键位框、输入框标成有误时，旁边那句说明换成「错在哪」：用警示色。加在说明那个元素上 */

@@ -366,7 +366,7 @@ body.neko-social-hub-standalone {
   transition: color var(--nk-t-base) var(--nk-ease);
 }
 .neko-social-hub-presence-toggle:hover:not(:disabled),
-.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--hub-accent-strong); }
+.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--nk-hover-ink, var(--hub-accent-strong)); }
 
 .neko-social-hub-presence-toggle:disabled { cursor: wait; opacity: .68; }
 .neko-social-hub-presence-label {
