@@ -1057,6 +1057,8 @@ export default function Fake() {}
       'const of = 4; for (let i = of / 2; i < of / 2; i += of / 2) { void i }\n',
       'const of = 4; const o: any = { for: (n: number) => n }; o.for(of / 2);\n',
       'for (let i = 0; i < 1; i++) { void i }\nfor (const m of /[(]/.exec("(") || []) { void m }\n',
+      'type of = number; for (let i = 4 as of / 2; i < 1; i++) { void i }\n',
+      'let x: any; for (x! of /[(]/.exec("(") || []) { void x }\n',
     ]
     for (const prefix of prefixes) {
       const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"

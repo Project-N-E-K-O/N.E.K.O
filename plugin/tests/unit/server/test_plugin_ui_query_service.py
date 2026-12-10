@@ -800,6 +800,11 @@ def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, cla
             "for (let i = 0; i < 1; i++) {}\nfor (const m of /[(]/.exec('(') || []) {}\n",
             id="for-of-regex-after-classic-for",
         ),
+        pytest.param(
+            "type of = number; for (let i = 4 as of / 2; i < 1; i++) {}\n",
+            id="classic-for-initializer-as-of-division",
+        ),
+        pytest.param("let x: any; for (x! of /[(]/.exec('(') || []) {}\n", id="for-of-non-null-target"),
     ],
 )
 def test_surface_source_keeps_import_after_contextual_of(tmp_path, prefix) -> None:

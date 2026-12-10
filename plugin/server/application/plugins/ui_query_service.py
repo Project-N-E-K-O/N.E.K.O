@@ -890,7 +890,7 @@ def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, in_for_header: 
     `for (...)` / `for await (...)` header that has not turned into a classic
     `for (init; test; update)` header (`in_for_header`), and only right after a
     complete assignment target: an identifier (`x`, `o.const`) or a closing
-    `)` / `]` / `}`. Elsewhere (`const of = 4; of / 2`, `x as of / 2`,
+    `)` / `]` / `}`, optionally with a TS non-null `!` (`x!`). Elsewhere (`const of = 4; of / 2`, `x as of / 2`,
     `for (i = of / 2;`, `const of` as a binding name) it is a plain identifier,
     so a following `/` is division, not a regex. The `for` keyword gets its own
     kind so a member call `obj.for(...)` (kind "ident") does not open a loop
@@ -903,7 +903,7 @@ def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, in_for_header: 
     if word in {"const", "let", "var"}:
         return "decl"
     if word == "of":
-        after_target = prev_kind == "ident" or prev_text in {")", "]", "}"}
+        after_target = prev_kind == "ident" or prev_text in {")", "]", "}", "!"}
         return "keyword" if in_for_header and after_target else "ident"
     return "keyword" if word in _HOSTED_EXPR_PREFIX_KEYWORDS else "ident"
 
@@ -911,9 +911,11 @@ def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, in_for_header: 
 _HOSTED_FOR_KEYWORD_KIND = "for"
 
 
-# Stack of open `for (` headers, by paren depth. A header that reaches a `;` at
-# its own depth is a classic for-header and is stored negated: it still closes
-# at that depth, but no longer allows the `of` operator.
+# Stack of open `for (` headers, by paren depth. A header that reaches a `;` or
+# an `=` at its own depth is a classic for-header (`for (init; ...)`) or has an
+# initializer (`for (let i = 4 as of / 2; ...)`); a for...of left-hand side has
+# neither, so the header is stored negated: it still closes at that depth, but
+# no longer allows the `of` operator.
 def _hosted_in_for_header(for_header_depths: list[int], depth: int) -> bool:
     """Whether `depth` is the innermost open for...in/of-capable header's own paren depth."""
     return bool(for_header_depths) and for_header_depths[-1] == depth
@@ -1308,8 +1310,8 @@ def _hosted_skip_balanced_braces(
         if cursor >= len(source):
             break
         char = source[cursor]
-        if char == ";":
-            # A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+        if char in {";", "="}:
+            # A `;` / `=` at a for-header's own depth rules out a for...of header (no `of`).
             _hosted_mark_classic_for_header(for_header_depths, paren_depth)
 
         if (
@@ -1787,8 +1789,8 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
         if index >= len(source):
             break
         char = source[index]
-        if char == ";":
-            # A `;` at a for-header's own depth makes it a classic for-header (no `of`).
+        if char in {";", "="}:
+            # A `;` / `=` at a for-header's own depth rules out a for...of header (no `of`).
             _hosted_mark_classic_for_header(for_header_depths, depth)
 
         if (

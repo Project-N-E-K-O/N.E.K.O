@@ -205,7 +205,7 @@ const EXPORT_DEFAULT_KIND = 'export-default'
 // header that has not turned into a classic `for (init; test; update)` header
 // (`inForHeader`), and only right after a complete assignment target: an
 // identifier (`x`, `o.const`) or a closing `)` / `]` / `}` (`(x)`, `[a]`,
-// `{a}`). Elsewhere (`const of = 4; of / 2`, `x as of / 2`, `for (i = of / 2;`,
+// `{a}`), optionally with a TS non-null `!` (`x!`). Elsewhere (`const of = 4; of / 2`, `x as of / 2`, `for (i = of / 2;`,
 // `const of` as a binding name) it is a plain identifier, so a following `/`
 // is division, not a regex. The `for` keyword gets its own kind so a member
 // call `obj.for(...)` (kind 'ident') does not open a loop header.
@@ -218,6 +218,7 @@ function wordKind(word, prevKind, prevText, inForHeader) {
   if (VAR_DECLARATION_KEYWORDS.has(word)) return 'decl'
   if (word === 'of') {
     const afterTarget = prevKind === 'ident' || prevText === ')' || prevText === ']' || prevText === '}'
+      || prevText === '!'
     return inForHeader && afterTarget ? 'keyword' : 'ident'
   }
   return EXPR_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'ident'
@@ -225,9 +226,11 @@ function wordKind(word, prevKind, prevText, inForHeader) {
 
 const VAR_DECLARATION_KEYWORDS = new Set(['const', 'let', 'var'])
 
-// Stack of open `for (` headers, by paren depth. A header that reaches a `;` at
-// its own depth is a classic for-header and is stored negated: it still closes
-// at that depth, but no longer allows the `of` operator.
+// Stack of open `for (` headers, by paren depth. A header that reaches a `;` or
+// an `=` at its own depth is a classic for-header (`for (init; ...)`) or has an
+// initializer (`for (let i = 4 as of / 2; ...)`); a for...of left-hand side has
+// neither, so the header is stored negated: it still closes at that depth, but
+// no longer allows the `of` operator.
 function isInForHeader(forHeaderDepths, depth) {
   return forHeaderDepths.length > 0 && forHeaderDepths[forHeaderDepths.length - 1] === depth
 }
@@ -686,8 +689,8 @@ function skipBalancedBraces(source, index, options = {}) {
     cursor = skipped.index
     if (cursor >= source.length) break
     const char = source[cursor]
-    // A `;` at a for-header's own depth makes it a classic for-header (no `of`).
-    if (char === ';') markClassicForHeader(forHeaderDepths, parenDepth)
+    // A `;` / `=` at a for-header's own depth rules out a for...of header (no `of`).
+    if (char === ';' || char === '=') markClassicForHeader(forHeaderDepths, parenDepth)
 
     if (
       inTypeAnnotation
@@ -1435,8 +1438,8 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
     index = skipped.index
     if (index >= source.length) break
     const char = source[index]
-    // A `;` at a for-header's own depth makes it a classic for-header (no `of`).
-    if (char === ';') markClassicForHeader(forHeaderDepths, depth)
+    // A `;` / `=` at a for-header's own depth rules out a for...of header (no `of`).
+    if (char === ';' || char === '=') markClassicForHeader(forHeaderDepths, depth)
 
     if (
       inTypeAnnotation
