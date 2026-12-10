@@ -12994,6 +12994,9 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 :root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
   border-radius: var(--nts-shell-radius, var(--nk-r-card));
   border: var(--nk-stroke) solid var(--nts-panel-border-color, var(--nk-line-strong));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not(.is-dragging) {
   box-shadow: var(--nts-shadow, var(--nk-shadow-2));
 }
 
@@ -13283,10 +13286,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   padding: var(--nk-s-3) var(--nk-s-4);
   gap: var(--nk-s-2);
   border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark));
-  border: var(--nk-stroke) solid var(--nk-line);
-  box-shadow:
-    inset 0 0 0 var(--chat-theme-bubble-border-width, 0px) var(--chat-theme-bubble-border, transparent),
-    var(--nk-shadow-1);
+  border: var(--chat-theme-bubble-border-width, var(--nk-stroke)) solid var(--nk-line);
+  box-shadow: var(--nk-shadow-1);
   font-size: var(--nk-fs-md);
   line-height: 1.6;
 }
@@ -13296,7 +13297,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   --chat-theme-bubble-border: var(--nts-ai-bubble-border, var(--nts-glass-rim));
   --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-ai-bubble-text);
-  border-color: var(--nts-ai-bubble-border, var(--nk-line-strong));
+  border-color: var(--nts-ai-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
   background: var(
     --chat-theme-bubble-veil,
     var(--chat-theme-bubble-tint, none),
@@ -13329,7 +13330,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
   --chat-theme-markdown-text: var(--nts-user-bubble-text);
   border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark) var(--nk-r-card));
-  border-color: var(--nts-user-bubble-border, var(--nk-line-strong));
+  border-color: var(--nts-user-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
   background: var(
     --chat-theme-bubble-veil,
     var(--chat-theme-bubble-tint, none),
@@ -15348,6 +15349,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 /* ---------- 8. 窄屏（手机模式）适配 ---------- */
 @media (max-width: 768px) {
+  :root body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    border-radius: var(--nts-shell-radius, var(--nk-r-ctl));
+  }
+
   :root .chat-window.chat-surface-mode-full .window-topbar {
     min-height: 50px;
     padding: var(--nk-s-2) var(--nk-s-3);

@@ -139,15 +139,19 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
       const parentStyle = getComputedStyle(frame.parentElement || frame);
       if (doc.documentElement) {
         if (parentStyle.colorScheme) {
-          doc.documentElement.style.colorScheme = parentStyle.colorScheme;
+          doc.documentElement.style.setProperty('--neko-card-color-scheme', parentStyle.colorScheme);
+        } else {
+          doc.documentElement.style.removeProperty('--neko-card-color-scheme');
         }
         if (parentStyle.fontSize) {
           doc.documentElement.style.setProperty('--neko-card-font-size', parentStyle.fontSize);
         } else {
           doc.documentElement.style.removeProperty('--neko-card-font-size');
         }
-        if (parentStyle.lineHeight) {
-          doc.documentElement.style.setProperty('--neko-card-line-height', parentStyle.lineHeight);
+        const fs = Number.parseFloat(parentStyle.fontSize || '');
+        const lh = Number.parseFloat(parentStyle.lineHeight || '');
+        if (Number.isFinite(fs) && fs > 0 && Number.isFinite(lh) && lh > 0) {
+          doc.documentElement.style.setProperty('--neko-card-line-height', String(Number((lh / fs).toFixed(4))));
         } else {
           doc.documentElement.style.removeProperty('--neko-card-line-height');
         }
@@ -165,7 +169,7 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
         doc.head.querySelector('[data-card-style]')?.remove();
         const style = doc.createElement('style');
         style.dataset.cardStyle = '';
-        style.textContent = 'body{margin:0;padding:12px;overflow-wrap:anywhere;background:transparent;font-size:var(--neko-card-font-size,inherit);line-height:var(--neko-card-line-height,inherit)}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
+        style.textContent = ':root{color-scheme:var(--neko-card-color-scheme,normal)}body{margin:0;padding:12px;overflow-wrap:anywhere;background:transparent;font-size:var(--neko-card-font-size,inherit);line-height:var(--neko-card-line-height,normal)}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
         doc.head.appendChild(style);
         renderedCss = card.css;
       }

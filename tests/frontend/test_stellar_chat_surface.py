@@ -785,11 +785,33 @@ def test_full_chat_surface_three_palettes_typography_and_interactions(page: Page
     assert dark_colors["askBg"] != light_colors["askBg"]
     assert dark_colors["htmlColor"] != light_colors["htmlColor"]
     assert dark_colors["headerBtnImgFilter"] == "none"
-    # Also verify HTML card iframe colorScheme matches dark mode (preventing opaque white backing).
-    iframe_scheme = page.evaluate(
-        "() => document.querySelector('.message-block-html-card iframe')?.contentDocument?.documentElement?.style?.colorScheme || ''"
+    # Also verify HTML card iframe colorScheme matches dark mode via CSS variable (not inline style),
+    # and line-height is synced as a unitless ratio so larger headings never overlap when wrapping.
+    iframe_metrics = page.evaluate(
+        """() => {
+            const frame = document.querySelector('.message-block-html-card iframe');
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            if (!doc || !win) return null;
+            const probe = doc.createElement('h1');
+            probe.style.fontSize = '28px';
+            probe.textContent = 'Heading Probe';
+            doc.body.appendChild(probe);
+            const headingLh = Number.parseFloat(win.getComputedStyle(probe).lineHeight);
+            probe.remove();
+            return {
+                computedScheme: win.getComputedStyle(doc.documentElement).colorScheme,
+                inlineScheme: doc.documentElement.style.colorScheme,
+                cssVarLineHeight: doc.documentElement.style.getPropertyValue('--neko-card-line-height').trim(),
+                headingLh,
+            };
+        }"""
     )
-    assert iframe_scheme == "dark"
+    assert iframe_metrics is not None
+    assert iframe_metrics["computedScheme"] == "dark"
+    assert iframe_metrics["inlineScheme"] == ""
+    assert not iframe_metrics["cssVarLineHeight"].endswith("px")
+    assert iframe_metrics["headingLh"] >= 40.0
 
     if capture_dir:
         out = Path(capture_dir)
