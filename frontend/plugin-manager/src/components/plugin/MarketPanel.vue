@@ -1011,12 +1011,18 @@ async function resumeStoredTask(): Promise<void> {
   }
 }
 
+/** Set when this page goes: what it was still reading no longer touches what the next one shows. */
+let disposed = false
+
 async function initialize() {
-  marketAvailable.value = await isMarketAvailable()
+  const available = await isMarketAvailable()
+  if (disposed) return
+  marketAvailable.value = available
   // The head's search, channel and account follow this answer (marketView).
-  marketView.available = marketAvailable.value
-  if (marketAvailable.value) void loadMarketWebUrl()
+  marketView.available = available
+  if (available) void loadMarketWebUrl()
   await ensureBridgeToken()
+  if (disposed) return
   if (marketAvailable.value) {
     void refreshFeedbackBadges()
     await loadPlugins()
@@ -1037,6 +1043,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   badgesMounted = false
   releaseMarketView()
   // 让在途 loadPlugins 的 mySeq 全部失效

@@ -125,8 +125,10 @@ describe('a market plugin’s drawer', () => {
     const panel = drawer.container.querySelector('[data-section]')!
     expect(panel.getAttribute('data-section')).toBe('versions')
     expect(panel.querySelectorAll('.market-plugin-detail__version')).toHaveLength(1)
-    // Dates follow the app's language, whatever the browser's is.
-    expect(panel.querySelector('.market-plugin-detail__version time')?.textContent).toBe('2026年1月1日')
+    // Dates follow the app's language, whatever the browser's is (the day itself is the local one).
+    const shown = panel.querySelector('.market-plugin-detail__version time')?.textContent
+    expect(shown).toBe(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(new Date('2026-01-01T00:00:00Z')))
+    expect(shown).toMatch(/^\d{4}年\d{1,2}月\d{1,2}日$/)
     expect(drawer.container.textContent).not.toContain('Hello readme')
     drawer.unmount()
   })

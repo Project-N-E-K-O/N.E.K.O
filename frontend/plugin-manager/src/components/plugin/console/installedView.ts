@@ -38,16 +38,25 @@ export const installedView = reactive({
  * busy mark goes too, or importing would stay refused until the window is reloaded.
  */
 let pages = 0
+/** Which refresh may still write its outcome (the latest one, while a page is there to show it). */
+let refreshSequence = 0
 
 /** The Installed page came on screen (a quick switch can mount it before the last one faded out). */
 export function claimInstalledView() {
   pages += 1
 }
 
-/** The Installed page left: the shared state is cleared when the last one goes. */
+/**
+ * The Installed page left: the shared state is cleared when the last one goes, and a refresh still
+ * under way no longer gets to say how it went (a late failure would show on the next visit while it
+ * loads). Each refresh still counts itself out of `pending` when it ends.
+ */
 export function releaseInstalledView() {
   pages = Math.max(0, pages - 1)
-  if (pages === 0) resetInstalledView()
+  if (pages === 0) {
+    refreshSequence += 1
+    resetInstalledView()
+  }
 }
 
 export function resetInstalledView() {
@@ -63,7 +72,6 @@ export function resetInstalledView() {
 type Translate = (key: string, values?: Record<string, unknown>) => string
 export type RefreshMode = 'full' | 'after-change' | 'initial-open'
 
-let refreshSequence = 0
 
 /** Reads the list again. `full` also asks the server to look for new plugins on disk. */
 export async function refreshInstalled(mode: RefreshMode, t: Translate): Promise<void> {

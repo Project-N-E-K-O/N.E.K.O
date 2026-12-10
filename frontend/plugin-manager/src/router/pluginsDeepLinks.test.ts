@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import router, { packagesRedirect } from '@/router'
 import { placeOf } from '@/components/layout/consoleNav'
 
@@ -10,6 +10,16 @@ import { placeOf } from '@/components/layout/consoleNav'
  */
 
 const named = (path: string) => router.resolve(path).name
+
+// Navigating for real loads the pages on the way: empty ones here, so only the router's own guards
+// run (the real pages took seconds to load under a full run).
+vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/PluginList.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/views/PackageManager.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/i18n')>()),
+  ensurePluginConsentMessages: async () => undefined,
+}))
 
 describe('addresses into the plugins and the pages around them', () => {
   it.each([

@@ -4,7 +4,8 @@ import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref
 import { createPinia, setActivePinia } from 'pinia'
 import MarketPanel from './MarketPanel.vue'
 import { fetchBridge } from '@/api/marketBridge'
-import { fetchMarketCatalog } from '@/api/market'
+import { fetchMarketCatalog, isMarketAvailable } from '@/api/market'
+import { marketView } from '@/components/plugin/console/marketView'
 
 const pluginState = reactive({
   registryRevision: 0,
@@ -283,6 +284,23 @@ describe('market pagination', () => {
     await flush()
     expect(ui.cardCount()).toBe(0)
     expect(ui.emptyDescription()).toBe('market.empty.loadFailed')
+  })
+})
+
+describe('the market head', () => {
+  it('is not changed by a page that left before it heard whether the market is set up', async () => {
+    let answerFirst = (_available: boolean) => {}
+    vi.mocked(isMarketAvailable).mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve }))
+    mount()
+    await flush()
+    cleanup()
+    mount()
+    await flush()
+    expect(marketView.available).toBe(true)
+    answerFirst(false)
+    await flush()
+    expect(marketView.available).toBe(true)
+    expect(installTask.reserve).toHaveBeenCalledTimes(0)
   })
 })
 
