@@ -71,7 +71,7 @@ function subscribeCardTheme(listener: () => void) {
   themeListeners.add(listener);
   if (!themeObserver) {
     const root = document.documentElement;
-    const signature = () => `${root.getAttribute('data-theme')}|${root.classList.contains('theme-transitioning')}`;
+    const signature = () => `${root.getAttribute('data-theme')}|${root.getAttribute('data-nk-palette')}|${root.classList.contains('theme-transitioning')}`;
     let previous = signature();
     themeObserver = new MutationObserver(() => {
       const next = signature();
@@ -83,7 +83,7 @@ function subscribeCardTheme(listener: () => void) {
         themeListeners.forEach(sync => sync());
       });
     });
-    themeObserver.observe(root, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+    themeObserver.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-nk-palette', 'class'] });
   }
   return () => {
     themeListeners.delete(listener);
@@ -137,8 +137,14 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
     const syncAppearance = () => {
       if (!doc?.body || disposed) return;
       const parentStyle = getComputedStyle(frame.parentElement || frame);
+      if (doc.documentElement && parentStyle.colorScheme) {
+        doc.documentElement.style.colorScheme = parentStyle.colorScheme;
+      }
       doc.body.style.color = parentStyle.color;
       doc.body.style.fontFamily = parentStyle.fontFamily;
+      if (parentStyle.fontSize) doc.body.style.fontSize = parentStyle.fontSize;
+      if (parentStyle.lineHeight) doc.body.style.lineHeight = parentStyle.lineHeight;
+      doc.body.style.background = 'transparent';
     };
     // i18n updates the parent lang before dispatching localechange on window.
     const syncLanguage = () => {
@@ -150,7 +156,7 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
         doc.head.querySelector('[data-card-style]')?.remove();
         const style = doc.createElement('style');
         style.dataset.cardStyle = '';
-        style.textContent = 'body{margin:0;padding:12px;overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
+        style.textContent = 'body{margin:0;padding:12px;overflow-wrap:anywhere;background:transparent}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
         doc.head.appendChild(style);
         renderedCss = card.css;
       }

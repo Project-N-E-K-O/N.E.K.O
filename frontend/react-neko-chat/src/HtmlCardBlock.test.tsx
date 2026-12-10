@@ -28,7 +28,9 @@ describe('HTML card buttons', () => {
     const observe = vi.spyOn(MutationObserver.prototype, 'observe');
     const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
     const appearance = vi.fn(() => ({
-      color: root.getAttribute('data-theme') === 'dark' ? 'rgb(230, 230, 230)' : 'rgb(30, 30, 30)',
+      color: root.getAttribute('data-nk-palette') === 'blackgold'
+        ? 'rgb(243, 238, 228)'
+        : root.getAttribute('data-theme') === 'dark' ? 'rgb(230, 230, 230)' : 'rgb(30, 30, 30)',
       fontFamily: 'sans-serif',
     }));
     vi.stubGlobal('getComputedStyle', appearance);
@@ -51,7 +53,7 @@ describe('HTML card buttons', () => {
       const reads = appearance.mock.calls.length;
       const observations = observe.mock.calls.filter(([node]) => node === root);
       expect(observations).toHaveLength(1);
-      expect(observations[0][1]).toEqual({ attributes: true, attributeFilter: ['data-theme', 'class'] });
+      expect(observations[0][1]).toEqual({ attributes: true, attributeFilter: ['data-theme', 'data-nk-palette', 'class'] });
 
       await act(async () => {
         root.setAttribute('data-theme', 'dark');
@@ -82,6 +84,12 @@ describe('HTML card buttons', () => {
       });
       expect(appearance).toHaveBeenCalledTimes(afterTheme + 2); // Read the final transition color.
       await act(async () => {
+        root.setAttribute('data-nk-palette', 'blackgold');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      });
+      docs.forEach(doc => expect(doc.body.style.color).toBe('rgb(243, 238, 228)'));
+      await act(async () => {
+        root.removeAttribute('data-nk-palette');
         root.removeAttribute('data-theme');
         root.classList.remove('dark');
         await new Promise(resolve => setTimeout(resolve, 30));
@@ -98,6 +106,7 @@ describe('HTML card buttons', () => {
     } finally {
       unmount();
       root.removeAttribute('data-theme');
+      root.removeAttribute('data-nk-palette');
       root.classList.remove('dark', 'theme-transitioning', 'unrelated-layout-class');
       observe.mockRestore();
       disconnect.mockRestore();
