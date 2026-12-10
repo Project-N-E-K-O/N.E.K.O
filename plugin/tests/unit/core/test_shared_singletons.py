@@ -8239,6 +8239,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         orig_pause_release(item)
 
     pause_loop = asyncio.new_event_loop()
+    t_close1: threading.Thread | None = None
     try:
         pause_fut = pause_loop.create_future()
         pause_frame = b"y" * 64
@@ -8285,8 +8286,14 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             assert zmq_tr_mod._downlink_global_items == pause_g_items
     finally:
         pause_release.set()
-        tr_pause.close()
-        pause_loop.close()
+        if t_close1 is not None and t_close1.is_alive():
+            await asyncio.to_thread(t_close1.join, 2.0)
+        try:
+            tr_pause.close()
+        finally:
+            if t_close1 is None or not t_close1.is_alive():
+                pause_loop.close()
+        assert t_close1 is None or not t_close1.is_alive()
 
     # 10f. Review 6288684884 (4879564132): when a dead worker's roommates are detached in
     #      _ensure_worker_started_locked() and closing the old _control_transport fails,
