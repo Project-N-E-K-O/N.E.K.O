@@ -17,567 +17,604 @@
     </script>
     <!-- i18next 加载器（统一处理 CDN 加载和初始化） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
-    <script src="/static/common_dialogs.js"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/js/model_manager/named-window-registration.js?v={{ static_asset_version | default('0') }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/model_manager.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
     <link rel="stylesheet" href="/static/libs/driver.min.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/tutorial-styles.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/model-profiler.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" href="/static/css/model-profiler.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
+    <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 
-<body class="model-manager-page">
+<body class="nk nk-standalone-page model-manager-page">
 
-
-    <div id="sidebar">
-        <div id="sidebar-controls" class="sidebar-controls">
-        <div class="control-group">
-            <button id="backToMainBtn" class="btn btn-primary" data-i18n-title="live2d.backToMain">
-                <img src="/static/icons/back_to_main_button.png?v=1" data-i18n-alt="live2d.backToMain" class="back-icon" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
+    <!-- 顶栏：晴空 / 夜空独立页头 + 状态摘要 + 窗口控制 -->
+    <header class="nk-page-header page-title-bar mm-page-header">
+        <div class="mm-header-lead">
+            <h2 class="nk-page-header__title" data-i18n="live2d.manager">模型管理器</h2>
+            <div id="status" class="mm-status-pill" role="status" aria-live="polite">
+                <span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span>
+                <img src="/static/icons/reminder_icon.png?v=1" data-i18n-alt="common.alert" class="reminder-icon" alt="">
+                <span id="status-text" data-i18n="status.initializing">正在初始化...</span>
+            </div>
+        </div>
+        <div class="neko-window-actions mm-header-actions">
+            <button id="backToMainBtn" class="nk-btn nk-btn--ghost nk-btn--sm mm-back-btn" type="button" data-i18n-title="live2d.backToMain">
+                <img src="/static/icons/back_to_main_button.png?v=1" data-i18n-alt="live2d.backToMain" class="back-icon" draggable="false" alt="">
                 <span class="round-stroke-text" id="back-text" data-i18n="live2d.backToMain" data-text="Back to Main">返回主页</span>
-                <img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false" style="height: 70px; width: auto; max-width: 60px; image-rendering: crisp-edges; margin-left: auto; flex-shrink: 0; object-fit: contain; display: inline-block;">
+                <img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false">
             </button>
-        </div>
-
-        <div class="control-group">
-            <input type="file" id="model-upload" webkitdirectory directory multiple style="display: none;">
-            <input type="file" id="pngtuber-model-upload" webkitdirectory directory multiple style="display: none;">
-            <input type="file" id="pngtuber-package-upload" accept=".pngRemix,.pngremix,.save" style="display: none;">
-            <input type="file" id="vrm-file-upload" accept=".vrm,.zip" style="display: none;">
-            <input type="file" id="mmd-file-upload" accept=".pmx,.pmd,.zip" style="display: none;">
-            <input type="file" id="mmd-animation-file-upload" accept=".vmd" style="display: none;">
-            <input type="file" id="motion-file-upload" accept=".motion3.json" style="display: none;">
-            <input type="file" id="expression-file-upload" accept=".exp3.json" style="display: none;">
-            <input type="file" id="vrm-animation-file-upload" accept=".vrma" style="display: none;">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <button id="upload-btn" class="btn btn-primary" data-i18n-title="live2d.importModel">
-                    <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.importModel" class="import-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="upload-text" data-i18n="live2d.importModel" data-text="Import Model:">导入模型</span>
+            <div class="neko-window-controls">
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+                    <span class="neko-window-pin-icon" aria-hidden="true"></span>
                 </button>
-                <button id="delete-model-btn" class="btn btn-danger" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
-                    <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.deleteModel">
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
+                    <span class="neko-window-minimize-icon"></span>
                 </button>
-            </div>
-            <div id="upload-status" style="font-size:12px; color:#666; margin-top:4px;"></div>
-        </div>
-
-        {% if model_workshop_enabled | default(false) %}
-        <!-- Reuse the existing import artwork; the original local import stays separate. -->
-        <section id="model-workshop-panel" class="control-group model-workshop-panel">
-            <button id="model-workshop-btn" class="btn btn-primary" data-workshop="start" type="button" data-i18n-title="modelWorkshop.title">
-                <img src="/static/icons/import_model_button_icon.png?v=1" class="import-icon" alt="" aria-hidden="true" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                <span class="round-stroke-text" data-i18n="modelWorkshop.title" data-text=""></span>
-            </button>
-        </section>
-        {% endif %}
-
-        <div class="control-group">
-            <div id="model-type-select-wrapper" style="position: relative;">
-                <button id="model-type-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.modelType">
-                    <img src="/static/icons/model_type_icon.png?v=1" data-i18n-alt="live2d.modelType" class="model-type-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="model-type-text" data-text="Live2D">Live2D</span>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
+                    <span class="neko-window-maximize-icon"></span>
                 </button>
-                <select id="model-type-select" class="control-select" style="display: none;">
-                    <option value="live2d">Live2D</option>
-                    <option value="live3d" data-i18n="live2d.modelType3d">3D Model</option>
-                    <option value="pngtuber">PNGTuber</option>
-                </select>
-                <div id="model-type-dropdown" class="model-type-dropdown" style="display: none;">
-                    <div class="dropdown-item" data-value="live2d"><span class="dropdown-item-text" data-text="Live2D">Live2D</span></div>
-                    <div class="dropdown-item" data-value="live3d"><span class="dropdown-item-text" data-text="3D Model">3D Model</span></div>
-                    <div class="dropdown-item" data-value="pngtuber"><span class="dropdown-item-text" data-text="PNGTuber">PNGTuber</span></div>
-                </div>
+                <button type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
             </div>
         </div>
+    </header>
 
-        <div class="control-group" id="live2d-model-group">
-            <div id="pngtuber-model-picker" class="pngtuber-model-picker">
-            <div id="live2d-model-select-wrapper" style="position: relative;">
-                <button id="live2d-model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.selectModel">
-                    <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectModel" class="live2d-model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="live2d-model-select-text" data-text="选择模型">选择模型</span>
-                </button>
-                <select id="model-select" class="control-select" style="display: none;">
-                    <option data-i18n="common.loading">加载中...</option>
-                </select>
-                <div id="live2d-model-dropdown" class="live2d-model-dropdown" style="display: none;">
-                    <!-- 下拉菜单项将动态生成 -->
-                </div>
-            </div>
-                <button id="pngtuber-resource-action" class="btn" type="button" hidden aria-label="下载模型" data-i18n-aria="live2d.pngtuberDownload.download">
-                    <img src="/static/icons/pngtuber_download_button.svg?v=2" alt="" aria-hidden="true">
-                </button>
-            </div>
-            <p id="pngtuber-resource-status" role="status" hidden></p>
-            <div id="pngtuber-optional-models" hidden aria-hidden="true"></div>
-        </div>
+    <!-- 左侧浮动玻璃工作台：单块整面卡片 + 细线分区，避免碎盒套娃与胶囊堆砌 -->
+    <aside id="sidebar" class="mm-sidebar">
+        <!-- 隐藏文件选择器集合 -->
+        <input type="file" id="model-upload" webkitdirectory directory multiple hidden>
+        <input type="file" id="pngtuber-model-upload" webkitdirectory directory multiple hidden>
+        <input type="file" id="pngtuber-package-upload" accept=".pngRemix,.pngremix,.save" hidden>
+        <input type="file" id="vrm-file-upload" accept=".vrm,.zip" hidden>
+        <input type="file" id="mmd-file-upload" accept=".pmx,.pmd,.zip" hidden>
+        <input type="file" id="mmd-animation-file-upload" accept=".vmd" hidden>
+        <input type="file" id="motion-file-upload" accept=".motion3.json" hidden>
+        <input type="file" id="expression-file-upload" accept=".exp3.json" hidden>
+        <input type="file" id="vrm-animation-file-upload" accept=".vrma" hidden>
 
-        <div class="control-group" id="vrm-model-group" style="display:none;">
-            <div id="vrm-model-select-wrapper" style="position: relative;">
-                <button id="vrm-model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.selectVRMModel">
-                    <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectVRMModel" class="vrm-model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="vrm-model-select-text" data-text="Select VRM Model:">选择模型</span>
-                </button>
-                <select id="vrm-model-select" class="control-select" style="display: none;">
-                    <option data-i18n="common.loading">加载中...</option>
-                </select>
-                <div id="vrm-model-dropdown" class="vrm-model-dropdown" style="display: none;">
-                    <!-- 下拉菜单项将动态生成 -->
-                </div>
+        <!-- 顶置分类切换（直切 Live2D / 3D模型 / PNGTuber，无多余冗余标题） -->
+        <div class="mm-workbench-head">
+            <div class="nk-seg mm-type-seg" id="model-type-seg" role="tablist" data-i18n-aria="live2d.modelType" aria-label="模型类型">
+                <button type="button" class="mm-type-seg-btn active" data-model-type-tab="live2d" role="tab" aria-selected="true" tabindex="0">Live2D</button>
+                <button type="button" class="mm-type-seg-btn" data-model-type-tab="live3d" role="tab" aria-selected="false" tabindex="-1" data-i18n="live2d.modelType3d">3D模型</button>
+                <button type="button" class="mm-type-seg-btn" data-model-type-tab="pngtuber" role="tab" aria-selected="false" tabindex="-1">PNGTuber</button>
             </div>
-        </div>
 
-        <!-- MMD模型选择 (Live3D模式) -->
-        <div class="control-group" id="mmd-model-group" style="display:none;">
-            <div style="display: flex; gap: 0; align-items: center;">
-            <div id="mmd-model-select-wrapper" style="position: relative;">
-                <button id="mmd-model-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.mmdModel.selectModel">
-                    <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.mmdModel.selectModel" class="mmd-model-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="mmd-model-select-text" data-i18n="live2d.mmdModel.selectModel" data-text="选择MMD模型">选择MMD模型</span>
-                </button>
-                <select id="mmd-model-select" class="control-select" style="display: none;">
-                    <option data-i18n="common.loading">加载中...</option>
-                </select>
-                <div id="mmd-model-dropdown" class="mmd-model-dropdown" style="display: none;">
-                    <!-- 下拉菜单项将动态生成 -->
-                </div>
-            </div>
-            <button id="delete-mmd-model-btn" class="btn btn-danger" data-i18n-title="live2d.mmdModel.deleteModel" data-i18n-aria="live2d.mmdModel.deleteModel">
-                <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdModel.deleteModel">
-            </button>
-            </div>
-        </div>
-
-        <!-- MMD动画选择 (Live3D模式) -->
-        <div class="control-group" id="mmd-animation-group" style="display:none;">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <div id="mmd-animation-select-wrapper" style="position: relative;">
-                    <button id="mmd-animation-select-btn" class="btn btn-primary" type="button" data-i18n-title="live2d.mmdAnimation.selectAnimation">
-                        <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.selectAnimation" class="mmd-animation-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                        <span class="round-stroke-text" id="mmd-animation-select-text" data-i18n="live2d.mmdAnimation.selectAnimation" data-text="选择VMD动画">选择VMD动画</span>
+            <!-- 兼容桥接：保留原下拉控件钩子给既有脚本与 DropdownManager -->
+            <div class="control-group mm-legacy-type-bridge">
+                <div id="model-type-select-wrapper" class="mm-select-wrapper">
+                    <button id="model-type-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.modelType" tabindex="-1">
+                        <img src="/static/icons/model_type_icon.png?v=1" data-i18n-alt="live2d.modelType" class="model-type-icon" alt="">
+                        <span class="round-stroke-text" id="model-type-text" data-text="Live2D">Live2D</span>
                     </button>
-                    <select id="mmd-animation-select" class="control-select" style="display: none;">
-                        <option value="" data-i18n="live2d.mmdAnimation.noAnimation">无动画</option>
+                    <select id="model-type-select" class="control-select" style="display: none;">
+                        <option value="live2d">Live2D</option>
+                        <option value="live3d" data-i18n="live2d.modelType3d">3D Model</option>
+                        <option value="pngtuber">PNGTuber</option>
                     </select>
-                    <div id="mmd-animation-dropdown" class="mmd-animation-dropdown" style="display: none;">
-                        <!-- 下拉菜单项将动态生成 -->
+                    <div id="model-type-dropdown" class="model-type-dropdown mm-dropdown" style="display: none;">
+                        <div class="dropdown-item" data-value="live2d"><span class="dropdown-item-text" data-text="Live2D">Live2D</span></div>
+                        <div class="dropdown-item" data-value="live3d"><span class="dropdown-item-text" data-text="3D Model">3D Model</span></div>
+                        <div class="dropdown-item" data-value="pngtuber"><span class="dropdown-item-text" data-text="PNGTuber">PNGTuber</span></div>
                     </div>
                 </div>
-                <button id="play-mmd-animation-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.mmdAnimation.play" data-i18n-aria="live2d.mmdAnimation.play">
-                    <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.play" class="mmd-animation-play-icon" style="height: 40px; width: auto; image-rendering: crisp-edges;">
-                </button>
             </div>
         </div>
 
-        <!-- MMD动画上传/删除按钮 (Live3D模式) -->
-        <div class="control-group" id="mmd-animation-actions-group" style="display:none;">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <button id="upload-mmd-animation-btn" type="button" data-i18n-title="live2d.mmdAnimation.uploadAnimation">
-                    <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.uploadAnimation" class="upload-mmd-animation-icon">
-                    <span class="round-stroke-text" id="upload-mmd-animation-text" data-i18n="live2d.mmdAnimation.uploadAnimation" data-text="导入VMD动画">导入VMD动画</span>
-                </button>
-                <button id="delete-mmd-animation-btn" data-i18n-title="live2d.mmdAnimation.deleteAnimation" data-i18n-aria="live2d.mmdAnimation.deleteAnimation">
-                    <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdAnimation.deleteAnimation">
-                </button>
-            </div>
-        </div>
+        <div id="sidebar-controls" class="sidebar-controls">
 
-        <!-- VRM动作预览 -->
-        <div class="control-group" id="vrm-animation-group" style="display:none;">
-            <div class="action-group">
-                <div id="vrm-animation-select-wrapper" style="position: relative; display: flex; flex: 1;">
-                    <button id="vrm-animation-select-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.vrmAnimation.selectAnimation">
-                        <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.vrmAnimation.selectAnimation" class="vrm-animation-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                        <span class="round-stroke-text" id="vrm-animation-select-text" data-i18n="live2d.noMotion" data-text="No Motion">无动作</span>
+            <!-- 分区 1：当前模型与资源库（首屏主角；危险删除退至区头行尾，导入与工坊全宽对称） -->
+            <section class="mm-section mm-section--model" aria-labelledby="mm-card-model-heading">
+                <div class="mm-section-head">
+                    <span id="mm-card-model-heading" class="mm-section-title" data-i18n="live2d.selectModel">选择模型</span>
+                    <button id="delete-model-btn" class="nk-btn nk-btn--danger mm-header-danger-btn mm-delete-btn" type="button" data-i18n-title="live2d.deleteModel" data-i18n-aria="live2d.deleteModel">
+                        <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.deleteModel" alt="">
                     </button>
-                    <select id="vrm-animation-select" class="control-select" style="display: none;" disabled>
-                        <option value="_no_motion_" data-i18n="live2d.noMotion">无动作</option>
-                    </select>
-                    <div id="vrm-animation-dropdown" class="vrm-animation-dropdown" style="display: none;">
-                        <!-- 下拉菜单项将动态生成 -->
-                    </div>
                 </div>
-                <button id="play-vrm-animation-btn" class="btn btn-primary" type="button" disabled style="flex-shrink: 0;" data-i18n-title="common.play" data-i18n-aria="common.play">
-                    <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-animation-play-icon" style="height: 40px; width: auto; image-rendering: crisp-edges;">
-                </button>
-            </div>
-        </div>
-        <div class="control-group" id="vrm-expression-group" style="display:none;">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <div id="vrm-expression-select-wrapper" style="position: relative; display: flex; flex: 1;">
-                    <button id="vrm-expression-select-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.vrmExpression.selectExpression">
-                        <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.vrmExpression.selectExpression" class="vrm-expression-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                        <span class="round-stroke-text" id="vrm-expression-select-text" data-i18n="live2d.noExpression" data-text="No Expression">无表情</span>
-                    </button>
-                    <select id="vrm-expression-select" class="control-select" style="display: none;" disabled>
-                        <option value="_no_expression_" data-i18n="live2d.noExpression">无表情</option>
-                    </select>
-                    <div id="vrm-expression-dropdown" class="vrm-expression-dropdown" style="display: none;">
-                        <!-- 下拉菜单项将动态生成 -->
-                    </div>
-                </div>
-                <button id="trigger-vrm-expression-btn" class="btn btn-primary" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                    <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-expression-play-icon">
-                </button>
-            </div>
-        </div>
 
-
-        <div class="control-group">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <div id="motion-select-wrapper" style="position: relative;">
-                    <button id="motion-select-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.selectMotion">
-                        <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.selectMotion" class="motion-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                        <span class="round-stroke-text" id="motion-select-text" data-i18n="live2d.selectMotion" data-text="Select Motion">选择动作</span>
-                    </button>
-                    <select id="motion-select" class="control-select" style="display: none;" disabled>
-                        <option value="" data-placeholder="true" data-i18n="live2d.pleaseLoadModel">请先加载模型</option>
-                    </select>
-                    <div id="motion-dropdown" class="motion-dropdown" style="display: none;">
-                        <!-- 下拉菜单项将动态生成 -->
-                    </div>
-                </div>
-                <button id="play-motion-btn" class="btn btn-primary" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                    <img src="/static/icons/motion_play_icon.png?v=3" data-i18n-alt="common.play" class="motion-play-icon">
-                </button>
-            </div>
-        </div>
-
-        <div class="control-group">
-            <div style="display: flex; gap: 0; align-items: center;">
-                <div id="expression-select-wrapper" style="position: relative; display: flex; flex: 1;">
-                    <button id="expression-select-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.selectExpression">
-                        <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.selectExpression" class="expression-select-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                        <span class="round-stroke-text" id="expression-select-text" data-i18n="live2d.selectExpression" data-text="Select Expression">选择表情</span>
-                    </button>
-                    <select id="expression-select" class="control-select" style="display: none;" disabled>
-                        <option value="" data-placeholder="true" data-i18n="live2d.pleaseLoadModel">请先加载模型</option>
-                    </select>
-                    <div id="expression-dropdown" class="expression-dropdown" style="display: none;">
-                        <!-- 下拉菜单项将动态生成 -->
-                    </div>
-                </div>
-                <button id="play-expression-btn" class="btn btn-primary" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
-                    <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="expression-play-icon">
-                </button>
-            </div>
-        </div>
-
-        <div class="control-group" id="pngtuber-preview-group" style="display: none; flex-direction: column; align-items: stretch; gap: 10px;">
-            <div id="pngtuber-basic-preview-section" style="display: flex; flex-direction: column; gap: 6px;">
-                <button id="pngtuber-talk-preview-btn" class="btn btn-primary" type="button" aria-label="测试说话" data-i18n-title="live2d.pngtuberTalkPreview" data-i18n-aria="live2d.pngtuberTalkPreview">
-                    <span class="round-stroke-text round-stroke-text-center" data-i18n="live2d.pngtuberTalkPreview" data-text="测试说话">测试说话</span>
-                </button>
-            </div>
-            <div id="pngtuber-state-preview-section" style="display: none; flex-direction: column; gap: 6px;">
-                <div id="pngtuber-state-preview-list" style="position: relative;">
-                    <button id="pngtuber-state-preview-select-btn" class="btn btn-primary" type="button" aria-label="状态预览" data-i18n-title="live2d.pngtuberStatePreview" data-i18n-aria="live2d.pngtuberStatePreview">
-                        <span class="round-stroke-text" id="pngtuber-state-preview-select-text" data-i18n="live2d.pngtuberStatePreview" data-text="状态预览">状态预览</span>
-                    </button>
-                    <select id="pngtuber-state-preview-select" class="control-select" style="display: none;">
-                        <option value="" data-i18n="live2d.pngtuberStatePreview">状态预览</option>
-                    </select>
-                    <div id="pngtuber-state-preview-dropdown" class="pngtuber-state-preview-dropdown" style="display: none;"></div>
-                </div>
-            </div>
-        </div>
-
-        <div class="control-group" id="persistent-expression-group">
-            <div id="persistent-expression-select-wrapper" style="position: relative;">
-                <button id="persistent-expression-select-btn" class="btn btn-primary" type="button" disabled data-i18n-title="live2d.selectPersistentExpression">
-                    <img src="/static/icons/persistent_expression_icon.png?v=1" data-i18n-alt="live2d.selectPersistentExpression" class="persistent-expression-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                    <span class="round-stroke-text" id="persistent-expression-text" data-i18n="live2d.selectPersistentExpression" data-text="Select Persistent Expression">常驻表情</span>
-                </button>
-                <select id="persistent-expression-select" class="control-select" style="display: none;" disabled>
-                    <option value="" data-i18n="live2d.selectPersistentExpression">选择常驻表情</option>
-                </select>
-                <div id="persistent-expression-dropdown" class="persistent-expression-dropdown" style="display: none;">
-                    <!-- 下拉菜单项将动态生成 -->
-                </div>
-            </div>
-            <p class="persistent-hint-box" data-i18n="live2d.persistentHint">
-                常驻表情会一直生效。
-            </p>
-            <div id="persistent-list" style="display: none;"></div>
-        </div>
-
-        <div class="control-group" id="emotion-manager-group">
-            <div id="save-position-wrapper" style="display:flex; gap: 0; width: 100%;">
-                <button id="save-position-btn" class="btn btn-primary btn-icon" disabled data-i18n-title="live2d.saveSettings" style="width: 100%;">
-                    <span class="round-stroke-text round-stroke-text-center" id="save-position-text" data-i18n="live2d.saveSettings" data-text="Save Settings">保存设置</span>
-                </button>
-            </div>
-        </div>
-
-        <div class="control-group" id="emotion-config-group" style="display:none;">
-            <button id="emotion-config-btn" class="btn btn-primary btn-icon" style="width: 100%;" data-i18n-title="live2d.emotionConfig">
-                <span class="round-stroke-text round-stroke-text-center" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
-            </button>
-        </div>
-
-        <div class="control-group" id="touch_set"></div>
-        <!-- Live3D 情感配置按钮 (VRM/MMD 统一) -->
-        <div class="control-group" id="live3d-emotion-config-group" style="display:none;">
-            <button id="live3d-emotion-config-btn" class="btn btn-primary btn-icon" style="width: 100%;" data-i18n-title="live2d.emotionConfig">
-                <span class="round-stroke-text round-stroke-text-center" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
-            </button>
-        </div>
-
-        <!-- ===== VRM 专属设置区域 ===== -->
-        <div id="vrm-settings-section" class="model-settings-section" style="display:none;">
-            <div class="settings-section-header vrm-section-header">
-                <span class="settings-section-badge vrm-badge-label">VRM</span>
-                <span class="settings-section-title" data-i18n="vrm.settingsTitle">VRM 模型设置</span>
-            </div>
-
-        <!-- VRM 打光设置 (已简化为二次元风格) -->
-        <div class="control-group" id="vrm-lighting-group" style="display:none;">
-        <div id="vrm-lighting-wrapper" class="vrm-lighting-wrapper">
-            <div class="vrm-lighting-header">
-                <span class="vrm-lighting-header-text" data-i18n="vrm.lighting.title">VRM打光设置</span>
-            </div>
-            <div id="vrm-lighting-content" class="vrm-lighting-content">
-                <div class="lighting-control" id="ambient-light-control">
-            <label for="ambient-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.ambientLight">环境光强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="ambient-light-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.ambient }}"
-                    style="flex: 1;">
-                <span id="ambient-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.ambient) }}</span>
-            </div>
-        </div>
-
-        <div class="lighting-control" id="main-light-control">
-            <label for="main-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.mainLight">主光源强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="main-light-slider" min="0" max="2.5" step="0.01" value="{{ vrm_defaults.main }}"
-                    style="flex: 1;">
-                <span id="main-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.main) }}</span>
-            </div>
-        </div>
-
-        <!-- 辅助光已隐藏，由 MToon Shader 自动处理 -->
-        <div class="lighting-control hidden-simplified" style="display: none;">
-            <label for="fill-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.fillLight">补光强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="fill-light-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.fill }}"
-                    style="flex: 1;">
-                <span id="fill-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.fill) }}</span>
-            </div>
-        </div>
-
-        <div class="lighting-control hidden-simplified" style="display: none;">
-            <label for="rim-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.rimLight">轮廓光强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="rim-light-slider" min="0" max="1.5" step="0.05" value="{{ vrm_defaults.rim }}"
-                    style="flex: 1;">
-                <span id="rim-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.rim) }}</span>
-            </div>
-        </div>
-
-        <div class="lighting-control hidden-simplified" style="display: none;">
-            <label for="top-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.topLight">顶光强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="top-light-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.top }}"
-                    style="flex: 1;">
-                <span id="top-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.top) }}</span>
-            </div>
-        </div>
-
-        <div class="lighting-control hidden-simplified" style="display: none;">
-            <label for="bottom-light-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.bottomLight">底光强度</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="bottom-light-slider" min="0" max="0.5" step="0.01" value="{{ vrm_defaults.bottom }}"
-                    style="flex: 1;">
-                <span id="bottom-light-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.bottom) }}</span>
-            </div>
-        </div>
-
-        <div class="lighting-control" id="exposure-control">
-            <label for="exposure-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.exposure">曝光</label>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <input type="range" id="exposure-slider" min="0.5" max="2.5" step="0.05" value="{{ vrm_defaults.exposure }}"
-                    style="flex: 1;">
-                <span id="exposure-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.exposure) }}</span>
-            </div>
-        </div>
-
-            <div class="lighting-control" id="tonemapping-control">
-                <label for="tonemapping-select" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.toneMapping">色调映射</label>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <select id="tonemapping-select" style="flex: 1; padding: 5px; border-radius: 4px; opacity: 0.85; color: #4f8cff;">
-                        <option value="0" {{ 'selected' if vrm_defaults.toneMapping|int == 0 }} style="color: #4f8cff;" data-i18n="common.toneMappingNone">无</option>
-                        <option value="1" {{ 'selected' if vrm_defaults.toneMapping|int == 1 }} style="color: #4f8cff;" data-i18n="common.toneMappingLinear">线性</option>
-                        <option value="2" {{ 'selected' if vrm_defaults.toneMapping|int == 2 }} style="color: #4f8cff;" data-i18n="common.toneMappingReinhard">Reinhard</option>
-                        <option value="3" {{ 'selected' if vrm_defaults.toneMapping|int == 3 }} style="color: #4f8cff;" data-i18n="common.toneMappingCineon">Cineon</option>
-                        <option value="4" {{ 'selected' if vrm_defaults.toneMapping|int == 4 }} style="color: #4f8cff;" data-i18n="common.toneMappingACESFilmic">ACES Filmic</option>
-                        <option value="6" {{ 'selected' if vrm_defaults.toneMapping|int == 6 }} style="color: #4f8cff;" data-i18n="common.toneMappingAgX">AgX</option>
-                        <option value="7" {{ 'selected' if vrm_defaults.toneMapping|int == 7 }} style="color: #4f8cff;" data-i18n="common.toneMappingNeutral">Neutral</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="lighting-control" id="vrm-outline-width-control">
-                <label for="vrm-outline-width-slider" style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.lighting.outlineWidth">描边粗细</label>
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <input type="range" id="vrm-outline-width-slider" min="0" max="3" step="0.1" value="{{ vrm_defaults.outlineWidthScale }}" style="flex: 1;">
-                    <span id="vrm-outline-width-value" style="min-width: 40px; color: #4f8cff; font-size: 14px; font-weight: 500;">{{ "%.2f"|format(vrm_defaults.outlineWidthScale) }}</span>
-                </div>
-            </div>
-
-        </div>
-        </div>
-        </div>
-
-        <!-- VRM 待机动作多选 -->
-        <div class="control-group" id="vrm-idle-animation-group" style="display:none;">
-        <div class="vrm-idle-animation-wrapper">
-            <div class="vrm-idle-animation-content">
-                <div class="lighting-control" id="idle-animation-control">
-                    <label style="color: #4f8cff; font-size: 14px; font-weight: 500;" data-i18n="vrm.idleAnimation.title">待机动作</label>
-                    <div class="custom-multiselect idle-animation-multiselect" id="vrm-idle-animation-multiselect" data-type="vrm">
-                        <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="selected-text" data-i18n="vrm.idleAnimation.selectHint">选择待机动作</span>
+                <!-- Live2D / PNGTuber 模型选择 -->
+                <div class="control-group" id="live2d-model-group">
+                    <div id="pngtuber-model-picker" class="pngtuber-model-picker mm-inline-row">
+                        <div id="live2d-model-select-wrapper" class="mm-select-wrapper">
+                            <button id="live2d-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.selectModel">
+                                <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectModel" class="live2d-model-select-icon" alt="">
+                                <span class="round-stroke-text" id="live2d-model-select-text" data-text="选择模型">选择模型</span>
+                            </button>
+                            <select id="model-select" class="control-select" style="display: none;">
+                                <option data-i18n="common.loading">加载中...</option>
+                            </select>
+                            <div id="live2d-model-dropdown" class="live2d-model-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
-                        <div class="multiselect-options idle-animation-options"></div>
+                        <button id="pngtuber-resource-action" class="nk-btn nk-btn--tonal mm-icon-action" type="button" hidden aria-label="下载模型" data-i18n-aria="live2d.pngtuberDownload.download">
+                            <img src="/static/icons/pngtuber_download_button.svg?v=2" alt="" aria-hidden="true">
+                        </button>
+                    </div>
+                    <p id="pngtuber-resource-status" role="status" hidden></p>
+                    <div id="pngtuber-optional-models" hidden aria-hidden="true"></div>
+                </div>
+
+                <!-- 3D (VRM/MMD 统一) 模型选择 -->
+                <div class="control-group" id="vrm-model-group" style="display:none;">
+                    <div id="vrm-model-select-wrapper" class="mm-select-wrapper">
+                        <button id="vrm-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.selectVRMModel">
+                            <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.selectVRMModel" class="vrm-model-select-icon" alt="">
+                            <span class="round-stroke-text" id="vrm-model-select-text" data-text="Select VRM Model:">选择模型</span>
+                        </button>
+                        <select id="vrm-model-select" class="control-select" style="display: none;">
+                            <option data-i18n="common.loading">加载中...</option>
+                        </select>
+                        <div id="vrm-model-dropdown" class="vrm-model-dropdown mm-dropdown" style="display: none;"></div>
                     </div>
                 </div>
-            </div>
-        </div>
-        </div>
 
-        <!-- VRM 鼠标跟踪已移至 popup-ui 统一控制 -->
-
-        </div><!-- /vrm-settings-section -->
-
-        <!-- ===== MMD 专属设置区域 ===== -->
-        <div id="mmd-settings-section" class="model-settings-section" style="display:none;">
-            <div class="settings-section-header mmd-section-header">
-                <span class="settings-section-badge mmd-badge-label">MMD</span>
-                <span class="settings-section-title" data-i18n="mmd.settingsTitle">MMD 模型设置</span>
-            </div>
-
-            <!-- MMD 光照设置 -->
-            <div class="control-group" id="mmd-lighting-group">
-                <div class="vrm-lighting-wrapper mmd-lighting-wrapper">
-                    <div class="vrm-lighting-header mmd-lighting-header">
-                        <span class="vrm-lighting-header-text" data-i18n="mmd.lighting.title">MMD光照设置</span>
+                <!-- MMD 独立模型选择 -->
+                <div class="control-group" id="mmd-model-group" style="display:none;">
+                    <div class="mm-inline-row">
+                        <div id="mmd-model-select-wrapper" class="mm-select-wrapper">
+                            <button id="mmd-model-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.mmdModel.selectModel">
+                                <img src="/static/icons/live2d_model_select_icon.png?v=1" data-i18n-alt="live2d.mmdModel.selectModel" class="mmd-model-select-icon" alt="">
+                                <span class="round-stroke-text" id="mmd-model-select-text" data-i18n="live2d.mmdModel.selectModel" data-text="选择MMD模型">选择MMD模型</span>
+                            </button>
+                            <select id="mmd-model-select" class="control-select" style="display: none;">
+                                <option data-i18n="common.loading">加载中...</option>
+                            </select>
+                            <div id="mmd-model-dropdown" class="mmd-model-dropdown mm-dropdown" style="display: none;"></div>
+                        </div>
+                        <button id="delete-mmd-model-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" data-i18n-title="live2d.mmdModel.deleteModel" data-i18n-aria="live2d.mmdModel.deleteModel">
+                            <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdModel.deleteModel" alt="">
+                        </button>
                     </div>
-                    <div class="vrm-lighting-content">
-                        <div class="lighting-control">
-                            <label for="mmd-ambient-intensity-slider" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.lighting.ambientIntensity">环境光强度</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <input type="range" id="mmd-ambient-intensity-slider" min="0" max="10" step="0.1" value="3" style="flex: 1;">
-                                <span id="mmd-ambient-intensity-value" style="min-width: 40px; color: #2ecc71; font-size: 14px; font-weight: 500;">3.0</span>
+                </div>
+
+                <!-- 本地导入与模型工坊（紧凑 2 列等宽并排，彻底消除大长条） -->
+                <div class="mm-model-actions">
+                    <div class="control-group mm-import-group">
+                        <button id="upload-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn mm-import-btn" type="button" data-i18n-title="live2d.importModel">
+                            <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.importModel" class="import-icon" alt="">
+                            <span class="round-stroke-text" id="upload-text" data-i18n="live2d.importModel" data-text="Import Model:">导入模型</span>
+                        </button>
+                    </div>
+
+                    {% if model_workshop_enabled | default(false) %}
+                    <!-- Reuse the existing import artwork; the original local import stays separate. -->
+                    <section id="model-workshop-panel" class="control-group model-workshop-panel">
+                        <button id="model-workshop-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn mm-import-btn" data-workshop="start" type="button" data-i18n-title="modelWorkshop.title">
+                            <img src="/static/icons/import_model_button_icon.png?v=1" class="import-icon" alt="" aria-hidden="true" draggable="false">
+                            <span class="round-stroke-text" data-i18n="modelWorkshop.title" data-text=""></span>
+                        </button>
+                    </section>
+                    {% endif %}
+                </div>
+                <div id="upload-status" class="mm-upload-status" role="status" aria-live="polite"></div>
+            </section>
+
+            <!-- 分区 2：动作、表情与状态预览 -->
+            <section class="mm-section mm-section--preview" aria-labelledby="mm-card-preview-heading">
+                <div class="mm-section-head">
+                    <span id="mm-card-preview-heading" class="mm-section-title" data-i18n="live2d.motionPreview">动作预览</span>
+                </div>
+
+                <!-- Live2D 动作选择与播放 -->
+                <div class="control-group">
+                    <div class="mm-inline-row">
+                        <div id="motion-select-wrapper" class="mm-select-wrapper">
+                            <button id="motion-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectMotion">
+                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.selectMotion" class="motion-select-icon" alt="">
+                                <span class="round-stroke-text" id="motion-select-text" data-i18n="live2d.selectMotion" data-text="Select Motion">选择动作</span>
+                            </button>
+                            <select id="motion-select" class="control-select" style="display: none;" disabled>
+                                <option value="" data-placeholder="true" data-i18n="live2d.pleaseLoadModel">请先加载模型</option>
+                            </select>
+                            <div id="motion-dropdown" class="motion-dropdown mm-dropdown" style="display: none;"></div>
+                        </div>
+                        <button id="play-motion-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
+                            <img src="/static/icons/motion_play_icon.png?v=3" data-i18n-alt="common.play" class="motion-play-icon" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Live2D 表情选择与播放 -->
+                <div class="control-group">
+                    <div class="mm-inline-row">
+                        <div id="expression-select-wrapper" class="mm-select-wrapper">
+                            <button id="expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectExpression">
+                                <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.selectExpression" class="expression-select-icon" alt="">
+                                <span class="round-stroke-text" id="expression-select-text" data-i18n="live2d.selectExpression" data-text="Select Expression">选择表情</span>
+                            </button>
+                            <select id="expression-select" class="control-select" style="display: none;" disabled>
+                                <option value="" data-placeholder="true" data-i18n="live2d.pleaseLoadModel">请先加载模型</option>
+                            </select>
+                            <div id="expression-dropdown" class="expression-dropdown mm-dropdown" style="display: none;"></div>
+                        </div>
+                        <button id="play-expression-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
+                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="expression-play-icon" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Live2D 常驻表情（低频附说明项默认折叠，首屏不堆砌） -->
+                <details id="persistent-disclosure" class="mm-disclosure mm-live2d-only">
+                    <summary class="mm-disclosure__summary">
+                        <span class="mm-disclosure__icon" aria-hidden="true"></span>
+                        <span class="mm-disclosure__title" data-i18n="live2d.selectPersistentExpression">选择常驻表情</span>
+                        <span class="mm-disclosure__dot" aria-hidden="true"></span>
+                        <span class="mm-disclosure__caret" aria-hidden="true"></span>
+                    </summary>
+                    <div class="mm-disclosure__body">
+                        <div class="control-group" id="persistent-expression-group">
+                            <div id="persistent-expression-select-wrapper" class="mm-select-wrapper">
+                                <button id="persistent-expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.selectPersistentExpression">
+                                    <img src="/static/icons/persistent_expression_icon.png?v=1" data-i18n-alt="live2d.selectPersistentExpression" class="persistent-expression-icon" alt="">
+                                    <span class="round-stroke-text" id="persistent-expression-text" data-i18n="live2d.selectPersistentExpression" data-text="Select Persistent Expression">常驻表情</span>
+                                </button>
+                                <select id="persistent-expression-select" class="control-select" style="display: none;" disabled>
+                                    <option value="" data-i18n="live2d.selectPersistentExpression">选择常驻表情</option>
+                                </select>
+                                <div id="persistent-expression-dropdown" class="persistent-expression-dropdown mm-dropdown" style="display: none;"></div>
                             </div>
+                            <p class="persistent-hint-box" data-i18n="live2d.persistentHint">常驻表情会一直生效。</p>
+                            <div id="persistent-list" style="display: none;"></div>
                         </div>
-                        <div class="lighting-control">
-                            <label for="mmd-ambient-color-picker" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.lighting.ambientColor">环境光颜色</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <input type="color" id="mmd-ambient-color-picker" value="#aaaaaa" style="flex: 0 0 40px; height: 30px; border: none; cursor: pointer;">
-                                <span id="mmd-ambient-color-value" style="min-width: 70px; color: #2ecc71; font-size: 14px; font-weight: 500;">#aaaaaa</span>
-                            </div>
+                    </div>
+                </details>
+
+                <!-- VRM 动作预览 -->
+                <div class="control-group" id="vrm-animation-group" style="display:none;">
+                    <div class="action-group mm-inline-row">
+                        <div id="vrm-animation-select-wrapper" class="mm-select-wrapper">
+                            <button id="vrm-animation-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.vrmAnimation.selectAnimation">
+                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.vrmAnimation.selectAnimation" class="vrm-animation-select-icon" alt="">
+                                <span class="round-stroke-text" id="vrm-animation-select-text" data-i18n="live2d.noMotion" data-text="No Motion">无动作</span>
+                            </button>
+                            <select id="vrm-animation-select" class="control-select" style="display: none;" disabled>
+                                <option value="_no_motion_" data-i18n="live2d.noMotion">无动作</option>
+                            </select>
+                            <div id="vrm-animation-dropdown" class="vrm-animation-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
-                        <div class="lighting-control">
-                            <label for="mmd-directional-intensity-slider" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.lighting.directionalIntensity">主光源强度</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <input type="range" id="mmd-directional-intensity-slider" min="0" max="10" step="0.1" value="2" style="flex: 1;">
-                                <span id="mmd-directional-intensity-value" style="min-width: 40px; color: #2ecc71; font-size: 14px; font-weight: 500;">2.0</span>
-                            </div>
+                        <button id="play-vrm-animation-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
+                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-animation-play-icon" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- VRM 表情预览 -->
+                <div class="control-group" id="vrm-expression-group" style="display:none;">
+                    <div class="mm-inline-row">
+                        <div id="vrm-expression-select-wrapper" class="mm-select-wrapper">
+                            <button id="vrm-expression-select-btn" class="mm-select-trigger mm-picker-btn" type="button" disabled data-i18n-title="live2d.vrmExpression.selectExpression">
+                                <img src="/static/icons/expression_chosen.png?v=1" data-i18n-alt="live2d.vrmExpression.selectExpression" class="vrm-expression-select-icon" alt="">
+                                <span class="round-stroke-text" id="vrm-expression-select-text" data-i18n="live2d.noExpression" data-text="No Expression">无表情</span>
+                            </button>
+                            <select id="vrm-expression-select" class="control-select" style="display: none;" disabled>
+                                <option value="_no_expression_" data-i18n="live2d.noExpression">无表情</option>
+                            </select>
+                            <div id="vrm-expression-dropdown" class="vrm-expression-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
-                        <div class="lighting-control">
-                            <label for="mmd-directional-color-picker" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.lighting.directionalColor">主光源颜色</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <input type="color" id="mmd-directional-color-picker" value="#ffffff" style="flex: 0 0 40px; height: 30px; border: none; cursor: pointer;">
-                                <span id="mmd-directional-color-value" style="min-width: 70px; color: #2ecc71; font-size: 14px; font-weight: 500;">#ffffff</span>
-                            </div>
+                        <button id="trigger-vrm-expression-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="common.play" data-i18n-aria="common.play">
+                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="common.play" class="vrm-expression-play-icon" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- MMD 动画选择与播放 -->
+                <div class="control-group" id="mmd-animation-group" style="display:none;">
+                    <div class="mm-inline-row">
+                        <div id="mmd-animation-select-wrapper" class="mm-select-wrapper">
+                            <button id="mmd-animation-select-btn" class="mm-select-trigger mm-picker-btn" type="button" data-i18n-title="live2d.mmdAnimation.selectAnimation">
+                                <img src="/static/icons/motion_select_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.selectAnimation" class="mmd-animation-select-icon" alt="">
+                                <span class="round-stroke-text" id="mmd-animation-select-text" data-i18n="live2d.mmdAnimation.selectAnimation" data-text="选择VMD动画">选择VMD动画</span>
+                            </button>
+                            <select id="mmd-animation-select" class="control-select" style="display: none;">
+                                <option value="" data-i18n="live2d.mmdAnimation.noAnimation">无动画</option>
+                            </select>
+                            <div id="mmd-animation-dropdown" class="mmd-animation-dropdown mm-dropdown" style="display: none;"></div>
+                        </div>
+                        <button id="play-mmd-animation-btn" class="nk-btn nk-btn--tonal mm-icon-action mm-play-btn" type="button" disabled data-i18n-title="live2d.mmdAnimation.play" data-i18n-aria="live2d.mmdAnimation.play">
+                            <img src="/static/icons/motion_play_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.play" class="mmd-animation-play-icon" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- MMD 动画导入 / 删除 -->
+                <div class="control-group" id="mmd-animation-actions-group" style="display:none;">
+                    <div class="mm-inline-row">
+                        <button id="upload-mmd-animation-btn" class="nk-btn nk-btn--secondary nk-btn--sm mm-action-btn" type="button" data-i18n-title="live2d.mmdAnimation.uploadAnimation">
+                            <img src="/static/icons/import_model_button_icon.png?v=1" data-i18n-alt="live2d.mmdAnimation.uploadAnimation" class="upload-mmd-animation-icon" alt="">
+                            <span class="round-stroke-text" id="upload-mmd-animation-text" data-i18n="live2d.mmdAnimation.uploadAnimation" data-text="导入VMD动画">导入VMD动画</span>
+                        </button>
+                        <button id="delete-mmd-animation-btn" class="nk-btn nk-btn--danger mm-icon-action mm-delete-btn" type="button" data-i18n-title="live2d.mmdAnimation.deleteAnimation" data-i18n-aria="live2d.mmdAnimation.deleteAnimation">
+                            <img src="/static/icons/delete_model_button.png?v=1" data-i18n-alt="live2d.mmdAnimation.deleteAnimation" alt="">
+                        </button>
+                    </div>
+                </div>
+
+                <!-- PNGTuber 说话测试与状态预览 -->
+                <div class="control-group" id="pngtuber-preview-group" style="display: none;">
+                    <div id="pngtuber-basic-preview-section" class="mm-preview-sub">
+                        <button id="pngtuber-talk-preview-btn" class="nk-btn nk-btn--tonal nk-btn--sm mm-action-btn" type="button" aria-label="测试说话" data-i18n-title="live2d.pngtuberTalkPreview" data-i18n-aria="live2d.pngtuberTalkPreview">
+                            <span class="round-stroke-text round-stroke-text-center" data-i18n="live2d.pngtuberTalkPreview" data-text="测试说话">测试说话</span>
+                        </button>
+                    </div>
+                    <div id="pngtuber-state-preview-section" class="mm-preview-sub" style="display: none;">
+                        <div id="pngtuber-state-preview-list" class="mm-select-wrapper">
+                            <button id="pngtuber-state-preview-select-btn" class="mm-select-trigger mm-picker-btn" type="button" aria-label="状态预览" data-i18n-title="live2d.pngtuberStatePreview" data-i18n-aria="live2d.pngtuberStatePreview">
+                                <span class="round-stroke-text" id="pngtuber-state-preview-select-text" data-i18n="live2d.pngtuberStatePreview" data-text="状态预览">状态预览</span>
+                            </button>
+                            <select id="pngtuber-state-preview-select" class="control-select" style="display: none;">
+                                <option value="" data-i18n="live2d.pngtuberStatePreview">状态预览</option>
+                            </select>
+                            <div id="pngtuber-state-preview-dropdown" class="pngtuber-state-preview-dropdown mm-dropdown" style="display: none;"></div>
                         </div>
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <!-- MMD 渲染设置 -->
-            <div class="control-group" id="mmd-rendering-group">
-                <div class="vrm-lighting-wrapper mmd-lighting-wrapper">
-                    <div class="vrm-lighting-header mmd-lighting-header">
-                        <span class="vrm-lighting-header-text" data-i18n="mmd.rendering.title">MMD渲染设置</span>
+            <!-- 分区 3：情感、捏脸与触摸配置入口（无框细线链接行，对齐设置窗口 linkRow） -->
+            <section class="mm-section mm-section--links" data-i18n-aria="live2d.emotionConfig" aria-label="情感配置">
+                <div class="mm-config-entries">
+                    <div class="control-group" id="emotion-config-group" style="display:none;">
+                        <button id="emotion-config-btn" class="mm-nav-row mm-entry-btn" type="button" data-i18n-title="live2d.emotionConfig">
+                            <span class="round-stroke-text" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
+                        </button>
                     </div>
-                    <div class="vrm-lighting-content">
-                        <div class="lighting-control">
-                            <label for="mmd-tonemapping-select" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.rendering.toneMapping">色调映射</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <select id="mmd-tonemapping-select" style="flex: 1; padding: 5px; border-radius: 4px; opacity: 0.85; color: #2ecc71;">
-                                    <option value="0" style="color: #2ecc71;" data-i18n="common.toneMappingNone">无</option>
-                                    <option value="1" style="color: #2ecc71;" data-i18n="common.toneMappingLinear">线性</option>
-                                    <option value="2" style="color: #2ecc71;" data-i18n="common.toneMappingReinhard">Reinhard</option>
-                                    <option value="3" style="color: #2ecc71;" data-i18n="common.toneMappingCineon">Cineon</option>
-                                    <option value="4" style="color: #2ecc71;" data-i18n="common.toneMappingACESFilmic">ACES Filmic</option>
-                                    <option value="6" style="color: #2ecc71;" data-i18n="common.toneMappingAgX">AgX</option>
-                                    <option value="7" selected style="color: #2ecc71;" data-i18n="common.toneMappingNeutral">Neutral</option>
+
+                    <div class="control-group" id="live3d-emotion-config-group" style="display:none;">
+                        <button id="live3d-emotion-config-btn" class="mm-nav-row mm-entry-btn" type="button" data-i18n-title="live2d.emotionConfig">
+                            <span class="round-stroke-text" data-i18n="live2d.emotionConfig" data-text="Emotion Config">情感配置</span>
+                        </button>
+                    </div>
+
+                    <div class="control-group" id="parameter-editor-group">
+                        <a id="parameter-editor-btn" href="/live2d_parameter_editor" class="mm-nav-row mm-entry-btn" data-i18n-title="live2d.parameterEditor.title">
+                            <img src="/static/icons/parameter_editor_icon.png?v=1" data-i18n-alt="live2d.parameterEditor.title" class="parameter-editor-icon" alt="">
+                            <span class="round-stroke-text" id="parameter-editor-text" data-i18n="live2d.parameterEditor.title" data-text="Face Editor">捏脸系统</span>
+                        </a>
+                    </div>
+
+                    <div class="control-group" id="touch_set"></div>
+                </div>
+            </section>
+
+            <!-- 分区 4A：VRM 专属渲染与待机设置（无嵌套碎卡） -->
+            <div id="vrm-settings-section" class="mm-section mm-section--3d model-settings-section" style="display:none;">
+                <div class="settings-section-header vrm-section-header">
+                    <span class="settings-section-badge vrm-badge-label">VRM</span>
+                    <span class="settings-section-title" data-i18n="vrm.settingsTitle">VRM 模型设置</span>
+                </div>
+
+                <div class="control-group" id="vrm-lighting-group" style="display:none;">
+                    <div id="vrm-lighting-wrapper" class="vrm-lighting-wrapper">
+                        <div class="vrm-lighting-header">
+                            <span class="vrm-lighting-header-text" data-i18n="vrm.lighting.title">VRM打光设置</span>
+                        </div>
+                        <div id="vrm-lighting-content" class="vrm-lighting-content">
+                            <div class="lighting-control" id="ambient-light-control">
+                                <div class="mm-slider-head">
+                                    <label for="ambient-light-slider" data-i18n="vrm.lighting.ambientLight">环境光强度</label>
+                                    <span id="ambient-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.ambient) }}</span>
+                                </div>
+                                <input type="range" id="ambient-light-slider" class="nk-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.ambient }}">
+                            </div>
+
+                            <div class="lighting-control" id="main-light-control">
+                                <div class="mm-slider-head">
+                                    <label for="main-light-slider" data-i18n="vrm.lighting.mainLight">主光源强度</label>
+                                    <span id="main-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.main) }}</span>
+                                </div>
+                                <input type="range" id="main-light-slider" class="nk-slider" min="0" max="2.5" step="0.01" value="{{ vrm_defaults.main }}">
+                            </div>
+
+                            <!-- 辅助光已隐藏，由 MToon Shader 自动处理 -->
+                            <div class="lighting-control hidden-simplified" style="display: none;">
+                                <div class="mm-slider-head">
+                                    <label for="fill-light-slider" data-i18n="vrm.lighting.fillLight">补光强度</label>
+                                    <span id="fill-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.fill) }}</span>
+                                </div>
+                                <input type="range" id="fill-light-slider" class="nk-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.fill }}">
+                            </div>
+
+                            <div class="lighting-control hidden-simplified" style="display: none;">
+                                <div class="mm-slider-head">
+                                    <label for="rim-light-slider" data-i18n="vrm.lighting.rimLight">轮廓光强度</label>
+                                    <span id="rim-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.rim) }}</span>
+                                </div>
+                                <input type="range" id="rim-light-slider" class="nk-slider" min="0" max="1.5" step="0.05" value="{{ vrm_defaults.rim }}">
+                            </div>
+
+                            <div class="lighting-control hidden-simplified" style="display: none;">
+                                <div class="mm-slider-head">
+                                    <label for="top-light-slider" data-i18n="vrm.lighting.topLight">顶光强度</label>
+                                    <span id="top-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.top) }}</span>
+                                </div>
+                                <input type="range" id="top-light-slider" class="nk-slider" min="0" max="1.0" step="0.01" value="{{ vrm_defaults.top }}">
+                            </div>
+
+                            <div class="lighting-control hidden-simplified" style="display: none;">
+                                <div class="mm-slider-head">
+                                    <label for="bottom-light-slider" data-i18n="vrm.lighting.bottomLight">底光强度</label>
+                                    <span id="bottom-light-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.bottom) }}</span>
+                                </div>
+                                <input type="range" id="bottom-light-slider" class="nk-slider" min="0" max="0.5" step="0.01" value="{{ vrm_defaults.bottom }}">
+                            </div>
+
+                            <div class="lighting-control" id="exposure-control">
+                                <div class="mm-slider-head">
+                                    <label for="exposure-slider" data-i18n="vrm.lighting.exposure">曝光</label>
+                                    <span id="exposure-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.exposure) }}</span>
+                                </div>
+                                <input type="range" id="exposure-slider" class="nk-slider" min="0.5" max="2.5" step="0.05" value="{{ vrm_defaults.exposure }}">
+                            </div>
+
+                            <div class="lighting-control" id="tonemapping-control">
+                                <label for="tonemapping-select" data-i18n="vrm.lighting.toneMapping">色调映射</label>
+                                <select id="tonemapping-select" class="mm-native-select">
+                                    <option value="0" {{ 'selected' if vrm_defaults.toneMapping|int == 0 }} data-i18n="common.toneMappingNone">无</option>
+                                    <option value="1" {{ 'selected' if vrm_defaults.toneMapping|int == 1 }} data-i18n="common.toneMappingLinear">线性</option>
+                                    <option value="2" {{ 'selected' if vrm_defaults.toneMapping|int == 2 }} data-i18n="common.toneMappingReinhard">Reinhard</option>
+                                    <option value="3" {{ 'selected' if vrm_defaults.toneMapping|int == 3 }} data-i18n="common.toneMappingCineon">Cineon</option>
+                                    <option value="4" {{ 'selected' if vrm_defaults.toneMapping|int == 4 }} data-i18n="common.toneMappingACESFilmic">ACES Filmic</option>
+                                    <option value="6" {{ 'selected' if vrm_defaults.toneMapping|int == 6 }} data-i18n="common.toneMappingAgX">AgX</option>
+                                    <option value="7" {{ 'selected' if vrm_defaults.toneMapping|int == 7 }} data-i18n="common.toneMappingNeutral">Neutral</option>
                                 </select>
                             </div>
-                        </div>
-                        <div class="lighting-control">
-                            <label for="mmd-exposure-slider" style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.rendering.exposure">曝光度</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <input type="range" id="mmd-exposure-slider" min="0" max="5" step="0.05" value="1.0" style="flex: 1;">
-                                <span id="mmd-exposure-value" style="min-width: 40px; color: #2ecc71; font-size: 14px; font-weight: 500;">1.00</span>
-                            </div>
-                        </div>
-                        <div class="lighting-control">
-                            <label style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.rendering.outline">描边效果</label>
-                            <div style="display: flex; align-items: center; gap: 10px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="mmd-outline-toggle" checked>
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span id="mmd-outline-status" style="color: #2ecc71; font-size: 14px;" data-i18n="common.on">ON</span>
+
+                            <div class="lighting-control" id="vrm-outline-width-control">
+                                <div class="mm-slider-head">
+                                    <label for="vrm-outline-width-slider" data-i18n="vrm.lighting.outlineWidth">描边粗细</label>
+                                    <span id="vrm-outline-width-value" class="mm-slider-val">{{ "%.2f"|format(vrm_defaults.outlineWidthScale) }}</span>
+                                </div>
+                                <input type="range" id="vrm-outline-width-slider" class="nk-slider" min="0" max="3" step="0.1" value="{{ vrm_defaults.outlineWidthScale }}">
                             </div>
                         </div>
                     </div>
                 </div>
-            </div>
 
-
-        <!-- MMD 待机动作多选 -->
-        <div class="control-group" id="mmd-idle-animation-group" style="display:none;">
-            <div class="mmd-idle-animation-wrapper">
-                <div class="mmd-idle-animation-content">
-                    <div class="lighting-control" id="mmd-idle-animation-control">
-                        <label style="color: #2ecc71; font-size: 14px; font-weight: 500;" data-i18n="mmd.idleAnimation.title">待机动作</label>
-                        <div class="custom-multiselect idle-animation-multiselect" id="mmd-idle-animation-multiselect" data-type="mmd">
-                            <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
-                                <span class="selected-text" data-i18n="mmd.idleAnimation.selectHint">选择待机动作</span>
+                <!-- VRM 待机动作多选 -->
+                <div class="control-group" id="vrm-idle-animation-group" style="display:none;">
+                    <div class="vrm-idle-animation-wrapper">
+                        <div class="vrm-idle-animation-content">
+                            <div class="lighting-control" id="idle-animation-control">
+                                <label data-i18n="vrm.idleAnimation.title">待机动作</label>
+                                <div class="custom-multiselect idle-animation-multiselect" id="vrm-idle-animation-multiselect" data-type="vrm">
+                                    <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                        <span class="selected-text" data-i18n="vrm.idleAnimation.selectHint">选择待机动作</span>
+                                    </div>
+                                    <div class="multiselect-options idle-animation-options"></div>
+                                </div>
                             </div>
-                            <div class="multiselect-options idle-animation-options"></div>
                         </div>
                     </div>
                 </div>
+            </div><!-- /vrm-settings-section -->
+
+            <!-- 分区 4B：MMD 专属光照、渲染与待机设置（无嵌套碎卡） -->
+            <div id="mmd-settings-section" class="mm-section mm-section--3d model-settings-section" style="display:none;">
+                <div class="settings-section-header mmd-section-header">
+                    <span class="settings-section-badge mmd-badge-label">MMD</span>
+                    <span class="settings-section-title" data-i18n="mmd.settingsTitle">MMD 模型设置</span>
+                </div>
+
+                <!-- MMD 光照设置 -->
+                <div class="control-group" id="mmd-lighting-group">
+                    <div class="vrm-lighting-wrapper mmd-lighting-wrapper">
+                        <div class="vrm-lighting-header mmd-lighting-header">
+                            <span class="vrm-lighting-header-text" data-i18n="mmd.lighting.title">MMD光照设置</span>
+                        </div>
+                        <div class="vrm-lighting-content">
+                            <div class="lighting-control">
+                                <div class="mm-slider-head">
+                                    <label for="mmd-ambient-intensity-slider" data-i18n="mmd.lighting.ambientIntensity">环境光强度</label>
+                                    <span id="mmd-ambient-intensity-value" class="mm-slider-val">3.0</span>
+                                </div>
+                                <input type="range" id="mmd-ambient-intensity-slider" class="nk-slider" min="0" max="10" step="0.1" value="3">
+                            </div>
+                            <div class="lighting-control mm-color-row">
+                                <label for="mmd-ambient-color-picker" data-i18n="mmd.lighting.ambientColor">环境光颜色</label>
+                                <div class="mm-color-picker-wrap">
+                                    <input type="color" id="mmd-ambient-color-picker" class="mm-color-input" value="#aaaaaa">
+                                    <span id="mmd-ambient-color-value" class="mm-mono-val">#aaaaaa</span>
+                                </div>
+                            </div>
+                            <div class="lighting-control">
+                                <div class="mm-slider-head">
+                                    <label for="mmd-directional-intensity-slider" data-i18n="mmd.lighting.directionalIntensity">主光源强度</label>
+                                    <span id="mmd-directional-intensity-value" class="mm-slider-val">2.0</span>
+                                </div>
+                                <input type="range" id="mmd-directional-intensity-slider" class="nk-slider" min="0" max="10" step="0.1" value="2">
+                            </div>
+                            <div class="lighting-control mm-color-row">
+                                <label for="mmd-directional-color-picker" data-i18n="mmd.lighting.directionalColor">主光源颜色</label>
+                                <div class="mm-color-picker-wrap">
+                                    <input type="color" id="mmd-directional-color-picker" class="mm-color-input" value="#ffffff">
+                                    <span id="mmd-directional-color-value" class="mm-mono-val">#ffffff</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MMD 渲染设置 -->
+                <div class="control-group" id="mmd-rendering-group">
+                    <div class="vrm-lighting-wrapper mmd-lighting-wrapper">
+                        <div class="vrm-lighting-header mmd-lighting-header">
+                            <span class="vrm-lighting-header-text" data-i18n="mmd.rendering.title">MMD渲染设置</span>
+                        </div>
+                        <div class="vrm-lighting-content">
+                            <div class="lighting-control">
+                                <label for="mmd-tonemapping-select" data-i18n="mmd.rendering.toneMapping">色调映射</label>
+                                <select id="mmd-tonemapping-select" class="mm-native-select">
+                                    <option value="0" data-i18n="common.toneMappingNone">无</option>
+                                    <option value="1" data-i18n="common.toneMappingLinear">线性</option>
+                                    <option value="2" data-i18n="common.toneMappingReinhard">Reinhard</option>
+                                    <option value="3" data-i18n="common.toneMappingCineon">Cineon</option>
+                                    <option value="4" data-i18n="common.toneMappingACESFilmic">ACES Filmic</option>
+                                    <option value="6" data-i18n="common.toneMappingAgX">AgX</option>
+                                    <option value="7" selected data-i18n="common.toneMappingNeutral">Neutral</option>
+                                </select>
+                            </div>
+                            <div class="lighting-control">
+                                <div class="mm-slider-head">
+                                    <label for="mmd-exposure-slider" data-i18n="mmd.rendering.exposure">曝光度</label>
+                                    <span id="mmd-exposure-value" class="mm-slider-val">1.00</span>
+                                </div>
+                                <input type="range" id="mmd-exposure-slider" class="nk-slider" min="0" max="5" step="0.05" value="1.0">
+                            </div>
+                            <div class="lighting-control mm-switch-row">
+                                <label for="mmd-outline-toggle" data-i18n="mmd.rendering.outline">描边效果</label>
+                                <div class="mm-switch-wrap">
+                                    <span id="mmd-outline-status" class="mm-switch-status" data-i18n="common.on">ON</span>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="mmd-outline-toggle" class="nk-switch" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- MMD 待机动作多选 -->
+                <div class="control-group" id="mmd-idle-animation-group" style="display:none;">
+                    <div class="mmd-idle-animation-wrapper">
+                        <div class="mmd-idle-animation-content">
+                            <div class="lighting-control" id="mmd-idle-animation-control">
+                                <label data-i18n="mmd.idleAnimation.title">待机动作</label>
+                                <div class="custom-multiselect idle-animation-multiselect" id="mmd-idle-animation-multiselect" data-type="mmd">
+                                    <div class="multiselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+                                        <span class="selected-text" data-i18n="mmd.idleAnimation.selectHint">选择待机动作</span>
+                                    </div>
+                                    <div class="multiselect-options idle-animation-options"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div><!-- /mmd-settings-section -->
+
+            <!-- 分区 5：性能分析器（融入整卡底部，默认折叠） -->
+            <div id="profiler-mount" class="control-group mm-section mm-section--profiler mm-profiler-group"></div>
+
+        </div><!-- /sidebar-controls -->
+
+        <!-- 底部吸底主操作脚栏：全屏唯一点亮主按钮（保存设置） -->
+        <div class="mm-sidebar-footer">
+            <div class="control-group" id="emotion-manager-group">
+                <div id="save-position-wrapper" class="mm-save-wrapper">
+                    <button id="save-position-btn" class="nk-btn nk-btn--primary nk-btn--block mm-save-btn" type="button" disabled data-i18n-title="live2d.saveSettings">
+                        <span class="round-stroke-text round-stroke-text-center" id="save-position-text" data-i18n="live2d.saveSettings" data-text="Save Settings">保存设置</span>
+                    </button>
+                </div>
             </div>
         </div>
+    </aside>
 
-        </div><!-- /mmd-settings-section -->
-
-        <div class="control-group" id="parameter-editor-group">
-            <a id="parameter-editor-btn" href="/live2d_parameter_editor" class="btn btn-primary"
-                style="text-decoration: none; display: block;" data-i18n-title="live2d.parameterEditor.title">
-                <img src="/static/icons/parameter_editor_icon.png?v=1" data-i18n-alt="live2d.parameterEditor.title" class="parameter-editor-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;">
-                <span class="round-stroke-text" id="parameter-editor-text" data-i18n="live2d.parameterEditor.title" data-text="Face Editor">捏脸系统</span>
-            </a>
-        </div>
-
-        </div>
-
-        <!-- 性能分析器挂载点 -->
-        <div id="profiler-mount" class="control-group"></div>
-
-        <div id="status">
-            <img src="/static/icons/reminder_icon.png?v=1" data-i18n-alt="common.alert" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;">
-            <span id="status-text" data-i18n="status.initializing">正在初始化...</span>
-        </div>
-    </div>
-
+    <!-- 全窗口模型预览舞台（保持底层坐标系不变以兼容拖拽与截图） -->
     <div id="live2d-container"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" class="hidden"></div>
     <div id="mmd-container" class="hidden">
@@ -585,11 +622,12 @@
     </div>
     <div id="pngtuber-container" class="hidden"></div>
 
-    <div id="delete-model-modal">
-        <div class="modal-content">
+    <!-- 二级弹窗：删除已导入模型 -->
+    <div id="delete-model-modal" class="mm-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-model-modal-title">
+        <div class="modal-content mm-modal-card">
             <div class="modal-header">
-                <h3 data-i18n="live2d.deleteModelTitle">删除已导入模型</h3>
-                <button class="modal-close" id="close-delete-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <h3 id="delete-model-modal-title" data-i18n="live2d.deleteModelTitle">删除已导入模型</h3>
+                <button type="button" class="modal-close" id="close-delete-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
             </div>
             <div class="delete-warning" data-i18n="live2d.deleteWarning">
                 以下列出了所有已导入的用户模型。请选择要删除的模型。注意：此操作不可恢复。
@@ -598,18 +636,18 @@
                 <div class="empty-message" data-i18n="live2d.noUserModels">暂无可删除的用户模型</div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="cancel-delete-btn" data-i18n="common.cancel">取消</button>
-                <button class="btn btn-danger" id="confirm-delete-btn" data-i18n="live2d.deleteSelected"
-                    disabled>删除选中</button>
+                <button type="button" class="nk-btn nk-btn--ghost" id="cancel-delete-btn" data-i18n="common.cancel">取消</button>
+                <button type="button" class="nk-btn nk-btn--danger" id="confirm-delete-btn" data-i18n="live2d.deleteSelected" disabled>删除选中</button>
             </div>
         </div>
     </div>
 
-    <div id="delete-mmd-model-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000; justify-content:center; align-items:center;">
-        <div class="modal-content">
+    <!-- 二级弹窗：删除已导入 MMD 模型 -->
+    <div id="delete-mmd-model-modal" class="mm-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-mmd-model-modal-title">
+        <div class="modal-content mm-modal-card">
             <div class="modal-header">
-                <h3 data-i18n="live2d.mmdModel.deleteModelTitle">删除已导入MMD模型</h3>
-                <button class="modal-close" id="close-delete-mmd-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <h3 id="delete-mmd-model-modal-title" data-i18n="live2d.mmdModel.deleteModelTitle">删除已导入MMD模型</h3>
+                <button type="button" class="modal-close" id="close-delete-mmd-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
             </div>
             <div class="delete-warning" data-i18n="live2d.mmdModel.deleteWarning">
                 以下列出了所有已导入的用户MMD模型。选择要删除的模型（模型所在文件夹及纹理将一并删除）。
@@ -618,17 +656,18 @@
                 <div class="empty-message" data-i18n="live2d.mmdModel.noUserModels">暂无可删除的用户MMD模型</div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="cancel-delete-mmd-btn" data-i18n="common.cancel">取消</button>
-                <button class="btn btn-danger" id="confirm-delete-mmd-btn" data-i18n="live2d.mmdModel.deleteSelected" disabled>删除选中</button>
+                <button type="button" class="nk-btn nk-btn--ghost" id="cancel-delete-mmd-btn" data-i18n="common.cancel">取消</button>
+                <button type="button" class="nk-btn nk-btn--danger" id="confirm-delete-mmd-btn" data-i18n="live2d.mmdModel.deleteSelected" disabled>删除选中</button>
             </div>
         </div>
     </div>
 
-    <div id="delete-mmd-animation-modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000; justify-content:center; align-items:center;">
-        <div class="modal-content">
+    <!-- 二级弹窗：删除已导入 VMD 动画 -->
+    <div id="delete-mmd-animation-modal" class="mm-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-mmd-anim-modal-title">
+        <div class="modal-content mm-modal-card">
             <div class="modal-header">
-                <h3 data-i18n="live2d.mmdAnimation.deleteAnimationTitle">删除已导入VMD动画</h3>
-                <button class="modal-close" id="close-delete-mmd-animation-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
+                <h3 id="delete-mmd-anim-modal-title" data-i18n="live2d.mmdAnimation.deleteAnimationTitle">删除已导入VMD动画</h3>
+                <button type="button" class="modal-close" id="close-delete-mmd-animation-modal" data-i18n-title="common.close" data-i18n-aria="common.close">&times;</button>
             </div>
             <div class="delete-warning" data-i18n="live2d.mmdAnimation.deleteAnimationWarning">
                 以下列出了所有已导入的用户VMD动画文件。选择要删除的动画文件。
@@ -637,8 +676,8 @@
                 <div class="empty-message" data-i18n="live2d.mmdAnimation.noUserAnimations">暂无可删除的用户VMD动画</div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="cancel-delete-mmd-animation-btn" data-i18n="common.cancel">取消</button>
-                <button class="btn btn-danger" id="confirm-delete-mmd-animation-btn" data-i18n="live2d.mmdAnimation.deleteSelected" disabled>删除选中</button>
+                <button type="button" class="nk-btn nk-btn--ghost" id="cancel-delete-mmd-animation-btn" data-i18n="common.cancel">取消</button>
+                <button type="button" class="nk-btn nk-btn--danger" id="confirm-delete-mmd-animation-btn" data-i18n="live2d.mmdAnimation.deleteSelected" disabled>删除选中</button>
             </div>
         </div>
     </div>
@@ -673,7 +712,7 @@
     <script src="/static/live2d/live2d-init.js"></script>
 
     <!-- Three.js 核心库和importmap（用于ES6模块导入）-->
-    <!-- 
+    <!--
         重要：确保 @pixiv/three-vrm 和 @pixiv/three-vrm-animation 使用相同的 @pixiv/three-vrm-core 版本
     -->
     <script type="importmap">
@@ -716,8 +755,8 @@
     <script src="/static/js/model_manager/window-lifecycle.js?v={{ static_asset_version | default('0') }}"></script>
 
     <!-- 性能分析器 -->
-    <script src="/static/model-profiler.js"></script>
-    <script src="/static/model-profiler-ui.js"></script>
+    <script src="/static/model-profiler.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/model-profiler-ui.js?v={{ static_asset_version | default('0') }}"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             const mount = document.getElementById('profiler-mount');
@@ -771,7 +810,6 @@
         });
     </script>
 
-
     <script src="/static/libs/driver.min.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/tutorial/core/skip-controller.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/tutorial/avatar/reload-controller.js?v={{ static_asset_version | default('0') }}"></script>
@@ -788,7 +826,7 @@
             }
         });
     </script>
-<script src="/static/js/model_manager/pngtuber-downloads.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/js/model_manager/pngtuber-downloads.js?v={{ static_asset_version | default('0') }}"></script>
 </body>
 
 </html>

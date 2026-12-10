@@ -149,7 +149,6 @@ class DropdownManager {
             iconElement.src = this.config.iconSrc;
             iconElement.alt = iconAlt;
             iconElement.className = this.config.iconClass;
-            iconElement.style.cssText = 'height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;';
 
             const textElement = document.createElement('span');
             textElement.className = 'round-stroke-text';
@@ -257,6 +256,8 @@ class DropdownManager {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === this.select.value ? 'true' : 'false');
             if (option.dataset.itemId) {
                 item.dataset.itemId = option.dataset.itemId;
             }
@@ -333,6 +334,8 @@ class DropdownManager {
 
         this.updateDropdown();
         this.dropdown.style.display = 'block';
+        this.button?.parentElement?.classList.add('is-open');
+        this.button?.setAttribute('aria-expanded', 'true');
 
         // 检测是否显示滚动条
         this._scrollbarRafId = requestAnimationFrame(() => {
@@ -355,6 +358,8 @@ class DropdownManager {
             this.dropdown.style.display = 'none';
             this.dropdown.classList.remove('has-scrollbar');
         }
+        this.button?.parentElement?.classList.remove('is-open');
+        this.button?.setAttribute('aria-expanded', 'false');
     }
 
     async toggleDropdown() {

@@ -92,7 +92,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const statusTextSpan = document.getElementById('status-text');
             if (!statusTextSpan && statusDiv) {
                 const currentText = statusDiv.textContent || '正在初始化...';
-                statusDiv.innerHTML = `<img src="/static/icons/reminder_icon.png?v=1" alt="提示" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;"><span id="status-text">${currentText}</span>`;
+                statusDiv.innerHTML = `<span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span><img src="/static/icons/reminder_icon.png?v=1" alt="" class="reminder-icon"><span id="status-text">${currentText}</span>`;
             }
             if (typeof updateBackToMainButtonText === 'function') {
                 updateBackToMainButtonText();
@@ -122,13 +122,39 @@ document.addEventListener('DOMContentLoaded', async () => {
     const statusDiv = document.getElementById('status');
     const statusTextSpan = document.getElementById('status-text');
 
-    // 初始化状态文本（带图标）
+    // 初始化状态文本（保留状态圆点结构）
     const updateStatusText = (text) => {
-        if (statusTextSpan) {
-            statusTextSpan.textContent = text;
+        const currentSpan = document.getElementById('status-text');
+        if (currentSpan) {
+            currentSpan.textContent = text;
+        } else if (statusDiv) {
+            statusDiv.innerHTML = `<span class="nk-status-dot nk-status-dot--ok" aria-hidden="true"></span><img src="/static/icons/reminder_icon.png?v=1" alt="" class="reminder-icon"><span id="status-text">${text}</span>`;
+        }
+    };
+    // 增强本页所有 .nk-slider 滑块，确保 --p / --p-inv 随交互与程序赋值实时同步
+    if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+        document.querySelectorAll('input[type="range"].nk-slider').forEach((slider) => {
+            window.NekoUI.enhanceSlider(slider);
+        });
+    }
+    const modelTypeSeg = document.getElementById('model-type-seg');
+    const syncModelTypeTabs = (type) => {
+        if (!modelTypeSeg) return;
+        const normalized = type === 'vrm' || type === 'mmd' ? 'live3d' : (type || 'live2d');
+        modelTypeSeg.querySelectorAll('[data-model-type-tab]').forEach((tab) => {
+            const active = tab.dataset.modelTypeTab === normalized;
+            tab.classList.toggle('active', active);
+            tab.setAttribute('aria-selected', active ? 'true' : 'false');
+            tab.tabIndex = active ? 0 : -1;
+        });
+    };
+    const setUploadStatusTone = (tone) => {
+        if (!uploadStatus) return;
+        uploadStatus.style.removeProperty('color');
+        if (tone) {
+            uploadStatus.dataset.tone = tone;
         } else {
-            // 如果 span 不存在，重建结构
-            statusDiv.innerHTML = `<img src="/static/icons/reminder_icon.png?v=1" alt="提示" class="reminder-icon" style="height: 16px; width: 16px; vertical-align: middle; margin-right: 6px; display: inline-block; image-rendering: crisp-edges;"><span id="status-text">${text}</span>`;
+            delete uploadStatus.dataset.tone;
         }
     };
     const modelTypeSelect = document.getElementById('model-type-select');
@@ -164,22 +190,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     const savePositionBtn = document.getElementById('save-position-btn');
     const emotionConfigBtn = document.getElementById('emotion-config-btn');
 
-    // 初始化保存设置按钮的样式
-    // 注意：按钮宽度统一设置为270px（Live2D和VRM模式一致）
-    // switchModelDisplay() 会根据实际模式设置正确的宽度
     const savePositionWrapper = document.getElementById('save-position-wrapper');
     if (savePositionBtn) {
-        // 初始宽度设置为270px（与VRM模式一致），switchModelDisplay() 会根据模式调整
-        savePositionBtn.style.setProperty('width', '270px', 'important');
-        savePositionBtn.style.setProperty('flex', '0 0 270px', 'important');
-        savePositionBtn.style.setProperty('max-width', '270px', 'important');
-        savePositionBtn.style.setProperty('min-width', '270px', 'important');
-        savePositionBtn.style.setProperty('display', 'flex', 'important');
+        savePositionBtn.style.removeProperty('width');
+        savePositionBtn.style.removeProperty('flex');
+        savePositionBtn.style.removeProperty('max-width');
+        savePositionBtn.style.removeProperty('min-width');
     }
-    // 初始化父容器样式
     if (savePositionWrapper) {
-        savePositionWrapper.style.setProperty('width', '100%', 'important');
-        savePositionWrapper.style.setProperty('max-width', '270px', 'important');
+        savePositionWrapper.style.removeProperty('width');
+        savePositionWrapper.style.removeProperty('max-width');
     }
     const uploadBtn = document.getElementById('upload-btn');
     const modelUpload = document.getElementById('model-upload');
@@ -522,6 +542,31 @@ document.addEventListener('DOMContentLoaded', async () => {
                 iconAltKey: 'live2d.modelType',
                 alwaysShowDefault: false
             });
+            if (modelTypeSeg && !modelTypeSeg.dataset.mmBound) {
+                modelTypeSeg.dataset.mmBound = 'true';
+                const tabs = Array.from(modelTypeSeg.querySelectorAll('[data-model-type-tab]'));
+                const activateTab = (tab) => {
+                    const targetType = tab?.dataset?.modelTypeTab;
+                    if (!targetType || targetType === currentModelType) return;
+                    syncModelTypeTabs(targetType);
+                    if (modelTypeManager && typeof modelTypeManager.selectItem === 'function') {
+                        modelTypeManager.selectItem(targetType);
+                    } else if (modelTypeSelect) {
+                        modelTypeSelect.value = targetType;
+                        modelTypeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                };
+                tabs.forEach((tab, idx) => {
+                    tab.addEventListener('click', () => activateTab(tab));
+                    tab.addEventListener('keydown', (e) => {
+                        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                        e.preventDefault();
+                        const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+                        tabs[nextIdx].focus();
+                        activateTab(tabs[nextIdx]);
+                    });
+                });
+            }
         }
 
         if (!live2dModelManager) {
@@ -885,7 +930,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 如果结构被破坏了，重新创建
         if (!textSpan || !backImg || !pawImg) {
-            backToMainBtn.innerHTML = '<img src="/static/icons/back_to_main_button.png?v=1" alt="返回" class="back-icon" draggable="false" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;"><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span><img src="/static/icons/paw_ui.png?v=1" alt="猫爪" class="paw-icon" draggable="false" style="height: 70px; width: auto; max-width: 60px; image-rendering: crisp-edges; margin-left: auto; flex-shrink: 0; object-fit: contain; display: inline-block;">';
+            backToMainBtn.innerHTML = '<img src="/static/icons/back_to_main_button.png?v=1" alt="" class="back-icon" draggable="false"><span class="round-stroke-text" id="back-text" data-text="返回主页">返回主页</span><img src="/static/icons/paw_ui.png?v=1" alt="" class="paw-icon" draggable="false">';
             textSpan = document.getElementById('back-text');
         }
 
@@ -918,7 +963,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // 如果结构被破坏了，重新创建
         if (!textSpan || !importImg) {
-            uploadBtn.innerHTML = '<img src="/static/icons/import_model_button_icon.png?v=1" alt="导入模型" class="import-icon" style="height: 40px; width: auto; max-width: 80px; image-rendering: crisp-edges; margin-right: 10px; flex-shrink: 0; object-fit: contain; display: inline-block;"><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
+            uploadBtn.innerHTML = '<img src="/static/icons/import_model_button_icon.png?v=1" alt="" class="import-icon"><span class="round-stroke-text" id="upload-text" data-text="导入模型">导入模型</span>';
             textSpan = document.getElementById('upload-text');
         }
 
@@ -2326,6 +2371,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             sidebar.classList.toggle('mode-vrm', type === 'live3d');
             sidebar.classList.toggle('mode-pngtuber', type === 'pngtuber');
         }
+        syncModelTypeTabs(type);
 
         // 更新模型类型按钮文字
         if (modelTypeManager) {
@@ -2558,13 +2604,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 emotionManagerGroup.style.display = 'flex';
                 // 显示保存设置按钮
                 const savePositionBtn = document.getElementById('save-position-btn');
-                const savePositionWrapper = document.getElementById('save-position-wrapper');
                 if (savePositionBtn) {
                     savePositionBtn.style.display = 'flex';
-                }
-                if (savePositionWrapper) {
-                    savePositionWrapper.style.setProperty('width', '100%', 'important');
-                    savePositionWrapper.style.setProperty('max-width', '270px', 'important');
                 }
             }
             // 显示情感配置按钮组
@@ -2776,20 +2817,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const emotionManagerGroup = document.getElementById('emotion-manager-group');
             const emotionConfigGroup = document.getElementById('emotion-config-group');
             if (emotionManagerGroup) {
-                // 显示保存设置按钮，并设置为270px宽度（占据整个容器）
+                // 显示保存设置按钮（宽度由 .nk-btn--block 控制）
                 const savePositionBtn = document.getElementById('save-position-btn');
-                const savePositionWrapper = document.getElementById('save-position-wrapper');
                 if (savePositionBtn) {
                     savePositionBtn.style.display = 'flex';
-                    savePositionBtn.style.setProperty('width', '270px', 'important');
-                    savePositionBtn.style.setProperty('flex', '0 0 270px', 'important');
-                    savePositionBtn.style.setProperty('max-width', '270px', 'important');
-                    savePositionBtn.style.setProperty('min-width', '270px', 'important');
-                }
-                // VRM模式下，父容器可以拉伸
-                if (savePositionWrapper) {
-                    savePositionWrapper.style.setProperty('width', '100%', 'important');
-                    savePositionWrapper.style.setProperty('max-width', '270px', 'important');
                 }
                 emotionManagerGroup.style.display = 'flex';
             }
@@ -3293,6 +3324,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === vrmModelSelect.value ? 'true' : 'false');
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -3329,6 +3362,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 vrmModelSelect.value = value;
                 vrmModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmModelDropdown.style.display = 'none';
+                vrmModelSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmModelSelectBtn?.setAttribute('aria-expanded', 'false');
             });
             vrmModelDropdown.appendChild(item);
         });
@@ -4414,6 +4449,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === vrmAnimationSelect.value ? 'true' : 'false');
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4426,6 +4463,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 vrmAnimationSelect.value = value;
                 vrmAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmAnimationDropdown.style.display = 'none';
+                vrmAnimationSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
             });
             vrmAnimationDropdown.appendChild(item);
         });
@@ -4577,6 +4616,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新VRM动作播放按钮图标
     function updateVRMAnimationPlayButtonIcon() {
         if (!playVrmAnimationBtn) return;
+        playVrmAnimationBtn.classList.toggle('is-playing', Boolean(isVrmAnimationPlaying));
         const icon = playVrmAnimationBtn.querySelector('.vrm-animation-play-icon');
         if (icon) {
             if (isVrmAnimationPlaying) {
@@ -4691,6 +4731,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === mmdModelSelect.value ? 'true' : 'false');
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -4712,6 +4754,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 mmdModelSelect.value = item.dataset.value;
                 mmdModelSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 mmdModelDropdown.style.display = 'none';
+                mmdModelSelectBtn?.parentElement?.classList.remove('is-open');
+                mmdModelSelectBtn?.setAttribute('aria-expanded', 'false');
             });
             mmdModelDropdown.appendChild(item);
         });
@@ -4792,6 +4836,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === mmdAnimationSelect.value ? 'true' : 'false');
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -4803,6 +4849,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 mmdAnimationSelect.value = item.dataset.value;
                 mmdAnimationSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 mmdAnimationDropdown.style.display = 'none';
+                mmdAnimationSelectBtn?.parentElement?.classList.remove('is-open');
+                mmdAnimationSelectBtn?.setAttribute('aria-expanded', 'false');
             });
             mmdAnimationDropdown.appendChild(item);
         });
@@ -4826,7 +4874,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function showDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
-            deleteMMDModelModal.style.display = 'flex';
+            deleteMMDModelModal.style.removeProperty('display');
+            deleteMMDModelModal.classList.add('show');
             selectedDeleteMMDModels.clear();
             updateConfirmDeleteMMDButton();
             loadMMDUserModels();
@@ -4835,7 +4884,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function hideDeleteMMDModelModal() {
         if (deleteMMDModelModal) {
-            deleteMMDModelModal.style.display = 'none';
+            deleteMMDModelModal.classList.remove('show');
+            deleteMMDModelModal.style.removeProperty('display');
             selectedDeleteMMDModels.clear();
         }
     }
@@ -4876,6 +4926,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.value = model.url;
                 checkbox.setAttribute('data-name', model.name);
 
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
+
                 if (isBound) {
                     checkbox.disabled = true;
                     checkbox.title = '无法删除当前正在使用的模型';
@@ -4884,8 +4938,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.addEventListener('change', () => {
                     if (checkbox.checked) {
                         selectedDeleteMMDModels.add(model.url);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteMMDModels.delete(model.url);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteMMDButton();
                 });
@@ -4898,6 +4954,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(label);
                 mmdUserModelList.appendChild(item);
             });
@@ -4980,7 +5037,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function showDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
-            deleteMMDAnimationModal.style.display = 'flex';
+            deleteMMDAnimationModal.style.removeProperty('display');
+            deleteMMDAnimationModal.classList.add('show');
             selectedDeleteMMDAnimations.clear();
             updateConfirmDeleteMMDAnimationButton();
             loadMMDUserAnimations();
@@ -4989,7 +5047,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function hideDeleteMMDAnimationModal() {
         if (deleteMMDAnimationModal) {
-            deleteMMDAnimationModal.style.display = 'none';
+            deleteMMDAnimationModal.classList.remove('show');
+            deleteMMDAnimationModal.style.removeProperty('display');
             selectedDeleteMMDAnimations.clear();
         }
     }
@@ -5027,11 +5086,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 checkbox.value = anim.url;
                 checkbox.setAttribute('data-name', anim.name);
 
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
+
                 checkbox.addEventListener('change', () => {
                     if (checkbox.checked) {
                         selectedDeleteMMDAnimations.add(anim.url);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteMMDAnimations.delete(anim.url);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteMMDAnimationButton();
                 });
@@ -5040,6 +5105,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 label.textContent = `${anim.name} (${anim.filename})`;
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(label);
                 mmdUserAnimationList.appendChild(item);
             });
@@ -5572,6 +5638,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新MMD动画播放按钮图标（仅反映手动预览状态，idle 不影响按钮）
     function updateMMDAnimationPlayButtonIcon() {
         if (!playMmdAnimationBtn) return;
+        playMmdAnimationBtn.classList.toggle('is-playing', Boolean(isMmdAnimationPlaying));
         const icon = playMmdAnimationBtn.querySelector('.mmd-animation-play-icon');
         if (icon) {
             if (isMmdAnimationPlaying) {
@@ -5680,6 +5747,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const item = document.createElement('div');
             item.className = 'dropdown-item';
             item.dataset.value = option.value;
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-selected', option.value === vrmExpressionSelect.value ? 'true' : 'false');
             const textSpan = document.createElement('span');
             textSpan.className = 'dropdown-item-text';
             const text = option.textContent || option.value || '';
@@ -5692,6 +5761,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 vrmExpressionSelect.value = value;
                 vrmExpressionSelect.dispatchEvent(new Event('change', { bubbles: true }));
                 vrmExpressionDropdown.style.display = 'none';
+                vrmExpressionSelectBtn?.parentElement?.classList.remove('is-open');
+                vrmExpressionSelectBtn?.setAttribute('aria-expanded', 'false');
             });
             vrmExpressionDropdown.appendChild(item);
         });
@@ -5759,6 +5830,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新VRM表情播放按钮图标
     function updateVRMExpressionPlayButtonIcon() {
         if (!triggerVrmExpressionBtn) return;
+        triggerVrmExpressionBtn.classList.toggle('is-playing', Boolean(isVrmExpressionPlaying));
         const icon = triggerVrmExpressionBtn.querySelector('.vrm-expression-play-icon');
         if (icon) {
             if (isVrmExpressionPlaying) {
@@ -8737,7 +8809,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (files.length === 0) return;
 
         uploadStatus.textContent = t('live2d.uploadingModel', '正在上传模型...');
-        uploadStatus.style.color = '#4f8cff';
+        setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
         try {
@@ -8758,7 +8830,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (result.success) {
                 uploadStatus.textContent = t('live2d.uploadSuccess', `✓ ${result.message}`, { message: result.message });
-                uploadStatus.style.color = '#28a745';
+                setUploadStatusTone('success');
 
                 // 重新加载模型列表
                 setTimeout(async () => {
@@ -8793,7 +8865,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }, 1500);
             } else {
                 uploadStatus.textContent = t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
-                uploadStatus.style.color = '#dc3545';
+                setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
                 }, 5000);
@@ -8801,7 +8873,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             console.error('上传失败:', error);
             uploadStatus.textContent = t('live2d.uploadError', `✗ 上传失败: ${error.message}`, { error: error.message });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 5000);
@@ -8818,7 +8890,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const uploadCurrent = () => currentModelType === 'pngtuber' && selection === userModelSelectionGeneration && display === modelDisplaySwitchGeneration;
 
         uploadStatus.textContent = '正在上传PNGTuber模型...';
-        uploadStatus.style.color = '#4f8cff';
+        if (uploadStatus.dataset) uploadStatus.dataset.tone = 'info';
         uploadBtn.disabled = true;
 
         try {
@@ -8835,7 +8907,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (result.success) {
                 uploadStatus.textContent = `✓ ${t('live2d.pngtuberImportSuccess', 'PNGTuber model imported successfully.')}`;
-                uploadStatus.style.color = '#28a745';
+                if (uploadStatus.dataset) uploadStatus.dataset.tone = 'success';
                 const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;
                 if (refreshed === false && uploadCurrent()) {
                     await waitForLatestPNGTuberModelList(() => !uploadCurrent());
@@ -8859,13 +8931,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 setTimeout(() => { uploadStatus.textContent = ''; }, 3000);
             } else {
                 uploadStatus.textContent = `✗ ${result.error}`;
-                uploadStatus.style.color = '#dc3545';
+                if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
                 setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
             }
         } catch (error) {
             console.error('上传PNGTuber模型失败:', error);
             uploadStatus.textContent = `✗ 上传失败: ${error.message}`;
-            uploadStatus.style.color = '#dc3545';
+            if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
             setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
         } finally {
             uploadBtn.disabled = false;
@@ -8927,7 +8999,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const vrmFile = files.find(f => f.name.toLowerCase().endsWith('.vrm'));
         if (!vrmFile) {
             uploadStatus.textContent = t('live2d.uploadVRMFailed', '✗ 请选择 .vrm 或 .zip 文件', { error: '请选择 .vrm 或 .zip 文件' });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 3000);
@@ -8936,7 +9008,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         uploadStatus.textContent = t('live2d.uploadingVRMModel', '正在上传VRM模型...');
-        uploadStatus.style.color = '#4f8cff';
+        setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
         try {
@@ -8972,7 +9044,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             if (result.success) {
                 uploadStatus.textContent = t('live2d.uploadVRMSuccess', `✓ ${result.message}`, { message: result.message });
-                uploadStatus.style.color = '#28a745';
+                setUploadStatusTone('success');
 
                 // 【新增】在上传成功后，先检测并修正模型朝向，然后再添加到列表
 
@@ -9045,7 +9117,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }, 1500);
             } else {
                 uploadStatus.textContent = t('live2d.uploadVRMFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) });
-                uploadStatus.style.color = '#dc3545';
+                setUploadStatusTone('error');
                 setTimeout(() => {
                     uploadStatus.textContent = '';
                 }, 5000);
@@ -9053,7 +9125,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             console.error('上传失败:', error);
             uploadStatus.textContent = t('live2d.uploadVRMError', `✗ 上传失败: ${error.message}`, { error: error.message });
-            uploadStatus.style.color = '#dc3545';
+            setUploadStatusTone('error');
             setTimeout(() => {
                 uploadStatus.textContent = '';
             }, 5000);
@@ -9216,19 +9288,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 const typeBadge = document.createElement('span');
-                typeBadge.className = 'model-source';
-                typeBadge.style.fontWeight = 'bold';
-                typeBadge.style.marginRight = '4px';
-                if (model.type === 'vrm') {
-                    typeBadge.style.color = '#4a9eff';
-                } else if (model.type === 'mmd') {
-                    typeBadge.style.color = '#ff6b9d';
-                } else if (model.type === 'pngtuber') {
-                    typeBadge.style.color = '#f0a33a';
-                } else {
-                    typeBadge.style.color = '#66bb6a';
-                }
-                typeBadge.textContent = `[${model.typeLabel}]`;
+                typeBadge.className = `mm-type-badge mm-type-badge--${model.type || 'live2d'}`;
+                typeBadge.textContent = model.typeLabel;
 
                 const label = document.createElement('label');
                 label.setAttribute('for', 'del-' + model.id);
@@ -9238,28 +9299,36 @@ document.addEventListener('DOMContentLoaded', async () => {
                 sourceSpan.className = 'model-source';
                 sourceSpan.textContent = model.source;
 
+                let boundBadge = null;
                 if (isBound) {
-                    const boundBadge = document.createElement('span');
-                    boundBadge.className = 'model-source';
-                    boundBadge.style.color = 'var(--brand-blue, #4a9eff)';
-                    boundBadge.style.fontWeight = 'bold';
+                    boundBadge = document.createElement('span');
+                    boundBadge.className = 'mm-bound-badge';
                     boundBadge.textContent = t('live2d.modelInUse', '使用中');
-                    item.appendChild(boundBadge);
                 }
+
+                const pawmark = document.createElement('i');
+                pawmark.className = 'nk-pawmark';
+                pawmark.setAttribute('aria-hidden', 'true');
 
                 checkbox.addEventListener('change', (e) => {
                     if (e.target.checked) {
                         selectedDeleteModels.add(e.target.value);
+                        window.NekoUI?.flash?.(pawmark);
                     } else {
                         selectedDeleteModels.delete(e.target.value);
+                        window.NekoUI?.flashOff?.(pawmark);
                     }
                     updateConfirmDeleteButton();
                 });
 
                 item.appendChild(checkbox);
+                item.appendChild(pawmark);
                 item.appendChild(typeBadge);
                 item.appendChild(label);
                 item.appendChild(sourceSpan);
+                if (boundBadge) {
+                    item.appendChild(boundBadge);
+                }
                 userModelList.appendChild(item);
             });
         } catch (error) {
@@ -9559,6 +9628,26 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
+    if (deleteMMDModelModal) {
+        deleteMMDModelModal.addEventListener('click', (e) => {
+            if (e.target === deleteMMDModelModal) {
+                hideDeleteMMDModelModal();
+            }
+        });
+    }
+    if (deleteMMDAnimationModal) {
+        deleteMMDAnimationModal.addEventListener('click', (e) => {
+            if (e.target === deleteMMDAnimationModal) {
+                hideDeleteMMDAnimationModal();
+            }
+        });
+    }
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (deleteModelModal?.classList.contains('show')) hideDeleteModelModal();
+        if (deleteMMDModelModal?.classList.contains('show')) hideDeleteMMDModelModal();
+        if (deleteMMDAnimationModal?.classList.contains('show')) hideDeleteMMDAnimationModal();
+    });
 
     // 更新常驻表情选择框
     async function updatePersistentExpressionSelect() {

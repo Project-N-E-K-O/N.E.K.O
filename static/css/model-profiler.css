@@ -1,473 +1,442 @@
-/* ═══════════════════ Model Profiler UI ═══════════════════ */
+/* =====================================================================
+   Model Profiler UI — 晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   全量 --nk-* 变量驱动，零硬编码彩色字面量，零 [data-theme="dark"]
+   组件色覆写；字号严格落在 7 档（12/13/15/17px），字重 <= 500。
+   ===================================================================== */
 
 .profiler-panel {
-    border: 2px solid #b3e5fc;
-    border-radius: 16px;
-    background: #f8fcff;
-    overflow: hidden;
-    font-family: 'Segoe UI', Arial, sans-serif;
-    font-size: 13px;
-    color: #333;
-    transition: border-color 0.2s;
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  border: var(--nk-stroke) solid transparent;
+  box-shadow: 0 0 0 0.75px var(--nk-card-edge), var(--nk-card-shadow);
+  overflow: hidden;
+  font: 400 var(--nk-fs-sm)/1.45 var(--nk-font);
+  color: var(--nk-ink);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
 }
 
 .profiler-panel:hover {
-    border-color: #40C5F1;
+  border-color: var(--nk-line-strong);
+}
+
+/* 嵌在模型管理器整面浮动工作台内时无缝融入底部，避免双层套盒 */
+#sidebar .profiler-panel,
+#sidebar .profiler-panel:hover {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 /* ── 头部 ── */
 .profiler-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 16px;
-    background: linear-gradient(135deg, #40C5F1 0%, #7dd8f7 100%);
-    color: #fff;
-    cursor: pointer;
-    -webkit-user-select: none;
-    user-select: none;
-    -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px var(--mm-pad-x, 12px);
+  background: transparent;
+  color: var(--nk-ink);
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.profiler-header:hover {
+  background: var(--nk-primary-soft);
 }
 
 .profiler-title {
-    font-weight: 600;
-    font-size: 14px;
-    letter-spacing: 0.5px;
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  transition: color var(--nk-t-base) ease;
+}
+
+.profiler-header:hover .profiler-title,
+.profiler-panel:not(.collapsed) .profiler-title {
+  color: var(--nk-ink);
 }
 
 .profiler-header-right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
 
 .profiler-toggle-btn {
-    background: none;
-    border: none;
-    color: #fff;
-    font-size: 14px;
-    cursor: pointer;
-    padding: 2px 6px;
-    border-radius: 4px;
-    transition: background 0.15s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-3);
+  font-size: 0;
+  cursor: pointer;
+  transition: background-color var(--nk-t-base), color var(--nk-t-base);
+}
+
+.profiler-toggle-btn::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transform: rotate(180deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.profiler-panel.collapsed .profiler-toggle-btn::before {
+  transform: rotate(0deg);
 }
 
 .profiler-toggle-btn:hover {
-    background: rgba(255, 255, 255, 0.2);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
 }
 
-/* ── 状态徽章 ── */
+/* ── 状态徽章（静止，不做空闲闪烁） ── */
 .profiler-badge {
-    font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .02em);
+  white-space: nowrap;
 }
 
 .profiler-badge-idle {
-    background: rgba(255, 255, 255, 0.25);
-    color: #fff;
+  background: var(--nk-surface-2);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent);
+  color: var(--nk-ink-3);
 }
 
 .profiler-badge-running {
-    background: #4caf50;
-    color: #fff;
-    animation: profiler-pulse 1.5s ease-in-out infinite;
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
 }
 
 .profiler-badge-warmup {
-    background: #ff9800;
-    color: #fff;
-    animation: profiler-pulse 1s ease-in-out infinite;
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
 }
 
 .profiler-badge-stopped {
-    background: rgba(255, 255, 255, 0.35);
-    color: #fff;
-}
-
-@keyframes profiler-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.7; }
+  background: var(--nk-surface-2);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent);
+  color: var(--nk-ink-3);
 }
 
 /* ── 折叠 ── */
 .profiler-panel.collapsed .profiler-body {
-    display: none;
+  display: none;
 }
 
 /* ── 主体 ── */
 .profiler-body {
-    padding: 12px 16px 16px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--nk-line) 45%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-/* ── 控制按钮 ── */
+/* ── 控制按钮（严格复用 .nk-btn.nk-btn--secondary.nk-btn--sm，不私造绿/红变体） ── */
 .profiler-controls {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-bottom: 12px;
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
-.profiler-btn {
-    padding: 5px 12px;
-    border: 1px solid #b3e5fc;
-    border-radius: 999px;
-    background: #fff;
-    color: #40C5F1;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-    white-space: nowrap;
+.profiler-controls + .profiler-controls {
+  margin-top: 4px;
 }
 
-.profiler-btn:hover:not(:disabled) {
-    background: #40C5F1;
-    color: #fff;
-    border-color: #40C5F1;
+:root .profiler-btn.nk-btn {
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: var(--nk-fs-xs);
+  letter-spacing: calc(var(--nk-ls, 1) * .02em);
+  text-indent: 0;
+  --nk-btn-r: 13px;
 }
 
-.profiler-btn:active:not(:disabled) {
-    transform: scale(0.97);
+/* 调试可视化状态点（纯语义 token，不写死彩虹色） */
+.profiler-debug-btn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nk-ink-3);
+  flex: none;
 }
 
-.profiler-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
+.profiler-debug-btn[data-debug="physics-kinematic"]::before {
+  background: var(--nk-warn);
 }
 
-.profiler-start-btn:hover:not(:disabled) {
-    background: #4caf50;
-    border-color: #4caf50;
+.profiler-debug-btn[data-debug="physics-dynamic"]::before {
+  background: var(--nk-danger);
 }
 
-.profiler-stop-btn:hover:not(:disabled) {
-    background: #ff5252;
-    border-color: #ff5252;
+.profiler-debug-btn[data-debug="physics-mixed"]::before {
+  background: var(--nk-primary);
+}
+
+.profiler-debug-btn[data-debug="ik"]::before {
+  background: var(--nk-ok);
+}
+
+.profiler-debug-btn[data-debug="skeleton"]::before {
+  background: var(--nk-ink-2);
+}
+
+/* ── 调试可视化按钮激活态 ── */
+:root .profiler-btn.profiler-debug-active,
+:root .profiler-btn.profiler-debug-active:hover:not(:disabled) {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  border-color: transparent;
+  box-shadow: var(--nk-lit-glow);
+}
+
+.profiler-btn.profiler-debug-active::before {
+  background: currentColor !important;
 }
 
 /* ── 区块 ── */
 .profiler-section {
-    margin-bottom: 12px;
-}
-
-.profiler-section:last-child {
-    margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .profiler-section-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: #40C5F1;
-    margin-bottom: 6px;
-    padding-bottom: 3px;
-    border-bottom: 1px solid #e3f4ff;
+  color: var(--nk-ink-3);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .1em);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 45%, transparent);
 }
 
 /* ── FPS 网格 ── */
 .profiler-fps-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .profiler-stat {
-    background: #fff;
-    border: 1px solid #e8f4fd;
-    border-radius: 8px;
-    padding: 6px 8px;
-    text-align: center;
+  background: var(--nk-surface-2);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
+  border-radius: var(--nk-r-row);
+  padding: 6px 4px;
+  text-align: center;
 }
 
 .profiler-stat-label {
-    display: block;
-    font-size: 10px;
-    color: #999;
-    margin-bottom: 2px;
+  display: block;
+  font: 400 var(--nk-fs-xs)/1.25 var(--nk-font);
+  color: var(--nk-ink-3);
+  margin-bottom: 2px;
 }
 
 .profiler-stat-value {
-    display: block;
-    font-size: 16px;
-    font-weight: 700;
-    color: #333;
-    font-variant-numeric: tabular-nums;
+  display: block;
+  font: 500 var(--nk-fs-md)/1.15 var(--nk-font-num);
+  color: var(--nk-ink);
+  font-variant-numeric: tabular-nums;
 }
 
 /* FPS 颜色编码 */
-.profiler-fps-good { color: #4caf50 !important; }
-.profiler-fps-ok { color: #ff9800 !important; }
-.profiler-fps-bad { color: #ff5722 !important; }
-.profiler-fps-critical { color: #f44336 !important; }
+.profiler-fps-good {
+  color: var(--nk-ok) !important;
+}
+
+.profiler-fps-ok {
+  color: var(--nk-warn) !important;
+}
+
+.profiler-fps-bad {
+  color: var(--nk-boost) !important;
+}
+
+.profiler-fps-critical {
+  color: var(--nk-danger) !important;
+}
 
 /* ── 图表 ── */
 .profiler-chart-container {
-    background: #fff;
-    border: 1px solid #e8f4fd;
-    border-radius: 8px;
-    padding: 4px;
-    overflow: hidden;
+  background: var(--nk-surface-2);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
+  border-radius: var(--nk-r-row);
+  padding: 6px 8px;
+  overflow: hidden;
 }
 
 .profiler-chart {
-    width: 100%;
-    height: 120px;
-    display: block;
+  width: 100%;
+  height: 120px;
+  display: block;
 }
 
 /* ── 模型信息 ── */
 .profiler-info-grid {
-    background: #fff;
-    border: 1px solid #e8f4fd;
-    border-radius: 8px;
-    overflow: hidden;
+  background: var(--nk-surface-2);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
+  border-radius: var(--nk-r-row);
+  overflow: hidden;
 }
 
 .profiler-info-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 5px 10px;
-    border-bottom: 1px solid #f0f8ff;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 45%, transparent);
 }
 
 .profiler-info-row:last-child {
-    border-bottom: none;
+  border-bottom: 0;
 }
 
 .profiler-info-key {
-    color: #888;
-    font-size: 12px;
-    flex-shrink: 0;
-    margin-right: 8px;
+  color: var(--nk-ink-3);
+  font: 400 var(--nk-fs-xs)/1.3 var(--nk-font);
+  flex-shrink: 0;
 }
 
 .profiler-info-val {
-    color: #333;
-    font-weight: 500;
-    font-size: 12px;
-    text-align: right;
-    word-break: break-all;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  text-align: right;
+  word-break: break-all;
 }
 
 .profiler-info-name {
-    font-size: 11px;
-    max-width: 200px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  font-family: var(--nk-font);
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* ── 评级 ── */
+/* ── 评级（使用柔和语义浅底，拒绝高饱和实色警报块） ── */
 .profiler-overall-rating {
-    text-align: center;
-    font-size: 16px;
-    font-weight: 700;
-    padding: 8px;
-    border-radius: 8px;
-    margin-bottom: 8px;
+  text-align: center;
+  font: 500 var(--nk-fs-md)/1.3 var(--nk-font);
+  padding: 8px 10px;
+  border-radius: var(--nk-r-row);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
+  margin-bottom: 6px;
 }
 
 .profiler-rating-low {
-    background: #e8f5e9;
-    color: #2e7d32;
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
 }
 
 .profiler-rating-medium {
-    background: #fff3e0;
-    color: #e65100;
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
 }
 
 .profiler-rating-high {
-    background: #fbe9e7;
-    color: #bf360c;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
 }
 
 .profiler-rating-extreme {
-    background: #ffebee;
-    color: #b71c1c;
+  background: var(--nk-danger-soft);
+  border-color: var(--nk-danger);
+  color: var(--nk-danger);
 }
 
 .profiler-rating-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .profiler-rating-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    gap: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: var(--nk-r-row);
+  border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
+  background: var(--nk-surface-2);
+  font: 400 var(--nk-fs-xs)/1.25 var(--nk-font);
 }
 
 .profiler-rating-item.profiler-rating-low {
-    background: #f1f8e9;
+  background: var(--nk-ok-soft);
+  border-color: transparent;
 }
 
 .profiler-rating-item.profiler-rating-medium {
-    background: #fff8e1;
+  background: var(--nk-warn-soft);
+  border-color: transparent;
 }
 
-.profiler-rating-item.profiler-rating-high {
-    background: #fce4ec;
-}
-
+.profiler-rating-item.profiler-rating-high,
 .profiler-rating-item.profiler-rating-extreme {
-    background: #ffebee;
+  background: var(--nk-danger-soft);
+  border-color: transparent;
 }
 
 .profiler-rating-label {
-    color: #666;
-    flex-shrink: 0;
+  color: var(--nk-ink-2);
+  flex-shrink: 0;
 }
 
 .profiler-rating-value {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 
-.profiler-rating-tag {
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: rgba(0, 0, 0, 0.06);
-    flex-shrink: 0;
-}
-
-.profiler-alltime-title {
-    margin-top: 8px;
-    font-style: italic;
-    opacity: 0.75;
-}
-
-.profiler-rating-note {
-    font-size: 10px;
-    color: #999;
-    text-align: center;
-    margin-top: 6px;
-    padding: 0 4px;
-    line-height: 1.4;
-}
-
-/* ── 占位符 ── */
+/* ── 占位与提示 ── */
 .profiler-placeholder {
-    text-align: center;
-    color: #bbb;
-    font-size: 12px;
-    padding: 12px;
-    background: #fff;
-    border: 1px dashed #e0e0e0;
-    border-radius: 8px;
+  text-align: center;
+  padding: 16px 8px;
+  color: var(--nk-ink-3);
+  font: 400 var(--nk-fs-xs)/1.5 var(--nk-font);
 }
 
-/* ── 暗色模式 ── */
-[data-theme="dark"] .profiler-panel {
-    background: #1e2a35;
-    border-color: #2a4055;
-    color: #ddd;
+.profiler-placeholder-hint {
+  color: var(--nk-ink-3);
+  font: 400 var(--nk-fs-xs)/1.5 var(--nk-font);
+  margin-top: 4px;
 }
 
-[data-theme="dark"] .profiler-panel:hover {
-    border-color: #40C5F1;
+.profiler-hint {
+  color: var(--nk-ink-3);
+  font: 400 var(--nk-fs-xs)/1.4 var(--nk-font);
+  margin: 2px 0 0;
 }
 
-[data-theme="dark"] .profiler-stat {
-    background: #253545;
-    border-color: #2a4055;
-}
-
-[data-theme="dark"] .profiler-stat-value {
-    color: #eee;
-}
-
-[data-theme="dark"] .profiler-info-grid {
-    background: #253545;
-    border-color: #2a4055;
-}
-
-[data-theme="dark"] .profiler-info-row {
-    border-bottom-color: #2a4055;
-}
-
-[data-theme="dark"] .profiler-info-val {
-    color: #ddd;
-}
-
-[data-theme="dark"] .profiler-chart-container {
-    background: #253545;
-    border-color: #2a4055;
-}
-
-[data-theme="dark"] .profiler-btn {
-    background: #253545;
-    border-color: #2a4055;
-    color: #40C5F1;
-}
-
-[data-theme="dark"] .profiler-placeholder {
-    background: #253545;
-    border-color: #2a4055;
-    color: #666;
-}
-
-[data-theme="dark"] .profiler-section-title {
-    border-bottom-color: #2a4055;
-}
-
-[data-theme="dark"] .profiler-overall-rating.profiler-rating-low {
-    background: #1b3a1b;
-    color: #81c784;
-}
-
-[data-theme="dark"] .profiler-overall-rating.profiler-rating-medium {
-    background: #3e2723;
-    color: #ffb74d;
-}
-
-[data-theme="dark"] .profiler-overall-rating.profiler-rating-high {
-    background: #3e1a1a;
-    color: #ef9a9a;
-}
-
-[data-theme="dark"] .profiler-overall-rating.profiler-rating-extreme {
-    background: #4a0e0e;
-    color: #ef5350;
-}
-
-[data-theme="dark"] .profiler-rating-item.profiler-rating-low { background: #1b3a1b; color: #81c784; }
-[data-theme="dark"] .profiler-rating-item.profiler-rating-medium { background: #3e2723; color: #ffb74d; }
-[data-theme="dark"] .profiler-rating-item.profiler-rating-high { background: #3e1a1a; color: #ef9a9a; }
-[data-theme="dark"] .profiler-rating-item.profiler-rating-extreme { background: #4a0e0e; color: #ef5350; }
-
-[data-theme="dark"] .profiler-rating-label,
-[data-theme="dark"] .profiler-rating-note,
-[data-theme="dark"] .profiler-stat-label {
-    color: #b0b0b0;
-}
-
-[data-theme="dark"] .profiler-info-key {
-    color: #999;
-}
-
-[data-theme="dark"] .profiler-rating-tag {
-    background: rgba(255, 255, 255, 0.1);
-    color: #cfcfcf;
-}
-
-/* ── 调试可视化按钮激活态 ── */
-.profiler-debug-active {
-    background: #40C5F1 !important;
-    color: #fff !important;
-    border-color: #40C5F1 !important;
-}
-
-[data-theme="dark"] .profiler-debug-active {
-    background: #2196f3 !important;
-    color: #fff !important;
-    border-color: #2196f3 !important;
+.profiler-export-toast {
+  text-align: center;
+  color: var(--nk-ok);
+  background: var(--nk-ok-soft);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  padding: 4px 10px;
 }
