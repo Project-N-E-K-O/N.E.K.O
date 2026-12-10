@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "Загружено",
             "modelLoadFailed": "Ошибка загрузки: {{error}}",
             "noParametersFound": "Нет параметров",
+            "allGroups": "Все",
             "other": "Другое",
             "reset": "Сброс",
             "resetAllParameters": "Сброс",

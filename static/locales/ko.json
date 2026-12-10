@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "로드됨",
             "modelLoadFailed": "로드 실패: {{error}}",
             "noParametersFound": "매개변수 없음",
+            "allGroups": "전체",
             "other": "기타",
             "reset": "재설정",
             "resetAllParameters": "재설정",

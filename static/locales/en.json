@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "Loaded",
             "modelLoadFailed": "Load failed: {{error}}",
             "noParametersFound": "No parameters",
+            "allGroups": "All",
             "other": "Other",
             "reset": "Reset",
             "resetAllParameters": "Reset",

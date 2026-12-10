@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "読み込み完了",
             "modelLoadFailed": "読み込み失敗: {{error}}",
             "noParametersFound": "パラメータなし",
+            "allGroups": "すべて",
             "other": "その他",
             "reset": "リセット",
             "resetAllParameters": "すべてリセット",

@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "Carregado",
             "modelLoadFailed": "Falha no carregamento: {{error}}",
             "noParametersFound": "Sem parâmetros",
+            "allGroups": "Tudo",
             "other": "Outro",
             "reset": "Reiniciar",
             "resetAllParameters": "Reiniciar",

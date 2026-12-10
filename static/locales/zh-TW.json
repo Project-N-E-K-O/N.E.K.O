@@ -2078,6 +2078,7 @@
             "modelLoadSuccess": "模型加載成功",
             "modelLoadFailed": "加載模型失敗: {{error}}",
             "noParametersFound": "未找到匹配的參數",
+            "allGroups": "全部",
             "other": "其他",
             "reset": "重置",
             "resetAllParameters": "已重置所有參數",
