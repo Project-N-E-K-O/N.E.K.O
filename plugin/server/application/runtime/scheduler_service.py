@@ -305,7 +305,18 @@ class RuntimeSchedulerService:
 
         snap = await self.policy_store.asnapshot()
         plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
-        member_counts = self.shared_manager.pool_member_counts()
+        member_counts = dict(self.shared_manager.pool_member_counts())
+        pool_members_by_pool: dict[str, set[str]] = {}
+        get_pool_fn = getattr(self.shared_manager, "get_pool", None)
+        if callable(get_pool_fn):
+            for pool_id in member_counts:
+                live_pool = get_pool_fn(pool_id)
+                if live_pool is not None:
+                    member_ids_fn = getattr(live_pool, "member_plugin_ids", None)
+                    if callable(member_ids_fn):
+                        raw_ids = member_ids_fn()
+                        if isinstance(raw_ids, (list, tuple, set)):
+                            pool_members_by_pool[pool_id] = set(raw_ids)
 
         # Index per-process metrics by pool_id and pid for pool-card enrichment.
         processes = metrics_payload.get("processes", [])
@@ -335,25 +346,39 @@ class RuntimeSchedulerService:
         def _evaluate_all_sync() -> list[dict[str, Any]]:
             rows: list[dict[str, Any]] = []
             for pid in sorted(plugins_map):
+                row_member_counts = {
+                    pool_id: (
+                        max(0, count - 1)
+                        if pid in pool_members_by_pool.get(pool_id, ())
+                        else count
+                    )
+                    for pool_id, count in member_counts.items()
+                }
                 info = self._evaluate_plugin_sync(
                     pid,
                     plugins_map[pid],
-                    member_counts=member_counts,
+                    member_counts=row_member_counts,
                     policy_snapshot=snap,
                 )
                 host = hosts_map.get(pid)
                 running = host is not None and bool(getattr(host, "is_alive", lambda: False)())
+                running_pool_id = getattr(host, "pool_id", None) if running else None
                 override = snap.user_overrides.get(pid)
+                watchdog_profile = (
+                    self.shared_manager.get_tenant_profile(pid, preferred_pool_id=running_pool_id)
+                    if isinstance(running_pool_id, str) and running_pool_id.strip()
+                    else self.shared_manager.get_tenant_profile(pid)
+                )
                 info.update(
                     {
                         "running": running,
                         "running_isolation_mode": (
                             str(getattr(host, "isolation_mode", "dedicated")) if running else None
                         ),
-                        "running_pool_id": getattr(host, "pool_id", None) if running else None,
+                        "running_pool_id": running_pool_id,
                         "startup_ms": getattr(host, "last_startup_ms", None) if running else None,
                         "user_override": override.to_dict() if override is not None else None,
-                        "watchdog_profile": self.shared_manager.get_tenant_profile(pid),
+                        "watchdog_profile": watchdog_profile,
                     }
                 )
                 rows.append(info)

@@ -2006,3 +2006,122 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
             state.plugin_hosts.pop("retry_plug", None)
             state.plugin_hosts.pop("sticky_plug", None)
             state.plugin_hosts.pop("env_stuck_plug", None)
+
+
+@pytest.mark.asyncio
+async def test_round14_overview_excludes_evaluated_tenant_capacity_and_prefers_running_pool_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Overview excludes an evaluated tenant from its own pool capacity and matches running pool profile."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.server.application.runtime import scheduler_service as sched_mod
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "ov_cap_policy.json")
+    store.set_shared_host_enabled(True)
+    store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=1)
+    store.create_pool(pool_id="ov_pool_b", max_plugins=2)
+
+    mgr = SharedHostManager(policy_store=store)
+    pool_default = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
+    pool_b = mgr.get_or_create_pool("ov_pool_b")
+
+    p1_dir = tmp_path / "plugins" / "cap_member_a"
+    p1_dir.mkdir(parents=True, exist_ok=True)
+    p1_cfg = p1_dir / "plugin.toml"
+    p1_cfg.write_text('[plugin]\nid = "cap_member_a"\nversion = "1.0.0"\nentry = "m:P"\n', encoding="utf-8")
+    (p1_dir / "m.py").write_text("class P:\n    pass\n", encoding="utf-8")
+
+    p2_dir = tmp_path / "plugins" / "cap_outsider_b"
+    p2_dir.mkdir(parents=True, exist_ok=True)
+    p2_cfg = p2_dir / "plugin.toml"
+    p2_cfg.write_text('[plugin]\nid = "cap_outsider_b"\nversion = "1.0.0"\nentry = "m:P"\n', encoding="utf-8")
+    (p2_dir / "m.py").write_text("class P:\n    pass\n", encoding="utf-8")
+
+    host_p1_unloading = SharedPluginHost(
+        "cap_member_a",
+        "plugins.cap_member_a:P",
+        p1_cfg,
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        pool_manager=mgr,
+    )
+    host_p1_unloading._stopped = True
+    # Record a stale profile in the earlier-registered default pool.
+    stale_prof = pool_default._profile_for("cap_member_a")
+    stale_prof.blocking_events_count = 42
+    stale_prof.last_event_at = 1234.0
+
+    # Place cap_member_a as the sole occupant of capacity-1 default pool for part 1.
+    host_p1_live_default = SimpleNamespace(
+        plugin_id="cap_member_a",
+        isolation_mode="shared",
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        last_startup_ms=12.0,
+        is_alive=lambda: True,
+    )
+    pool_default._tenants["cap_member_a"] = host_p1_live_default  # type: ignore[assignment]
+
+    svc = RuntimeSchedulerService(policy_store=store, shared_manager=mgr)
+    svc._metrics_service = SimpleNamespace(
+        get_all_plugin_metrics=AsyncMock(return_value={"global": {}, "processes": []})
+    )
+    plugins_map = {
+        "cap_member_a": {"name": "cap_member_a", "version": "1.0.0", "config_path": str(p1_cfg)},
+        "cap_outsider_b": {"name": "cap_outsider_b", "version": "1.0.0", "config_path": str(p2_cfg)},
+    }
+    real_resolve = svc.planner.resolve_placement
+    monkeypatch.setattr(
+        svc.planner,
+        "resolve_placement",
+        lambda pid, path, **kw: real_resolve(pid, path, install_channel="builtin", **kw),
+    )
+
+    try:
+        # Part 1 (Codex 4876955060): capacity-1 pool occupied by cap_member_a must still
+        # evaluate cap_member_a as shared in that pool, while cap_outsider_b sees pool_capacity_reached.
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                sched_mod,
+                "_snapshot_plugins_and_hosts_sync",
+                lambda: (plugins_map, {"cap_member_a": host_p1_live_default}),
+            )
+            ov1 = await svc.get_overview(refresh_telemetry=False)
+        rows1 = {r["plugin_id"]: r for r in ov1["plugins"]}
+        assert rows1["cap_member_a"]["placement"]["isolation_mode"] == "shared"
+        assert rows1["cap_member_a"]["placement"]["pool_id"] == BUILTIN_SHARED_POOL_ID
+        assert rows1["cap_member_a"]["placement"]["reason_code"] != "pool_capacity_reached"
+        assert rows1["cap_outsider_b"]["placement"]["isolation_mode"] == "dedicated"
+        assert rows1["cap_outsider_b"]["placement"]["reason_code"] == "pool_capacity_reached"
+
+        # Part 2 (CodeRabbit 4876977378): cap_member_a unloading in earlier default pool while
+        # running in ov_pool_b (no profile yet) must report watchdog_profile=None, not default pool's.
+        pool_default._tenants.pop("cap_member_a", None)
+        pool_default._unloading_tenants["cap_member_a"] = host_p1_unloading
+        host_p1_live_b = SimpleNamespace(
+            plugin_id="cap_member_a",
+            isolation_mode="shared",
+            pool_id="ov_pool_b",
+            last_startup_ms=9.0,
+            is_alive=lambda: True,
+        )
+        pool_b._tenants["cap_member_a"] = host_p1_live_b  # type: ignore[assignment]
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                sched_mod,
+                "_snapshot_plugins_and_hosts_sync",
+                lambda: (plugins_map, {"cap_member_a": host_p1_live_b}),
+            )
+            ov2 = await svc.get_overview(refresh_telemetry=False)
+        rows2 = {r["plugin_id"]: r for r in ov2["plugins"]}
+        assert rows2["cap_member_a"]["running_pool_id"] == "ov_pool_b"
+        assert rows2["cap_member_a"]["watchdog_profile"] is None
+    finally:
+        pool_default._tenants.pop("cap_member_a", None)
+        pool_default._unloading_tenants.pop("cap_member_a", None)
+        pool_b._tenants.pop("cap_member_a", None)
+        host_p1_unloading.transport.close()

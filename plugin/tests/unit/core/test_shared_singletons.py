@@ -6008,23 +6008,53 @@ async def test_round12_review_6284777978_regressions(
     fake_list = _FakeBusList()
     watcher: BusListWatcher[Any] | None = None
     try:
-        with _tenant_execution_scope("deb_plug", "deb_plug"):
-            watcher = BusListWatcher(
-                fake_list,  # type: ignore[arg-type]
-                MagicMock(),  # type: ignore[arg-type]
-                bus="messages",
-                debounce_ms=20,
-            )
+        from plugin.core.context import _CURRENT_LANLAN
+        from plugin.core.bus.rev import _WATCHER_OWNER_CTX, _WATCHER_OWNER_GEN_CTX
+        from plugin.core.system_audit import _ACTIVE_PLUGIN_AUDIT
+        from plugin.logging_config import _PLUGIN_LOG_SERVICE
+        from plugin.sdk.shared.core.context import SdkContext
+
+        deb_seen_lanlan: list[str | None] = []
+        deb_seen_log_svc: list[str | None] = []
+        deb_seen_audit: list[str | None] = []
+        deb_seen_wowner: list[str | None] = []
+        deb_seen_view_targets: list[tuple[str | None, str | None]] = []
+
+        class _HostCtxViewStub:
+            @property
+            def current_lanlan(self) -> str | None:
+                return _CURRENT_LANLAN.get()
+
+        sdk_view_stub = SdkContext(_HostCtxViewStub())  # type: ignore[arg-type]
+
+        with _tenant_execution_scope("deb_plug", "deb_plug", watcher_gen=7):
+            lanlan_tok = _CURRENT_LANLAN.set("lanlan_A")
+            try:
+                watcher = BusListWatcher(
+                    fake_list,  # type: ignore[arg-type]
+                    MagicMock(),  # type: ignore[arg-type]
+                    bus="messages",
+                    debounce_ms=20,
+                )
+            finally:
+                _CURRENT_LANLAN.reset(lanlan_tok)
 
             def _on_deb_change(_delta: Any) -> None:
                 deb_seen_tenant.append(_ACTIVE_TENANT_ID.get())
+                deb_seen_lanlan.append(_CURRENT_LANLAN.get())
+                deb_seen_log_svc.append(_PLUGIN_LOG_SERVICE.get())
+                deb_seen_audit.append(_ACTIVE_PLUGIN_AUDIT.get())
+                deb_seen_wowner.append(_WATCHER_OWNER_CTX.get())
+                assert _WATCHER_OWNER_GEN_CTX.get() == ("deb_plug", 7)
+                v_default = sdk_view_stub.get_view("v1")
+                v_explicit = sdk_view_stub.get_view("v1", target_lanlan="lanlan_B")
+                deb_seen_view_targets.append((v_default._target_lanlan, v_explicit._target_lanlan))
                 time.sleep(0.02)
                 deb_cb_done.set()
 
             watcher._callbacks.append((_on_deb_change, ("add",)))
             watcher._stopped = False
             watcher._owner_loop = loop
-            watcher._owner_context = __import__("contextvars").copy_context()
 
         fake_list._items.append({"id": "m1"})
         # Trigger debounced tick from outside tenant scope (as a timer/bus callback would).
@@ -6033,6 +6063,11 @@ async def test_round12_review_6284777978_regressions(
         if watcher._refresh_task is not None:
             await asyncio.wait_for(watcher._refresh_task, timeout=2.0)
         assert deb_seen_tenant == ["deb_plug"]
+        assert deb_seen_lanlan == [None]
+        assert deb_seen_log_svc == ["deb_plug"]
+        assert deb_seen_audit == ["deb_plug"]
+        assert deb_seen_wowner == ["deb_plug"]
+        assert deb_seen_view_targets == [(None, "lanlan_B")]
         assert any(pid == "deb_plug" for pid, _h in deb_blocks)
     finally:
         if watcher is not None:
@@ -6170,9 +6205,21 @@ async def test_round12_review_6284777978_regressions(
         crb_release.set()
         cancel_exec.shutdown(wait=True)
 
-    # 8d. Cross-loop host.shutdown() awaits in_flight_exit on its owning loop cleanly.
+    # 8d. Cross-loop host.shutdown() awaits in_flight_exit on its owning loop deterministically.
     host_xloop = SharedPluginHost("xloop_plug", "x:Y", cfg, pool_id="r12_pool_b", pool_manager=mgr)
     xloop_release = asyncio.Event()
+    bridge_waiting = asyncio.Event()
+    owner_loop = asyncio.get_running_loop()
+    orig_rcts = asyncio.run_coroutine_threadsafe
+
+    def _observed_rcts(coro: Any, loop_arg: asyncio.AbstractEventLoop) -> Any:
+        if loop_arg is owner_loop:
+            async def _signaling_bridge() -> Any:
+                bridge_waiting.set()
+                return await coro
+
+            return orig_rcts(_signaling_bridge(), loop_arg)
+        return orig_rcts(coro, loop_arg)
 
     async def _owner_exit_coro() -> dict:
         await xloop_release.wait()
@@ -6193,11 +6240,290 @@ async def test_round12_review_6284777978_regressions(
             other_loop.close()
 
     t_other = threading.Thread(target=_other_loop_thread, daemon=True)
-    t_other.start()
-    await asyncio.sleep(0.05)
-    xloop_release.set()
-    await asyncio.to_thread(t_other.join, 2.0)
-    assert not t_other.is_alive()
-    assert xloop_err == []
-    assert xloop_res == [{"success": True, "data": {"clean": True}}]
-    host_xloop.transport.close()
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(asyncio, "run_coroutine_threadsafe", _observed_rcts)
+            t_other.start()
+            await asyncio.wait_for(bridge_waiting.wait(), timeout=2.0)
+            xloop_release.set()
+            await asyncio.to_thread(t_other.join, 2.0)
+        assert not t_other.is_alive()
+        assert xloop_err == []
+        assert xloop_res == [{"success": True, "data": {"clean": True}}]
+    finally:
+        xloop_release.set()
+        if t_other.is_alive():
+            await asyncio.to_thread(t_other.join, 2.0)
+        if not owner_task.done():
+            owner_task.cancel()
+            await asyncio.gather(owner_task, return_exceptions=True)
+        host_xloop.transport.close()
+
+
+@pytest.mark.asyncio
+async def test_round14_reviews_6285563248_6285588979_regressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression coverage for Codex 6285563248 + CodeRabbit 6285588979 findings."""
+    import contextvars
+    import threading
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.communication import PluginCommunicationResourceManager
+    from plugin.core.rpc import RpcClosedError
+    from plugin.core.shared_host import SharedHostManager, SharedPluginHost
+    from plugin.core.shared_worker import (
+        _ACTIVE_TENANT_ID,
+        _SharedPluginTenant,
+        _SharedWorkerRuntime,
+        _tenant_execution_scope,
+    )
+    from plugin.core.state import state
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+    from plugin.server.messaging.request_router import PluginRouter
+
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "r14"\nname = "r14"\nentry = "x:Y"\n', encoding="utf-8")
+    store = TenantPolicyStore(path=tmp_path / "r14_policy.json")
+    store.create_pool(pool_id="r14_pool_a", max_plugins=4)
+    store.create_pool(pool_id="r14_pool_b", max_plugins=4)
+    mgr = SharedHostManager(policy_store=store)
+
+    # 1. Ordinary host._shutdown_with_result() keeps _draining_shutdown_rpc=True during
+    #    pool.unload_tenant() so comm_manager.process_status() stays True while is_alive() is False.
+    pool_a = mgr.get_or_create_pool("r14_pool_a")
+    host_ord = SharedPluginHost("ord_plug", "x:Y", cfg, pool_id="r14_pool_a", pool_manager=mgr)
+    host_ord._pool = pool_a
+    host_ord._loaded = True
+    host_ord._stopped = False
+    observed_during_unload: dict[str, Any] = {}
+
+    async def _fake_unload_ord(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        observed_during_unload["is_alive"] = h.is_alive()
+        observed_during_unload["draining"] = h._draining_shutdown_rpc
+        observed_during_unload["process_status"] = h.comm_manager.process_status()
+        try:
+            await h.trigger("ping", {}, timeout=1.0)
+            observed_during_unload["trigger_rejected"] = False
+        except RuntimeError:
+            observed_during_unload["trigger_rejected"] = True
+        return {"success": True, "data": {"clean": True}}
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_a, "unload_tenant", _fake_unload_ord)
+        mp.setattr(host_ord.comm_manager, "shutdown", AsyncMock())
+        res = await host_ord._shutdown_with_result(timeout=2.0)
+    assert res == {"success": True, "data": {"clean": True}}
+    assert observed_during_unload == {
+        "is_alive": False,
+        "draining": True,
+        "process_status": True,
+        "trigger_rejected": True,
+    }
+    assert host_ord._draining_shutdown_rpc is False
+    assert host_ord.comm_manager.process_status() is False
+
+    # 2. Connection-bound RPC replies in PluginRouter + PluginCommunicationResourceManager:
+    #    draining connection A still receives its own replies even after replacement B registers.
+    replies_a: list[dict[str, Any]] = []
+    replies_b: list[dict[str, Any]] = []
+    a_entered = asyncio.Event()
+    a_release = asyncio.Event()
+
+    class _DummyTransport:
+        uplink_token = "secret-token-never-in-repr"
+
+        async def send_response(self, msg: dict[str, Any], **_kw: Any) -> None:
+            raise AssertionError("should be intercepted by stub send_plugin_response")
+
+    comm_a = PluginCommunicationResourceManager(
+        plugin_id="conn_plug",
+        transport=_DummyTransport(),  # type: ignore[arg-type]
+        logger=MagicMock(),
+    )
+    comm_b = PluginCommunicationResourceManager(
+        plugin_id="conn_plug",
+        transport=_DummyTransport(),  # type: ignore[arg-type]
+        logger=MagicMock(),
+    )
+
+    async def _send_a(msg: dict[str, Any]) -> None:
+        replies_a.append(dict(msg))
+
+    async def _send_b(msg: dict[str, Any]) -> None:
+        replies_b.append(dict(msg))
+
+    comm_a.send_plugin_response = _send_a  # type: ignore[method-assign]
+    comm_b.send_plugin_response = _send_b  # type: ignore[method-assign]
+
+    router = PluginRouter()
+    seen_handler_keys: list[set[str]] = []
+
+    async def _slow_handler(_ctx: Any, req: dict[str, Any]) -> dict[str, Any]:
+        seen_handler_keys.append(set(req.keys()))
+        if req.get("request_id") == "req-a":
+            a_entered.set()
+            await a_release.wait()
+            return {"owner": "A"}
+        return {"owner": "B"}
+
+    router._handlers["TEST_CONN_ECHO"] = _slow_handler
+    q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    with monkeypatch.context() as mp:
+        mp.setattr(state, "_plugin_comm_queue", q)
+        state.register_downlink_sender("conn_plug", comm_a.send_plugin_response)
+        await router.start()
+        try:
+            await comm_a._route_comm({"type": "TEST_CONN_ECHO", "request_id": "req-a"})
+            await asyncio.wait_for(a_entered.wait(), timeout=2.0)
+
+            # Replacement B starts and takes over state's per-plugin downlink sender!
+            state.register_downlink_sender("conn_plug", comm_b.send_plugin_response)
+            await comm_b._route_comm({"type": "TEST_CONN_ECHO", "request_id": "req-b"})
+            a_release.set()
+
+            for _ in range(100):
+                if replies_a and replies_b:
+                    break
+                await asyncio.sleep(0.01)
+
+            assert len(replies_a) == 1
+            assert replies_a[0]["request_id"] == "req-a"
+            assert replies_a[0]["result"] == {"owner": "A"}
+            assert len(replies_b) == 1
+            assert replies_b[0]["request_id"] == "req-b"
+            assert replies_b[0]["result"] == {"owner": "B"}
+            # Internal reply sender must never leak into handler requests.
+            assert all("_rpc_reply_sender" not in ks for ks in seen_handler_keys)
+
+            # Once connection A closes, its reply sender must raise RpcClosedError (never route to B).
+            comm_a._closed = True
+            closed_sender = comm_a._make_reply_sender()
+            with pytest.raises(RpcClosedError):
+                await closed_sender({"to_plugin": "conn_plug", "request_id": "req-late"})
+        finally:
+            a_release.set()
+            await router.stop()
+            state.remove_downlink_sender("conn_plug")
+
+    # 3. Clean-context executor jobs preserve cleanup ownership without leaking _ACTIVE_TENANT_ID.
+    loop = asyncio.get_running_loop()
+    prev_factory = loop.get_task_factory()
+    prev_executor = getattr(loop, "_default_executor", None)
+    multi_ex = MultiPluginSystemAuditor()
+    rt_ex = _SharedWorkerRuntime(
+        pool_id="r14_exec_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi_ex,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    tenant_ex = _SharedPluginTenant(
+        plugin_id="clean_exec_plug",
+        service_name="clean_exec_plug",
+        entry_point="plugins.clean_exec_plug:P",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=MagicMock(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        host_instance_id="hid-clean-exec",
+    )
+    rt_ex.tenants["clean_exec_plug"] = tenant_ex
+    rt_ex.install_task_factory(loop)
+    shared_exec = rt_ex.install_shared_executor(loop)
+    job_started = threading.Event()
+    job_release = threading.Event()
+    job_seen_tenant: list[str | None] = []
+
+    def _clean_blocking_job() -> str:
+        job_seen_tenant.append(_ACTIVE_TENANT_ID.get())
+        job_started.set()
+        job_release.wait(timeout=3.0)
+        return "done"
+
+    clean_task: asyncio.Task[Any] | None = None
+    try:
+        # Simulate plugin spawning a task with an explicit empty Context() that calls asyncio.to_thread().
+        # Match plugin ownership via match_plugin_coroutine so the task is tracked as clean-context owned.
+        with monkeypatch.context() as mp:
+            mp.setattr(multi_ex, "match_plugin_coroutine", lambda _c: "clean_exec_plug")
+
+            async def _clean_ctx_runner() -> str:
+                return await asyncio.to_thread(_clean_blocking_job)
+
+            with _tenant_execution_scope("clean_exec_plug", "clean_exec_plug"):
+                clean_task = asyncio.create_task(_clean_ctx_runner(), context=contextvars.Context())
+
+        for _ in range(100):
+            if job_started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert job_started.is_set()
+        # Execution context inside the thread remained completely clean (None).
+        assert job_seen_tenant == [None]
+        # Yet cleanup ownership tracked the running executor job under clean_exec_plug!
+        lingering = await shared_exec.wait_and_list_lingering_jobs("clean_exec_plug", timeout=0.05)
+        assert len(lingering) == 1
+        assert lingering[0].startswith("shared-executor:")
+        job_release.set()
+        assert await asyncio.wait_for(clean_task, timeout=2.0) == "done"
+        assert await shared_exec.wait_and_list_lingering_jobs("clean_exec_plug", timeout=0.2) == []
+    finally:
+        job_release.set()
+        if clean_task is not None and not clean_task.done():
+            clean_task.cancel()
+            await asyncio.gather(clean_task, return_exceptions=True)
+        loop.set_task_factory(prev_factory)
+        if prev_executor is not None:
+            loop.set_default_executor(prev_executor)
+        else:
+            loop._default_executor = None  # type: ignore[attr-defined]
+        shared_exec.shutdown(wait=True)
+        multi_ex.close()
+
+    # 4. SharedHostManager.get_tenant_profile prefers running host in pool B over unloading host in pool A.
+    pool_b = mgr.get_or_create_pool("r14_pool_b")
+    prof_a = pool_a._profile_for("dual_plug")
+    prof_a.blocking_events_count = 77
+    prof_a.last_event_at = 2000.0
+    host_a_unloading = SharedPluginHost("dual_plug", "x:Y", cfg, pool_id="r14_pool_a", pool_manager=mgr)
+    host_a_unloading._stopped = True
+    host_b_running = SharedPluginHost("dual_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr)
+    pool_a._unloading_tenants["dual_plug"] = host_a_unloading
+    pool_b._tenants["dual_plug"] = host_b_running
+    try:
+        # Pool A is registered first and unloading with a profile, Pool B is running with no profile yet.
+        assert mgr.get_tenant_profile("dual_plug") is None
+        assert mgr.get_tenant_profile("dual_plug", preferred_pool_id="r14_pool_b") is None
+        # Even if host_a_unloading is still in pool_a._tenants with _stopped=True, running pool B wins.
+        pool_a._unloading_tenants.pop("dual_plug", None)
+        pool_a._tenants["dual_plug"] = host_a_unloading
+        assert mgr.get_tenant_profile("dual_plug") is None
+        prof_b = pool_b._profile_for("dual_plug")
+        prof_b.blocking_events_count = 3
+        prof_b.last_event_at = 500.0
+        res_prof = mgr.get_tenant_profile("dual_plug")
+        assert res_prof is not None and res_prof["pool_id"] == "r14_pool_b"
+        assert res_prof["blocking_events_count"] == 3
+    finally:
+        pool_a._unloading_tenants.pop("dual_plug", None)
+        pool_a._tenants.pop("dual_plug", None)
+        pool_b._tenants.pop("dual_plug", None)
+        host_a_unloading.transport.close()
+        host_b_running.transport.close()

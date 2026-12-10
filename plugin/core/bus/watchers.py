@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import contextvars
 from dataclasses import dataclass
 import logging
+import sys
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar, Union, cast
 
 from plugin.core.bus.bus_list import (
@@ -39,6 +40,34 @@ def _cancel_timer_best_effort(timer: Any) -> None:
             timer.cancel()
     except Exception:
         return
+
+
+_WATCHER_OWNER_CONTEXTVAR_SPECS: tuple[tuple[str, str], ...] = (
+    ("plugin.core.shared_worker", "_ACTIVE_TENANT_ID"),
+    ("plugin.logging_config", "_PLUGIN_LOG_SERVICE"),
+    ("plugin.core.system_audit", "_ACTIVE_PLUGIN_AUDIT"),
+    ("plugin.core.bus.rev", "_WATCHER_OWNER_CTX"),
+    ("plugin.core.bus.rev", "_WATCHER_OWNER_GEN_CTX"),
+)
+
+
+def _capture_watcher_owner_context() -> contextvars.Context:
+    """Capture only persistent tenant, logging, audit, and watcher ownership ContextVars.
+
+    Per-invocation ContextVars (such as ``_CURRENT_LANLAN``, ``_CURRENT_RUN_ID``,
+    ``_IN_HANDLER``, and RPC call scopes) are deliberately excluded so independent
+    watcher refreshes do not inherit a stale recipient character or request scope.
+    """
+    captured = contextvars.Context()
+    current = contextvars.copy_context()
+    for mod_name, attr_name in _WATCHER_OWNER_CONTEXTVAR_SPECS:
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            continue
+        var = getattr(mod, attr_name, None)
+        if isinstance(var, contextvars.ContextVar) and var in current:
+            captured.run(var.set, current[var])
+    return captured
 
 
 @dataclass(frozen=True)
@@ -96,7 +125,7 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             self._owner_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             self._owner_loop = None
-        self._owner_context: contextvars.Context = contextvars.copy_context()
+        self._owner_context: contextvars.Context = _capture_watcher_owner_context()
 
     def start(self) -> "BusListWatcher[TRecord]":
         if self._unsub is not None or self._sub_id is not None:
@@ -105,7 +134,9 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             self._owner_loop = asyncio.get_running_loop()
         except RuntimeError:
             pass
-        self._owner_context = contextvars.copy_context()
+        captured_ctx = _capture_watcher_owner_context()
+        if captured_ctx or getattr(self, "_owner_context", None) is None:
+            self._owner_context = captured_ctx
         self._refresh_generation += 1
         self._stopped = False
         return cast("BusListWatcher[TRecord]", super().start())
@@ -198,7 +229,8 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
 
                 try:
                     owner_loop = self._owner_loop
-                    owner_ctx = self._owner_context.copy()
+                    base_ctx = getattr(self, "_owner_context", None)
+                    owner_ctx = base_ctx.copy() if base_ctx is not None else _capture_watcher_owner_context()
                     if owner_loop is not None and not owner_loop.is_closed():
                         owner_loop.call_soon_threadsafe(
                             self._queue_async_refresh,
@@ -246,7 +278,8 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
                 _logger.debug("Synchronous watcher refresh failed", exc_info=True)
 
     def _start_refresh_worker(self, loop: asyncio.AbstractEventLoop) -> None:
-        owner_ctx = self._owner_context.copy()
+        base_ctx = getattr(self, "_owner_context", None)
+        owner_ctx = base_ctx.copy() if base_ctx is not None else _capture_watcher_owner_context()
         task = owner_ctx.run(loop.create_task, self._run_refresh_worker(self._refresh_generation))
         self._refresh_task = task
         task.add_done_callback(self._finish_refresh_task)

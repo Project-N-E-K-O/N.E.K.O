@@ -1055,14 +1055,30 @@ class PluginCommunicationResourceManager:
 
     # ── plugin-to-plugin comm routing ────────────────────────────
 
+    def _make_reply_sender(self) -> Callable[[dict], Any]:
+        """Return a connection-bound reply sender without exposing manager repr."""
+        from plugin.core.rpc import RpcClosedError
+
+        async def _send_reply(response: dict) -> None:
+            if self._closed:
+                raise RpcClosedError(
+                    f"Plugin {self.plugin_id} connection {self._connection_id} is closed"
+                )
+            await self.send_plugin_response(response)
+
+        return _send_reply
+
     async def _route_comm(self, msg: dict) -> None:
         """Forward a plugin-to-plugin request to the central comm queue."""
         try:
             from plugin.core.state import state
             from plugin.core.rpc import RpcClosedError, rpc_reply
             trusted_msg = dict(msg)
+            trusted_msg.pop("_rpc_reply_sender", None)
             trusted_msg["from_plugin"] = self.plugin_id
             trusted_msg["_rpc_connection_id"] = self._connection_id
+            if trusted_msg.get("type") not in {"RPC_CANCEL", "RPC_DISCONNECT"}:
+                trusted_msg["_rpc_reply_sender"] = self._make_reply_sender()
             try:
                 ingress = state.plugin_control_ingress
                 if ingress is None:

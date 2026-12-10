@@ -474,3 +474,132 @@ class TestPlugin(NekoPluginBase):
             return_exceptions=True,
         )
         await manager.shutdown_all(timeout=5.0)
+
+
+@pytest.mark.asyncio
+async def test_shared_shutdown_hook_base_dump_rpc_succeeds_on_normal_and_unexpected_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real lifecycle.shutdown calling self.config.base_dump() over CH_COMM succeeds in both unload paths."""
+    from plugin.core.state import state
+    from plugin.server.application.config import query_service as cfg_query_mod
+    from plugin.server.messaging.request_router import PluginRouter
+
+    store = TenantPolicyStore(path=tmp_path / "policy_sd_rpc.json")
+    store.create_pool(pool_id="sd_rpc_pool", max_plugins=4, watchdog_sensitivity="standard")
+    manager = SharedHostManager(policy_store=store)
+
+    marker_normal = tmp_path / "base_dump_normal.json"
+    marker_unexpected = tmp_path / "base_dump_unexpected.json"
+
+    def _make_sd_plugin_code(marker_path: Path) -> str:
+        return f"""
+import asyncio
+import json
+from pathlib import Path
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, plugin_entry
+
+MARKER = Path({str(marker_path)!r})
+
+class TestPlugin(NekoPluginBase):
+    @lifecycle(id="shutdown")
+    async def on_shutdown(self):
+        # Sleep longer than PluginCommunicationResourceManager._watch_process() 50ms poll interval
+        # so any premature RPC closure before UNLOAD_PLUGIN settles would break base_dump().
+        await asyncio.sleep(0.18)
+        base_cfg = await self.config.base_dump()
+        MARKER.write_text(json.dumps(base_cfg), encoding="utf-8")
+
+    @plugin_entry(id="ping", name="Ping", description="Ping")
+    async def ping(self):
+        return Ok({{"ok": True}})
+"""
+
+    toml_norm = _write_test_plugin(
+        tmp_path,
+        "sd_rpc_norm",
+        _make_sd_plugin_code(marker_normal),
+        extra_toml='[demo]\ntag = "norm_base"\n',
+    )
+    toml_unexp = _write_test_plugin(
+        tmp_path,
+        "sd_rpc_unexp",
+        _make_sd_plugin_code(marker_unexpected),
+        extra_toml='[demo]\ntag = "unexp_base"\n',
+    )
+
+    base_configs = {
+        "sd_rpc_norm": {"plugin_id": "sd_rpc_norm", "config": {"demo": {"tag": "norm_base"}}},
+        "sd_rpc_unexp": {"plugin_id": "sd_rpc_unexp", "config": {"demo": {"tag": "unexp_base"}}},
+    }
+    monkeypatch.setattr(state, "_plugin_comm_queue", asyncio.Queue())
+    monkeypatch.setattr(
+        cfg_query_mod,
+        "infrastructure_load_plugin_base_config",
+        lambda pid: dict(base_configs[pid]),
+    )
+
+    router = PluginRouter()
+    await router.start()
+    host_norm = SharedPluginHost(
+        "sd_rpc_norm",
+        "plugins.sd_rpc_norm:TestPlugin",
+        toml_norm,
+        pool_id="sd_rpc_pool",
+        pool_manager=manager,
+        plugin_version="1.0.0",
+        install_channel="builtin",
+    )
+    host_unexp = SharedPluginHost(
+        "sd_rpc_unexp",
+        "plugins.sd_rpc_unexp:TestPlugin",
+        toml_unexp,
+        pool_id="sd_rpc_pool",
+        pool_manager=manager,
+        plugin_version="1.0.0",
+        install_channel="builtin",
+    )
+    try:
+        res_n = await host_norm.start(startup_timeout=25.0)
+        res_u = await host_unexp.start(startup_timeout=25.0)
+        assert res_n["status"] == "ready"
+        assert res_u["status"] == "ready"
+
+        # 1. Ordinary shutdown: base_dump() RPC after 180ms inside lifecycle.shutdown succeeds.
+        await host_norm.shutdown(timeout=10.0)
+        assert marker_normal.exists(), "ordinary shutdown hook failed to complete base_dump() RPC"
+        norm_dumped = json.loads(marker_normal.read_text(encoding="utf-8"))
+        assert norm_dumped.get("demo", {}).get("tag") == "norm_base"
+        assert host_norm.is_alive() is False
+        assert host_norm._draining_shutdown_rpc is False
+
+        # 2. Unexpected exit: liveness & trigger revoke immediately, yet base_dump() RPC succeeds.
+        pool = manager.get_pool("sd_rpc_pool")
+        assert pool is not None
+        pool._handle_tenant_exited_event(
+            {
+                "plugin_id": "sd_rpc_unexp",
+                "host_instance_id": host_unexp._host_instance_id,
+                "reason": "freeze_rollback_failed",
+            }
+        )
+        assert host_unexp.is_alive() is False
+        with pytest.raises(RuntimeError):
+            await host_unexp.trigger("ping", {}, timeout=2.0)
+
+        exit_task = host_unexp._unreported_exit_unload_task
+        assert exit_task is not None
+        await asyncio.wait_for(exit_task, timeout=10.0)
+        assert marker_unexpected.exists(), "unexpected-exit shutdown hook failed to complete base_dump() RPC"
+        unexp_dumped = json.loads(marker_unexpected.read_text(encoding="utf-8"))
+        assert unexp_dumped.get("demo", {}).get("tag") == "unexp_base"
+        assert host_unexp._draining_shutdown_rpc is False
+    finally:
+        for h in (host_norm, host_unexp):
+            try:
+                await h.shutdown(timeout=5.0)
+            except Exception:
+                pass
+        await manager.shutdown_all(timeout=5.0)
+        await router.stop()

@@ -617,11 +617,15 @@ class SharedPluginHost(PluginHostBase):
         self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
         self._revoke_service_access()
-        self._stopped = True
+        pool = self._pool
         was_loaded = self._loaded
+        if pool is not None and was_loaded:
+            # Keep CH_COMM RPCs (e.g. self.config.base_dump()) open while UNLOAD_PLUGIN
+            # runs lifecycle.shutdown, while immediately revoking is_alive() and trigger().
+            self._draining_shutdown_rpc = True
+        self._stopped = True
         self._loaded = False
 
-        pool = self._pool
         unload_result: dict[str, Any] | None = None
         try:
             if pool is not None and was_loaded:
@@ -3216,24 +3220,55 @@ class SharedHostManager:
             pools = list(self._pools.values())
         return {pool.pool_id: pool.telemetry_snapshot() for pool in pools}
 
-    def get_tenant_profile(self, plugin_id: str) -> dict[str, Any] | None:
+    def get_tenant_profile(
+        self,
+        plugin_id: str,
+        *,
+        preferred_pool_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        norm_preferred = (
+            str(preferred_pool_id).strip()
+            if isinstance(preferred_pool_id, str) and preferred_pool_id.strip()
+            else None
+        )
         with self._lock:
             pools = list(self._pools.values())
+            preferred_pool = self._pools.get(norm_preferred) if norm_preferred is not None else None
+        if norm_preferred is not None:
+            if preferred_pool is None:
+                return None
+            prof = preferred_pool._profiles.get(plugin_id)
+            return prof.to_dict() if prof is not None else None
+        unloading_found = False
+        unloading_prof: TenantWatchdogProfile | None = None
         fallback: TenantWatchdogProfile | None = None
         for pool in pools:
             with pool._tenants_lock:
-                is_active = (
-                    plugin_id in pool._tenants
+                tenant_host = pool._tenants.get(plugin_id)
+                is_running = (
+                    (tenant_host is not None and not getattr(tenant_host, "_stopped", False))
                     or plugin_id in pool._pending_admissions
-                    or plugin_id in pool._unloading_tenants
+                )
+                is_unloading = (
+                    plugin_id in pool._unloading_tenants
+                    or (tenant_host is not None and bool(getattr(tenant_host, "_stopped", False)))
                 )
             prof = pool._profiles.get(plugin_id)
-            if is_active:
+            if is_running:
                 return prof.to_dict() if prof is not None else None
-            if prof is not None and (
+            if is_unloading:
+                unloading_found = True
+                if prof is not None and (
+                    unloading_prof is None
+                    or (prof.last_event_at or 0.0) >= (unloading_prof.last_event_at or 0.0)
+                ):
+                    unloading_prof = prof
+            elif prof is not None and (
                 fallback is None or (prof.last_event_at or 0.0) >= (fallback.last_event_at or 0.0)
             ):
                 fallback = prof
+        if unloading_found:
+            return unloading_prof.to_dict() if unloading_prof is not None else None
         return fallback.to_dict() if fallback is not None else None
 
     async def refresh_all_telemetry(self, *, timeout: float = 2.0) -> dict[str, dict[str, Any]]:

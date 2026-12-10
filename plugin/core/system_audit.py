@@ -1126,6 +1126,44 @@ class MultiPluginSystemAuditor:
                     return pid
         return None
 
+    def match_plugin_callable(self, fn: object) -> str | None:
+        """Return the owning ``plugin_id`` if ``fn`` is a callable defined in a plugin."""
+        target = fn
+        for _ in range(8):
+            if target is None:
+                return None
+            if hasattr(target, "func") and hasattr(target, "args"):
+                inner_fn = getattr(target, "func", None)
+                inner_args = getattr(target, "args", ())
+                if (
+                    getattr(inner_fn, "__name__", "") == "run"
+                    and isinstance(getattr(inner_fn, "__self__", None), contextvars.Context)
+                    and inner_args
+                ):
+                    target = inner_args[0]
+                    continue
+                target = inner_fn
+                continue
+            wrapped = getattr(target, "__wrapped__", None)
+            if wrapped is not None and wrapped is not target:
+                target = wrapped
+                continue
+            break
+        code = getattr(target, "__code__", None)
+        if code is None:
+            func = getattr(target, "__func__", None)
+            code = getattr(func, "__code__", None) if func is not None else None
+        if code is None and callable(target):
+            call_fn = getattr(target, "__call__", None)
+            code = getattr(call_fn, "__code__", None) if call_fn is not None else None
+        filename = getattr(code, "co_filename", "") if code is not None else ""
+        if filename and not filename.startswith("<"):
+            norm_file = _norm(filename)
+            for plugin_dir, pid in self._dir_index:
+                if norm_file == plugin_dir or norm_file.startswith(plugin_dir + os.sep):
+                    return pid
+        return None
+
     def _match_frame(self, frame) -> tuple[int, str | None]:
         """Classify one stack frame as ``(_PLUGIN, plugin_id)``, ``(_HOST, None)``, or ``(_OTHER, None)``."""
         code = frame.f_code

@@ -168,8 +168,14 @@ def _tenant_execution_scope(
 class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
     """Context-copying default executor that tracks in-flight synchronous jobs per tenant."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        owner_resolver: Callable[[Any, tuple[Any, ...]], str | None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
+        self._owner_resolver = owner_resolver
         self._jobs_lock = threading.Lock()
         self._active_jobs: dict[str, dict[int, tuple[concurrent.futures.Future[Any], str]]] = {}
         self._job_seq = 0
@@ -177,6 +183,8 @@ class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
     @system_audit.pass_through
     def submit(self, fn, /, *args, **kwargs):
         owner = _ACTIVE_TENANT_ID.get()
+        if not owner and self._owner_resolver is not None:
+            owner = self._owner_resolver(fn, args)
         if not owner:
             return super().submit(fn, *args, **kwargs)
         ctx = contextvars.copy_context()
@@ -612,6 +620,9 @@ class _SharedWorkerRuntime:
         self._active_watcher_gens: dict[str, int] = {}
         self._cold_start_gens: dict[str, int] = {}
         self._internal_task_coros: set[int] = set()
+        self._task_cleanup_owners: weakref.WeakKeyDictionary[asyncio.Task[Any], str] = (
+            weakref.WeakKeyDictionary()
+        )
         self._reserved_package_keys: dict[str, str] = {}
 
     def install_shared_executor(
@@ -622,6 +633,7 @@ class _SharedWorkerRuntime:
         executor = _TenantTrackingThreadPoolExecutor(
             thread_name_prefix="neko-shared-exec",
             initializer=self.multi_auditor.register_host_thread,
+            owner_resolver=self._resolve_executor_cleanup_owner,
         )
         self._shared_executor = executor
         self.multi_auditor.register_shared_executor(executor)
@@ -762,13 +774,50 @@ class _SharedWorkerRuntime:
                 continue
             mod_name = frame.f_globals.get("__name__") or ""
             if isinstance(mod_name, str) and (
-                mod_name == "asyncio" or mod_name.startswith("asyncio.")
+                mod_name in {"asyncio", "concurrent.futures"}
+                or mod_name.startswith(("asyncio.", "concurrent.futures."))
             ):
                 frame = frame.f_back
                 continue
             matched = self.multi_auditor.match_plugin_frame(frame)
             return matched if isinstance(matched, str) and matched else None
         return None
+
+    def _current_task_cleanup_owner(self) -> str | None:
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            return None
+        if task is None:
+            return None
+        return self._task_cleanup_owners.get(task)
+
+    def _match_plugin_callable_id(self, fn: Any, args: tuple[Any, ...]) -> str | None:
+        """Return ``plugin_id`` if an executor target callable is defined in a plugin directory."""
+        matcher = getattr(self.multi_auditor, "match_plugin_callable", None)
+        if not callable(matcher):
+            return None
+        target = fn
+        if (
+            getattr(fn, "__name__", "") == "run"
+            and isinstance(getattr(fn, "__self__", None), contextvars.Context)
+            and args
+        ):
+            target = args[0]
+        matched = matcher(target)
+        return matched if isinstance(matched, str) and matched else None
+
+    def _resolve_executor_cleanup_owner(
+        self,
+        fn: Any,
+        args: tuple[Any, ...],
+    ) -> str | None:
+        """Infer cleanup ownership for clean-context executor jobs without altering ContextVars."""
+        return (
+            self._current_task_cleanup_owner()
+            or self._direct_plugin_caller_id()
+            or self._match_plugin_callable_id(fn, args)
+        )
 
     def _match_plugin_coroutine_id(self, coro: Any) -> str | None:
         """Return ``plugin_id`` when ``coro`` itself is defined in a registered plugin directory.
@@ -847,10 +896,12 @@ class _SharedWorkerRuntime:
             if not is_internal:
                 cleanup_tenant_id = (
                     exec_tenant_id
+                    or (self._current_task_cleanup_owner() if explicit_ctx is None else None)
                     or self._direct_plugin_caller_id()
                     or self._match_plugin_coroutine_id(coro)
                 )
                 if cleanup_tenant_id:
+                    self._task_cleanup_owners[task] = cleanup_tenant_id
                     cleanup_tenant = (
                         tenant
                         if cleanup_tenant_id == exec_tenant_id
