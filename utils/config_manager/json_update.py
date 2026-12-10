@@ -26,7 +26,7 @@ event-loop blocking"):
   untouched -- it is never replaced by a partial document.
 
 The guarantee is in-process only.  A second process writing the same file
-(for example ``app/monitor.py`` run on its own) is not covered.
+is not covered.
 """
 
 from __future__ import annotations
