@@ -624,6 +624,8 @@
         const RULER_TOP = 64;       // 秒尺基线
 
         const filmCache = { key: '', canvas: null };
+        let cachedTheme = null;
+        let frozenStageSnapshot = null;
 
         /**
          * 整条片子（所有帧 + 分隔线 + 秒尺）合成到一张离屏画布上。
@@ -631,20 +633,28 @@
          * 而那几十帧里根本没有一样东西在动——动的只有窗口和指针。
          */
         function stageTheme() {
+            if (cachedTheme) return cachedTheme;
             const style = getComputedStyle(overlay);
-            return {
+            cachedTheme = {
                 accent: style.getPropertyValue('--nk-primary').trim() || '#0F6FD1',
                 rule: style.getPropertyValue('--nk-line').trim() || '#C7DCEB',
                 muted: style.getPropertyValue('--nk-ink-2').trim() || '#63809C',
                 surface: style.getPropertyValue('--nk-surface-solid').trim() || '#FFFFFF',
                 font: style.getPropertyValue('--nk-font').trim() || 'ui-sans-serif, system-ui, sans-serif',
             };
+            return cachedTheme;
+        }
+
+        function invalidateThemeCache() {
+            cachedTheme = null;
+            filmCache.key = '';
+            filmCache.canvas = null;
         }
 
         function filmBitmap(frames, range) {
             const theme = stageTheme();
             const source = activeSource(selectedNode());
-            const key = `${source}|${frames.length}|${range.rate}|${stripW}|${theme.accent}|${theme.rule}`;
+            const key = `${source}|${frames.length}|${range.rate}|${stripW}|${theme.accent}|${theme.rule}|${theme.muted}|${theme.font}`;
             if (filmCache.canvas && filmCache.key === key) return filmCache.canvas;
             const ratio = canvasRatio || dpr();
             const canvas = document.createElement('canvas');
@@ -856,22 +866,39 @@
             const node = selectedNode();
             const ctx = context2d(stage);
             if (!ctx) return;
-            if (drawer.classList.contains('is-open') && !force) {
+            const drawerOpen = drawer.classList.contains('is-open');
+            if (drawerOpen && !force) {
                 updatePoseReadouts(node);   // 画面冻住，数字仍要诚实
                 return;
             }
             ctx.clearRect(0, 0, stageSize, stageSize);
             if (node) stateFlag.textContent = t(stateLabel(node.params.stateKey));
-            const slice = node ? sliceByNode.get(node.id) : null;
-            if (!slice?.length) {
-                scaleRead.textContent = '';
-                angleRead.textContent = '';
-                return;
+            let frame;
+            let scalePercent;
+            let degrees;
+            if (drawerOpen) {
+                // 抽屉展开期间若发生主题切换或缩放，只按冻结帧重绘主题装饰，不切到试演切片
+                if (!frozenStageSnapshot?.frame) {
+                    updatePoseReadouts(node);
+                    return;
+                }
+                frame = frozenStageSnapshot.frame;
+                scalePercent = frozenStageSnapshot.scalePercent;
+                degrees = frozenStageSnapshot.degrees;
+            } else {
+                const slice = node ? sliceByNode.get(node.id) : null;
+                if (!slice?.length) {
+                    scaleRead.textContent = '';
+                    angleRead.textContent = '';
+                    return;
+                }
+                frame = slice[playhead % slice.length];
+                scalePercent = Number(node.params.scalePercent) || 100;
+                degrees = Number(node.params.degrees) || 0;
             }
             const theme = stageTheme();
-            const frame = slice[playhead % slice.length];
-            const scale = clamp((Number(node.params.scalePercent) || 100) / 100, 0.1, 5);
-            const degrees = clamp(Number(node.params.degrees) || 0, -180, 180);
+            const scale = clamp(scalePercent / 100, 0.1, 5);
+            degrees = clamp(degrees, -180, 180);
             const fit = Math.min(stageSize / frame.width, stageSize / frame.height) * 0.88;
             drawPivot(ctx, theme);
             if (stageDrag) drawTransformBox(ctx, frame, fit, theme);
@@ -905,6 +932,7 @@
             putFrame(ctx, frame, -frame.width / 2, -frame.height / 2, frame.width, frame.height);
             ctx.restore();
             paintPoseReadouts(scale * 100, degrees);
+            if (drawerOpen) updatePoseReadouts(node);
         }
 
         // 八行的结构只建一次。以前每次 paint 都 replaceChildren 重建：
@@ -1803,6 +1831,15 @@
         function openLibrary() {
             drawer.inert = false;
             if (!drawer.classList.contains('is-open')) {
+                const curNode = selectedNode();
+                const curSlice = curNode ? sliceByNode.get(curNode.id) : null;
+                frozenStageSnapshot = (curNode && curSlice?.length)
+                    ? {
+                        frame: curSlice[playhead % curSlice.length],
+                        scalePercent: Number(curNode.params.scalePercent) || 100,
+                        degrees: Number(curNode.params.degrees) || 0,
+                    }
+                    : null;
                 renderLibrary();
                 applyTab();   // 恢复上次的页签（动作库/用户图片）并刷计数
                 drawer.classList.add('is-open');
@@ -1819,6 +1856,7 @@
             if (drawer.contains(document.activeElement)) rail.focus();
             drawer.inert = true;
             const wasOpen = drawer.classList.contains('is-open');
+            frozenStageSnapshot = null;
             drawer.classList.remove('is-open');
             dock.classList.remove('is-open');
             if (wasOpen) paint();   // 暂停期间没画，这里补回当前帧
@@ -1858,6 +1896,7 @@
             window.removeEventListener('resize', onResize);
             window.removeEventListener('neko-theme-changed', onThemeChange);
             window.removeEventListener('neko-palette-changed', onThemeChange);
+            rootAttrObserver?.disconnect();
             overlay.remove();
             if (typeof options.onClose === 'function') options.onClose();
         }
@@ -1876,12 +1915,20 @@
 
         const onThemeChange = () => {
             if (disposed) return;
+            invalidateThemeCache();
             drawStrip();
             if (drawer.classList.contains('is-open')) drawLibraryPreview();
             drawStage(true);
         };
         window.addEventListener('neko-theme-changed', onThemeChange);
         window.addEventListener('neko-palette-changed', onThemeChange);
+        const rootAttrObserver = typeof MutationObserver === 'function' && document.documentElement
+            ? new MutationObserver(onThemeChange)
+            : null;
+        rootAttrObserver?.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['data-theme', 'data-nk-palette', 'lang'],
+        });
 
         const onKey = (event) => {
             if (event.key !== 'Escape') return;
@@ -2013,6 +2060,7 @@
                 window.removeEventListener('resize', onResize);
                 window.removeEventListener('neko-theme-changed', onThemeChange);
                 window.removeEventListener('neko-palette-changed', onThemeChange);
+                rootAttrObserver?.disconnect();
                 if (upgradeTimer) window.clearTimeout(upgradeTimer);
                 if (playTimer) cancelAnimationFrame(playTimer);
                 playTimer = 0;

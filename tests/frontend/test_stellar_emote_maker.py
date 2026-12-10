@@ -463,7 +463,32 @@ def test_emote_maker_builtin_license_dialog_opens_automatically_and_expands(page
     assert details.evaluate("el => el.open") is False
     details.locator("summary").click()
     assert details.evaluate("el => el.open") is True
+    page.wait_for_timeout(320)
     expect(dialog.locator(".builtin-license-text").first).to_be_visible()
+
+    # Scrolling .builtin-license-body must reach the very last paragraph without clipping by <details>
+    license_scroll = page.evaluate(
+        """() => {
+            const body = document.querySelector('#builtin-template-license .builtin-license-body');
+            const full = document.querySelector('#builtin-template-license details.builtin-license-full');
+            const paras = full.querySelectorAll('.builtin-license-text p');
+            const last = paras[paras.length - 1];
+            body.scrollTop = body.scrollHeight;
+            const br = body.getBoundingClientRect();
+            const lr = last.getBoundingClientRect();
+            return {
+                fullShrink: getComputedStyle(full).flexShrink,
+                fullHeight: Math.round(full.getBoundingClientRect().height),
+                fullScrollHeight: full.scrollHeight,
+                bodyScrolled: body.scrollTop > 0,
+                lastBottomVisibleInBody: lr.height > 0 && lr.bottom <= br.bottom + 2 && lr.bottom > br.top,
+            };
+        }"""
+    )
+    assert license_scroll["fullShrink"] == "0", license_scroll
+    assert license_scroll["fullHeight"] >= license_scroll["fullScrollHeight"] - 2, license_scroll
+    assert license_scroll["bodyScrolled"] is True, license_scroll
+    assert license_scroll["lastBottomVisibleInBody"] is True, license_scroll
 
     dialog_audit = _audit_typography_and_theme(page, theme="dark", title_selector="#builtin-license-title")
     assert dialog_audit["maxWeight"] <= 500, dialog_audit
@@ -545,6 +570,8 @@ def test_emote_maker_part_slot_semantic_svg_icons_adapt_to_themes(page: Page) ->
         ("angel_wing", "翅膀", "wing"),
         ("vfx_sparkle", "特效", "effect"),
         ("custom_unknown_xyz", "神秘部件", "star"),
+        ("wear_pearl_heart", "pearl", "star"),
+        ("brown_chat_flip", "flip", "star"),
     ]
 
     result = page.evaluate(
@@ -751,4 +778,163 @@ def test_emote_maker_zero_overflow_across_all_8_locales(page: Page, locale: str)
     assert export_metrics["docOverflowX"] <= 1, (locale, "export", export_metrics)
     assert export_metrics["inspectorOverflowX"] <= 1, (locale, "export", export_metrics)
     assert export_metrics["exportBtnOverflows"] == [], (locale, "export", export_metrics)
+
+
+@pytest.mark.frontend
+def test_emote_maker_wardrobe_crop_notice_and_library_layout_contracts(page: Page) -> None:
+    """Verify wardrobe crop handles/remove offset, padding notice overlay, library row layout, and workspace scroll."""
+    _mount_emote_maker(page, theme="light", viewport={"width": 1280, "height": 820})
+
+    metrics = page.evaluate(
+        """() => {
+            const wsOverflowY = getComputedStyle(document.querySelector('.workspace-panel.panel-surface')).overflowY;
+
+            const dialog = document.getElementById('wardrobe-dialog');
+            if (dialog && typeof dialog.showModal === 'function' && !dialog.open) dialog.showModal();
+            const workspace = dialog.querySelector('.wardrobe-workspace');
+            const notice = document.getElementById('wardrobe-padding-notice');
+            notice.hidden = false;
+            const wsPos = getComputedStyle(workspace).position;
+            const noticePos = getComputedStyle(notice).position;
+            notice.setAttribute('popover', 'manual');
+            const noticePopPos = getComputedStyle(notice).position;
+            const noticePopMargin = getComputedStyle(notice).marginTop;
+            notice.removeAttribute('popover');
+            notice.hidden = true;
+
+            const pane = document.getElementById('wardrobe-library-pane');
+            const form = document.getElementById('wardrobe-form');
+            const bodyEl = dialog.querySelector('.wardrobe-body');
+            const browser = pane.querySelector('.wardrobe-library-browser');
+            const libStatus = document.getElementById('wardrobe-library-status');
+            pane.hidden = false;
+            form.hidden = true;
+            pane.classList.add('has-preview');
+            libStatus.textContent = '';
+            const bodyColsWhenFormHidden = getComputedStyle(bodyEl).gridTemplateColumns.trim().split(/\\s+/).length;
+            form.hidden = false;
+            const bodyColsWhenFormVisible = getComputedStyle(bodyEl).gridTemplateColumns.trim().split(/\\s+/).length;
+            const libDir = getComputedStyle(pane).flexDirection;
+            const browserFlexGrow = getComputedStyle(browser).flexGrow;
+            const emptyStatusDisplay = getComputedStyle(libStatus).display;
+
+            const surface = document.getElementById('wardrobe-annotation-surface');
+            const annView = surface.closest('.wardrobe-view');
+            if (annView) annView.hidden = false;
+            surface.hidden = false;
+            const layer = document.createElement('div');
+            layer.className = 'wardrobe-crop-layer';
+            surface.style.width = '300px';
+            surface.style.height = '200px';
+            const box = document.createElement('div');
+            box.className = 'wardrobe-crop-box';
+            box.style.left = '60px';
+            box.style.top = '60px';
+            box.style.width = '120px';
+            box.style.height = '80px';
+            const ne = document.createElement('span');
+            ne.className = 'wardrobe-crop-handle';
+            ne.dataset.edge = 'ne';
+            ne.style.left = '100%';
+            ne.style.top = '0%';
+            const north = document.createElement('span');
+            north.className = 'wardrobe-crop-handle';
+            north.dataset.edge = 'n';
+            north.style.left = '50%';
+            north.style.top = '0%';
+            const rem = document.createElement('button');
+            rem.type = 'button';
+            rem.className = 'wardrobe-crop-remove';
+            rem.textContent = 'x';
+            box.append(ne, north, rem);
+            layer.appendChild(box);
+            const prevLayer = surface.querySelector('.wardrobe-crop-layer');
+            if (prevLayer) prevLayer.hidden = true;
+            surface.appendChild(layer);
+
+            const cropLayerPos = getComputedStyle(layer).position;
+            const unselectedHandleDisplay = getComputedStyle(ne).display;
+            box.classList.add('is-selected');
+            const selectedHandleDisplay = getComputedStyle(ne).display;
+            const northCursor = getComputedStyle(north).cursor;
+            const northWidth = Math.round(north.getBoundingClientRect().width);
+            const neCursor = getComputedStyle(ne).cursor;
+            const neRect = ne.getBoundingClientRect();
+            const remRect = rem.getBoundingClientRect();
+            const removeOverlapsNe = !(
+                remRect.bottom <= neRect.top + 1 ||
+                remRect.top >= neRect.bottom - 1 ||
+                remRect.right <= neRect.left + 1 ||
+                remRect.left >= neRect.right - 1
+            );
+            box.classList.add('is-drawing');
+            const drawingRemoveDisplay = getComputedStyle(rem).display;
+            layer.remove();
+            if (prevLayer) prevLayer.hidden = false;
+
+            // Color popover inset/margin reset & .part-color-value flex row for hex + confirm button
+            const pop = document.createElement('div');
+            pop.className = 'color-popover part-color-picker';
+            pop.innerHTML = '<div class="part-color-value"><input class="part-color-hex" value="#123456"><button type="button">OK</button></div>';
+            document.body.appendChild(pop);
+            const popCs = getComputedStyle(pop);
+            const valRow = pop.querySelector('.part-color-value');
+            const confirmBtn = valRow.querySelector('button');
+            const valRowRect = valRow.getBoundingClientRect();
+            const btnRect = confirmBtn.getBoundingClientRect();
+            const confirmVisible = btnRect.width >= 20 && btnRect.right <= valRowRect.right + 1;
+            const popMarginTop = popCs.marginTop;
+            pop.remove();
+
+            return {
+                wsOverflowY,
+                wsPos,
+                noticePos,
+                noticePopPos,
+                noticePopMargin,
+                bodyColsWhenFormHidden,
+                bodyColsWhenFormVisible,
+                cropLayerPos,
+                confirmVisible,
+                popMarginTop,
+                libDir,
+                browserFlexGrow,
+                emptyStatusDisplay,
+                unselectedHandleDisplay,
+                selectedHandleDisplay,
+                northCursor,
+                northWidth,
+                neCursor,
+                removeOverlapsNe,
+                drawingRemoveDisplay,
+            };
+        }"""
+    )
+
+    assert metrics["wsOverflowY"] == "auto", metrics
+    assert metrics["wsPos"] == "relative", metrics
+    assert metrics["noticePos"] == "absolute", metrics
+    assert metrics["noticePopPos"] == "fixed", metrics
+    assert metrics["noticePopMargin"] == "0px", metrics
+    assert metrics["bodyColsWhenFormHidden"] == 1, metrics
+    assert metrics["bodyColsWhenFormVisible"] == 2, metrics
+    assert metrics["cropLayerPos"] == "absolute", metrics
+    assert metrics["confirmVisible"] is True, metrics
+    assert metrics["popMarginTop"] == "0px", metrics
+    assert metrics["libDir"] == "row", metrics
+    assert metrics["browserFlexGrow"] == "0", metrics
+    assert metrics["emptyStatusDisplay"] == "none", metrics
+    assert metrics["unselectedHandleDisplay"] == "none", metrics
+    assert metrics["selectedHandleDisplay"] == "grid", metrics
+    assert metrics["northCursor"] == "ns-resize", metrics
+    assert metrics["northWidth"] >= 115, metrics
+    assert metrics["neCursor"] == "nesw-resize", metrics
+    assert metrics["removeOverlapsNe"] is False, metrics
+    assert metrics["drawingRemoveDisplay"] == "none", metrics
+
+    # Narrow <= 620px viewport switches wardrobe library pane back to column
+    page.set_viewport_size({"width": 600, "height": 820})
+    narrow_dir = page.evaluate("() => getComputedStyle(document.getElementById('wardrobe-library-pane')).flexDirection")
+    assert narrow_dir == "column", narrow_dir
+
 

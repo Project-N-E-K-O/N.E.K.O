@@ -121,7 +121,7 @@ body.editor-empty .inspector-panel {
   grid-template-rows: auto minmax(116px, 1fr) 8px var(--dock-height, minmax(146px, 27%));
   padding: 2px var(--nk-s-2) 0;
   gap: 6px;
-  overflow: hidden;
+  overflow: hidden auto;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1541,13 +1541,43 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
 }
 
 .part-color-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
   color: var(--nk-ink);
+  letter-spacing: 0;
+}
+
+.part-color-value button {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--nk-r-row);
+  border: 1px solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-xs);
+  cursor: pointer;
+}
+
+.part-color-value button:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink);
+}
+
+.part-color-value button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.part-color-trigger .part-color-value {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  letter-spacing: 0;
 }
 
 .part-color-trigger.is-default .part-color-value {
@@ -1596,6 +1626,8 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
 
 .color-popover {
   position: fixed;
+  inset: auto;
+  margin: 0;
   z-index: calc(var(--nk-z-dialog) + 30);
   width: 248px;
   max-height: calc(100vh - 16px);
@@ -1658,6 +1690,8 @@ body.emote-maker-body #wardrobe-entry-actions > .wardrobe-feature-tile > span {
 }
 
 .part-color-hex {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   height: 30px;
   padding: 0 10px;
@@ -2615,6 +2649,25 @@ body.emote-maker-body .export-actions-row > .nk-btn > span {
   display: none !important;
 }
 
+#wardrobe-padding-notice {
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  inset-inline-start: 12px;
+  max-width: min(330px, calc(100% - 24px));
+}
+
+.emote-timed-tip[popover],
+#wardrobe-padding-notice[popover] {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+}
+
 .emote-timed-tip p {
   margin: 0;
   padding: 10px 0 12px 12px;
@@ -2874,6 +2927,7 @@ dialog.emote-confirm-card::backdrop {
 }
 
 .builtin-license-full {
+  flex-shrink: 0;
   border-radius: var(--nk-r-ctl);
   border: 1px solid var(--nk-line);
   background: var(--nk-surface-1);
@@ -3039,7 +3093,12 @@ dialog.emote-confirm-card::backdrop {
   overflow: hidden;
 }
 
+.wardrobe-body:has(#wardrobe-form[hidden]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .wardrobe-workspace {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -3119,12 +3178,6 @@ dialog.emote-confirm-card::backdrop {
 #wardrobe-spritesheet-surface {
   position: relative;
   flex-shrink: 0;
-}
-
-.wardrobe-crop-layer {
-  position: relative;
-  width: 100%;
-  height: 100%;
   background-color: var(--nk-surface-solid);
   background-image:
     linear-gradient(45deg, rgb(128 128 128 / 0.09) 25%, transparent 25%),
@@ -3133,14 +3186,23 @@ dialog.emote-confirm-card::backdrop {
     linear-gradient(-45deg, transparent 75%, rgb(128 128 128 / 0.09) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-  user-select: none;
 }
 
-.wardrobe-crop-layer img {
+#wardrobe-annotation-surface > img,
+#wardrobe-spritesheet-surface > img {
   display: block;
   width: 100%;
   height: 100%;
+  user-select: none;
   pointer-events: none;
+}
+
+.wardrobe-crop-layer {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
 }
 
 .wardrobe-crop-box {
@@ -3156,18 +3218,81 @@ dialog.emote-confirm-card::backdrop {
 
 .wardrobe-crop-handle {
   position: absolute;
+  display: none;
+  width: 16px;
+  height: 16px;
+  transform: translate(-50%, -50%);
+}
+
+.wardrobe-crop-box.is-selected .wardrobe-crop-handle {
+  display: grid;
+  place-items: center;
+}
+
+.wardrobe-crop-handle::after {
+  content: "";
   width: 10px;
   height: 10px;
-  transform: translate(-50%, -50%);
   border-radius: 50%;
   border: 2px solid var(--nk-primary);
   background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: none;
+}
+
+.wardrobe-crop-handle[data-edge="n"],
+.wardrobe-crop-handle[data-edge="s"] {
+  cursor: ns-resize;
+  width: 100%;
+}
+
+.wardrobe-crop-handle[data-edge="e"],
+.wardrobe-crop-handle[data-edge="w"] {
+  cursor: ew-resize;
+  height: 100%;
+}
+
+.wardrobe-crop-handle[data-edge="nw"],
+.wardrobe-crop-handle[data-edge="se"] {
+  cursor: nwse-resize;
+  z-index: 1;
+}
+
+.wardrobe-crop-handle[data-edge="ne"],
+.wardrobe-crop-handle[data-edge="sw"] {
+  cursor: nesw-resize;
+  z-index: 1;
+}
+
+.wardrobe-crop-layer[aria-disabled="true"] {
+  cursor: default;
+}
+
+.wardrobe-crop-layer[aria-disabled="true"] .wardrobe-crop-box,
+.wardrobe-crop-layer[aria-disabled="true"] .wardrobe-crop-handle {
+  pointer-events: none;
+}
+
+#wardrobe-annotation-viewport.is-panning .wardrobe-crop-box,
+#wardrobe-annotation-viewport.is-panning .wardrobe-crop-handle {
+  pointer-events: none;
+}
+
+#wardrobe-annotation-viewport.is-panning,
+#wardrobe-annotation-viewport.is-panning .wardrobe-crop-layer {
+  cursor: grab;
+}
+
+#wardrobe-annotation-viewport.is-panning:active,
+#wardrobe-annotation-viewport.is-panning .wardrobe-crop-layer:active {
+  cursor: grabbing;
 }
 
 .wardrobe-crop-remove {
   position: absolute;
-  top: -10px;
-  right: -10px;
+  z-index: 2;
+  inset: 0 0 auto auto;
+  transform: translate(50%, calc(-100% - 10px));
   width: 20px;
   height: 20px;
   padding: 0;
@@ -3183,13 +3308,39 @@ dialog.emote-confirm-card::backdrop {
   cursor: pointer;
 }
 
+.wardrobe-crop-remove:hover,
+.wardrobe-crop-remove:focus-visible {
+  border-color: var(--nk-danger);
+  background: color-mix(in srgb, var(--nk-danger) 12%, var(--nk-surface-solid));
+}
+
+.wardrobe-crop-box.is-drawing .wardrobe-crop-remove {
+  display: none;
+}
+
+#wardrobe-library-pane {
+  flex-direction: row;
+}
+
 .wardrobe-library-browser {
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-2);
   flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
+}
+
+#wardrobe-library-pane.has-preview .wardrobe-library-browser {
+  flex: 0 0 clamp(174px, 24%, 280px);
+  border-inline-end: 1px solid var(--nk-line);
+  padding-inline-end: var(--nk-s-3);
+}
+
+#wardrobe-library-status:empty,
+#wardrobe-sheet-status:empty {
+  display: none;
 }
 
 #wardrobe-library-grid {
@@ -3259,6 +3410,7 @@ dialog.emote-confirm-card::backdrop {
 
 .wardrobe-spritesheet-result {
   flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -3644,6 +3796,7 @@ dialog.emote-confirm-card::backdrop {
   background: var(--nk-primary-soft);
 }
 
+.st-pick[aria-selected="true"],
 .st-pick.is-selected {
   border-color: var(--nk-primary);
   background: color-mix(in srgb, var(--nk-primary-soft) 72%, var(--nk-surface-solid));
@@ -3691,6 +3844,7 @@ dialog.emote-confirm-card::backdrop {
   color: var(--nk-ink-3);
 }
 
+.st-pick[aria-selected="true"] .st-pick-usage,
 .st-pick.is-selected .st-pick-usage {
   color: var(--nk-primary-ink);
   opacity: 0.82;
@@ -4131,12 +4285,27 @@ dialog.emote-confirm-card::backdrop {
 
   .st-body {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(240px, 1fr) minmax(180px, auto);
+    grid-template-rows: minmax(0, 1fr) minmax(0, auto);
+    overflow-y: auto;
   }
 
   .st-shelf {
     border-left: 0;
     border-top: 1px solid var(--nk-line);
+  }
+}
+
+@media (max-width: 620px) {
+  #wardrobe-library-pane {
+    flex-direction: column;
+  }
+
+  #wardrobe-library-pane.has-preview .wardrobe-library-browser {
+    flex-basis: min(30%, 170px);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--nk-line);
+    padding-inline-end: 0;
+    padding-block-end: var(--nk-s-2);
   }
 }
 

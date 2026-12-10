@@ -1273,27 +1273,27 @@
     });
 
     const PART_SLOT_ICON_RULES = Object.freeze([
-        ['earring', /earring|pierc|耳饰|耳环|耳坠|ピアス|イヤリング|귀걸|серьг|pendiente|arete|brinco/i],
-        ['headwear', /headwear|hairpin|hairclip|headband|hat|cap|crown|tiara|hood|头饰|发卡|发夹|发饰|帽子?|皇冠|王冠|カチューシャ|髪飾|帽子|머리띠|머리핀|모자|голов|ободок|шляп|заколк|sombrero|diadema|chapéu|tiara/i],
-        ['bangs', /bangs|fringe|forelock|刘海|前发|前髪|앞머리|чёлк|челк|flequillo|franja/i],
-        ['hair', /hair|ahoge|twintail|ponytail|braid|发型|头发|呆毛|马尾|发丝|髪|ヘア|머리|волос|причёск|прическ|pelo|cabello|cabelo/i],
-        ['glasses', /glass|eyewear|goggle|monocle|spectacle|眼镜|墨镜|护目镜|メガネ|眼鏡|안경|очки|gafas|lentes|óculos/i],
-        ['eyebrow', /eyebrow|brow|眉|まゆ|눈썹|бров|ceja|sobrancelha/i],
-        ['eye', /eye|pupil|iris|lash|眼|瞳|目|눈|глаз|зрач|ojo|olho/i],
-        ['mouth', /mouth|lip|fang|tongue|嘴|口|唇|입|рот|губ|boca/i],
-        ['blush', /blush|cheek|rouge|腮红|脸红|脸颊|チーク|頬|볼터치|румян|щек|rubor|mejilla|bochecha/i],
-        ['ear', /ear|nekomimi|kemono|猫耳|兽耳|兔耳|狐耳|耳|みみ|耳|귀|уш|ухо|oreja|orelha/i],
-        ['ribbon', /ribbon|bow|tie|scarf|collar|neck|choker|领结|蝴蝶结|丝带|围巾|颈饰|领带|项圈|リボン|ネクタイ|マフラー|리본|스카프|목걸|бант|галстук|шарф|lazo|corbata|bufanda|laço|gravata/i],
-        ['outfit', /outfit|cloth|dress|coat|jacket|top|shirt|skirt|uniform|costume|sleeve|body|服装|衣服|上衣|裙|外套|制服|套装|衣|服|衣装|의상|옷|одежд|костюм|плать|ropa|vestido|roupa/i],
-        ['prop', /prop|item|held|hold|wand|staff|toy|weapon|bag|umbrella|cup|book|手持|道具|物品|挂件|随身|持ち物|アイテム|小物|소품|아이템|предмет|аксессуар|objeto|acessório/i],
-        ['hand', /hand|gesture|finger|paw|arm|glove|手势|手部|猫爪|手|爪|ハンド|手|손|рук|жест|лап|mano|gesto|mão/i],
-        ['wing', /wing|tail|feather|halo|翼|翅|尾巴?|羽|羽根|尻尾|날개|꼬리|крыл|хвост|ala|cola|asa|cauda/i],
-        ['effect', /effect|fx|vfx|bg|background|back|aura|sparkle|particle|frame|filter|特效|背景|粒子|光效|氛围|边框|エフェクト|背景|효과|배경|эффект|фон|efecto|fondo|efeito|fundo/i],
-        ['expression', /expression|face|mood|emotion|smile|表情|脸|颜|顔|표정|얼굴|лиц|эмоц|выражен|expresión|rostro|cara|expressão/i],
+        ['earring', /(?<![a-z])(?:earrings?|piercings?)(?![a-z])|耳饰|耳环|耳坠|ピアス|イヤリング|귀걸|серьг|pendiente|arete|brinco/i],
+        ['headwear', /(?<![a-z])(?:headwear|hairpins?|hairclips?|headbands?|hats?|caps?|crowns?|tiaras?|hoods?)(?![a-z])|头饰|发卡|发夹|发饰|帽子?|皇冠|王冠|カチューシャ|髪飾|帽子|머리띠|머리핀|모자|голов|ободок|шляп|заколк|sombrero|diadema|chapéu|tiara/i],
+        ['bangs', /(?<![a-z])(?:bangs?|fringes?|forelocks?)(?![a-z])|刘海|前发|前髪|앞머리|чёлк|челк|flequillo|franja/i],
+        ['hair', /(?<![a-z])(?:hair|ahoge|twintails?|ponytails?|braids?)(?![a-z])|发型|头发|呆毛|马尾|发丝|髪|ヘア|머리|волос|причёск|прическ|pelo|cabello|cabelo/i],
+        ['glasses', /(?<![a-z])(?:glasses|eyewear|goggles?|monocles?|spectacles?)(?![a-z])|眼镜|墨镜|护目镜|メガネ|眼鏡|안경|очки|gafas|lentes|óculos/i],
+        ['eyebrow', /(?<![a-z])(?:eyebrows?|brows?)(?![a-z])|眉|まゆ|눈썹|бров|ceja|sobrancelha/i],
+        ['eye', /(?<![a-z])(?:eyes?|pupils?|iris|lashes?)(?![a-z])|眼|瞳|目|눈|глаз|зрач|ojo|olho/i],
+        ['mouth', /(?<![a-z])(?:mouths?|lips?|fangs?|tongues?)(?![a-z])|嘴|口|唇|입|рот|губ|boca/i],
+        ['blush', /(?<![a-z])(?:blush|cheeks?|rouge)(?![a-z])|腮红|脸红|脸颊|チーク|頬|볼터치|румян|щек|rubor|mejilla|bochecha/i],
+        ['ear', /(?<![a-z])(?:ears?|nekomimi|kemono)(?![a-z])|猫耳|兽耳|兔耳|狐耳|耳|みみ|耳|귀|уш|ухо|oreja|orelha/i],
+        ['ribbon', /(?<![a-z])(?:ribbons?|bows?|ties?|scarf|scarves|collars?|necks?|chokers?)(?![a-z])|领结|蝴蝶结|丝带|围巾|颈饰|领带|项圈|リボン|ネクタイ|マフラー|리본|스카프|목걸|бант|галстук|шарф|lazo|corbata|bufanda|laço|gravata/i],
+        ['outfit', /(?<![a-z])(?:outfits?|clothes?|clothing|dress(?:es)?|coats?|jackets?|tops?|shirts?|skirts?|uniforms?|costumes?|sleeves?|bod(?:y|ies))(?![a-z])|服装|衣服|上衣|裙|外套|制服|套装|衣|服|衣装|의상|옷|одежд|костюм|плать|ropa|vestido|roupa/i],
+        ['prop', /(?<![a-z])(?:props?|items?|held|hold|wands?|staffs?|toys?|weapons?|bags?|umbrellas?|cups?|books?)(?![a-z])|手持|道具|物品|挂件|随身|持ち物|アイテム|小物|소품|아이템|предмет|аксессуар|objeto|acessório/i],
+        ['hand', /(?<![a-z])(?:hands?|gestures?|fingers?|paws?|arms?|gloves?)(?![a-z])|手势|手部|猫爪|手|爪|ハンド|手|손|рук|жест|лап|mano|gesto|mão/i],
+        ['wing', /(?<![a-z])(?:wings?|tails?|feathers?|halos?)(?![a-z])|翼|翅|尾巴?|羽|羽根|尻尾|날개|꼬리|крыл|хвост|ala|cola|asa|cauda/i],
+        ['effect', /(?<![a-z])(?:effects?|fx|vfx|bg|backgrounds?|back|auras?|sparkles?|particles?|frames?|filters?)(?![a-z])|特效|背景|粒子|光效|氛围|边框|エフェクト|背景|효과|배경|эффект|фон|efecto|fondo|efeito|fundo/i],
+        ['expression', /(?<![a-z])(?:expressions?|faces?|moods?|emotions?|smiles?)(?![a-z])|表情|脸|颜|顔|표정|얼굴|лиц|эмоц|выражен|expresión|rostro|cara|expressão/i],
     ]);
 
     function resolvePartSlotIconKey(partId, label) {
-        const hay = `${String(partId || '')} ${String(label || '')}`;
+        const hay = `${String(partId || '')} ${String(label || '')}`.replace(/([a-z])([A-Z])/g, '$1 $2');
         for (const [key, pattern] of PART_SLOT_ICON_RULES) {
             if (pattern.test(hay)) return key;
         }
