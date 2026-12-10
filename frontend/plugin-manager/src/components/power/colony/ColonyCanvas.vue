@@ -627,8 +627,9 @@ export function resetColonyMemory() {
 
 <style>
 /* Not scoped: every class here starts with `cc-` (the canvas's own), which keeps the first screen's styles smaller. */
+/* Clipped, never scrolled: focus moving to something near its edge must not shift what is drawn away from where the loop puts it. */
 .cc {
-  position: relative; overflow: hidden; isolation: isolate; box-sizing: border-box; min-height: 460px;
+  position: relative; overflow: clip; isolation: isolate; box-sizing: border-box; min-height: 460px;
   border-radius: var(--nk-r-panel); background: color-mix(in srgb, var(--nk-sky-a) 30%, transparent);
   user-select: none; -webkit-user-select: none;
 }

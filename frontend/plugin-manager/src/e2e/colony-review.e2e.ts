@@ -222,6 +222,13 @@ test('an answer that is not taken says why in the bubble, which stays beside its
   })
   expect(facts).toEqual({ onCat: false, inside: true })
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  // Brought into view (as focus does): the page scrolls, never the canvas itself, so what is drawn stays where the loop put it.
+  const scrolled = await page.evaluate(() => {
+    const field = document.querySelector('[data-testid="colony-field"]')!
+    for (const el of field.querySelectorAll('[data-cat], [data-ask-bubble] button')) el.scrollIntoView({ block: 'start', inline: 'start' })
+    return [field.scrollTop, field.scrollLeft]
+  })
+  expect(scrolled).toEqual([0, 0])
 })
 
 test('the bubble goes with its familiar while it is dragged and stays open after; no dialog is opened', async ({ page }) => {
