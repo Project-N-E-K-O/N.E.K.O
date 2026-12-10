@@ -1995,6 +1995,10 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
         assert ov_rows["ov_snap_plug"]["placement"]["reason_code"] != "shared_host_disabled"
         assert ov_rows["ov_mkt_plug"]["placement"]["isolation_mode"] == "shared"
         assert ov_rows["ov_mkt_plug"]["eligibility"]["auto_shared_eligible"] is True
+        mkt_rep = ov_rows["ov_mkt_plug"]["eligibility"]["market_reputation"]
+        assert mkt_rep is not None
+        assert mkt_rep["reputation_tier"] == "trusted"
+        assert mkt_rep["reputation_score"] == 80.0
     finally:
         lc_mod._hot_reload_failed.discard("retry_plug")
         lc_mod._hot_reload_failed.discard("offline_pending_plug")

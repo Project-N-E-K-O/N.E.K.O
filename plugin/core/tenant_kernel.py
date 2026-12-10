@@ -749,7 +749,7 @@ class TenantCommandKernel:
                                     asyncio.shield(rb_aw),
                                     timeout=2.0,
                                 )
-                            except TimeoutError:
+                            except (TimeoutError, asyncio.CancelledError):
                                 if not cf_fut.cancel() and not cf_fut.done():
                                     self.pending_rollback_future = cf_fut
                                 raise

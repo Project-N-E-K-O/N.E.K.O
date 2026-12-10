@@ -260,6 +260,7 @@ class SharedPluginHost(PluginHostBase):
         self._startup_aborted: bool = False
         self._unreported_exit_handling: bool = False
         self._unreported_exit_unload_task: asyncio.Task[Any] | None = None
+        self._draining_shutdown_rpc: bool = False
         self._loaded = False
         self._stopped = False
         self._crashed_exitcode: int | None = None
@@ -272,7 +273,7 @@ class SharedPluginHost(PluginHostBase):
             plugin_id=plugin_id,
             transport=self.transport,
             process_status=lambda: (
-                self._tenant_is_alive()
+                (self._tenant_is_alive() or self._draining_shutdown_rpc)
                 if (self._loaded or self._stopped or self._crashed_exitcode is not None)
                 else None
             ),
@@ -601,7 +602,16 @@ class SharedPluginHost(PluginHostBase):
             and not in_flight_exit.done()
             and asyncio.current_task() is not in_flight_exit
         ):
-            return await asyncio.shield(in_flight_exit)
+            owner_loop = in_flight_exit.get_loop()
+            caller_loop = asyncio.get_running_loop()
+            if owner_loop is caller_loop:
+                return await asyncio.shield(in_flight_exit)
+            if not owner_loop.is_closed() and owner_loop.is_running():
+                async def _await_shielded_exit() -> dict[str, Any] | None:
+                    return await asyncio.shield(in_flight_exit)
+
+                cf_bridge = asyncio.run_coroutine_threadsafe(_await_shielded_exit(), owner_loop)
+                return await asyncio.wrap_future(cf_bridge, loop=caller_loop)
         self.logger.info("Shutting down shared plugin {}", self.plugin_id)
         self._startup_aborted = True
         self.comm_manager.reject_startup_results()
@@ -620,19 +630,30 @@ class SharedPluginHost(PluginHostBase):
                 pool.clear_cold_start_deadline(self.plugin_id)
                 pool.detach_tenant(self.plugin_id)
         finally:
+            self._draining_shutdown_rpc = False
             try:
                 await self.comm_manager.shutdown(timeout=timeout)
             finally:
-                with state.acquire_plugin_hosts_write_lock():
-                    if state.plugin_hosts.get(self.plugin_id) is self:
-                        state.plugin_hosts.pop(self.plugin_id, None)
-                    state.remove_downlink_sender(
-                        self.plugin_id,
-                        expected_sender=self.comm_manager.send_plugin_response,
-                        host_instance_id=self._host_instance_id,
-                    )
-                self._clear_host_bus_subscriptions()
-                self.transport.close()
+                sender_cleaned = False
+                try:
+                    with state.acquire_plugin_hosts_write_lock():
+                        if state.plugin_hosts.get(self.plugin_id) is self:
+                            state.plugin_hosts.pop(self.plugin_id, None)
+                        state.remove_downlink_sender(
+                            self.plugin_id,
+                            expected_sender=self.comm_manager.send_plugin_response,
+                            host_instance_id=self._host_instance_id,
+                        )
+                        sender_cleaned = True
+                finally:
+                    if not sender_cleaned:
+                        state.remove_downlink_sender(
+                            self.plugin_id,
+                            expected_sender=self.comm_manager.send_plugin_response,
+                            host_instance_id=self._host_instance_id,
+                        )
+                    self._clear_host_bus_subscriptions()
+                    self.transport.close()
         return unload_result
 
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
@@ -655,7 +676,17 @@ class SharedPluginHost(PluginHostBase):
                 except Exception:
                     # Best-effort sync shutdown signal; comm manager may already be closed.
                     pass
-        state.remove_downlink_sender(self.plugin_id)
+        self._draining_shutdown_rpc = False
+        sender = (
+            getattr(self.comm_manager, "send_plugin_response", None)
+            if getattr(self, "comm_manager", None) is not None
+            else None
+        )
+        state.remove_downlink_sender(
+            self.plugin_id,
+            expected_sender=sender,
+            host_instance_id=self._host_instance_id,
+        )
         self._clear_host_bus_subscriptions()
         self.transport.close()
 
@@ -665,6 +696,8 @@ class SharedPluginHost(PluginHostBase):
         args: dict[str, Any],
         timeout: float | None = PLUGIN_TRIGGER_TIMEOUT,
     ) -> Any:
+        if self._draining_shutdown_rpc:
+            raise RuntimeError(f"Plugin '{self.plugin_id}' is shutting down")
         with self._state_lock:
             self._in_flight_count += 1
         try:
@@ -680,6 +713,8 @@ class SharedPluginHost(PluginHostBase):
         args: dict[str, Any],
         timeout: float = PLUGIN_TRIGGER_TIMEOUT,
     ) -> Any:
+        if self._draining_shutdown_rpc:
+            raise RuntimeError(f"Plugin '{self.plugin_id}' is shutting down")
         with self._state_lock:
             self._in_flight_count += 1
         try:
@@ -1536,10 +1571,11 @@ class SharedWorkerPool:
         )
         self.clear_cold_start_deadline(plugin_id, host._worker_gen)
         # Immediately revoke liveness & access so start/status never report the exited
-        # tenant as alive, while keeping host._loaded and comm_manager/transport open
-        # until host._shutdown_with_result() collects UNLOAD_PLUGIN's cleanliness report
-        # (allowing in-flight shutdown hooks to finish RPC calls like base_dump()).
+        # tenant as alive and new triggers are rejected, while keeping _draining_shutdown_rpc
+        # active so comm_manager's process watcher keeps CH_COMM RPCs (e.g. base_dump()) open
+        # until host._shutdown_with_result() finishes UNLOAD_PLUGIN.
         host._startup_aborted = True
+        host._draining_shutdown_rpc = True
         host._stopped = True
         comm_manager = getattr(host, "comm_manager", None)
         if comm_manager is not None:
@@ -1552,31 +1588,45 @@ class SharedWorkerPool:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
+            host._draining_shutdown_rpc = False
             with self._tenants_lock:
                 if self._tenants.get(plugin_id) is host:
                     self._tenants.pop(plugin_id, None)
             host._mark_locally_stopped()
-            with state.acquire_plugin_hosts_write_lock():
-                if state.plugin_hosts.get(plugin_id) is host:
-                    state.plugin_hosts.pop(plugin_id, None)
-                sender = getattr(comm_manager, "send_plugin_response", None)
-                state.remove_downlink_sender(
-                    plugin_id,
-                    expected_sender=sender,
-                    host_instance_id=host._host_instance_id,
-                )
-            transport = getattr(host, "transport", None)
-            close_fn = getattr(transport, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except Exception:
-                    pass
+            sender_cleaned = False
+            try:
+                with state.acquire_plugin_hosts_write_lock():
+                    if state.plugin_hosts.get(plugin_id) is host:
+                        state.plugin_hosts.pop(plugin_id, None)
+                    sender = getattr(comm_manager, "send_plugin_response", None)
+                    state.remove_downlink_sender(
+                        plugin_id,
+                        expected_sender=sender,
+                        host_instance_id=host._host_instance_id,
+                    )
+                    sender_cleaned = True
+            finally:
+                if not sender_cleaned:
+                    sender = getattr(comm_manager, "send_plugin_response", None)
+                    state.remove_downlink_sender(
+                        plugin_id,
+                        expected_sender=sender,
+                        host_instance_id=host._host_instance_id,
+                    )
+                transport = getattr(host, "transport", None)
+                close_fn = getattr(transport, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
             return
 
-        # Hold an active-unload fence synchronously before yielding so any replacement
-        # load_tenant waits until UNLOAD_PLUGIN + unclean worker recycle + teardown complete.
+        # Hold both remote-unload and full unload-op fences synchronously before yielding
+        # so replacement load_tenant and DELETE pool waits both observe completion through
+        # comm_manager.shutdown() teardown.
         self._mark_unload_started()
+        self._mark_unload_op_started()
 
         async def _collect_unload_and_teardown() -> dict[str, Any] | None:
             try:
@@ -1591,6 +1641,7 @@ class SharedWorkerPool:
             finally:
                 host._unreported_exit_unload_task = None
                 self._mark_unload_finished()
+                self._mark_unload_op_finished()
                 self._schedule_idle_worker_cleanup()
 
         host._unreported_exit_unload_task = self._spawn_background_task(
@@ -1649,8 +1700,22 @@ class SharedWorkerPool:
             return
 
         if kind == "sustained_blocking":
-            profile = self._profile_for(plugin_id)
             active_host = self._match_watchdog_host(plugin_id, event_host_instance_id)
+            if event_host_instance_id is not None and active_host is None:
+                # Stale host instance already replaced: recycle the stalled worker without
+                # polluting the replacement instance's profile or persisting a wrong-version demotion.
+                self._manager.spawn_recovery_task(
+                    self._recycle_worker_and_recover(
+                        reason="worker_stall_recovery",
+                        blamed_plugin_id=None,
+                        blamed_reason=None,
+                        blamed_evidence=None,
+                        expected_worker_gen=self._worker_gen,
+                    ),
+                    name=f"shared-sustained-recycle:{self.pool_id}:{plugin_id}",
+                )
+                return
+            profile = self._profile_for(plugin_id)
             if active_host is not None:
                 profile.sync_version(
                     active_host.plugin_version,
@@ -1675,14 +1740,24 @@ class SharedWorkerPool:
                     blamed_reason="event_loop_blocking_demotion",
                     blamed_evidence=evidence,
                     expected_worker_gen=self._worker_gen,
+                    blamed_version=(
+                        active_host.plugin_version if active_host is not None else None
+                    ),
+                    blamed_channel=(
+                        active_host.install_channel if active_host is not None else None
+                    ),
                 ),
                 name=f"shared-sustained-recycle:{self.pool_id}:{plugin_id}",
             )
             return
 
         self._last_worker_heartbeat = time.monotonic()
-        profile = self._profile_for(plugin_id)
         active_host = self._match_watchdog_host(plugin_id, event_host_instance_id)
+        if event_host_instance_id is not None and active_host is None:
+            # Reject stale watchdog frames from a replaced/gone host instance before updating
+            # blocking history or persisting a version-bound demotion against a replacement host.
+            return
+        profile = self._profile_for(plugin_id)
         if active_host is not None:
             profile.sync_version(
                 active_host.plugin_version,
@@ -1725,6 +1800,12 @@ class SharedWorkerPool:
                     if active_host is not None
                     else event_host_instance_id
                 ),
+                plugin_version=(
+                    active_host.plugin_version if active_host is not None else None
+                ),
+                install_channel=(
+                    active_host.install_channel if active_host is not None else None
+                ),
             )
 
     def _can_auto_demote(self, plugin_id: str) -> bool:
@@ -1759,8 +1840,15 @@ class SharedWorkerPool:
         evidence: dict[str, Any],
         migrate_now: bool,
         host_instance_id: str | None = None,
+        plugin_version: str | None = None,
+        install_channel: str | None = None,
     ) -> None:
-        plugin_version, install_channel = self._resolve_tenant_identity(plugin_id)
+        if plugin_version is None or install_channel is None:
+            resolved_version, resolved_channel = self._resolve_tenant_identity(plugin_id)
+            if plugin_version is None:
+                plugin_version = resolved_version
+            if install_channel is None:
+                install_channel = resolved_channel
         target_host_instance_id = host_instance_id
         if target_host_instance_id is None:
             with self._tenants_lock:
@@ -1830,21 +1918,27 @@ class SharedWorkerPool:
         blamed_reason: DemotionReasonCode | None,
         blamed_evidence: dict[str, Any] | None,
         expected_worker_gen: int | None = None,
+        blamed_version: str | None = None,
+        blamed_channel: str | None = None,
     ) -> None:
         """Tear down a tainted or stalled worker and recover every active tenant."""
         if self._recycle_in_progress:
             return
         self._recycle_in_progress = True
         try:
-            blamed_version = ""
-            blamed_channel = ""
+            resolved_blamed_version = blamed_version or ""
+            resolved_blamed_channel = blamed_channel or ""
             async with self._get_lock():
                 if self._stopping_worker:
                     return
                 if expected_worker_gen is not None and self._worker_gen != expected_worker_gen:
                     return
-                if blamed_plugin_id:
-                    blamed_version, blamed_channel = self._resolve_tenant_identity(blamed_plugin_id)
+                if blamed_plugin_id and (blamed_version is None or blamed_channel is None):
+                    live_ver, live_chan = self._resolve_tenant_identity(blamed_plugin_id)
+                    if blamed_version is None:
+                        resolved_blamed_version = live_ver
+                    if blamed_channel is None:
+                        resolved_blamed_channel = live_chan
                 affected = self._detach_dead_tenants_locked(
                     exitcode=-1,
                     only_worker_gen=self._worker_gen,
@@ -1853,8 +1947,8 @@ class SharedWorkerPool:
 
             to_recover: list[tuple[str, str, str]] = []
             if blamed_plugin_id and blamed_reason is not None:
-                plugin_version = blamed_version
-                install_channel = blamed_channel
+                plugin_version = resolved_blamed_version
+                install_channel = resolved_blamed_channel
                 if await asyncio.to_thread(self._can_auto_demote, blamed_plugin_id):
                     try:
                         await self._policy_store.arecord_demotion(
@@ -3125,11 +3219,22 @@ class SharedHostManager:
     def get_tenant_profile(self, plugin_id: str) -> dict[str, Any] | None:
         with self._lock:
             pools = list(self._pools.values())
+        fallback: TenantWatchdogProfile | None = None
         for pool in pools:
+            with pool._tenants_lock:
+                is_active = (
+                    plugin_id in pool._tenants
+                    or plugin_id in pool._pending_admissions
+                    or plugin_id in pool._unloading_tenants
+                )
             prof = pool._profiles.get(plugin_id)
-            if prof is not None:
-                return prof.to_dict()
-        return None
+            if is_active:
+                return prof.to_dict() if prof is not None else None
+            if prof is not None and (
+                fallback is None or (prof.last_event_at or 0.0) >= (fallback.last_event_at or 0.0)
+            ):
+                fallback = prof
+        return fallback.to_dict() if fallback is not None else None
 
     async def refresh_all_telemetry(self, *, timeout: float = 2.0) -> dict[str, dict[str, Any]]:
         with self._lock:

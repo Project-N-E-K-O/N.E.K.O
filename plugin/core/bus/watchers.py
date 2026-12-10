@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+import contextvars
 from dataclasses import dataclass
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar, Union, cast
@@ -95,6 +96,7 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             self._owner_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
             self._owner_loop = None
+        self._owner_context: contextvars.Context = contextvars.copy_context()
 
     def start(self) -> "BusListWatcher[TRecord]":
         if self._unsub is not None or self._sub_id is not None:
@@ -103,6 +105,7 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
             self._owner_loop = asyncio.get_running_loop()
         except RuntimeError:
             pass
+        self._owner_context = contextvars.copy_context()
         self._refresh_generation += 1
         self._stopped = False
         return cast("BusListWatcher[TRecord]", super().start())
@@ -195,15 +198,18 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
 
                 try:
                     owner_loop = self._owner_loop
+                    owner_ctx = self._owner_context.copy()
                     if owner_loop is not None and not owner_loop.is_closed():
                         owner_loop.call_soon_threadsafe(
                             self._queue_async_refresh,
                             str(pending or "change"),
                             pending_payload,
                             generation,
+                            context=owner_ctx,
                         )
                     else:
-                        self._tick(
+                        owner_ctx.run(
+                            self._tick,
                             str(pending or "change"),
                             pending_payload,
                             generation=generation,
@@ -240,7 +246,8 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
                 _logger.debug("Synchronous watcher refresh failed", exc_info=True)
 
     def _start_refresh_worker(self, loop: asyncio.AbstractEventLoop) -> None:
-        task = loop.create_task(self._run_refresh_worker(self._refresh_generation))
+        owner_ctx = self._owner_context.copy()
+        task = owner_ctx.run(loop.create_task, self._run_refresh_worker(self._refresh_generation))
         self._refresh_task = task
         task.add_done_callback(self._finish_refresh_task)
 

@@ -4657,6 +4657,7 @@ async def test_shared_runtime_coderabbit_round10_fixes(
     """
     import concurrent.futures
     import queue
+    import time
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
@@ -4939,6 +4940,7 @@ async def test_round11_review_6284489430_regressions(
     """
     import concurrent.futures
     import queue
+    import time
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
@@ -5408,6 +5410,7 @@ async def test_round12_review_6284777978_regressions(
     """
     import concurrent.futures
     import queue
+    import time
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
@@ -5531,8 +5534,111 @@ async def test_round12_review_6284777978_regressions(
             }
         ),
     )
-    # 2. Also test reconciliation via WORKER_HEARTBEAT unreported_exits through _consume_control_uplink.
+    # 2. End-to-end heartbeat reconciliation (Nitpick 5548 + 4876688002 + 4876688012):
+    #    Both direct TENANT_EXITED sends (put_nowait and put) fail, then the worker's REAL
+    #    _watchdog_loop() emits a WORKER_HEARTBEAT carrying unreported_exits straight into
+    #    pool_clean._consume_control_uplink(); while unloading, host_c1.is_alive() is False and
+    #    trigger() rejects new calls, yet comm_manager._process_status() stays True so shutdown
+    #    hooks can finish base_dump() RPCs, and _active_unload_ops stays > 0 until comm_manager.shutdown().
     hb_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+    loop_hb = asyncio.get_running_loop()
+    hb_unload_entered = asyncio.Event()
+    hb_unload_release = asyncio.Event()
+    hb_comm_entered = asyncio.Event()
+    hb_comm_release = asyncio.Event()
+    orig_c1_comm_sd = host_c1.comm_manager.shutdown
+
+    async def _gated_c1_comm_sd(timeout: float = 5.0):
+        hb_comm_entered.set()
+        await hb_comm_release.wait()
+        return await orig_c1_comm_sd(timeout=timeout)
+
+    monkeypatch.setattr(host_c1.comm_manager, "shutdown", _gated_c1_comm_sd)
+
+    async def _gated_clean_unload(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+        del cmd_type, payload, timeout
+        hb_unload_entered.set()
+        await hb_unload_release.wait()
+        return {
+            "success": True,
+            "data": {
+                "unloaded": True,
+                "lingering_threads": [],
+                "unclean_tasks_count": 0,
+                "clean": True,
+            },
+        }
+
+    monkeypatch.setattr(pool_clean, "_send_control_request", _gated_clean_unload)
+
+    class _DropDirectAcceptHeartbeatSender:
+        def put_nowait(self, payload):
+            if payload.get("type") == TENANT_EXITED_TYPE:
+                raise queue.Full("direct put_nowait full")
+            if payload.get("type") == WORKER_HEARTBEAT_TYPE:
+                loop_hb.call_soon_threadsafe(hb_queue.put_nowait, (CH_STS, payload))
+
+        def put(self, payload, timeout=None):
+            del payload, timeout
+            raise queue.Full("direct put fallback also full")
+
+    class _HbFullResSender:
+        def put_nowait(self, payload):
+            del payload
+            raise queue.Full("full")
+
+        def put(self, payload, timeout=None):
+            del payload, timeout
+            raise queue.Full("full")
+
+    hb_worker_ctrl = MagicMock()
+    hb_worker_ctrl.channel_sender.side_effect = (
+        lambda ch: _DropDirectAcceptHeartbeatSender() if ch == CH_STS else MagicMock()
+    )
+    multi_hb = MultiPluginSystemAuditor()
+    rt_hb = _SharedWorkerRuntime(
+        pool_id="r12_clean_pool",
+        control_transport=hb_worker_ctrl,
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi_hb,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    t_hb_transport = MagicMock()
+    t_hb_transport.recv_downlink = AsyncMock(
+        side_effect=[(CH_CMD, {"type": "FREEZE", "req_id": "frz-hb-1"}), None]
+    )
+    t_hb_ctx = MagicMock()
+    t_hb_ctx._image_uploads_blocked = False
+    t_hb_ctx._models = None
+    t_hb_clear = AsyncMock(return_value=SimpleNamespace(is_ok=lambda: False, error="EACCES"))
+    t_hb = _SharedPluginTenant(
+        plugin_id="clean_a",
+        service_name="clean_a",
+        entry_point="x:Y",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=t_hb_ctx,
+        instance=SimpleNamespace(_state_persistence=SimpleNamespace(clear=t_hb_clear)),
+        child_transport=t_hb_transport,
+        res_sender=_HbFullResSender(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=["k"],
+        persist_mode="off",
+        executor=MagicMock(),
+        load_gen=1,
+        host_instance_id=host_c1._host_instance_id,
+    )
+    rt_hb.tenants["clean_a"] = t_hb
+    monkeypatch.setattr("plugin.core.shared_worker._persist_plugin_state", AsyncMock(return_value=None))
+
     hb_transport = MagicMock()
 
     async def _hb_recv(*, timeout_ms: int = 250):
@@ -5544,27 +5650,38 @@ async def test_round12_review_6284777978_regressions(
     hb_transport.recv = _hb_recv
     pool_clean._control_transport = hb_transport
     hb_task = asyncio.create_task(pool_clean._consume_control_uplink(hb_transport))
+    wd_task: asyncio.Task[Any] | None = None
     try:
-        hb_queue.put_nowait(
-            (
-                CH_STS,
-                {
-                    "type": WORKER_HEARTBEAT_TYPE,
-                    "pool_id": "r12_clean_pool",
-                    "p95_lag_ms": 1.0,
-                    "unreported_exits": [
-                        {
-                            "type": TENANT_EXITED_TYPE,
-                            "plugin_id": "clean_a",
-                            "host_instance_id": host_c1._host_instance_id,
-                            "reason": "freeze_rollback_failed",
-                        }
-                    ],
-                },
-            )
-        )
+        # Both direct put_nowait and fallback put fail; _unreported_exits retains the record.
+        await asyncio.wait_for(rt_hb._tenant_command_loop(t_hb), timeout=2.0)
+        if rt_hb._control_tasks:
+            await asyncio.gather(*list(rt_hb._control_tasks), return_exceptions=True)
+        assert "clean_a" in rt_hb._unreported_exits
+
+        # Real _watchdog_loop() emits heartbeat carrying unreported_exits (speed up probe interval).
+        with monkeypatch.context() as mp_wd:
+            mp_wd.setattr("plugin.core.shared_worker._WATCHDOG_PROBE_INTERVAL_SECONDS", 0.01)
+            wd_task = asyncio.create_task(rt_hb._watchdog_loop())
+            await asyncio.wait_for(hb_unload_entered.wait(), timeout=2.0)
+
+        # During UNLOAD_PLUGIN: liveness is False, new triggers are rejected, yet comm_manager
+        # process_status stays True so shutdown hook RPCs (base_dump()) are not prematurely closed!
+        assert host_c1.is_alive() is False
+        assert host_c1.comm_manager.process_status is not None
+        assert host_c1.comm_manager.process_status() is True
+        with pytest.raises(RuntimeError, match="shutting down"):
+            await host_c1.trigger("e1", {})
+        assert pool_clean._active_unload_ops >= 1
+
+        hb_unload_release.set()
+        await asyncio.wait_for(hb_comm_entered.wait(), timeout=2.0)
+        # DELETE wait_for_active_unloads still observes _active_unload_ops > 0 until comm_manager.shutdown finishes!
+        assert pool_clean._active_unload_ops >= 1
+        assert host_c1.comm_manager.process_status() is False
+        hb_comm_release.set()
+
         for _ in range(100):
-            if "clean_a" not in pool_clean._tenants and pool_clean._active_unloads == 0:
+            if "clean_a" not in pool_clean._tenants and pool_clean._active_unload_ops == 0:
                 break
             await asyncio.sleep(0.02)
         assert host_c1.is_alive() is False
@@ -5572,6 +5689,20 @@ async def test_round12_review_6284777978_regressions(
         assert "clean_b" in pool_clean._tenants
         assert clean_stopped["n"] == 0
     finally:
+        hb_unload_release.set()
+        hb_comm_release.set()
+        rt_hb._shutdown_requested = True
+        if wd_task is not None:
+            wd_task.cancel()
+            try:
+                await wd_task
+            except asyncio.CancelledError:
+                pass
+        if rt_hb._unloading_tasks:
+            await asyncio.gather(*list(rt_hb._unloading_tasks.values()), return_exceptions=True)
+        if rt_hb._control_reply_executor is not None:
+            rt_hb._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+        multi_hb.close()
         pool_clean._control_transport = None
         hb_task.cancel()
         try:
@@ -5601,7 +5732,8 @@ async def test_round12_review_6284777978_regressions(
         host_old.transport.close()
         host_new.transport.close()
 
-    # 4. Watchdog event stamped with old host A's instance ID never blames or migrates replacement host B.
+    # 4. Watchdog event stamped with old host A's instance ID is rejected before updating
+    #    replacement host B's profile or persisting a wrong-version demotion against B.
     store.create_pool(pool_id="r12_wd_pool", max_plugins=4)
     pool_wd = mgr.get_or_create_pool("r12_wd_pool")
     host_wd_b = SharedPluginHost(
@@ -5626,12 +5758,9 @@ async def test_round12_review_6284777978_regressions(
                 "catastrophic": True,
             }
         )
-        for _ in range(50):
-            if "wd_swap_plug" in store.snapshot().watchdog_demotions:
-                break
-            await asyncio.sleep(0.02)
-        await asyncio.sleep(0.03)
-        assert "wd_swap_plug" in store.snapshot().watchdog_demotions
+        await asyncio.sleep(0.05)
+        assert "wd_swap_plug" not in store.snapshot().watchdog_demotions
+        assert "wd_swap_plug" not in pool_wd._profiles
         assert wd_migrated == [], "watchdog event from host A must never migrate replacement host B"
     finally:
         pool_wd._tenants.pop("wd_swap_plug", None)
@@ -5810,3 +5939,265 @@ async def test_round12_review_6284777978_regressions(
         rb_release.set()
         run_ctrl_exec.shutdown(wait=True)
         multi_rb.close()
+
+    # 6. Codex P2 (4876662642): BusListWatcher with debounce_ms > 0 preserves owning tenant
+    #    context across threading.Timer so blocking refresh callbacks trigger tenant timing!
+    from plugin.core.bus.watchers import BusListWatcher
+    from plugin.core.shared_worker import _ACTIVE_TENANT_ID, _tenant_execution_scope
+
+    multi_deb = MultiPluginSystemAuditor()
+    rt_deb = _SharedWorkerRuntime(
+        pool_id="r12_deb_pool",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi_deb,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    rt_deb.soft_lag_ms = 5.0
+    deb_blocks: list[tuple[str, str]] = []
+    rt_deb._record_sync_block = (  # type: ignore[method-assign]
+        lambda pid, h, ms, *, cold_start=False, host_instance_id=None: deb_blocks.append((pid, h))
+    )
+    deb_tenant = _SharedPluginTenant(
+        plugin_id="deb_plug",
+        service_name="deb_plug",
+        entry_point="x:Y",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=MagicMock(),
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        host_instance_id="host-deb-1",
+    )
+    rt_deb.tenants["deb_plug"] = deb_tenant
+    prev_factory = loop.get_task_factory()
+    rt_deb.install_task_factory(loop)
+    deb_seen_tenant: list[str | None] = []
+    deb_cb_done = asyncio.Event()
+
+    class _FakeBusList:
+        def __init__(self) -> None:
+            self._items: list[dict] = []
+            self._plan = SimpleNamespace(op="get", bus="messages", children=())
+
+        def dump_records(self) -> list[dict]:
+            return list(self._items)
+
+        def _dedupe_key(self, item: dict) -> str:
+            return str(item["id"])
+
+        async def reload_with_async(self, _ctx: Any) -> "_FakeBusList":
+            return self
+
+        def reload(self, _ctx: Any) -> "_FakeBusList":
+            return self
+
+    fake_list = _FakeBusList()
+    watcher: BusListWatcher[Any] | None = None
+    try:
+        with _tenant_execution_scope("deb_plug", "deb_plug"):
+            watcher = BusListWatcher(
+                fake_list,  # type: ignore[arg-type]
+                MagicMock(),  # type: ignore[arg-type]
+                bus="messages",
+                debounce_ms=20,
+            )
+
+            def _on_deb_change(_delta: Any) -> None:
+                deb_seen_tenant.append(_ACTIVE_TENANT_ID.get())
+                time.sleep(0.02)
+                deb_cb_done.set()
+
+            watcher._callbacks.append((_on_deb_change, ("add",)))
+            watcher._stopped = False
+            watcher._owner_loop = loop
+            watcher._owner_context = __import__("contextvars").copy_context()
+
+        fake_list._items.append({"id": "m1"})
+        # Trigger debounced tick from outside tenant scope (as a timer/bus callback would).
+        watcher._schedule_debounced_tick("add", None)
+        await asyncio.wait_for(deb_cb_done.wait(), timeout=2.0)
+        if watcher._refresh_task is not None:
+            await asyncio.wait_for(watcher._refresh_task, timeout=2.0)
+        assert deb_seen_tenant == ["deb_plug"]
+        assert any(pid == "deb_plug" for pid, _h in deb_blocks)
+    finally:
+        if watcher is not None:
+            watcher.stop()
+        loop.set_task_factory(prev_factory)
+        multi_deb.close()
+
+    # 7. Codex P2 (4876662658): SharedHostManager.get_tenant_profile prefers active pool B
+    #    over historical pool A even when A was created earlier and still hosts a roommate.
+    store.create_pool(pool_id="r12_pool_a", max_plugins=4)
+    store.create_pool(pool_id="r12_pool_b", max_plugins=4)
+    pool_a = mgr.get_or_create_pool("r12_pool_a")
+    pool_b = mgr.get_or_create_pool("r12_pool_b")
+    prof_a = pool_a._profile_for("moved_plug")
+    prof_a.blocking_events_count = 99
+    prof_a.last_event_at = 1000.0
+    host_moved = SharedPluginHost("moved_plug", "x:Y", cfg, pool_id="r12_pool_b", pool_manager=mgr)
+    pool_b._tenants["moved_plug"] = host_moved
+    try:
+        # Before pool B records any profile, active pool B must not leak stale pool A profile.
+        assert mgr.get_tenant_profile("moved_plug") is None
+        prof_b = pool_b._profile_for("moved_plug")
+        prof_b.blocking_events_count = 2
+        prof_b.last_event_at = 500.0
+        active_prof = mgr.get_tenant_profile("moved_plug")
+        assert active_prof is not None
+        assert active_prof["pool_id"] == "r12_pool_b"
+        assert active_prof["blocking_events_count"] == 2
+        # Once unloaded from pool B, fallback returns most recent historical profile (pool A).
+        pool_b._tenants.pop("moved_plug", None)
+        hist_prof = mgr.get_tenant_profile("moved_plug")
+        assert hist_prof is not None
+        assert hist_prof["pool_id"] == "r12_pool_a"
+    finally:
+        pool_b._tenants.pop("moved_plug", None)
+        host_moved.transport.close()
+
+    # 8. Review 6285239211 (4876688052 + 4876687993 + 4876688057 + 4876687951):
+    # 8a. remove_downlink_sender with host_instance_id preserves untagged subscriptions from dedicated B.
+    with state._bus_subscriptions_lock:
+        state._bus_subscriptions.setdefault("conversations", {})["sub-old"] = {
+            "from_plugin": "sub_plug",
+            "host_instance_id": "host-old-id",
+        }
+        state._bus_subscriptions["conversations"]["sub-ded-untagged"] = {
+            "from_plugin": "sub_plug",
+        }
+    try:
+        state.remove_downlink_sender("sub_plug", host_instance_id="host-old-id")
+        with state._bus_subscriptions_lock:
+            subs = state._bus_subscriptions.get("conversations", {})
+            assert "sub-old" not in subs
+            assert "sub-ded-untagged" in subs
+    finally:
+        with state._bus_subscriptions_lock:
+            state._bus_subscriptions.get("conversations", {}).pop("sub-old", None)
+            state._bus_subscriptions.get("conversations", {}).pop("sub-ded-untagged", None)
+
+    # 8b. acquire_plugin_hosts_write_lock TimeoutError still runs remove_downlink_sender + transport.close().
+    host_lock_to = SharedPluginHost("lock_to_plug", "x:Y", cfg, pool_id="r12_pool_b", pool_manager=mgr)
+    state.register_downlink_sender("lock_to_plug", host_lock_to.comm_manager.send_plugin_response)
+    transport_closed = {"n": 0}
+    orig_tr_close = host_lock_to.transport.close
+
+    def _spy_tr_close():
+        transport_closed["n"] += 1
+        return orig_tr_close()
+
+    monkeypatch.setattr(host_lock_to.transport, "close", _spy_tr_close)
+
+    class _TimeoutLockCtx:
+        def __enter__(self):
+            raise TimeoutError("hosts lock busy")
+
+        def __exit__(self, *a):
+            return False
+
+    with monkeypatch.context() as mp_lk:
+        mp_lk.setattr(state, "acquire_plugin_hosts_write_lock", lambda *a, **kw: _TimeoutLockCtx())
+        with pytest.raises(TimeoutError, match="hosts lock busy"):
+            await host_lock_to._shutdown_with_result(timeout=1.0)
+    assert state.get_downlink_sender("lock_to_plug") is None
+    assert transport_closed["n"] == 1
+
+    # 8c. Cancelling FREEZE dispatch while _clear_state is running still hands cf_fut to pending_rollback_future.
+    cancel_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="r12-cancel-rb")
+    crb_running = threading.Event()
+    crb_release = threading.Event()
+
+    def _cancel_clear():
+        crb_running.set()
+        crb_release.wait(timeout=5.0)
+        return SimpleNamespace(is_ok=lambda: True)
+
+    kernel_cancel = TenantCommandKernel(
+        plugin_id="rb_cancel_plug",
+        ctx=SimpleNamespace(_image_uploads_blocked=False),
+        instance=SimpleNamespace(_state_persistence=SimpleNamespace(_clear_state=_cancel_clear)),
+        logger=MagicMock(),
+        res_sender=_FullSender(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=["x"],
+        persist_mode="off",
+        executor=MagicMock(),
+        run_tasks={},
+        iter_methods=lambda _i: (),
+        ui_context_budget_fn=lambda _t: 1.0,
+        await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+        resolve_cancel_run_id_fn=lambda _m: None,
+        resolve_trigger_task_key_fn=lambda _m: "k",
+        persist_state_fn=AsyncMock(return_value=None),
+        run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+        handle_config_update_fn=lambda _m: asyncio.sleep(0),
+        send_response_via_thread=False,
+        control_reply_executor=cancel_exec,
+    )
+    try:
+        disp_task = asyncio.create_task(
+            kernel_cancel.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-cancel"})
+        )
+        for _ in range(100):
+            if crb_running.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert crb_running.is_set()
+        disp_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await disp_task
+        assert kernel_cancel.pending_rollback_future is not None
+        assert not kernel_cancel.pending_rollback_future.done()
+    finally:
+        crb_release.set()
+        cancel_exec.shutdown(wait=True)
+
+    # 8d. Cross-loop host.shutdown() awaits in_flight_exit on its owning loop cleanly.
+    host_xloop = SharedPluginHost("xloop_plug", "x:Y", cfg, pool_id="r12_pool_b", pool_manager=mgr)
+    xloop_release = asyncio.Event()
+
+    async def _owner_exit_coro() -> dict:
+        await xloop_release.wait()
+        return {"success": True, "data": {"clean": True}}
+
+    owner_task = asyncio.create_task(_owner_exit_coro())
+    host_xloop._unreported_exit_unload_task = owner_task
+    xloop_res: list[Any] = []
+    xloop_err: list[BaseException] = []
+
+    def _other_loop_thread() -> None:
+        other_loop = asyncio.new_event_loop()
+        try:
+            xloop_res.append(other_loop.run_until_complete(host_xloop._shutdown_with_result(timeout=2.0)))
+        except BaseException as exc:
+            xloop_err.append(exc)
+        finally:
+            other_loop.close()
+
+    t_other = threading.Thread(target=_other_loop_thread, daemon=True)
+    t_other.start()
+    await asyncio.sleep(0.05)
+    xloop_release.set()
+    await asyncio.to_thread(t_other.join, 2.0)
+    assert not t_other.is_alive()
+    assert xloop_err == []
+    assert xloop_res == [{"success": True, "data": {"clean": True}}]
+    host_xloop.transport.close()

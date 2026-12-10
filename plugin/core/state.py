@@ -750,8 +750,7 @@ class GlobalState:
                 if info.get("from_plugin") != pid:
                     continue
                 if host_instance_id is not None:
-                    sub_host_id = info.get("host_instance_id")
-                    if sub_host_id is not None and sub_host_id != host_instance_id:
+                    if info.get("host_instance_id") != host_instance_id:
                         continue
                 subscriptions.pop(sid, None)
 
