@@ -94,8 +94,8 @@ import { useI18n } from 'vue-i18n'
 import type { GivenAnswer } from '../ask'
 import FamiliarAvatar from './FamiliarAvatar.vue'
 import ColonyAsk from './ColonyAsk.vue'
-import { BASE_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld } from './canvas/arrange'
-import type { Group, Memory } from './canvas/arrange'
+import { BASE_PX, MIN_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld } from './canvas/arrange'
+import type { ArrangeInput, Group, Layout, Memory } from './canvas/arrange'
 import type { CatFacts, ColonyEngine, EngineHost, Scene } from './canvas/engine'
 import { catTransform, hangTransform, stillPads, tagTransform } from './canvas/paint'
 import { fromPercent, isPlaceKey, movedPlace, placeKey, toPercent } from './canvas/persist'
@@ -144,6 +144,8 @@ const { t, te } = useI18n()
 
 const STARS = [[8, 14], [23, 72], [47, 9], [71, 22], [88, 64], [94, 11], [61, 86]] as const
 const MIN_H = 460
+/** A bubble wider than this share of the canvas is not given room in the layout. */
+const BUBBLE_SHARE = 0.4
 
 // ── What is shown ───────────────────────────────────────────────
 interface CatView extends ColonyMember { land: string; leaving?: boolean }
@@ -225,6 +227,9 @@ function keepHang(id: string, kind: string, el: Element | ComponentPublicInstanc
 }
 
 const ready = ref(false)
+// The height the window gives the canvas, and the height it is drawn at: higher where the colony
+// would otherwise be drawn smaller than MIN_PX (a narrow window), the page then scrolling.
+let roomHeight = MIN_H
 const height = ref(MIN_H)
 const memory: Memory = colonyMemory
 const arranged = ref(!!memory.manual)
@@ -242,7 +247,8 @@ function fitHeight() {
   const box = el.getBoundingClientRect()
   const top = scroller ? box.top - scroller.getBoundingClientRect().top + scroller.scrollTop : box.top + window.scrollY
   const room = scroller ? scroller.clientHeight : window.innerHeight
-  height.value = Math.max(MIN_H, Math.round(room - top - 64))
+  roomHeight = Math.max(MIN_H, Math.round(room - top - 64))
+  height.value = roomHeight
 }
 
 function groupsFor(): Group[] {
@@ -273,17 +279,34 @@ function factsFor(): Map<string, CatFacts> {
   return facts
 }
 
+/**
+ * The worked-out layout at the canvas's height. Where the familiars would be drawn smaller than
+ * MIN_PX (a narrow window), the canvas grows, up to four times as high, the colony is laid out
+ * higher, and the canvas is then drawn only as high as the colony needs (it starts at the top, not
+ * in the middle of an empty field); the page scrolls.
+ */
+function workedOut(groups: Group[], W: number, ask: ArrangeInput['ask']): Layout {
+  let H = roomHeight
+  let L = arrange({ groups, W, H, ask }, memory)
+  for (let pass = 0; pass < 4 && L.s < MIN_PX - 0.5 && H < roomHeight * 4; pass += 1) {
+    H = Math.min(Math.round(H * Math.max(1.25, (MIN_PX / L.s) ** 2)), roomHeight * 4)
+    L = arrange({ groups, W, H, ask }, memory)
+  }
+  if (H > roomHeight) L = arrange({ groups, W, H, ask, shrinkTo: roomHeight }, memory)
+  return L
+}
+
 /** Where the user put the groups before, from the host: taken once the colony is laid out the worked-out way first. */
-function adoptPlaces(groups: Group[], W: number, H: number, ask: { id: string; w: number; h: number } | null) {
+function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
   if (memory.manual || !placesLoaded.value) return
   const saved = groups.map(g => [g, places.value[placeKey(g.key)]] as const).filter(([, at]) => !!at)
   if (!saved.length) return
-  const L0 = arrange({ groups, W, H, ask }, memory)
-  memory.manual = { s: L0.s, mx: L0.mx, my: L0.my }
+  const L0 = workedOut(groups, W, ask)
+  memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: L0.H }
   for (const [group, at] of saved) {
     const c = L0.clusters.find(each => each.key === group.key)
     if (!c || !at) continue
-    const w = toWorld(L0, fromPercent(at, W, H))
+    const w = toWorld(L0, fromPercent(at, W, L0.H))
     memory.pos[group.key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
   }
 }
@@ -292,13 +315,21 @@ function relayout() {
   const el = world.value
   if (!el) return
   const W = el.clientWidth
-  const H = height.value
   if (!W) return
+  // A bubble no wider than the canvas leaves room for.
+  el.style.setProperty('--cc-room', `${Math.max(160, W - 16)}px`)
   const groups = groupsFor()
   const frame = bubbleFrame.value
-  const ask = asker.value && frame ? { id: asker.value.id, w: frame.offsetWidth || 280, h: frame.offsetHeight || 150 } : null
-  adoptPlaces(groups, W, H, ask)
-  const L = arrange({ groups, W, H, ask }, memory)
+  const bubbleW = frame?.offsetWidth || 280
+  // Room is kept for the bubble beside its familiar unless it would take most of the canvas's width.
+  const ask = asker.value && frame ? { id: asker.value.id, w: bubbleW, h: frame.offsetHeight || 150, reserve: bubbleW <= W * BUBBLE_SHARE } : null
+  adoptPlaces(groups, W, ask)
+  // Once the user moved a group, the scale, the middle and the canvas's height stay.
+  const L = memory.manual
+    ? arrange({ groups, W, H: Math.max(roomHeight, memory.manual.h ?? roomHeight), ask }, memory)
+    : workedOut(groups, W, ask)
+  const H = L.H
+  height.value = H
   arranged.value = !!memory.manual
   markSize.value = Math.max(26, Math.round(L.s * 0.3))
   const tags = new Map(groups.map(g => [g.key, g.tag] as const))
@@ -331,7 +362,7 @@ function paintStill(s: Scene) {
   for (const g of L.groups) {
     padEls.get(g.key)?.setAttribute('d', pads.get(g.key) ?? '')
     const tag = tagEls.get(g.key)
-    if (tag) tag.style.transform = tagTransform(g.tagAt.x, g.tagAt.y)
+    if (tag) tag.style.transform = tagTransform(g.tagAt.x, g.tagAt.y, s.tags.get(g.key)?.w ?? 0, L.W)
   }
   if (s.bubble && bubbleFrame.value) bubbleFrame.value.style.transform = `translate(${Math.round(s.bubble.x * 10) / 10}px, ${Math.round(s.bubble.y * 10) / 10}px)`
 }

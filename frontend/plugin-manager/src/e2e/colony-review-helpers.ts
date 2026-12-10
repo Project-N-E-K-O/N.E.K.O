@@ -1,131 +1,97 @@
 import { expect, type Page } from '@playwright/test'
-import { placeAsk } from '../components/power/colony/useAskPlacement'
 
-/** Move through the real keyboard handler, after the authoritative host layout has arrived. */
-export async function moveFamiliar(page: Page, id: string, target: { x: number; y: number }) {
-  await page.locator(`[data-cat="${id}"]`).evaluate(async (el: HTMLElement, target) => {
-    for (const [axis, property, backward, forward] of [
-      ['x', 'left', 'ArrowLeft', 'ArrowRight'],
-      ['y', 'top', 'ArrowUp', 'ArrowDown'],
-    ] as const) {
-      for (let step = 0; step < 40; step++) {
-        const current = parseFloat(el.style[property]) / 100
-        if (Math.abs(current - target[axis]) < 0.016) break
-        el.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: current > target[axis] ? backward : forward,
-            bubbles: true,
-          })
-        )
-        await Promise.resolve()
-      }
-    }
-  }, target)
+/** What the colony's frame loop says of each familiar (`ColonyEngine.debug`). */
+export interface ColonyCat {
+  id: string
+  group: string
+  x: number
+  y: number
+  size: number
+  ax: number
+  ay: number
+  kind: string
+  held: boolean
+  hold: boolean
+  body: boolean
+  attached: boolean
+  carry: boolean
+}
+export interface ColonyDebug {
+  cats: ColonyCat[]
+  pads: Record<string, { cx: number; cy: number }>
+  running: boolean
+  manual: boolean
+  pending: string[]
+  s: number
+  W: number
+  H: number
 }
 
-/** Apply simultaneous obstacles in one render so there is no intermediate valid card position. */
-export async function moveFamiliars(page: Page, targets: Record<string, { x: number; y: number }>) {
-  await page.evaluate((targets) => {
-    for (const [id, target] of Object.entries(targets)) {
-      const el = document.querySelector<HTMLElement>(`[data-cat="${id}"]`)!
-      for (const [axis, property, backward, forward] of [
-        ['x', 'left', 'ArrowLeft', 'ArrowRight'],
-        ['y', 'top', 'ArrowUp', 'ArrowDown'],
-      ] as const) {
-        const steps = Math.round((target[axis] - parseFloat(el.style[property]) / 100) / 0.03)
-        for (let step = 0; step < Math.abs(steps); step++)
-          el.dispatchEvent(
-            new KeyboardEvent('keydown', { key: steps < 0 ? backward : forward, bubbles: true })
-          )
-      }
-    }
-  }, targets)
+const FIELD = '[data-testid="colony-field"]'
+
+/** The canvas is laid out and its frame loop (loaded after the first screen) has taken over. */
+export async function colonyReady(page: Page) {
+  await expect(page.locator(`${FIELD}.is-ready`)).toBeVisible()
+  await expect
+    .poll(() => page.locator(FIELD).evaluate((el) => Boolean((el as unknown as { __colony?: unknown }).__colony)))
+    .toBe(true)
 }
 
-/** Calculate whether the actual rendered geometry offers a fresh card position. */
-export async function availableCardSpot(page: Page, id: string) {
-  const facts = await page.locator(`[data-cat="${id}"]`).evaluate((cat: HTMLElement, id) => {
-    const host = cat.closest<HTMLElement>('[data-territory]')!,
-      rect = host.getBoundingClientRect()
-    const local = (el: Element) => {
-      const box = el.getBoundingClientRect()
-      return {
-        left: box.left - rect.left,
-        right: box.right - rect.left,
-        top: box.top - rect.top,
-        bottom: box.bottom - rect.top,
-      }
-    }
-    const anchor = local(cat)
-    const bubble = [...host.querySelectorAll<HTMLElement>('[data-ask-of]')]
-      .find((el) => el.dataset.askOf === id)!
-      .querySelector<HTMLElement>('[data-ask-bubble]')!
-    const blockers = [
-      ...host
-        .closest('[data-testid="colony-field"]')!
-        .querySelectorAll<HTMLElement>(
-          '[data-cat], [data-ask-label], [data-ask-fallback], .land-name'
-        ),
-    ]
-      .filter(
-        (el) =>
-          el.dataset.cat !== id &&
-          el.dataset.askLabel !== id &&
-          el.dataset.askFallback !== id &&
-          el.offsetWidth &&
-          getComputedStyle(el).visibility !== 'hidden'
-      )
-      .map(local)
-    return {
-      anchor: {
-        x: (anchor.left + anchor.right) / 2,
-        y: (anchor.top + anchor.bottom) / 2,
-        leader: cat.classList.contains('cat--lead'),
+/** What the frame loop says now. */
+export function colonyDebug(page: Page): Promise<ColonyDebug> {
+  return page
+    .locator(FIELD)
+    .evaluate((el) => (el as unknown as { __colony: { debug(): ColonyDebug } }).__colony.debug())
+}
+
+/** Hold strolls and hops back, so that only what a test does moves anybody. */
+export async function quietColony(page: Page) {
+  await page
+    .locator(FIELD)
+    .evaluate((el) => (el as unknown as { __colony: { pauseLife(paused: boolean): void } }).__colony.pauseLife(true))
+}
+
+/**
+ * Where a familiar's body is on the page: the part of its square that is pressed and dragged
+ * (`.cc-cat::before`, 16%–84% across and 38%–90% down).
+ */
+export async function bodyPoint(page: Page, id: string) {
+  const box = (await page.locator(`[data-cat="${id}"]`).boundingBox())!
+  return { x: box.x + box.width * 0.5, y: box.y + box.height * 0.64 }
+}
+
+/** Press a familiar's body, move it by (dx, dy) in steps, and keep holding it. */
+export async function pickUp(page: Page, id: string, dx: number, dy: number, steps = 12) {
+  const at = await bodyPoint(page, id)
+  await page.mouse.move(at.x, at.y)
+  await page.mouse.down()
+  await page.mouse.move(at.x + 6, at.y + 4, { steps: 2 })
+  await page.mouse.move(at.x + dx, at.y + dy, { steps })
+  return { x: at.x + dx, y: at.y + dy }
+}
+
+/** Nobody held, nobody waiting to gather or on the way back: everyone on their pads. */
+export async function colonySettled(page: Page, timeout = 15_000) {
+  await expect
+    .poll(
+      async () => {
+        const d = await colonyDebug(page)
+        return !d.pending.length && d.cats.every((cat) => !cat.held && !cat.hold && !cat.body && cat.attached)
       },
-      box: { width: bubble.offsetWidth, height: bubble.offsetHeight },
-      bounds: { width: host.clientWidth, height: host.clientHeight },
-      blockers,
-    }
-  }, id)
-  return (
-    placeAsk(facts.anchor, facts.box, facts.bounds, facts.blockers) ??
-    placeAsk(facts.anchor, facts.box, facts.bounds, facts.blockers, 128)
-  )
+      { timeout }
+    )
+    .toBe(true)
 }
 
-/** Observe a real placement measurement rather than sleeping for a guessed sampling period. */
-export async function waitForPlacementSample(page: Page) {
-  const probe = await page.evaluateHandle(() => {
-    let count = 0
-    const original = Element.prototype.getBoundingClientRect
-    Element.prototype.getBoundingClientRect = function () {
-      if (this.hasAttribute('data-territory')) count++
-      return original.call(this)
-    }
-    return {
-      count: () => count,
-      restore: () => {
-        Element.prototype.getBoundingClientRect = original
-      },
-    }
-  })
-  try {
-    await expect.poll(() => probe.evaluate((probe) => probe.count())).toBeGreaterThan(0)
-  } finally {
-    await probe.evaluate((probe) => probe.restore())
-    await probe.dispose()
+/** The middle of a group, from where its familiars stand (not counting strolls), in pixels of the canvas. */
+export async function groupMiddle(page: Page, group: string) {
+  const d = await colonyDebug(page)
+  const mine = d.cats.filter((cat) => cat.group === group)
+  return {
+    x: mine.reduce((sum, cat) => sum + cat.ax, 0) / mine.length,
+    y: mine.reduce((sum, cat) => sum + cat.ay, 0) / mine.length,
+    s: d.s,
+    W: d.W,
+    H: d.H,
   }
-}
-
-export async function relativeCardRect(page: Page, id: string) {
-  return page.locator(`[data-ask-of="${id}"] [data-ask-bubble]`).evaluate((el) => {
-    const box = el.getBoundingClientRect(),
-      host = el.closest('[data-territory]')!.getBoundingClientRect()
-    return {
-      left: box.left - host.left,
-      top: box.top - host.top,
-      right: box.right - host.left,
-      bottom: box.bottom - host.top,
-    }
-  })
 }

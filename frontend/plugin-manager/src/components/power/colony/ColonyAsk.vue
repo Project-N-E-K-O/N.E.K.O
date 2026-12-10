@@ -92,7 +92,7 @@ function give(given: GivenAnswer) {
 
 <style scoped>
 .colony-ask {
-  position: relative; box-sizing: border-box; width: 280px; padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-3);
+  position: relative; box-sizing: border-box; width: min(280px, var(--cc-room, 280px)); padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-3);
   border-radius: var(--nk-r-card); border: 1px solid var(--nk-card-edge);
   background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), var(--nk-lit-glow);
   animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;

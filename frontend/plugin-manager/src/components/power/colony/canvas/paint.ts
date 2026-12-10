@@ -17,8 +17,9 @@ export const hangTransform = (kind: string | undefined, p: { x: number; y: numbe
   ? `translate(${r1(p.x)}px, ${r1(p.y - p.size * 0.62 - p.lift)}px) translate(-50%, -100%)`
   : `translate(${r1(p.x + p.size * 0.26)}px, ${r1(p.y - p.size * 0.5 - p.lift)}px) translate(-50%, -50%)`
 
-/** A tag, by its middle. */
-export const tagTransform = (x: number, y: number) => `translate(${r1(x)}px, ${r1(y)}px) translate(-50%, -50%)`
+/** A tag, by its middle; kept inside the canvas across (a tag is wider than its group on a narrow one). */
+export const tagTransform = (x: number, y: number, w = 0, W = Infinity) =>
+  `translate(${r1(Math.min(Math.max(x, w / 2 + 4), W - w / 2 - 4))}px, ${r1(y)}px) translate(-50%, -50%)`
 
 /** The pad's middle and the size it is measured by, for a group as laid out. */
 export function padRest(cats: Layout['cats'], s: number) {

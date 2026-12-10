@@ -15,7 +15,7 @@
  *    (waiting for the user, then busy, idle, all asleep), pushed apart wherever two points of two
  *    groups come closer than their radii. The same data gives the same picture every time.
  * 4. The whole is scaled to fill 85% of the canvas; a familiar is drawn 72 to 160 px (a leader a
- *    tenth larger), and smaller only where a narrow window cannot hold them at 72.
+ *    tenth larger), and smaller only where a narrow window cannot hold them at 72 (down to FLOOR_PX).
  *
  * Once the user moved a group the scale is kept (`Memory.manual`) and the groups only push each
  * other apart from where they are (`settleManual`); nothing is laid out anew until the user tidies.
@@ -52,8 +52,8 @@ export interface Memory {
   pos: Record<string, Pt>
   /** The scale the last layout came to, as the guess for the next. */
   sEst: number
-  /** Set once the user moved a group: the scale and the middle stay, nothing is laid out anew. */
-  manual: { s: number; mx: number; my: number } | null
+  /** Set once the user moved a group: the scale, the middle and the canvas's height stay, nothing is laid out anew. */
+  manual: { s: number; mx: number; my: number; h?: number } | null
   /** The group the user moved last: the others make room for it. */
   hot: string | null
   posKnown: boolean
@@ -76,8 +76,11 @@ export const GHOST_R = 0.26
 export const FILL = 0.85
 export const MIN_PX = 72
 export const MAX_PX = 160
-/** Smaller than 72 only where the canvas cannot hold them otherwise, never below this. */
-export const FLOOR_PX = 52
+/**
+ * Smaller than 72 only where the canvas cannot hold them otherwise (the canvas grows higher first,
+ * `ColonyCanvas.vue`), never below this: a dozen projects in a phone-wide window.
+ */
+export const FLOOR_PX = 40
 /** The size the artwork is laid out at: everything else is scaled from it. */
 export const BASE_PX = 160
 /** Where the middle of a familiar's body is in its square, from the top (152 of 256). */
@@ -226,7 +229,7 @@ export interface Cluster {
   o: Pt
 }
 
-export function buildClusters(groups: Group[], placed: Map<string, Cluster['spots']>, s: number, ask: { id: string; w: number; h: number } | null): Cluster[] {
+export function buildClusters(groups: Group[], placed: Map<string, Cluster['spots']>, s: number, ask: ArrangeInput['ask']): Cluster[] {
   return groups.map(group => {
     const spots = placed.get(group.key)!
     const cen = { x: spots.reduce((a, sp) => a + sp.x, 0) / spots.length, y: spots.reduce((a, sp) => a + sp.y, 0) / spots.length }
@@ -239,7 +242,7 @@ export function buildClusters(groups: Group[], placed: Map<string, Cluster['spot
     const tagBox = { x: (minX + maxX) / 2 - tagW / 2, y: minY - 0.78 - tagH / 2, w: tagW, h: tagH }
     for (let x = tagBox.x; x <= tagBox.x + tagW + 0.01; x += 0.36) pts.push({ x, y: tagBox.y + tagH / 2, r: GHOST_R })
     let bubbleBox: Cluster['bubbleBox'] = null
-    const asker = ask ? spots.find(sp => sp.id === ask.id) : undefined
+    const asker = ask && ask.reserve !== false ? spots.find(sp => sp.id === ask.id) : undefined
     if (asker && ask) {
       const side = spots.length === 1 ? 1 : (asker.x >= cen.x ? 1 : -1)
       const bw = ask.w / s
@@ -472,8 +475,14 @@ export interface ArrangeInput {
   groups: Group[]
   W: number
   H: number
-  /** The open question: whose it is and how large its bubble is, in pixels. */
-  ask: { id: string; w: number; h: number } | null
+  /**
+   * The open question: whose it is and how large its bubble is, in pixels. `reserve: false`: no room
+   * is kept for the bubble (a narrow canvas, where it would take most of the width); it is put
+   * where it covers least once the familiars stand (`placeBubble`).
+   */
+  ask: { id: string; w: number; h: number; reserve?: boolean } | null
+  /** Draw the canvas only as high as the colony needs (but not below this): a canvas grown for a narrow window. */
+  shrinkTo?: number
 }
 
 export const sizeOf = (s: number, lead: boolean) => Math.min(MAX_PX, s * (lead ? LEAD_K : 1))
@@ -481,10 +490,12 @@ export const isLead = (group: Group, body: Body) => body.leader && !group.loose 
 
 /** One whole layout: members in their cells, groups relaxed (or settled after a move), scaled to the canvas. */
 export function arrange(input: ArrangeInput, memory: Memory): Layout {
-  const { W, H, ask } = input
+  const { W, ask } = input
+  let H = input.H
   const groups = input.groups.filter(g => g.bodies.length)
   const placed = new Map(groups.map(g => [g.key, placeMembers(g, ask?.id ?? null, memory.slots)] as const))
-  const aspect = clamp(W / Math.max(H, 1), 1, 2.6)
+  // As wide as the canvas: a narrow window's canvas is higher than wide, and so is the colony then.
+  const aspect = clamp(W / Math.max(H, 1), 0.2, 2.6)
   let s = memory.sEst
   let mx = 0
   let my = 0
@@ -518,6 +529,7 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
     memory.sEst = s
     mx = (box.x0 + box.x1) / 2
     my = (box.y0 + box.y1) / 2
+    if (input.shrinkTo !== undefined) H = Math.max(input.shrinkTo, Math.min(H, Math.ceil(((box.y1 - box.y0) * s) / FILL)))
   }
   for (const c of clusters) memory.pos[c.key] = { x: c.o.x, y: c.o.y }
   memory.posKnown = clusters.length > 0

@@ -727,7 +727,7 @@ export class ColonyEngine {
     if (pad.tag && !pad.leaving) {
       const top = topIn(PX, PY, cx, cy, pad.tagRel.x, pad.tagW)
       const lift = clamp(top - pad.restTop, -0.25 * s, 0.15 * s)
-      const tt = tagTransform(cx + pad.tagRel.x, cy + pad.tagRel.y + lift)
+      const tt = tagTransform(cx + pad.tagRel.x, cy + pad.tagRel.y + lift, pad.tagW, this.scene?.layout.W)
       if (tt !== pad.tt) { pad.tag.style.transform = tt; pad.tt = tt }
     }
     for (const rec of list) {
@@ -871,7 +871,7 @@ export class ColonyEngine {
   private commit(key: string, o: Pt) {
     const L = this.scene!.layout
     const memory = this.host.memory
-    if (!memory.manual) memory.manual = { s: L.s, mx: L.mx, my: L.my }
+    if (!memory.manual) memory.manual = { s: L.s, mx: L.mx, my: L.my, h: L.H }
     // Let go near another group (where it comes to stand, inside the canvas): it moves up against it.
     const hot = L.clusters.find(c => c.key === key)
     if (hot) {
