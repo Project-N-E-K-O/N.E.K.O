@@ -83,6 +83,14 @@ def test_stellar_chat_surface_css_static_guards():
     # Section 2.4: solid tooltip inside transparent desktop chat window disables backdrop-filter.
     assert "backdrop-filter: blur(" not in block
     assert "backdrop-filter: none;" in block
+    # Tool bubbles follow system font preset and compact history preserves --nts-font-size / --nts-line-height.
+    assert (
+        ':root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) '
+        ".chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown)"
+    ) in block
+    assert block.count("font-size: var(--nts-font-size, var(--nk-fs-md));") >= 5
+    assert "line-height: var(--nts-line-height, 1.58);" in block
+    assert "line-height: var(--nts-line-height, 1.55);" in block
 
 
 def _route_local_assets(page: Page) -> None:

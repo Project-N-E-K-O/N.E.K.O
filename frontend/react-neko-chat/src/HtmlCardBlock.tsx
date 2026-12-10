@@ -144,7 +144,6 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
       doc.body.style.fontFamily = parentStyle.fontFamily;
       if (parentStyle.fontSize) doc.body.style.fontSize = parentStyle.fontSize;
       if (parentStyle.lineHeight) doc.body.style.lineHeight = parentStyle.lineHeight;
-      doc.body.style.background = 'transparent';
     };
     // i18n updates the parent lang before dispatching localechange on window.
     const syncLanguage = () => {

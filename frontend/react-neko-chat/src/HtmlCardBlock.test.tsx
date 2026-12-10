@@ -284,4 +284,16 @@ describe('HTML card buttons', () => {
       root.lang = previous;
     }
   });
+
+  it('defaults iframe body background to transparent in stylesheet without blocking card.css overrides', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const styled = { ...block, css: 'body { background: rgb(18, 18, 24); color: rgb(245, 245, 250); }' };
+    const { container } = render(<HtmlCardBlock block={styled} />);
+    await buttonIn(container);
+    const doc = container.querySelector('iframe')!.contentDocument!;
+    const styleText = doc.head.querySelector('[data-card-style]')?.textContent || '';
+    expect(styleText).toContain('background:transparent');
+    expect(styleText.indexOf('background:transparent')).toBeLessThan(styleText.indexOf(styled.css));
+    expect(doc.body.style.background).toBe('');
+  });
 });

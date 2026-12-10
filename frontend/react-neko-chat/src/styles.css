@@ -13370,6 +13370,15 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   line-height: var(--nts-line-height, 1.62);
 }
 
+:root[data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
 :root .chat-window.chat-surface-mode-full .message-bubble-system {
   border-color: var(--nk-card-edge);
   background: var(--nk-card);
@@ -14017,8 +14026,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 :root:root .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
   font-family: var(--nts-font-family, var(--nk-font-voice-hand));
   font-weight: var(--nk-fw-text);
-  font-size: var(--nk-fs-md);
-  line-height: 1.58;
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.58);
 }
 
 :root[data-nk-avatar="pngtuber"] .compact-export-history-message.is-assistant .compact-export-history-content > :is(.message-block-text, .message-block-markdown),
@@ -14044,8 +14053,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 :root:root .compact-export-history-message.is-user .compact-export-history-content > :is(.message-block-text, .message-block-markdown) {
   font-family: var(--nts-font-family, var(--nk-font));
   font-weight: var(--nk-fw-text);
-  font-size: var(--nk-fs-md);
-  line-height: 1.55;
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.55);
 }
 
 :root:root .compact-export-history-message.is-visit-peer .compact-export-history-bubble {
