@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import concurrent.futures
+import contextvars
 import copy
 import math
 import multiprocessing
@@ -478,6 +479,13 @@ class SharedPluginHost:
                 startup_deadline=deadline,
             )
             if not isinstance(load_result, Mapping) or not load_result.get("success", False):
+                err_code = (
+                    str(load_result.get("error_code") or "").strip()
+                    if isinstance(load_result, Mapping)
+                    else ""
+                )
+                if err_code in {"package_namespace_collision", "log_namespace_collision"}:
+                    raise PoolUnavailableError(self.plugin_id, pool_id, err_code)
                 err = (
                     str(load_result.get("error") or "LOAD_PLUGIN failed")
                     if isinstance(load_result, Mapping)
@@ -1357,6 +1365,7 @@ class SharedWorkerPool:
             self._uplink_task = asyncio.create_task(
                 self._consume_control_uplink(transport),
                 name=f"shared-pool-uplink:{self.pool_id}",
+                context=contextvars.Context(),
             )
 
             _refresh_child_storage_layout_env(self.logger)
@@ -1382,6 +1391,7 @@ class SharedWorkerPool:
             self._monitor_task = asyncio.create_task(
                 self._monitor_worker_process(proc, worker_gen=cur_gen),
                 name=f"shared-pool-monitor:{self.pool_id}",
+                context=contextvars.Context(),
             )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1581,7 +1591,9 @@ class SharedWorkerPool:
                     break
 
     def _spawn_background_task(self, coro: Awaitable[Any], *, name: str) -> None:
-        task = asyncio.create_task(coro, name=name)
+        # Use a clean Context so unattended recovery/demotion tasks never inherit
+        # an HTTP request's bounded_operation_wait budget.
+        task = asyncio.create_task(coro, name=name, context=contextvars.Context())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
@@ -2145,6 +2157,7 @@ class SharedWorkerPool:
         op_task = asyncio.create_task(
             self._unload_tenant_impl(host, timeout=timeout),
             name=f"shared-unload-tenant:{self.pool_id}:{host.plugin_id}",
+            context=contextvars.Context(),
         )
         self._background_tasks.add(op_task)
         op_task.add_done_callback(self._background_tasks.discard)
@@ -2232,9 +2245,45 @@ class SharedWorkerPool:
                 if no_tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
 
-        if isinstance(result, Mapping):
+        unclean_reported = False
+        if should_send_unload and not unload_timed_out and not unload_failed:
+            if not isinstance(result, Mapping) or result.get("success") is not True:
+                unload_failed = True
+                unload_error = (
+                    str(result.get("error") or "UNLOAD_PLUGIN rejected by shared worker")
+                    if isinstance(result, Mapping)
+                    else "invalid UNLOAD_PLUGIN reply"
+                )
+                self.logger.warning(
+                    "UNLOAD_PLUGIN rejected for '{}' in pool '{}': {}",
+                    host.plugin_id,
+                    self.pool_id,
+                    unload_error,
+                )
+            else:
+                data = result.get("data")
+                if not isinstance(data, Mapping):
+                    unload_failed = True
+                    unload_error = "UNLOAD_PLUGIN reply missing data payload"
+                else:
+                    if data.get("unloaded") is False:
+                        unload_failed = True
+                        unload_error = str(data.get("error") or "UNLOAD_PLUGIN reported unloaded=False")
+                    if data.get("clean") is False:
+                        unclean_reported = True
+                    lingering = data.get("lingering_threads")
+                    if isinstance(lingering, list) and lingering:
+                        lingering_count = len(lingering)
+                        profile = self._profile_for(host.plugin_id)
+                        profile.lingering_threads_last_unload = lingering_count
+                    raw_unclean = data.get("unclean_tasks_count")
+                    if isinstance(raw_unclean, int) and raw_unclean > 0:
+                        unclean_tasks_count = raw_unclean
+        elif isinstance(result, Mapping):
             data = result.get("data")
             if isinstance(data, Mapping):
+                if data.get("clean") is False:
+                    unclean_reported = True
                 lingering = data.get("lingering_threads")
                 if isinstance(lingering, list) and lingering:
                     lingering_count = len(lingering)
@@ -2244,7 +2293,13 @@ class SharedWorkerPool:
                 if isinstance(raw_unclean, int) and raw_unclean > 0:
                     unclean_tasks_count = raw_unclean
 
-        unclean_unload = lingering_count > 0 or unclean_tasks_count > 0 or unload_timed_out or unload_failed
+        unclean_unload = (
+            lingering_count > 0
+            or unclean_tasks_count > 0
+            or unload_timed_out
+            or unload_failed
+            or unclean_reported
+        )
         if unclean_unload:
             if await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
                 reason_code: DemotionReasonCode = (

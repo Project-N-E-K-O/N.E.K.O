@@ -253,11 +253,27 @@ class _TenantTrackingThreadPoolExecutor(_ContextCopyingThreadPoolExecutor):
         return sorted(f"shared-executor:{name}" for _fut, name in remaining_entries)
 
 
+def _resolve_tenant_package_keys(entry_point: str) -> tuple[str, ...]:
+    """Return canonical Python package prefixes reserved by a tenant's entry point."""
+    module_path = str(entry_point or "").split(":", 1)[0].strip()
+    if not module_path:
+        return ()
+    parts = [p for p in module_path.split(".") if p]
+    if len(parts) >= 2 and parts[0] == "plugins":
+        return (f"plugins.{parts[1]}", f"plugin.plugins.{parts[1]}")
+    if len(parts) >= 3 and parts[:2] == ["plugin", "plugins"]:
+        return (f"plugins.{parts[2]}", f"plugin.plugins.{parts[2]}")
+    if parts:
+        return (parts[0],)
+    return ()
+
+
 def _evict_tenant_modules(
     plugin_id: str,
     *,
     entry_point: str = "",
     config_path: Path | None = None,
+    skip_package_keys: frozenset[str] = frozenset(),
 ) -> None:
     """Evict cached modules for a shared tenant by both plugin_id and its actual entry package."""
     seen_ids: set[str] = set()
@@ -265,6 +281,8 @@ def _evict_tenant_modules(
     def _evict_pkg_id(pkg_id: str) -> None:
         norm = str(pkg_id or "").strip()
         if not norm or "." in norm or norm in seen_ids:
+            return
+        if f"plugins.{norm}" in skip_package_keys or f"plugin.plugins.{norm}" in skip_package_keys:
             return
         seen_ids.add(norm)
         evict_cached_plugin_modules(norm)
@@ -287,6 +305,8 @@ def _evict_tenant_modules(
         except OSError:
             return
         top_pkg = parts[0]
+        if top_pkg in skip_package_keys or module_path in skip_package_keys:
+            return
         top_mod = sys.modules.get(top_pkg)
         target_mod = sys.modules.get(module_path)
         evicted_any = False
@@ -564,6 +584,7 @@ class _SharedWorkerRuntime:
         self._active_watcher_gens: dict[str, int] = {}
         self._cold_start_gens: dict[str, int] = {}
         self._internal_task_coros: set[int] = set()
+        self._reserved_package_keys: dict[str, str] = {}
 
     def install_shared_executor(
         self,
@@ -1115,9 +1136,41 @@ class _SharedWorkerRuntime:
             if existing_pid != plugin_id and existing_tenant.service_name == service_name:
                 return {
                     "success": False,
+                    "error_code": "log_namespace_collision",
                     "error": (
                         f"Plugin '{plugin_id}' log namespace '{service_name}' collides with active "
                         f"roommate '{existing_pid}' in pool '{self.pool_id}'"
+                    ),
+                }
+        for existing_pid, (_gen, prov_svc) in self._provisional_service_names.items():
+            if existing_pid != plugin_id and prov_svc == service_name:
+                return {
+                    "success": False,
+                    "error_code": "log_namespace_collision",
+                    "error": (
+                        f"Plugin '{plugin_id}' log namespace '{service_name}' collides with loading "
+                        f"roommate '{existing_pid}' in pool '{self.pool_id}'"
+                    ),
+                }
+        try:
+            entry_point = normalize_plugin_entry_point(
+                entry_point,
+                config_path=config_path,
+                builtin_plugin_root=get_builtin_plugin_config_root(),
+            )
+        except Exception:
+            # Keep raw entry_point if normalization fails; import step will report cleanly.
+            pass
+        package_keys = _resolve_tenant_package_keys(entry_point)
+        for pkg_key in package_keys:
+            owner_pid = self._reserved_package_keys.get(pkg_key)
+            if owner_pid is not None and owner_pid != plugin_id:
+                return {
+                    "success": False,
+                    "error_code": "package_namespace_collision",
+                    "error": (
+                        f"Plugin '{plugin_id}' entry package '{pkg_key}' collides with active "
+                        f"roommate '{owner_pid}' in pool '{self.pool_id}'"
                     ),
                 }
         tenant_logger, _log_cfg = setup_tenant_plugin_logging(plugin_id)
@@ -1216,7 +1269,14 @@ class _SharedWorkerRuntime:
                 # Best-effort transport close on failed load.
                 pass
             close_tenant_plugin_logging(plugin_id)
-            _evict_tenant_modules(plugin_id, entry_point=entry_point, config_path=config_path)
+            for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == plugin_id]:
+                self._reserved_package_keys.pop(pkg_key, None)
+            _evict_tenant_modules(
+                plugin_id,
+                entry_point=entry_point,
+                config_path=config_path,
+                skip_package_keys=frozenset(self._reserved_package_keys),
+            )
             if self._active_watcher_gens.get(plugin_id) == watcher_gen:
                 self._active_watcher_gens.pop(plugin_id, None)
             lingering = sorted(
@@ -1237,6 +1297,8 @@ class _SharedWorkerRuntime:
                     },
                 )
 
+        for pkg_key in package_keys:
+            self._reserved_package_keys[pkg_key] = plugin_id
         try:
             with _tenant_execution_scope(
                 plugin_id,
@@ -1245,15 +1307,6 @@ class _SharedWorkerRuntime:
                 watcher_gen=watcher_gen,
             ):
                 _prepare_child_current_plugin_import_root(config_path, tenant_logger)
-                try:
-                    entry_point = normalize_plugin_entry_point(
-                        entry_point,
-                        config_path=config_path,
-                        builtin_plugin_root=get_builtin_plugin_config_root(),
-                    )
-                except Exception as exc:
-                    tenant_logger.debug("[SharedWorker] Failed to normalize entry point: {}", exc)
-
                 module_path, class_name = entry_point.split(":", 1)
                 import_started = time.perf_counter()
                 prev_owner = self._active_sync_owner
@@ -2383,10 +2436,13 @@ class _SharedWorkerRuntime:
         except Exception:
             pass
         close_tenant_plugin_logging(tenant.plugin_id)
+        for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == tenant.plugin_id]:
+            self._reserved_package_keys.pop(pkg_key, None)
         _evict_tenant_modules(
             tenant.plugin_id,
             entry_point=tenant.entry_point,
             config_path=tenant.config_path,
+            skip_package_keys=frozenset(self._reserved_package_keys),
         )
         if watcher_gen_fence is not None and self._active_watcher_gens.get(tenant.plugin_id) == watcher_gen_fence:
             self._active_watcher_gens.pop(tenant.plugin_id, None)
@@ -2524,6 +2580,7 @@ class _SharedWorkerRuntime:
                     "success": bool(res.get("success", False)),
                     "data": res.get("data"),
                     "error": res.get("error"),
+                    "error_code": res.get("error_code"),
                 }
             elif cmd_type == "UNLOAD_PLUGIN":
                 res = await self._handle_unload_plugin(msg)
@@ -2532,6 +2589,7 @@ class _SharedWorkerRuntime:
                     "success": bool(res.get("success", False)),
                     "data": res.get("data"),
                     "error": res.get("error"),
+                    "error_code": res.get("error_code"),
                 }
             elif cmd_type == "GET_TELEMETRY":
                 reply = {

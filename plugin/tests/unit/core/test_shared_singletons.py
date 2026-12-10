@@ -2438,6 +2438,105 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         assert sd_blocks == [("cap_tenant_b", "lifecycle.shutdown")]
         assert len(sd_child_tasks) == 1
         assert sd_child_tasks[0].cancelled() or sd_child_tasks[0].done()
+
+        # 16. Background recovery tasks spawned via _spawn_background_task() do NOT inherit
+        #     the HTTP route's bounded_operation_wait budget.
+        from plugin.server.application.plugins.operation_lock import (
+            _wait_deadline,
+            bounded_operation_wait,
+        )
+
+        observed_deadlines: list[float | None] = []
+        bg_done = asyncio.Event()
+
+        async def _probe_budget() -> None:
+            observed_deadlines.append(_wait_deadline())
+            bg_done.set()
+
+        with bounded_operation_wait(1.0):
+            assert _wait_deadline() is not None
+            pool_cu._spawn_background_task(_probe_budget(), name="shared-probe-budget")
+        await asyncio.wait_for(bg_done.wait(), timeout=2.0)
+        assert observed_deadlines == [None]
+
+        # 17. Rejected UNLOAD_PLUGIN reply (success=False) routes through unclean-unload recovery
+        #     and recycles the tainted shared worker while a roommate is still alive!
+        store.create_pool(pool_id="rej_unload_pool", max_plugins=4)
+        pool_ru = mgr.get_or_create_pool("rej_unload_pool")
+        host_ru = SharedPluginHost("ru_off", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
+        host_ru_rm = SharedPluginHost("ru_rm", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
+        ru_recycled: list[bool] = []
+        pool_ru._worker_gen = 7
+        pool_ru._process = MagicMock(is_alive=lambda: True, exitcode=None)
+        pool_ru._control_transport = MagicMock()
+        pool_ru._tenants["ru_off"] = host_ru
+        pool_ru._tenants["ru_rm"] = host_ru_rm
+
+        async def _reject_unload(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+            del cmd_type, payload, timeout
+            return {"success": False, "data": None, "error": "cleanup boom"}
+
+        async def _stop_ru(*, timeout: float) -> bool:
+            del timeout
+            ru_recycled.append(True)
+            pool_ru._process = None
+            pool_ru._control_transport = None
+            return True
+
+        monkeypatch.setattr(pool_ru, "_send_control_request", _reject_unload)
+        monkeypatch.setattr(pool_ru, "_stop_worker_locked", _stop_ru)
+        try:
+            await pool_ru.unload_tenant(host_ru, timeout=1.0)
+            assert ru_recycled  # Worker recycled despite success=False having no lingering_threads field!
+        finally:
+            host_ru.transport.close()
+            host_ru_rm.transport.close()
+
+        # 18. Entry-package collision (e.g. demo-plugin vs demo_plugin both using plugins.demo_plugin)
+        #     is rejected BEFORE import without evicting the active roommate's loaded package!
+        import plugin.core.shared_worker as sw_mod
+
+        imported_paths: list[str] = []
+        monkeypatch.setattr(
+            sw_mod,
+            "_import_plugin_module",
+            lambda mod_path, *a, **k: (imported_paths.append(mod_path), MagicMock())[1],
+        )
+        runtime4._reserved_package_keys["plugins.demo_plugin"] = "demo-plugin"
+        runtime4._reserved_package_keys["plugin.plugins.demo_plugin"] = "demo-plugin"
+        sys.modules["plugins.demo_plugin"] = types.ModuleType("plugins.demo_plugin")
+        try:
+            coll_msg = {
+                "req_id": "req-coll-1",
+                "type": "LOAD_PLUGIN",
+                "plugin_id": "demo_plugin",
+                "entry_point": "plugins.demo_plugin:Plugin",
+                "config_path": str(cfg_r),
+                "downlink_endpoint": "inproc://dl",
+                "uplink_endpoint": "inproc://ul",
+                "uplink_token": "tok",
+                "message_uplink_endpoint": "inproc://msg",
+                "startup_options": {"initial_config": {}, "initial_config_rev": 1},
+            }
+            coll_res = await runtime4._handle_load_plugin(coll_msg)
+            assert coll_res["success"] is False
+            assert coll_res.get("error_code") == "package_namespace_collision"
+            assert imported_paths == []  # Never imported!
+            assert "plugins.demo_plugin" in sys.modules  # Active roommate's module untouched!
+            wire_replies: list[dict] = []
+            monkeypatch.setattr(
+                runtime4.control_res_sender,
+                "put",
+                lambda item, **_kw: wire_replies.append(item),
+            )
+            await runtime4._dispatch_control_command(coll_msg)
+            assert len(wire_replies) == 1
+            assert wire_replies[0]["success"] is False
+            assert wire_replies[0]["error_code"] == "package_namespace_collision"
+        finally:
+            runtime4._reserved_package_keys.pop("plugins.demo_plugin", None)
+            runtime4._reserved_package_keys.pop("plugin.plugins.demo_plugin", None)
+            sys.modules.pop("plugins.demo_plugin", None)
     finally:
         b_refresh_release.set()
         if b_refresh_tasks:
