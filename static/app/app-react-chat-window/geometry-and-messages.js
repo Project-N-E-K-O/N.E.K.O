@@ -702,6 +702,11 @@
     }
 
     I.syncCompactInteractionGeometry = function syncCompactInteractionGeometry() {
+        var activeFoldShell = document.querySelector(
+            '.compact-chat-surface-shell[data-compact-yarn-phase], '
+            + '.compact-chat-surface-shell[data-compact-yarn-handoff]'
+        );
+        if (activeFoldShell) return;
         var snapshot = getCompactInteractionGeometrySnapshot();
         var serialized = snapshot ? JSON.stringify(snapshot) : '';
         if (serialized === I.compactInteractionGeometrySnapshot) return;
