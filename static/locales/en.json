@@ -8524,6 +8524,7 @@
         "deniedDeclined": "The other terminal declined to switch",
         "deniedTheater": "The other terminal is in a theater session; ask again when it ends",
         "deniedGame": "The other terminal is playing a mini game; ask again when it ends",
+        "deniedVisit": "The other terminal is in a visit; ask again when it ends",
         "deniedAnotherRequest": "Another terminal is already asking; please try again later",
         "handoverPending": "Another terminal is waiting; control passes to it after this turn",
         "handoverBlocked": "Handing over to another terminal",

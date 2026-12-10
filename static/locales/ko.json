@@ -8524,6 +8524,7 @@
         "deniedDeclined": "상대가 전환을 거절했습니다",
         "deniedTheater": "상대가 소극장 진행 중입니다. 끝난 뒤 다시 요청하세요",
         "deniedGame": "상대가 미니게임 중입니다. 끝난 뒤 다시 요청하세요",
+        "deniedVisit": "상대가 방문 중입니다. 끝난 뒤 다시 요청하세요",
         "deniedAnotherRequest": "다른 단말이 이미 요청 중입니다. 잠시 후 다시 시도하세요",
         "handoverPending": "다른 단말이 기다리고 있습니다. 이번 턴이 끝나면 제어권을 넘깁니다",
         "handoverBlocked": "곧 다른 단말로 넘어갑니다",

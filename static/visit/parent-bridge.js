@@ -299,9 +299,18 @@
       }
     }
 
+    // With several pages open, the visit transport belongs to the one holding
+    // input (no handover while visiting). A read-only page must not open one:
+    // its socket would replace the controller's (4409, no reconnect).
+    function readonlyTerminal() {
+      var control = win.nekoTerminalControl;
+      return !!(control && typeof control.isReadonly === 'function' && control.isReadonly());
+    }
+
     function ensureFrame(side, visitId) {
       if (side !== 'host' && side !== 'guest') return;
       if (!VISIT_ID_RE.test(visitId || '')) return;
+      if (readonlyTerminal()) return;
       if (state.frame && state.visitId === visitId && state.side === side) return;
       removeFrame();
       var f = doc.createElement('iframe');
@@ -494,6 +503,12 @@
     function authenticate(f, sink, attempt, gen) {
       boundedToken(attempt === 0 && !state.forceTokenRefresh ? getToken() : refreshTokenLookup()).then(function (token) {
         if (state.frame !== f || gen !== state.authGen) return;
+        if (readonlyTerminal()) {
+          // Told it is read-only after the frame was built: it never got a
+          // token, so the controller's transport is untouched.
+          removeFrame();
+          return;
+        }
         if (!token) {
           var delay = backoffMs(attempt);
           if (state.authTimer !== null) clearTimeoutFn(state.authTimer);
@@ -1201,6 +1216,8 @@
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;
         var cfg = win.lanlan_config;
         if (cfg && cfg.lanlan_name && cfg.lanlan_name !== lanlanName) return false;
+        // A read-only page leaves the visit to the controller's page.
+        if (readonlyTerminal()) return false;
         // 本机访问限制或未提供串门接口时结束临时核对；拒绝访问不能证明已有场次结束。
         if (snap === VISIT_UNAVAILABLE) return true;
         if (snap.active === false) {

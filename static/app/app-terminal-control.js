@@ -561,6 +561,7 @@
         declined: ['deniedDeclined', '对方暂不切换'],
         theater: ['deniedTheater', '对方正在进行小剧场，结束后再申请'],
         game: ['deniedGame', '对方正在进行小游戏，结束后再申请'],
+        visit: ['deniedVisit', '对方正在串门，结束后再申请'],
         another_request: ['deniedAnotherRequest', '已有其他终端在申请，请稍后再试']
     };
 

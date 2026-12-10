@@ -8524,6 +8524,7 @@
         "deniedDeclined": "對方暫不切換",
         "deniedTheater": "對方正在進行小劇場，結束後再申請",
         "deniedGame": "對方正在進行小遊戲，結束後再申請",
+        "deniedVisit": "對方正在串門，結束後再申請",
         "deniedAnotherRequest": "已有其他終端在申請，請稍後再試",
         "handoverPending": "有其他終端在等待，這一輪說完後將交出焦點",
         "handoverBlocked": "即將交給其他終端",

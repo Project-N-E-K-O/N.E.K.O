@@ -1084,6 +1084,14 @@ def _backend_busy_reason(roster: _Roster) -> str | None:
             return "game"
     except Exception:
         logger.debug("[%s] game route check failed", name, exc_info=True)
+    try:
+        # The visit transport stays with the page that started it; control
+        # moving away would split the visit's input from its sound and picture.
+        from utils.visit_route_state import is_visit_route_active
+        if is_visit_route_active(name):
+            return "visit"
+    except Exception:
+        logger.debug("[%s] visit route check failed", name, exc_info=True)
     return None
 
 

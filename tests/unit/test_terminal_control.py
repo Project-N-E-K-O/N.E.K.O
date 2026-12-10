@@ -972,6 +972,48 @@ async def test_cancel_is_said_back_to_the_terminal_that_cancelled(monkeypatch) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["request", "take_now"])
+async def test_visit_in_progress_denies_the_request(monkeypatch, op) -> None:
+    import utils.visit_route_state as visit_route_state
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    monkeypatch.setattr(visit_route_state, "is_visit_route_active", lambda _name: True)
+
+    _request(b, op)
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "visit"
+    assert not a.control("check")
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_visit_starting_while_the_handover_waits_denies_it(monkeypatch) -> None:
+    import utils.visit_route_state as visit_route_state
+
+    visiting = False
+    manager = _Manager()
+    manager.session = SimpleNamespace(_is_responding=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    monkeypatch.setattr(visit_route_state, "is_visit_route_active", lambda _name: visiting)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    visiting = True  # started before the turn ended
+    manager.session._is_responding = False
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "visit"
+    assert len(a.control("check")) == 1  # no final check
+    await _until(lambda: a.control("handover_cleared"))
+    assert manager.websocket is a
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_theater_in_progress_denies_the_request(monkeypatch) -> None:
     import utils.theater_activity as theater_activity
 
