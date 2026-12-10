@@ -36,7 +36,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1786,6 +1786,28 @@ class _SharedWorkerRuntime:
             )
         return {"state": data, "state_schema": schema}
 
+    @contextmanager
+    def _sync_owner_scope(
+        self,
+        plugin_id: str,
+        handler: str,
+        *,
+        cold_start: bool = False,
+        record_block: bool = True,
+    ) -> Iterator[None]:
+        """Attribute a synchronous plugin callback to ``plugin_id`` for stall & lag watchdogs."""
+        started = time.perf_counter()
+        prev_owner = self._active_sync_owner
+        self._active_sync_owner = (plugin_id, handler, started, cold_start)
+        try:
+            yield
+        finally:
+            self._active_sync_owner = prev_owner
+            if record_block:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                if elapsed_ms >= self.soft_lag_ms:
+                    self._record_sync_block(plugin_id, handler, elapsed_ms, cold_start=cold_start)
+
     async def _handle_tenant_entry(self, tenant: _SharedPluginTenant, msg: dict[str, Any]) -> None:
         entry_label = str(msg.get("event_id") or msg.get("entry_id") or "entry")
         with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
@@ -1835,8 +1857,11 @@ class _SharedWorkerRuntime:
                     context_error = f"UI context '{context_id}' not found"
                 else:
                     try:
-                        started = time.perf_counter()
-                        result = provider()
+                        with self._sync_owner_scope(
+                            tenant.plugin_id,
+                            f"ui_context.{context_id}",
+                        ):
+                            result = provider()
                         completed = True
                         if inspect.isawaitable(result):
                             completed, result = await _await_within_budget(
@@ -1849,14 +1874,6 @@ class _SharedWorkerRuntime:
                                 ),
                                 provider_budget,
                             )
-                        else:
-                            elapsed_ms = (time.perf_counter() - started) * 1000.0
-                            if elapsed_ms >= self.soft_lag_ms:
-                                self._record_sync_block(
-                                    tenant.plugin_id,
-                                    f"ui_context.{context_id}",
-                                    elapsed_ms,
-                                )
                         if completed:
                             context_payload = self._serialize_ui_context_result(result)
                         else:
@@ -1895,7 +1912,8 @@ class _SharedWorkerRuntime:
             if callable(on_start):
                 try:
                     with tenant.ctx._handler_scope("lifecycle.command_loop_start"):
-                        res = on_start()
+                        with self._sync_owner_scope(tenant.plugin_id, "lifecycle.command_loop_start"):
+                            res = on_start()
                         if inspect.isawaitable(res):
                             await _drive_timed_coro(
                                 res,
@@ -1960,7 +1978,8 @@ class _SharedWorkerRuntime:
                             freeze_fn = tenant.events_by_type.get("lifecycle", {}).get("freeze")
                             if freeze_fn is not None:
                                 with tenant.ctx._handler_scope("lifecycle.freeze"):
-                                    res = freeze_fn()
+                                    with self._sync_owner_scope(tenant.plugin_id, "lifecycle.freeze"):
+                                        res = freeze_fn()
                                     if inspect.isawaitable(res):
                                         await self._run_tenant_with_downlink(
                                             tenant,
@@ -1987,13 +2006,18 @@ class _SharedWorkerRuntime:
 
                 if msg_type == "BUS_CHANGE":
                     try:
+                        bus_name = str(msg.get("bus") or "")
                         with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
-                            dispatch_bus_change(
-                                sub_id=str(msg.get("sub_id") or ""),
-                                bus=str(msg.get("bus") or ""),
-                                op=str(msg.get("op") or ""),
-                                delta=msg.get("delta") if isinstance(msg.get("delta"), dict) else None,
-                            )
+                            with self._sync_owner_scope(
+                                tenant.plugin_id,
+                                f"bus_change.{bus_name or 'unknown'}",
+                            ):
+                                dispatch_bus_change(
+                                    sub_id=str(msg.get("sub_id") or ""),
+                                    bus=bus_name,
+                                    op=str(msg.get("op") or ""),
+                                    delta=msg.get("delta") if isinstance(msg.get("delta"), dict) else None,
+                                )
                     except Exception as exc:
                         tenant.logger.debug("Failed to dispatch bus change: {}", exc)
                     continue
@@ -2002,7 +2026,8 @@ class _SharedWorkerRuntime:
                     try:
                         with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
                             with tenant.ctx._handler_scope("lifecycle.permissions_update"):
-                                tenant.ctx.permissions.apply(msg)
+                                with self._sync_owner_scope(tenant.plugin_id, "lifecycle.permissions_update"):
+                                    tenant.ctx.permissions.apply(msg)
                     except Exception:
                         tenant.logger.exception("[SharedWorker] failed to apply permission update")
                     continue

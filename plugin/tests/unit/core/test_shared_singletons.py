@@ -2251,3 +2251,63 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             "plugin.plugins.demo_plugin",
         ):
             sys.modules.pop(mod_name, None)
+
+    # 13. Synchronous UI context provider sets _active_sync_owner BEFORE invoking provider() so
+    #     the stall monitor attributes hangs to the offending plugin before provider() returns.
+    multi3 = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime3 = _SharedWorkerRuntime(
+        pool_id="builtin_shared",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi3,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    observed_owners: list[tuple[str, str, float, bool] | None] = []
+    sent_ui_replies: list[dict] = []
+
+    def _sync_ui_provider() -> dict:
+        observed_owners.append(runtime3._active_sync_owner)
+        return {"ok": True}
+
+    res_sender3 = MagicMock()
+    res_sender3.put.side_effect = lambda item, **_kw: sent_ui_replies.append(item)
+    tenant_ui = _SharedPluginTenant(
+        plugin_id="ui_sync_owner",
+        service_name="plugin.ui_sync_owner",
+        entry_point="x:Y",
+        config_path=cfg_r,
+        logger=MagicMock(),
+        ctx=MagicMock(),
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=res_sender3,
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={"main": _sync_ui_provider},
+        freezable_keys=[],
+        persist_mode="none",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    try:
+        assert runtime3._active_sync_owner is None
+        await runtime3._handle_tenant_ui_context(
+            tenant_ui,
+            {"req_id": "ui-1", "context_id": "main"},
+        )
+        assert len(observed_owners) == 1
+        owner_during_call = observed_owners[0]
+        assert owner_during_call is not None
+        assert owner_during_call[0] == "ui_sync_owner"
+        assert owner_during_call[1] == "ui_context.main"
+        assert owner_during_call[3] is False
+        assert runtime3._active_sync_owner is None
+        assert sent_ui_replies and sent_ui_replies[0]["success"] is True
+    finally:
+        multi3.close()
