@@ -256,9 +256,10 @@ const askId = computed(() => {
 watch(waiting, list => { if (pickedAsk.value && !list.some(card => card.id === pickedAsk.value)) pickedAsk.value = '' })
 watch(askId, id => emit('asking', !!id), { immediate: true })
 /** What the user is answering in full: of a familiar that waits, or whether another is to be opened. Gone once it is not asked any more. */
-const asked = computed<{ name: string; title: string; ask: BoardAsk | null; commission: string } | null>(() => {
+const asked = computed<{ name: string; title: string; ask: BoardAsk; commission: string } | null>(() => {
+  // A familiar that waits with no question is answered in its talk (its mark opens that), not here.
   const card = waiting.value.find(each => each.id === asking.value)
-  if (card?.commission) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask ?? null, commission: card.commission.id }
+  if (card?.commission?.ask) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask, commission: card.commission.id }
   const item = besides.value.find(each => BESIDE_KEY + each.id === asking.value)
   // What came is among what the question says: not said above it once more.
   return item ? { name: item.leader ? item.project : t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null

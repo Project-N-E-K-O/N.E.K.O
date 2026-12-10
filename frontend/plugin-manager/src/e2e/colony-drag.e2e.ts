@@ -88,6 +88,12 @@ test('a familiar dropped at the gate asks to put its project away and walks back
   const box = (await gate.boundingBox())!
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
   await expect(gate).toHaveClass(/is-over/)
+  // Over the gate, the one held is drawn above it, not hidden behind it.
+  const order = await page.evaluate(() => {
+    const z = (el: Element | null) => Number(getComputedStyle(el!).zIndex)
+    return { cats: z(document.querySelector('.cc-cats')), gate: z(document.querySelector('[data-colony-gate]')) }
+  })
+  expect(order.cats).toBeGreaterThan(order.gate)
   await page.mouse.up()
   await expect(page.getByTestId('colony-part-confirm')).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText('Blog')

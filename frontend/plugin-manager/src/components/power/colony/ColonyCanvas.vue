@@ -64,7 +64,7 @@
       <button
         v-for="mark in marks" :key="`mark:${mark.id}`" :ref="el => keepHang(mark.id, 'mark', el)" type="button" class="cc-mark" data-hang="mark"
         :data-ask-label="mark.id" :aria-label="t('power.colony.askLabel', { name: mark.name })" :title="t('power.colony.markTip')"
-        :style="{ '--cc-mark': `${mark.size}px` }" @pointerdown.stop @click.stop="mark.unborn ? emit('ask', mark.id) : emit('pickAsk', mark.id)"
+        :style="{ '--cc-mark': `${mark.size}px` }" @pointerdown.stop @click.stop="markPressed(mark)"
       >?</button>
       <!-- What one said a moment ago, above its head. -->
       <span v-for="said in saids" :key="`said:${said.id}`" :ref="el => keepHang(said.id, 'said', el)" class="cc-said" data-hang="said" :data-said="said.id">{{ said.text }}</span>
@@ -201,9 +201,20 @@ const askerProject = computed(() => {
   const land = asker.value ? memberLand.value.get(asker.value.id) : undefined
   return land && !land.loose ? land.name : null
 })
+// Every other one that waits for the user has a mark: one with a question to show puts it in the bubble; one not
+// there yet is answered in full; one that waits with no question (for a word in its talk) is opened there.
+type MarkKind = 'bubble' | 'unborn' | 'talk'
 const marks = computed(() => present.value
-  .filter(cat => cat.id !== asker.value?.id && ((cat.look === 'waiting_user' && cat.ask && cat.commission) || cat.look === 'unborn'))
-  .map(cat => ({ id: cat.id, name: cat.name, unborn: cat.look === 'unborn', size: markSize.value })))
+  .filter(cat => cat.id !== asker.value?.id && ((cat.look === 'waiting_user' && cat.commission) || cat.look === 'unborn'))
+  .map(cat => ({
+    id: cat.id, name: cat.name, land: cat.land, size: markSize.value,
+    kind: (cat.look === 'unborn' ? 'unborn' : cat.ask ? 'bubble' : 'talk') as MarkKind,
+  })))
+function markPressed(mark: { id: string; land: string; kind: MarkKind }) {
+  if (mark.kind === 'bubble') emit('pickAsk', mark.id)
+  else if (mark.kind === 'unborn') emit('ask', mark.id)
+  else emit('open', mark.land, mark.id)
+}
 const saids = computed(() => present.value.filter(cat => cat.said && cat.id !== asker.value?.id).map(cat => ({ id: cat.id, text: cat.said })))
 const markSize = ref(28)
 // How large each familiar is shown (whole pixels): its marks are sized for that, though it is laid out at BASE_PX.
@@ -699,6 +710,9 @@ export function resetColonyMemory() {
 .cc-cats, .cc-marks { position: absolute; inset: 0; pointer-events: none; }
 .cc-cats { z-index: 2; }
 .cc-marks { z-index: 3; }
+/* While one is held (and the gate shows): above the gate, so the one held is never hidden behind it. */
+.cc.is-holding .cc-cats { z-index: 5; }
+.cc.is-holding .cc-marks { z-index: 6; }
 .cc-cat {
   position: absolute; left: 0; top: 0; width: 160px; height: 160px; transform-origin: 0 0; outline: none; pointer-events: none;
   transition: opacity var(--nk-t-slow) var(--nk-ease);

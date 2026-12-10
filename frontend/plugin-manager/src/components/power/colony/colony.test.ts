@@ -446,6 +446,23 @@ describe('the colony canvas', () => {
     expect(said.open).toBeUndefined()
   })
 
+  it('marks one that waits without a question to show as well, and opens its talk from there', async () => {
+    const lands = [territory([
+      member(), member({ id: 'kid', name: 'Kid', avatar: 'worker', leader: false, parent: 'lead', look: 'waiting_user', ask: null, commission: 'c1' }),
+    ])]
+    const { props, said } = canvas(lands)
+    await mount(ColonyCanvas, props)
+    // Nothing for the bubble: the mark at its shoulder is how it is answered.
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    const mark = document.querySelector('[data-ask-label="kid"]') as HTMLElement | null
+    expect(mark).toBeTruthy()
+    mark!.click()
+    // Waiting for a word in its talk: that is where it is answered.
+    expect(said.open).toEqual([['project:Blog', 'kid']])
+    expect(said.ask).toBeUndefined()
+    expect(said.pickAsk).toBeUndefined()
+  })
+
   it('makes room for the bubble anew when it grows (another question of the same familiar)', async () => {
     sized()
     let tall = 150
@@ -957,6 +974,19 @@ describe('the colony on the home page', () => {
     await flush()
     expect(api.answerCommission).toHaveBeenCalledWith('c3', { choice: 'once', text: undefined, question_id: 'q1' })
     expect(api.getBoard).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens the talk of one that waits with no question to show, from the mark at its shoulder', async () => {
+    const quiet = board()
+    quiet.projects![0]!.members[1]!.commission = { id: 'c3', title: 'Swap the template', status: 'waiting_user', started_at: 0, ask: null }
+    api.getBoard.mockResolvedValue(quiet)
+    await mount(FamiliarColony)
+    expect(document.querySelector('[data-ask-of]')).toBeNull()
+    ;(document.querySelector('[data-ask-label="kid"]') as HTMLElement).click()
+    await flush()
+    expect(push).toHaveBeenCalledWith({ path: '/familiars/space', query: { project: 'Blog', familiar: 'kid', view: 'talk' } })
+    // No dialog with nothing in it to answer.
+    expect(document.querySelector('.el-dialog')).toBeNull()
   })
 
   it('answers this once from beside the one that asks, without opening anything', async () => {

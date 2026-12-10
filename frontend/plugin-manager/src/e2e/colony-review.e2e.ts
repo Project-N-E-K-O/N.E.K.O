@@ -277,6 +277,8 @@ test('familiars are opened with Enter and their group is moved with the arrow ke
   await expect(cat).toHaveAttribute('aria-label', /a/)
   const dir = before.x < before.W / 2 ? 'ArrowRight' : 'ArrowLeft'
   for (let step = 0; step < 3; step++) await page.keyboard.press(dir)
+  // Still on the familiar: every step went to it (said first, should one ever not have).
+  await expect(cat).toBeFocused()
   await colonySettled(page)
   const after = await groupMiddle(page, 'project:Review')
   expect(Math.abs(after.x - before.x) / before.s).toBeGreaterThan(0.5)
