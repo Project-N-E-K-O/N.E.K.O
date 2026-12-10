@@ -2300,7 +2300,7 @@ def test_emotion_mgrs_empty_hint_shows_loading_until_model_list_resolves_and_sur
         timeout=5000,
     )
 
-    # Release model-list fetch -> must transition to pleaseSelectModel in English.
+    # Release model-list fetch -> must transition to pleaseSelectModel in English and sync data-i18n attributes.
     page.evaluate("() => window.__resolveModelsFetch()")
     page.wait_for_function(
         """(expected) => (
@@ -2310,4 +2310,50 @@ def test_emotion_mgrs_empty_hint_shows_loading_until_model_list_resolves_and_sur
         arg=en_select,
         timeout=5000,
     )
+    expected_select_key = f"{i18n_section}.pleaseSelectModel"
+    i18n_attrs = page.evaluate(
+        """() => ({
+            hintKey: document.querySelector('.emotion-empty-hint')?.getAttribute('data-i18n'),
+            singleKey: document.querySelector('#model-singleselect .selected-text')?.getAttribute('data-i18n'),
+            optionKey: document.querySelector('#model-select option')?.getAttribute('data-i18n'),
+        })"""
+    )
+    assert i18n_attrs == {
+        "hintKey": expected_select_key,
+        "singleKey": expected_select_key,
+        "optionKey": expected_select_key,
+    }, i18n_attrs
+
+    # A late DOMContentLoaded updatePageTranslations() pass without localechange must NOT revert to common.loading.
+    after_late_translate = page.evaluate(
+        """() => {
+            if (typeof window.updatePageTranslations === 'function') {
+                window.updatePageTranslations();
+            }
+            return {
+                hint: document.querySelector('.emotion-empty-hint')?.textContent,
+                single: document.querySelector('#model-singleselect .selected-text')?.textContent,
+                option: document.querySelector('#model-select option')?.textContent,
+            };
+        }"""
+    )
+    assert after_late_translate == {"hint": en_select, "single": en_select, "option": en_select}, after_late_translate
+
+    # Selecting a model must strip data-i18n from the selector label so late translation passes keep the model name.
+    expected_model_name = {"live2d": "mao_pro", "vrm": "vrm_stellar", "mmd": "mmd_stellar"}[page_key]
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator("#model-singleselect-options .singleselect-item").first.click()
+    after_select_translate = page.evaluate(
+        """() => {
+            const label = document.querySelector('#model-singleselect .selected-text');
+            if (typeof window.updatePageTranslations === 'function') {
+                window.updatePageTranslations();
+            }
+            return {
+                hasDataI18n: label ? label.hasAttribute('data-i18n') : null,
+                text: label ? label.textContent : null,
+            };
+        }"""
+    )
+    assert after_select_translate == {"hasDataI18n": False, "text": expected_model_name}, after_select_translate
 

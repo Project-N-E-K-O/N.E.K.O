@@ -723,10 +723,19 @@ test('PR4730: Live2D empty-hint shows common.loading while model list fetch is p
     assert.equal(doc.querySelector('.emotion-empty-hint').getAttribute('data-i18n'), 'common.loading');
     assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'en:common.loading');
 
-    // Once the model list resolves non-empty, both hint and placeholder switch to pleaseSelectModel.
+    // Once the model list resolves non-empty, both hint and placeholder switch to pleaseSelectModel
+    // and sync their data-i18n attributes so a late updatePageTranslations() cannot revert to common.loading.
     modelsGate.resolve();
     await flushMicrotasks();
     assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'en:emotionManager.pleaseSelectModel');
     assert.equal(doc.querySelector('.emotion-empty-hint').getAttribute('data-i18n'), 'emotionManager.pleaseSelectModel');
     assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'en:emotionManager.pleaseSelectModel');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').getAttribute('data-i18n'), 'emotionManager.pleaseSelectModel');
+    assert.equal(doc.querySelector('#model-select option').getAttribute('data-i18n'), 'emotionManager.pleaseSelectModel');
+
+    // Selecting a model removes data-i18n from the selected-text label so translation passes preserve the model name.
+    doc.querySelector('.singleselect-item').click();
+    await flushMicrotasks();
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'ModelA');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').hasAttribute('data-i18n'), false);
 });

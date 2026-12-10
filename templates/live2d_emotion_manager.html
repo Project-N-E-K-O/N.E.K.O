@@ -373,17 +373,38 @@
             });
         }
 
-        function getModelPlaceholderText() {
+        function getModelPlaceholderKey() {
             if (modelListState === 'empty') {
-                return t('emotionManager.noModelsFound');
+                return 'emotionManager.noModelsFound';
             }
             if (modelListState === 'error') {
-                return t('emotionManager.loadModelListFailed');
+                return 'emotionManager.loadModelListFailed';
             }
             if (modelListState === 'ready') {
-                return t('emotionManager.pleaseSelectModel');
+                return 'emotionManager.pleaseSelectModel';
             }
-            return t('common.loading');
+            return 'common.loading';
+        }
+
+        function getModelPlaceholderText() {
+            return t(getModelPlaceholderKey());
+        }
+
+        function syncModelSelectorPlaceholder() {
+            const placeholderKey = getModelPlaceholderKey();
+            const placeholder = getModelPlaceholderText();
+            const activeModelName = currentModelInfo ? currentModelInfo.name : modelSelect.value;
+            if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+                modelSelect.options[0].setAttribute('data-i18n', placeholderKey);
+                modelSelect.options[0].textContent = placeholder;
+            }
+            if (activeModelName) {
+                modelSingleselectText.removeAttribute('data-i18n');
+                modelSingleselectText.textContent = activeModelName;
+            } else {
+                modelSingleselectText.setAttribute('data-i18n', placeholderKey);
+                modelSingleselectText.textContent = placeholder;
+            }
         }
 
         function getEmptyHintKey() {
@@ -418,16 +439,7 @@
         }
 
         function refreshLocalizedLabels() {
-            const placeholder = getModelPlaceholderText();
-            const activeModelName = currentModelInfo ? currentModelInfo.name : modelSelect.value;
-            if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
-                modelSelect.options[0].textContent = placeholder;
-            }
-            if (activeModelName) {
-                modelSingleselectText.textContent = activeModelName;
-            } else {
-                modelSingleselectText.textContent = placeholder;
-            }
+            syncModelSelectorPlaceholder();
             syncEmptyHint();
             document.querySelectorAll('.custom-multiselect').forEach(ms => {
                 updateMultiselectHeader(ms);
@@ -496,14 +508,14 @@
                         modelSingleselectOptions.appendChild(item);
                     });
 
-                    modelSingleselectText.textContent = placeholder;
+                    syncModelSelectorPlaceholder();
                     syncEmptyHint();
                 } else {
                     modelListState = 'empty';
                     const emptyText = getModelPlaceholderText();
                     modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                     modelSingleselectOptions.innerHTML = '';
-                    modelSingleselectText.textContent = emptyText;
+                    syncModelSelectorPlaceholder();
                     syncEmptyHint();
                     showStatus(() => t('emotionManager.noModelsFound'), 'error');
                 }
@@ -513,7 +525,7 @@
                 const errorText = getModelPlaceholderText();
                 modelSelect.innerHTML = `<option value="">${errorText}</option>`;
                 modelSingleselectOptions.innerHTML = '';
-                modelSingleselectText.textContent = errorText;
+                syncModelSelectorPlaceholder();
                 syncEmptyHint();
                 showStatus(() => t('emotionManager.loadModelListFailed') + ': ' + error.message, 'error');
             }
@@ -554,6 +566,7 @@
             selectionLoadState = 'loading';
             syncEmptyHint();
             modelSelect.value = modelName;
+            modelSingleselectText.removeAttribute('data-i18n');
             modelSingleselectText.textContent = modelName;
             modelSingleselect.classList.remove('active', 'open-up', 'open-down');
             modelSingleselectHeader.setAttribute('aria-expanded', 'false');
