@@ -380,6 +380,7 @@ export interface BoardTree {
   commission_id: string | null
   pr_target?: { remote: string; base_branch: string; repository: string }
   pr_url?: string
+  pr_auto_repair?: boolean
 }
 
 /** A git worktree on record, as the list of them has it. */
@@ -733,6 +734,8 @@ export const landWorktree = (id: string, payload?: LandWorktreePayload) =>
   send<Landing>('post', tree(id, 'land'), payload, undefined, payload && payload.strategy && payload.strategy !== 'working_files' ? LAND_TIMEOUT_MS : undefined)
 export const repairWorktreePr = (id: string) =>
   send<{ success: boolean }>('post', tree(id, 'repair-pr'), undefined, undefined, LAND_TIMEOUT_MS)
+export const setWorktreePrAutoRepair = (id: string, enabled: boolean) =>
+  send<{ success: boolean }>('post', tree(id, 'auto-repair-pr'), { enabled })
 export const getFamiliarPullRequest = (sessionId: string) =>
   get<{ pull_request: WorktreePullRequest | null }>(`/console/familiars/${encodeURIComponent(sessionId)}/pull-request`)
 /** Remove it with what it holds. */

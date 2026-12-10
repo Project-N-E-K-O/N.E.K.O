@@ -127,6 +127,7 @@
   --nk-rise-extra: none;       /* 内容出现时叠的第二个动画：晴窗没有；星辉是 nk-ignite（从暗处显出来） */
   --nk-rise-delay: 0ms;        /* 内容比外壳晚多久出现：星辉里描边先亮，内容随后 */
   --nk-shell-fx: nk-sheen;     /* 面板的外壳出现时播哪个。晴窗 nk-sheen：一道很宽很淡的斜光横穿整块玻璃；星辉 nk-edge-ignite：描边那一圈先亮起来 */
+  --nk-shell-inset-fx: nk-sheen;   /* 铺满窗口、窗外没有留白时外壳播哪个。晴窗照旧是斜光横穿整块玻璃 */
   --nk-t-shell: 1300ms;
   --nk-sheen-a: .55;           /* 那道斜光有多亮（星辉是 0） */
   --nk-sheen-w: .6;            /* 那道斜光有多宽：占面板宽度的几成 */
@@ -303,6 +304,7 @@
   --nk-rise-extra: nk-ignite;  /* 内容从暗处显出来 */
   --nk-rise-delay: 130ms;      /* 描边先亮，内容随后 */
   --nk-shell-fx: nk-edge-ignite;   /* 描边那一圈金线先亮起来 */
+  --nk-shell-inset-fx: nk-edge-ignite-inset;   /* 铺满窗口、窗外没有余量时：描边金线亮起并向内散开柔光 */
   --nk-t-shell: 760ms;
   --nk-sheen-a: 0;  --nk-sheen-w: .6;
   --nk-title-fx: nk-streak;    /* 一道细而亮的流光划过标题那一行 */
@@ -933,8 +935,13 @@ body.nk-standalone-page,
 .nk-track { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .nk-track[data-dragging="true"], .nk-track[data-dragging="true"] > button { cursor: grabbing; }
 .nk-track {
-  position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(64px, 1fr);
+  position: relative; flex: 0 1 auto; min-width: 0; max-width: 100%; display: inline-grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--nk-track-step, 64px), 1fr);
   --nk-track-span: calc(100% - 100% / var(--nk-track-n, 3));   /* 第一档中心到最后一档中心的长度 */
+}
+/* 经 fitTracks() 统一算过步距后锁死总宽与等宽列，避免单个超长多词译文（如俄语「Ожидать на чёрном экране」）把 1fr 撑宽、破坏同卡对齐；长词在共享步距内折行 */
+.nk-track[data-nk-fitted="true"] {
+  width: calc(var(--nk-track-n, 3) * var(--nk-track-step, 64px));
+  grid-auto-columns: minmax(0, 1fr);
 }
 .nk-track::before, .nk-track::after { content: ""; position: absolute; left: calc(50% / var(--nk-track-n, 3)); pointer-events: none; }
 /* 没走过的一段是一条线色的细线（美术稿是淡蓝）；走过的一段是主色的实线（细线不用渐变），不细于 3px */
@@ -961,13 +968,20 @@ body.nk-standalone-page,
 .nk-track > button:first-of-type > span { justify-self: start; text-align: center; margin-left: -8px; width: calc(100% + 16px); min-width: min-content; }
 .nk-track > button:last-of-type > span {
   justify-self: end; text-align: center; margin-right: calc(var(--nk-track-end-inset, 0px) - 8px);
-  width: calc(100% + 16px - 2 * var(--nk-track-end-inset, 0px)); min-width: min-content;
+  width: var(--nk-track-end-width, calc(100% + 16px - 2 * var(--nk-track-end-inset, 0px))); min-width: min-content;
 }
-/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了「每档宽的一半 - 32px」，最后一档的圆点就落在控件右缘往里 32px
-  （最窄的一档 64px 的正中）：档位多少、名字长短不同的几行，最后一档都在这一列上；不超过 64px 的名字正好对着圆点居中。
-   挪的是整条，最右一档的名字要原样收回来，右缘才落在控件原来的右缘上。每档宽 = 内容宽 + 16px，所以「每档宽的一半 - 32px」= 内容宽的 50% - 24px。
+/* 设置窗口的档位行（neko-avatar-menu.css 的 .nk-setrow--track）把整条线往右挪了「每档宽的一半 - --nk-track-end」，
+   最后一档的圆点就落在控件右缘往里 --nk-track-end（默认 32px，即最窄一档 64px 的正中）：
+   档位多少、名字长短不同的几行，最后一档都在这一列上；不超过 2 × --nk-track-end 的名字正好对着圆点居中且不折行。
+   NekoUI.fitTracks() 会在同一张卡片内量完各档自然宽度后同步写入 --nk-track-step 与 --nk-track-end，
+   保证多语言下同卡内所有档位行不仅最右圆点对齐，对应的左侧圆点和连线步距也全部对齐。
+   每档宽 = 内容宽 + 16px，所以「每档宽的一半 - --nk-track-end」= 内容宽的 50% + 8px - --nk-track-end；
+   对应的末档名字对称宽度为 2 × --nk-track-end（写成定长可避免 inline-grid 内在宽度计算受循环百分比影响）。
    那边的挪法改了，这里要跟着改 */
-.nk-setrow--track .nk-track { --nk-track-end-inset: calc(50% - 24px); }
+.nk-setrow--track .nk-track {
+  --nk-track-end-inset: calc(50% + 8px - var(--nk-track-end, 32px));
+  --nk-track-end-width: calc(2 * var(--nk-track-end, 32px));
+}
 /* 档位上的小点 */
 .nk-track > button::after {
   content: ""; position: relative; z-index: 1; box-sizing: border-box; width: 8px; height: 8px; margin: 5px 0; border-radius: 50%;
@@ -2022,6 +2036,7 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
                  只动透明度、位置和亮度，不动尺寸，也不占用 transform（旧的定位代码会在进场期间量弹层的大小，见下面「弹层的进场和离场」）。
    nk-sheen      晴窗，外壳。一道很宽很淡的斜光横穿整块玻璃一次（--nk-sheen-a / -w，--nk-t-shell），像拉开窗帘。
    nk-edge-ignite 星辉，外壳。描边那一圈金线从暗到很亮再落回。
+   nk-edge-ignite-inset 星辉，铺满独立窗口的外壳。窗外没有留白时，描边金线亮起并向内散开柔光，不越过窗口边缘。
    nk-streak     星辉。一道细而亮的流光快速划过标题那一行（--nk-t-title）。
    用法：给面板加 nk-shell-enter（面板要有定位、有自己的圆角），标题那一行加 nk-streak-enter（要有定位）。
    平时：
@@ -2043,6 +2058,26 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-dialog-autostart-retention .mod
   0% { box-shadow: inset 0 0 0 1.5px transparent, 0 0 0 0 transparent; }
   22% { box-shadow: inset 0 0 0 1.5px var(--nk-lit-a), 0 0 30px 2px color-mix(in srgb, var(--nk-lit-a) 65%, transparent); }
   100% { box-shadow: inset 0 0 0 1.5px transparent, 0 0 0 0 transparent; }
+}
+@keyframes nk-edge-ignite-inset {
+  0% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) transparent,
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+  }
+  22% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) var(--nk-lit-a),
+      inset 0 0 12px 0 color-mix(in srgb, var(--nk-lit-a) 55%, transparent),
+      inset 0 0 32px 0 color-mix(in srgb, var(--nk-lit-a) 28%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 var(--nk-stroke) transparent,
+      inset 0 0 0 0 transparent,
+      inset 0 0 0 0 transparent;
+  }
 }
 @keyframes nk-rise { from { opacity: 0; translate: 0 var(--nk-rise-shift, 14px); } }
 /* 下拉菜单 / 折叠内容向下垂落展开：从触发器下沿出发，不反向从下往上飘 */

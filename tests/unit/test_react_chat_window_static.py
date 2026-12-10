@@ -911,7 +911,7 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
         1,
     )[0]
     resize_shell_block = css_block(styles, ".compact-chat-surface-shell {", ".compact-chat-surface-frame")
-    frame_block = css_block(styles, ".compact-chat-surface-frame {", ".compact-chat-surface-frame[data-compact-chat-state")
+    frame_block = css_block(styles, "\n.compact-chat-surface-frame {", "\n}")
     handle_block = css_block(styles, ".compact-chat-resize-handle {", ".compact-chat-resize-handle-left")
     resize_clamp_block = script.split("function clampCompactSurfaceResizeWidthForSide", 1)[1].split(
         "function applyCompactSurfaceResizeRequest",
@@ -967,15 +967,26 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
 
     assert "--compact-surface-active-width: var(--compact-surface-resize-width, var(--compact-surface-width, 430px));" in resize_shell_block
     assert "width: var(--compact-surface-active-width);" in resize_shell_block
-    assert "width: 100%;" in frame_block
-    assert "width: 12px;" in handle_block
+    # 玻璃跟着外框的宽度（拉宽改的是外框）：左右贴齐，不另写宽度
+    assert "left: 0;" in frame_block
+    assert "right: 0;" in frame_block
+    assert "width:" not in frame_block.split("transition:", 1)[0]
+    # 拉宽的把手：两端各 16px（一半在玻璃外），高度跟着玻璃（玻璃往上往下长时两端照样能拉）
+    assert "width: 16px;" in handle_block
+    assert "height: var(--compact-frame-h);" in handle_block
     assert "cursor: ew-resize;" in handle_block
     assert "pointer-events: auto;" in handle_block
     assert "touch-action: none;" in handle_block
     assert "z-index: 100004;" in handle_block
-    assert ".compact-chat-resize-handle::before" not in styles
-    assert "left: -4px;" in styles
-    assert "right: -4px;" in styles
+    assert css_block(styles, ".compact-chat-resize-handle-left {", "}").strip() == "left: -8px;"
+    assert css_block(styles, ".compact-chat-resize-handle-right {", "}").strip() == "right: -8px;"
+    # 鼠标靠近两端时端头显出一小段主色的弧（提示这里能拖），平时看不见
+    arc_block = css_block(styles, ".compact-chat-resize-handle::after {", "}")
+    assert "opacity: 0;" in arc_block
+    assert "pointer-events: none;" in arc_block
+    assert "border-left-color: var(--nk-primary);" in css_block(styles, ".compact-chat-resize-handle-left::after {", "}")
+    assert "border-right-color: var(--nk-primary);" in css_block(styles, ".compact-chat-resize-handle-right::after {", "}")
+    assert "opacity: 1;" in css_block(styles, ".compact-chat-resize-handle:hover::after,", "}")
 
 
 def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
@@ -1098,215 +1109,90 @@ def test_yui_guide_fixed_compact_chat_uses_400_width_and_left_middle_lower_posit
     assert "bottom: calc(100vh - var(--guide-compact-surface-top) + 16px);" in choice_anchor_block
 
 
-def test_compact_tool_fan_uses_shell_local_anchor_not_fixed_viewport_position():
+def test_compact_tool_drawer_lives_inside_the_glass_and_reports_through_its_hit_regions():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
-    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    drawer_source = (REACT_CHAT_APP_PATH.parent / "CompactToolDrawer.tsx").read_text(encoding="utf-8")
 
-    fan_block = css_block(styles, ".compact-input-tool-fan {", ".compact-chat-surface-shell *")
-    compact_input_block = css_block(
-        styles,
-        '.compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input {',
-        '.compact-chat-surface-frame[data-compact-chat-state="input"] .composer-input::placeholder',
-    )
-    compact_mobile_block = css_block(
-        styles,
-        "@media (max-width: 820px) {",
-        "/* ===================================================================",
-    )
-    wheel_block = styles.split(".compact-input-tool-fan .compact-input-tool-item {", 1)[1].split(
-        ".compact-input-tool-fan .composer-tool-btn img",
-        1,
-    )[0]
-    collector_block = script.split("function collectCompactToolFanGeometryItems(element)", 1)[1].split(
-        "function collectCompactCompositeGeometryItems(element, kind)",
-        1,
-    )[0]
-    native_hit_block = collector_block.split("nativeRects.forEach", 1)[1].split("return items.concat", 1)[0]
-    geometry_sync_block = app_source.split(
-        "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));",
-        1,
-    )[1].split(
-        "const openCompactInputToolFan",
-        1,
-    )[0]
-
-    assert "position: absolute;" in fan_block
-    assert "--compact-tool-wheel-hover-radius: 116px;" in fan_block
-    assert "--compact-tool-wheel-music-control-cutout-width: 160px;" in fan_block
-    assert "--compact-tool-wheel-music-control-cutout-height: 96px;" in fan_block
-    assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
-    assert "--compact-tool-fan-focus-x: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-fan-focus-y: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-center-x: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-center-y: var(--compact-tool-wheel-hover-radius);" in fan_block
-    assert "--compact-tool-wheel-transform-duration: 0.22s;" in fan_block
-    assert "--compact-tool-wheel-transform-easing: cubic-bezier(0.2, 0.9, 0.22, 1.12);" in fan_block
-    assert "--compact-tool-wheel-charge-first-angle: 0deg;" in fan_block
-    assert "--compact-tool-wheel-charge-second-angle: 0deg;" in fan_block
-    assert "--compact-tool-toggle-center-x: calc(100% - var(--compact-input-tool-center-inset, 31px));" in fan_block
-    assert "--compact-input-tool-center-bottom: 26px;" in styles
-    assert "grid-area: 1 / 1 / 2 / 2;" in fan_block
-    assert "left: calc(var(--compact-tool-toggle-center-x) - var(--compact-tool-fan-focus-x));" in fan_block
-    assert "bottom: calc(var(--compact-input-tool-center-bottom) - var(--compact-tool-fan-focus-y));" in fan_block
-    assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
-    assert "height: calc(var(--compact-tool-wheel-hover-radius) * 2);" in fan_block
-    assert "--compact-tool-wheel-orbit-radius: 80px;" in fan_block
-    assert "touch-action: none;" in fan_block
-    assert "position: fixed;" not in fan_block
-    assert "--compact-input-tool-fan-origin-left" not in fan_block
-    assert ".compact-input-tool-fan-hit-region" in styles
-    assert ".compact-input-tool-wheel-charge" in styles
-    assert "width: calc(var(--compact-tool-wheel-hover-radius) * 2);" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region' in styles
-    assert '.app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden]))' in styles
-    assert "var(--compact-tool-wheel-music-control-cutout-width)" in styles
-    assert "var(--compact-tool-wheel-music-control-cutout-height)" in styles
-    assert "function getCompactToolFanMusicControlCutoutRect(element, parentRect)" in script
-    assert "#music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])" in script
-    assert "function subtractCompactRect(rect, cutoutRect)" in script
-    assert "COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_WIDTH = 160;" in script
-    assert "COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_HEIGHT = 96;" in script
-    assert "--compact-tool-wheel-music-control-cutout-width" in script
-    assert "--compact-tool-wheel-music-control-cutout-height" in script
-    assert "nativeRects = nativeRects.reduce" in collector_block
-    assert "subtractCompactRect(nativeRect, musicControlCutoutRect)" in collector_block
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-active="true"] .compact-input-tool-wheel-charge' in styles
-    assert "conic-gradient(" in styles
-    assert "--compact-tool-wheel-charge-first-angle" in styles
-    assert "--compact-tool-wheel-charge-second-angle" in styles
-    assert ".compact-input-tool-wheel-charge::after" in styles
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-direction="backward"] .compact-input-tool-wheel-charge' in styles
-    assert "calc(360deg - var(--compact-tool-wheel-charge-first-angle))" in styles
-    assert "calc(360deg - var(--compact-tool-wheel-charge-second-angle))" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="false"]' in styles
-    assert "visibility: hidden;" in styles
-    assert "pointer-events: none !important;" in styles
-    assert '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"]' in styles
-    assert "visibility: visible;" in styles
-    assert (
-        '.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"] '
-        '.compact-input-tool-toggle:hover'
-    ) in styles
-    assert "--compact-chat-minimize-ball-size: 46px;" in styles
-    assert "--compact-chat-minimize-ball-inset: 2px;" in styles
-    assert "--compact-chat-minimize-ball-gap: 8px;" in styles
-    assert "--compact-chat-minimize-ball-slot: calc(" in styles
-    fixed_ball_block = css_block(
-        styles,
-        ".compact-chat-surface-frame .compact-chat-minimize-ball {",
-        ".compact-chat-capsule-button",
-    )
-    assert "position: absolute;" in fixed_ball_block
-    assert "left: var(--compact-chat-minimize-ball-inset);" in fixed_ball_block
-    assert "top: 3px;" in fixed_ball_block
-    assert "width: auto;" in compact_input_block
-    assert "min-width: 0;" in compact_input_block
-    assert "padding: 10px 8px 10px 0;" in compact_input_block
-    input_padding = 'padding: 5px var(--compact-input-tool-gutter, 62px) 5px var(--compact-chat-minimize-ball-slot);'
-    assert input_padding in styles
-    assert '.compact-chat-surface-frame[data-compact-chat-state="input"]' in compact_mobile_block
-    assert input_padding in compact_mobile_block
-    assert 'padding: 5px 8px 5px 18px;' not in compact_mobile_block
-    assert '.compact-chat-surface-frame[data-compact-tool-toggle-visible="true"]:not([data-compact-chat-state="input"])' in styles
-    assert 'padding-right: var(--compact-input-tool-gutter, 62px);' in styles
-    assert 'right: 9px;' in styles
-    assert "transform: none;" in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"]' in styles
-    assert '.compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"]' in styles
-    assert "rotate(calc(107.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(-107.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(calc(-17.35deg + var(--compact-tool-wheel-drag-angle))) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(calc(17.35deg + var(--compact-tool-wheel-drag-counter-angle)))" in styles
-    assert "rotate(-48.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(48.51deg)" in styles
-    assert "rotate(138.51deg) translateX(var(--compact-tool-wheel-orbit-radius)) rotate(-138.51deg)" in styles
-    assert "translateX(83.82px)" not in wheel_block
-    assert "translateX(89.74px)" not in wheel_block
-    assert "translateX(92.06px)" not in wheel_block
-    assert "scale(0.56)" in wheel_block
-    assert "scale(0.86)" in wheel_block
-    assert "scale(0.98)" in wheel_block
-    assert "scale(1.04)" in wheel_block
-    assert "bubbleFloat 3.2s ease-in-out infinite" in styles
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-fast-animation="true"]' in styles
-    assert "--compact-tool-wheel-transform-duration: 0.07s;" in styles
-    assert "pointer-events: none;" in styles
-    assert "activeAvatarToolId" in geometry_sync_block
-    assert "toolMenuOpen" in geometry_sync_block
-    assert "var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_X = 6;" in script
-    assert "var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y = 12;" in script
-    assert "function buildCompactAvatarToolChoiceHitRect(rect)" in script
-    assert ".composer-icon-popover .composer-icon-button" in collector_block
-    assert "toolFan:avatarToolChoice:" in collector_block
-    assert "var hitRect = isAvatarToolChoice ? buildCompactAvatarToolChoiceHitRect(rect) : rect;" in collector_block
-    assert "nativeRect: hitRect" in collector_block
-    assert "slot.indexOf('hidden') === 0" in collector_block
-    assert "style.pointerEvents !== 'none'" not in collector_block
-    assert "var tooltip = child.querySelector && child.querySelector('.compact-input-tool-tooltip');" in collector_block
-    assert "id: itemId + ':tooltip'" in collector_block
-    assert "visualRect: tooltipRect" in collector_block
-    assert "hitRect: null" in collector_block
-    assert "nativeRect: tooltipRect" in collector_block
-    assert "interactive: false" in collector_block
-    assert "hitRect: nativeRect" in native_hit_block
-    assert "interactive: true" in native_hit_block
-    assert "hitRect: null" not in native_hit_block
-    assert "var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT = 18;" in script
-    assert "function buildCompactToolFanCircleSliceRects(rect, element)" in script
-    assert "readCompactToolFanPixelVar(style, '--compact-tool-wheel-center-x', 116)" in script
-    assert "readCompactToolFanPixelVar(style, '--compact-tool-wheel-hover-radius', 116)" in script
-    assert "Math.sqrt(Math.max(0" in script
-    assert "id: index === 0 ? 'toolFan:native' : 'toolFan:native:' + index" in script
+    # 抽屉是聊天条那块玻璃往下长出来的一截：贴着玻璃绝对定位，不是挂在视口上的浮层
+    drawer_block = css_block(styles, ".compact-input-tool-drawer {", "\n}")
+    assert "position: absolute;" in drawer_block
+    assert "position: fixed;" not in drawer_block
+    frame_block = css_block(styles, "\n.compact-chat-surface-frame {", "\n}")
+    assert "height: var(--compact-frame-h);" in frame_block
+    # 它不单独上报几何（没有 toolFan 那一项）：玻璃按「子元素」上报，抽屉里每格自己带命中区
+    frame_open_tag = app_source.split('className="compact-chat-surface-frame"', 1)[1].split("\n                  >", 1)[0]
+    assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in frame_open_tag
+    assert "data-compact-geometry-item=\"toolFan\"" not in app_source
+    assert "data-compact-geometry-item={'toolFan'}" not in app_source
+    assert "data-compact-hit-region={toolsInteractive ? 'true' : undefined}" in drawer_source
+    assert "data-compact-hit-region-id={`input:tool:${tool.id}`}" in drawer_source
+    assert 'data-compact-hit-region-kind="input-tool"' in drawer_source
+    assert "data-compact-hit-region={propsInteractive ? 'true' : undefined}" in drawer_source
+    # 抽屉开合、道具开关、用着的道具变了都要让宿主重新量一遍
+    geometry_effect = app_source.split(
+        "window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-change'));", 1
+    )[1].split("]);", 1)[0]
+    for dependency in ("compactToolDrawerOpen", "activeAvatarToolId", "toolMenuOpen", "effectiveCompactChatState"):
+        assert dependency in geometry_effect
+    # 左边收成小球、右边圆钮都在玻璃里，按 --compact-down 跟着玻璃往下长的那一截走
+    ball_block = css_block(styles, ".compact-chat-minimize-ball {", "\n}")
+    assert "position: absolute;" in ball_block
+    assert "bottom: calc(var(--compact-down) + 4px - var(--nk-stroke));" in ball_block
+    plus_block = css_block(styles, ".compact-input-tool-plus {", "\n}")
+    assert "position: absolute;" in plus_block
+    assert "bottom: calc(var(--compact-down) + 27px - 16px - var(--nk-stroke));" in plus_block
+    # 轮盘那套几何（圆形命中层、蓄力环、音乐条挖洞、环上的槽位）都没了
+    for gone in (
+        ".compact-input-tool-fan",
+        "--compact-tool-wheel-",
+        ".compact-input-tool-wheel-charge",
+        "data-compact-tool-wheel-slot",
+    ):
+        assert gone not in styles
 
 
-def test_compact_tool_fan_tooltips_stay_noninteractive_and_anchored():
+def test_compact_tool_drawer_cells_wrap_in_place_and_never_scroll_sideways():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    tooltip_block = css_block(
-        styles,
-        ".compact-input-tool-fan .compact-input-tool-tooltip {",
-        ".compact-input-tool-fan button.compact-input-tool-item:not(:disabled):focus-within,",
-    )
-    visible_block = css_block(
-        styles,
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] button.compact-input-tool-item:not(:disabled)[data-compact-tool-pointer-hovered="true"] > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] button.compact-input-tool-item:not(:disabled):focus-visible > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] .compact-input-tool-item-avatar[data-compact-tool-pointer-hovered="true"]:has(> .composer-emoji-btn:not(:disabled)) > .compact-input-tool-tooltip,\n'
-        '.compact-input-tool-fan[data-compact-input-tool-fan-open="true"][data-compact-input-tool-fan-interactive="true"] .compact-input-tool-item-avatar:has(> .composer-emoji-btn:not(:disabled):focus-visible) > .compact-input-tool-tooltip {',
-        ".compact-input-tool-fan .compact-input-tool-item > img,",
-    )
-    dark_tooltip_block = css_block(
-        styles,
-        '[data-theme="dark"] .compact-input-tool-fan .compact-input-tool-tooltip {',
-        # End markers must be the immediately following rule: distant .avatar-tool-quickbar previously
-        # caused slicing to include .neko-chat-tooltip::after, so assertions
-        # actually tested another rule.
-        '[data-theme="dark"] .neko-chat-tooltip::after {',
-    )
+    drawer_block = css_block(styles, ".compact-input-tool-drawer {", "\n}")
+    slot_block = css_block(styles, ".compact-input-tool-slot {", "\n}")
+    label_block = css_block(styles, ".compact-input-tool-label {", "\n}")
 
-    # Assert behavior, not appearance values. #2447 redesigned the tooltip from a white square flat label
-    # into rounded/gradient/backdrop-filter glass; earlier assertions for
-    # border-radius:0 / background:#ffffff / box-shadow:none / specific dark colors
-    # were intentionally obsolete and produced false alarms on visual iterations.
-    assert re.search(r"\bpointer-events\s*:\s*none(?:\s*!important)?\s*;", tooltip_block), "tooltip 不能吃掉指针事件"
-    assert "user-select: none;" in tooltip_block
-    assert "left: calc(100% + 5px);" in tooltip_block, "tooltip 锚点定在按钮右侧"
-    assert "top: calc(100% - 6px);" in tooltip_block
-    assert "transform-origin: 0 0;" in tooltip_block
-    # Visible state must use resting geometry, without residual translation/scale that offsets labels.
-    assert "transform: translate(0, 0);" in visible_block
-    assert "scale(" not in visible_block
-    # Dark mode needs its own background/text colors rather than light-mode inheritance; do not pin exact colors.
-    assert "background:" in dark_tooltip_block
-    assert "color:" in dark_tooltip_block
+    # 抽屉不横向滚动（不许有藏起来要用户自己发现的东西）：每格的位置由 App 按宽度折行算好
+    assert "overflow-x" not in drawer_block
+    assert "height: var(--compact-drawer-h, 0px);" in drawer_block
+    assert "left: var(--compact-drawer-cell-x);" in slot_block
+    assert "top: var(--compact-drawer-cell-top);" in slot_block
+    assert "width: var(--compact-drawer-cell-width);" in slot_block
+    # 收着的抽屉里每格都不接鼠标；出来的路上（settling）也不接
+    assert "pointer-events: none;" in slot_block
+    settling_rule = styles.split(
+        '.compact-input-tool-drawer[data-compact-input-tool-drawer-settling="true"] .compact-input-tool-slot', 1
+    )[1].split("}", 1)[0]
+    assert "pointer-events: none !important;" in settling_rule
+    closed_rule = styles.split(
+        '.compact-input-tool-drawer:not([data-compact-input-tool-drawer-open="true"]) *', 1
+    )[1].split("}", 1)[0]
+    assert "pointer-events: none !important;" in closed_rule
+    # 名字放不下就省略（完整名字在悬停提示里），不换行、不撑开格子
+    assert "text-overflow: ellipsis;" in label_block
+    assert "white-space: nowrap;" in label_block
+    assert "overflow: hidden;" in label_block
+    # 轮盘自己那套提示气泡没了（抽屉用聊天窗通用的 .neko-chat-tooltip）
+    assert ".compact-input-tool-tooltip" not in styles
 
 
 def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
 
+    # 引导还在发「转几格」：轮盘没了以后当成「打开抽屉」（工具都摆着，不用转）；入口不能断
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
     assert "compactToolWheelRotateRequest = null" in app_source
-    assert "rotateCompactInputToolWheelSteps(request.direction, request.stepCount" in app_source
+    rotate_effect = app_source.split("const request = compactToolWheelRotateRequest;", 1)[1].split("}, [", 1)[0]
+    assert "openCompactToolDrawer({ ignoreDisabled: true });" in rotate_effect
+    assert "rotateCompactInputToolWheelSteps" not in app_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1585,7 +1471,7 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "!shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
     assert "case 'yui_guide_set_chat_cursor':" in script
     assert "case 'yui_guide_drag_chat_cursor':" in script
-    assert "case 'yui_guide_arc_chat_cursor':" in script
+    assert "case 'yui_guide_arc_chat_cursor':" not in script
     assert "relayYuiGuideChatCommand(Object.assign({}, event.data," in script
     assert "neko:tutorial-overlay-relay" in script
     assert "__nekoTutorialOverlayRelay" in script
@@ -2056,13 +1942,15 @@ def test_externalized_chat_input_spotlight_retries_after_message_layout():
 def test_compact_tutorial_guide_preview_scrolls_without_ellipsis():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    scrollable_block = css_block(
-        styles,
-        '.compact-chat-capsule-text[data-compact-preview-scrollable="true"],',
-        ".compact-chat-capsule-text::-webkit-scrollbar",
-    )
-
-    assert "text-overflow: clip;" in scrollable_block
+    # 她那一行不再用省略号截断：单行那一层整段不折行，放不下时显示句尾（往左挪、左边渐隐），
+    # 停一会儿还能往上长成全文
+    line_block = css_block(styles, ".compact-chat-capsule-text {", "}")
+    assert "white-space: pre;" in line_block
+    assert "text-overflow" not in line_block
+    assert "translate: var(--compact-speech-shift, 0px) 0;" in line_block
+    view_block = css_block(styles, ".compact-chat-speech-view {", "\n}")
+    assert "var(--compact-speech-fade-l)" in view_block
+    assert "var(--compact-speech-fade-r)" in view_block
 
 
 def test_compact_input_geometry_preserves_drag_surface_native_region():
@@ -2100,7 +1988,10 @@ def test_compact_input_geometry_preserves_drag_surface_native_region():
     assert "nativeRect: null" in shell_block
 
     assert "data-compact-geometry-hit-scope={!composerHidden ? 'children' : undefined}" in app_source
-    assert "if (!isCompactSurface || composerHidden)" in app_source
+    # 字幕态（没在打字）也能从圆钮打开工具抽屉：打开的前提只看 compact、语音模式、本地纯文字、小剧场，不看是不是输入态
+    open_drawer_block = app_source.split("const openCompactToolDrawer = useCallback(", 1)[1].split("}, [", 1)[0]
+    assert "if (!isCompactSurface || composerHidden || catLocalTextOnly || theaterActive) return false;" in open_drawer_block
+    assert "effectiveCompactChatState" not in open_drawer_block
     assert "if (!isCompactSurface || effectiveCompactChatState !== 'input')" not in app_source
     assert 'data-compact-hit-region-id="input:text"' in app_source
     assert 'data-compact-hit-region-kind="input-text"' in app_source
@@ -2693,11 +2584,7 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
         ".compact-export-history-controls {",
         ".compact-export-history-controls-content",
     )
-    history_handle_block = css_block(
-        styles,
-        ".compact-history-visibility-handle {",
-        ".compact-history-visibility-handle::before",
-    )
+    history_handle_block = css_block(styles, ".compact-history-visibility-handle {", "\n}")
     control_button_block = css_block(styles, ".compact-export-history-control {", ".compact-export-history-control:hover")
 
     assert "Geometry-critical" in anchor_block
@@ -2723,18 +2610,23 @@ def test_compact_history_controls_collapse_gives_height_back_to_history_scroll()
     assert "padding 0.16s ease" not in controls_block
     assert ".compact-export-history-controls.is-collapsed" not in styles
     assert ".compact-export-history-controls-toggle" not in styles
+    # 历史把手：玻璃顶边正中一道短横（两段），历史开着时连续地折成向下的小尖角
     assert "position: fixed;" in history_handle_block
-    assert "--compact-history-handle-line-width: clamp(38px, calc(var(--compact-history-handle-surface-width) * 0.102), 50px);" in history_handle_block
-    assert ".compact-history-visibility-handle.is-open {" in history_handle_block
-    assert "--compact-history-handle-line-width: 100%;" in history_handle_block
-    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 8px);" in history_handle_block
+    assert "top: calc(var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + 4px);" in history_handle_block
     assert "bottom: auto;" in history_handle_block
     assert "bottom: calc(100vh - var(--desktop-compact-surface-top" not in history_handle_block
-    assert "transform: translate(-50%, -50%);" in history_handle_block
+    assert "transform: translateX(-50%);" in history_handle_block
     assert "z-index: 100002;" in history_handle_block
     assert "pointer-events: auto;" in history_handle_block
     assert "-webkit-app-region: no-drag;" in history_handle_block
-    assert ".compact-history-visibility-handle-triangle {\n  display: none;\n}" in styles
+    assert "rotate: calc(var(--compact-handle-fold) * 24deg);" in css_block(
+        styles, ".compact-history-visibility-handle-seg-left {", "}"
+    )
+    assert "rotate: calc(var(--compact-handle-fold) * -24deg);" in css_block(
+        styles, ".compact-history-visibility-handle-seg-right {", "}"
+    )
+    assert "@property --compact-handle-fold" in styles
+    assert ".compact-history-visibility-handle-triangle" not in styles
     assert "height: var(--compact-export-controls-action-height);" in control_button_block
 
 
@@ -2793,21 +2685,35 @@ def _reduced_motion_media_blocks(styles: str) -> list[str]:
     return blocks
 
 
+def test_compact_surface_reduced_motion_stops_every_transition_and_animation():
+    styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
+    compact_blocks = [
+        block for block in _reduced_motion_media_blocks(styles)
+        if ".compact-chat-surface-shell *::after" in block
+    ]
+    assert len(compact_blocks) == 1, "the compact bar needs one reduced-motion block covering every descendant"
+    block = compact_blocks[0]
+    for selector in (
+        ".compact-chat-surface-shell,",
+        ".compact-chat-surface-shell *,",
+        ".compact-chat-surface-shell *::before,",
+        ".compact-chat-surface-shell *::after",
+    ):
+        assert selector in block
+    assert "transition: none !important;" in block
+    assert "animation: none !important;" in block
+
+
 def test_compact_history_reduced_motion_closing_hides_immediately():
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
 
-    weak_rattle = '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"]'
-    matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if weak_rattle in block]
-    assert len(matching_blocks) == 1, "expected exactly one reduced-motion block covering the tool fan"
+    closing_selector = '.compact-export-history-anchor[data-compact-export-history-visibility="closing"] {'
+    matching_blocks = [block for block in _reduced_motion_media_blocks(styles) if closing_selector in block]
+    assert len(matching_blocks) == 1, "expected exactly one reduced-motion block covering the closing history"
     reduced_motion_block = matching_blocks[0]
-    assert weak_rattle in reduced_motion_block
-    assert '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="strong"]' in reduced_motion_block
-    rattle_block = css_block(
-        reduced_motion_block,
-        '.compact-input-tool-fan[data-compact-tool-wheel-charge-rattle="weak"],',
-        ".compact-input-tool-fan .compact-input-tool-tooltip",
-    )
-    assert "animation: none !important;" in rattle_block
+    # 轮盘（连同它的抖动、蓄力环）已经拿掉，不该再有它的减少动效规则
+    assert "compact-input-tool-fan" not in styles
+    assert "compact-tool-wheel-charge-rattle" not in styles
 
     closing_block = css_block(
         reduced_motion_block,
@@ -3030,7 +2936,7 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "scrollNode.getAttribute('data-compact-scrollbar-visible') !== 'true'" in script
     assert "element.querySelector('.compact-export-history-scrollbar-hit')" in script
     scrollbar_block = script.split("function getCompactHistoryScrollbarRect(element, parentRect)", 1)[1].split(
-        "var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT",
+        "function isCompactSurfaceBaseAnchorKind(kind)",
         1,
     )[0]
     assert "if (hitStyle && hitStyle.pointerEvents === 'none') return null;" in scrollbar_block
@@ -3129,31 +3035,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
         "    pointer-events: auto;\n"
         "}"
     )
-    tool_fan_passthrough_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_tool_fan_interactive_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item:not([data-compact-tool-wheel-slot="hidden"]):not([data-compact-tool-wheel-slot="hidden-forward"]):not([data-compact-tool-wheel-slot="hidden-backward"]),\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar,\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .avatar-tool-quickbar * {{\n'
-        "    pointer-events: auto !important;\n"
-        "}"
-    )
-    hidden_tool_fan_slots_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-forward"],\n'
-        f'{compact_surface_prefix} #react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-item[data-compact-tool-wheel-slot="hidden-backward"] {{\n'
-        "    pointer-events: none !important;\n"
-        "}"
-    )
-    visible_music_tool_fan_cutout_rule = (
-        f'{compact_surface_prefix} #react-chat-window-root .app-shell:has(> #music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])) .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] .compact-input-tool-fan-hit-region {{\n'
-        "    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) var(--compact-tool-wheel-music-control-cutout-height), var(--compact-tool-wheel-music-control-cutout-width) 0);\n"
-        "}"
-    )
     compact_music_interactive_rule = (
         f'{compact_surface_prefix} #music-player-mount,\n'
         f'{compact_surface_prefix} #music-player-mount * {{\n'
@@ -3186,10 +3067,6 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     )
 
     assert broad_surface_rule in styles
-    assert tool_fan_passthrough_rule in styles
-    assert visible_tool_fan_interactive_rule in styles
-    assert hidden_tool_fan_slots_rule in styles
-    assert visible_music_tool_fan_cutout_rule in styles
     assert compact_music_interactive_rule in styles
     assert compact_music_hidden_rule in styles
     assert history_passthrough_rule in styles
@@ -3198,10 +3075,14 @@ def test_subtitle_web_host_keeps_compact_history_transparent_wrappers_click_thro
     assert styles.index(compact_music_interactive_rule) < styles.index(compact_music_hidden_rule)
     assert styles.index(compact_music_hidden_rule) < styles.index(history_passthrough_rule)
     assert styles.index(history_passthrough_rule) < styles.index(history_interactive_rule)
-    assert styles.index(broad_surface_rule) < styles.index(tool_fan_passthrough_rule)
-    assert styles.index(tool_fan_passthrough_rule) < styles.index(visible_tool_fan_interactive_rule)
-    assert styles.index(visible_tool_fan_interactive_rule) < styles.index(hidden_tool_fan_slots_rule)
     assert ".compact-export-history-scroll,\n" in history_passthrough_rule
+    # 工具抽屉长在聊天条那块玻璃里（玻璃带 data-compact-geometry-owner="surface"），跟着上面那条整体接鼠标；
+    # 轮盘那套「圆形命中层放行、藏起来的格子不接、给音乐条挖洞」的规则都不要了
+    assert "compact-input-tool-fan" not in styles
+    assert "compact-tool-wheel" not in styles
+    app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
+    frame_open_tag = app_source.split('className="compact-chat-surface-frame"', 1)[1].split("\n                  >", 1)[0]
+    assert 'data-compact-geometry-owner="surface"' in frame_open_tag
 
 
 def test_compact_inline_export_uses_windowless_app_chat_export_api():
@@ -3474,3 +3355,28 @@ def test_special_enter_submission_paths_request_auto_collapse_only_after_accepta
     assert icebreaker_block.index("dispatchHostEvent('icebreaker-free-text-submit'") < icebreaker_block.index(
         "requestAutoCollapseAfterAcceptedEnter(detail)"
     )
+
+
+def test_composer_submit_hands_the_host_send_result_back_to_react():
+    # 紧凑条点发送就亮「等她回复」的三个点；宿主没发出去（会话没起来、图片处理失败）时要靠这个返回值收掉
+    script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
+    submit_block = script.split("function handleComposerSubmit(payload)", 1)[1].split(
+        "function prepareCompactHistoryDropSubmit",
+        1,
+    )[0]
+    lock_block = submit_block.split("getEffectiveComposerHidden()", 1)[1].split("var requestId", 1)[0]
+    assert "return false;" in lock_block
+    assert "submitResult = state.onComposerSubmit(detail);" in submit_block
+    assert "submitResult = window.appButtons.sendTextPayload(detail.text, {" in submit_block
+    after_dispatch = submit_block.split("dispatchHostEvent('submit', detail);", 1)[1]
+    assert "return submitResult;" in after_dispatch
+    # 串门：过了阶段检查返回的是真正发没发出去的 Promise，原样交回
+    visit_block = submit_block.split("isVisitChatActive()", 1)[1].split("new_user_icebreaker", 1)[0]
+    assert "return visitResult;" in visit_block
+    # 选项模式点选项也走 handleComposerSubmit，结果接着往回交
+    galgame_block = script.split("function handleGalgameOptionSelect(option)", 1)[1].split(
+        "function handleChoiceSelect",
+        1,
+    )[0]
+    assert "var submitResult = handleComposerSubmit(detail);" in galgame_block
+    assert "return submitResult;" in galgame_block

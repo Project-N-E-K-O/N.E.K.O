@@ -33,6 +33,12 @@
         v-if="canRepair" type="primary" plain size="small"
         :loading="busy === 'repair'" :disabled="busy !== ''" data-testid="tree-repair-pr" @click="repair"
       >{{ t('power.trees.repairPr') }}</el-button>
+      <el-button
+        v-if="tree.pr_target && tree.pr_url" plain size="small"
+        :type="tree.pr_auto_repair ? 'primary' : undefined" :aria-pressed="tree.pr_auto_repair ?? false"
+        :title="t('power.trees.prAutoRepairHint')" :loading="busy === 'auto-repair'" :disabled="busy !== ''"
+        data-testid="tree-auto-repair-pr" @click="toggleAutoRepair"
+      >{{ t('power.trees.prAutoRepair') }}</el-button>
       <el-button size="small" :loading="busy === 'open'" :disabled="busy !== ''" data-testid="tree-open" @click="open">{{ t('power.trees.open') }}</el-button>
       <el-button size="small" :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-stop-pr-waiting" @click="keep">
         {{ t('power.trees.stopPrWaiting') }}
@@ -91,7 +97,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { consoleErrorCode, discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr } from '@/api/console'
+import {
+  consoleErrorCode, discardWorktree, keepWorktree, landWorktree, openWorktree, repairWorktreePr, setWorktreePrAutoRepair,
+} from '@/api/console'
 import type { BoardTree, LandWorktreePayload, Landing, Worktree } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
@@ -243,6 +251,10 @@ const land = () => act('land', async tree => landed(await landWorktree(tree.id),
 const keep = () => act('keep', async tree => { await keepWorktree(tree.id); return t('power.trees.keptNote') })
 const open = () => act('open', async tree => { await openWorktree(tree.id); return '' })
 const repair = () => act('repair', async tree => { await repairWorktreePr(tree.id); return t('power.trees.repairPrStarted') })
+const toggleAutoRepair = () => act('auto-repair', async tree => {
+  await setWorktreePrAutoRepair(tree.id, !tree.pr_auto_repair)
+  return ''
+})
 function openDeliver(mode: 'branch' | 'pr' | 'update_pr') {
   deliverMode.value = mode
   deliverError.value = ''

@@ -74,6 +74,8 @@ the end of this page.
 The rest of this document explains the underlying HTTP contract that the
 plugin server uses on your behalf.
 
+See [Writing for the character](./character-dialogue.md) for optional acknowledgments on foreground tools and for returning actual outcomes.
+
 ## Architecture
 
 There are two integration layers, stacked:

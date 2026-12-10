@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.logger_config import get_module_logger
 
@@ -72,7 +73,7 @@ _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.realtime_context": 1000,
     "game.postgame": 1500,
     "proactive.context": 1000,
-    "proactive.callback": 1000,
+    "proactive.callback": AGENT_CALLBACK_TEXT_MAX_TOKENS,
     "topic.hook": 1000,
     "topic.material": 1000,
     "realtime.prime": 1000,

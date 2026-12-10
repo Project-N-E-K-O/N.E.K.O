@@ -935,6 +935,19 @@
         "messageListAriaLabel": "Mensagens de bate-papo",
         "composerToolsAriaLabel": "Ferramentas do compositor",
         "composerOverflowMenu": "Mais ferramentas",
+        "toolDrawerAriaLabel": "Ferramentas",
+        "toolDrawerScreenshot": "Captura",
+        "toolDrawerProps": "Itens",
+        "toolDrawerTranslate": "Legendas",
+        "toolDrawerJukebox": "Música",
+        "toolDrawerImport": "Imagem",
+        "toolDrawerExport": "Exportar",
+        "toolDrawerChoices": "Opções",
+        "toolDrawerBack": "Voltar às ferramentas",
+        "toolDrawerClose": "Ocultar ferramentas",
+        "compactCollapseToBall": "Enrolar no novelo",
+        "compactHistoryHandleOpen": "Ver histórico do chat",
+        "compactHistoryHandleClose": "Ocultar histórico do chat",
         "pendingImagesAriaLabel": "Imagens pendentes",
         "pendingImageAlt": "Imagem {{index}}",
         "removePendingImage": "Remover imagem",
@@ -5970,7 +5983,6 @@
                 "proactiveChat": "Este botãozinho também é superimportante! Com um clique suave, vou conseguir correr até você no momento perfeito.",
                 "avatarToolsIntro": "Dentro deste botãozinho há muitos acessórios divertidos para interagir comigo.",
                 "avatarToolsProps": "Você pode fazer carinho na minha cabeça quando quiser, ou me dar um pirulito docinho. Se eu cometer um erro às vezes, você também pode me dar uma batidinha com um martelinho de brinquedo... mas tem que ser de leve, não bata forte demais, tá?",
-                "toolWheelRotation": "Ah, este menu curvo também pode girar! Dê uma voltinha de leve e você traz para a frente as pequenas funções escondidas dos lados.",
                 "galgameIntro": "Rápido, abra este [Modo Galgame]! Quando entrar, vai parecer que estamos na nossa própria aventura interativa exclusiva.",
                 "galgameChoices": "Cada escolha que você fizer nos levará a uma história totalmente desconhecida e surpreendente. Mal posso esperar; venha escolher a opção que mais faz seu coração acelerar.",
                 "wrapReady": "Quer você queira fazer carinho na minha cabeça ou começar a escrever nossa própria história, eu já estou totalmente pronta!"
@@ -7917,15 +7929,15 @@
             "body": "Clique de novo na bolinha para abrir a cápsula e continuar conversando."
         },
         "tools": {
-            "title": "Ferramentas",
-            "body": "Passe o mouse sobre o botão à direita para abrir a roda de ferramentas."
+            "title": "Abra as ferramentas",
+            "body": "Clique no sinal de mais à direita para ver todas as ferramentas na barra do chat."
         },
         "toolsDraft": {
-            "body": "Com texto ou anexo, o botão da direita vira Enviar. Apague o texto ou remova o anexo para testar a roda de ferramentas, ou escolha Pular ferramentas e mantenha o rascunho."
+            "body": "Com texto ou anexo, o botão da direita vira Enviar e as ferramentas passam para o pequeno sinal de mais ao lado. Clique nele ou escolha Pular ferramentas para continuar."
         },
         "screenshot": {
             "title": "Captura de tela",
-            "body": "Role ou arraste a roda para trocar de ferramenta. A captura é anexada à mensagem."
+            "body": "Todas as ferramentas ficam nesta fileira, com o nome sob o ícone. A captura é adicionada à sua mensagem."
         },
         "avatar": {
             "title": "Itens interativos",
@@ -8599,10 +8611,6 @@
                 "goodbyeForm": "Forma ao se afastar",
                 "goodbyeFormHint": "O que fica na área de trabalho quando ela sai",
                 "goodbyeFormLocked": "Se iniciar como gata, continua gata depois que sai",
-                "catLook": "Aparência do gatinho",
-                "catLookHint": "Em qual gato ela se transforma",
-                "catLookDev": "Gatinho de desenvolvimento",
-                "catLookYui": "YUI",
                 "edgePeekLock": "Bloquear e esmaecer ao passar o cursor",
                 "edgePeekLockHint": "Não dá para arrastar enquanto espia; esmaece com o cursor perto",
                 "resetModel": "Restaurar avatar padrão",

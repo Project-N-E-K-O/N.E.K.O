@@ -2065,7 +2065,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-open-management-panel-flow'/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-dashboard-handoff-flow'/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('day6-plugin-sidepanel-flow'/);
-    assert.match(operationRegistryBlock, /this\.registerOperation\('rotate-galgame-tool-into-center'/);
+    assert.doesNotMatch(operationRegistryBlock, /rotate-galgame-tool-into-center/);
     assert.match(operationRegistryBlock, /this\.registerOperation\(\(context\) => \([\s\S]*context\.operation\.indexOf\('show-agent-sidepanel:'\) === 0[\s\S]*context\.scene\.activateSecondaryAction === true/);
     assert.match(operationRegistryBlock, /this\.registerOperation\('cleanup',\s*\(context\) => this\.runCleanup\(context\.scene\)\);/);
     assert.match(operationRegistryBlock, /this\.registerOperation\(\(context\) => \([\s\S]*!context\.operation[\s\S]*context\.operation === 'show-task-hud'[\s\S]*context\.operation\.indexOf\('show-settings-sidepanel:'\) === 0/);
@@ -2094,7 +2094,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /async runDay6PluginOpenManagementPanelFlow\(scene\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginDashboardHandoffFlow\(scene,\s*narrationStartedAt\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginSidePanelFlow\(scene,\s*narrationStartedAt\) \{/);
-    assert.match(operationRegistryBlock, /async runDay3GalgameWheelDragScene\(scene,\s*primaryTarget\) \{/);
+    assert.doesNotMatch(operationRegistryBlock, /runDay3GalgameWheelDragScene/);
     assert.match(operationRegistryBlock, /async runShowAgentSidePanelAction\(scene,\s*operation\) \{/);
     assert.match(operationRegistryBlock, /async runPreparedNoopOperation\(scene,\s*operation\) \{/);
     assert.match(operationRegistryBlock, /async runSettingsPeekPanic\(scene,\s*primaryTarget,\s*narrationStartedAt\) \{/);
@@ -2117,24 +2117,17 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /return true;\s*\}\s*\}\s*return \{/);
 });
 
-test('day2 Galgame guide drag follows the compact tool wheel arc and holds the target after day swap', () => {
+test('day2 Galgame guide moves straight to the drawer tool and holds the target after day swap', () => {
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const overlaySource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/overlay.js'), 'utf8');
     const day2GuideSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day2-screen-voice-guide.js'), 'utf8');
     const appInterpageSource = readJsParts(path.join(repoRoot, 'static', 'app/app-interpage'));
     const sceneOrchestratorSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/core/scene-orchestrator.js'), 'utf8');
+    const takeoverSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/core/interaction-takeover.js'), 'utf8');
     const operationRegistrySource = fs.readFileSync(
         path.join(repoRoot, 'static', 'tutorial/core/operation-registry.js'),
         'utf8'
     );
-    const block = source.split('        async runDay3GalgameWheelDragScene(scene, primaryTarget) {')[1].split(
-        '        async resolveDay3GalgameWheelSlotTarget',
-        1
-    )[0];
-    const localDragBlock = block.split('            const movePromise = this.cursor.moveCursorAlongPoints(arcPoints, {')[1].split(
-        '            }).then((moved) => {',
-        1
-    )[0];
     const pcOverlayMoveBlock = overlaySource.split('        moveCursorTo(x, y, options) {')[1].split(
         '        clickCursor(durationMs) {',
         1
@@ -2147,10 +2140,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         '        createAvatarFloatingUnionTarget',
         1
     )[0];
-    const externalizedArcBlock = appInterpageSource.split('    function applyYuiGuideChatCursorArc(kind, options) {')[1].split(
-        '    function clearYuiGuideChatSpotlightTracking()',
-        1
-    )[0];
     const externalizedSetCursorBlock = appInterpageSource.split("            case 'yui_guide_set_chat_cursor': {")[1].split(
         "            case 'yui_guide_chat_cursor_anchor':",
         1
@@ -2159,8 +2148,12 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         '    function applyYuiGuideChatCursorDrag(kind, options) {',
         1
     )[0];
-    const externalizedBranchBlock = sceneOrchestratorSource.split('            } else if (externalizedSceneTargetKind) {')[1].split(
-        '            } else {',
+    const prepareBlock = source.split('        async prepareAvatarFloatingScene(scene, options) {')[1].split(
+        '        async runDay6PluginOpenAgentPanelFlow(scene) {',
+        1
+    )[0];
+    const day2EntryBlock = day2GuideSource.split("id: 'day2_galgame_entry'")[1].split(
+        "id: 'day2_galgame_choices'",
         1
     )[0];
     const day2ChoicesBlock = day2GuideSource.split("id: 'day2_galgame_choices'")[1].split(
@@ -2168,44 +2161,32 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         1
     )[0];
 
-    assert.doesNotMatch(block, /const dragDeltaY = -100;/);
-    assert.doesNotMatch(block, /deltaY: dragDeltaY/);
-    assert.match(block, /const dragArcFraction = 1 \/ 5;/);
-    assert.match(block, /buildDay3GalgameWheelArcPoints/);
-    assert.match(block, /const dragRotateDirection = -1;/);
-    assert.match(block, /arcExternalizedChatCursor\('galgame'/);
-    assert.match(block, /effect:\s*'click'/);
-    assert.match(block, /effectDurationMs: dragSettleWaitMs/);
-    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'click'/);
-    assert.match(block, /durationMs:\s*0/);
+    // 没有轮盘可转：拖动演出、按槽位找目标、画弧的光标命令和轮盘圆心全都不在了
+    assert.doesNotMatch(source, /runDay3GalgameWheelDragScene|resolveDay3GalgameWheelSlotTarget|rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
+    assert.doesNotMatch(source, /compact-input-tool-fan|--compact-tool-wheel-center|data-compact-tool-wheel-slot/);
+    assert.doesNotMatch(takeoverSource, /arcExternalizedChatCursor|yui_guide_arc_chat_cursor/);
+    assert.doesNotMatch(appInterpageSource, /yui_guide_arc_chat_cursor|applyYuiGuideChatCursorArc|buildYuiGuideChatCursorArcMotion|getYuiGuideCompactToolWheelCenterPoint|yuiGuideChatCursorArcRequestToken/);
+    assert.doesNotMatch(sceneOrchestratorSource, /rotate-galgame-tool-into-center|shouldSkipExternalizedSceneCursor/);
+    assert.doesNotMatch(day2GuideSource, /day2_tool_wheel_rotation|toolWheelRotation|rotate-galgame-tool-into-center/);
+    // 「选项模式」在抽屉里：光标从道具直接挪过去，场景准备时先把抽屉打开
+    assert.match(day2EntryBlock, /target:\s*'chat-galgame'/);
+    assert.match(day2EntryBlock, /cursorTarget:\s*'chat-galgame'/);
+    assert.match(day2EntryBlock, /cursorAction:\s*'move'/);
+    assert.doesNotMatch(day2EntryBlock, /operation:/);
+    assert.match(prepareBlock, /scene\.target === 'chat-galgame' \|\| scene\.cursorTarget === 'chat-galgame'[\s\S]*this\.setCompactToolFanOpen\(true, 'avatar-floating-guide-prepare-galgame'\)/);
+
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
     assert.doesNotMatch(appInterpageSource, /function isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(appInterpageSource, /function cancelYuiGuideChatCursorArcForCommand/);
     assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-tool-popover-compact'\)/);
     assert.match(appInterpageSource, /function getYuiGuideChatSpotlightItemTargets\(kind\) \{[\s\S]*document\.getElementById\('composer-avatar-tool-quickbar'\)/);
+    assert.doesNotMatch(appInterpageSource, /compact-input-tool-item-history/);
     assert.match(appInterpageSource, /function getYuiGuideChatCursorTarget\(kind, options\) \{[\s\S]*normalizedOptions\.targetIndex/);
     assert.match(appInterpageSource, /targets\[Math\.min\(targetIndex, targets\.length - 1\)\]/);
     assert.match(appInterpageSource, /function ensureYuiGuideChatCursorElement\(\) \{[\s\S]*yui-guide-chat-cursor/);
     assert.match(externalizedApplyCursorBlock, /return moveYuiGuideChatCursor\(kind, getYuiGuideChatCursorTargetPoint\(kind, normalizedOptions\), normalizedOptions\)/);
     assert.doesNotMatch(appInterpageSource, /kind === 'avatar-tools'\) \{[\s\S]*getYuiGuideChatVisibleElement\('#react-chat-window-root \.composer-emoji-btn'\)/);
-    assert.match(appInterpageSource, /function getYuiGuideCompactToolWheelCenterPoint\(\) \{[\s\S]*--compact-tool-wheel-center-x[\s\S]*--compact-tool-wheel-center-y/);
-    assert.match(appInterpageSource, /function buildYuiGuideChatCursorArcMotion\(kind, options\) \{[\s\S]*kind === 'galgame'[\s\S]*getYuiGuideCompactToolWheelCenterPoint\(\)[\s\S]*Math\.hypot/);
-    assert.match(appInterpageSource, /var totalAngle = direction \* Math\.PI \* 2 \* fraction;/);
-    assert.match(externalizedArcBlock, /yuiGuideChatCursorRequestToken = yuiGuideChatCursorRequestToken \+ 1;/);
-    assert.match(externalizedArcBlock, /var cursorRequestToken = yuiGuideChatCursorRequestToken;/);
-    assert.match(externalizedArcBlock, /var arcRequestToken = \+\+yuiGuideChatCursorArcRequestToken;/);
-    assert.match(externalizedArcBlock, /var motion = buildYuiGuideChatCursorArcMotion\(kind, options \|\| \{\}\);/);
-    assert.match(externalizedArcBlock, /moveYuiGuideChatCursor\(kind, motion\.start/);
-    assert.match(externalizedArcBlock, /durationMs:\s*0/);
-    assert.match(externalizedArcBlock, /var segmentDuration = Math\.max\(0, Math\.round\(duration \/ motion\.points\.length\)\);/);
-    assert.match(externalizedArcBlock, /motion\.points\.forEach\(function \(point, index\) \{/);
-    assert.match(externalizedArcBlock, /moveYuiGuideChatCursor\(kind, point/);
-    assert.doesNotMatch(externalizedArcBlock, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(externalizedArcBlock, /arcRequestToken !== yuiGuideChatCursorArcRequestToken[\s\S]*cursorRequestToken !== yuiGuideChatCursorRequestToken/);
-    assert.match(externalizedArcBlock, /window\.setTimeout\(function \(\) \{[\s\S]*rememberYuiGuideChatCursorScreenPoint\(finalScreenPoint/);
-    assert.doesNotMatch(appInterpageSource, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(block, /moveCursorAlongPoints\(arcPoints/);
     assert.match(
         pcOverlayMoveBlock,
         /const forcePcOverlayCursorOnly = normalizedOptions\.forcePcOverlay === true[\s\S]*typeof this\.overlayRenderer\.pcOverlayBridge\.moveCursorOnlyTo === 'function';/
@@ -2230,10 +2211,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         clearExternalizedGuideTargetBlock,
         /this\.setHomePcCursorOutputSuppressedForExternalizedChat\(false\);/
     );
-    assert.equal(
-        [...block.matchAll(/rotateCompactToolWheelForGuide\(dragRotateDirection,\s*1,\s*rotateReason\)/g)].length,
-        2
-    );
     assert.match(day2ChoicesBlock, /target:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorTarget:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorAction:\s*'hold'/);
@@ -2243,7 +2220,7 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(appInterpageSource, /freezePoint:\s*message\.freezePoint === true/);
     assert.match(appInterpageSource, /freezePoint:\s*event\.data\.freezePoint === true/);
     assert.match(appInterpageSource, /var freezePoint = normalizedOptions\.freezePoint === true;/);
-    assert.match(externalizedApplyCursorBlock, /if \(freezePoint\) \{[\s\S]*yuiGuideChatCursorRequestToken \+= 1;[\s\S]*if \(kind === 'galgame'\) \{[\s\S]*yuiGuideChatCursorArcRequestToken \+= 1;/);
+    assert.match(externalizedApplyCursorBlock, /if \(freezePoint\) \{\s*yuiGuideChatCursorRequestToken \+= 1;\s*\} else \{/);
     assert.match(appInterpageSource, /yuiGuideChatCursorFrozenScreenPoints\[freezeKey\]/);
     assert.match(appInterpageSource, /if \(expandedForCursor && cursorOptions\.freezePoint !== true\)/);
     assert.match(sceneOrchestratorSource, /externalizedSceneCursorKind[\s\S]*scene\.cursorAction !== 'hold'[\s\S]*setExternalizedChatCursorEffect/);
@@ -2271,6 +2248,8 @@ test('day2 avatar tool props cleanup waits for the real narration promise after 
     assert.match(sceneOrchestratorSource, /director\.runAvatarFloatingSceneOperation\(\s*scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\s*\)/);
     assert.match(sceneOrchestratorSource, /playback\.narrationStartedAt,\s*playback\.narrationPromise/);
     assert.match(avatarToolsBlock, /await waitForNarrationPromise\(\);/);
+    // 道具页收起后等工具页滑回、「选项模式」那一格停稳，下一幕的光标才去读它的位置
+    assert.match(avatarToolsBlock, /setChatAvatarToolMenuOpen\(false[\s\S]*await director\.waitForStableElementRect\(galgameTarget, 900\);/);
     assert.doesNotMatch(avatarToolsBlock, /getAvatarFloatingNarrationDurationMs/);
     assert.doesNotMatch(avatarToolsBlock, /durationMs - elapsedMs/);
     assert.match(avatarToolsPropsBlock, /afterSceneDelayMs:\s*0/);
@@ -2942,7 +2921,7 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
         'external chat cleanup should forget the ended run before clearing through the bridge'
     );
     assert.match(externalCleanupBlock, /yuiGuideChatCursorRequestToken \+= 1;/);
-    assert.match(externalCleanupBlock, /yuiGuideCompactToolWheelRotateRetryToken \+= 1;/);
+    assert.doesNotMatch(appInterpageSource, /yuiGuideCompactToolWheelRotateRetryToken|yuiGuideChatCursorArcRequestToken/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatSpotlight\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /applyYuiGuideChatCursor\('', \{[\s\S]*pcOverlayRunId: endedRunId/);
     assert.match(externalCleanupBlock, /allowCreatePcOverlayRun: false/);
@@ -3256,15 +3235,7 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         1
     )[0];
     const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
-        '        rotateCompactToolWheelForGuide',
-        1
-    )[0];
-    const rotateBlock = source.split('        rotateCompactToolWheelForGuide(direction, stepCount, reason) {')[1].split(
-        '        setCompactToolWheelIndexForGuide',
-        1
-    )[0];
-    const wheelIndexBlock = source.split('        setCompactToolWheelIndexForGuide(index, reason) {')[1].split(
-        '        setCompactHistoryOpen',
+        '        setCompactHistoryOpen(open, reason) {',
         1
     )[0];
     const historyBlock = source.split('        setCompactHistoryOpen(open, reason) {')[1].split(
@@ -3293,10 +3264,9 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    assert.match(rotateBlock, /this\.chatWindowAdapter\.rotateCompactToolWheel\(\s*normalizedDirection,\s*normalizedStepCount,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(rotateBlock, /window\.reactChatWindowHost/);
-    assert.match(wheelIndexBlock, /this\.chatWindowAdapter\.setCompactToolWheelIndex\(\s*normalizedIndex,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(wheelIndexBlock, /window\.reactChatWindowHost/);
+    // 工具抽屉没有槽位、不能转：导演不再转轮盘，开关抽屉只走 setCompactToolFanOpen
+    assert.doesNotMatch(source, /rotateCompactToolWheelForGuide|setCompactToolWheelIndexForGuide/);
+    assert.doesNotMatch(toolFanBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);
@@ -3528,4 +3498,32 @@ test('day6 chat cursor handoff clears external ownership without hiding the PC c
     assert.match(directorClearBlock, /this\.overlay\.syncCursorPosition\(currentCursorPoint\.x, currentCursorPoint\.y, true\)/);
     assert.match(chatCursorMessageBlock, /preservePcOverlayCursor:\s*message\.preservePcOverlayCursor === true/);
     assert.match(chatCursorClearBlock, /isYuiGuidePcCursorOnlyMode\(\) && normalizedOptions\.preservePcOverlayCursor !== true/);
+});
+
+test('day2 props page close only waits for the tools page when it is really sliding back', async () => {
+    // 道具页收起以后：工具页在动才等「选项模式」停稳；已经停稳、或关了动效（没有在跑的过渡）就直接往下走
+    const { OperationRegistry } = require('./tutorial/core/operation-registry.js');
+    for (const moving of [false, true]) {
+        const waited = [];
+        const page = { getAnimations: () => (moving ? [{ playState: 'running' }] : []) };
+        const galgame = { closest: () => page };
+        const avatarButton = { click() {} };
+        const director = {
+            isHomeChatExternalized: () => false,
+            resolveAvatarFloatingSelector: key => (key === 'chat-galgame' ? galgame : (key === 'chat-avatar-tools' ? avatarButton : null)),
+            getVisibleChatAvatarToolMenuPopover: () => true,
+            setChatAvatarToolMenuOpen: () => {},
+            waitForAvatarToolMenuTargets: async () => [1, 2, 3],
+            keepAvatarToolButtonHighlightedAfterMenuOpen: () => {},
+            waitForSceneDelay: async () => {},
+            waitForStableElementRect: async (element, timeoutMs) => {
+                waited.push(timeoutMs);
+                return element;
+            },
+        };
+        const registry = new OperationRegistry(director);
+        const ok = await registry.runShowAvatarToolsThenHideAfterNarration({}, null, Date.now(), Promise.resolve());
+        assert.strictEqual(ok, true);
+        assert.deepStrictEqual(waited, moving ? [900] : []);
+    }
 });

@@ -126,13 +126,30 @@ pages in the file cache, so no attempt's budget is charged for a cold disk.
 three more fresh runners the read took 0.72-1.0s for the 87 MB binary, after
 which the first process reached the preload in 36ms and ran that first
 ``vm.runInContext`` in 27ms -- what every later process already got.
+
+A slow spawn that finishes *before* the outer ceiling but *after*
+``_SPAWN_SLACK_SECONDS`` exposes a clock-origin gap between the two timers: the
+outer ceiling starts at process creation, whereas the watchdog and the marker
+start at ``Module.prototype._compile``.  With a 2s script deadline and 5s
+slack, a 5.5s pre-script delay (for example, Windows Defender scanning a newly
+written ``.js`` temp file under ``-n auto`` load) leaves node writing the
+marker at 5.5s and arming the watchdog for 7.5s -- only to be killed by the
+7.0s outer ceiling with ``started=True`` and empty stderr, misdiagnosed as a
+synchronous script block.  Two defenses close that gap: ``run_node_script``
+stages scripts as ``.cjs`` (matching ``_preload_path`` and avoiding the Windows
+Script Host ``.js`` association in ``%TEMP%``), and ``_run_subprocess``
+checks the marker's ``st_mtime`` on a first timeout and extends the wait once
+so the script still receives its full ``timeout + _SPAWN_SLACK_SECONDS`` budget
+measured from script start.
 """
 
 import atexit
 import os
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 
 
 # Script deadline for callers that pass no ``timeout`` of their own.  Their
@@ -582,6 +599,122 @@ def _guarded(merged: dict, deadline_seconds: float, marker: str) -> tuple[list[s
     return ["--require", _preload_path()], dict(merged, env=environment)
 
 
+def _remaining_script_ceiling(
+    marker: str | None, ceiling: float | None, spawn_mono: float
+) -> float | None:
+    """How much of ``ceiling`` remains from the moment node reached the script.
+
+    The preload arms the in-node watchdog when ``Module.prototype._compile``
+    runs on the harness script and writes ``marker`` at the same instant,
+    whereas the first ``communicate`` timeout starts at process spawn.  If
+    pre-script startup (V8 bootstrap, preload loading, or antivirus scanning
+    the staged script) burns more than ``_SPAWN_SLACK_SECONDS`` while staying
+    below ``ceiling``, the first timeout expires *after* the script started and
+    *before* the watchdog can fire -- killing a script whose budget has not
+    even elapsed and misreporting it as a synchronous hang.
+
+    ``st_mtime`` (not ``st_ctime``, which Windows NTFS preserves across
+    delete-and-recreate via filesystem tunneling) records when the preload
+    wrote the marker.  Clamping elapsed script time to ``[0, total_elapsed]``
+    keeps a wall-clock jump from either inflating the grace window past one
+    full ``ceiling`` or producing a negative duration.
+    """
+    if not marker or ceiling is None or ceiling <= 0:
+        return None
+    try:
+        marker_mtime = os.stat(marker).st_mtime
+    except OSError:
+        return None
+    total_elapsed = max(0.0, time.monotonic() - spawn_mono)
+    script_elapsed = max(0.0, min(total_elapsed, time.time() - marker_mtime))
+    remaining = ceiling - script_elapsed
+    return remaining if remaining > 0 else 0.0
+
+
+def _kill_and_collect(
+    process: subprocess.Popen, exc: subprocess.TimeoutExpired
+) -> None:
+    """Kill a timed-out child and drain its pipes the way ``subprocess.run`` does."""
+    process.kill()
+    if sys.platform == "win32":
+        exc.stdout, exc.stderr = process.communicate()
+    else:
+        process.wait()
+
+
+def _run_subprocess(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Run ``argv`` like ``subprocess.run``, extending once if startup ate the slack.
+
+    Matches ``subprocess.run``'s keyword contract (``input``,
+    ``capture_output``, ``timeout``, ``check``, and ``Popen`` kwargs).  When
+    the first ``communicate`` hits ``timeout`` and the preload's started marker
+    is already on disk, the process gets the remaining portion of ``timeout``
+    measured from the marker's write time so a slow spawn cannot cut off the
+    script before its in-node watchdog fires.  Never extends more than once,
+    and never extends when the marker is absent (a genuine spawn stall must be
+    killed and retried promptly).
+    """
+    popen_kwargs = dict(kwargs)
+    input_data = popen_kwargs.pop("input", None)
+    capture_output = popen_kwargs.pop("capture_output", False)
+    timeout = popen_kwargs.pop("timeout", None)
+    check = popen_kwargs.pop("check", False)
+
+    if input_data is not None:
+        if popen_kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used.")
+        popen_kwargs["stdin"] = subprocess.PIPE
+
+    if capture_output:
+        if (
+            popen_kwargs.get("stdout") is not None
+            or popen_kwargs.get("stderr") is not None
+        ):
+            raise ValueError(
+                "stdout and stderr arguments may not be used with capture_output."
+            )
+        popen_kwargs["stdout"] = subprocess.PIPE
+        popen_kwargs["stderr"] = subprocess.PIPE
+
+    env = popen_kwargs.get("env")
+    marker = env.get(_MARKER_ENV) if env is not None else None
+    spawn_mono = time.monotonic()
+
+    with subprocess.Popen(argv, **popen_kwargs) as process:
+        try:
+            try:
+                stdout, stderr = process.communicate(input_data, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                remaining = _remaining_script_ceiling(marker, timeout, spawn_mono)
+                if remaining is not None and remaining > 0:
+                    try:
+                        stdout, stderr = process.communicate(timeout=remaining)
+                    except subprocess.TimeoutExpired as second_exc:
+                        _kill_and_collect(process, second_exc)
+                        # Keep the caller-visible ceiling on the exception
+                        # rather than the leftover grace slice (e.g. 0.04s).
+                        raise subprocess.TimeoutExpired(
+                            second_exc.cmd,
+                            timeout,
+                            output=second_exc.output,
+                            stderr=second_exc.stderr,
+                        ) from None
+                else:
+                    _kill_and_collect(process, exc)
+                    raise
+        except subprocess.TimeoutExpired:
+            raise
+        except BaseException:
+            process.kill()
+            raise
+        retcode = process.poll()
+        if check and retcode:
+            raise subprocess.CalledProcessError(
+                retcode, process.args, output=stdout, stderr=stderr
+            )
+    return subprocess.CompletedProcess(process.args, retcode, stdout, stderr)
+
+
 def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False):
     """Run, and run again while node stalls without ever reaching the script.
 
@@ -603,7 +736,7 @@ def _run_retrying_spawn_stalls(next_attempt, cmd_for_error, *, rerun_safe=False)
     for attempt in range(1, _SPAWN_ATTEMPTS + 1):
         argv, run_kwargs, marker = next_attempt()
         try:
-            return subprocess.run(argv, **run_kwargs)
+            return _run_subprocess(argv, **run_kwargs)
         except subprocess.TimeoutExpired as exc:
             attempts.append(exc)
             started = _script_started(marker)
@@ -647,8 +780,12 @@ def run_node_script(
     def _attempt():
         marker = _new_marker()
         preload, merged = _guarded(budget, deadline_seconds, marker)
+        # ``.cjs``, not ``.js``: every harness here is CommonJS (matching the
+        # preload's compile hook and ``_preload_path``), and on Windows ``.js``
+        # is a Windows Script Host executable extension (``JSFile``) whose
+        # temp-directory churn triggers multi-second Defender real-time scans.
         with tempfile.NamedTemporaryFile(
-            "w", suffix=".js", delete=False, encoding="utf-8"
+            "w", suffix=".cjs", delete=False, encoding="utf-8"
         ) as handle:
             handle.write(script)
             staged.append(handle.name)

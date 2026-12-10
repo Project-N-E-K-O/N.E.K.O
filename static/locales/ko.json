@@ -935,6 +935,19 @@
         "messageListAriaLabel": "채팅 메시지 목록",
         "composerToolsAriaLabel": "입력 도구 모음",
         "composerOverflowMenu": "더 많은 도구",
+        "toolDrawerAriaLabel": "도구",
+        "toolDrawerScreenshot": "캡처",
+        "toolDrawerProps": "소품",
+        "toolDrawerTranslate": "자막 번역",
+        "toolDrawerJukebox": "노래",
+        "toolDrawerImport": "이미지",
+        "toolDrawerExport": "내보내기",
+        "toolDrawerChoices": "선택지",
+        "toolDrawerBack": "도구로 돌아가기",
+        "toolDrawerClose": "도구 닫기",
+        "compactCollapseToBall": "공으로 접기",
+        "compactHistoryHandleOpen": "대화 기록 보기",
+        "compactHistoryHandleClose": "대화 기록 닫기",
         "pendingImagesAriaLabel": "전송 대기 이미지",
         "pendingImageAlt": "이미지 {{index}}",
         "removePendingImage": "이미지 제거",
@@ -5970,7 +5983,6 @@
                 "proactiveChat": "이 작은 버튼도 엄청 중요해요! 당신이 가볍게 누르기만 하면 내가 적당한 타이밍에 당신을 찾아갈 수 있어요.",
                 "avatarToolsIntro": "이 작은 버튼 속에는 저랑 같이 소통할 수 있는 아이템들이 많이 들어있어요.",
                 "avatarToolsProps": "언제든 제 머리를 쓰다듬어 주거나 달콤한 막대사탕을 줄 수 있어요. 가끔 제가 실수하면 작은 망치로 콩 때려도 되지만... 꼭 살살 쳐야 해요, 너무 세게 때리면 안 돼요!",
-                "toolWheelRotation": "맞다, 이 둥근 메뉴는 빙글빙글 돌릴 수도 있어요~ 살짝 돌리면 옆에 숨어 있는 작은 기능을 바로 앞으로 데려올 수 있답니다!",
                 "galgameIntro": "얼른 이 【미연시 모드】를 켜봐요! 들어가면 마치 우리만의 특별한 상호작용 대모험을 떠나는 기분이 들 거예요.",
                 "galgameChoices": "당신이 선택하는 대사 하나하나가 우리를 완전히 새로운 이야기로 이끌어 줄 거예요! 나 너무 기대되니까, 당신이 가장 설레는 대답을 골라봐요!",
                 "wrapReady": "제 머리를 쓰다듬고 싶든, 우리만의 이야기를 시작하고 싶든 전 전부 준비 완료됐어요!"
@@ -7917,15 +7929,15 @@
             "body": "털뭉치를 다시 클릭하면 채팅창이 펼쳐져 대화를 이어갈 수 있어요."
         },
         "tools": {
-            "title": "도구 메뉴",
-            "body": "오른쪽 버튼에 마우스를 올리면 도구 휠이 열립니다."
+            "title": "도구 열기",
+            "body": "오른쪽 + 버튼을 누르면 채팅창 안에 도구가 한 줄로 펼쳐집니다."
         },
         "toolsDraft": {
-            "body": "글이나 첨부 파일이 있으면 오른쪽 버튼이 보내기로 바뀝니다. 도구를 써 보려면 글이나 첨부 파일을 직접 지우거나, 도구 건너뛰기를 눌러 내용을 보관하세요."
+            "body": "글이나 첨부 파일이 있으면 오른쪽 버튼은 보내기가 되고, 도구는 그 왼쪽의 작은 + 버튼으로 옮겨갑니다. 그 버튼을 누르거나 도구 소개 건너뛰기를 눌러 계속하세요."
         },
         "screenshot": {
             "title": "스크린샷",
-            "body": "휠을 스크롤하거나 끌어서 도구를 바꿀 수 있습니다. 스크린샷은 메시지에 첨부됩니다."
+            "body": "모든 도구가 이름과 함께 이 줄에 있습니다. 스크린샷은 메시지에 첨부됩니다."
         },
         "avatar": {
             "title": "상호작용 도구",
@@ -8599,10 +8611,6 @@
                 "goodbyeForm": "떠난 뒤 형태",
                 "goodbyeFormHint": "그녀가 떠난 뒤 바탕화면에 남는 모습",
                 "goodbyeFormLocked": "고양이로 시작하면 떠난 뒤에도 고양이로 남아요",
-                "catLook": "고양이 외형",
-                "catLookHint": "고양이로 변할 때 어떤 고양이가 될지",
-                "catLookDev": "개발 고양이",
-                "catLookYui": "YUI",
                 "edgePeekLock": "잠금 및 마우스 오버 시 흐리게",
                 "edgePeekLockHint": "엿보는 동안엔 끌 수 없고, 마우스를 곁에 두면 흐려져요",
                 "resetModel": "기본 아바타로 복원",

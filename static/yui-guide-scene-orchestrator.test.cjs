@@ -740,7 +740,7 @@ test('SceneOrchestrator owns round setup, scene loop, metrics and cleanup', asyn
         'bubble:hide',
         ['surface', 2],
         ['input', true, 'avatar-floating-guide-day2'],
-        ['wheel', 0, 'avatar-floating-guide-day2-entry-reset'],
+        // 第二天开场不再去「把轮盘转回第一格」：工具抽屉没有槽位，这个请求现在等于打开抽屉
         'spotlight:persistent',
         ['lookAt', 'avatar_floating_day2_complete'],
         ['scene', 'a', 2, 0, 2],

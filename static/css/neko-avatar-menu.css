@@ -934,14 +934,16 @@
 .nk-setrow--track { gap: 8px 18px !important; }
 .nk-setrow__text { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
 .nk-setrow--track > .nk-setrow__ctl { margin-left: auto; max-width: 100%; }
-/* 档位线往右挪一点，让最后一档的圆点落在控件右缘往里 32px（最窄的一档 64px 的正中），同一张卡里几行档位的右端在同一列上。
+/* 档位线往右挪一点，让最后一档的圆点落在控件右缘往里 --nk-track-end（默认 32px，即最窄一档 64px 的正中），
+   同一张卡里几行档位的右端在同一列上；再配合 NekoUI.fitTracks() 同步同一张卡的 --nk-track-step 与 --nk-track-end，
+   各语言下多行档位的左右圆点、步距与末档单行宽度都会自动对齐，不再因为某一档译文更长就歪成几列或强行折行。
    挪多少按这一条每档的宽度算，不封顶：封顶的话档位宽的那一行（名字长、档位多）最后一档会缩回去，和别的档位行对不齐。
    不对着开关的滑钮（控件右缘往里约 12px）：那样最后一档的名字只有 24px 宽能对着圆点居中，「无限制 (VSync)」这类名字会偏左一大截，
    俄文、英文里还会压到前一档的名字上。
    挪出去的只是最后一档按钮右边空着的那半截（名字在 neko-ui.css 里收回到控件右缘以内）。控件这一格裁在外扩 20px（卡的内边距）的范围里，
    这半截不会把设置窗口的内容撑宽、按 Tab 聚焦时也不会把内容横着卷走。外扩的 20px 盖得住选中那一档的光圈和小光点（往下最多约 17px），
    overflow-clip-margin 只在两个方向都是 clip 时才生效，所以竖着也是 clip */
-.nk-setrow--track .nk-track { transform: translateX(calc(50% / var(--nk-track-n, 3) - 32px)); }
+.nk-setrow--track .nk-track { transform: translateX(calc(50% / var(--nk-track-n, 3) - var(--nk-track-end, 32px))); }
 .nk-setrow--track > .nk-setrow__ctl { overflow: clip; overflow-clip-margin: 20px; }
 /* 最后一档按钮右边空着的那半截伸出了控件，档位宽的时候（英、俄、西、葡的帧率、主题这些行）伸出去比 20px 还多。
    焦点框照常画在整个按钮外面，右边那条就被裁掉了，而且框住的是一片空白。所以这一档的焦点框改画在看得见的那一块上：名字连同下面的圆点。

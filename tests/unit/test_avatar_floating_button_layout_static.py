@@ -438,10 +438,38 @@ def test_css_fallback_keeps_visible_floating_button_containers_as_flex():
         "body.neko-game-active #live2d-container,",
         "floating button display fallback css",
     )
+    floating_buttons_rule = fallback_block.split("}", 1)[0]
 
-    assert "#vrm-floating-buttons," in fallback_block
-    assert "#mmd-floating-buttons," in fallback_block
-    assert "#pngtuber-floating-buttons" in fallback_block
-    assert "display: flex;" in fallback_block
-    assert "flex-direction: column;" in fallback_block
-    assert "gap: 12px;" in fallback_block
+    assert "#vrm-floating-buttons," in floating_buttons_rule
+    assert "#mmd-floating-buttons," in floating_buttons_rule
+    assert "#pngtuber-floating-buttons" in floating_buttons_rule
+    assert "display: flex;" in floating_buttons_rule
+    assert "flex-direction: column;" in floating_buttons_rule
+    assert "gap: 12px;" in floating_buttons_rule
+    assert "pointer-events: auto;" in floating_buttons_rule
+    assert "pointer-events: auto !important;" not in floating_buttons_rule
+
+
+def test_floating_button_containers_pointer_events_fallback_yields_to_hidden_and_drag_states():
+    index_css = INDEX_CSS_PATH.read_text(encoding="utf-8")
+    avatar_menu_css = (PROJECT_ROOT / "static" / "css" / "neko-avatar-menu.css").read_text(
+        encoding="utf-8"
+    )
+    drag_js = (PROJECT_ROOT / "static" / "avatar" / "avatar-ui-drag.js").read_text(
+        encoding="utf-8"
+    )
+
+    hidden_orbs_line = next(
+        (
+            line
+            for line in avatar_menu_css.splitlines()
+            if '.nk-orbs-host[style*="display: none"]' in line and "{" in line
+        ),
+        "",
+    )
+    assert "pointer-events: none !important;" in hidden_orbs_line
+    assert "body.neko-live2d-peek #live2d-floating-buttons," in index_css
+    assert 'body.neko-game-active [id$="-floating-buttons"],' in index_css
+    for prefix in ("live2d", "vrm", "mmd", "pngtuber"):
+        assert f"'body.' + DRAGGING_CLASS + ' #{prefix}-floating-buttons,'" in drag_js
+    assert "'    pointer-events: none !important;'" in drag_js

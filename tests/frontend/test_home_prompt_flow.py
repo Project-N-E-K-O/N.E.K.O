@@ -1801,7 +1801,7 @@ def test_avatar_floating_round_locks_compact_input_until_round_cleanup(mock_page
 
 
 @pytest.mark.frontend
-def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Page):
+def test_day2_round_does_not_reset_a_compact_tool_wheel_slot(mock_page: Page):
     _bootstrap_page(
         mock_page,
         setup_js="""
@@ -1826,7 +1826,7 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
             const director = window.createYuiGuideDirector({ page: 'home' });
             const calls = window.__guideSurfaceCalls;
             director.getAvatarFloatingRoundConfig = () => ({
-                scenes: [{ id: 'day3_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
+                scenes: [{ id: 'day2_tool_toggle_intro', text: '', voiceKey: '', target: 'chat-input' }],
             });
             director.ensureAvatarFloatingGuideSurfaceReady = async () => {
                 calls.push({ type: 'surface' });
@@ -1841,20 +1841,15 @@ def test_day3_round_resets_compact_tool_wheel_import_to_slot_zero(mock_page: Pag
                 return true;
             };
 
-            await director.playAvatarFloatingRound(3, { source: 'test' });
+            await director.playAvatarFloatingRound(2, { source: 'test' });
             return calls;
         }
         """
     )
 
-    reset = {
-        "type": "wheelIndex",
-        "index": 0,
-        "reason": "avatar-floating-guide-day3-entry-reset",
-    }
-    assert reset in result
-    assert result.index({"type": "surface"}) < result.index(reset)
-    assert result.index(reset) < result.index({"type": "scene"})
+    # The tool drawer has no slots: a wheel-index request would now just open the drawer at round start.
+    assert not any(call.get("type") == "wheelIndex" for call in result)
+    assert result.index({"type": "surface"}) < result.index({"type": "scene"})
 
 
 @pytest.mark.frontend
@@ -10838,7 +10833,7 @@ def test_day3_avatar_tools_props_sentence_opens_menu_with_cursor_click(mock_page
         "propsOperation": "show-avatar-tools-then-hide-after-narration",
         "propsCursorAction": "click",
         "propsTarget": "chat-avatar-tools",
-        "galgameOperation": "rotate-galgame-tool-into-center",
+        "galgameOperation": "",
         "wrapTarget": "chat-input",
         "wrapCursorAction": "move",
         "wrapOperation": "cleanup",
@@ -12196,432 +12191,6 @@ def test_day3_externalized_click_uses_cursor_move_helper_like_local_click(
 
 
 @pytest.mark.frontend
-def test_day3_galgame_entry_drags_wheel_down_and_moves_to_centered_galgame(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async () => true;
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.cursor.hasPosition = () => true;
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'drag',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return true;
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    assert {"type": "move", "id": "galgame", "durationMs": 760} in result
-    assert {"type": "click", "durationMs": 900} in result
-    assert {"type": "drag", "x": 405, "y": 297, "durationMs": 260} in result
-    assert {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    } in result
-    assert result.index({"type": "click", "durationMs": 900}) < result.index({
-        "type": "drag",
-        "x": 405,
-        "y": 297,
-        "durationMs": 260,
-    })
-    assert result.index({
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }) < result.index({"type": "move", "id": "galgame", "durationMs": 520})
-    assert result[-1] == {"type": "move", "id": "galgame", "durationMs": 520}
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_rotates_wheel_before_local_drag_settles(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            let releaseDrag;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.cursor.click = (durationMs) => events.push({ type: 'click', durationMs });
-            director.cursor.moveToPoint = async (x, y, options) => {
-                events.push({
-                    type: 'dragStart',
-                    x: Math.round(x),
-                    y: Math.round(y),
-                    durationMs: options && options.durationMs || 0,
-                });
-                return new Promise((resolve) => {
-                    releaseDrag = () => {
-                        events.push({ type: 'dragEnd' });
-                        resolve(true);
-                    };
-                });
-            };
-            director.moveCursorToElement = async (element, durationMs) => {
-                events.push({ type: 'move', id: element && element.id, durationMs });
-                return true;
-            };
-            director.setCompactToolFanOpen = (open, reason) => {
-                events.push({ type: 'toolFan', open, reason });
-                return true;
-            };
-            director.rotateCompactToolWheelForGuide = (direction, stepCount, reason) => {
-                events.push({ type: 'rotate', direction, stepCount, reason });
-                return true;
-            };
-
-            const runPromise = director.runDay3GalgameWheelDragScene(scene, document.getElementById('galgame'));
-            await Promise.resolve();
-            await Promise.resolve();
-            const beforeDragSettles = events.slice();
-            releaseDrag();
-            const completed = await runPromise;
-            return {
-                completed,
-                beforeDragSettles,
-                afterDragSettles: events.slice(),
-            };
-        }
-        """
-    )
-
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    assert result["completed"] is True
-    assert {"type": "dragStart", "x": 405, "y": 297, "durationMs": 260} in result["beforeDragSettles"]
-    assert {"type": "delay", "durationMs": 57} in result["beforeDragSettles"]
-    assert rotate in result["beforeDragSettles"]
-    assert {"type": "dragEnd"} not in result["beforeDragSettles"]
-    assert result["afterDragSettles"].index(rotate) < result["afterDragSettles"].index({"type": "dragEnd"})
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_waits_for_rotated_slot_before_final_local_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            document.body.innerHTML = `
-                <div id="react-chat-window-root">
-                    <button
-                        id="tool-toggle"
-                        class="send-button-circle compact-input-tool-toggle"
-                        style="position:absolute; left:260px; top:164px; width:42px; height:42px;"
-                    ></button>
-                    <div
-                        id="tool-fan"
-                        class="compact-input-tool-fan"
-                        style="position:absolute; left:220px; top:120px; width:232px; height:232px;"
-                    >
-                        <button
-                            id="galgame"
-                            class="compact-input-tool-item-galgame composer-galgame-btn"
-                            data-compact-tool-wheel-slot="2"
-                            style="position:absolute; left:164px; top:56px; width:42px; height:42px;"
-                        ></button>
-                    </div>
-                </div>
-            `;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            const galgame = document.getElementById('galgame');
-            director.waitForSceneDelay = async () => true;
-            director.cursor.click = () => {};
-            director.cursor.moveToPoint = async () => true;
-            director.cursor.moveToRect = async (rect, options) => {
-                events.push({
-                    type: 'finalMove',
-                    x: Math.round(rect.left + rect.width / 2),
-                    y: Math.round(rect.top + rect.height / 2),
-                    durationMs: options && options.durationMs || 0,
-                    slot: galgame && galgame.getAttribute('data-compact-tool-wheel-slot'),
-                });
-                return true;
-            };
-            director.setCompactToolFanOpen = () => true;
-            director.rotateCompactToolWheelForGuide = () => {
-                events.push({ type: 'rotate' });
-                window.setTimeout(() => {
-                    galgame.setAttribute('data-compact-tool-wheel-slot', '1');
-                    galgame.style.left = '124px';
-                    galgame.style.top = '96px';
-                }, 0);
-                return true;
-            };
-
-            const completed = await director.runDay3GalgameWheelDragScene(scene, galgame);
-            return {
-                completed,
-                events,
-            };
-        }
-        """
-    )
-
-    assert result["completed"] is True
-    assert {"type": "rotate"} in result["events"]
-    assert result["events"][-1] == {
-        "type": "finalMove",
-        "x": 365,
-        "y": 237,
-        "durationMs": 520,
-        "slot": "1",
-    }
-
-
-@pytest.mark.frontend
-def test_day3_galgame_entry_externalized_drags_wheel_before_final_galgame_move(
-    mock_page: Page,
-):
-    _bootstrap_page(
-        mock_page,
-        setup_js="""
-            window.history.pushState({}, '', '/');
-            window.__NEKO_MULTI_WINDOW__ = true;
-            document.body.innerHTML = `<div id="react-chat-window-overlay" style="display:none;"></div>`;
-        """,
-        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS, "tutorial/yui-guide/days/day3-interaction-guide.js"),
-    )
-
-    result = mock_page.evaluate(
-        """
-        async () => {
-            const director = window.createYuiGuideDirector({ page: 'home' });
-            const events = [];
-            const scene = window.YuiGuideDailyGuides[3].round.scenes.find(
-                (candidate) => candidate.id === 'day3_galgame_entry'
-            );
-            director.speakGuideLine = async () => null;
-            director.waitForSceneDelay = async (durationMs) => {
-                events.push({ type: 'delay', durationMs });
-                return true;
-            };
-            director.waitForExternalizedChatCursorMove = async (sceneId, maxWaitMs) => {
-                events.push({ type: 'anchorWait', sceneId, maxWaitMs });
-                return true;
-            };
-            director.appendGuideChatMessage = () => {};
-            director.applyGuideEmotion = () => {};
-            director.enableInterrupts = () => {};
-            director.applyGuideHighlights = () => {};
-            director.interactionTakeover = {
-                setExternalizedChatSpotlight: (kind) => events.push({
-                    type: 'spotlight',
-                    kind,
-                }),
-                setExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'cursor',
-                    kind,
-                    effect: options && options.effect || '',
-                    durationMs: options && options.durationMs || 0,
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                setExternalizedChatCompactToolFanOpen: (open, reason) => events.push({
-                    type: 'toolFan',
-                    open,
-                    reason,
-                }),
-                dragExternalizedChatCursor: (kind, options) => events.push({
-                    type: 'drag',
-                    kind,
-                    deltaY: options && options.deltaY || 0,
-                    hasDurationMs: !!(options && Object.prototype.hasOwnProperty.call(options, 'durationMs')),
-                    durationMs: options && options.durationMs || 0,
-                    effect: options && options.effect || '',
-                    effectDurationMs: options && options.effectDurationMs || 0,
-                }),
-                rotateExternalizedChatCompactToolWheel: (direction, stepCount, reason) => events.push({
-                    type: 'rotate',
-                    direction,
-                    stepCount,
-                    reason,
-                }),
-            };
-
-            await director.playAvatarFloatingScene(scene, 3, 3, 8);
-            return events;
-        }
-        """
-    )
-
-    initial_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 0,
-        "effectDurationMs": 0,
-    }
-    drag = {
-        "type": "drag",
-        "kind": "galgame",
-        "deltaY": 100,
-        "hasDurationMs": True,
-        "durationMs": 260,
-        "effect": "click",
-        "effectDurationMs": 900,
-    }
-    rotate = {
-        "type": "rotate",
-        "direction": 1,
-        "stepCount": 1,
-        "reason": "avatar-floating-guide-galgame-drag",
-    }
-    final_move = {
-        "type": "cursor",
-        "kind": "galgame",
-        "effect": "move",
-        "durationMs": 520,
-        "effectDurationMs": 0,
-    }
-    initial_move = dict(initial_move)
-    cursor_move_indices = [
-        index
-        for index, event in enumerate(result)
-        if event == initial_move or event == final_move
-    ]
-    assert len(cursor_move_indices) >= 2
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1800} in result
-    assert {"type": "anchorWait", "sceneId": "day3_galgame_entry", "maxWaitMs": 1020} in result
-    assert drag in result
-    assert rotate in result
-    assert {"type": "delay", "durationMs": 57} in result
-    assert cursor_move_indices[0] < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    })
-    assert result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1800,
-    }) < result.index(drag)
-    assert result.index(drag) < result.index({"type": "delay", "durationMs": 57})
-    assert result.index({"type": "delay", "durationMs": 57}) < result.index(rotate)
-    assert final_move in result
-    assert result.index(rotate) < cursor_move_indices[-1]
-    assert result.index(final_move) < result.index({
-        "type": "anchorWait",
-        "sceneId": "day3_galgame_entry",
-        "maxWaitMs": 1020,
-    })
-    assert result.index(rotate) < len(result) - 1
-
-
-@pytest.mark.frontend
 def test_externalized_chat_drag_without_duration_uses_default_click_drag_motion(
     mock_page: Page,
 ):
@@ -12765,7 +12334,8 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
             });
             controller.setExternalizedChatCursor('tool-toggle', { durationMs: 1480 });
             controller.dragExternalizedChatCursor('galgame', { durationMs: 420 });
-            controller.arcExternalizedChatCursor('galgame', { durationMs: 420 });
+            const hasArc = typeof controller.arcExternalizedChatCursor === 'function';
+            events.push({ type: 'arc-api', present: hasArc });
             controller.setExternalizedChatCursor('', { preservePcOverlayCursor: true });
             return events;
         }
@@ -12777,8 +12347,7 @@ def test_externalized_chat_cursor_commands_claim_and_release_home_cursor_ownersh
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
         {"type": "ownership", "owned": True, "kind": "galgame", "action": "drag"},
         {"type": "message", "action": "yui_guide_drag_chat_cursor"},
-        {"type": "ownership", "owned": True, "kind": "galgame", "action": "arc"},
-        {"type": "message", "action": "yui_guide_arc_chat_cursor"},
+        {"type": "arc-api", "present": False},
         {"type": "ownership", "owned": False, "kind": "", "action": "set"},
         {"type": "message", "action": "yui_guide_set_chat_cursor"},
     ]
@@ -13347,9 +12916,9 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             window.reactChatWindowHost = {
                 setCompactToolFanOpen: (open, reason) => {
                     window.__hostRequests.push({ open, reason });
-                    const fan = document.querySelector('.compact-input-tool-fan');
-                    if (fan) {
-                        fan.dataset.compactInputToolFanOpen = open ? 'true' : 'false';
+                    const drawer = document.querySelector('.compact-input-tool-drawer');
+                    if (drawer) {
+                        drawer.dataset.compactInputToolDrawerOpen = open ? 'true' : 'false';
                     }
                 },
             };
@@ -13362,8 +12931,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
                         style="position:absolute; left:100px; top:100px; width:40px; height:40px;"
                     ></button>
                     <div
-                        class="compact-input-tool-fan"
-                        data-compact-input-tool-fan-open="false"
+                        class="compact-input-tool-drawer"
+                        data-compact-input-tool-drawer-open="false"
                     ></div>
                 </div>
             `;
@@ -13386,8 +12955,8 @@ def test_externalized_compact_tool_fan_request_opens_fan_immediately_when_toggle
             await new Promise((resolve) => setTimeout(resolve, 0));
             return {
                 hostRequests: window.__hostRequests,
-                fanOpen: document.querySelector('.compact-input-tool-fan')
-                    .dataset.compactInputToolFanOpen,
+                fanOpen: document.querySelector('.compact-input-tool-drawer')
+                    .dataset.compactInputToolDrawerOpen,
             };
         }
         """

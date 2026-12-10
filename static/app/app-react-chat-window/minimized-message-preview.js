@@ -166,7 +166,8 @@
         const height = viewport?.height ?? document.documentElement.clientHeight;
         const above = ball.top - topEdge - 2 * gap;
         const below = topEdge + height - ball.bottom - 2 * gap;
-        panel.style.maxWidth = Math.max(1, width - 2 * gap) + 'px';
+        panel.style.setProperty('--message-available-inline-size', Math.max(1, width - 2 * gap) + 'px');
+        view.fitWidth();
         const naturalHeight = Math.min(Math.max(1, height - 2 * gap), view.preferredHeight());
         const showAbove = above >= naturalHeight || above >= below;
         panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
@@ -178,6 +179,7 @@
         panel.style.left = x + 'px';
         panel.style.top = Math.max(topEdge + gap, Math.min(top, topEdge + height - panelHeight - gap)) + 'px';
         view.setPlacement(showAbove ? 'above' : 'below', ballCenter - x);
+        view.syncCopyOverflow();
     }
 
     function showPreview(gesture) {

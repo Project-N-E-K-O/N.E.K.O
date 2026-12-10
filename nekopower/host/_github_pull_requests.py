@@ -1,12 +1,27 @@
-"""Host-side GitHub CLI reader for delivered pull requests."""
+"""Host-side GitHub CLI operations for pull requests."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import SplitResult, urlsplit
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from nekopower.host.worktrees import PRInfo, PRRequest
+
+
+class _GhRunner(Protocol):
+    async def __call__(
+        self, program: str, cwd: Path, args: list[str], /, *,
+        action: str, stdin_bytes: bytes | None = None,
+    ) -> tuple[int, bytes, bytes]:
+        raise NotImplementedError
+
 
 _PR_PATH = re.compile(r"/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]{0,14})/?", re.ASCII)
 _STATUS_FIELDS = "state,isDraft,reviewDecision,statusCheckRollup,headRefOid,headRefName,baseRefName,isCrossRepository"
@@ -19,14 +34,17 @@ _REVIEW_STATES = {
 _PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 _FAILED = {"FAILURE", "ERROR", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE", "TIMED_OUT"}
 _PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "REQUESTED", "WAITING"}
+_AUTO_REPAIR_FAILURES = {"FAILURE", "ERROR", "STARTUP_FAILURE", "TIMED_OUT"}
 _REVIEW_FRAGMENT = re.compile(r"(?:discussion_r|pullrequestreview-)[1-9][0-9]*", re.ASCII)
 _PUBLISHED_REVIEW = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED"}
+_TRUSTED_REVIEW_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+_TRUSTED_REVIEW_BOTS = {"coderabbitai", "chatgpt-codex-connector"}
 _MAX_FEEDBACK_LINKS = 8
 _REVIEW_COMMENT_FIELDS = """
 fragment ReviewThreadComments on PullRequestReviewCommentConnection {
   pageInfo { hasPreviousPage startCursor }
   nodes {
-    url author { login } replyTo { id }
+    url authorAssociation author { login __typename } replyTo { id }
     pullRequestReview { state submittedAt commit { oid } }
   }
 }
@@ -39,7 +57,7 @@ query($owner: String!, $repo: String!, $number: Int!,
       state isCrossRepository headRefOid author { login }
       latestOpinionatedReviews(last: 50, before: $reviewBefore) @include(if: $reviews) {
         pageInfo { hasPreviousPage startCursor }
-        nodes { state url commit { oid } }
+        nodes { state url commit { oid } authorAssociation author { login __typename } }
       }
       reviewThreads(last: 50, before: $threadBefore) @include(if: $threads) {
         pageInfo { hasPreviousPage startCursor }
@@ -65,7 +83,7 @@ class ReviewHeadChanged(Exception):
     """Feedback no longer belongs to the open PR head being checked."""
 
 
-def _check_status(checks: Any) -> str | None:
+def _check_status(checks: Any, *, failed: set[str] = _FAILED) -> str | None:
     if not isinstance(checks, list) or not checks:
         return None
     states: set[str | None] = set()
@@ -77,7 +95,7 @@ def _check_status(checks: Any) -> str | None:
         else:
             result = check.get("status") or check.get("state")
         states.add(result if isinstance(result, str) else None)
-    if states & _FAILED:
+    if states & failed:
         return "checksFailed"
     if states & _PENDING:
         return "checksPending"
@@ -141,11 +159,14 @@ async def read_status(
         else None
     )
     review = data.get("reviewDecision")
+    checks = data.get("statusCheckRollup")
     return {
         **result,
         "state": state,
-        "checks": _check_status(data.get("statusCheckRollup")),
+        "checks": _check_status(checks),
         "review": _REVIEW_STATES.get(review) if isinstance(review, str) else None,
+        # Interrupted or superseded checks remain visible but do not start an automatic repair.
+        **({"auto_repair_checks_failed": True} if _check_status(checks, failed=_AUTO_REPAIR_FAILURES) == "checksFailed" else {}),
         **({"head": head} if head is not None else {}),
     }
 
@@ -169,7 +190,17 @@ def _previous_page(connection: dict[str, Any], seen: set[str]) -> str | None:
     return cursor
 
 
-def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: str) -> str | None:
+def _trusted_reviewer(feedback: dict[str, Any]) -> bool:
+    actor = feedback.get("author") or {}
+    if actor.get("__typename") == "Bot":
+        login = (actor.get("login") or "").casefold().removesuffix("[bot]")
+        return login in _TRUSTED_REVIEW_BOTS
+    return actor.get("__typename") == "User" and feedback.get("authorAssociation") in _TRUSTED_REVIEW_ASSOCIATIONS
+
+
+def _thread_feedback(
+    thread: dict[str, Any], head: str, author: str, base_url: str, *, trusted_only: bool,
+) -> str | None:
     for comment in reversed(thread["comments"]["nodes"]):
         review = comment["pullRequestReview"]
         if (
@@ -182,6 +213,8 @@ def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: s
         login = ((comment["author"] or {}).get("login") or "").casefold()
         if comment["replyTo"] is not None and (not login or login == author):
             continue
+        if trusted_only and not _trusted_reviewer(comment):
+            continue
         link = _feedback_link(comment["url"], base_url)
         if link is not None:
             return link
@@ -189,7 +222,7 @@ def _thread_feedback(thread: dict[str, Any], head: str, author: str, base_url: s
 
 
 async def read_review_feedback(
-    url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]],
+    url: str, head: str, run: Callable[[list[str]], Awaitable[tuple[int, bytes, bytes]]], *, trusted_only: bool = False,
 ) -> tuple[str, ...] | None:
     """Read explicit change requests and unresolved discussions, without review text.
 
@@ -225,7 +258,7 @@ async def read_review_feedback(
         thread_id = thread["id"]
         seen: set[str] = set()
         while thread and thread["isResolved"] is False and thread["isOutdated"] is False:
-            link = _thread_feedback(thread, head, author, base_url)
+            link = _thread_feedback(thread, head, author, base_url, trusted_only=trusted_only)
             if link is not None:
                 return link
             before = _previous_page(thread["comments"], seen)
@@ -252,7 +285,10 @@ async def read_review_feedback(
             if "reviewBefore" in pending:
                 reviews = pr["latestOpinionatedReviews"]
                 for review in reviews["nodes"]:
-                    if review["state"] == "CHANGES_REQUESTED" and (review["commit"] or {}).get("oid") == head:
+                    if (
+                        review["state"] == "CHANGES_REQUESTED" and (review["commit"] or {}).get("oid") == head
+                        and (not trusted_only or _trusted_reviewer(review))
+                    ):
                         link = _feedback_link(review["url"], base_url)
                         if link is not None:
                             links[link] = None
@@ -284,3 +320,113 @@ def open_pr_head(status: dict[str, Any] | None, *, repository: str, branch: str,
     ):
         return ""
     return head["commit"]
+
+
+async def find_existing_pr_with_gh(
+    gh_program: str, request: PRRequest, *, repo_selector: str, run_gh: _GhRunner,
+) -> PRInfo | None:
+    from nekopower.host.worktrees import PRInfo, WorktreeError, _failure
+
+    args = ["pr", "list", "--repo", repo_selector]
+    args.extend([
+        "--head",
+        request.branch,
+        "--base",
+        request.base_branch,
+        "--state",
+        "open",
+        "--json",
+        "url,number,headRefName,baseRefName,isCrossRepository",
+        "--limit",
+        "10",
+    ])
+    returncode, stdout, stderr = await run_gh(gh_program, request.repo_root, args, action="pr list")
+    if returncode != 0:
+        raise WorktreeError(_failure(f"{gh_program} pr list", stderr or stdout))
+    raw = stdout.decode("utf-8", "replace").strip()
+    if not raw:
+        return None
+    try:
+        items = json.loads(raw)
+    except ValueError as exc:
+        # Windows .cmd shims (for instance when cmd AutoRun runs ``chcp``) or wrapper scripts
+        # may emit plain-text lines before the JSON array; retry from each ``[`` line onward.
+        items = None
+        offset = 0
+        for line in raw.splitlines(keepends=True):
+            if line.lstrip().startswith("["):
+                with contextlib.suppress(ValueError):
+                    items = json.loads(raw[offset:])
+                    break
+            offset += len(line)
+        if items is None:
+            raise WorktreeError(f"{gh_program} pr list returned invalid JSON: {exc}") from exc
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict) or item.get("isCrossRepository"):
+            continue
+        if item.get("headRefName", request.branch) != request.branch:
+            continue
+        if item.get("baseRefName", request.base_branch) != request.base_branch:
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        raw_number = item.get("number")
+        number = raw_number if isinstance(raw_number, int) and not isinstance(raw_number, bool) else None
+        if number is None:
+            num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
+            number = int(num_match.group(1)) if num_match else None
+        return PRInfo(url=url, number=number)
+    return None
+
+
+async def create_pr_with_gh(
+    gh_program: str, request: PRRequest, *, repo_selector: str, run_gh: _GhRunner,
+) -> PRInfo:
+    from nekopower.host.worktrees import PRInfo, WorktreeError, _failure
+
+    args = ["pr", "create", "--repo", repo_selector]
+    args.extend([
+        "--head",
+        request.branch,
+        "--base",
+        request.base_branch,
+        "--title",
+        request.title,
+        "--body-file",
+        "-",
+    ])
+    if request.draft:
+        args.append("--draft")
+    returncode, stdout, stderr = await run_gh(
+        gh_program,
+        request.repo_root,
+        args,
+        stdin_bytes=request.body.encode("utf-8"),
+        action="pr create",
+    )
+    if returncode != 0:
+        combined = (stderr + b"\n" + stdout).decode("utf-8", "replace")
+        if "already exists" in combined.lower():
+            with contextlib.suppress(WorktreeError):
+                recovered = await find_existing_pr_with_gh(
+                    gh_program, request, repo_selector=repo_selector, run_gh=run_gh,
+                )
+                if recovered is not None:
+                    return recovered
+        raise WorktreeError(_failure(f"{gh_program} pr create", stderr or stdout))
+    text = stdout.decode("utf-8", "replace").strip()
+    url = ""
+    for line in reversed(text.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith(("http://", "https://")):
+            url = stripped
+            break
+    if not url:
+        match = re.search(r"https?://\S+", text)
+        url = match.group(0) if match else text
+    num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
+    number = int(num_match.group(1)) if num_match else None
+    return PRInfo(url=url, number=number)
