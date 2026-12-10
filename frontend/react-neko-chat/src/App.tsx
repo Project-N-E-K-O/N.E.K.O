@@ -3516,6 +3516,8 @@ function CompactChatApp({
   ) => {
     const state = compactToolOriginDragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
+    // 松手不一定落回球上（拖出去松、被挡住）：在这里也把条里的球松开，不然一直捏扁、动画也停不下来
+    compactYarnFoldRef.current?.press(false);
     dispatchCompactToolOriginDragEnd(event, event.type);
     if (!state.primeEnded) {
       state.primeEnded = true;
@@ -3539,6 +3541,8 @@ function CompactChatApp({
   ]);
 
   const cancelCompactToolOriginDrag = useCallback((reason: string) => {
+    // 任务栏上松手（pointerup 到不了窗口）、被新的按下替掉、卸载：条里的球也松开
+    compactYarnFoldRef.current?.press(false);
     const state = compactToolOriginDragRef.current;
     if (!state) {
       clearCompactToolOriginDocumentListeners();
@@ -4965,9 +4969,11 @@ function CompactChatApp({
       data-compact-hit-region-id="input:minimize"
       data-compact-hit-region-kind="input-minimize"
       onPointerDown={(event) => {
-        if (event.pointerType !== 'mouse' || event.button === 0) compactYarnFold.press(true);
+        // 先接上这次拖动（它会先了结上一次没收到松手的，顺带松开球），再捏
         beginCompactToolOriginDrag(event);
+        if (event.pointerType !== 'mouse' || event.button === 0) compactYarnFold.press(true);
       }}
+      onLostPointerCapture={() => compactYarnFold.press(false)}
       onPointerMove={(event) => {
         // 鼠标真的动了才算「移上来」：条从小球展开回来、球停在没动过的鼠标底下时不自己滚
         if (event.pointerType === 'mouse' && !event.buttons && (event.movementX || event.movementY)

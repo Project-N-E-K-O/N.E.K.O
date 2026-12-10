@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCompactPointerGuard, type CompactPointerGuard } from './compactPointerGuard';
+import { createCompactPointerGuard, treatDispatchedEventsAsUserInput, type CompactPointerGuard } from './compactPointerGuard';
 
 // jsdom 没有 PointerEvent 的坐标构造：用 MouseEvent 带上 pointerType
 function pointer(type: string, init: { x: number; y: number; pointerType?: string }) {
@@ -111,9 +111,12 @@ describe('compact pointer guard', () => {
       guard.guardHard();
       expect(guard.isGuarded()).toBe(true);
 
-      // 原地再点：落在换上来的东西上，被吞掉（按下、抬起、点击都拦）
-      for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+      // 原地再点：落在换上来的东西上，按下和点击被吞掉；松开放过（吞它防不了误触，反而会让按着的拖动收不到结束）
+      for (const type of ['pointerdown', 'mousedown']) {
         expect(first.dispatchEvent(pointer(type, { x: 100, y: 40 }))).toBe(false);
+      }
+      for (const type of ['pointerup', 'mouseup']) {
+        expect(first.dispatchEvent(pointer(type, { x: 100, y: 40 }))).toBe(true);
       }
       const event = click(first);
       expect(event.defaultPrevented).toBe(true);
@@ -129,6 +132,42 @@ describe('compact pointer guard', () => {
       expect(guard.isGuarded()).toBe(false);
       expect(guardChanges).toEqual([true, false]);
       click(first);
+      expect(clicks).toEqual(['first']);
+    });
+
+    it('lets a release through while it guards, so a drag that was held down when it went up still ends', () => {
+      const ends: string[] = [];
+      const onEnd = (event: Event) => ends.push(event.type);
+      document.addEventListener('pointerup', onEnd, true);
+      document.addEventListener('mouseup', onEnd, true);
+      try {
+        moveMouse(100, 40);
+        guard.guardHard();
+        // 按着拖聊天条时选项冒出来、挡上了：松手照样送到 document 上等着结束拖动的监听
+        first.dispatchEvent(pointer('pointerup', { x: 100, y: 40 }));
+        first.dispatchEvent(pointer('mouseup', { x: 100, y: 40 }));
+        expect(ends).toEqual(['pointerup', 'mouseup']);
+        expect(guard.isGuarded()).toBe(true);
+      } finally {
+        document.removeEventListener('pointerup', onEnd, true);
+        document.removeEventListener('mouseup', onEnd, true);
+      }
+    });
+
+    it('leaves clicks that a script sends alone (el.click() is not the user pressing)', () => {
+      moveMouse(100, 40);
+      guard.guardHard();
+      treatDispatchedEventsAsUserInput(false);
+      try {
+        // 新手引导用脚本点抽屉开关、input.click() 打开文件选择：照常触发
+        first.click();
+        expect(clicks).toEqual(['first']);
+        expect(guard.isGuarded()).toBe(true);
+      } finally {
+        treatDispatchedEventsAsUserInput(true);
+      }
+      // 用户自己原地再点的那一下照旧拦
+      expect(click(first).defaultPrevented).toBe(true);
       expect(clicks).toEqual(['first']);
     });
 

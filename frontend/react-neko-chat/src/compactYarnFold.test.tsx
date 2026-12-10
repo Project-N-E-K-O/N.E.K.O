@@ -212,6 +212,53 @@ describe('compact yarn fold', () => {
     }
   });
 
+  it('rolls the dragged-away ball back the way it came when turned around on its way back', async () => {
+    const { els, fold, done } = loneFold();
+    try {
+      // 条很高（多行）时收放时长长，球从被拖开的地方滚回来那一段才来得及掉头：这里把时长拉长来复现
+      els.shell.style.setProperty('--nk-t-shell', '4000ms');
+      vi.spyOn(els.ball, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 100, width: 38, height: 38, right: 138, bottom: 138, x: 100, y: 100, toJSON() {} } as DOMRect);
+      fold.beginUnfold([319, 119]);
+      const shiftX = () => Number(/translate\((-?[\d.]+)px/.exec(els.icon.style.transform)?.[1] ?? NaN);
+      await advance(400);
+      const before = shiftX();
+      expect(before).toBeGreaterThan(20);
+      fold.toggle();
+      await advance(32);
+      // 掉头以后球从原地往回滚，不是一帧跳回条里
+      expect(Math.abs(shiftX() - before)).toBeLessThan(20);
+      await advance(1500);
+      expect(shiftX()).toBeGreaterThan(before);
+    } finally {
+      done();
+    }
+  });
+
+  it('lets go of the squeezed ball when the release lands somewhere else', async () => {
+    const { container } = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={vi.fn()} />);
+    const icon = container.querySelector('.compact-chat-minimize-ball-icon') as HTMLElement;
+    fireEvent.pointerDown(ball(container), { pointerId: 7, button: 0, buttons: 1, pointerType: 'mouse', clientX: 10, clientY: 10 });
+    await advance(300);
+    expect(Number(/scale\((-?[\d.]+), (-?[\d.]+)\)/.exec(icon.style.transform)?.[2])).toBeLessThan(0.95);
+    // 松手没落回球上（拖出去松手、或被别的东西挡着）：document 上收到的松开也要把球松开
+    fireEvent.pointerUp(document, { pointerId: 7, button: 0, pointerType: 'mouse', clientX: 400, clientY: 10 });
+    await advance(1200);
+    const squeeze = /scale\((-?[\d.]+), (-?[\d.]+)\)/.exec(icon.style.transform);
+    expect(Math.abs(Number(squeeze?.[2] ?? 1) - 1)).toBeLessThan(0.01);
+  });
+
+  it('still squeezes on a new press after the last release never arrived', async () => {
+    const { container } = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={vi.fn()} />);
+    const icon = container.querySelector('.compact-chat-minimize-ball-icon') as HTMLElement;
+    const squeezeY = () => Number(/scale\((-?[\d.]+), (-?[\d.]+)\)/.exec(icon.style.transform)?.[2] ?? 1);
+    // 上一次在任务栏上松手，pointerup 没回到窗口：同一个指针又按下来
+    fireEvent.pointerDown(ball(container), { pointerId: 7, button: 0, buttons: 1, pointerType: 'mouse', clientX: 10, clientY: 10 });
+    await advance(100);
+    fireEvent.pointerDown(ball(container), { pointerId: 7, button: 0, buttons: 1, pointerType: 'mouse', clientX: 10, clientY: 10 });
+    await advance(300);
+    expect(squeezeY()).toBeLessThan(0.95);
+  });
+
   it('starts unfolding with the tail hanging, the way the ball pinned in place shows it', async () => {
     const onCompactMinimizeRequest = vi.fn();
     const view = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={onCompactMinimizeRequest} />);

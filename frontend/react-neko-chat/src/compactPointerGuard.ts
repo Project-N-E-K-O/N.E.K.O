@@ -25,11 +25,24 @@ export type CompactPointerGuardOptions = {
 
 const RELEASE_DISTANCE = 3;
 const RELEASE_MIN_MS = 250;
-const SWALLOWED_EVENTS = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu'] as const;
+// 只吞按下和点击：松开（pointerup / mouseup）放过。按下和点击已经吞了，按钮不会被触发；
+// 松开要是也吞，按住时挡上的那一下拖动（指针被捕获的元素、document 上等松开的监听）就收不到结束，会粘在鼠标上
+const SWALLOWED_EVENTS = ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu'] as const;
 const CLICKABLE_SELECTOR = 'button, [role="button"], a, textarea, input, .composer-attachment-card';
 
 function clickableOf(target: EventTarget | null): Element | null {
   return target instanceof Element ? target.closest(CLICKABLE_SELECTOR) : null;
+}
+
+// 防误触只管用户真按出来的事件。脚本派发的（el.click() 开抽屉、input.click() 选文件、新手引导点按钮）
+// isTrusted 是 false，不归它管（原来盖挡板时这些直接发给目标，也不受影响）。
+// jsdom 里派发的事件一律 isTrusted: false：测试用 treatDispatchedEventsAsUserInput(true) 把它们当成用户按的。
+let dispatchedEventsCountAsUserInput = false;
+export function treatDispatchedEventsAsUserInput(on: boolean) {
+  dispatchedEventsCountAsUserInput = on;
+}
+function isUserInput(event: Event): boolean {
+  return event.isTrusted || dispatchedEventsCountAsUserInput;
 }
 
 // 这一下是不是鼠标的：指针事件看 pointerType；手指点按补发的 mousedown / mouseup 带着 firesTouchEvents
@@ -90,6 +103,7 @@ export function createCompactPointerGuard(options: CompactPointerGuardOptions): 
     }
   };
   const handleButtonEvent = (event: Event) => {
+    if (!isUserInput(event)) return;
     if (!fromMouse(event)) {
       // 手指、笔不算误触（两种挡都只管鼠标），原地点按又不会有 pointermove 来撤：按下时撤掉，这一下照常
       if (event.type === 'pointerdown') {

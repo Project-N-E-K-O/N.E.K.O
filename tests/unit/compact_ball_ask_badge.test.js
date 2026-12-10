@@ -267,3 +267,21 @@ test('the mark is drawn only on the ball of a chat that has something to say, an
     assert.match(shown, /pointer-events:\s*none;/);
 });
 
+
+test('the web bubble says what the lone question mark means, since the mark itself has no hover text', () => {
+    const h = createHarness();
+    h.parts.handleNekoPowerAskWaitingChange(true);
+    // 只有「喵能力在等你回话」、没有具体任务：气泡第一行补一条「等你回话」（带回复），说明这个问号
+    assert.deepEqual(JSON.parse(JSON.stringify(h.parts.getBallTasksPreview())), [
+        { id: 'nekopower-ask', status: 'waiting_user', familiar_title: '', title: 'A question waits', line: '' },
+    ]);
+    // 发给桌面壳的状态不变（壳的小球自己显示 label）
+    assert.deepEqual(JSON.parse(JSON.stringify(h.emitted.at(-1).detail.tasks_preview)), []);
+    // 桌面端的聊天窗不补（气泡归壳画）
+    h.parts.isElectronChatWindow = () => true;
+    assert.deepEqual(JSON.parse(JSON.stringify(h.parts.getBallTasksPreview())), []);
+    h.parts.isElectronChatWindow = () => false;
+    // 没在等了：什么都不补
+    h.parts.handleNekoPowerAskWaitingChange(false);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.parts.getBallTasksPreview())), []);
+});

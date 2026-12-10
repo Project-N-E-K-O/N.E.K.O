@@ -1904,9 +1904,21 @@
     I.ballBadgeState = computeBallBadgeState();
 
     I.getBallTasksPreview = function getBallTasksPreview() {
-        return (I.ballBadgeState && Array.isArray(I.ballBadgeState.tasks_preview))
-            ? I.ballBadgeState.tasks_preview
-            : [];
+        var state = I.ballBadgeState;
+        var list = (state && Array.isArray(state.tasks_preview)) ? state.tasks_preview : [];
+        // 网页上只有「喵能力在等你回话」、没有具体任务时：问号的说明写进气泡第一行（记号本身不弹提示），
+        // 一条「等你回话」，带「回复」（打开聊天窗）。桌面壳的小球自己显示 label，不走这里
+        if (!list.length && state && state.mode === 'waiting' && I.nekoPowerAskWaiting === true
+            && !(typeof I.isElectronChatWindow === 'function' && I.isElectronChatWindow())) {
+            return [{
+                id: 'nekopower-ask',
+                status: 'waiting_user',
+                familiar_title: '',
+                title: state.label || nekoPowerAskWaitingLabel(),
+                line: ''
+            }];
+        }
+        return list;
     };
 
     I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys) {

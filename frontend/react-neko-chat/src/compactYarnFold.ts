@@ -380,11 +380,11 @@ export class CompactYarnFold {
       if (this.dir > 0 && this.m >= 1) this.done(1);
       else if (this.dir < 0 && this.m <= 0) this.done(0);
     }
-    // 小球被拖开过：前一段里球滚回条里那颗的位置
+    // 小球被拖开过：前一段里球滚回条里那颗的位置。滚回来的途中再点掉头，球顺着原路滚回去，不瞬移
     if (sn && (this.travelStart[0] || this.travelStart[1])) {
-      const k = this.dir < 0 ? smooth(seg(this.m, 1, 0.7)) : 1;
+      const k = smooth(seg(this.m, 1, 0.7));
       this.travel = [this.travelStart[0] * (1 - k), this.travelStart[1] * (1 - k)];
-      if (k >= 1) this.travelStart = [0, 0];
+      if (k >= 1 && this.dir <= 0) this.travelStart = [0, 0];
     }
     // 拖动整条：球朝拖的方向倾（条停着、没有收放快照时也算）
     let vx = 0;
