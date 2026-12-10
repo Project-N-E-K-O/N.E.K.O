@@ -17,6 +17,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, Optional, TypeVar
 from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields, schema_depth_exceeds
 from plugin._types.exceptions import PluginExecutionError
 from plugin.core.call_registry import CallLink, current_delivery_link
+from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
@@ -43,7 +44,6 @@ from plugin.settings import (
 from plugin.utils.time_utils import now_iso
 
 _T = TypeVar("_T")
-STARTUP_RESULT_REQ_ID = "__plugin_startup__"
 
 
 def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:

@@ -218,13 +218,13 @@ _MESSAGE_ENVELOPE_HEADROOM_BYTES = 64 * 1024
 
 def _message_uplink_max_bytes() -> int:
     """Return the byte ceiling for one frame on the message uplink."""
-    from plugin.settings import (
-        MESSAGE_PLANE_PAYLOAD_MAX_BYTES,
-        PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE,
+    from plugin.core.child_settings import (
+        get_message_plane_payload_max_bytes,
+        get_plugin_zmq_message_push_batch_size,
     )
 
-    payload_max = max(1, int(MESSAGE_PLANE_PAYLOAD_MAX_BYTES))
-    batch_max = max(1, int(PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE))
+    payload_max = max(1, int(get_message_plane_payload_max_bytes()))
+    batch_max = max(1, int(get_plugin_zmq_message_push_batch_size()))
     return payload_max * batch_max + _MESSAGE_ENVELOPE_HEADROOM_BYTES
 
 
@@ -245,9 +245,9 @@ def _control_uplink_max_bytes() -> int:
     cannot silently start deleting real tool results -- which is exactly what
     the old comment refused to risk, and why it settled for the wrong number.
     """
-    from plugin.settings import PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES
+    from plugin.core.child_settings import get_plugin_zmq_control_uplink_max_bytes
 
-    return max(1, int(PLUGIN_ZMQ_CONTROL_UPLINK_MAX_BYTES))
+    return max(1, int(get_plugin_zmq_control_uplink_max_bytes()))
 
 
 def _refuse_oversized_uplink_frame(channel: str, data: bytes) -> None:
@@ -940,22 +940,22 @@ class ChildTransport:
                     raise RuntimeError("plugin transport is closed")
                 batcher = self._message_batcher
                 if batcher is None:
-                    from plugin.settings import (
-                        MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS,
-                        MESSAGE_PLANE_PUSH_BATCHER_MAX_QUEUE,
-                        MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO,
-                        PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE,
-                        PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS,
+                    from plugin.core.child_settings import (
+                        get_message_plane_push_batcher_enqueue_timeout_seconds,
+                        get_message_plane_push_batcher_max_queue,
+                        get_message_plane_push_batcher_reject_ratio,
+                        get_plugin_zmq_message_push_batch_size,
+                        get_plugin_zmq_message_push_flush_interval_ms,
                     )
 
                     batcher = _AuthenticatedMessageBatcher(
                         self,
-                        batch_size=PLUGIN_ZMQ_MESSAGE_PUSH_BATCH_SIZE,
-                        flush_interval_ms=PLUGIN_ZMQ_MESSAGE_PUSH_FLUSH_INTERVAL_MS,
-                        max_queue=MESSAGE_PLANE_PUSH_BATCHER_MAX_QUEUE,
-                        reject_ratio=MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO,
+                        batch_size=get_plugin_zmq_message_push_batch_size(),
+                        flush_interval_ms=get_plugin_zmq_message_push_flush_interval_ms(),
+                        max_queue=get_message_plane_push_batcher_max_queue(),
+                        reject_ratio=get_message_plane_push_batcher_reject_ratio(),
                         enqueue_timeout_s=(
-                            MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS
+                            get_message_plane_push_batcher_enqueue_timeout_seconds()
                         ),
                     )
                     batcher.start()

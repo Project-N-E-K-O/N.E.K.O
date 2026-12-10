@@ -244,10 +244,10 @@
             ? 'visit-persona-page-surface'
             : 'modal-overlay visit-persona-overlay');
         var dialog = el(standalone ? 'section' : 'div', standalone
-            ? 'visit-persona-document'
+            ? 'visit-persona-document nk-card'
             : 'modal-dialog visit-persona');
-        dialog.setAttribute('role', 'dialog');
-        dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('role', standalone ? 'region' : 'dialog');
+        if (!standalone) dialog.setAttribute('aria-modal', 'true');
         if (!standalone) {
             dialog.setAttribute('data-compact-geometry-owner', 'surface');
             dialog.setAttribute('data-compact-geometry-item', 'visitDialog');
@@ -262,6 +262,7 @@
         var textarea = el('textarea', standalone
             ? 'visit-persona-editor'
             : 'modal-input visit-persona-text nk-textarea');   // nk-textarea：样式库的多行输入框（static/css/neko-ui.css）
+        if (standalone) textarea.classList.add('nk-textarea');
         textarea.rows = 8;
         textarea.placeholder = t('visit.persona.editHint', '用几句话介绍她自己：性格、爱好、说话的样子');
         var privateBox = el('div', 'visit-persona-private');
@@ -271,7 +272,13 @@
         var body = el('div', standalone
             ? 'visit-persona-content'
             : 'modal-body visit-persona-body');
-        if (!standalone) dialog.appendChild(header);
+        if (!standalone) {
+            dialog.appendChild(header);
+        } else if (catgirl) {
+            var subject = el('div', 'visit-persona-subject');
+            subject.appendChild(el('span', 'visit-persona-subject-name', catgirl));
+            body.appendChild(subject);
+        }
         body.appendChild(intro);
         if (options.requireConfirm) {
             body.appendChild(el('p', standalone
@@ -336,6 +343,9 @@
                 if (standalone) {
                     btnClass = 'visit-persona-action';
                     if (b.variant) btnClass += ' is-' + b.variant;
+                    btnClass += ' nk-btn ' + (b.variant === 'primary'
+                        ? 'nk-btn--primary'
+                        : (b.variant === 'danger' ? 'nk-btn--danger' : 'nk-btn--secondary'));
                 } else {
                     var modalVariant = b.variant === 'primary'
                         ? 'modal-btn-primary'
@@ -521,7 +531,7 @@
             } else if (code === 'persona_changed' || code === 'persona_card_changed') {
                 // 重新读取成功后在原有提示后面追加；读失败时 load 自己的错误提示保留
                 if (await load()) {
-                    notice.appendChild(el('p', 'visit-dialog-line is-warning',
+                    notice.appendChild(el('p', (standalone ? 'visit-persona-hint' : 'visit-dialog-line') + ' is-warning',
                         t('visit.persona.changed', '这段内容刚刚被更新过，已重新读取，请再确认一次')));
                     if (!standalone) refreshCompactGeometry();
                 }

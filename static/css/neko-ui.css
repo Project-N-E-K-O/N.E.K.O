@@ -23,6 +23,7 @@
    - 胶囊只给能拨、能按的东西（开关、滑块、按钮）。一行设置、一个分组都不是胶囊，行与行之间只用细线。
    - 动效：两个主题是两种动作，不是同一种动作调参数。晴窗是「漫」（光从窗外漫进来：铺过去、浮上来、斜光横穿玻璃，慢、不闪）；
      星辉是「点」（光从她身上点起来：一下就亮、过曝、金光散开、星迸星芒，余辉慢慢收）。变量在第 1 节，动画在第 8.5 节。
+   - 会滚动的容器加 .nk-scrollbar：细的圆头滑块，日夜一样宽（见「滚动条」那一节）。
    - 组件都挂在 .nk 容器下面；变量 (--nk-*) 是全局的，别处也能用。
    - 界面文字用系统里的思源系列（没有就回退到系统黑体、宋体），本文件不打包字体。
    ===================================================================== */
@@ -183,6 +184,11 @@
   --nk-primary-ink: #215f97;               /* 调：主色的字（美术是 #3a86c5 / #427fb8）。按浅底按钮在内容卡、冰晶上的底量到 4.5 以上 */
   --nk-primary-ink-base: #215f97;       /* 同上。晴空玻璃里会把 --nk-primary-ink 换成图标色，卡片再用这个换回来 */
   --nk-icon: #3a86c5;                      /* 美术：晴空玻璃上的图标、圆钮里的图标（不是文字，3:1 就够） */
+  /* --nk-hover-ink：鼠标移上去时变色的字（行的名字、折叠组的标题、链接行）和跟着它变的小箭头。悬停规则一律写
+     color: var(--nk-hover-ink, var(--nk-primary-ink))。晴窗在哪块底上都是主色的字 --nk-primary-ink-base：
+     不能落回所在底的 --nk-primary-ink，晴空玻璃把它换成了图标色 #3a86c5，悬停的字反而变浅（对比度 3.18）。
+     规矩：悬停以后的字不能比平时更不显眼，docs/design/ui-overhaul/tools/hover-ink.cjs 在真页面上量 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(64 197 241 / .18);
   --nk-tonal-hover-bg: rgb(64 197 241 / .28);
   --nk-tonal-active-bg: rgb(64 197 241 / .34);
@@ -347,6 +353,9 @@
   --nk-primary-ink: #ffd88a;
   --nk-primary-ink-base: #ffd88a;
   --nk-icon: #c9c4ee;
+  /* 悬停时变色的字（见晴窗那一组的说明）：在哪块底上都是金。晴空里 --nk-primary-ink 被换成了图标色，
+     比夜空上平时的字暗，拿它当悬停的字，名字一悬停反而变暗 */
+  --nk-hover-ink: var(--nk-primary-ink-base);
   --nk-primary-soft: rgb(255 208 116 / .18);
   --nk-tonal-hover-bg: rgb(255 208 116 / .22);
   --nk-tonal-active-bg: rgb(255 208 116 / .26);
@@ -1162,7 +1171,7 @@ body.nk-standalone-page,
 .nk-select[aria-expanded="true"] .nk-select__arrow { transform: rotate(180deg); }
 .nk-select__menu {
   position: fixed; z-index: 100060; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 6px;
-  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent;
+  max-width: min(360px, calc(100vw - 16px)); overflow: hidden auto;   /* 滚动条的样子在「滚动条」那一节（.nk-scrollbar 的名单里有它） */
   border-radius: var(--nk-r-ctl); border: 1px solid var(--nk-line-strong); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
 }
 /* 下拉菜单按展开方向动：从触发框下沿往下垂落（data-nk-placement="down"），向上弹出时再往上浮（up） */
@@ -1239,7 +1248,7 @@ body.nk-standalone-page,
   transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease, transform var(--nk-t-fast) var(--nk-ease);
 }
 :root .nk-mutebtn > .nk-icon { width: 18px; height: 18px; }
-:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-mutebtn:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-mutebtn:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-mutebtn[aria-pressed="true"] { color: var(--nk-ink-3); }
 :root .nk-mutebtn:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
@@ -1327,8 +1336,7 @@ body.nk-standalone-page,
   background: var(--nk-surface-solid); color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font); letter-spacing: var(--nk-track);
   resize: none; field-sizing: content; overflow-y: auto;
-  outline: 0; box-shadow: none;
-  scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent;
+  outline: 0; box-shadow: none;   /* 滚动条的样子在「滚动条」那一节（.nk-scrollbar 的名单里有它） */
   transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 :root textarea.nk-textarea::placeholder { color: var(--nk-ink-3); opacity: 1; }
@@ -1360,8 +1368,8 @@ body.nk-standalone-page,
   transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
 }
 .nk-disclosure[data-open="true"] > .nk-disclosure__head > .nk-disclosure__arrow { transform: rotate(180deg); }
-:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-primary-ink); }
-:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-primary-ink); opacity: 1; }
+:root .nk-disclosure__head:hover > .nk-disclosure__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+:root .nk-disclosure__head:hover > .nk-disclosure__arrow { color: var(--nk-hover-ink, var(--nk-primary-ink)); opacity: 1; }
 :root .nk-disclosure__head:active { background: var(--nk-primary-soft); }
 :root .nk-disclosure__head:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
 .nk-disclosure__body[hidden] { display: none; }
@@ -1410,7 +1418,7 @@ body.nk-standalone-page,
   content: ""; width: 12px; height: 12px; background: currentColor;
   -webkit-mask: var(--nk-x-mask) center / contain no-repeat; mask: var(--nk-x-mask) center / contain no-repeat;
 }
-:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-primary-ink); }
+:root .nk-keyrec > .nk-keyrec__clear:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 :root .nk-keyrec > .nk-keyrec__clear:active { transform: scale(var(--nk-press-sm)); }
 :root .nk-keyrec > .nk-keyrec__clear:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 1px; }
 /* 键位框、输入框标成有误时，旁边那句说明换成「错在哪」：用警示色。加在说明那个元素上 */
@@ -2262,6 +2270,39 @@ body:is(.nk-standalone-page, .nk-dialogs) .modal-btn-primary.is-just-lit {
    门禁：docs/design/ui-overhaul/tools/scroll-flash.cjs 逐帧查每个弹层打开的过程。 */
 .nk-scroll-settle { animation: nk-scroll-settle var(--nk-scroll-settle, 600ms) linear; }
 @keyframes nk-scroll-settle { from, to { overflow: hidden; } }
+
+/* 滚动条：会滚动的容器加 .nk-scrollbar（样式库自己的下拉菜单、多行输入框已经写在下面的名单里）。
+   样子：细的圆头胶囊滑块，四边离开 3px；槽是透明的；没有上下箭头；滑块平时是主题的线条色、偏淡，鼠标移到滑块上和拖动时亮一档。
+   占的宽度是 10px，和以前 scrollbar-width: thin 画出来的一样宽，日夜一样，带 scrollbar-gutter: stable 的容器内容区宽度不变。
+   圆头和留白只能用 ::-webkit-scrollbar 画（桌面壳和 Chrome 都是 Chromium）。可元素上只要有标准的 scrollbar-width / scrollbar-color，
+   新内核就不理 ::-webkit-scrollbar：夜间的 dark-mode.css 给所有元素都设了标准的 scrollbar-color（带 !important），
+   以前日夜差过 9px 宽就是这个原因。所以在认 ::-webkit-scrollbar 的内核里把这两个标准属性复位成 auto（写在后面、同样的权重压过去），
+   不认的内核（Firefox）照旧用标准属性画细滚动条兜底。
+   dark-mode.css 还给夜间所有的 ::-webkit-scrollbar 定了 8px 宽、灰色的槽（都带 !important），下面每一条也带 !important，靠更高的权重压过去。
+   选择器用 html 开头、不用 :root：Chromium 里带 :root 的 ::-webkit-scrollbar-thumb:hover 匹配不上，鼠标移上去不变色。 */
+html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) {
+  scrollbar-width: thin !important;
+  scrollbar-color: color-mix(in srgb, var(--nk-line-strong) 55%, transparent) transparent !important;
+}
+@supports selector(::-webkit-scrollbar) {
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) { scrollbar-width: auto !important; scrollbar-color: auto !important; }
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar { width: 10px !important; height: 10px !important; background: transparent !important; }
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-track,
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-corner { background: transparent !important; border-radius: 0 !important; }
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-button { display: none !important; width: 0 !important; height: 0 !important; }
+  /* 透明的边框就是留白：边框也算滑块，点、拖的范围还是整条 10px */
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb {
+    min-height: 28px; min-width: 28px;
+    border: 3px solid transparent !important; border-radius: 999px !important;
+    background: color-mix(in srgb, var(--nk-line-strong) 55%, transparent) padding-box !important;
+  }
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:hover,
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:active {
+    /* 写完整的 background 带 padding-box：夜间 dark-mode.css 的滑块悬停规则权重比上面那条高，它的 background 简写会把裁剪复位，
+       只改颜色的话悬停时滑块会铺满 10px、留白没了 */
+    background: var(--nk-line-strong) padding-box !important;
+  }
+}
 
 /* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。
    用 NekoUI.attachScrollHint(可滚动的元素) 挂上；渐隐的底色用 --nk-scrollhint-bg 指定（默认是面板底色）。
