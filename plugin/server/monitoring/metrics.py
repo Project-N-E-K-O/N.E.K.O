@@ -142,8 +142,10 @@ class MetricsCollector:
         # it moves, so an ordinary append does not discard an in-flight snapshot.
         self._liveness_version = 0
 
-        # Reuse psutil.Process per plugin_id or shared PID key, storing (pid, Process),
+        # Reuse psutil.Process per plugin_id, storing (pid, Process),
         # so cpu_percent(interval=None) computes a nonblocking delta from the previous sample.
+        # Co-located tenants sharing a worker PID share the underlying Process instance
+        # and reuse a single per-tick OS sample via _round_pid_samples.
         self._ps_processes: dict[str, tuple[int, object]] = {}
         # Per-tick PID sample cache so multiple plugins sharing one worker PID
         # sample psutil once per tick (preventing back-to-back cpu_percent()
@@ -277,21 +279,13 @@ class MetricsCollector:
         plugin_hosts: dict[str, object],
         ps_processes: dict[str, tuple[int, object]] | None = None,
     ) -> None:
-        """Discard cached psutil.Process entries for plugins/PIDs absent from plugin_hosts."""
+        """Discard cached psutil.Process entries for plugins absent from plugin_hosts."""
         cache = self._ps_processes if ps_processes is None else ps_processes
-        active_pid_keys: set[str] = set()
-        for host in plugin_hosts.values():
-            proc = getattr(host, "process", None)
-            pid = getattr(proc, "pid", None) if proc is not None else None
-            if isinstance(pid, int) and not isinstance(pid, bool):
-                active_pid_keys.add(f"pid:{pid}")
         with self._lock:
-            for stale_key in [
-                cached_key
-                for cached_key in cache
-                if cached_key not in plugin_hosts and cached_key not in active_pid_keys
+            for stale_id in [
+                cached_id for cached_id in cache if cached_id not in plugin_hosts
             ]:
-                del cache[stale_key]
+                del cache[stale_id]
 
     def _drop_ps_process(self, plugin_id: str, ps_processes: dict[str, tuple[int, object]]) -> None:
         with self._lock:
@@ -299,24 +293,26 @@ class MetricsCollector:
 
     def _drop_pid_ps_process(self, pid: int, ps_processes: dict[str, tuple[int, object]]) -> None:
         with self._lock:
-            ps_processes.pop(f"pid:{pid}", None)
+            for cached_id in [
+                cid for cid, entry in ps_processes.items() if entry[0] == pid
+            ]:
+                del ps_processes[cached_id]
 
     def _get_ps_process(
         self, plugin_id: str, pid: int, ps_processes: dict[str, tuple[int, object]]
     ) -> object:
-        """Get or create/cache psutil.Process keyed by PID so shared workers share one CPU baseline."""
-        pid_key = f"pid:{pid}"
+        """Get or create/cache psutil.Process per plugin_id, sharing handles across co-located PIDs."""
         with self._lock:
-            cached = ps_processes.get(pid_key)
+            cached = ps_processes.get(plugin_id)
             if cached is not None and cached[0] == pid:
                 return cached[1]
-            legacy = ps_processes.get(plugin_id)
-            if legacy is not None and legacy[0] == pid:
-                ps_processes[pid_key] = legacy
-                return legacy[1]
+            for entry in ps_processes.values():
+                if entry[0] == pid:
+                    ps_processes[plugin_id] = entry
+                    return entry[1]
         ps_process = psutil.Process(pid)
         with self._lock:
-            ps_processes[pid_key] = (pid, ps_process)
+            ps_processes[plugin_id] = (pid, ps_process)
         return ps_process
 
     def _sample_process_sync(
@@ -328,7 +324,18 @@ class MetricsCollector:
         """Read OS metrics for ``pid`` once per tick and reuse across co-located tenants."""
         round_samples = self._round_pid_samples
         if round_samples is not None and pid in round_samples:
-            return round_samples[pid]
+            sample = round_samples[pid]
+            if sample is not None:
+                with self._lock:
+                    existing = cache.get(plugin_id)
+                    if existing is None or existing[0] != pid:
+                        for entry in cache.values():
+                            if entry[0] == pid:
+                                cache[plugin_id] = entry
+                                break
+            else:
+                self._drop_ps_process(plugin_id, cache)
+            return sample
 
         try:
             ps_process = self._get_ps_process(plugin_id, pid, cache)
