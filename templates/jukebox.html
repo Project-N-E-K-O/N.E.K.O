@@ -1,46 +1,23 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta charset="UTF-8">
-    <title>N.E.K.O. Jukebox</title>
+    <title data-i18n="Jukebox.title">N.E.K.O. Jukebox</title>
 
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/common_dialogs.js?v={{ static_asset_version | default('0') }}"></script>
     <link rel="stylesheet" href="/static/libs/APlayer.min.css">
     <script src="/static/libs/APlayer.min.js"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
-    <script src="/static/theme-manager.js"></script>
+    <link rel="stylesheet" id="jukebox-window-css" href="/static/css/jukebox_window.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
 
     <style>
-        html, body {
-            --neko-jukebox-bg: #87CEEB;
-            margin: 0;
-            padding: 0;
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            background: var(--neko-jukebox-bg);
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            user-select: none;
-            -webkit-user-select: none;
-        }
-
-        html[data-theme="dark"],
-        html[data-theme="dark"] body {
-            --neko-jukebox-bg: #101722;
-            color-scheme: dark;
-        }
-
-        html.neko-jukebox-standalone-host,
-        html.neko-jukebox-standalone-host body,
-        html[data-theme="dark"].neko-jukebox-standalone-host,
-        html[data-theme="dark"].neko-jukebox-standalone-host body.neko-jukebox-standalone-page {
-            background: var(--neko-jukebox-bg) !important;
-        }
-
         .jukebox-wrapper {
             position: fixed !important;
             inset: 0 !important;
@@ -82,6 +59,8 @@
         .jukebox-calibration-section,
         .jukebox-calibration-section *,
         .jukebox-notice,
+        .jukebox-notice-disclosure,
+        .jukebox-notice-disclosure *,
         .sam-panel,
         .sam-panel *,
         .jukebox-resize-handle {
@@ -128,68 +107,16 @@
             transition: none !important;
             transform: none !important;
         }
-
-        .jukebox-loading-overlay {
-            position: fixed;
-            inset: 0;
-            z-index: 10;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 14px;
-            color: rgba(28, 48, 68, 0.94);
-            background: var(--neko-jukebox-bg);
-            opacity: 1;
-            transition: opacity 180ms ease;
-            pointer-events: none;
-        }
-
-        .jukebox-loading-overlay.hidden {
-            opacity: 0;
-        }
-
-        .jukebox-loading-spinner {
-            width: 28px;
-            height: 28px;
-            border-radius: 50%;
-            border: 3px solid rgba(53, 169, 201, 0.22);
-            border-top-color: #35a9c9;
-            animation: jukebox-loading-spin 800ms linear infinite;
-        }
-
-        .jukebox-loading-text {
-            max-width: min(320px, calc(100vw - 48px));
-            font-size: 15px;
-            line-height: 1.4;
-            text-align: center;
-        }
-
-        .jukebox-loading-overlay.error .jukebox-loading-spinner {
-            display: none;
-        }
-
-        .jukebox-loading-overlay.error .jukebox-loading-text {
-            color: #8f2230;
-        }
-
-        html[data-theme="dark"] .jukebox-loading-overlay {
-            color: rgba(230, 237, 243, 0.94);
-        }
-
-        @keyframes jukebox-loading-spin {
-            to { transform: rotate(360deg); }
-        }
     </style>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body class="nk nk-dialogs nk-jukebox-window">
     <div id="jukebox-loading-overlay" class="jukebox-loading-overlay" role="status" aria-live="polite">
         <div class="jukebox-loading-spinner" aria-hidden="true"></div>
         <div id="jukebox-loading-text" class="jukebox-loading-text">正在初始化点歌台...</div>
     </div>
     <script>
-        // Applied before JS mount so dark-mode global styles cannot flash a black standalone background.
+        // Applied before JS mount so standalone window starts on theme sky glass with zero flash.
         document.documentElement.classList.add('neko-jukebox-standalone-host');
         window.__NEKO_JUKEBOX_STANDALONE__ = true;
         window.__NEKO_JUKEBOX_MIN_BOUNDS__ = { width: 560, height: 480 };
@@ -286,6 +213,324 @@
             }, 220);
         }
 
+        function _promoteJukeboxWindowCss() {
+            var cssLink = document.getElementById('jukebox-window-css');
+            var themeLink = document.getElementById('neko-theme-package');
+            var injectedStyle = document.getElementById('jukebox-styles');
+            if (themeLink && themeLink.parentNode === document.head) {
+                if (injectedStyle && injectedStyle.parentNode === document.head) {
+                    document.head.insertBefore(injectedStyle, themeLink);
+                }
+                if (cssLink && cssLink.parentNode === document.head) {
+                    document.head.insertBefore(cssLink, themeLink);
+                }
+            } else if (cssLink && cssLink.parentNode === document.head) {
+                document.head.appendChild(cssLink);
+            }
+        }
+
+        function _enhanceStellarJukeboxWindow() {
+            _promoteJukeboxWindowCss();
+            var container = document.querySelector('.jukebox-container');
+            if (!container || container.dataset.stellarEnhanced === 'true') return;
+            container.dataset.stellarEnhanced = 'true';
+
+            var header = container.querySelector('.jukebox-header');
+            if (header) {
+                header.classList.add('nk-titlebar');
+            }
+
+            var settingsBtn = container.querySelector('.jukebox-settings');
+            if (settingsBtn) {
+                settingsBtn.classList.add('nk-btn', 'nk-btn--ghost', 'nk-btn--sm');
+                var settingsIcon = settingsBtn.querySelector('.jukebox-settings-icon');
+                if (settingsIcon) {
+                    settingsIcon.innerHTML =
+                        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+                        '<path d="M4 6h16M4 12h10M4 18h14"/><circle cx="17" cy="12" r="2.2"/></svg>';
+                }
+            }
+
+            var minBtn = container.querySelector('.jukebox-minimize');
+            if (minBtn) {
+                minBtn.innerHTML =
+                    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
+                    '<path d="M6 12h12"/></svg>';
+            }
+
+            var closeBtn = container.querySelector('.jukebox-close');
+            if (closeBtn) {
+                closeBtn.innerHTML =
+                    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">' +
+                    '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>';
+            }
+
+            function syncNoticePreview() {
+                var previewEl = container.querySelector('.jukebox-notice-preview');
+                if (!previewEl) return;
+                var noticeItems = container.querySelectorAll('.jukebox-notice .jukebox-notice-item');
+                var firstItem = noticeItems[0] || null;
+                var rawText = firstItem ? firstItem.textContent : '';
+                if (typeof window.t === 'function') {
+                    var localizedDance = window.t('Jukebox.noticeDance', '');
+                    if (localizedDance && localizedDance !== 'Jukebox.noticeDance') {
+                        rawText = localizedDance;
+                        if (firstItem) firstItem.textContent = localizedDance;
+                    }
+                    if (noticeItems[1]) {
+                        var localizedMusic = window.t('Jukebox.noticeMusic', '');
+                        if (localizedMusic && localizedMusic !== 'Jukebox.noticeMusic') {
+                            noticeItems[1].textContent = localizedMusic;
+                        }
+                    }
+                }
+                var previewText = String(rawText || '').trim().replace(/^[^\p{L}\p{N}]+/u, '').trim();
+                previewEl.textContent = previewText || (typeof window.t === 'function' ? window.t('Jukebox.ready', '准备就绪') : '准备就绪');
+            }
+
+            // Anti-flat: fold multi-line notice block behind a compact default-closed <details> strip.
+            var notice = container.querySelector('.jukebox-notice');
+            if (notice && notice.parentNode && !notice.closest('.jukebox-notice-disclosure')) {
+                var details = document.createElement('details');
+                details.className = 'jukebox-notice-disclosure';
+                var summary = document.createElement('summary');
+                summary.className = 'jukebox-notice-summary';
+                var dot = document.createElement('span');
+                dot.className = 'jukebox-notice-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                var preview = document.createElement('span');
+                preview.className = 'jukebox-notice-preview';
+                summary.appendChild(dot);
+                summary.appendChild(preview);
+                notice.parentNode.insertBefore(details, notice);
+                details.appendChild(summary);
+                details.appendChild(notice);
+                syncNoticePreview();
+            }
+
+            // Upgrade playlist card header: move sort-lock out of the sequence column into a clear labeled toolbar control.
+            var contentEl = container.querySelector('.jukebox-content');
+            var tableEl = contentEl && contentEl.querySelector('.jukebox-table');
+            var sortLockBtn = container.querySelector('.jukebox-sort-lock-btn');
+            var listCountEl = null;
+            if (contentEl && tableEl && !contentEl.querySelector('.jukebox-list-toolbar')) {
+                var toolbar = document.createElement('div');
+                toolbar.className = 'jukebox-list-toolbar';
+
+                var titleGroup = document.createElement('div');
+                titleGroup.className = 'jukebox-list-toolbar-title';
+                var labelEl = document.createElement('span');
+                labelEl.className = 'jukebox-list-toolbar-label';
+                labelEl.setAttribute('data-i18n', 'Jukebox.songs');
+                labelEl.textContent = typeof window.t === 'function' ? window.t('Jukebox.songs', '歌曲') : '歌曲';
+                listCountEl = document.createElement('span');
+                listCountEl.className = 'jukebox-list-toolbar-count';
+                listCountEl.id = 'jukebox-list-count';
+                listCountEl.textContent = '0';
+                titleGroup.appendChild(labelEl);
+                titleGroup.appendChild(listCountEl);
+                toolbar.appendChild(titleGroup);
+
+                if (sortLockBtn) {
+                    toolbar.appendChild(sortLockBtn);
+                }
+
+                var scrollWrap = document.createElement('div');
+                scrollWrap.className = 'jukebox-table-scroll';
+                contentEl.insertBefore(toolbar, tableEl);
+                contentEl.insertBefore(scrollWrap, tableEl);
+                scrollWrap.appendChild(tableEl);
+            } else {
+                listCountEl = container.querySelector('#jukebox-list-count');
+            }
+
+            function syncSortLockButton() {
+                var btn = container.querySelector('.jukebox-sort-lock-btn');
+                if (!btn) return;
+                var unlocked = Boolean(window.Jukebox && typeof window.Jukebox.isSongSortUnlocked === 'function' && window.Jukebox.isSongSortUnlocked());
+                var labelText = (window.Jukebox && typeof window.Jukebox.getSongSortLockLabel === 'function')
+                    ? window.Jukebox.getSongSortLockLabel()
+                    : (unlocked ? '锁定歌曲排序' : '解锁歌曲排序');
+                var tooltipText = (window.Jukebox && typeof window.Jukebox.getSongSortLockTooltip === 'function')
+                    ? window.Jukebox.getSongSortLockTooltip()
+                    : labelText;
+                var iconSvg = unlocked
+                    ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>'
+                    : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6v12M8 6l-3 3M8 6l3 3M16 18V6M16 18l-3-3M16 18l3-3"/></svg>';
+                btn.innerHTML = iconSvg;
+                btn.setAttribute('aria-label', labelText);
+                btn.removeAttribute('title');
+                btn.dataset.tooltip = tooltipText;
+                if (window.Jukebox && typeof window.Jukebox.refreshTooltip === 'function') {
+                    window.Jukebox.refreshTooltip(btn);
+                }
+            }
+
+            // Add a compact Now Playing strip inside the bottom dock matching in-page music_ui DNA.
+            var controlsRow = container.querySelector('.jukebox-controls-row');
+            var nowTitleEl = null;
+            var nowArtistEl = null;
+            if (controlsRow && !controlsRow.querySelector('.jukebox-now-strip')) {
+                var strip = document.createElement('div');
+                strip.className = 'jukebox-now-strip';
+                strip.innerHTML =
+                    '<div class="jukebox-now-cover" aria-hidden="true">' +
+                        '<span class="jukebox-now-eq">' +
+                            '<span class="jukebox-now-eq-bar"></span>' +
+                            '<span class="jukebox-now-eq-bar"></span>' +
+                            '<span class="jukebox-now-eq-bar"></span>' +
+                        '</span>' +
+                    '</div>' +
+                    '<div class="jukebox-now-copy">' +
+                        '<div class="jukebox-now-title" id="jukebox-now-title"></div>' +
+                        '<div class="jukebox-now-artist" id="jukebox-now-artist"></div>' +
+                    '</div>';
+                controlsRow.insertBefore(strip, controlsRow.firstChild);
+                nowTitleEl = strip.querySelector('#jukebox-now-title');
+                nowArtistEl = strip.querySelector('#jukebox-now-artist');
+            }
+
+            function syncProgressFill() {
+                var slider = document.getElementById('jukebox-progress-slider');
+                if (!slider) return;
+                var max = parseFloat(slider.max) || 100;
+                var val = parseFloat(slider.value) || 0;
+                var pct = max > 0 ? Math.max(0, Math.min(100, (val / max) * 100)) : 0;
+                slider.style.setProperty('--jb-progress', pct.toFixed(2) + '%');
+            }
+
+            function syncVolumeFill() {
+                var slider = document.getElementById('jukebox-volume-slider');
+                var track = container.querySelector('.jukebox-volume-track');
+                if (!slider || !track) return;
+                var val = parseFloat(slider.value);
+                var pct = Number.isFinite(val) ? Math.max(0, Math.min(100, val * 100)) : 100;
+                track.style.setProperty('--jb-volume', pct.toFixed(1) + '%');
+            }
+
+            function syncNowPlaying() {
+                var state = window.Jukebox && window.Jukebox.State;
+                var song = state && state.currentSong;
+                var playing = Boolean(state && state.isPlaying && !state.isPaused);
+                if (controlsRow) {
+                    controlsRow.classList.toggle('is-playing', playing);
+                }
+                if (nowTitleEl) {
+                    nowTitleEl.textContent = song && song.name
+                        ? song.name
+                        : (typeof window.t === 'function' ? window.t('Jukebox.ready', '准备就绪') : '准备就绪');
+                }
+                if (nowArtistEl) {
+                    var count = state && Array.isArray(state.songs) ? state.songs.length : 0;
+                    var countUnit = count === 1
+                        ? (typeof window.t === 'function' ? window.t('Jukebox.song', '歌曲') : '歌曲')
+                        : (typeof window.t === 'function' ? window.t('Jukebox.songs', '歌曲') : '歌曲');
+                    nowArtistEl.textContent = song
+                        ? (song.artist || (typeof window.t === 'function' ? window.t('Jukebox.unknown', '未知') : '未知'))
+                        : (count > 0 ? count + ' ' + countUnit : '');
+                }
+                if (listCountEl) {
+                    var listCount = state && Array.isArray(state.songs) ? state.songs.length : 0;
+                    listCountEl.textContent = String(listCount);
+                }
+                var toolbarLabelEl = container.querySelector('.jukebox-list-toolbar-label');
+                if (toolbarLabelEl && typeof window.t === 'function') {
+                    toolbarLabelEl.textContent = window.t('Jukebox.songs', '歌曲');
+                }
+                syncNoticePreview();
+                syncProgressFill();
+                syncVolumeFill();
+                syncSortLockButton();
+            }
+
+            function clearStatusError() {
+                var statusEl = document.getElementById('jukebox-status-text');
+                if (statusEl) {
+                    statusEl.classList.remove('is-error');
+                    statusEl.style.color = '';
+                }
+            }
+
+            var progressSlider = document.getElementById('jukebox-progress-slider');
+            if (progressSlider) {
+                progressSlider.addEventListener('input', syncProgressFill);
+                progressSlider.addEventListener('change', syncProgressFill);
+            }
+            var volumeSlider = document.getElementById('jukebox-volume-slider');
+            if (volumeSlider) {
+                volumeSlider.addEventListener('input', syncVolumeFill);
+                volumeSlider.addEventListener('change', syncVolumeFill);
+            }
+
+            if (window.Jukebox && !window.Jukebox._stellarHooked) {
+                window.Jukebox._stellarHooked = true;
+                ['updatePlayingStatus', 'updatePausedStatus', 'updateStoppedStatus'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        clearStatusError();
+                        syncNowPlaying();
+                        return res;
+                    };
+                });
+                ['renderList', 'updateSongSortLockControls'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        syncNowPlaying();
+                        return res;
+                    };
+                });
+                ['_updateProgressDisplay', '_updateProgressDisplayFromSlider'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        syncProgressFill();
+                        return res;
+                    };
+                });
+                ['initVolumeSlider', 'toggleMute', 'updateVolumeDisplay', 'updateSpeakerIcon'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        syncVolumeFill();
+                        return res;
+                    };
+                });
+                if (typeof window.Jukebox.refreshLocale === 'function') {
+                    var origRefreshLocale = window.Jukebox.refreshLocale;
+                    window.Jukebox.refreshLocale = function() {
+                        var res = origRefreshLocale.apply(this, arguments);
+                        syncNoticePreview();
+                        syncNowPlaying();
+                        return res;
+                    };
+                }
+                if (typeof window.Jukebox.showError === 'function') {
+                    var origErr = window.Jukebox.showError;
+                    window.Jukebox.showError = function() {
+                        var res = origErr.apply(this, arguments);
+                        var statusEl = document.getElementById('jukebox-status-text');
+                        if (statusEl) {
+                            statusEl.style.color = '';
+                            statusEl.classList.add('is-error');
+                        }
+                        return res;
+                    };
+                }
+                if (window.i18n && typeof window.i18n.on === 'function') {
+                    window.i18n.on('languageChanged', syncNowPlaying);
+                }
+                window.addEventListener('localechange', syncNowPlaying);
+            }
+
+            syncNowPlaying();
+        }
+
         async function _initJukebox() {
             if (!window.Jukebox) return;
 
@@ -340,6 +585,7 @@
                 window.Jukebox_togglePause = window.Jukebox.togglePause;
 
                 window.Jukebox.open();
+                _enhanceStellarJukeboxWindow();
 
                 if (window.NekoJukeboxStandalonePage) {
                     window.NekoJukeboxStandalonePage.mount();
