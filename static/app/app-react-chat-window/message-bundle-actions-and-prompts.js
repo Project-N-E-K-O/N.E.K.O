@@ -356,6 +356,7 @@
         }
     }
 
+    // 返回值交回 React：false（或兑现为 false 的 Promise）表示没发出去，紧凑条据此不再等她回复
     I.handleComposerSubmit = function handleComposerSubmit(payload) {
         if (
             I.state.homeTutorialInteractionLocked
@@ -363,7 +364,7 @@
             || I.isHomeTutorialInteractionLocked()
             || I.getEffectiveComposerHidden()
         ) {
-            return;
+            return false;
         }
         var requestId = payload && typeof payload.requestId === 'string' && payload.requestId
             ? payload.requestId
@@ -414,10 +415,13 @@
 
         // 串门接管了输入框（visit-chat.js）：按阶段先拦、带收件人发出；被拦下时文字留在输入框
         if (typeof I.isVisitChatActive === 'function' && I.isVisitChatActive()) {
-            if (typeof I.submitVisitChatText === 'function' && I.submitVisitChatText(detail)) {
+            // 过了阶段检查返回的是「真正发没发出去」的 Promise<boolean>，原样交回 React
+            var visitResult = typeof I.submitVisitChatText === 'function' ? I.submitVisitChatText(detail) : false;
+            if (visitResult) {
                 requestAutoCollapseAfterAcceptedEnter(detail);
+                return visitResult;
             }
-            return;
+            return false;
         }
 
         if (I.state.choicePrompt && I.state.choicePrompt.source === 'new_user_icebreaker') {
@@ -448,14 +452,16 @@
             return;
         }
 
+        var submitResult;
         if (typeof I.state.onComposerSubmit === 'function') {
             try {
-                I.state.onComposerSubmit(detail);
+                submitResult = I.state.onComposerSubmit(detail);
             } catch (error) {
                 console.error('[ReactChatWindow] onComposerSubmit failed:', error);
+                submitResult = false;
             }
         } else if (window.appButtons && typeof window.appButtons.sendTextPayload === 'function') {
-            window.appButtons.sendTextPayload(detail.text, {
+            submitResult = window.appButtons.sendTextPayload(detail.text, {
                 source: 'react-chat-window',
                 requestId: detail.requestId,
                 submitMethod: detail.submitMethod
@@ -472,6 +478,7 @@
         }
 
         I.dispatchHostEvent('submit', detail);
+        return submitResult;
     }
 
     I.prepareCompactHistoryDropSubmit = function prepareCompactHistoryDropSubmit(payload) {
@@ -1327,11 +1334,12 @@
         I.setGalgameModeEnabled(!I.state.galgameModeEnabled);
     }
 
+    // 和 handleComposerSubmit 一样把发送结果交回 React（false 或兑现为 false 的 Promise 表示没发出去）
     I.handleGalgameOptionSelect = function handleGalgameOptionSelect(option) {
-        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return;
-        if (!option || typeof option.text !== 'string') return;
+        if (I.isHomeTutorialInteractionLocked() || I.getEffectiveComposerHidden()) return false;
+        if (!option || typeof option.text !== 'string') return false;
         var text = option.text.trim();
-        if (!text) return;
+        if (!text) return false;
         // Clear options immediately so the panel doesn't keep stale entries while
         // the next turn streams in.
         I.state.galgameOptions = [];
@@ -1345,8 +1353,9 @@
             source: 'galgame-option',
             label: option.label
         };
-        I.handleComposerSubmit(detail);
+        var submitResult = I.handleComposerSubmit(detail);
         I.dispatchHostEvent('galgame-option-select', detail);
+        return submitResult;
     }
 
     // ---- 通用 ChoicePrompt：mini-game invite / new-user icebreaker ----
@@ -2320,6 +2329,8 @@
         I.renderWindow();
     }
 
+    // 轮盘已换成聊天条里的工具抽屉（七个工具一直全部摆着，不能转）。这两个接口名字留给旧调用方：
+    // 聊天窗收到「转几格」当「打开抽屉」，「转到第几个」（引导结束时恢复轮盘位置用）不做事；新代码直接用 setCompactToolFanOpen。
     I.rotateCompactToolWheel = function rotateCompactToolWheel(direction, stepCount, options) {
         var normalizedDirection = direction === -1 ? -1 : 1;
         var normalizedStepCount = Number.isFinite(stepCount)

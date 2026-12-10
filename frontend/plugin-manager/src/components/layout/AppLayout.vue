@@ -316,15 +316,15 @@ onBeforeUnmount(() => {
 .app-root--focused::before { display: none; }
 .app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
-.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 18px; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
-.titlebar-left { display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 12px; color: var(--nk-ink-sky); }
-.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { max-width: calc(var(--sidebar-width) - 28px); }
-.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: calc(var(--sidebar-collapsed-width) - 18px); justify-content: center; margin-right: 0; }
+.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
+.titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
+.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
+.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
-.app-root--focused .titlebar-left { color: var(--nk-ink); }
+.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
 .app-root--focused .titlebar-star { color: var(--nk-icon); }
-.titlebar-star { width: 15px; height: 15px; flex-shrink: 0; }
-.titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) var(--nk-fs-md) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
+.titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 6px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
 .titlebar-controls::before { content: ""; position: absolute; left: 0; top: 50%; width: 1px; height: 14px; transform: translateY(-50%); background: var(--nk-line); }
@@ -353,12 +353,12 @@ onBeforeUnmount(() => {
 
 @media (max-width: 640px) {
   .app-sidebar { width: var(--sidebar-collapsed-width); }
-  .app-root:not(.app-root--focused) .titlebar-left { width: calc(var(--sidebar-collapsed-width) - 18px); justify-content: center; margin-right: 0; }
+  .app-root:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
   .app-root:not(.app-root--focused) .titlebar-text { display: none; }
   .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
-  .app-sidebar, .titlebar-pin-icon { transition: none; }
+  .app-sidebar, .titlebar-left, .titlebar-pin-icon { transition: none; }
 }
 </style>

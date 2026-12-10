@@ -51,11 +51,6 @@ export function joinIdle(amount: number, unit: IdleUnit): number {
   return amount * UNIT_SECONDS[unit]
 }
 
-// Stand-ins until there is art for each kind of familiar: one face per avatar key.
-export const FAMILIAR_FACES: Record<string, string> = {
-  boss: '😼', worker: '🐱', scout: '🙀', inspector: '😾', planner: '😺', general: '🐈', messenger: '😽', shadow: '🐈‍⬛',
-}
-
 /** Return a number of tokens in a few characters: `950`, `12k`, `1.3M`. */
 export function formatTokens(tokens: number | null | undefined): string {
   if (tokens === null || tokens === undefined || !Number.isFinite(tokens)) return ''

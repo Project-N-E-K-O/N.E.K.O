@@ -45,7 +45,7 @@
             class="workbench-header"
             :class="{ 'workbench-header--compact': headerActionsCompact }"
           >
-            <!-- 左：获取新插件作为本页唯一点亮主按钮，旁配检查更新与账号入口；右：多选、导入（次按钮）与更多菜单。 -->
+            <!-- 左：获取新插件作为本页唯一点亮主按钮，旁配检查更新与账号入口；右：仅多选（次按钮）与更多菜单（含导入）。 -->
             <div ref="headerMarketRef" class="workbench-header__market" data-motion-group>
               <el-button
                 v-if="marketUrl"
@@ -165,7 +165,7 @@
               </el-button>
             </div>
 
-            <!-- 右侧收口：多选、导入（次按钮）与更多下拉（插件打包 / 镜像源 / 视图选项 / 刷新 / 全部重载）。 -->
+            <!-- 右侧收口：仅保留多选（次按钮）与更多下拉（导入 / 插件打包 / 镜像源 / 视图选项 / 刷新 / 全部重载）。 -->
             <div ref="headerActionsRef" class="header-actions" data-testid="plugin-list-header-actions" data-motion-group>
               <el-button
                 data-motion="resize"
@@ -177,19 +177,23 @@
                 data-yui-guide-id="plugin-list-multi-select"
                 @click="toggleMultiSelectMode"
               >
-                <el-icon><Finished /></el-icon>
+                <el-icon class="multi-select-trigger__icon">
+                  <svg
+                    class="multi-select-icon"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.35"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="1.75" y="1.75" width="9.5" height="9.5" rx="2" />
+                    <path d="M4.3 6.65L5.85 8.15L8.8 5.05" />
+                    <path d="M14.25 5.25V12.25a2 2 0 0 1-2 2H5.25" />
+                  </svg>
+                </el-icon>
                 <span class="motion-label" data-motion-label>{{ $t('plugins.multiSelect') }}</span>
-              </el-button>
-              <el-button
-                data-motion="resize"
-                :disabled="importing"
-                :aria-label="headerActionsCompact ? (importing ? $t('plugins.importing') : $t('plugins.import')) : undefined"
-                :title="headerActionsCompact ? $t('plugins.import') : undefined"
-                data-yui-guide-id="plugin-list-import"
-                @click="importDialogVisible = true"
-              >
-                <el-icon><Upload /></el-icon>
-                <span class="motion-label" data-motion-label>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
               </el-button>
               <el-dropdown trigger="click" :persistent="false" @command="handleMoreAction">
                 <el-button
@@ -209,12 +213,23 @@
                   <!-- 视觉上是勾选项；menuitem 不能带 aria-checked，读屏用 aria-label 读出将要执行的动作。 -->
                   <el-dropdown-menu class="header-more-menu">
                     <el-dropdown-item
+                      command="import"
+                      :disabled="importing"
+                      :aria-label="importing ? $t('plugins.importing') : $t('plugins.import')"
+                      data-yui-guide-id="plugin-list-import"
+                    >
+                      <span class="header-more-menu__row">
+                        <el-icon class="header-more-menu__icon"><FolderAdd /></el-icon>
+                        <span>{{ importing ? $t('plugins.importing') : $t('plugins.import') }}</span>
+                      </span>
+                    </el-dropdown-item>
+                    <el-dropdown-item
                       command="package"
                       :aria-label="drawers.package.visible ? $t('plugins.closePackageManager') : $t('plugins.openPackageManager')"
                       data-yui-guide-id="plugin-list-package-panel-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.package.visible }">
-                        <el-icon class="header-more-menu__icon"><Box /></el-icon>
+                        <el-icon class="header-more-menu__icon"><TakeawayBox /></el-icon>
                         <span>{{ $t('plugins.openPackageManager') }}</span>
                         <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.package.visible }"><Check /></el-icon>
                       </span>
@@ -225,7 +240,7 @@
                       data-yui-guide-id="plugin-list-mirror-source-toggle"
                     >
                       <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': drawers.mirror.visible }">
-                        <el-icon class="header-more-menu__icon"><Connection /></el-icon>
+                        <el-icon class="header-more-menu__icon"><Guide /></el-icon>
                         <span>{{ $t('plugins.openMirrorSource') }}</span>
                         <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': drawers.mirror.visible }"><Check /></el-icon>
                       </span>
@@ -236,9 +251,10 @@
                       :aria-label="showMetrics ? $t('plugins.hideMetrics') : $t('plugins.showMetrics')"
                       data-yui-guide-id="plugin-list-metrics-toggle"
                     >
-                      <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': showMetrics }">
+                        <el-icon class="header-more-menu__icon"><DataLine /></el-icon>
                         <span>{{ $t('plugins.showMetrics') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': showMetrics }"><Check /></el-icon>
                       </span>
                     </el-dropdown-item>
                     <el-dropdown-item
@@ -246,9 +262,10 @@
                       :aria-label="showSourceDetail ? $t('plugins.hideSourceDetail') : $t('plugins.showSourceDetail')"
                       data-yui-guide-id="plugin-list-source-toggle"
                     >
-                      <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__check" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
+                      <span class="header-more-menu__row" :class="{ 'header-more-menu__row--active': showSourceDetail }">
+                        <el-icon class="header-more-menu__icon"><PriceTag /></el-icon>
                         <span>{{ $t('plugins.showSourceDetail') }}</span>
+                        <el-icon class="header-more-menu__check header-more-menu__check--end" :class="{ 'is-checked': showSourceDetail }"><Check /></el-icon>
                       </span>
                     </el-dropdown-item>
                     <el-dropdown-item
@@ -269,7 +286,21 @@
                       :aria-label="$t('plugins.reloadAll')"
                     >
                       <span class="header-more-menu__row">
-                        <el-icon class="header-more-menu__icon"><RefreshRight /></el-icon>
+                        <el-icon class="header-more-menu__icon">
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.35"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+                            <path d="M13.5 2.75v2.6h-2.6" />
+                            <path d="M8.55 5.2L6.65 8.15h2.25L7.45 10.8" />
+                          </svg>
+                        </el-icon>
                         <span>{{ $t('plugins.reloadAll') }}</span>
                       </span>
                     </el-dropdown-item>
@@ -279,6 +310,7 @@
             </div>
 
             <WorkbenchFilterBar
+              inline
               v-model:filter-text="filterText"
               :rule-groups="filterRuleGroups"
               :placeholder="$t('plugins.filterPlaceholder')"
@@ -287,13 +319,15 @@
               :rules-hint="$t('plugins.filterRulesHint')"
               :guide-ids="{ rulesTrigger: 'plugin-list-filter-rules', input: 'plugin-list-filter-input' }"
             >
-              <template #footer>
+              <template #leading>
                 <WorkbenchGroupFilter
                   v-model:selected-ids="selectedTypes"
                   :choices="typeFilterChoices"
                   :counts="groupCounts"
                   guide-id="plugin-list-type-filter"
                 />
+              </template>
+              <template #footer>
                 <WorkbenchLayoutSwitcher
                   data-motion="move"
                   v-model:layout-mode="layoutMode"
@@ -336,7 +370,7 @@
               :key="section.key"
             >
               <PluginGridSection
-                :title="section.title"
+                :title="visibleSectionKeys.length > 1 && visibleSectionKeys[0] !== section.key ? section.title : undefined"
                 :icon="section.icon"
                 :items="section.items"
                 :motion-phase="filterText.trim() ? 'filter' : 'initial'"
@@ -530,7 +564,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { AxiosError } from 'axios'
-import { Refresh, RefreshRight, Box, Connection, Finished, Sort, CircleClose, Close, VideoPlay, VideoPause, Delete, Upload, Download, ShoppingCart, ArrowRight, ArrowLeft, User, Top, MoreFilled, Check } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight, Box, Connection, Finished, Sort, CircleClose, Close, VideoPlay, VideoPause, Delete, Download, ShoppingCart, ArrowRight, ArrowLeft, User, Top, MoreFilled, Check, FolderAdd, TakeawayBox, Guide, DataLine, PriceTag } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStore } from '@/stores/plugin'
 import { useMetricsStore } from '@/stores/metrics'
@@ -775,6 +809,11 @@ const pluginSections = computed(() => [
     variant: 'adapter' as const,
   },
 ])
+
+// 首个可见分组紧贴顶部分组页签下方，不再重复打印同名的分组标题；仅多组并存时为后续分组保留分隔标题。
+const visibleSectionKeys = computed(() =>
+  pluginSections.value.filter((section) => section.items.length > 0).map((section) => section.key),
+)
 
 const typeFilterChoices = computed<GroupChoiceDescriptor[]>(() => [
   { id: 'plugin', label: t('plugins.typePlugin'), icon: Box },
@@ -1202,16 +1241,17 @@ const { compact: headerActionsCompact, relayout: relayoutHeaderLabels } = useCol
     marketAuth.value.authenticated,
     marketAuthDisplayName.value,
     pluginUpdatesStore.checking,
-    importing.value,
   ],
 )
 
 const anyMoreDrawerActive = computed(() => drawers.package.visible || drawers.mirror.visible)
 
-type MoreActionCommand = 'package' | 'mirror' | 'metrics' | 'sourceDetail' | 'refresh' | 'reloadAll'
+type MoreActionCommand = 'import' | 'package' | 'mirror' | 'metrics' | 'sourceDetail' | 'refresh' | 'reloadAll'
 
 function handleMoreAction(command: MoreActionCommand) {
-  if (command === 'package') void toggleDrawer('package')
+  if (command === 'import') {
+    if (!importing.value) importDialogVisible.value = true
+  } else if (command === 'package') void toggleDrawer('package')
   else if (command === 'mirror') void toggleDrawer('mirror')
   else if (command === 'metrics') void toggleMetrics()
   else if (command === 'sourceDetail') void toggleSourceDetail()
@@ -1687,6 +1727,16 @@ onUnmounted(() => {
   max-width: 0;
   opacity: 0;
   margin-left: 0;
+}
+
+.multi-select-trigger__icon {
+  font-size: 15px;
+}
+
+.multi-select-icon {
+  width: 1em;
+  height: 1em;
+  display: block;
 }
 
 .header-more-trigger {

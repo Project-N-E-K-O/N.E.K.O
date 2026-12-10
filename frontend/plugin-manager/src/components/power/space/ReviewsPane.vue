@@ -1,36 +1,33 @@
 <template>
-  <section v-loading="loading" class="panel">
+  <section v-loading="loading" class="reviews-pane nk-card">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <p class="muted">{{ t('power.space.reviews.hint') }}</p>
+    <header class="reviews-pane__head">
+      <p class="reviews-pane__hint">{{ t('power.space.reviews.hint') }}</p>
+    </header>
     <el-empty v-if="!loading && !reviews.length" :description="t('power.space.reviews.empty')" />
-    <table v-else class="rows">
-      <thead>
-        <tr>
-          <th>{{ t('power.space.reviews.task') }}</th>
-          <th v-if="!project">{{ t('power.space.reviews.project') }}</th>
-          <th>{{ t('power.space.reviews.ended') }}</th>
-          <th />
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="review in reviews" :key="review.commission_id" :data-review="review.commission_id">
-          <td class="title">{{ review.title || review.commission_id }}</td>
-          <td v-if="!project" class="muted">{{ review.project }}</td>
-          <td class="muted">{{ review.ended }}</td>
-          <td class="act">
-            <el-button size="small" @click="open(review)">{{ t('power.space.reviews.open') }}</el-button>
-            <el-button size="small" type="danger" plain @click="askRemove(review)">{{ t('power.space.reviews.remove') }}</el-button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <ol v-else class="review-timeline">
+      <li v-for="review in reviews" :key="review.commission_id" :data-review="review.commission_id" class="review-item">
+        <div class="review-item__when">
+          <span class="review-item__dot" aria-hidden="true" />
+          <time class="review-item__time">{{ review.ended }}</time>
+        </div>
+        <div class="review-item__main">
+          <div class="review-item__title">{{ review.title || review.commission_id }}</div>
+          <div v-if="!project && review.project" class="review-item__project">{{ review.project }}</div>
+        </div>
+        <div class="review-item__act">
+          <el-button size="small" type="primary" plain @click="open(review)">{{ t('power.space.reviews.open') }}</el-button>
+          <el-button size="small" type="danger" @click="askRemove(review)">{{ t('power.space.reviews.remove') }}</el-button>
+        </div>
+      </li>
+    </ol>
 
     <el-dialog v-model="reading" :title="shown?.title || shown?.commission_id" width="680px">
       <pre class="plain" data-testid="review-text">{{ text }}</pre>
     </el-dialog>
 
     <el-dialog v-model="removing" :title="t('power.space.reviews.removeTitle')" width="440px">
-      <p>{{ target?.title || target?.commission_id }}</p>
+      <p class="dialog-target">{{ target?.title || target?.commission_id }}</p>
       <p class="muted">{{ t('power.space.reviews.removeText') }}</p>
       <template #footer>
         <el-button text @click="removing = false">{{ t('common.cancel') }}</el-button>
@@ -122,14 +119,159 @@ watch(() => [props.project, props.archiveYear], () => void load(), { immediate: 
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0; }
-.rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
-.rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
-.rows th { border-top: 0; font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); }
-.title { font-weight: 500; overflow-wrap: anywhere; }
-.act { text-align: right; white-space: nowrap; }
-.act .el-button + .el-button { margin-left: 6px; }
-.plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--nk-fs-sm); line-height: 1.6; max-height: 60vh; overflow: auto; }
-.block { margin-bottom: 12px; }
+.reviews-pane {
+  padding: var(--nk-s-5);
+}
+
+.reviews-pane__head {
+  padding-bottom: var(--nk-s-4);
+}
+
+.reviews-pane__hint {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+/* ── Chronological retrospective timeline ── */
+.review-timeline {
+  list-style: none;
+  margin: 0 calc(var(--nk-s-5) * -1);
+  padding: 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.review-item {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--nk-s-3) var(--nk-s-4);
+  padding: var(--nk-s-4) var(--nk-s-5);
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.review-item + .review-item {
+  border-top: 1px dashed var(--nk-line);
+}
+
+.review-item:hover {
+  background: var(--nk-primary-soft);
+}
+
+.review-item__when {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  min-width: 0;
+}
+
+.review-item__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-primary);
+}
+
+.review-item__time {
+  color: var(--nk-ink-3);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.review-item__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.review-item__title {
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.review-item__project {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.review-item__act {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  flex-shrink: 0;
+}
+
+.review-item__act .el-button + .el-button {
+  margin-left: 0;
+}
+
+.dialog-target {
+  margin: 0 0 var(--nk-s-2);
+  font: var(--nk-type-row);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+  margin: 0;
+}
+
+.plain {
+  margin: 0;
+  padding: var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.7;
+  color: var(--nk-ink);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+@media (max-width: 768px) {
+  .reviews-pane {
+    padding: var(--nk-s-4);
+  }
+
+  .review-timeline {
+    margin: 0 calc(var(--nk-s-4) * -1);
+  }
+
+  .review-item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+
+  .review-item__act {
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-item {
+    transition: none;
+  }
+}
 </style>

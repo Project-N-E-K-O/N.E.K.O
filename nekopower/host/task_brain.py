@@ -72,9 +72,11 @@ from nekopower.host.decision import (
     find_duplicate,
     is_capability_question,
     looks_like_a_task,
+
     quote_data,
 )
 from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
+from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
     PluginRunner,
@@ -94,7 +96,6 @@ logger = logging.getLogger(__name__)
 
 _DIRECT_STATUS = {"completed": "done", "blocked": "blocked", "failed": "failed"}
 BIND_TASK_ENTRY = "bind_task"
-
 
 @dataclass(slots=True)
 class Receipt:
@@ -672,8 +673,12 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
+
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
+
+        The user's original words can authorize the task agent to publish a PR.
+        Choosing to publish belongs to the task agent.
 
         ``source`` is ``dispatch`` when she called the tool herself and
         ``promised`` when the sentence is filed for her after she agreed to do
@@ -700,8 +705,9 @@ class TaskBrain:
         lang = prompt_language(lang)
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
-        text = truncate_to_tokens(" ".join(str(text).split()), DISPATCH_TEXT_MAX_TOKENS)
+        raw_dispatch_text = str(text)
         raw_user_text = str(user_text or "")
+        text = truncate_to_tokens(" ".join(raw_dispatch_text.split()), DISPATCH_TEXT_MAX_TOKENS)
         user_text = truncate_to_tokens(raw_user_text.strip(), DISPATCH_USER_TEXT_MAX_TOKENS)
         if not text:
             return Receipt(kind="nothing_active")
@@ -801,11 +807,13 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
+
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
         if generation is None:
             generation = self._dispatch_generation
+
         await self.expire_deferred()
         request = await self._request(text, user_text, lanlan_name, lang)
         if raw_user_text and not request.raw_user_text:
@@ -1001,19 +1009,25 @@ class TaskBrain:
                 also_new_not_dispatched=also_new_failed,
             )
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
-
         async def pr_review_refusal() -> Receipt | None:
-            if (
-                follow_up is not None and follow_up.status not in ("done", "cancelled")
-                and await self._ledger.awaits_project_pr(follow_up.id)
-            ):
+            if follow_up is None or follow_up.status in ("done", "cancelled"):
+                return None
+            awaiting_pr = await self._ledger.awaits_project_pr(follow_up.id)
+
+            if awaiting_pr:
                 return Receipt(kind="no_capability", commissions=[follow_up], reason="pr_under_review", model_calls=calls)
             return None
 
         refusal = await pr_review_refusal()
         if refusal is not None:
             return refusal
-        if triage.kind == "tell" and targets:
+        new_pr_followup = bool(
+            follow_up is not None and follow_up.status == "failed" and not follow_up.pr_auto_allowed
+            and has_github_pr_keyword(request.grounding_user_text)
+        )
+        if new_pr_followup:
+            earlier = follow_up
+        if triage.kind == "tell" and targets and not new_pr_followup:
             # Not when NekoPower was switched off, or everything stopped, while
             # this round was looking (the reading waits for a model): a stop
             # leaves one that is stuck as it is, and passing this on would
@@ -1028,7 +1042,7 @@ class TaskBrain:
             if delivered:
                 return Receipt(kind="told", commissions=targets[:1], model_calls=calls)
             # It could not be passed on; treat the sentence as work of its own.
-        if earlier is not None and earlier.status == "failed":
+        if earlier is not None and earlier.status == "failed" and not new_pr_followup:
             # A commission that failed is taken up again as it is, where its
             # session stands, with what the sentence adds: as when it is
             # told so directly. One that was done or stopped stays over and
@@ -1081,7 +1095,9 @@ class TaskBrain:
             # same working directory, under the same project. That one
             # stays as it ended. Written down in the second round, which
             # chooses for this sentence as for any other.
-            follows = {"session_id": earlier.session_id, "continues": earlier.id, "project": earlier.project}
+            follows = {"continues": earlier.id, "project": earlier.project}
+            if not new_pr_followup:
+                follows["session_id"] = earlier.session_id
         return await self._file_new_commission(
             text,
             user_text,
@@ -1095,6 +1111,7 @@ class TaskBrain:
             triage=triage,
             calls=calls,
             follows=follows,
+
         )
 
     async def _file_new_commission(
@@ -1112,12 +1129,15 @@ class TaskBrain:
         triage: Triage,
         calls: int,
         follows: dict[str, Any] | None = None,
+
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
         commission, created = await self._ledger.create(
-            unless=lambda active: find_duplicate(text, user_text, active),
+            unless=lambda active: find_duplicate(
+                text, user_text, active,
+            ),
             lanlan_name=lanlan_name,
             title=truncate_to_tokens(text, COMMISSION_TITLE_MAX_TOKENS),
             dispatch_text=text,
@@ -1126,6 +1146,7 @@ class TaskBrain:
             source_message_ref=source_message_ref,
             conversation_id=conversation_id,
             lang=lang,
+            pr_auto_allowed=int(has_github_pr_keyword(request.grounding_user_text)),
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
@@ -1242,6 +1263,7 @@ class TaskBrain:
         if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
             return Receipt(kind="nothing_active")
         also_user_text = verbatim
+
         if not self._is_enabled():
             return Receipt(kind="no_capability", reason="disabled")
         if generation != self._dispatch_generation:
@@ -1356,10 +1378,12 @@ class TaskBrain:
                     reason=await self._no_capability_reason(),
                     model_calls=probed.model_calls,
                 )
+        calls = probed.model_calls
         if not self._is_enabled():
-            return Receipt(kind="no_capability", reason="disabled", model_calls=probed.model_calls)
+            return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
         if generation != self._dispatch_generation:
-            return Receipt(kind="no_capability", reason="stopped", model_calls=probed.model_calls)
+            return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
+
         return await self._file_new_commission(
             also_dispatch_text,
             also_user_text,
@@ -1371,7 +1395,8 @@ class TaskBrain:
             input_mode=input_mode,
             request=also_request,
             triage=probed,
-            calls=probed.model_calls,
+            calls=calls,
+
         )
 
     async def _second_round(
@@ -1394,8 +1419,25 @@ class TaskBrain:
         # Whether a task agent has it: what was kept for one goes otherwise.
         handed_over = False
         try:
+            if (commission.pr_delivery_requested or commission.pr_auto_allowed) and follows:
+                prior_id = follows.get("continues")
+                request = replace(
+                    request,
+                    active=[item for item in request.active if item.id != prior_id or item.status not in ENDED_STATUSES],
+                )
             request.preferences = await self._preferences.render(request.match_text)
             selection = await self._decision.select(request, triage)
+            if commission.pr_delivery_requested and selection.route != "duplicate":
+                # Keep the assessors' preferences and plugin candidates, while ensuring
+                # that PR work runs in a task agent rather than through a direct entry.
+                available = await self._task_agent_available()
+                if not available or selection.route == "plugin":
+                    selection = replace(
+                        selection,
+                        route="task_agent" if available else "none",
+                        reason="pr_delivery_requested" if available else "pr_delivery_needs_task_agent",
+                        plugin_id=None, entry_id=None, plugin_args=None,
+                    )
             repeats = selection.route == "duplicate" and bool(selection.duplicate_of)
             if not self._switched_on() and not repeats:
                 # NekoPower was switched off while it was chosen who does
@@ -1417,6 +1459,9 @@ class TaskBrain:
             if goes_on:
                 values = dict(follows or {})
                 project = values.pop("project", None)
+                if commission.pr_delivery_requested:
+                    # The preceding task may have used a seat that edits project files directly.
+                    values.pop("session_id", None)
                 if project:
                     # Under the project of the one it goes on with, noted as
                     # such: it was filed with none (``Ledger.file_under_project``).
@@ -1475,7 +1520,8 @@ class TaskBrain:
             elif repeats:
                 await self._overturn_duplicate(commission, selection.duplicate_of)
             else:
-                await self._overturn_no_capability(commission, selection.reason)
+                reason = "pr_delivery_needs_task_agent" if selection.reason == "pr_delivery_needs_task_agent" else None
+                await self._overturn_no_capability(commission, selection.reason, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason

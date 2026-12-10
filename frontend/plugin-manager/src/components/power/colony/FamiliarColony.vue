@@ -39,12 +39,15 @@
           :territory="land"
           :links="links"
           :can-dismiss="!land.loose && position === null"
+          :success-enabled="position === null"
           :tidy="tidy"
           :answering="answering"
           :failed="failed"
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
+          :opened-team="shownTeamId"
           @open-ask="openedAsk = $event"
+          @team="toggleTeam"
           @ask-space="reserveAskSpace"
           @open="open(land, $event)"
           @answer="answerAbove"
@@ -56,6 +59,14 @@
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
       <p class="muted hint">{{ t('power.colony.hint') }}</p>
+      <!-- Below the colony, where the name of a team was pressed: the list it shares, as it stands now. -->
+      <Transition name="team-tasks">
+        <TeamTaskPanel
+          v-if="teamLeader"
+          :leader="teamLeader" :members="teamMembers" :member-commissions="teamMemberCommissions" :title="nameOfCard(teamLeader)" :replay-at="replayAt"
+          @close="shownLeader = null"
+        />
+      </Transition>
     </template>
 
     <!-- What happened can be looked at with nobody left as well: those who took part come back while it is replayed. -->
@@ -82,7 +93,7 @@
       <p v-if="gone && position !== null" class="muted" role="status" data-testid="replay-gone">{{ t('power.colony.momentGone') }}</p>
 
       <h2 class="feed-title">{{ t('power.activity.title') }}</h2>
-      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :loading="timelineLoading" @pick="seek" />
+      <ActivityFeed :entries="entries" :current="position" :name-of="nameOf" :team-now="teamNow" :loading="timelineLoading" @pick="seek" />
     </template>
 
     <!-- Loaded when first needed: what a dialog is drawn with is not part of the first page. -->
@@ -107,11 +118,15 @@ import { sendAnswer, useAskAnswers } from '../useAskAnswers'
 import { describeConsoleError, familiarLook, familiarName } from '../powerFormat'
 import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
+import { useDeliveryCues } from './useDeliveryCues'
+import { originalProfession, professionOf, sourceProfession } from './figure/familiarIdentity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
 import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
 import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
+import { TeamTaskPanel } from './teamLazy'
+import { teamCommissions } from './teamScope'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
 
@@ -131,11 +146,12 @@ const { asks: besides, load: loadBesides } = useBesideAsks(board)
 // The card is gone once its question is answered: that the sentence added to it was not taken is said above the colony.
 const { answering, failed, answer: answerOne } = useAskAnswers(() => Promise.all([load(), loadBesides()]), lost => { said.value = lost })
 const {
-  entries, loading: timelineLoading, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
+  entries, loading: timelineLoading, initialized: timelineInitialized, historicalThrough, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
 } = useTimeline(() => null, describe)
 
 // The entry what happened is replayed up to; null: as things stand now.
 const position = ref<number | null>(null)
+const successCues = useDeliveryCues(entries, () => timelineInitialized.value && !timelineLoading.value && position.value === null, () => historicalThrough.value)
 const playing = ref(false)
 const tidy = ref(0)
 const holding = ref(false)
@@ -170,6 +186,10 @@ const cards = computed<BoardCard[]>(() => [
 const byId = computed(() => new Map(cards.value.map(card => [card.id, card])))
 const ghosts = computed(() => ghostsOf(entries.value, new Set(byId.value.keys())))
 const ghostById = computed(() => new Map(ghosts.value.map(ghost => [ghost.id, ghost])))
+const costumes = computed(() => new Map<string, Pick<BoardCard, 'id' | 'avatar' | 'preset' | 'preset_was' | 'parent'>>([
+  ...cards.value.map(card => [card.id, card] as const),
+  ...ghosts.value.map(ghost => [ghost.id, { ...ghost, avatar: ghost.preset }] as const),
+]))
 const seen = computed(() => firstSeen(entries.value, whole.value))
 // From how they stood where the entries begin; once the first of those were let go, that is not where they begin.
 const scene = computed(() => sceneAt(entries.value, position.value ?? entries.value.length - 1, dropped.value ? [] : base.value))
@@ -184,12 +204,12 @@ function nameOf(sessionId: string | null | undefined): string {
 
 function member(card: BoardCard): ColonyMember {
   const at = scene.value.get(card.id)
-  const base = { id: card.id, name: nameOfCard(card), avatar: card.avatar, leader: card.leader, parent: card.parent, team: card.team ?? null }
+  const base = { id: card.id, name: nameOfCard(card), avatar: card.avatar, profession: originalProfession(card, costumes.value), leader: card.leader, parent: card.parent, team: card.team ?? null }
   if (position.value === null) {
     // As it stands now; what it said lately stays above it for a while.
     const fresh = at && clock.value - at.saidAt <= SAID_SECONDS ? at.said : ''
     const waits = card.commission?.status === 'waiting_user' ? card.commission : null
-    return { ...base, look: familiarLook(card), said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
+    return { ...base, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
   }
   // Replayed: as the entries up to the moment leave it. One that comes in later was not
   // there yet; one the entries never name stood by all along, and so does one from the
@@ -214,11 +234,14 @@ const lands = computed<Territory[]>(() => {
     for (const item of besides.value) {
       const land = made.find(each => each.key === `project:${item.project}`)
       if (!land) continue
+      const wanted = typeof item.ask.detail?.preset === 'string' ? item.ask.detail.preset : 'general'
+      const avatar = item.leader ? 'boss' : wanted === 'shadow' ? 'shadow' : professionOf(wanted) ?? 'general'
       land.members.push({
         id: BESIDE_KEY + item.id,
         // The leader the project would get, or the one that would be opened beside a busy one.
         name: item.leader ? t('power.home.presets.boss') : item.member || t('power.home.states.unborn'),
-        avatar: item.leader ? 'boss' : 'general', leader: item.leader,
+        avatar, leader: item.leader,
+        profession: professionOf(avatar) ?? sourceProfession(item.beside, costumes.value),
         parent: land.members.some(each => each.id === item.beside) ? item.beside : null, look: 'unborn', said: '', hidden: false,
       })
     }
@@ -235,7 +258,10 @@ const lands = computed<Territory[]>(() => {
       made.push(land)
     }
     land.members.push({
-      id: ghost.id, name: ghost.name || t('power.activity.someone'), avatar: ghost.preset || 'worker', leader: false,
+      id: ghost.id, name: ghost.name || t('power.activity.someone'), avatar: ghost.preset || 'worker',
+      profession: ghost.preset === 'shadow'
+        ? originalProfession({ id: ghost.id, avatar: 'shadow', preset: 'shadow', parent: ghost.parent }, costumes.value)
+        : professionOf(ghost.preset) ?? 'general', leader: false,
       parent: ghost.parent, look: at.look, said: at.said, hidden: false,
     })
   }
@@ -282,6 +308,33 @@ const momentLabel = computed(() => {
   const entry = entries.value[position.value]
   return entry ? t('power.colony.at', { time: clockTime(entry.at, true) }) : ''
 })
+
+// The team whose list is shown below the colony, by its leader: the list is the leader's, and the team is told by the
+// commission the leader is at, which changes. Gone with the leader, and not back with it.
+const shownLeader = ref<string | null>(null)
+const teamLeader = computed(() => (shownLeader.value ? byId.value.get(shownLeader.value) : undefined))
+const shownTeamId = computed(() => teamLeader.value?.team ?? null)
+watch(teamLeader, leader => { if (!leader) shownLeader.value = null })
+const teamMembers = computed(() => cards.value.filter(card => card.parent === shownLeader.value))
+// The commissions of the team's members: those every team formed for its commission named, and those of the ones on the board.
+const teamMemberCommissions = computed(() => {
+  const team = shownTeamId.value
+  if (!team) return []
+  const found = teamCommissions(entries.value, team)
+  found.delete(team)
+  for (const card of cards.value) if (card.team === team && !card.leader && card.commission?.id) found.add(card.commission.id)
+  return [...found]
+})
+// The moment replayed, when one is: the list is as it stands now all the same, and says so.
+const replayAt = computed(() => {
+  const entry = position.value === null ? undefined : entries.value[position.value]
+  return entry ? clockTime(entry.at, true) : null
+})
+function toggleTeam(_team: string, leader: string) {
+  shownLeader.value = shownLeader.value === leader ? null : leader
+}
+/** The commission a leader is at now: its list is that commission's, and a team formed for another is over. */
+const teamNow = (sessionId: string | null | undefined) => byId.value.get(sessionId ?? '')?.commission?.id ?? null
 
 function open(land: Territory, id: string) {
   // The one that would be opened is no familiar yet: what is asked of it is answered.

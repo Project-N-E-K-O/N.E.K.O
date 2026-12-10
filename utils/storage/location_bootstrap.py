@@ -22,7 +22,7 @@ from utils.cloudsave_runtime import (
     cloudsave_disabled_reason,
     is_cloudsave_disabled_due_to_local_state_unavailable,
 )
-from .policy import compute_anchor_root, should_require_storage_selection
+from .policy import resolve_anchor_root, should_require_storage_selection
 from .migration import (
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
@@ -143,13 +143,6 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
     }
 
 
-def _get_configured_anchor_root(config_manager, *, current_root: Path) -> Path:
-    anchor_root = getattr(config_manager, "anchor_root", None)
-    if anchor_root:
-        return Path(anchor_root).expanduser().resolve(strict=False)
-    return compute_anchor_root(config_manager, current_root=current_root)
-
-
 def _derive_legacy_cleanup_pending(
     *,
     root_state: dict[str, Any],
@@ -214,16 +207,12 @@ def _reconcile_legacy_cleanup_pending_root_state(
         return root_state
 
 
-def _should_require_selection(config_manager, *, current_root: Path, anchor_root: Path) -> bool:
+def _should_require_selection(config_manager, *, current_root: Path) -> bool:
     # Retain one optional development debug switch only; default uses production logic,
     # requiring selection only on actual first use/recovery.
     if DEVELOPMENT_ALWAYS_REQUIRE_SELECTION:
         return True
-    return should_require_storage_selection(
-        config_manager,
-        current_root=current_root,
-        anchor_root=anchor_root,
-    )
+    return should_require_storage_selection(config_manager, current_root=current_root)
 
 
 def build_storage_location_bootstrap_payload(
@@ -249,7 +238,7 @@ def build_storage_location_bootstrap_payload(
     display_current_root = Path(
         getattr(config_manager, "reported_current_root", current_root)
     ).expanduser().resolve(strict=False)
-    anchor_root = _get_configured_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     if is_cloudsave_disabled_due_to_local_state_unavailable():
         migration_payload = _build_migration_payload(None, "")
         return {
@@ -280,11 +269,7 @@ def build_storage_location_bootstrap_payload(
         anchor_root=anchor_root,
     )
 
-    selection_required = _should_require_selection(
-        config_manager,
-        current_root=current_root,
-        anchor_root=anchor_root,
-    )
+    selection_required = _should_require_selection(config_manager, current_root=current_root)
     migration_pending = is_storage_migration_pending(migration_checkpoint)
     recovery_required = root_mode == ROOT_MODE_DEFERRED_INIT
     migration_payload = _build_migration_payload(
@@ -338,7 +323,7 @@ def get_storage_startup_blocking_reason_readonly(config_manager) -> str:
         return ""
 
     current_root = Path(config_manager.app_docs_dir).expanduser().resolve(strict=False)
-    anchor_root = _get_configured_anchor_root(config_manager, current_root=current_root)
+    anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
     root_state = config_manager.load_root_state()
     root_mode = str(root_state.get("mode") or "")
     migration_checkpoint = load_storage_migration(
@@ -347,11 +332,7 @@ def get_storage_startup_blocking_reason_readonly(config_manager) -> str:
     )
 
     return derive_storage_blocking_reason(
-        selection_required=_should_require_selection(
-            config_manager,
-            current_root=current_root,
-            anchor_root=anchor_root,
-        ),
+        selection_required=_should_require_selection(config_manager, current_root=current_root),
         migration_pending=is_storage_migration_pending(migration_checkpoint),
         recovery_required=root_mode == ROOT_MODE_DEFERRED_INIT,
     )

@@ -2723,6 +2723,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
     assert set(COMMISSION_STATUS_WORDS["en"]) == set(STATUSES)
     assert set(NO_CAPABILITY_REASONS["en"]) == {
         "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
+        "pr_delivery_new_task_only", "pr_delivery_needs_task_agent", "pr_delivery_unconfirmed",
     }
     assert set(RECEIPT_TEXTS["en"]) == {
         "accepted", "received", "duplicate", "no_capability", "stopped", "told", "answered",
@@ -7938,5 +7939,106 @@ def test_split_coordinated_clauses_single_pass_longest_match_quotes_paths_and_ma
 
 
 
+@pytest.mark.parametrize(("original", "allowed"), [
+    ("用 PR 交付 Demo 的登录修复", True),
+    ("Use GitHub to deliver the login fix", True),
+    ("Deliver the login fixes as PRs", True),
+    ("Demo のログインを直してＰＲで納品して", True),
+    ("Исправь вход и сделай пулл-реквест", True),
+    ("Исправь вход и открой пулреквест", True),
+    ("Fix reports under prs_test", False),
+    ("Fix the login", False),
+    ("", False),
+])
+async def test_pr_auto_permission_uses_only_the_users_own_words(server, hosts, tmp_path, original, allowed):
+    llm = FakeDecisionLLM()
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    receipt = await host.dispatch(
+        "Fix the login and open a PR", user_text=original, lanlan_name="Lan", lang="en",
+    )
+
+    assert receipt.kind == "accepted"
+    commission = await host.ledger.get(receipt.commission_id)
+    assert bool(commission.pr_auto_allowed) is allowed
+    assert commission.pr_delivery_requested == 0
 
 
+@pytest.mark.parametrize(("routing", "original", "new_task"), [
+    ("continue", "Fix login and open a PR", True),
+    ("tell", "Fix login on GitHub", True),
+    ("continue", "Try the login fix again", False),
+])
+async def test_failed_task_followup_can_get_new_pr_permission(
+    server, hosts, tmp_path, monkeypatch, routing, original, new_task,
+):
+    from nekopower.host.decision import Triage
+
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    session = await host.ledger.create_session(lanlan_name="Lan", name="Login", kind="single", workdir=str(tmp_path))
+    earlier, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Login fix", dispatch_text="Fix the login", source="dispatch",
+        route="task_agent", session_id=session.id,
+    )
+    assert (await host.ledger.transition(earlier.id, "failed")).applied
+
+    async def triage(request: Any) -> Triage:
+        return Triage(kind=routing, targets=[earlier.id])
+
+    told: list[str] = []
+    followed: list[dict[str, Any]] = []
+
+    async def tell(commission_id: str, text: str, **kwargs: Any) -> bool:
+        told.append(commission_id)
+        return True
+
+    async def second_round(commission: Any, request: Any, decision: Any, *, follows: dict[str, Any]) -> None:
+        followed.append(follows)
+
+    monkeypatch.setattr(host.brain._decision, "triage", triage)
+    monkeypatch.setattr(host.brain, "tell", tell)
+    monkeypatch.setattr(host.brain, "_second_round", second_round)
+    receipt = await _dispatch(host, "Fix the login and open a PR", user_text=original)
+    await host.brain.settle()
+
+    if new_task:
+        assert receipt.kind == "accepted" and receipt.commission_id != earlier.id
+        assert (await host.ledger.get(receipt.commission_id)).pr_auto_allowed == 1
+        assert followed == [{"continues": earlier.id, "project": earlier.project}]
+        assert not told
+    else:
+        assert (receipt.kind, receipt.commission_id) == ("told", earlier.id)
+        assert told == [earlier.id]
+        assert not followed
+    assert (await host.ledger.get(earlier.id)).pr_auto_allowed == 0
+
+
+async def test_pr_auto_permission_does_not_override_plugin_routing(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(fine=[pick_plugin("weather", "today", {"city": "上海"})])
+    host = _host(hosts, tmp_path, server, llm, task_agent_model=fake_model)
+    receipt = await host.dispatch(
+        "查上海天气", user_text="用 GitHub 交付 Demo 登录修复；另外查上海天气", lanlan_name="Lan",
+    )
+
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert done.route == "plugin"
+    assert done.pr_delivery_requested == 0
+    assert llm.count("fine") == 1
+
+
+async def test_stopping_pr_work_does_not_wait_for_delivery_classification(server, hosts, tmp_path):
+    llm = FakeDecisionLLM(fine=[{"delivery": "uncertain"}])
+    llm.under_way = [{"does": "stop", "items": [1], "named": True}]
+    host = _host(hosts, tmp_path, server, llm)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="Review PR 27", dispatch_text="Review PR 27", source="dispatch", route="task_agent",
+    )
+    await host.ledger.transition(commission.id, "working")
+
+    receipt = await host.dispatch(
+        "Stop reviewing PR 27", user_text="Stop reviewing PR 27", lanlan_name="Lan", lang="en",
+    )
+
+    assert receipt.kind == "stopped"
+    assert (await host.ledger.get(commission.id)).status == "cancelled"
+    assert llm.count("fine") == 0

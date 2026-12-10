@@ -62,7 +62,7 @@ async function setup(page: Page) {
   )
 }
 
-test('registered artwork keeps the original hit boxes, shows distinct work actions, and retains SVG fallback', async ({
+test('registered artwork keeps the original hit boxes, shows distinct work actions, and uses independent formal-art fallback', async ({
   page,
 }) => {
   await setup(page)
@@ -111,7 +111,7 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     const figure = page.locator(`[data-cat="${role}"] .figure`)
     const size = await figure.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
     expect(size).toEqual({ width: role === 'boss' ? 54 : 42, height: role === 'boss' ? 54 : 42 })
-    for (const selector of ['.body-motion', '.visual-stack', '[data-layer="base"]']) {
+    for (const selector of ['.visual-stack']) {
       const innerSize = await figure
         .locator(selector)
         .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
@@ -151,7 +151,27 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     )
     .toBe('none')
   await page.locator('[data-cat="worker"] img').first().dispatchEvent('error')
-  await expect(page.locator('[data-cat="worker"] svg.cat-svg')).toBeVisible()
+  await expect(page.locator('[data-cat="worker"] [data-fallback="formal"]')).toBeVisible()
+  for (const [id, size] of [['boss', 54], ['scout', 42]] as const) {
+    const cat = page.locator(`[data-cat="${id}"]`)
+    const before = await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))
+    await cat.locator('img').first().dispatchEvent('error')
+    const fallback = cat.locator('[data-fallback="formal"]')
+    await expect(fallback).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+    expect(await cat.evaluate(element => ({
+      height: element.getBoundingClientRect().height,
+      tagTop: element.querySelector('.tag')!.getBoundingClientRect().top,
+    }))).toEqual(before)
+    await fallback.locator('img').dispatchEvent('error')
+    await expect(fallback.locator('.silhouette')).toBeVisible()
+    await expect(fallback).toHaveCSS('width', `${size}px`)
+    await expect(fallback).toHaveCSS('height', `${size}px`)
+  }
 })
 
 test('questions start as labels, expand one across territories, close with Escape, and use the real answer endpoint', async ({

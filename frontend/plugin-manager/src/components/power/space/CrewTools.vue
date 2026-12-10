@@ -154,8 +154,27 @@ async function lead() {
 </script>
 
 <style scoped>
-.crew { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
-.crew .el-button + .el-button { margin-left: 0; }
-.el-dialog .muted { margin-bottom: 12px; }
-.muted { margin: 0; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.crew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin-bottom: var(--nk-s-4);
+}
+
+.crew .el-button + .el-button {
+  margin-left: 0;
+}
+
+.el-dialog .muted {
+  margin-bottom: var(--nk-s-3);
+}
+
+.muted {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
 </style>

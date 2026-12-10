@@ -110,24 +110,30 @@ class StorageRootsMixin:
         recovery_committed_root_unavailable = False
         default_anchor_root = None
         try:
+            from utils.storage_layout import get_runtime_anchor_override
             from utils.storage_policy import (
+                NEKO_STORAGE_ANCHOR_ROOT_ENV,
                 compute_anchor_root,
                 is_runtime_root_available,
                 load_storage_policy,
                 normalize_runtime_root,
                 paths_equal,
+                resolve_policy_anchor_root,
             )
 
             env_selected_root = os.environ.get("NEKO_STORAGE_SELECTED_ROOT", "").strip()
-            env_anchor_root = os.environ.get("NEKO_STORAGE_ANCHOR_ROOT", "").strip()
-            default_anchor_root = compute_anchor_root(self, current_root=default_app_docs_dir)
+            env_anchor_root = os.environ.get(NEKO_STORAGE_ANCHOR_ROOT_ENV, "").strip()
+            policy_anchor_root = resolve_policy_anchor_root(self, current_root=default_app_docs_dir)
+            default_anchor_root = (
+                compute_anchor_root(self, current_root=default_app_docs_dir) if env_anchor_root else policy_anchor_root
+            )
             resolved_anchor_root = default_anchor_root
-            policy_anchor_root = normalize_runtime_root(env_anchor_root or default_anchor_root)
             policy = load_storage_policy(self, anchor_root=policy_anchor_root)
 
             if env_selected_root:
                 resolved_app_docs_dir = normalize_runtime_root(env_selected_root)
-                resolved_anchor_root = normalize_runtime_root(env_anchor_root or default_anchor_root)
+                active_anchor_override = get_runtime_anchor_override()
+                resolved_anchor_root = normalize_runtime_root(active_anchor_override or default_anchor_root)
                 committed_selected_root = resolved_app_docs_dir
                 if isinstance(policy, dict):
                     first_run_completed = bool(policy.get("first_run_completed"))
@@ -135,7 +141,7 @@ class StorageRootsMixin:
                     if selected_root_value:
                         committed_selected_root = normalize_runtime_root(selected_root_value)
                     anchor_root_value = str(policy.get("anchor_root") or "").strip()
-                    if anchor_root_value and not env_anchor_root:
+                    if anchor_root_value and not active_anchor_override:
                         resolved_anchor_root = normalize_runtime_root(anchor_root_value)
                     if (
                         first_run_completed

@@ -98,12 +98,33 @@
         return firstSentence.length > 48 ? firstSentence.slice(0, 47) + '…' : firstSentence;
     }
 
+    // 刚在悬浮窗里收走的那一件（停下、知道了收走）：common-ui-hud.js 把它记在 window._agentDismissedTaskIds 里
+    // （收走的时刻 at、到哪一刻为止 until）。这期间说它已经结束的，是比「停下」的回复晚到的终态推送；
+    // 收走后头几秒里说它还在办的（进度推送、任务快照），是收走之前就发出、晚到的旧消息：都不再把它加回来。
+    // 过了这几秒还说它在办，是又接着做了（卡住的、结束了的差事都可能被再接起来），照常显示，记录也不再要。
+    const AGENT_TASK_DISMISS_STALE_MS = 5000;
+    function isLateWordOfDismissedTask(task) {
+        var dismissed = window._agentDismissedTaskIds;
+        var id = task && task.id ? String(task.id) : '';
+        var entry = id && dismissed ? dismissed.get(id) : null;
+        if (!entry) return false;
+        var now = Date.now();
+        if (!(entry.until > now)) {
+            dismissed.delete(id);
+            return false;
+        }
+        var ended = !task.status || ['completed', 'failed', 'cancelled', 'blocked'].indexOf(task.status) !== -1;
+        if (ended || now - entry.at < AGENT_TASK_DISMISS_STALE_MS) return true;
+        dismissed.delete(id);
+        return false;
+    }
+
     function mergeActiveTasksSnapshot(filteredSnapshotTasks, curName) {
         var prevMap = window._agentTaskMap;
         var now = Date.now();
         var nextMap = new Map();
         (filteredSnapshotTasks || []).forEach(function (t) {
-            if (t && t.id) nextMap.set(t.id, t);
+            if (t && t.id && !isLateWordOfDismissedTask(t)) nextMap.set(t.id, t);
         });
         if (prevMap && typeof prevMap.forEach === 'function') {
             prevMap.forEach(function (t, id) {
@@ -5706,6 +5727,8 @@
                         if (!window._agentTaskMap) window._agentTaskMap = new Map();
                         if (!window._agentTaskRemoveTimers) window._agentTaskRemoveTimers = new Map();
                         var task = response.task || {};
+                        // 刚在悬浮窗里收走的那一件：晚到的旧消息不再把它加回来（见 isLateWordOfDismissedTask）
+                        if (isLateWordOfDismissedTask(task)) task = {};
                         if (task.id) {
                             var existing = window._agentTaskMap.get(task.id);
                             var merged = existing ? Object.assign({}, existing, task) : task;

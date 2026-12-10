@@ -331,7 +331,6 @@
         var item = element.getAttribute('data-compact-geometry-item') || '';
         if (item === 'choice' && element.getAttribute('data-choice-layer-open') !== 'true') return false;
         if (item === 'visit' && element.getAttribute('data-visit-layer-open') !== 'true') return false;
-        if (item === 'toolFan' && element.getAttribute('data-compact-input-tool-fan-open') !== 'true') return false;
         if (element.getAttribute('aria-hidden') === 'true' && item !== 'resizeHandle' && item !== 'cat1Mirror') return false;
         var style = window.getComputedStyle ? window.getComputedStyle(element) : null;
         if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
@@ -399,125 +398,6 @@
         };
     }
 
-    var COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT = 18;
-    var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_X = 6;
-    var COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y = 12;
-    var COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_WIDTH = 160;
-    var COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_HEIGHT = 96;
-
-    function readCompactToolFanPixelVar(style, name, fallback) {
-        var rawValue = style ? style.getPropertyValue(name) : '';
-        var parsedValue = parseFloat(rawValue);
-        return Number.isFinite(parsedValue) ? parsedValue : fallback;
-    }
-
-    function buildCompactToolFanCircleSliceRects(rect, element) {
-        if (!rect) return null;
-        var style = window.getComputedStyle ? window.getComputedStyle(element) : null;
-        var centerX = rect.left + readCompactToolFanPixelVar(style, '--compact-tool-wheel-center-x', 116);
-        var centerY = rect.top + readCompactToolFanPixelVar(style, '--compact-tool-wheel-center-y', 116);
-        var radius = readCompactToolFanPixelVar(style, '--compact-tool-wheel-hover-radius', 116);
-        if (!Number.isFinite(radius) || radius <= 0) return null;
-        var sliceHeight = (radius * 2) / COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT;
-        var slices = [];
-        for (var index = 0; index < COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT; index += 1) {
-            var top = centerY - radius + (sliceHeight * index);
-            var bottom = index === COMPACT_TOOL_FAN_CIRCLE_SLICE_COUNT - 1
-                ? centerY + radius
-                : top + sliceHeight;
-            var middleY = (top + bottom) / 2;
-            var halfWidth = Math.sqrt(Math.max(0, (radius * radius) - ((middleY - centerY) * (middleY - centerY))));
-            var left = centerX - halfWidth;
-            var right = centerX + halfWidth;
-            slices.push({
-                left: left,
-                top: top,
-                width: right - left,
-                height: bottom - top,
-                right: right,
-                bottom: bottom
-            });
-        }
-        return slices;
-    }
-
-    function getCompactToolFanMusicControlCutoutRect(element, parentRect) {
-        if (!element || !parentRect || typeof element.closest !== 'function') return null;
-        var appShell = element.closest('.app-shell');
-        if (!appShell || typeof appShell.querySelector !== 'function') return null;
-        var musicBar = appShell.querySelector(
-            '#music-player-mount.compact-music-player-mount > .music-player-bar:not([hidden])'
-        );
-        if (!musicBar || !musicBar.parentNode || musicBar.parentNode.parentNode !== appShell) return null;
-        var style = window.getComputedStyle ? window.getComputedStyle(element) : null;
-        var cutoutWidth = readCompactToolFanPixelVar(
-            style,
-            '--compact-tool-wheel-music-control-cutout-width',
-            COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_WIDTH
-        );
-        var cutoutHeight = readCompactToolFanPixelVar(
-            style,
-            '--compact-tool-wheel-music-control-cutout-height',
-            COMPACT_TOOL_FAN_MUSIC_CONTROL_CUTOUT_HEIGHT
-        );
-        return {
-            left: parentRect.left,
-            top: parentRect.top,
-            width: cutoutWidth,
-            height: cutoutHeight,
-            right: parentRect.left + cutoutWidth,
-            bottom: parentRect.top + cutoutHeight
-        };
-    }
-
-    function subtractCompactRect(rect, cutoutRect) {
-        var sourceRect = I.normalizeCompactDomRect(rect);
-        var overlap = intersectCompactRects(sourceRect, cutoutRect);
-        if (!sourceRect) return [];
-        if (!overlap) return [sourceRect];
-        return [
-            { left: sourceRect.left, top: sourceRect.top, right: sourceRect.right, bottom: overlap.top },
-            { left: sourceRect.left, top: overlap.bottom, right: sourceRect.right, bottom: sourceRect.bottom },
-            { left: sourceRect.left, top: overlap.top, right: overlap.left, bottom: overlap.bottom },
-            { left: overlap.right, top: overlap.top, right: sourceRect.right, bottom: overlap.bottom }
-        ].map(function (piece) {
-            if (piece.right <= piece.left || piece.bottom <= piece.top) return null;
-            return {
-                left: piece.left,
-                top: piece.top,
-                width: piece.right - piece.left,
-                height: piece.bottom - piece.top,
-                right: piece.right,
-                bottom: piece.bottom
-            };
-        }).filter(Boolean);
-    }
-
-    function expandCompactRect(rect, expandX, expandTop, expandBottom) {
-        if (!rect) return null;
-        var left = rect.left - expandX;
-        var top = rect.top - expandTop;
-        var right = rect.right + expandX;
-        var bottom = rect.bottom + expandBottom;
-        return {
-            left: left,
-            top: top,
-            width: right - left,
-            height: bottom - top,
-            right: right,
-            bottom: bottom
-        };
-    }
-
-    function buildCompactAvatarToolChoiceHitRect(rect) {
-        return expandCompactRect(
-            rect,
-            COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_X,
-            COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y,
-            COMPACT_TOOL_AVATAR_CHOICE_FLOAT_PADDING_Y
-        );
-    }
-
     function isCompactSurfaceBaseAnchorKind(kind) {
         return kind === 'surfaceShell' || kind === 'capsule' || kind === 'input';
     }
@@ -544,76 +424,6 @@
         if (item.visualRect) rects.push(item.visualRect);
         if (item.nativeRect) rects.push(item.nativeRect);
         return rects;
-    }
-
-    function collectCompactToolFanGeometryItems(element) {
-        if (!element || element.getAttribute('data-compact-geometry-item') !== 'toolFan') return [];
-        var parentRect = getCompactGeometryElementRect(element);
-        var items = [];
-        if (parentRect) {
-            var nativeRects = buildCompactToolFanCircleSliceRects(parentRect, element) || [parentRect];
-            var musicControlCutoutRect = getCompactToolFanMusicControlCutoutRect(element, parentRect);
-            if (musicControlCutoutRect) {
-                nativeRects = nativeRects.reduce(function (cutoutNativeRects, nativeRect) {
-                    return cutoutNativeRects.concat(subtractCompactRect(nativeRect, musicControlCutoutRect));
-                }, []);
-            }
-            nativeRects.forEach(function (nativeRect, index) {
-                items.push({
-                    id: index === 0 ? 'toolFan:native' : 'toolFan:native:' + index,
-                    owner: 'surface',
-                    kind: 'toolFan',
-                    visualRect: nativeRect,
-                    hitRect: nativeRect,
-                    nativeRect: nativeRect,
-                    interactive: true
-                });
-            });
-        }
-        return items.concat(Array.prototype.slice.call(element.querySelectorAll('.compact-input-tool-item, .composer-icon-popover .composer-icon-button, .avatar-tool-quickbar .composer-icon-button, .avatar-tool-quickbar-edit'))
-            .reduce(function (collectedItems, child, index) {
-                var style = window.getComputedStyle ? window.getComputedStyle(child) : null;
-                if (style && (style.display === 'none' || style.visibility === 'hidden')) return collectedItems;
-                if (style && Number(style.opacity) <= 0.01) return collectedItems;
-                var slot = child.getAttribute('data-compact-tool-wheel-slot') || '';
-                var isAvatarToolChoice = child.classList && (child.classList.contains('composer-icon-button') || child.classList.contains('avatar-tool-quickbar-edit'));
-                if (!isAvatarToolChoice && (!slot || slot.indexOf('hidden') === 0)) return collectedItems;
-                var rect = I.normalizeCompactDomRect(child.getBoundingClientRect());
-                if (!rect) return collectedItems;
-                var hitRect = isAvatarToolChoice ? buildCompactAvatarToolChoiceHitRect(rect) : rect;
-                if (!hitRect) return collectedItems;
-                var itemId = isAvatarToolChoice
-                    ? 'toolFan:avatarToolChoice:' + index
-                    : 'toolFan:' + slot + ':' + index;
-                collectedItems.push({
-                    id: isAvatarToolChoice
-                        ? 'toolFan:avatarToolChoice:' + index
-                        : 'toolFan:' + slot + ':' + index,
-                    owner: 'surface',
-                    kind: 'toolFan',
-                    visualRect: rect,
-                    hitRect: hitRect,
-                    nativeRect: hitRect,
-                    interactive: true
-                });
-                var tooltip = child.querySelector && child.querySelector('.compact-input-tool-tooltip');
-                if (!tooltip) return collectedItems;
-                var tooltipStyle = window.getComputedStyle ? window.getComputedStyle(tooltip) : null;
-                if (tooltipStyle && (tooltipStyle.display === 'none' || tooltipStyle.visibility === 'hidden')) return collectedItems;
-                if (tooltipStyle && Number(tooltipStyle.opacity) <= 0.01) return collectedItems;
-                var tooltipRect = I.normalizeCompactDomRect(tooltip.getBoundingClientRect());
-                if (!tooltipRect) return collectedItems;
-                collectedItems.push({
-                    id: itemId + ':tooltip',
-                    owner: 'surface',
-                    kind: 'toolFan',
-                    visualRect: tooltipRect,
-                    hitRect: null,
-                    nativeRect: tooltipRect,
-                    interactive: false
-                });
-                return collectedItems;
-            }, []));
     }
 
     function collectCompactInputSurfaceGeometryItems(element) {
@@ -792,7 +602,6 @@
             }
             if (
                 !root.contains(element)
-                && !element.classList.contains('compact-input-tool-fan')
                 && !element.classList.contains('compact-chat-choice-anchor')
                 && !element.classList.contains('compact-chat-visit-anchor')
                 && !element.classList.contains('neko-idle-cat1-compact-mirror')
@@ -802,9 +611,6 @@
             ) return items;
             if (!shouldIncludeCompactGeometryElement(element)) return items;
             var compactGeometryItem = element.getAttribute('data-compact-geometry-item');
-            if (compactGeometryItem === 'toolFan') {
-                return items.concat(collectCompactToolFanGeometryItems(element));
-            }
             if (compactGeometryItem === 'input') {
                 return items.concat(collectCompactInputSurfaceGeometryItems(element));
             }

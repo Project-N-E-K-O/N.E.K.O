@@ -1,6 +1,9 @@
 <template>
-  <div class="wb-filter-bar">
+  <div class="wb-filter-bar" :class="{ 'wb-filter-bar--inline': inline }">
     <div class="wb-filter-bar__skin" data-motion="skin" aria-hidden="true" />
+    <div v-if="$slots.leading" class="wb-filter-bar__leading">
+      <slot name="leading" />
+    </div>
     <div class="wb-filter-bar__controls">
       <div
         v-if="ruleGroups.length > 0"
@@ -112,6 +115,7 @@ interface GuideIds {
 
 const props = withDefaults(defineProps<{
   filterText: string
+  inline?: boolean
   ruleGroups?: FilterRuleGroupDescriptor[]
   placeholder?: string
   /** Filter-rules 下拉触发按钮的文字。 */
@@ -122,6 +126,7 @@ const props = withDefaults(defineProps<{
   rulesHint?: string
   guideIds?: GuideIds
 }>(), {
+  inline: false,
   ruleGroups: () => [],
   placeholder: '',
   rulesTriggerLabel: '',
@@ -135,6 +140,7 @@ const emit = defineEmits<{
 }>()
 
 defineSlots<{
+  leading?: () => unknown
   footer?: () => unknown
 }>()
 
@@ -363,6 +369,68 @@ onBeforeUnmount(stopListeners)
   flex-wrap: wrap;
   margin-top: 8px;
   border-bottom: 1px solid var(--nk-line);
+}
+
+/* 单行内联态（插件主工作台）：左侧分组页签、右侧规则与筛选框、最右布局切换同处一行，窄屏自动折行。 */
+.wb-filter-bar--inline {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 2px 0 0;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__leading {
+  display: flex;
+  align-items: flex-end;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__controls {
+  flex: 1 1 136px;
+  width: auto;
+  min-width: 0;
+  max-width: 360px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-left: auto;
+  padding-bottom: 6px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__rules-trigger {
+  padding: 0 6px;
+  gap: 4px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__input-slot {
+  flex: 1 1 60px;
+  min-width: 56px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__input :deep(.el-input__wrapper) {
+  padding: 1px 8px;
+}
+
+.wb-filter-bar--inline .wb-filter-bar__footer {
+  margin-top: 0;
+  flex: 0 0 auto;
+  border-bottom: 0;
+  padding-bottom: 4px;
+}
+
+@media (max-width: 760px) {
+  .wb-filter-bar--inline .wb-filter-bar__controls {
+    order: -1;
+    flex: 1 0 100%;
+    max-width: none;
+    margin-left: 0;
+    padding-bottom: 2px;
+  }
+
+  .wb-filter-bar--inline .wb-filter-bar__footer {
+    margin-left: auto;
+  }
 }
 
 .wb-filter-bar__input-slot {

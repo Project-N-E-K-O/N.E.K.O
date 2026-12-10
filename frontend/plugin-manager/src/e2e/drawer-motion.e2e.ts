@@ -606,7 +606,9 @@ appearanceTest(
 appearanceTest.describe('filter bar layout and interaction', () => {
   appearanceTest.use({ appLocale: 'zh-CN' })
 
-  for (const width of [1448, 1920]) {
+  // 1280px stays compact with the market drawer open both during and after the update-check
+  // label shortens; 1920px stays labelled throughout.
+  for (const width of [1280, 1920]) {
     appearanceTest(`update response during drawer motion keeps header labels stable at ${width}px`, async ({ page }) => {
       let releaseUpdate!: () => void
       const updateCheckReady = new Promise<void>(resolve => { releaseUpdate = resolve })
@@ -624,7 +626,7 @@ appearanceTest.describe('filter bar layout and interaction', () => {
             releaseUpdate()
             await expect(checking).not.toHaveClass(/is-loading/)
           }
-          if (width === 1448 && [256, 400].includes(time)) {
+          if (width === 1280 && [256, 400].includes(time)) {
             await expect(workbench).toHaveAttribute('data-motion-running')
             await expect(header).toHaveClass(/workbench-header--compact/)
           }

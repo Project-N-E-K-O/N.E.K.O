@@ -1,26 +1,45 @@
 <template>
   <div class="python-packages" data-testid="project-dependencies">
     <el-alert v-if="error" :title="errorText" type="error" :closable="false" show-icon>
-      <details v-if="diagnostic" class="authoring-diagnostic">
+      <details v-if="diagnostic" class="python-disclosure authoring-diagnostic">
         <summary>{{ t('pythonPackages.technical') }}</summary>
         <pre>{{ diagnostic }}</pre>
       </details>
     </el-alert>
-    <el-button v-if="!snapshot && error" :icon="Refresh" :loading="loading" @click="reload()">{{
-      t('common.refresh')
-    }}</el-button>
-    <el-skeleton v-if="!snapshot && loading" :rows="5" animated />
+
+    <div v-if="!snapshot && error" class="python-packages-actions">
+      <el-button :icon="Refresh" :loading="loading" @click="reload()">{{
+        t('common.refresh')
+      }}</el-button>
+    </div>
+
+    <div v-if="!snapshot && loading" class="python-skeleton nk-card">
+      <el-skeleton :rows="5" animated />
+    </div>
+
     <template v-if="snapshot">
       <details class="python-packages-environment">
-        <summary>
-          {{ t('pythonPackages.environment') }} · Python {{ snapshot.environment.python_version }} ·
-          {{ snapshot.environment.platform }} {{ snapshot.environment.architecture }}
+        <summary class="python-packages-environment__summary">
+          <span class="python-env-label">{{ t('pythonPackages.environment') }}</span>
+          <span class="python-env-sep" aria-hidden="true">·</span>
+          <span class="python-env-mono">Python {{ snapshot.environment.python_version }}</span>
+          <span class="python-env-sep" aria-hidden="true">·</span>
+          <span class="python-env-mono"
+            >{{ snapshot.environment.platform }} {{ snapshot.environment.architecture }}</span
+          >
         </summary>
-        <p>{{ t('pythonPackages.installer') }}: {{ snapshot.environment.installer || '—' }}</p>
-        <p>
-          {{ t('pythonPackages.vendor') }}: <code>{{ snapshot.vendor_path }}</code>
-        </p>
+        <dl class="python-env-kv">
+          <div class="python-env-kv__row">
+            <dt>{{ t('pythonPackages.installer') }}</dt>
+            <dd class="python-env-mono">{{ snapshot.environment.installer || '—' }}</dd>
+          </div>
+          <div class="python-env-kv__row">
+            <dt>{{ t('pythonPackages.vendor') }}</dt>
+            <dd><code>{{ snapshot.vendor_path }}</code></dd>
+          </div>
+        </dl>
       </details>
+
       <el-alert
         v-if="!snapshot.environment.can_sync"
         :title="t('pythonPackages.unavailable')"
@@ -28,12 +47,15 @@
         :closable="false"
         show-icon
       >
-        <p v-if="snapshot.environment.reason">{{ reasonText(snapshot.environment.reason) }}</p>
-        <details v-if="snapshot.environment.tools.error_detail">
+        <p v-if="snapshot.environment.reason" class="python-alert-copy">
+          {{ reasonText(snapshot.environment.reason) }}
+        </p>
+        <details v-if="snapshot.environment.tools.error_detail" class="python-disclosure">
           <summary>{{ t('pythonPackages.technical') }}</summary>
-          {{ snapshot.environment.tools.error_detail }}
+          <pre>{{ snapshot.environment.tools.error_detail }}</pre>
         </details>
       </el-alert>
+
       <el-alert
         v-else-if="toolsNotice"
         :title="toolsNotice.title"
@@ -42,12 +64,13 @@
         show-icon
         data-testid="python-tools-status"
       >
-        <p v-if="toolsNotice.text">{{ toolsNotice.text }}</p>
-        <details v-if="toolsNotice.detail">
+        <p v-if="toolsNotice.text" class="python-alert-copy">{{ toolsNotice.text }}</p>
+        <details v-if="toolsNotice.detail" class="python-disclosure">
           <summary>{{ t('pythonPackages.technical') }}</summary>
-          {{ toolsNotice.detail }}
+          <pre>{{ toolsNotice.detail }}</pre>
         </details>
       </el-alert>
+
       <el-alert
         v-if="snapshot.running"
         :title="t('pythonPackages.running')"
@@ -55,10 +78,13 @@
         :closable="false"
         show-icon
       >
-        <el-button v-if="project.plugin_id" :loading="stopping" :disabled="busy" @click="stop">{{
-          t('pythonPackages.stop')
-        }}</el-button>
+        <div v-if="project.plugin_id" class="python-running-action">
+          <el-button size="small" :loading="stopping" :disabled="busy" @click="stop">{{
+            t('pythonPackages.stop')
+          }}</el-button>
+        </div>
       </el-alert>
+
       <el-alert
         v-if="snapshot.operation && !active"
         :title="t('pythonPackages.busy')"
@@ -66,8 +92,9 @@
         :closable="false"
         show-icon
       />
-      <div class="python-packages-actions">
-        <el-button :icon="Plus" :disabled="busy" @click="openEditor()">{{
+
+      <div class="python-packages-toolbar">
+        <el-button type="primary" plain :icon="Plus" :disabled="busy" @click="openEditor()">{{
           t('pythonPackages.add')
         }}</el-button>
         <el-button
@@ -80,72 +107,116 @@
         <el-button :disabled="busy || dirty" @click="run('check')">{{
           t('pythonPackages.check')
         }}</el-button>
-        <el-button :icon="Refresh" :loading="loading" @click="reload()">{{
-          t('common.refresh')
-        }}</el-button>
+        <el-button
+          class="python-packages-toolbar__refresh"
+          :icon="Refresh"
+          :loading="loading"
+          @click="reload()"
+          >{{ t('common.refresh') }}</el-button
+        >
       </div>
-      <section class="authoring-details-panel">
-        <h3>{{ t('pythonPackages.requirements') }} ({{ draft.length }})</h3>
-        <p v-if="!draft.length" class="authoring-muted">{{ t('pythonPackages.noRequirements') }}</p>
+
+      <section class="authoring-details-panel python-panel nk-card">
+        <header class="python-panel__header">
+          <h3>
+            <span class="nk-capbox">{{ t('pythonPackages.requirements') }}</span>
+            <span class="python-panel__count">({{ draft.length }})</span>
+          </h3>
+        </header>
+
+        <p v-if="!draft.length" class="python-panel__empty">
+          {{ t('pythonPackages.noRequirements') }}
+        </p>
+
         <ul v-else class="python-package-requirements">
           <li v-for="(requirement, index) in draft" :key="`${index}:${requirement}`">
             <div class="python-package-declaration">
               <code>{{ requirement }}</code>
-              <span v-if="savedRequirement(requirement)" class="authoring-small">
-                <el-tag size="small" :type="statusType(savedRequirement(requirement)!.status)">{{
-                  statusLabel(savedRequirement(requirement)!.status)
-                }}</el-tag>
-                {{ savedRequirement(requirement)!.installed_version || '' }}
+              <span v-if="savedRequirement(requirement)" class="python-req-meta">
+                <span
+                  class="python-status-inline"
+                  :class="`python-status-inline--${statusType(savedRequirement(requirement)!.status)}`"
+                >
+                  <span class="python-status-dot" aria-hidden="true" />
+                  <span>{{ statusLabel(savedRequirement(requirement)!.status) }}</span>
+                </span>
+                <template v-if="savedRequirement(requirement)!.installed_version">
+                  <span class="python-env-sep" aria-hidden="true">·</span>
+                  <span class="python-env-mono">{{
+                    savedRequirement(requirement)!.installed_version
+                  }}</span>
+                </template>
               </span>
             </div>
-            <div class="python-packages-actions">
+            <div class="python-packages-actions python-row-actions">
               <el-button
                 size="small"
                 :disabled="busy || !editable(requirement)"
                 @click="openEditor(index)"
                 >{{ t('common.edit') }}</el-button
               >
-              <el-button v-if="canPin(requirement)" size="small" :disabled="busy" @click="pin(index)">{{
-                t('pythonPackages.pin')
-              }}</el-button>
+              <el-button
+                v-if="canPin(requirement)"
+                size="small"
+                type="primary"
+                plain
+                :disabled="busy"
+                @click="pin(index)"
+                >{{ t('pythonPackages.pin') }}</el-button
+              >
               <el-button size="small" type="danger" :disabled="busy" @click="remove(index)">{{
                 t('pythonPackages.remove')
               }}</el-button>
             </div>
           </li>
         </ul>
-        <p class="authoring-small authoring-muted">{{ t('pythonPackages.removeHint') }}</p>
-        <p
-          v-if="snapshot.requirements.some((item) => !item.editable)"
-          class="authoring-small authoring-muted"
-        >
-          {{ t('pythonPackages.directSource') }}
-        </p>
-        <el-alert v-if="dirty" :title="t('pythonPackages.unsaved')" type="info" :closable="false" />
-        <div v-if="dirty" class="python-packages-actions">
-          <el-button :loading="saving" :disabled="busy" @click="save()">{{
-            t('pythonPackages.save')
-          }}</el-button>
-          <el-button type="primary" :disabled="!canSync" @click="save(true)">{{
-            t('pythonPackages.saveSync')
-          }}</el-button>
-          <el-button :disabled="busy" @click="discard">{{ t('pythonPackages.reload') }}</el-button>
+
+        <div class="python-panel__notes">
+          <p class="authoring-small authoring-muted">{{ t('pythonPackages.removeHint') }}</p>
+          <p
+            v-if="snapshot.requirements.some((item) => !item.editable)"
+            class="authoring-small authoring-muted"
+          >
+            {{ t('pythonPackages.directSource') }}
+          </p>
+        </div>
+
+        <div v-if="dirty" class="python-unsaved-bar">
+          <el-alert :title="t('pythonPackages.unsaved')" type="info" :closable="false" />
+          <div class="python-packages-actions python-unsaved-bar__actions">
+            <el-button text :disabled="busy" @click="discard">{{
+              t('pythonPackages.reload')
+            }}</el-button>
+            <el-button :loading="saving" :disabled="busy" @click="save()">{{
+              t('pythonPackages.save')
+            }}</el-button>
+            <el-button type="primary" :disabled="!canSync" @click="save(true)">{{
+              t('pythonPackages.saveSync')
+            }}</el-button>
+          </div>
         </div>
       </section>
+
       <PythonPackageExplorer :graph="snapshot.dependency_graph" :packages="snapshot.installed" />
-      <section v-if="task" class="authoring-details-panel" aria-live="polite">
-        <h3>
-          {{ t('pythonPackages.task') }} ·
-          {{ t(`pythonPackages.${task.status === 'running' ? 'runningTask' : task.status}`) }}
-        </h3>
-        <div class="python-packages-actions">
-          <span v-if="active"
-            >{{ phaseLabel }} · {{ t('pythonPackages.elapsed', { seconds: elapsed }) }}</span
-          >
-          <el-button v-if="active" :loading="saving" @click="cancel">{{
-            t('pythonPackages.cancel')
-          }}</el-button>
-        </div>
+
+      <section v-if="task" class="authoring-details-panel python-panel nk-card" aria-live="polite">
+        <header class="python-panel__header">
+          <h3>
+            <span class="nk-capbox"
+              >{{ t('pythonPackages.task') }} ·
+              {{ t(`pythonPackages.${task.status === 'running' ? 'runningTask' : task.status}`) }}</span
+            >
+          </h3>
+          <div v-if="active" class="python-task-live">
+            <span class="python-task-phase"
+              >{{ phaseLabel }} · {{ t('pythonPackages.elapsed', { seconds: elapsed }) }}</span
+            >
+            <el-button size="small" type="danger" :loading="saving" @click="cancel">{{
+              t('pythonPackages.cancel')
+            }}</el-button>
+          </div>
+        </header>
+
         <el-alert
           v-if="task.status === 'failed' && task.error_code"
           :title="reasonText(task.error_code)"
@@ -154,20 +225,24 @@
           show-icon
           data-testid="python-tools-error"
         />
-        <details v-if="task.message">
+
+        <details v-if="task.message" class="python-disclosure">
           <summary>{{ t('pythonPackages.technical') }}</summary>
-          <pre>{{ task.message }}</pre>
+          <pre class="python-package-log">{{ task.message }}</pre>
         </details>
-        <details :open="active || task.status === 'failed'">
+
+        <details class="python-disclosure" :open="active || task.status === 'failed'">
           <summary>{{ t('pythonPackages.log') }}</summary>
           <pre class="python-package-log">{{ task.log.join('\n') || '—' }}</pre>
         </details>
-        <div v-if="task.result?.changes?.length">
+
+        <div v-if="task.result?.changes?.length" class="python-task-changes">
           <h4>{{ t('pythonPackages.changes') }}</h4>
-          <ul>
+          <ul class="python-changes-list">
             <li v-for="change in task.result.changes" :key="change.name">
-              <strong>{{ change.name }}</strong> ·
-              {{
+              <span class="python-changes-list__name">{{ change.name }}</span>
+              <span class="python-env-sep" aria-hidden="true">·</span>
+              <span class="python-changes-list__kind">{{
                 t(
                   !change.before
                     ? 'pythonPackages.added'
@@ -175,25 +250,47 @@
                       ? 'pythonPackages.removed'
                       : 'pythonPackages.updated'
                 )
-              }}: {{ change.before || '—' }} → {{ change.after || '—' }}
+              }}</span>
+              <span class="python-changes-list__ver"
+                >{{ change.before || '—' }} → {{ change.after || '—' }}</span
+              >
             </li>
           </ul>
         </div>
       </section>
-      <section class="authoring-details-panel">
-        <h3>{{ t('pythonPackages.checks') }}</h3>
-        <ul v-if="inspection.issues.length">
+
+      <section class="authoring-details-panel python-panel nk-card">
+        <header class="python-panel__header">
+          <h3><span class="nk-capbox">{{ t('pythonPackages.checks') }}</span></h3>
+        </header>
+
+        <ul v-if="inspection.issues.length" class="python-issues-list">
           <li v-for="(issue, index) in inspection.issues" :key="index">
-            {{ issueLabel(issue) }} <code>{{ issue.package }} {{ issue.requirement }}</code>
-            <details v-if="issue.message">
+            <div class="python-issue-head">
+              <span class="python-status-dot python-status-dot--warn" aria-hidden="true" />
+              <span class="python-issue-label">{{ issueLabel(issue) }}</span>
+              <code v-if="issue.package || issue.requirement"
+                >{{ issue.package }} {{ issue.requirement }}</code
+              >
+            </div>
+            <details v-if="issue.message" class="python-disclosure">
               <summary>{{ t('pythonPackages.technical') }}</summary>
-              <pre>{{ issue.message }}</pre>
+              <pre class="python-package-log">{{ issue.message }}</pre>
             </details>
           </li>
         </ul>
-        <p v-else>{{ t(checked ? 'pythonPackages.noFindings' : 'pythonPackages.notChecked') }}</p>
+
+        <p v-else class="python-checks-clean">
+          <span
+            class="python-status-dot"
+            :class="checked ? 'python-status-dot--ok' : 'python-status-dot--off'"
+            aria-hidden="true"
+          />
+          <span>{{ t(checked ? 'pythonPackages.noFindings' : 'pythonPackages.notChecked') }}</span>
+        </p>
       </section>
     </template>
+
     <PythonRequirementEditor
       v-model="editorVisible"
       :declaration="editorIndex === null ? undefined : draft[editorIndex]"
@@ -486,57 +583,476 @@ defineExpose({ reload, dirty, confirmDiscard })
 
 <style scoped>
 .python-packages {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--nk-s-4);
+  max-width: 1080px;
   min-width: 0;
 }
-.python-packages h3 {
-  margin-top: 0;
+
+.python-skeleton {
+  padding: var(--nk-s-5);
 }
+
+/* ── Collapsible environment summary strip (sunken disclosure tray, not pill card) ── */
+.python-packages-environment {
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border: 1px solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  min-width: 0;
+}
+
+.python-packages-environment__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+  user-select: none;
+}
+
+.python-packages-environment__summary::-webkit-details-marker {
+  display: none;
+}
+
+.python-packages-environment__summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  margin-right: 4px;
+  border-right: 1.5px solid var(--nk-ink-2);
+  border-bottom: 1.5px solid var(--nk-ink-2);
+  transform: rotate(-45deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.python-packages-environment[open] .python-packages-environment__summary::before {
+  transform: rotate(45deg);
+}
+
+.python-packages-environment__summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
+}
+
+.python-env-label {
+  color: var(--nk-ink);
+  font-weight: 500;
+}
+
+.python-env-sep {
+  color: var(--nk-ink-3);
+  user-select: none;
+}
+
+.python-env-mono {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.python-env-kv {
+  margin: var(--nk-s-3) 0 0;
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+}
+
+.python-env-kv__row {
+  display: grid;
+  grid-template-columns: minmax(90px, 140px) minmax(0, 1fr);
+  gap: var(--nk-s-1) var(--nk-s-4);
+  align-items: baseline;
+}
+
+.python-env-kv__row dt {
+  font: var(--nk-type-note);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+}
+
+.python-env-kv__row dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.python-alert-copy {
+  margin: var(--nk-s-1) 0 0;
+  font: var(--nk-type-note);
+  color: var(--nk-ink-2);
+}
+
+.python-running-action {
+  margin-top: var(--nk-s-2);
+}
+
+/* ── Top command bar ── */
+.python-packages-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.python-packages-toolbar :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.python-packages-toolbar :deep(.el-button.python-packages-toolbar__refresh) {
+  margin-inline-start: auto;
+}
+
+/* ── Panel cards ── */
+.python-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-5);
+  min-width: 0;
+}
+
+.python-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2) var(--nk-s-3);
+  padding-bottom: var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.python-panel__header h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
+}
+
+.python-panel__count {
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-2);
+}
+
+.python-panel__empty {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ── Requirements hairline list ── */
+.python-package-requirements {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.python-package-requirements > li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--nk-s-2) var(--nk-s-4);
+  padding: var(--nk-s-3) 0;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.python-package-declaration {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.python-package-declaration > code {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink);
+  overflow-wrap: anywhere;
+}
+
+.python-req-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+.python-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.python-status-inline--success {
+  color: var(--nk-ok);
+}
+
+.python-status-inline--success .python-status-dot {
+  background: var(--nk-dot-ok);
+}
+
+.python-status-inline--warning {
+  color: var(--nk-warn);
+}
+
+.python-status-inline--warning .python-status-dot {
+  background: var(--nk-dot-warn);
+}
+
+.python-status-inline--info {
+  color: var(--nk-ink-2);
+}
+
+.python-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--nk-dot-off);
+}
+
+.python-status-dot--ok {
+  background: var(--nk-dot-ok);
+}
+
+.python-status-dot--warn {
+  background: var(--nk-dot-warn);
+}
+
+.python-status-dot--off {
+  background: var(--nk-dot-off);
+}
+
 .python-packages-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--nk-s-2);
 }
-.python-packages-actions .el-button + .el-button {
+
+.python-packages-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-.python-package-requirements {
+
+.python-row-actions {
+  flex-shrink: 0;
+}
+
+.python-panel__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.python-panel__notes p {
+  margin: 0;
+}
+
+/* ── Unsaved changes footer bar ── */
+.python-unsaved-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.python-unsaved-bar__actions {
+  justify-content: flex-end;
+}
+
+/* ── Task & checks ── */
+.python-task-live {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+}
+
+.python-task-phase {
+  font: var(--nk-type-note);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-2);
+}
+
+.python-disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.python-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.python-disclosure summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.python-disclosure[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.python-disclosure summary:hover {
+  color: var(--nk-ink);
+}
+
+.python-disclosure summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
+}
+
+.python-package-log,
+.python-disclosure pre {
+  margin: var(--nk-s-2) 0 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 400 var(--nk-fs-xs) / 1.7 var(--nk-font-mono);
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.python-task-changes h4 {
+  margin: var(--nk-s-2) 0 var(--nk-s-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  color: var(--nk-ink-2);
+}
+
+.python-changes-list,
+.python-issues-list {
+  margin: 0;
   padding: 0;
   list-style: none;
 }
-.python-package-requirements > li {
+
+.python-changes-list > li {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--nk-s-2);
-  padding: var(--nk-s-3) 0;
-  border-bottom: 1px solid var(--nk-line);
-}
-.python-package-declaration {
-  display: grid;
+  align-items: baseline;
   gap: 6px;
-  flex: 1 1 260px;
-  min-width: 0;
+  padding: var(--nk-s-2) 0;
+  border-bottom: 1px solid var(--nk-line);
+  font-size: var(--nk-fs-sm);
 }
-summary {
-  cursor: pointer;
-  overflow-wrap: anywhere;
+
+.python-changes-list__name {
+  font-family: var(--nk-font-mono);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--nk-ink);
 }
-pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+
+.python-changes-list__kind {
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+}
+
+.python-changes-list__ver {
+  margin-inline-start: auto;
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
   letter-spacing: 0;
+  color: var(--nk-ink-2);
 }
-.python-package-log {
-  max-height: 320px;
-  overflow: auto;
-  background: var(--nk-surface-sunken);
-  border-radius: var(--nk-r-ctl);
-  padding: var(--nk-s-3);
+
+.python-issues-list > li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-1);
+  padding: var(--nk-s-3) 0;
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.python-issue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font-size: var(--nk-fs-sm);
+}
+
+.python-issue-label {
+  font-weight: 500;
+  color: var(--nk-warn);
+}
+
+.python-checks-clean {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin: 0;
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-2);
+}
+
+@media (max-width: 640px) {
+  .python-panel {
+    padding: var(--nk-s-4);
+  }
+
+  .python-env-kv__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .python-packages-toolbar__refresh {
+    margin-inline-start: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .python-packages-environment__summary::before,
+  .python-disclosure summary::before {
+    transition: none;
+  }
 }
 </style>

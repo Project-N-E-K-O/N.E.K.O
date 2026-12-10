@@ -1409,7 +1409,21 @@ class WorktreeManager:
                     worktree.path, "merge-base", "--is-ancestor", "HEAD", pushed_commit, check=False,
                 )
                 if not ancestry.ok:
-                    return "kept"
+                    # A CurrentState checkout can be a synthetic commit with the same tree as its real parent.
+                    # Keep snapshots with local files or commits that the published branch does not contain.
+                    head = await self._resolve_commit(worktree.path, "HEAD")
+                    parent = await self._real_base_commit(worktree.path, head)
+                    if not parent or parent == head:
+                        return "kept"
+                    if await self._resolve_commit(worktree.path, f"{head}^{{tree}}", kind="tree") != await self._resolve_commit(
+                        worktree.path, f"{parent}^{{tree}}", kind="tree",
+                    ):
+                        return "kept"
+                    ancestry = await self._git(
+                        worktree.path, "merge-base", "--is-ancestor", parent, pushed_commit, check=False,
+                    )
+                    if not ancestry.ok:
+                        return "kept"
                 outcome = await self._forget(
                     worktree.repo_root, worktree.path, worktree.id, remove_directory=False, token=worktree.token,
                     before_delete=untouched, preserve_dir_times=True,
@@ -3069,9 +3083,18 @@ class WorktreeManager:
 
         target_base = existing_tip
         if target_base is None:
-            # Never build a branch or PR directly on a synthetic CurrentState snapshot commit:
-            # doing so would commit and push the user's uncommitted edits and untracked files.
+            # A synthetic snapshot may contain private files, and its parent may contain local commits.
             target_base = await self._real_base_commit(root, base)
+            if target_base != base and repository and base_branch:
+                try:
+                    target_base, _ = await self._resolve_remote_start(
+                        root, remote_name, base_branch, fetch=True, fetch_url=push_url,
+                    )
+                except (WorktreeError, GitError) as exc:
+                    return MergeResult(
+                        "failed", detail=str(exc), skipped=result.skipped, result=result.commit,
+                        result_tree=result.tree, base=base, branch=target_branch, remote=remote_name,
+                    )
             if target_base is None:
                 return MergeResult(
                     "failed",
@@ -3808,121 +3831,51 @@ class WorktreeManager:
 
         return await read_status(url, run)
 
+    async def pull_request_review_feedback(
+        self, url: str, head: str, *, trusted_only: bool = False,
+    ) -> tuple[str, ...] | None:
+        """Read published feedback on a delivered GitHub PR without its comment bodies."""
+        from nekopower.host._github_pull_requests import read_review_feedback
+
+        async def run(args: list[str]) -> tuple[int, bytes, bytes]:
+            try:
+                return await self._run_gh("gh", Path(tempfile.gettempdir()), args, action="pr review feedback", timeout=8.0)
+            except WorktreeError:
+                return 1, b"", b""
+
+        try:
+            async with asyncio.timeout(24.0):
+                return await read_review_feedback(url, head, run, trusted_only=trusted_only)
+        except TimeoutError:
+            return None
+
     async def _find_existing_pr_with_gh(
         self, gh_program: str, request: PRRequest, *, repo_selector: str | None = None
     ) -> PRInfo | None:
+        from nekopower.host._github_pull_requests import find_existing_pr_with_gh
+
         resolved_selector = repo_selector if repo_selector is not None else await self._gh_repo_selector(request.repo_root, request.remote)
         if not resolved_selector:
             raise WorktreeError(
                 f"could not determine repository selector from remote {request.remote!r} for {gh_program!r}"
             )
-        args = ["pr", "list", "--repo", resolved_selector]
-        args.extend([
-            "--head",
-            request.branch,
-            "--base",
-            request.base_branch,
-            "--state",
-            "open",
-            "--json",
-            "url,number,headRefName,baseRefName,isCrossRepository",
-            "--limit",
-            "10",
-        ])
-        returncode, stdout, stderr = await self._run_gh(gh_program, request.repo_root, args, action="pr list")
-        if returncode != 0:
-            raise WorktreeError(_failure(f"{gh_program} pr list", stderr or stdout))
-        raw = stdout.decode("utf-8", "replace").strip()
-        if not raw:
-            return None
-        try:
-            items = json.loads(raw)
-        except ValueError as exc:
-            # Windows .cmd shims (for instance when cmd AutoRun runs ``chcp``) or wrapper scripts
-            # may emit plain-text lines before the JSON array; retry from each ``[`` line onward.
-            items = None
-            offset = 0
-            for line in raw.splitlines(keepends=True):
-                if line.lstrip().startswith("["):
-                    try:
-                        items = json.loads(raw[offset:])
-                        break
-                    except ValueError:
-                        pass
-                offset += len(line)
-            if items is None:
-                raise WorktreeError(f"{gh_program} pr list returned invalid JSON: {exc}") from exc
-        if not isinstance(items, list):
-            return None
-        for item in items:
-            if not isinstance(item, dict) or item.get("isCrossRepository"):
-                continue
-            if item.get("headRefName", request.branch) != request.branch:
-                continue
-            if item.get("baseRefName", request.base_branch) != request.base_branch:
-                continue
-            url = str(item.get("url") or "").strip()
-            if not url:
-                continue
-            raw_number = item.get("number")
-            number = raw_number if isinstance(raw_number, int) and not isinstance(raw_number, bool) else None
-            if number is None:
-                num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
-                number = int(num_match.group(1)) if num_match else None
-            return PRInfo(url=url, number=number)
-        return None
+        return await find_existing_pr_with_gh(
+            gh_program, request, repo_selector=resolved_selector, run_gh=self._run_gh,
+        )
 
     async def _create_pr_with_gh(
         self, gh_program: str, request: PRRequest, *, repo_selector: str | None = None
     ) -> PRInfo:
+        from nekopower.host._github_pull_requests import create_pr_with_gh
+
         resolved_selector = repo_selector if repo_selector is not None else await self._gh_repo_selector(request.repo_root, request.remote)
         if not resolved_selector:
             raise WorktreeError(
                 f"could not determine repository selector from remote {request.remote!r} for {gh_program!r}"
             )
-        args = ["pr", "create", "--repo", resolved_selector]
-        args.extend([
-            "--head",
-            request.branch,
-            "--base",
-            request.base_branch,
-            "--title",
-            request.title,
-            "--body-file",
-            "-",
-        ])
-        if request.draft:
-            args.append("--draft")
-        returncode, stdout, stderr = await self._run_gh(
-            gh_program,
-            request.repo_root,
-            args,
-            stdin_bytes=request.body.encode("utf-8"),
-            action="pr create",
+        return await create_pr_with_gh(
+            gh_program, request, repo_selector=resolved_selector, run_gh=self._run_gh,
         )
-        if returncode != 0:
-            combined = (stderr + b"\n" + stdout).decode("utf-8", "replace")
-            if "already exists" in combined.lower():
-                with contextlib.suppress(WorktreeError):
-                    recovered = await self._find_existing_pr_with_gh(
-                        gh_program, request, repo_selector=resolved_selector
-                    )
-                    if recovered is not None:
-                        return recovered
-            raise WorktreeError(_failure(f"{gh_program} pr create", stderr or stdout))
-        text = stdout.decode("utf-8", "replace").strip()
-        url = ""
-        for line in reversed(text.splitlines()):
-            stripped = line.strip()
-            if stripped.startswith(("http://", "https://")):
-                url = stripped
-                break
-        if not url:
-            match = re.search(r"https?://\S+", text)
-            url = match.group(0) if match else text
-        num_match = re.search(r"/pull/(\d+)(?:$|[/?#])", url)
-        number = int(num_match.group(1)) if num_match else None
-        return PRInfo(url=url, number=number)
 
     # -- non-git working copies ------------------------------------------------
 

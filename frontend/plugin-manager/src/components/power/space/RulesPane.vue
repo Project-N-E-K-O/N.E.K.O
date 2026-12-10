@@ -1,24 +1,31 @@
 <template>
-  <section v-loading="loading" class="panel">
+  <section v-loading="loading" class="rules-pane nk-card">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
-    <p class="muted">
-      {{ t(readonly ? 'power.space.rules.archivedReadOnly' : scope.project ? 'power.space.rules.hintProject' : 'power.space.rules.hint') }}
-    </p>
-    <el-input
-      v-model="text"
-      type="textarea"
-      :autosize="{ minRows: 8, maxRows: 24 }"
-      :readonly="readonly || !ready || saving"
-      :placeholder="t('power.space.rules.placeholder')"
-      :aria-label="t('power.space.tabs.rules')"
-      data-testid="rules-text"
-    />
-    <div v-if="!readonly" class="actions">
+    <header class="rules-pane__head">
+      <p class="rules-pane__hint">
+        {{ t(readonly ? 'power.space.rules.archivedReadOnly' : scope.project ? 'power.space.rules.hintProject' : 'power.space.rules.hint') }}
+      </p>
+    </header>
+    <div class="rules-pane__editor">
+      <el-input
+        v-model="text"
+        type="textarea"
+        :autosize="{ minRows: 9, maxRows: 24 }"
+        :readonly="readonly || !ready || saving"
+        :placeholder="t('power.space.rules.placeholder')"
+        :aria-label="t('power.space.tabs.rules')"
+        data-testid="rules-text"
+      />
+    </div>
+    <footer v-if="!readonly" class="rules-pane__actions">
       <el-button type="primary" :loading="saving" :disabled="!ready || text === saved" data-testid="rules-save" @click="save">
         {{ t('power.space.rules.save') }}
       </el-button>
-      <span v-if="justSaved" class="muted" role="status">{{ t('power.space.rules.saved') }}</span>
-    </div>
+      <span v-if="justSaved" class="rules-pane__saved" role="status">
+        <span class="status-dot status-dot--ok" aria-hidden="true" />
+        <span class="nk-capbox">{{ t('power.space.rules.saved') }}</span>
+      </span>
+    </footer>
   </section>
 </template>
 
@@ -85,9 +92,66 @@ watch(() => [props.scope.project, props.scope.archive_year], () => void load(), 
 </script>
 
 <style scoped>
-.panel { background: var(--nk-card); border: 1px solid var(--nk-card-edge); box-shadow: var(--nk-card-shadow); border-radius: var(--nk-r-card); padding: 18px 20px; }
-.muted { color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.6; margin: 0 0 10px; }
-.actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
-.actions .muted { margin: 0; }
-.block { margin-bottom: 12px; }
+.rules-pane {
+  padding: var(--nk-s-5);
+}
+
+.rules-pane__head {
+  margin-bottom: var(--nk-s-4);
+}
+
+.rules-pane__hint {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  line-height: 1.6;
+}
+
+.rules-pane__editor :deep(.el-textarea__inner) {
+  padding: var(--nk-s-4);
+  font-size: var(--nk-fs-sm);
+  line-height: 1.75;
+}
+
+.rules-pane__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-3);
+  margin-top: var(--nk-s-4);
+  padding-top: var(--nk-s-4);
+  border-top: 1px solid var(--nk-line);
+}
+
+.rules-pane__saved {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  color: var(--nk-ok);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  font-weight: 500;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot--ok {
+  background: var(--nk-ok);
+}
+
+.block {
+  margin-bottom: var(--nk-s-3);
+}
+
+@media (max-width: 768px) {
+  .rules-pane {
+    padding: var(--nk-s-4);
+  }
+}
 </style>

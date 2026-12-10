@@ -29,6 +29,10 @@
 :root .wb-group-tabs.wb-group-tabs--all-selected .el-checkbox-button.is-checked > .el-checkbox-button__inner:hover { color: var(--nk-ink); background: var(--nk-primary-soft); }
 :root .wb-group-tabs.wb-group-tabs--all-selected .el-checkbox-button.is-checked > .el-checkbox-button__inner::after { opacity: 0; transform: scaleX(.5); }
 :root .wb-group-tabs :is(.el-radio-button__original-radio, .el-checkbox-button__original):focus-visible + :is(.el-radio-button__inner, .el-checkbox-button__inner) { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
+.wb-filter-bar--inline .wb-group-tabs { gap: 2px; }
+:root .wb-filter-bar--inline .wb-group-tabs :is(.el-radio-button, .el-checkbox-button) :is(.el-radio-button__inner, .el-checkbox-button__inner),
+:root .wb-filter-bar--inline .wb-group-tabs :is(.el-radio-button, .el-checkbox-button):is(:first-child, :last-child) :is(.el-radio-button__inner, .el-checkbox-button__inner),
+:root .wb-filter-bar--inline .wb-group-tabs :is(.el-radio-button, .el-checkbox-button):first-child:last-child :is(.el-radio-button__inner, .el-checkbox-button__inner) { gap: 5px; padding: 10px 8px 14px; }
 
 /* 紧凑图标布局切换器（WorkbenchLayoutSwitcher） */
 .wb-layout-group { display: inline-flex; align-items: center; gap: 2px; padding: 0; background: transparent; border: 0; border-radius: 0; }

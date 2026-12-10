@@ -510,6 +510,9 @@ CREATE TABLE IF NOT EXISTS worktrees (
     pr_base_branch TEXT NOT NULL DEFAULT '',
     pr_repository TEXT NOT NULL DEFAULT '',
     pr_url TEXT NOT NULL DEFAULT '',
+    pr_optional INTEGER NOT NULL DEFAULT 0,
+    pr_auto_repair INTEGER NOT NULL DEFAULT 0,
+    pr_last_auto_repair_head TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -712,6 +715,9 @@ class Commission:
     # Origin trust tier for privilege and taint boundaries: ``T0`` (local desktop),
     # ``T1`` (owner-bound external DM), or ``T2`` (external group / non-owner DM).
     origin_trust_tier: str = "T0"
+    # Explicit one-task choice, written at filing and kept when the task resumes.
+    pr_delivery_requested: int = 0
+    pr_auto_allowed: int = 0
 
     @property
     def active(self) -> bool:
@@ -761,6 +767,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("beside_leader", "TEXT"),
     ("preset", "TEXT"),
     ("origin_trust_tier", "TEXT NOT NULL DEFAULT 'T0'"),
+    ("pr_delivery_requested", "INTEGER NOT NULL DEFAULT 0"),
+    ("pr_auto_allowed", "INTEGER NOT NULL DEFAULT 0"),
 )
 # What is counted of the model requests, with a commission and with a session.
 _USAGE_COLUMNS: tuple[str, ...] = ("requests", "tokens_in", "tokens_out", "tokens_cache_read", "tokens_cache_write")
@@ -784,6 +792,8 @@ _UPDATABLE: frozenset[str] = (
         "ask_max_requests",
         "preset",
         "origin_trust_tier",
+        "pr_delivery_requested",
+        "pr_auto_allowed",
     }
     - frozenset(_USAGE_COLUMNS)
 )
@@ -1754,10 +1764,13 @@ class Tree:
     pr_base_branch: str = ""
     pr_repository: str = ""
     pr_url: str = ""
+    pr_optional: int = 0
+    pr_auto_repair: int = 0
+    pr_last_auto_repair_head: str = ""
 
     def pr_target(self) -> dict[str, str] | None:
         """Return the destination fixed for this worktree when it was made."""
-        if not self.pr_repository:
+        if not self.pr_repository or self.pr_optional:
             return None
         return {"remote": self.pr_remote, "base_branch": self.pr_base_branch, "repository": self.pr_repository}
 
@@ -1765,6 +1778,7 @@ class Tree:
         """Return the delivery target and PR link shown on worktree and familiar cards."""
         return {
             **({"pr_target": target} if (target := self.pr_target()) else {}),
+            **({"pr_auto_repair": bool(self.pr_auto_repair)} if self.pr_repository and self.pr_url else {}),
             **({"pr_url": self.pr_url} if self.state in (
                 TREE_WAITING_FOR_PR, "active", "landing", "resolving", "held", "unlanded",
             ) and self.pr_url else {}),
@@ -1796,7 +1810,8 @@ _TREE_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Tree))
 _TREE_UPDATABLE: frozenset[str] = frozenset(
     {
         "session_id", "commission_id", "repo_root", "path", "workdir", "token", "state", "rounds", "checks",
-        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url",
+        "conflicts", "reason", "pr_remote", "pr_base_branch", "pr_repository", "pr_url", "pr_optional",
+        "pr_auto_repair", "pr_last_auto_repair_head",
     }
 )
 
@@ -2089,7 +2104,10 @@ class Ledger:
                                             ("pr_remote", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_base_branch", "TEXT NOT NULL DEFAULT ''"),
                                             ("pr_repository", "TEXT NOT NULL DEFAULT ''"),
-                                            ("pr_url", "TEXT NOT NULL DEFAULT ''"))),
+                                            ("pr_optional", "INTEGER NOT NULL DEFAULT 0"),
+                                            ("pr_url", "TEXT NOT NULL DEFAULT ''"),
+                                            ("pr_auto_repair", "INTEGER NOT NULL DEFAULT 0"),
+                                            ("pr_last_auto_repair_head", "TEXT NOT NULL DEFAULT ''"))),
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
@@ -2818,6 +2836,8 @@ class Ledger:
             updated_at=now,
             host_instance=self.instance,
             origin_trust_tier="T0",
+            pr_delivery_requested=0,
+            pr_auto_allowed=0,
             usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
@@ -4185,7 +4205,8 @@ class Ledger:
                 "token": "",
                 "state": "making", "rounds": 0, "checks": 0, "conflicts": (), "reason": "",
                 "created_at": now, "updated_at": now,
-                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "",
+                "pr_remote": "", "pr_base_branch": "", "pr_repository": "", "pr_url": "", "pr_optional": 0,
+                "pr_auto_repair": 0, "pr_last_auto_repair_head": "",
             }
             row.update(values)
             if row["state"] not in TREE_STATES:
@@ -4274,13 +4295,28 @@ class Ledger:
 
         return await self.run(work)
 
-    async def record_project_pr(self, tree: Tree, pr_url: str) -> None:
+    async def record_pr_auto_repair_head(self, tree: Tree, head: str) -> None:
+        """Record a consumed head if this task is still tracking the same PR from the same prior head."""
+        await self.run(lambda conn: conn.execute(
+            "UPDATE worktrees SET pr_last_auto_repair_head = ? "
+            "WHERE id = ? AND commission_id = ? AND pr_url = ? AND pr_last_auto_repair_head = ?",
+            (head, tree.id, tree.commission_id, tree.pr_url, tree.pr_last_auto_repair_head),
+        ))
+
+    async def record_project_pr(self, tree: Tree, pr_url: str, *, interrupted_start: bool = False) -> None:
         """Track a delivered project PR and park its interrupted task in the same transaction."""
+        only_from = frozenset({"failed", "queued", "working"} if interrupted_start else {"failed", "queued"})
+
         def work(conn: sqlite3.Connection) -> Transition | None:
             saved = conn.execute(
-                "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ? "
+                "UPDATE worktrees SET state = ?, reason = '', pr_url = ?, updated_at = ?, "
+                "pr_auto_repair = CASE WHEN pr_url = ? THEN pr_auto_repair ELSE 0 END, "
+                "pr_last_auto_repair_head = CASE WHEN pr_url = ? THEN pr_last_auto_repair_head ELSE '' END "
                 "WHERE id = ? AND state = ? AND updated_at = ? AND pr_repository <> ''",
-                (TREE_WAITING_FOR_PR, pr_url, self._clock(), tree.id, tree.state, tree.updated_at),
+                (
+                    TREE_WAITING_FOR_PR, pr_url, self._clock(), pr_url, pr_url,
+                    tree.id, tree.state, tree.updated_at,
+                ),
             )
             if not saved.rowcount or tree.commission_id is None:
                 return None
@@ -4289,7 +4325,7 @@ class Ledger:
                 return None
             return self._transition(
                 conn, tree.commission_id, "blocked", "its project pull request is under review",
-                {}, only_from=frozenset({"failed", "queued"}), waiting_for_project_pr=True,
+                {}, only_from=only_from, waiting_for_project_pr=True,
             )
 
         result = await self.run(work)

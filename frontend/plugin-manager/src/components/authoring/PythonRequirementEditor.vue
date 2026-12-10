@@ -3,11 +3,12 @@
     v-model="visible"
     :title="t(declaration === undefined ? 'pythonPackages.add' : 'pythonPackages.edit')"
     width="min(560px, 94vw)"
+    class="authoring-req-dialog"
     :close-on-click-modal="false"
     :close-on-press-escape="!saving"
     :show-close="!saving"
   >
-    <form class="authoring-form" @submit.prevent="submit(true)">
+    <form class="python-req-form" @submit.prevent="submit(true)">
       <el-alert
         v-if="editorError || error"
         :title="editorError ? t(`pythonPackages.${editorError}`) : error"
@@ -16,18 +17,20 @@
         show-icon
       />
       <template v-if="!fullDeclaration">
-        <label for="python-package-name"
-          >{{ t('pythonPackages.packageName')
-          }}<el-input
+        <label class="python-req-field" for="python-package-name">
+          <span class="python-req-field__label">{{ t('pythonPackages.packageName') }}</span>
+          <el-input
             id="python-package-name"
             v-model="packageName"
+            class="python-req-mono"
             :placeholder="t('pythonPackages.nameExample')"
             :disabled="saving"
             @paste="pastePackageInput"
             @change="normalizeNameInput"
-        /></label>
-        <label for="python-package-version-policy"
-          >{{ t('pythonPackages.versionChoice') }}
+          />
+        </label>
+        <label class="python-req-field" for="python-package-version-policy">
+          <span class="python-req-field__label">{{ t('pythonPackages.versionChoice') }}</span>
           <el-select
             id="python-package-version-policy"
             v-model="versionPolicy"
@@ -39,17 +42,24 @@
             <el-option value="custom" :label="t('pythonPackages.versionCustom')" />
           </el-select>
         </label>
-        <label v-if="versionPolicy === 'exact'" for="python-package-exact-version"
-          >{{ t('pythonPackages.versionNumber') }}
+        <label
+          v-if="versionPolicy === 'exact'"
+          class="python-req-field"
+          for="python-package-exact-version"
+        >
+          <span class="python-req-field__label">{{ t('pythonPackages.versionNumber') }}</span>
           <el-input
             id="python-package-exact-version"
             v-model="exactVersion"
+            class="python-req-mono"
             :placeholder="t('pythonPackages.versionExample')"
             :disabled="saving"
           />
         </label>
       </template>
+
       <details
+        class="python-req-advanced-disclosure"
         :open="advancedOpen"
         @toggle="advancedOpen = ($event.target as HTMLDetailsElement).open"
       >
@@ -62,47 +72,69 @@
             >{{ t('pythonPackages.manualDeclaration') }}</el-checkbox
           >
           <template v-if="!fullDeclaration">
-            <label v-if="versionPolicy === 'custom'" for="python-package-version"
-              >{{ t('pythonPackages.versionConstraint') }}
+            <label
+              v-if="versionPolicy === 'custom'"
+              class="python-req-field"
+              for="python-package-version"
+            >
+              <span class="python-req-field__label">{{
+                t('pythonPackages.versionConstraint')
+              }}</span>
               <el-input
                 id="python-package-version"
                 v-model="packageVersion"
+                class="python-req-mono"
                 placeholder=">=0.27,<1"
                 :disabled="saving"
               />
             </label>
-            <label for="python-package-extras"
-              >{{ t('pythonPackages.optionalFeatures')
-              }}<el-input
+            <label class="python-req-field" for="python-package-extras">
+              <span class="python-req-field__label">{{
+                t('pythonPackages.optionalFeatures')
+              }}</span>
+              <el-input
                 id="python-package-extras"
                 v-model="packageExtras"
+                class="python-req-mono"
                 placeholder="socks"
                 :disabled="saving"
-            /></label>
-            <label for="python-package-marker"
-              >{{ t('pythonPackages.marker')
-              }}<el-input id="python-package-marker" v-model="packageMarker" :disabled="saving"
-            /></label>
+              />
+            </label>
+            <label class="python-req-field" for="python-package-marker">
+              <span class="python-req-field__label">{{ t('pythonPackages.marker') }}</span>
+              <el-input
+                id="python-package-marker"
+                v-model="packageMarker"
+                class="python-req-mono"
+                :disabled="saving"
+              />
+            </label>
           </template>
-          <label v-else for="python-package-requirement"
-            >{{ t('pythonPackages.declaration')
-            }}<el-input
+          <label v-else class="python-req-field" for="python-package-requirement">
+            <span class="python-req-field__label">{{ t('pythonPackages.declaration') }}</span>
+            <el-input
               id="python-package-requirement"
               v-model="rawDeclaration"
+              class="python-req-mono"
               maxlength="4096"
               :disabled="saving"
-          /></label>
+            />
+          </label>
         </div>
       </details>
-      <p v-if="running" class="authoring-small authoring-muted">
+
+      <p v-if="running" class="python-req-hint">
         {{ t('pythonPackages.stopBeforeInstall') }}
       </p>
+
       <div class="python-packages-actions">
-        <el-button text :disabled="saving" @click="visible = false">{{ t('common.cancel') }}</el-button
-        ><el-button :disabled="!canSubmit || busy" @click="submit(false)">{{
+        <el-button text class="python-packages-actions__cancel" :disabled="saving" @click="visible = false">{{
+          t('common.cancel')
+        }}</el-button>
+        <el-button :disabled="!canSubmit || busy" @click="submit(false)">{{
           t('pythonPackages.saveOnly')
-        }}</el-button
-        ><el-button
+        }}</el-button>
+        <el-button
           native-type="submit"
           type="primary"
           :loading="saving"
@@ -272,22 +304,124 @@ function submit(install: boolean) {
 </script>
 
 <style scoped>
-.python-package-advanced {
-  display: grid;
+.python-req-form {
+  display: flex;
+  flex-direction: column;
   gap: var(--nk-s-4);
-  padding-top: var(--nk-s-4);
 }
+
+.python-req-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.python-req-field__label {
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-2);
+}
+
+.python-req-field :deep(.el-select) {
+  width: 100%;
+}
+
+.python-req-mono :deep(.el-input__inner) {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+.python-req-advanced-disclosure {
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.python-req-advanced-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink-2);
+  user-select: none;
+}
+
+.python-req-advanced-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.python-req-advanced-disclosure > summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.python-req-advanced-disclosure[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.python-req-advanced-disclosure > summary:hover {
+  color: var(--nk-ink);
+}
+
+.python-req-advanced-disclosure > summary:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  border-radius: var(--nk-r-mark);
+}
+
+.python-package-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  padding-top: var(--nk-s-3);
+}
+
+.python-package-advanced :deep(.el-checkbox) {
+  height: auto;
+  white-space: normal;
+}
+
+.python-package-advanced :deep(.el-checkbox__label) {
+  white-space: normal;
+}
+
+.python-req-hint {
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
 .python-packages-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--nk-s-2);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
 }
-.python-packages-actions .el-button + .el-button {
+
+.python-packages-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-summary {
-  cursor: pointer;
-  overflow-wrap: anywhere;
+
+.python-packages-actions__cancel {
+  margin-inline-end: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .python-req-advanced-disclosure > summary::before {
+    transition: none;
+  }
 }
 </style>

@@ -66,6 +66,8 @@
     <!-- 「星辉」界面样式：设计变量和通用组件，再加她身边的菜单（圆钮、快捷面板、设置窗口）。要排在 dark-mode.css 后面 -->
     <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
+    <!-- 任务悬浮窗：要排在样式库后面（它在样式库的控件上改几处） -->
+    <link rel="stylesheet" href="/static/css/agent-task-hud.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <!-- 主题与界面透明度管理器（在 body 前同步恢复，避免首帧闪烁） -->
@@ -399,6 +401,7 @@
     <script src="/static/pngtuber-core.js?v={{ static_asset_version }}"></script>
     <script src="/static/neko-tooltip.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
+    <script src="/static/agent-hud/agent-hud-view.js?v={{ static_asset_version }}"></script>
     <script src="/static/common-ui-hud.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-drag.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/click-guide/state.js?v={{ static_asset_version }}"></script>
