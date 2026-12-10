@@ -810,7 +810,6 @@
         "cardServerUnavailable": "外掛服務無法使用。",
         "title": "對話",
         "topicHint": "{{author}}好像有點想找你聊的話題…",
-        "viewerTitle": "對話 (觀看模式)",
         "tooltip": "對話區",
         "textInputPlaceholder": "回車發送，Shift+回車換行",
         "send": "發送",
@@ -4967,9 +4966,6 @@
             "unlockPosition": "解鎖位置",
             "closePanel": "關閉翻譯面板"
         }
-    },
-    "viewer": {
-        "title": "Viewer - Project N.E.K.O."
     },
     "agent": {
         "status": {

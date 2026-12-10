@@ -4172,16 +4172,13 @@ class ProactiveMixin:
             streamed = 0
             for b64 in list(images):
                 explicit_rejection = False
+                uses_ws_native = getattr(
+                    session, "uses_websocket_native_image_delivery", None
+                )
                 attempted_websocket_native_delivery = bool(
                     isinstance(session, OmniRealtimeClient)
-                    and not getattr(session, "_is_gemini", False)
-                    and getattr(session, "_supports_native_image", False)
-                    and getattr(
-                        getattr(session, "_visual_delivery_mode", "native"),
-                        "value",
-                        getattr(session, "_visual_delivery_mode", "native"),
-                    )
-                    == "native"
+                    and callable(uses_ws_native)
+                    and uses_ws_native()
                 )
                 try:
                     # Deliberate cue image: bypass the native-vision frame-rate
@@ -4485,16 +4482,24 @@ class ProactiveMixin:
         session_id = self._session_media_identity(session)
         if session_id is None:
             return outcome
-        websocket_native_session = realtime_session and not getattr(
-            session,
-            "_is_gemini",
-            False,
+        supports_async_rejection = getattr(
+            session, "supports_async_native_image_rejection", None
         )
-        raw_visual_mode = getattr(session, "_visual_delivery_mode", "native")
-        websocket_native_delivery = (
-            websocket_native_session
-            and bool(getattr(session, "_supports_native_image", False))
-            and getattr(raw_visual_mode, "value", raw_visual_mode) == "native"
+        websocket_native_session = bool(
+            realtime_session
+            and (
+                supports_async_rejection()
+                if callable(supports_async_rejection)
+                else True
+            )
+        )
+        uses_ws_native = getattr(
+            session, "uses_websocket_native_image_delivery", None
+        )
+        websocket_native_delivery = bool(
+            realtime_session
+            and callable(uses_ws_native)
+            and uses_ws_native()
         )
         # Stage only the FIFO prefix drain will actually render.
         #

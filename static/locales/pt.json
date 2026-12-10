@@ -810,7 +810,6 @@
         "cardServerUnavailable": "O serviço de plugins está indisponível.",
         "title": "Bater papo",
         "topicHint": "{{author}} parece ter algo sobre o que quer conversar…",
-        "viewerTitle": "Bate-papo (modo visualizador)",
         "tooltip": "Área de bate-papo",
         "textInputPlaceholder": "Pressione Enter para enviar, Shift+Enter para nova linha",
         "send": "Enviar",
@@ -4967,9 +4966,6 @@
             "unlockPosition": "Desbloquear posição",
             "closePanel": "Fechar painel de tradução"
         }
-    },
-    "viewer": {
-        "title": "Visualizador - Projeto N.E.K.O."
     },
     "agent": {
         "status": {

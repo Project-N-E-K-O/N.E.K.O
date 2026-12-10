@@ -810,7 +810,6 @@
         "cardServerUnavailable": "Сервис плагинов недоступен.",
         "title": "Чат",
         "topicHint": "Кажется, {{author}} хочет о чём-то поговорить…",
-        "viewerTitle": "Чат (Режим просмотра)",
         "tooltip": "Область чата",
         "textInputPlaceholder": "Нажмите Enter для отправки, Shift+Enter для новой строки",
         "send": "Отправить",
@@ -4967,9 +4966,6 @@
             "unlockPosition": "Разблокировать положение",
             "closePanel": "Закрыть панель перевода"
         }
-    },
-    "viewer": {
-        "title": "Просмотр — Project N.E.K.O."
     },
     "agent": {
         "status": {

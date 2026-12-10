@@ -810,7 +810,6 @@
         "cardServerUnavailable": "플러그인 서비스를 사용할 수 없습니다.",
         "title": "채팅",
         "topicHint": "{{author}}이(가) 하고 싶은 이야기가 있나 봐요…",
-        "viewerTitle": "채팅(뷰어 모드)",
         "tooltip": "채팅 영역",
         "textInputPlaceholder": "보내려면 Enter를 누르고, 줄을 바꾸려면 Shift+Enter를 누르세요.",
         "send": "보내기",
@@ -4967,9 +4966,6 @@
             "unlockPosition": "위치 잠금 해제",
             "closePanel": "번역 패널 닫기"
         }
-    },
-    "viewer": {
-        "title": "뷰어 - 프로젝트 N.E.K.O."
     },
     "agent": {
         "status": {

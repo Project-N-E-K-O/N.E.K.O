@@ -16,7 +16,7 @@ Project N.E.K.O. 由三个主要 Python 服务进程组成：主服务器拥有 
 
 每个服务的 FastAPI app 与实现都位于对应 package 中。特别是 Agent 实现位于 `app/agent_server/`。
 
-Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 user-plugin FastAPI 服务。它是第二个 HTTP listener，不是第四个主要进程。可选 Monitor Server 位于 `:48913`，接收逐角色 mirror stream，也不属于三个核心服务的控制路径。
+Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 user-plugin FastAPI 服务。它是第二个 HTTP listener，不是第四个主要进程。
 
 ## 通信图
 
@@ -28,7 +28,6 @@ Agent 进程还会在独立线程中，于 `127.0.0.1:48916` 托管内嵌的 use
   ├── HTTP ───────────────> 记忆服务器 :48912
   ├── HTTP control ───────> Agent Tool Server :48915
   ├── HTTP proxy/call ────> 内嵌 User-Plugin :48916
-  ├── WebSocket mirror ───> Monitor Server :48913（可选）
   └── ZeroMQ bridge
        PUB  :48961 ───────> Agent SUB       session/lifecycle 事件
        PUSH :48963 ───────> Agent PULL      可靠 turn-check request

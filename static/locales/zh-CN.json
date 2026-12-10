@@ -810,7 +810,6 @@
         "cardServerUnavailable": "插件服务不可用。",
         "title": "对话",
         "topicHint": "{{author}}好像有点想找你聊的话题…",
-        "viewerTitle": "对话 (观看模式)",
         "tooltip": "对话区",
         "textInputPlaceholder": "回车发送，Shift+回车换行",
         "send": "发送",
@@ -4967,9 +4966,6 @@
             "unlockPosition": "解锁位置",
             "closePanel": "关闭翻译面板"
         }
-    },
-    "viewer": {
-        "title": "Viewer - Project N.E.K.O."
     },
     "agent": {
         "status": {
