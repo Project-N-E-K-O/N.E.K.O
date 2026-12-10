@@ -26,3 +26,7 @@ const page = ref<InstanceType<typeof NavPage> | null>(null)
 const { leaving } = useCardFromLink(page, COMMON_CARDS)
 const parts = computed(() => COMMON_CARDS.map((id) => ({ id: cardElementId(id), label: w(`cards.${id}`) })))
 </script>
+
+<style scoped>
+.settings-page { padding-bottom: var(--nk-s-8); }
+</style>

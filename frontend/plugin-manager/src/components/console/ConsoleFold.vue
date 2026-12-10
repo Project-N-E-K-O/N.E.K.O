@@ -58,6 +58,6 @@ watch(() => props.startOpen, (now) => { if (now) open.value = true })
 .fold__body { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s var(--nk-t-base); }
 .fold[data-open="true"] > .fold__body { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s; }
 .fold__inner { min-height: 0; overflow: hidden; margin-inline-end: -6px; padding-inline: var(--nk-s-4) 6px; }
-.fold__inner::after { content: ""; display: block; height: var(--nk-s-3); }
+.fold__inner::after { content: ""; display: block; height: var(--nk-s-4); }
 @media (prefers-reduced-motion: reduce) { .fold__head, .fold__title, .fold__arrow, .fold__body, .fold[data-open="true"] > .fold__body { transition: none; } }
 </style>

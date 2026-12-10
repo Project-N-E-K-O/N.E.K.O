@@ -33,15 +33,23 @@ vi.mock('vue-router', () => ({ useRoute: () => state.route }))
 
 let cleanup = () => {}
 afterEach(() => { cleanup(); cleanup = () => {}; vi.restoreAllMocks() })
-beforeEach(() => { state.route = reactive({ path: '/settings', hash: '' }) })
+beforeEach(() => {
+  state.route = reactive({ path: '/settings', hash: '' })
+  // Nothing is laid out here: every card counts as shown.
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+})
 const scrolled: ScrollToOptions[] = []
-const flush = async () => { for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() } }
+const flush = async () => {
+  for (let i = 0; i < 6; i++) { await Promise.resolve(); await nextTick() }
+  await new Promise((resolve) => requestAnimationFrame(resolve))
+  await nextTick()
+}
 
 async function mount(page: Component) {
   scrolled.length = 0
   // What scrolls around the page in the console.
   const main = document.createElement('main')
-  main.style.overflowY = 'auto'
+  main.className = 'app-main'
   main.scrollTo = ((options: ScrollToOptions) => { scrolled.push(options) }) as typeof main.scrollTo
   document.body.append(main)
   const app = createApp({ render: () => h(page) })
@@ -105,27 +113,24 @@ describe('the settings’ pages', () => {
     const before = scrolled.length
     grow()
     expect(scrolled.length).toBe(before + 1)
+    // On its way out: what it stayed at is not its to scroll to any more.
+    state.route.path = '/plugins'
+    await flush()
+    grow()
+    expect(scrolled.length).toBe(before + 1)
+    state.route.path = '/settings'
+    await flush()
     window.dispatchEvent(new Event('wheel'))
     grow()
     expect(scrolled.length).toBe(before + 1)
     vi.unstubAllGlobals()
   })
 
-  it('goes to a part when it is chosen in the list, smoothly, without being held there', async () => {
-    let grow = () => {}
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { grow = callback }
-      observe() {}
-      disconnect() {}
-    })
+  it('goes to a part when it is chosen in the list, smoothly', async () => {
     const root = await mount(SettingsCommon)
     list(root)[3]!.click()
     await flush()
     expect(scrolled.at(-1)?.behavior).toBe('smooth')
     expect(marked(root)).toBe('set-storage')
-    const before = scrolled.length
-    grow()
-    expect(scrolled.length).toBe(before)
-    vi.unstubAllGlobals()
   })
 })

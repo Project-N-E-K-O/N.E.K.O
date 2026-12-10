@@ -608,8 +608,8 @@ const CATEGORY_COLORS: Record<string, string> = {
   work_dirs: 'var(--nk-pink)',
   transcripts: 'color-mix(in srgb, var(--nk-primary) 50%, var(--nk-ok))',
   space: 'var(--nk-ok)',
-  dsh: 'var(--nk-ink)',
-  browser_profile: 'var(--nk-ink-2)',
+  dsh: 'var(--nk-warn)',
+  browser_profile: 'color-mix(in srgb, var(--nk-primary) 45%, var(--nk-pink))',
   other: 'var(--nk-ink-3)',
 }
 
