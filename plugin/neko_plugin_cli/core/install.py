@@ -121,7 +121,17 @@ class PackageInstaller:
     ) -> Path:
         if target_dir.exists() or (reserved_names is not None and target_dir.name in reserved_names):
             raise FileExistsError(f"plugin target already exists: {target_dir.name}")
-        return target_dir.resolve()
+        resolved = target_dir.resolve()
+        # A pre-planted junction or symlink at the target passes the existence
+        # check when its destination does not exist yet, and resolve() then
+        # maps every extracted member outside the plugins root. Containment is
+        # verified after resolution, before anything is written.
+        root = target_dir.parent.resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise ValueError(f"plugin target resolves outside the plugins root: {target_dir.name}") from None
+        return resolved
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
