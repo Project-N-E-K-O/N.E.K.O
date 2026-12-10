@@ -1409,8 +1409,9 @@
     }
 
     // 从指针下面的元素往外找最近的能滚的。碰到 position: fixed 的一层就停：在浮层上面不显示它底下整页的滚动条
+    // node 是指针底下的那个节点（调用处已排除空值），文字节点就从它所在的元素开始
     function floatbarTargetFrom(node, axis) {
-        let el = node && node.nodeType === 1 ? node : (node && node.parentElement);
+        let el = node.nodeType === 1 ? node : node.parentElement;
         if (!el || !el.closest('[data-nk-scrollbar="float"]')) return null;
         for (; el; el = el.parentElement) {
             if (floatbarCanScroll(el, axis)) return floatbarServes(el) ? el : null;
