@@ -8,17 +8,18 @@
     <script>window.__NEKO_VISIT_PERSONA_STANDALONE__ = true;</script>
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version | default('0') }}"></script>
-    <link rel="stylesheet" href="/static/css/character_card_manager.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/visit_persona_window.css?v={{ static_asset_version | default('0') }}">
-    <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body class="visit-persona-window-page">
+<body class="nk nk-standalone-page visit-persona-window-page">
     <header class="page-title-bar">
-        <h2 data-i18n="visit.persona.windowTitle" data-text="串门自我介绍 - Project N.E.K.O.">串门自我介绍 - Project N.E.K.O.</h2>
+        <h2 class="nk-page-header__title" data-i18n="visit.persona.windowTitle" data-text="串门自我介绍 - Project N.E.K.O.">串门自我介绍 - Project N.E.K.O.</h2>
         <div class="neko-window-controls">
             <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden
                     data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow"

@@ -28,7 +28,9 @@ describe('HTML card buttons', () => {
     const observe = vi.spyOn(MutationObserver.prototype, 'observe');
     const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
     const appearance = vi.fn(() => ({
-      color: root.getAttribute('data-theme') === 'dark' ? 'rgb(230, 230, 230)' : 'rgb(30, 30, 30)',
+      color: root.getAttribute('data-nk-palette') === 'blackgold'
+        ? 'rgb(243, 238, 228)'
+        : root.getAttribute('data-theme') === 'dark' ? 'rgb(230, 230, 230)' : 'rgb(30, 30, 30)',
       fontFamily: 'sans-serif',
     }));
     vi.stubGlobal('getComputedStyle', appearance);
@@ -51,7 +53,7 @@ describe('HTML card buttons', () => {
       const reads = appearance.mock.calls.length;
       const observations = observe.mock.calls.filter(([node]) => node === root);
       expect(observations).toHaveLength(1);
-      expect(observations[0][1]).toEqual({ attributes: true, attributeFilter: ['data-theme', 'class'] });
+      expect(observations[0][1]).toEqual({ attributes: true, attributeFilter: ['data-theme', 'data-nk-palette', 'class'] });
 
       await act(async () => {
         root.setAttribute('data-theme', 'dark');
@@ -82,6 +84,12 @@ describe('HTML card buttons', () => {
       });
       expect(appearance).toHaveBeenCalledTimes(afterTheme + 2); // Read the final transition color.
       await act(async () => {
+        root.setAttribute('data-nk-palette', 'blackgold');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      });
+      docs.forEach(doc => expect(doc.body.style.color).toBe('rgb(243, 238, 228)'));
+      await act(async () => {
+        root.removeAttribute('data-nk-palette');
         root.removeAttribute('data-theme');
         root.classList.remove('dark');
         await new Promise(resolve => setTimeout(resolve, 30));
@@ -98,6 +106,7 @@ describe('HTML card buttons', () => {
     } finally {
       unmount();
       root.removeAttribute('data-theme');
+      root.removeAttribute('data-nk-palette');
       root.classList.remove('dark', 'theme-transitioning', 'unrelated-layout-class');
       observe.mockRestore();
       disconnect.mockRestore();
@@ -274,5 +283,34 @@ describe('HTML card buttons', () => {
       unmount();
       root.lang = previous;
     }
+  });
+
+  it('syncs color-scheme, font-size, and unitless line-height via stylesheet defaults without blocking card.css overrides', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    vi.stubGlobal('getComputedStyle', vi.fn(() => ({
+      color: 'rgb(30, 30, 30)',
+      fontFamily: 'sans-serif',
+      fontSize: '15px',
+      lineHeight: '24px',
+      colorScheme: 'dark',
+    })));
+    const styled = { ...block, css: ':root { color-scheme: light; } body { background: rgb(18, 18, 24); color: rgb(245, 245, 250); font-size: 20px; line-height: 2; }' };
+    const { container } = render(<HtmlCardBlock block={styled} />);
+    await buttonIn(container);
+    const doc = container.querySelector('iframe')!.contentDocument!;
+    const styleText = doc.head.querySelector('[data-card-style]')?.textContent || '';
+    expect(styleText).toContain(':root{color-scheme:var(--neko-card-color-scheme,normal)}');
+    expect(styleText).toContain('background:transparent');
+    expect(styleText).toContain('font-size:var(--neko-card-font-size,inherit)');
+    expect(styleText).toContain('line-height:var(--neko-card-line-height,normal)');
+    expect(styleText.indexOf('background:transparent')).toBeLessThan(styleText.indexOf(styled.css));
+    expect(doc.documentElement.style.getPropertyValue('--neko-card-color-scheme')).toBe('dark');
+    expect(doc.documentElement.style.getPropertyValue('--neko-card-font-size')).toBe('15px');
+    // 24px / 15px = 1.6 unitless ratio so larger headings inside plugin cards never overlap when wrapping.
+    expect(doc.documentElement.style.getPropertyValue('--neko-card-line-height')).toBe('1.6');
+    expect(doc.documentElement.style.colorScheme).toBe('');
+    expect(doc.body.style.background).toBe('');
+    expect(doc.body.style.fontSize).toBe('');
+    expect(doc.body.style.lineHeight).toBe('');
   });
 });

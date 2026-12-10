@@ -29,9 +29,11 @@ const PAGE_CSS = [
   'static/css/cloudsave_manager.css',
   'static/css/voice_identity.css',
   'static/css/voice_clone.css',
+  'static/css/avatar_tool_editor.css',
   'static/css/agent-task-hud.css',
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',
+  'static/css/visit_persona_window.css',
   'static/css/card_maker.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js

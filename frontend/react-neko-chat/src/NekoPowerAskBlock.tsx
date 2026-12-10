@@ -692,7 +692,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       data-nekopower-ask={block.taskId} data-question-id={block.questionId} data-shape={view.shape} data-compact-no-drag="true"
       aria-label={i18n('agent.ask.title', 'NekoPower · waiting for you')}>
       <header className="nekopower-ask-head">
-        <strong>🐾 {i18n('agent.ask.title', 'NekoPower · waiting for you')}</strong>
+        <strong>{i18n('agent.ask.title', 'NekoPower · waiting for you')}</strong>
         {resolvedTitle ? <span>{resolvedTitle}</span> : null}
       </header>
 
