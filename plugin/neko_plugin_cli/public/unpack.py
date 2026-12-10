@@ -5,6 +5,9 @@ import shutil
 import zipfile
 
 from .models import UnpackedPlugin, UnpackResult
+from ..core.fs_links import is_link
+from ..core.install import PackageInstaller
+from ..core.install_targets import contained_target
 from .archive_utils import (
     collect_plugin_folders,
     compute_archive_payload_hash,
@@ -45,7 +48,9 @@ class PackageUnpacker:
             validate_archive_structure(archive)
             manifest = read_manifest(archive)
             package_type = self.require_string(manifest, "package_type")
-            package_id = self.require_string(manifest, "id")
+            # The id names the profile directory: an unchecked "../" would
+            # write every profile member outside profiles_root.
+            package_id = PackageInstaller().validate_package_id(self.require_string(manifest, "id"))
             metadata = read_metadata(archive)
             plugin_folders = collect_plugin_folders(archive)
             validate_package_type(package_type, plugin_folders)
@@ -112,19 +117,7 @@ class PackageUnpacker:
 
     @staticmethod
     def resolve_plugin_target_dir(target_dir: Path) -> Path:
-        if target_dir.exists():
-            raise FileExistsError(f"plugin target already exists: {target_dir.name}")
-        resolved = target_dir.resolve()
-        # A pre-planted junction or symlink at the target passes the existence
-        # check when its destination does not exist yet, and resolve() then
-        # maps every extracted member outside the plugins root. Containment is
-        # verified after resolution, before anything is written.
-        root = target_dir.parent.resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError:
-            raise ValueError(f"plugin target resolves outside the plugins root: {target_dir.name}") from None
-        return resolved
+        return contained_target(target_dir, target_dir.parent, label="plugin target")
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
@@ -199,22 +192,21 @@ class PackageUnpacker:
 
     def resolve_target_dir(self, desired: Path, *, on_conflict: str) -> Path:
         if on_conflict == "fail":
-            if desired.exists():
-                raise FileExistsError(f"target already exists: {desired}")
-            return desired.resolve()
+            return contained_target(desired, desired.parent, label="profile target")
         if on_conflict == "rename":
             return self.resolve_unique_dir(desired)
         raise ValueError(f"unsupported conflict strategy: {on_conflict}")
 
     def resolve_unique_dir(self, desired: Path) -> Path:
-        if not desired.exists():
-            return desired.resolve()
-        counter = 1
-        while True:
-            candidate = desired.with_name(f"{desired.name}_{counter}")
-            if not candidate.exists():
-                return candidate.resolve()
+        root = desired.parent
+        candidate = desired
+        counter = 0
+        # An existing plain directory only shifts the name; a link is refused
+        # whichever suffix it sits on, since it would redirect the extraction.
+        while candidate.exists() and not is_link(candidate):
             counter += 1
+            candidate = desired.with_name(f"{desired.name}_{counter}")
+        return contained_target(candidate, root, label="profile target")
 
     def require_string(self, data: dict[str, object], key: str) -> str:
         value = data.get(key)
