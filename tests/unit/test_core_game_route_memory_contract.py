@@ -130,8 +130,10 @@ class _FakeVoiceBridgeSession:
 
 class _FakeGeminiVoiceBridgeSession(core_module.OmniRealtimeClient):
     def __init__(self):
-        self._is_gemini = True
         self.primed = []
+
+    def supports_separate_passive_swap_prime(self) -> bool:
+        return False
 
     async def prime_context(self, context, *, skipped=False):
         self.primed.append((context, skipped))
