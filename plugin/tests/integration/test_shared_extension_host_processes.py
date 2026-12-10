@@ -435,6 +435,7 @@ class TestPlugin(NekoPluginBase):
         plugin_version="1.0.0",
         install_channel="builtin",
     )
+    slow_task: asyncio.Task | None = None
     try:
         # Start slow_boot and wait until it deterministically signals entry into on_startup.
         slow_task = asyncio.create_task(host_slow.start(startup_timeout=25.0))
@@ -461,6 +462,12 @@ class TestPlugin(NekoPluginBase):
         assert store.get_active_demotion("slow_boot", "1.0.0") is None
     finally:
         release_file.write_text("go", encoding="utf-8")
+        if slow_task is not None:
+            if not slow_task.done():
+                await asyncio.wait({slow_task}, timeout=3.0)
+            if not slow_task.done():
+                slow_task.cancel()
+            await asyncio.gather(slow_task, return_exceptions=True)
         await asyncio.gather(
             host_slow.shutdown(timeout=5.0),
             host_fast.shutdown(timeout=5.0),

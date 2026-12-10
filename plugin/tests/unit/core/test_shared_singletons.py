@@ -648,13 +648,25 @@ async def test_shared_host_capacity_rejection_skips_remote_unload_and_clears_loc
     sh = SharedPluginHost(
         "cap_reject", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr
     )
-    state.add_bus_subscription("messages", "sub-cap-1", {"from_plugin": "cap_reject"})
+    # Tag own subscription with this host instance, plus a newer host's subscription that MUST survive!
+    state.add_bus_subscription(
+        "messages",
+        "sub-cap-1",
+        {"from_plugin": "cap_reject", "host_instance_id": sh._host_instance_id},
+    )
+    state.add_bus_subscription(
+        "messages",
+        "sub-cap-newer-host",
+        {"from_plugin": "cap_reject", "host_instance_id": "newer-host-instance"},
+    )
     try:
         with pytest.raises(PoolCapacityFullError):
             await sh.start(startup_timeout=5.0)
         pool.unload_tenant.assert_not_awaited()
         assert sh._model_gateway_token == ""
-        assert "sub-cap-1" not in state.get_bus_subscriptions("messages")
+        subs = state.get_bus_subscriptions("messages")
+        assert "sub-cap-1" not in subs
+        assert "sub-cap-newer-host" in subs
     finally:
         state.remove_bus_subscriptions_for_plugin("cap_reject")
         sh.transport.close()
@@ -701,17 +713,68 @@ async def test_shared_pool_policy_update_deferred_during_worker_startup_and_cold
 @pytest.mark.asyncio
 async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_flag(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Tasks spawned during import/init are tracked provisionally and inherit cold_start=True."""
-    import weakref
+    """Real _handle_load_plugin transfers init tasks to tenant.bg_tasks and drops cold_start after startup."""
+    import sys
+    import time
     from unittest.mock import MagicMock
 
-    from plugin.core.shared_worker import (
-        _SharedPluginTenant,
-        _SharedWorkerRuntime,
-        _tenant_execution_scope,
-    )
+    import plugin.core.shared_worker as sw_mod
+    from plugin.core.shared_worker import _SharedWorkerRuntime
     from plugin.core.system_audit import MultiPluginSystemAuditor
+
+    def _sync_block_10ms() -> None:
+        time.sleep(0.01)
+
+    pdir = tmp_path / "prov_demo"
+    pdir.mkdir()
+    toml_path = pdir / "plugin.toml"
+    toml_path.write_text(
+        '[plugin]\nid = "prov_demo"\nversion = "1.0.0"\nentry = "prov_demo_mod:DemoPlugin"\n',
+        encoding="utf-8",
+    )
+
+    spawned_tasks: list[asyncio.Task] = []
+    step_gate = asyncio.Event()
+    step_done = asyncio.Event()
+    shutdown_spawned: list[asyncio.Task] = []
+
+    class _DemoPlugin:
+        def __init__(self, ctx) -> None:
+            self.ctx = ctx
+
+            async def _long_lived_init_task() -> None:
+                # Step 1 runs during cold-start phase.
+                _sync_block_10ms()
+                await step_gate.wait()
+                # Step 2 runs AFTER startup completed -> must use runtime cold_start=False!
+                _sync_block_10ms()
+                step_done.set()
+                await asyncio.sleep(60.0)
+
+            spawned_tasks.append(asyncio.create_task(_long_lived_init_task()))
+
+    class _FakeMod:
+        DemoPlugin = _DemoPlugin
+
+    class _FakeSender:
+        def put(self, *_a, **_k) -> None:
+            pass
+
+        def put_nowait(self, *_a, **_k) -> None:
+            pass
+
+    class _FakeTransport:
+        def channel_sender(self, _ch: str):
+            return _FakeSender()
+
+        async def recv_downlink(self, timeout_ms: int = 50):
+            await asyncio.sleep(0.05)
+            return None
+
+        def close(self) -> None:
+            pass
 
     multi = MultiPluginSystemAuditor(project_root=tmp_path)
     runtime = _SharedWorkerRuntime(
@@ -729,74 +792,67 @@ async def test_shared_worker_tracks_provisional_tasks_and_propagates_cold_start_
     )
     runtime.soft_lag_ms = 1.0
 
+    monkeypatch.setattr(sw_mod, "ChildTransport", lambda *a, **k: _FakeTransport())
+    monkeypatch.setattr(sw_mod, "_import_plugin_module", lambda *a, **k: _FakeMod)
+    monkeypatch.setattr(sw_mod, "_prepare_child_current_plugin_import_root", lambda *a, **k: None)
+    monkeypatch.setattr(sw_mod, "normalize_plugin_entry_point", lambda ep, **k: ep)
+    monkeypatch.setattr(sw_mod, "setup_tenant_plugin_logging", lambda pid: (MagicMock(), None))
+    monkeypatch.setattr(sw_mod, "close_tenant_plugin_logging", lambda pid: None)
+    monkeypatch.setattr(sw_mod, "evict_cached_plugin_modules", lambda pid: None)
+
     loop = asyncio.get_running_loop()
     prev_factory = loop.get_task_factory()
     runtime.install_task_factory(loop)
     try:
-        # 1. Provisional task created before self.tenants["alpha"] exists is tracked!
-        provisional: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
-        runtime._provisional_bg_tasks["alpha"] = provisional
-        runtime._provisional_service_names["alpha"] = "Plugin_alpha"
-        started = asyncio.Event()
-        release = asyncio.Event()
-
-        async def _init_bg_task() -> None:
-            import time
-
-            time.sleep(0.01)
-            started.set()
-            await release.wait()
-
-        with _tenant_execution_scope("alpha", "Plugin_alpha", cold_start=True):
-            bg_task = asyncio.create_task(_init_bg_task())
-        assert bg_task in provisional
-        await asyncio.wait_for(started.wait(), timeout=2.0)
-        # Child task inherited cold_start=True from enclosing startup/init scope!
-        assert any(pid == "alpha" and cs is True for pid, _h, _ms, cs in recorded_blocks)
-
-        # Transfer into tenant.bg_tasks and verify runtime task outside cold_start has cold_start=False.
-        tenant = _SharedPluginTenant(
-            plugin_id="alpha",
-            service_name="Plugin_alpha",
-            entry_point="x:Y",
-            config_path=tmp_path / "plugin.toml",
-            logger=MagicMock(),
-            ctx=MagicMock(),
-            instance=object(),
-            child_transport=MagicMock(),
-            res_sender=MagicMock(),
-            status_sender=MagicMock(),
-            message_sender=MagicMock(),
-            comm_sender=MagicMock(),
-            entry_map={},
-            entry_meta_map={},
-            events_by_type={},
-            ui_context_map={},
-            freezable_keys=[],
-            persist_mode="off",
-            executor=MagicMock(),
+        # 1. Exercise real _handle_load_plugin activation path!
+        res = await runtime._handle_load_plugin(
+            {
+                "plugin_id": "prov_demo",
+                "entry_point": "prov_demo_mod:DemoPlugin",
+                "config_path": str(toml_path),
+                "downlink_endpoint": "inproc://dl",
+                "uplink_endpoint": "inproc://ul",
+                "uplink_token": "tok",
+                "message_uplink_endpoint": "inproc://msg",
+                "startup_options": {"initial_config": {}, "initial_config_rev": 1},
+            }
         )
-        for t in list(runtime._provisional_bg_tasks.pop("alpha", ())):
-            tenant.bg_tasks.add(t)
-        runtime._provisional_service_names.pop("alpha", None)
-        runtime.tenants["alpha"] = tenant
+        assert res["success"] is True
+        tenant = runtime.tenants["prov_demo"]
+        assert len(spawned_tasks) == 1
+        init_task = spawned_tasks[0]
+        # Production load code transferred init_task into tenant.bg_tasks automatically!
+        assert init_task in tenant.bg_tasks
 
+        # Wait for startup task to complete (clearing _cold_start_gens["prov_demo"]).
+        assert tenant.startup_task is not None
+        await asyncio.wait_for(tenant.startup_task, timeout=5.0)
+        assert "prov_demo" not in runtime._cold_start_gens
+
+        # Step 1 ran during cold-start (cold_start=True); now trigger Step 2 after startup!
+        assert any(pid == "prov_demo" and cs is True for pid, _h, _ms, cs in recorded_blocks)
         recorded_blocks.clear()
+        step_gate.set()
+        await asyncio.wait_for(step_done.wait(), timeout=2.0)
+        # Step 2 of the SAME long-lived task switched dynamically to cold_start=False!
+        assert any(pid == "prov_demo" and cs is False for pid, _h, _ms, cs in recorded_blocks)
 
-        async def _runtime_bg_task() -> None:
-            import time
+        # Attach a shutdown hook that spawns a background task and verify unload cancels it too!
+        async def _shutdown_hook() -> None:
+            async def _hook_bg() -> None:
+                await asyncio.sleep(60.0)
 
-            time.sleep(0.01)
+            shutdown_spawned.append(asyncio.create_task(_hook_bg()))
 
-        with _tenant_execution_scope("alpha", "Plugin_alpha"):
-            rt_task = asyncio.create_task(_runtime_bg_task())
-            await rt_task
-        assert any(pid == "alpha" and cs is False for pid, _h, _ms, cs in recorded_blocks)
+        tenant.events_by_type.setdefault("lifecycle", {})["shutdown"] = _shutdown_hook
 
-        # Unload cancels the provisional task that was transferred to tenant.bg_tasks!
-        await runtime._cleanup_tenant(tenant, run_shutdown_hook=False, timeout=2.0)
-        assert bg_task.cancelled() or bg_task.done()
+        unload_res = await runtime._handle_unload_plugin({"plugin_id": "prov_demo", "timeout": 2.0})
+        assert unload_res["data"]["clean"] is True
+        assert init_task.cancelled() or init_task.done()
+        assert len(shutdown_spawned) == 1
+        assert shutdown_spawned[0].cancelled() or shutdown_spawned[0].done()
     finally:
+        sys.modules.pop("prov_demo_mod", None)
         loop.set_task_factory(prev_factory)
         multi.close()
 
@@ -806,7 +862,7 @@ async def test_shared_host_freeze_reports_incomplete_unload_and_monitor_waits_fo
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """freeze() surfaces incomplete unload; worker monitor starts only after process_creation.start()."""
+    """freeze() surfaces incomplete/unconfirmed unload; monitor waits for process_creation.start()."""
     import time
     from unittest.mock import AsyncMock
 
@@ -818,27 +874,26 @@ async def test_shared_host_freeze_reports_incomplete_unload_and_monitor_waits_fo
     mgr = SharedHostManager(policy_store=store)
     pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
 
-    # 1. freeze() must NOT return success=True when shutdown unload reports unloaded=False!
+    # 1. freeze() must NOT return success=True when unload reports unloaded=False OR returns None!
     cfg = tmp_path / "plugin.toml"
     cfg.write_text('[plugin]\nid = "frz"\nentry = "x:Y"\n', encoding="utf-8")
-    sh = SharedPluginHost("frz", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
-    try:
-        sh._pool = pool
-        sh._loaded = True
-        sh.comm_manager.send_freeze_command = AsyncMock(return_value={"success": True, "frozen": True})
-        sh.comm_manager.shutdown = AsyncMock()
-        pool.unload_tenant = AsyncMock(
-            return_value={
-                "success": True,
-                "data": {"unloaded": False, "clean": False, "unclean_tasks_count": 1},
-            }
-        )
-        res = await sh.freeze(timeout=1.0)
-        assert res["success"] is False
-        assert res["unloaded"] is False
-        assert res["clean"] is False
-    finally:
-        sh.transport.close()
+    for unload_ret in (
+        {"success": True, "data": {"unloaded": False, "clean": False, "unclean_tasks_count": 1}},
+        None,
+    ):
+        sh = SharedPluginHost("frz", "x:Y", cfg, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
+        try:
+            sh._pool = pool
+            sh._loaded = True
+            sh.comm_manager.send_freeze_command = AsyncMock(return_value={"success": True, "frozen": True})
+            sh.comm_manager.shutdown = AsyncMock()
+            pool.unload_tenant = AsyncMock(return_value=unload_ret)
+            res = await sh.freeze(timeout=1.0)
+            assert res["success"] is False
+            assert res["unloaded"] is False
+            assert res["clean"] is False
+        finally:
+            sh.transport.close()
 
     # 2. Holding process_creation.start() > 350ms must NOT cause _monitor_worker_process to fail ready_future!
     pool2 = mgr.get_or_create_pool("delay_start_pool")
@@ -875,6 +930,12 @@ async def test_shared_host_freeze_reports_incomplete_unload_and_monitor_waits_fo
             pass
 
     class _FakeContext:
+        def get_start_method(self) -> str:
+            return "spawn"
+
+        def get_context(self, _method: str):
+            return self
+
         def Event(self):
             return threading.Event()
 

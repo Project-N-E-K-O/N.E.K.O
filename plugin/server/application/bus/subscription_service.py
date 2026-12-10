@@ -146,6 +146,20 @@ class BusSubscriptionService:
             normalized_view = False
         sub_id = new_sub_id()
 
+        host_instance_id: str | None = None
+        try:
+            with state.acquire_plugin_hosts_read_lock():
+                host_obj = state.plugin_hosts.get(from_plugin)
+            raw_hid = getattr(host_obj, "_host_instance_id", None) if host_obj is not None else None
+            if not (isinstance(raw_hid, str) and raw_hid):
+                dl_sender = state.get_downlink_sender(from_plugin)
+                raw_hid = getattr(getattr(dl_sender, "__self__", None), "_host_instance_id", None)
+            if isinstance(raw_hid, str) and raw_hid:
+                host_instance_id = raw_hid
+        except Exception:
+            # Best-effort host instance tagging; fallback preserves legacy plugin-level cleanup.
+            host_instance_id = None
+
         info: dict[str, object] = {
             "from_plugin": from_plugin,
             "bus": normalized_bus,
@@ -154,6 +168,8 @@ class BusSubscriptionService:
             "debounce_ms": debounce_ms,
             "timeout": normalized_timeout,
         }
+        if host_instance_id is not None:
+            info["host_instance_id"] = host_instance_id
         if normalized_bus == "conversations":
             info.update(contract="conversations_v2", filters=normalized_filters, view=normalized_view)
 

@@ -402,6 +402,7 @@ def evaluate_shared_host_eligibility(
     *,
     source_only: bool = False,
     conf: Mapping[str, Any] | None = None,
+    config_resolution_failed: bool = False,
     install_channel: str | None = None,
     package_sha256: str | None = None,
     vendor_key: str | None = None,
@@ -412,18 +413,30 @@ def evaluate_shared_host_eligibility(
     """Evaluate 1B technical eligibility and trust/reputation admission for ``plugin_id``."""
     cfg_path = Path(config_path).expanduser().resolve(strict=False)
     plugin_dir = cfg_path.parent
-    manifest = dict(conf) if isinstance(conf, Mapping) else _load_manifest_dict(cfg_path)
+    raw_manifest = _load_manifest_dict(cfg_path)
+    manifest = dict(conf) if isinstance(conf, Mapping) else raw_manifest
     pdata = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
     runtime_sec = (
         manifest.get("plugin_runtime")
         if isinstance(manifest.get("plugin_runtime"), Mapping)
         else {}
     )
-    plugin_version = str(pdata.get("version") or "").strip()
-    raw_isolation = str(runtime_sec.get("isolation") or "auto").strip().lower()
-    manifest_isolation = (
-        raw_isolation if raw_isolation in {"auto", "shared", "dedicated"} else "auto"
+    raw_runtime_sec = (
+        raw_manifest.get("plugin_runtime")
+        if isinstance(raw_manifest.get("plugin_runtime"), Mapping)
+        else {}
     )
+    plugin_version = str(pdata.get("version") or "").strip()
+    raw_effective_iso = str(runtime_sec.get("isolation") or "auto").strip().lower()
+    raw_install_iso = str(raw_runtime_sec.get("isolation") or "auto").strip().lower()
+    # Runtime config / active profile may tighten auto -> dedicated, but must
+    # never weaken an installation manifest's explicit dedicated hard limit.
+    if raw_install_iso == "dedicated" or raw_effective_iso == "dedicated":
+        manifest_isolation = "dedicated"
+    elif raw_effective_iso in {"auto", "shared"}:
+        manifest_isolation = raw_effective_iso
+    else:
+        manifest_isolation = "auto"
 
     hard_reasons: list[str] = []
     findings: list[dict[str, Any]] = []
@@ -432,6 +445,8 @@ def evaluate_shared_host_eligibility(
         hard_reasons.append("dev_source_only")
     if manifest_isolation == "dedicated":
         hard_reasons.append("manifest_dedicated")
+    if config_resolution_failed:
+        hard_reasons.append("effective_config_unreadable")
 
     from plugin.logging_layout import sanitize_log_identifier
 
@@ -546,6 +561,7 @@ class TenantPlanner:
         *,
         source_only: bool = False,
         conf: Mapping[str, Any] | None = None,
+        config_resolution_failed: bool = False,
         install_channel: str | None = None,
         package_sha256: str | None = None,
         vendor_key: str | None = None,
@@ -560,6 +576,7 @@ class TenantPlanner:
             config_path,
             source_only=source_only,
             conf=conf,
+            config_resolution_failed=config_resolution_failed,
             install_channel=install_channel,
             package_sha256=package_sha256,
             vendor_key=vendor_key,
@@ -710,22 +727,33 @@ def resolve_effective_plugin_config_sync(
     plugin_id: str,
     config_path: Path,
 ) -> dict[str, Any] | None:
-    """Resolve merged runtime config (manifest + user runtime overrides + active profile)."""
-    try:
-        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+    """Resolve merged runtime config (manifest + user runtime overrides + active profile).
 
-        resolved = resolve_plugin_config_from_path(
-            plugin_id,
-            config_path=Path(config_path).expanduser().resolve(strict=False),
-            include_effective_config=True,
-            validate_schema=False,
-        )
-        effective = resolved.get("effective_config")
-        if isinstance(effective, Mapping):
-            return dict(effective)
-    except Exception:
-        # Fall back to raw manifest loading inside TenantPlanner when runtime config resolution fails.
-        return None
+    Retries once on transient ``OSError``; propagates read/parse failures so
+    callers fail closed to ``dedicated`` instead of silently ignoring a user's
+    runtime ``isolation = "dedicated"`` override.
+    """
+    from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+    resolved_path = Path(config_path).expanduser().resolve(strict=False)
+    last_os_err: OSError | None = None
+    for attempt in range(2):
+        try:
+            resolved = resolve_plugin_config_from_path(
+                plugin_id,
+                config_path=resolved_path,
+                include_effective_config=True,
+                validate_schema=False,
+            )
+            effective = resolved.get("effective_config")
+            return dict(effective) if isinstance(effective, Mapping) else None
+        except OSError as exc:
+            last_os_err = exc
+            if attempt == 0:
+                continue
+            raise
+    if last_os_err is not None:
+        raise last_os_err
     return None
 
 
@@ -734,7 +762,7 @@ def get_cached_capability_report_sync(
     config_path: Path,
     *,
     plugin_version: str = "",
-    verify_revision: bool = True,
+    verify_revision: bool = False,
 ) -> dict[str, Any] | None:
     """Return cached capability analysis report via ``analysis_service.report(...)``."""
     cfg_path = Path(config_path).expanduser().resolve(strict=False)

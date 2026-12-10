@@ -402,12 +402,23 @@ async def test_delete_pool_retry_recovers_stopped_tenant_after_failed_restart(
         lifecycle_service=lifecycle_svc,
     )
 
-    first = await svc.delete_pool("custom_b", apply_now=True)
+    # First delete with trailing space must normalize pool_id when recording pending drain.
+    first = await svc.delete_pool("custom_b ", apply_now=True)
     assert first["success"] is False
+    assert first["pool_id"] == "custom_b"
     assert first["pending_drain"] is True
     assert "alpha" in first["remaining_plugins"]
 
-    # On retry, live_members is already empty, yet delete_pool must NOT 404 and MUST recover alpha!
+    # Recreating same-named pool while pending drains remain must be rejected with 409!
+    from plugin.server.domain.errors import ServerDomainError
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await svc.create_pool(pool_id="custom_b", max_plugins=4)
+    assert exc_info.value.code == "POOL_DRAIN_PENDING"
+    assert exc_info.value.status_code == 409
+
+    # On retry with normalized pool_id (no trailing space), live_members is already empty,
+    # yet delete_pool must NOT 404 and MUST recover alpha!
     second = await svc.delete_pool("custom_b", apply_now=True)
     assert second["success"] is True
     assert second["already_deleted"] is True

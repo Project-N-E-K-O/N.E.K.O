@@ -584,7 +584,7 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
 
     policy_path = tmp_path / "policy.json"
     writer = TenantPolicyStore(path=policy_path)
-    writer.set_shared_host_enabled(False)
+    writer.set_shared_host_enabled(True)
 
     # Cold-start reader encounters an existing file that is temporarily unreadable.
     reader = TenantPolicyStore(path=policy_path)
@@ -600,9 +600,9 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
     cold_snap = reader.snapshot()
     assert cold_snap.shared_host_enabled is False
 
-    # Once readable again (without caching the failed sig), the true persisted value is loaded.
+    # Restore readability WITHOUT modifying the file (unchanged signature) to prove
+    # the failed cold-start fallback was NOT cached under sig.
     should_fail["on"] = False
-    writer.set_shared_host_enabled(True)
     assert reader.snapshot().shared_host_enabled is True
 
 
@@ -721,15 +721,20 @@ def test_policy_store_stat_oserror_refuses_write_and_fails_closed(
     writer.set_shared_host_enabled(False)
 
     reader = TenantPolicyStore(path=policy_path)
+    real_stat = Path.stat
+    target_str = str(reader.path)
 
-    def _boom_stat(_target: Path):
-        raise PermissionError("transient stat error")
+    def _boom_stat(self: Path, *args, **kwargs):
+        if str(self) == target_str:
+            raise PermissionError("transient stat error")
+        return real_stat(self, *args, **kwargs)
 
-    monkeypatch.setattr(reader, "_file_sig", _boom_stat)
-    # Cold-start stat failure must fail closed (never treat as missing file) AND refuse mutations!
+    monkeypatch.setattr(Path, "stat", _boom_stat)
+    # Cold-start Path.stat PermissionError must fail closed (not treat as FileNotFoundError) AND refuse mutations!
     assert reader.snapshot().shared_host_enabled is False
     with pytest.raises(OSError):
         reader.set_shared_host_enabled(True)
+    monkeypatch.undo()
     # Original persisted file must remain completely untouched.
     assert TenantPolicyStore(path=policy_path).snapshot().shared_host_enabled is False
 
@@ -738,7 +743,7 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """User runtime config/profile setting [plugin_runtime].isolation='dedicated' overrides manifest auto."""
+    """User runtime config can tighten auto->dedicated, never loosen manifest dedicated, and fails closed on error."""
     import plugin.server.application.plugins.lifecycle_service as lc_mod
     import plugin.server.application.runtime.tenant_planner as tp_mod
     from plugin.core.host import PluginProcessHost
@@ -747,8 +752,7 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
     store = TenantPolicyStore(path=tmp_path / "eff_policy.json")
     planner = TenantPlanner(policy_store=store)
 
-    # Simulate user runtime override / active profile setting isolation = "dedicated"
-    # while the raw installation manifest still omits [plugin_runtime].isolation.
+    # 1. Runtime override tightening auto -> dedicated forces PluginProcessHost.
     effective_override = {
         "plugin": {"id": "eff_demo", "version": "1.0.0", "entry": "plugins.eff_demo:Demo"},
         "plugin_runtime": {"isolation": "dedicated"},
@@ -772,3 +776,38 @@ def test_create_plugin_host_honors_effective_runtime_isolation_override(
         assert isinstance(host, PluginProcessHost)
     finally:
         host.transport.close()
+
+    # 2. Manifest [plugin_runtime].isolation = "dedicated" CANNOT be weakened to "auto" by effective config!
+    ded_toml = _make_plugin(
+        tmp_path,
+        "manifest_ded",
+        extra_toml='\n[plugin_runtime]\nisolation = "dedicated"\n',
+    )
+    effective_auto = {
+        "plugin": {"id": "manifest_ded", "version": "1.0.0", "entry": "plugins.manifest_ded:Demo"},
+        "plugin_runtime": {"isolation": "auto"},
+    }
+    dec_ded = planner.resolve_placement(
+        "manifest_ded",
+        ded_toml,
+        conf=effective_auto,
+        install_channel="builtin",
+    )
+    assert dec_ded.isolation_mode == "dedicated"
+    assert "manifest_dedicated" in dec_ded.eligibility.hard_blocked_reasons
+
+    # 3. Effective config resolution failure fails closed to dedicated!
+    monkeypatch.setattr(
+        tp_mod,
+        "resolve_effective_plugin_config_sync",
+        lambda _pid, _p: (_ for _ in ()).throw(PermissionError("unreadable runtime config")),
+    )
+    host_err = lc_mod.create_plugin_host(
+        plugin_id="eff_demo",
+        entry_point="plugins.eff_demo:Demo",
+        config_path=toml_path,
+    )
+    try:
+        assert isinstance(host_err, PluginProcessHost)
+    finally:
+        host_err.transport.close()

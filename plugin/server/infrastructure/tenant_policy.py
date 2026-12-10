@@ -651,11 +651,23 @@ class TenantPolicyStore:
         target = self.path
         snap.updated_at = _utc_now_iso()
         atomic_write_json(target, snap.to_dict(), ensure_ascii=False, indent=2)
-        self._cached_path = target
-        self._cached_sig = self._file_sig(target)
-        self._snapshot = snap
         self._last_good_path = target
         self._last_good_snapshot = snap
+        try:
+            self._cached_sig = self._file_sig(target)
+            self._cached_path = target
+            self._snapshot = snap
+        except OSError as exc:
+            # Atomic replace already committed; invalidate the signature cache so
+            # subsequent reads re-stat disk instead of failing a committed write.
+            logger.warning(
+                "Committed tenant policy to {} but post-write stat failed ({}); invalidating signature cache",
+                target,
+                type(exc).__name__,
+            )
+            self._cached_path = None
+            self._cached_sig = None
+            self._snapshot = None
 
     def snapshot(self) -> TenantPolicySnapshot:
         with self._lock:

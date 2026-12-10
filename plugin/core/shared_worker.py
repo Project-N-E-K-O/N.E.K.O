@@ -165,7 +165,7 @@ async def _await_non_coroutine(awaitable: Any) -> Any:
 class _TimedTenantCoroutine:
     """Awaitable proxy measuring each synchronous step of a tenant awaitable."""
 
-    __slots__ = ("_coro", "_plugin_id", "_handler", "_worker", "_cold_start")
+    __slots__ = ("_coro", "_plugin_id", "_handler", "_worker", "_cold_start", "_cold_start_gen")
 
     def __init__(
         self,
@@ -175,12 +175,14 @@ class _TimedTenantCoroutine:
         worker: "_SharedWorkerRuntime",
         *,
         cold_start: bool = False,
+        cold_start_gen: int | None = None,
     ) -> None:
         self._coro = coro if inspect.iscoroutine(coro) else _await_non_coroutine(coro)
         self._plugin_id = plugin_id
         self._handler = handler
         self._worker = worker
         self._cold_start = bool(cold_start)
+        self._cold_start_gen = cold_start_gen
 
     def __await__(self):
         coro = self._coro
@@ -190,13 +192,18 @@ class _TimedTenantCoroutine:
         pid = self._plugin_id
         handler = self._handler
         cold_start = self._cold_start
+        cold_start_gen = self._cold_start_gen
         val: Any = None
         exc: BaseException | None = None
         try:
             while True:
+                step_cold_start = cold_start or (
+                    cold_start_gen is not None
+                    and worker._cold_start_gens.get(pid) == cold_start_gen
+                )
                 started = time.perf_counter()
                 prev_owner = worker._active_sync_owner
-                worker._active_sync_owner = (pid, handler, started, cold_start)
+                worker._active_sync_owner = (pid, handler, started, step_cold_start)
                 try:
                     if exc is None:
                         yielded = send(val)
@@ -214,7 +221,7 @@ class _TimedTenantCoroutine:
                             pid,
                             handler,
                             elapsed_ms,
-                            cold_start=cold_start,
+                            cold_start=step_cold_start,
                         )
                 try:
                     val = yield yielded
@@ -224,6 +231,7 @@ class _TimedTenantCoroutine:
             try:
                 coro.close()
             except Exception:
+                # Best-effort generator teardown on cancellation/error.
                 pass
 
 
@@ -235,6 +243,7 @@ async def _drive_timed_coro(
     worker: "_SharedWorkerRuntime",
     *,
     cold_start: bool = False,
+    cold_start_gen: int | None = None,
 ) -> Any:
     timed = _TimedTenantCoroutine(
         coro,
@@ -242,6 +251,7 @@ async def _drive_timed_coro(
         handler,
         worker,
         cold_start=cold_start,
+        cold_start_gen=cold_start_gen,
     )
     try:
         with _tenant_execution_scope(plugin_id, service_name):
@@ -251,6 +261,7 @@ async def _drive_timed_coro(
             try:
                 coro.close()
             except Exception:
+                # Best-effort coroutine cleanup on cancellation/error.
                 pass
 
 
@@ -398,6 +409,7 @@ class _SharedWorkerRuntime:
         self._completed_unload_results: dict[str, tuple[int, dict[str, Any]]] = {}
         self._provisional_bg_tasks: dict[str, weakref.WeakSet[asyncio.Task[Any]]] = {}
         self._provisional_service_names: dict[str, str] = {}
+        self._cold_start_gens: dict[str, int] = {}
 
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned while a tenant contextvar is active."""
@@ -430,13 +442,21 @@ class _SharedWorkerRuntime:
             ):
                 handler_name = getattr(coro, "__qualname__", None) or getattr(coro, "__name__", "task")
                 if handler_name != "_drive_timed_coro" and not str(handler_name).endswith("._pump"):
+                    # Bind spawned startup tasks to the current cold-start load generation
+                    # so protection ends automatically once startup completes.
+                    active_cs_gen = (
+                        self._cold_start_gens.get(tenant_id)
+                        if _ACTIVE_COLD_START.get()
+                        else None
+                    )
                     coro = _drive_timed_coro(
                         coro,
                         tenant_id,
                         service_name,
                         str(handler_name),
                         self,
-                        cold_start=bool(_ACTIVE_COLD_START.get()),
+                        cold_start=False,
+                        cold_start_gen=active_cs_gen,
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
             if tenant_id and not is_internal:
@@ -490,6 +510,7 @@ class _SharedWorkerRuntime:
         """Out-of-loop watchdog thread detecting hung sync callbacks that block asyncio."""
         last_reported_owner: tuple[str, str, float, bool] | None = None
         last_reported_hb: float = 0.0
+        last_cold_start_ping: float = 0.0
         while not self._stall_stop_event.wait(_WATCHDOG_PROBE_INTERVAL_SECONDS):
             if self._shutdown_requested:
                 break
@@ -514,6 +535,29 @@ class _SharedWorkerRuntime:
                         attributed=True,
                         cold_start=cold_start,
                     )
+                elif (
+                    cold_start
+                    and elapsed_ms >= 1000.0
+                    and elapsed_ms < stall_threshold
+                    and (now - last_cold_start_ping) >= 2.0
+                ):
+                    # Provide positive out-of-loop evidence to the host that the
+                    # current event-loop silence is legitimate cold-start sync work.
+                    last_cold_start_ping = now
+                    try:
+                        self.control_status_sender.put_nowait(
+                            {
+                                "type": WORKER_HEARTBEAT_TYPE,
+                                "pool_id": self.pool_id,
+                                "cold_start_active": True,
+                                "plugin_id": pid,
+                                "handler": str(handler)[:128],
+                                "timestamp": time.time(),
+                            }
+                        )
+                    except Exception:
+                        # Best-effort out-of-loop telemetry send.
+                        pass
                 continue
             if self.tenants:
                 hb = self._last_loop_heartbeat
@@ -845,18 +889,37 @@ class _SharedWorkerRuntime:
         provisional_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
         self._provisional_bg_tasks[plugin_id] = provisional_tasks
         self._provisional_service_names[plugin_id] = service_name
+        self._cold_start_gens[plugin_id] = load_gen
 
-        async def _cancel_provisional_tasks() -> None:
+        async def _cancel_provisional_tasks() -> int:
             self._provisional_service_names.pop(plugin_id, None)
             tracked = self._provisional_bg_tasks.pop(plugin_id, None)
             if not tracked:
-                return
+                return 0
             current = asyncio.current_task()
             pending_tasks = [t for t in list(tracked) if t is not current and not t.done()]
             for task in pending_tasks:
                 task.cancel()
-            if pending_tasks:
-                await asyncio.wait(pending_tasks, timeout=1.0)
+            if not pending_tasks:
+                return 0
+            _done, still_pending = await asyncio.wait(pending_tasks, timeout=1.0)
+            return len(still_pending)
+
+        def _record_unclean_failed_load(unclean_count: int) -> None:
+            lingering = self.multi_auditor.live_threads_for_plugin(plugin_id)
+            if unclean_count > 0 or lingering:
+                self._completed_unload_results[plugin_id] = (
+                    load_gen,
+                    {
+                        "unloaded": True,
+                        "plugin_id": plugin_id,
+                        "pool_id": self.pool_id,
+                        "lingering_threads": lingering,
+                        "unclean_tasks_count": unclean_count,
+                        "clean": False,
+                        "unload_ms": 0.0,
+                    },
+                )
 
         try:
             with _tenant_execution_scope(plugin_id, service_name, cold_start=True):
@@ -1073,11 +1136,13 @@ class _SharedWorkerRuntime:
             }
         except asyncio.CancelledError:
             tenant_logger.info("[SharedWorker] LOAD_PLUGIN cancelled for '{}' (gen={})", plugin_id, load_gen)
+            if self._cold_start_gens.get(plugin_id) == load_gen:
+                self._cold_start_gens.pop(plugin_id, None)
             existing = self.tenants.get(plugin_id)
             if existing is not None:
                 await self._cleanup_tenant(existing, run_shutdown_hook=False, timeout=2.0)
             else:
-                await _cancel_provisional_tasks()
+                unclean_provisional = await _cancel_provisional_tasks()
                 unregister_plugin_watchers(plugin_id)
                 self.multi_auditor.unregister(plugin_id, timeout=1.0, expected_auditor=auditor)
                 if ctx is not None:
@@ -1101,9 +1166,12 @@ class _SharedWorkerRuntime:
                     pass
                 close_tenant_plugin_logging(plugin_id)
                 evict_cached_plugin_modules(plugin_id)
+                _record_unclean_failed_load(unclean_provisional)
             return {"success": False, "error": f"LOAD_PLUGIN cancelled for '{plugin_id}'"}
         except Exception as exc:
             tenant_logger.exception("[SharedWorker] Failed to load plugin '{}'", plugin_id)
+            if self._cold_start_gens.get(plugin_id) == load_gen:
+                self._cold_start_gens.pop(plugin_id, None)
             try:
                 res_sender.put(
                     {
@@ -1121,7 +1189,7 @@ class _SharedWorkerRuntime:
             if existing is not None:
                 await self._cleanup_tenant(existing, run_shutdown_hook=False, timeout=2.0)
             else:
-                await _cancel_provisional_tasks()
+                unclean_provisional = await _cancel_provisional_tasks()
                 unregister_plugin_watchers(plugin_id)
                 self.multi_auditor.unregister(plugin_id, timeout=1.0, expected_auditor=auditor)
                 if ctx is not None:
@@ -1131,17 +1199,21 @@ class _SharedWorkerRuntime:
                         try:
                             await aclose()
                         except Exception:
+                            # Best-effort teardown of tenant model client on failed load.
                             pass
                     try:
                         ctx.close()
                     except Exception:
+                        # Best-effort teardown of tenant context on failed load.
                         pass
                 try:
                     child_transport.close()
                 except Exception:
+                    # Best-effort transport close on failed load.
                     pass
                 close_tenant_plugin_logging(plugin_id)
                 evict_cached_plugin_modules(plugin_id)
+                _record_unclean_failed_load(unclean_provisional)
             return {"success": False, "error": str(exc)}
         finally:
             self._provisional_bg_tasks.pop(plugin_id, None)
@@ -1249,15 +1321,24 @@ class _SharedWorkerRuntime:
             if _cancelled():
                 return
 
+            # Cold-start phase has completed: spawned background tasks now switch
+            # dynamically to runtime blocking thresholds on their very next step.
+            if self._cold_start_gens.get(plugin_id) == load_gen:
+                self._cold_start_gens.pop(plugin_id, None)
+
             self._start_tenant_background_events(tenant)
             tenant.command_loop_task = asyncio.create_task(
                 self._tenant_command_loop(tenant),
                 name=f"shared-tenant-loop:{plugin_id}",
             )
         except asyncio.CancelledError:
+            if self._cold_start_gens.get(plugin_id) == load_gen:
+                self._cold_start_gens.pop(plugin_id, None)
             tenant_logger.info("[SharedWorker] Startup task cancelled for '{}' (gen={})", plugin_id, load_gen)
             return
         except Exception as exc:
+            if self._cold_start_gens.get(plugin_id) == load_gen:
+                self._cold_start_gens.pop(plugin_id, None)
             tenant_logger.exception("[SharedWorker] Unexpected startup failure for '{}'", plugin_id)
             if not _cancelled():
                 await asyncio.to_thread(
@@ -1817,7 +1898,10 @@ class _SharedWorkerRuntime:
         tenant.startup_send_cancelled = True
         tenant.stop_requested = True
         self.tenants.pop(tenant.plugin_id, None)
+        if self._cold_start_gens.get(tenant.plugin_id) == tenant.load_gen:
+            self._cold_start_gens.pop(tenant.plugin_id, None)
 
+        unclean_tasks_count = 0
         # Ensure any already-running startup result sender thread sees the cancel fence
         # before we tear down tasks/transport (offloaded so the event loop never blocks).
         fence_budget = max(0.1, min(deadline - time.monotonic(), 2.0))
@@ -1826,7 +1910,12 @@ class _SharedWorkerRuntime:
                 asyncio.to_thread(self._fence_tenant_startup_send, tenant),
                 timeout=fence_budget,
             )
+        except TimeoutError:
+            # An in-flight startup put() exceeded the fence budget; flag unload unclean
+            # so the host recycles the tainted worker process.
+            unclean_tasks_count += 1
         except Exception:
+            # Best-effort startup sender fence during unload.
             pass
 
         current = asyncio.current_task()
@@ -1853,7 +1942,6 @@ class _SharedWorkerRuntime:
             if task is not current and not task.done():
                 to_cancel.append(task)
 
-        unclean_tasks_count = 0
         for task in to_cancel:
             task.cancel()
         if to_cancel:
@@ -1868,6 +1956,9 @@ class _SharedWorkerRuntime:
         if run_shutdown_hook:
             shutdown_fn = tenant.events_by_type.get("lifecycle", {}).get("shutdown")
             if shutdown_fn is not None:
+                shutdown_bg_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
+                self._provisional_bg_tasks[tenant.plugin_id] = shutdown_bg_tasks
+                self._provisional_service_names[tenant.plugin_id] = tenant.service_name
                 try:
                     with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
                         with tenant.ctx._handler_scope("lifecycle.shutdown"):
@@ -1905,6 +1996,18 @@ class _SharedWorkerRuntime:
                                         pass
                 except Exception as exc:
                     tenant.logger.exception("Error in lifecycle.shutdown: {}", exc)
+                finally:
+                    self._provisional_bg_tasks.pop(tenant.plugin_id, None)
+                    self._provisional_service_names.pop(tenant.plugin_id, None)
+                    hook_tasks = [t for t in list(shutdown_bg_tasks) if t is not current and not t.done()]
+                    for task in hook_tasks:
+                        task.cancel()
+                    if hook_tasks:
+                        hook_cancel_budget = max(0.1, min(deadline - time.monotonic(), 2.0))
+                        _hk_done, hk_pending = await asyncio.wait(hook_tasks, timeout=hook_cancel_budget)
+                        unclean_tasks_count += len(hk_pending)
+                    # Sweep any bus watchers created during lifecycle.shutdown (even if timed out).
+                    unregister_plugin_watchers(tenant.plugin_id)
 
         # Ensure per-tenant model clients close before tearing down context/transport.
         models = getattr(tenant.ctx, "_models", None)

@@ -141,7 +141,17 @@ def create_plugin_host(
     )
 
     bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
-    effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
+    effective_conf: dict[str, Any] | None = None
+    config_resolution_failed = False
+    try:
+        effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve effective runtime config for '{}' during placement ({}); failing closed to dedicated",
+            plugin_id,
+            type(exc).__name__,
+        )
+        config_resolution_failed = True
     capability_report = get_cached_capability_report_sync(
         plugin_id,
         config_path,
@@ -152,6 +162,7 @@ def create_plugin_host(
         config_path,
         source_only=source_only,
         conf=effective_conf,
+        config_resolution_failed=config_resolution_failed,
         vendor_key=bound_vendor_key,
         capability_report=capability_report,
         pool_member_counts=get_shared_host_manager().pool_member_counts(),
