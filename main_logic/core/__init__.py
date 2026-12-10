@@ -68,11 +68,14 @@ from main_logic.tts_client import (
     realtime_output_tts_provider_ready,
     tts_provider_falls_back_on_failure,
     tts_provider_uses_configured_preset_voice,
+    resolve_tts_api_key,
+    tts_worker_supports_completion,
+    tts_provider_endpoint_runtime_identity,
+    tts_provider_default_voice_identity,
+    has_configured_local_custom_tts,
+    resolve_fallback_custom_tts_voice_id,
     TTS_PROVIDER_REGISTRY,
-    VLLM_OMNI_DEFAULT_BASE_URL,
-    VLLM_OMNI_DEFAULT_MODEL,
 )
-from utils.gptsovits_config import is_gsv_disabled_voice_id
 from main_logic.tool_calling import (
     ToolCall,
     ToolDefinition,

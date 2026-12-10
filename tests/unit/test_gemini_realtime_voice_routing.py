@@ -7,6 +7,7 @@ import pytest
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 
 import main_logic.core as core_module
+import main_logic.tts_client as tts_client
 import main_routers.characters_router.voice_preview as characters_router
 import main_routers.characters_router.voice_providers as characters_voice_providers
 import main_routers.characters_router.crud as characters_crud
@@ -701,7 +702,7 @@ def test_is_vllm_omni_tts_enabled_returns_false_when_ttsModelProvider_missing():
         "GPTSOVITS_ENABLED": False,
         # Intentionally omit ttsModelProvider
     }
-    assert LLMSessionManager._is_vllm_omni_tts_enabled(snapshot) is False
+    assert tts_client.is_vllm_omni_tts_enabled(snapshot) is False
 
 
 def test_is_vllm_omni_tts_enabled_returns_false_for_empty_string():
@@ -711,7 +712,7 @@ def test_is_vllm_omni_tts_enabled_returns_false_for_empty_string():
         "ttsModelProvider": "",
         "GPTSOVITS_ENABLED": False,
     }
-    assert LLMSessionManager._is_vllm_omni_tts_enabled(snapshot) is False
+    assert tts_client.is_vllm_omni_tts_enabled(snapshot) is False
 
 
 def test_is_vllm_omni_tts_enabled_parses_string_false():
@@ -720,7 +721,7 @@ def test_is_vllm_omni_tts_enabled_parses_string_false():
         "ttsModelProvider": "vllm_omni",
         "GPTSOVITS_ENABLED": False,
     }
-    assert LLMSessionManager._is_vllm_omni_tts_enabled(snapshot) is False
+    assert tts_client.is_vllm_omni_tts_enabled(snapshot) is False
 
 
 def test_session_use_tts_ignores_stale_vllm_when_custom_api_string_false():
@@ -750,7 +751,7 @@ def test_is_vllm_omni_tts_enabled_is_case_sensitive():
             "ttsModelProvider": variant,
             "GPTSOVITS_ENABLED": False,
         }
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(snapshot) is False, \
+        assert tts_client.is_vllm_omni_tts_enabled(snapshot) is False, \
             f"variant={variant!r} 应返回 False（区分大小写）"
 
 
@@ -761,7 +762,7 @@ def test_is_vllm_omni_tts_enabled_strips_whitespace():
         "ttsModelProvider": "  vllm_omni  ",
         "GPTSOVITS_ENABLED": False,
     }
-    assert LLMSessionManager._is_vllm_omni_tts_enabled(snapshot) is True
+    assert tts_client.is_vllm_omni_tts_enabled(snapshot) is True
 
 
 def test_livestream_overrides_vllm_omni_tts_routing(monkeypatch):

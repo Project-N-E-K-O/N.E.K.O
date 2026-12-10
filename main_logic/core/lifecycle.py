@@ -44,9 +44,8 @@ from main_logic.proactive_delivery import (
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
     resolve_callback_delivery_ack,
 )
-from utils.gptsovits_config import is_gsv_disabled_voice_id
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
-from utils.config_manager import _as_bool, ensure_default_yui_voice_for_free_api
+from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.game_route_state import get_active_game_route_generation_identity
 from queue import Empty
@@ -1568,17 +1567,11 @@ class LifecycleMixin:
         # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
         if not self.voice_id:
             # core_config is immutable during one start_session (changes use save_core_api -> end_session); reuse the initial snapshot.
-            tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-            # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-            if (
-                tts_voice_id
-                and not is_gsv_disabled_voice_id(tts_voice_id)
-                and (
-                    _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                    or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                )
-            ):
-                self.voice_id = tts_voice_id
+            fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                core_config_snapshot
+            )
+            if fallback_voice_id:
+                self.voice_id = fallback_voice_id
                 logger.info(f"🔄 使用自定义TTS回退音色: '{self.voice_id}'")
                 self._is_free_preset_voice = False
 
@@ -2827,17 +2820,11 @@ class LifecycleMixin:
             # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
             if not self.voice_id:
                 # Reuse this hot-swap preparation's initial snapshot; save_core_api ends the session before modifying core_config.
-                tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-                # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-                if (
-                    tts_voice_id
-                    and not is_gsv_disabled_voice_id(tts_voice_id)
-                    and (
-                        _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                        or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                    )
-                ):
-                    self.voice_id = tts_voice_id
+                fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                    core_config_snapshot
+                )
+                if fallback_voice_id:
+                    self.voice_id = fallback_voice_id
                     logger.info(f"🔄 热切换准备: 使用自定义TTS回退音色: '{self.voice_id}'")
                     self._is_free_preset_voice = False
             

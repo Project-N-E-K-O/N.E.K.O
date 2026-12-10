@@ -649,6 +649,14 @@ def _build_vllm_omni_clone_data_uri(voice_meta) -> str | None:
     mime = str((voice_meta or {}).get('clone_sample_mime') or '').strip() or 'audio/wav'
     return f"data:{mime};base64,{b64}"
 
+def is_vllm_omni_tts_enabled(core_config) -> bool:
+    """Whether core_config explicitly enables vLLM-Omni TTS (case-sensitive key)."""
+    cfg = core_config or {}
+    return _as_bool(cfg.get('ENABLE_CUSTOM_API'), False) and (
+        str(cfg.get('ttsModelProvider') or '').strip() == 'vllm_omni'
+    )
+
+
 def _vllm_omni_is_selected(ctx) -> bool:
     # Test config presets before any ctx.voice_meta access: metadata is lazy, and explicit
     # vllm_omni dropdown defaults must not load it, preserving
@@ -659,8 +667,10 @@ def _vllm_omni_is_selected(ctx) -> bool:
         # Selection uses the existing sanitized snapshot; sensitive credentials
         # remain a resolver-only disk read.
         # Selection reads snapshots only; raw API keys remain resolve-stage reads.
+        configured_provider = ''
         if 'ttsModelProvider' in core_config:
-            configured_provider = str(core_config.get('ttsModelProvider') or '').strip()
+            if is_vllm_omni_tts_enabled(core_config):
+                return True
         else:
             try:
                 raw = ctx.cm.load_json_config('core_config.json', {}) or {}
@@ -669,8 +679,8 @@ def _vllm_omni_is_selected(ctx) -> bool:
                 # Selection errors use the same redacted diagnostic contract.
                 # Selection failures must never expose original config exception text in backend logs.
                 log_configured_tts_failure("vllm_omni", "selection")
-        if configured_provider == 'vllm_omni':
-            return True
+            if configured_provider == 'vllm_omni':
+                return True
     # Clone selection routes by voice_meta.provider lazily, loading nothing when earlier config-selected
     # providers or this provider's config branch match.
     return _vllm_omni_voice_meta_is_clone(ctx.voice_meta)

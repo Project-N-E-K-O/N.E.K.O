@@ -121,6 +121,17 @@ VOICE_IDENTITY_LAYERING
     runtimes, or persistence/cryptography libraries. Trusted outer layers may
     consume these provider-neutral contracts without reversing that direction.
 
+TTS_LAYERING
+    ``main_logic/core`` stays provider-neutral toward commercial/local TTS
+    backends: it talks to ``main_logic.tts_client`` through general facade
+    helpers and registries, never importing concrete TTS worker modules or
+    provider-specific config modules (such as ``main_logic.tts_client.workers``
+    or ``utils.gptsovits_config`` / ``utils.qwen_token_plan_tts``), never
+    importing provider-specific worker/constant names from ``tts_client``, and
+    never branching on ``provider_key`` or TTS provider selector literals.
+    Product-level orchestration for the built-in ``free`` route remains outside
+    this ban.
+
 Every violation prints as ``path:line:col  CODE  message``. Exit 1 on any
 violation, 0 otherwise, 2 when the expected layout itself is missing (this
 gate hard-fails rather than silently skipping when paths move — see the
@@ -2419,6 +2430,151 @@ def check_voice_identity_contracts(root: Path) -> list[Violation]:
     return violations
 
 
+_TTS_FORBIDDEN_CORE_IMPORT_PREFIXES = (
+    "main_logic.tts_client.workers",
+    "utils.tts.providers",
+    "utils.gptsovits_config",
+    "utils.qwen_token_plan_tts",
+)
+_TTS_FORBIDDEN_FACADE_SYMBOL_PREFIXES = (
+    "VLLM_OMNI_",
+    "QWEN_TOKEN_PLAN_",
+    "GPTSOVITS_",
+    "MINIMAX_",
+    "ELEVENLABS_",
+    "MIMO_",
+    "DEEPSEEK_",
+    "DOUBAO_",
+    "COSYVOICE_",
+    "COGTTS_",
+    "GROK_",
+)
+_TTS_ALLOWED_CORE_WORKER_IMPORTS = frozenset({"dummy_tts_worker", "get_tts_worker"})
+_TTS_PROVIDER_CONFIG_KEYS = frozenset({"ttsModelProvider", "TTS_PROVIDER", "ttsProvider"})
+
+
+def _contains_non_empty_str_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return bool(node.value)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(_contains_non_empty_str_literal(elt) for elt in node.elts)
+    return False
+
+
+def _is_tts_provider_selector_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name) and node.id in {"provider_key", "tts_provider"}:
+        return True
+    if isinstance(node, ast.Attribute) and node.attr in {"_tts_active_provider_key", "provider_key"}:
+        return True
+    for child in ast.walk(node):
+        if (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Attribute)
+            and child.func.attr == "get"
+            and child.args
+            and isinstance(child.args[0], ast.Constant)
+            and child.args[0].value in _TTS_PROVIDER_CONFIG_KEYS
+        ):
+            return True
+    return False
+
+
+def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
+    """Ensure ``main_logic/core`` stays free of concrete TTS provider coupling."""
+    violations: list[Violation] = []
+    for path in sorted(core_dir.glob("*.py")):
+        tree = parse(path)
+        pkg = ".".join(path.resolve().relative_to(root.resolve()).parts[:-1])
+        alias_paths = {**module_alias_paths(tree, pkg), **_importlib_alias_paths(tree)}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for imported in _imported_paths(node, pkg):
+                    matched = next(
+                        (
+                            prefix
+                            for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
+                            if imported == prefix or imported.startswith(f"{prefix}.")
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                f"main_logic/core must not import provider-specific TTS module '{matched}'",
+                            )
+                        )
+                if isinstance(node, ast.ImportFrom):
+                    base = (
+                        node.module
+                        if node.level == 0
+                        else _resolve_relative(pkg, node.level, node.module)
+                    )
+                    if base == "main_logic.tts_client":
+                        for alias in node.names:
+                            sym = alias.name
+                            if sym.startswith(_TTS_FORBIDDEN_FACADE_SYMBOL_PREFIXES) or (
+                                sym.endswith("_worker")
+                                and sym not in _TTS_ALLOWED_CORE_WORKER_IMPORTS
+                            ):
+                                violations.append(
+                                    Violation(
+                                        path,
+                                        node.lineno,
+                                        node.col_offset,
+                                        "TTS_LAYERING",
+                                        f"main_logic/core must not import provider-specific TTS symbol '{sym}'",
+                                    )
+                                )
+            elif isinstance(node, ast.Call):
+                targets, dynamic = _dynamic_import_target(node, alias_paths)
+                if dynamic and targets:
+                    matched = next(
+                        (
+                            prefix
+                            for target in targets
+                            for prefix in _TTS_FORBIDDEN_CORE_IMPORT_PREFIXES
+                            if target == prefix or target.startswith(f"{prefix}.")
+                        ),
+                        None,
+                    )
+                    if matched is not None:
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                f"main_logic/core must not dynamically import provider-specific TTS module '{matched}'",
+                            )
+                        )
+            elif isinstance(node, ast.Compare):
+                operands = [node.left, *node.comparators]
+                for op, left, right in zip(node.ops, operands, operands[1:]):
+                    if not isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
+                        continue
+                    if (
+                        _is_tts_provider_selector_expr(left)
+                        and _contains_non_empty_str_literal(right)
+                    ) or (
+                        _is_tts_provider_selector_expr(right)
+                        and _contains_non_empty_str_literal(left)
+                    ):
+                        violations.append(
+                            Violation(
+                                path,
+                                node.lineno,
+                                node.col_offset,
+                                "TTS_LAYERING",
+                                "main_logic/core must not branch on TTS provider_key or provider selector literals — delegate to main_logic.tts_client",
+                            )
+                        )
+    return violations
+
+
 def run(root: Path) -> list[Violation]:
     core_dir = root / "main_logic" / "core"
     tests_dir = root / "tests"
@@ -2433,6 +2589,7 @@ def run(root: Path) -> list[Violation]:
 
     violations: list[Violation] = []
     violations.extend(check_voice_identity_contracts(root))
+    violations.extend(check_tts_layering(root, core_dir))
     violations.extend(check_fail_closed_chokepoint(core_dir))
     violations.extend(check_session_lock_atomicity(core_dir, manager_path))
     init_tree = parse(init_path)
