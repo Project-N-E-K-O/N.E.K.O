@@ -2595,7 +2595,7 @@
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
-        var screenshotsList      = S.dom.screenshotsList      = document.getElementById('screenshots-list') || ensureScreenshotsList();
+        S.dom.screenshotsList = document.getElementById('screenshots-list') || ensureScreenshotsList();
         var screenshotThumbnailContainer = S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
         var screenshotCountEl    = S.dom.screenshotCount      = document.getElementById('screenshot-count');
         var clearAllScreenshots  = S.dom.clearAllScreenshots   = document.getElementById('clear-all-screenshots');

@@ -3742,6 +3742,50 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert out_exact_denied.model_calls == 0
     assert len(env.mgr.proactive_callbacks) == 1
 
+    # Writable exact canonical key with a pending confirmation card still emits still_waiting
+    # even when the classification LLM call fails with a network/timeout error.
+    waiting_card = cards.create_card(
+        lanlan_name="Lan",
+        lang="zh",
+        setting_key="autoMemoryRecallEnabled",
+        risk="medium",
+        via="turn_check",
+        target_name="",
+        target_value=False,
+        old_value=True,
+        restarts_session=False,
+        clears_recent_history=False,
+        conflict_warnings=[],
+        diffs=[{"field": "autoMemoryRecallEnabled", "before": "on", "after": "off"}],
+        short_summary="autoMemoryRecallEnabled: on -> off",
+    )
+
+    async def _failed_llm(**_kwargs: Any) -> Any:
+        return None, "llm_call_failed", False, ""
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(extractor, "_call_extractor_llm", _failed_llm)
+            env.mgr.proactive_callbacks.clear()
+            out_exact_waiting = await ss_turn_check.handle_self_settings_turn_check(
+                lanlan_name="Lan",
+                verdict="claimed_done",
+                task="autoMemoryRecallEnabled",
+                user_text="关掉记忆自动召回",
+                reply_text="已经帮你关掉记忆自动召回了",
+                lang="zh",
+                event_id="ev-r10-1-exact-waiting-on-llm-fail",
+                conversation_id="conv-live-1",
+                ledger=env.ledger,
+                config_manager=env.cm,
+            )
+        assert out_exact_waiting.action == "corrected"
+        assert out_exact_waiting.reason == "still_waiting"
+        assert out_exact_waiting.setting_key == "autoMemoryRecallEnabled"
+        assert len(env.mgr.proactive_callbacks) == 1
+    finally:
+        cards.withdraw_for_setting("Lan", "autoMemoryRecallEnabled")
+
     # 1. ui.language via="tool" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match;
     #    and via="rollback" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match.
     await env.prefs.asave_ui_language_override(None)

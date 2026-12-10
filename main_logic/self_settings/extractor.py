@@ -438,6 +438,7 @@ async def extract_turn_check_lookup_intent(
     if parsed is None:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason=err_reason or "unavailable",
             used_llm=err_reason in ("llm_call_failed", "invalid_json"),
         )
@@ -445,6 +446,7 @@ async def extract_turn_check_lookup_intent(
     if "key" not in parsed:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="missing_key",
             used_llm=True,
         )
@@ -452,16 +454,18 @@ async def extract_turn_check_lookup_intent(
     if raw_key is not None and not isinstance(raw_key, str):
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="invalid_key_type",
             used_llm=True,
         )
     if isinstance(raw_key, str) and not raw_key.strip():
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_UNAVAILABLE,
+            setting_key=exact_spec.key if exact_spec is not None else None,
             reason="missing_key",
             used_llm=True,
         )
-    spec = resolve_setting_spec(raw_key)
+    spec = resolve_setting_spec(raw_key) or exact_spec
     if spec is None:
         return TurnCheckExtractionResult(
             status=EXTRACTION_STATUS_NO_SETTING_MATCH,

@@ -933,11 +933,62 @@ async def handle_self_settings_turn_check(
                 model_calls=calls,
             )
         elif extraction.status == EXTRACTION_STATUS_UNAVAILABLE:
-            outcome = SelfSettingsTurnCheckOutcome(
-                verdict=verdict,
-                reason=extraction.reason or "unavailable",
-                model_calls=calls,
-            )
+            known_spec = resolve_setting_spec(extraction.setting_key) if extraction.setting_key else None
+            if known_spec is not None and service.is_turn_check_superseded_by_order(
+                lanlan_name,
+                setting_key=known_spec.key,
+                order=turn_order,
+                target_value=None,
+            ):
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    reason="stale",
+                    setting_key=known_spec.key,
+                    aborted_stale=True,
+                    model_calls=calls,
+                )
+            elif known_spec is not None and not known_spec.is_writable:
+                block_text = service.inspect_non_writable_block(known_spec, lang=norm_lang)
+                _deliver_notice(
+                    mgr,
+                    lanlan_name=lanlan_name,
+                    lang=norm_lang,
+                    text=texts["claimed_not_writable"].format(task=resolved_task, reason=block_text),
+                    delivery_mode="proactive",
+                    reason="claimed_not_writable",
+                    event_id=resolved_event_id,
+                )
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    action="corrected",
+                    reason="claimed_not_writable",
+                    setting_key=known_spec.key,
+                    model_calls=calls,
+                )
+            elif known_spec is not None and _has_waiting_card_for_setting(lanlan_name, known_spec.key):
+                _deliver_notice(
+                    mgr,
+                    lanlan_name=lanlan_name,
+                    lang=norm_lang,
+                    text=texts["still_waiting"].format(task=resolved_task),
+                    delivery_mode="proactive",
+                    reason="still_waiting",
+                    event_id=resolved_event_id,
+                )
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    action="corrected",
+                    reason="still_waiting",
+                    setting_key=known_spec.key,
+                    model_calls=calls,
+                )
+            else:
+                outcome = SelfSettingsTurnCheckOutcome(
+                    verdict=verdict,
+                    reason=extraction.reason or "unavailable",
+                    setting_key=known_spec.key if known_spec is not None else (extraction.setting_key or ""),
+                    model_calls=calls,
+                )
         elif extraction.status == EXTRACTION_STATUS_NO_SETTING_MATCH:
             outcome = await _maybe_fallback()
             outcome.model_calls = calls

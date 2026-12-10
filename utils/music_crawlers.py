@@ -1563,7 +1563,7 @@ class NeteaseCrawler(BaseMusicCrawler):
         except httpx.TimeoutException:
             logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -1899,7 +1899,7 @@ class SoundCloudCrawler(BaseMusicCrawler):
                 return results # On success, return immediately and leave the retry loop.
 
             except Exception as e:
-                logger.error(f"[{self.platform_name}] 搜索失败: {e}")
+                logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
                 break # Network/parsing failures unrelated to permissions need no retry; exit directly.
         
         return []
@@ -1966,7 +1966,7 @@ class iTunesCrawler(BaseMusicCrawler):
         except httpx.TimeoutException:
             logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -2157,7 +2157,7 @@ class MusopenCrawler(BaseMusicCrawler):
                 exc.response.status_code,
             )
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 抓取失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 抓取失败: {type(e).__name__}")
         
         return []
 
@@ -2253,7 +2253,7 @@ class FMACrawler(BaseMusicCrawler):
         except httpx.TimeoutException:
             logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 搜索 '{keyword}' 失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 搜索失败 (keyword_len={len(keyword or '')}): {type(e).__name__}")
         
         return []
 
@@ -2386,7 +2386,7 @@ class BandcampCrawler(BaseMusicCrawler):
         except httpx.TimeoutException:
             logger.warning(f"[{self.platform_name}] 搜索超时 (keyword_len={len(keyword or '')})")
         except Exception as e:
-            logger.error(f"[{self.platform_name}] 抓取失败: {e}", exc_info=True)
+            logger.error(f"[{self.platform_name}] 抓取失败: {type(e).__name__}")
             
         return results
 
@@ -2652,7 +2652,7 @@ async def fetch_music_content(
                     await asyncio.gather(*primary_task_objs, return_exceptions=True)
                     raise
                 except Exception as e:
-                    logger.warning(f"[智能调度] 第一梯队某源异常: {e}")
+                    logger.warning(f"[智能调度] 第一梯队某源异常: {type(e).__name__}")
                 
         # -- Build the second tier, with bounded fallback. --
         if not all_results:
@@ -2680,7 +2680,7 @@ async def fetch_music_content(
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.warning(f"[智能调度] QQ 音乐备用源异常: {e}")
+                    logger.warning(f"[智能调度] QQ 音乐备用源异常: {type(e).__name__}")
 
             if not all_results:
                 fallback_tasks = [
@@ -2720,7 +2720,7 @@ async def fetch_music_content(
                         await asyncio.gather(*fallback_task_objs, return_exceptions=True)
                         raise
                     except Exception as e:
-                        logger.warning(f"[智能调度] 兜底源异常: {e}")
+                        logger.warning(f"[智能调度] 兜底源异常: {type(e).__name__}")
 
     elif not all_results and not strict_request:
         # Scenario B: background-music recommendations use concurrent blind selection.
@@ -2895,7 +2895,11 @@ async def fetch_music_content(
         if matched_item in unique_results:
             unique_results.remove(matched_item)
             unique_results.insert(0, matched_item)
-            logger.info(f"[智能调度] 精确匹配项 '{best_match['real_name']}' 已重排至首位")
+            logger.info(
+                "[智能调度] 精确匹配项已重排至首位 (platform=%s, title_len=%d)",
+                matched_item.get("platform") or matched_item.get("source") or "-",
+                len(str(best_match.get("real_name") or "")),
+            )
     
     # Slice the actual data to deliver early.
     final_results = unique_results[:limit]
@@ -2904,10 +2908,10 @@ async def fetch_music_content(
     diversity_info = music_cache.get_diversity_score(final_results)
     logger.info(f"成功下发 {len(final_results)} 首音乐 (候选池总计 {len(unique_results)} 首)，下发队列多样性评分: {diversity_info['score']}% (风格: {diversity_info['style_notes']}, 独立艺术家: {diversity_info['unique_artists']})")
     
-    # Log only delivered songs, at most the first five to avoid flooding.
+    # Log only delivered platforms and counts without raw song titles/artists.
     display_tracks = final_results[:5]
-    log_items = [f"{t.get('name', '未知')[:15]}-{t.get('artist', '未知')[:10]}" for t in display_tracks]
-    logger.info(f"[音乐日志] 实际下发歌曲: {log_items}")
+    platforms = [str(t.get("platform") or t.get("source") or "unknown") for t in display_tracks]
+    logger.info("[音乐日志] 实际下发歌曲: count=%d platforms=%s", len(final_results), platforms)
     
     # Mark actually returned songs played in cache.
     if not personalized:

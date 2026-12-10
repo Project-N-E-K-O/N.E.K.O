@@ -200,7 +200,7 @@ async def test_music_search_route_logs_query_length_not_query_text(
     from main_routers import music_router
     from utils import music_crawlers
 
-    secret_query = "SECRET_CHINESE_SONG_QUERY_周杰伦_42"
+    secret_query = "SecretTune42"
 
     class _FakeCrawler:
         _cookie_invalid = False
@@ -210,8 +210,8 @@ async def test_music_search_route_logs_query_length_not_query_text(
             assert keyword == secret_query
             return [
                 {
-                    "name": "Demo Song",
-                    "artist": "Demo Artist",
+                    "name": secret_query,
+                    "artist": secret_query,
                     "url": "https://example.com/1",
                     "audio_url": "https://example.com/1.mp3",
                     "platform": "netease",
@@ -219,7 +219,15 @@ async def test_music_search_route_logs_query_length_not_query_text(
                 }
             ]
 
+    class _FailingCrawler:
+        _cookie_invalid = False
+        _personalization_error_code = ""
+
+        async def search(self, keyword: str, limit: int = 10, **_kwargs: Any) -> list[dict[str, Any]]:
+            raise RuntimeError(f"upstream failed for query={keyword}")
+
     fake = _FakeCrawler()
+    failing = _FailingCrawler()
     monkeypatch.setattr(
         music_crawlers,
         "get_music_crawlers",
@@ -244,6 +252,23 @@ async def test_music_search_route_logs_query_length_not_query_text(
         resp = await music_router.search_music(query=secret_query, limit=10)
         # Also exercise a real crawler search method (Musopen unmatched keyword path).
         musopen_res = await music_crawlers.MusopenCrawler().search(secret_query, limit=1)
+        # Also exercise crawler error path whose exception body echoes the search query.
+        monkeypatch.setattr(
+            music_crawlers,
+            "get_music_crawlers",
+            lambda: {
+                "netease": failing,
+                "qqmusic": failing,
+                "musopen": failing,
+                "bandcamp": failing,
+                "soundcloud": failing,
+                "fma": failing,
+                "jamendo": failing,
+                "internet_archive": failing,
+                "itunes": failing,
+            },
+        )
+        await music_router.search_music(query=secret_query, limit=10)
 
     assert resp["success"] is True, resp
     assert musopen_res == []
