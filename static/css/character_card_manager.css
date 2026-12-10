@@ -938,16 +938,20 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .control-select {
-  appearance: none;
-  -webkit-appearance: none;
   min-height: 38px;
-  padding: 6px 34px 6px 14px;
+  padding: 6px 12px;
   border-radius: var(--nk-r-pill);
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-solid);
   color: var(--nk-ink);
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
   cursor: pointer;
+}
+
+.select-input-wrapper .control-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 6px 34px 6px 14px;
 }
 
 .select-arrow-icon {
@@ -2878,15 +2882,18 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 /* ---------- 9. Steam 面板（详情面板内 Steam 标签页） ---------- */
+.character-card-layout,
 .character-card-detail-layout {
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-5);
+  width: 100%;
+  min-width: 0;
 }
 
 .character-card-top-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.3fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
   gap: var(--nk-s-5);
 }
 
@@ -3997,12 +4004,22 @@ body.nk-standalone-page.character-card-manager-page {
   }
 
   .master-profile-section,
-  .sidebar-cloudsave-section {
+  .sidebar-cloudsave-section,
+  .workshop-integration-info {
     flex: 0 1 auto;
   }
 
-  .character-card-cover-section,
   .workshop-integration-info {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .workshop-integration-info:has(.sidebar-guide-note[open]) {
+    flex: 1 0 100%;
+  }
+
+  .character-card-cover-section {
     display: none;
   }
 
@@ -4072,11 +4089,17 @@ body.nk-standalone-page.character-card-manager-page {
   }
 
   .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-edit-btn,
-  .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-delete.nk-btn {
+  .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-delete.nk-btn,
+  .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row.is-paired-half .setting-field-edit-btn,
+  .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row.is-paired-half .setting-field-delete.nk-btn {
     top: auto;
     bottom: 4px;
     transform: none;
     opacity: 0.72;
+  }
+
+  .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row.is-paired-half .setting-field-delete.nk-btn:active {
+    transform: scale(var(--nk-press-sm));
   }
 
   .catgirl-panel-wrapper .panel-profile-fields-list {
@@ -4100,7 +4123,8 @@ body.nk-standalone-page.character-card-manager-page {
   .curtain-sweep,
   .ccm-toast-spinner,
   .ccm-loading-spinner,
-  .card-companion-typing-dot {
+  .card-companion-typing-dot,
+  .card-companion-panel.card-companion-minimized {
     animation: none !important;
   }
 
@@ -4111,7 +4135,9 @@ body.nk-standalone-page.character-card-manager-page {
   .catgirl-panel-wrapper,
   .master-profile-backdrop,
   .master-profile-content,
-  .panel-tabs-indicator {
+  .panel-tabs-indicator,
+  .card-companion-panel.card-companion-collapsing,
+  .card-companion-panel.card-companion-expanding {
     transition: none !important;
   }
 }

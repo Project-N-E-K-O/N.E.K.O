@@ -175,6 +175,7 @@ function _spawnCharaCardParticles(target) {
 function _animateCharaCardParticles() {
     if (!charaCardParticleContext) return;
     charaCardParticleContext.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    const primaryToken = getComputedStyle(document.documentElement).getPropertyValue('--nk-primary').trim();
 
     charaCardParticles = charaCardParticles.filter(particle => {
         if (particle.delay > 0) {
@@ -196,7 +197,6 @@ function _animateCharaCardParticles() {
         charaCardParticleContext.translate(particle.x, particle.y);
         charaCardParticleContext.rotate(particle.rotation);
         charaCardParticleContext.fillStyle = particle.color;
-        const primaryToken = getComputedStyle(document.documentElement).getPropertyValue('--nk-primary').trim();
         charaCardParticleContext.shadowColor = primaryToken || 'currentColor';
         charaCardParticleContext.shadowBlur = 7 * particle.alpha;
         charaCardParticleContext.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
@@ -769,9 +769,11 @@ function openCatgirlPanel(card, originEl) {
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
         deleteBtn.className = 'card-panel-action-btn delete-btn card-panel-action-btn--icon nk-btn nk-btn--danger' + (isCurrentChara ? ' disabled' : '');
-        deleteBtn.dataset.i18nTitle = isCurrentChara
+        const deleteKey = isCurrentChara
             ? 'character.cannotDeleteCurrentCard'
             : 'character.deleteCard';
+        deleteBtn.dataset.i18nTitle = deleteKey;
+        deleteBtn.dataset.i18nAria = deleteKey;
         const deleteTitle = isCurrentChara
             ? (window.t ? window.t('character.cannotDeleteCurrentCard') : '当前正在使用的角色卡无法删除，请先切换到其他角色卡')
             : (window.t ? window.t('character.deleteCard') : '删除角色卡');

@@ -1085,6 +1085,7 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
             authorInput.placeholder = window.t ? window.t('character.cardAuthorPlaceholder') : '请输入作者';
             let savedAuthor = author || '';
             let saving = false;
+            let pendingRestoreOnSaveFinish = false;
             const saveAuthor = async () => {
                 if (saving) return;
                 const newVal = (authorInput.value || '').trim();
@@ -1106,8 +1107,17 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                     const errorMessage = e.message || String(e);
                     showMessage(window.t ? window.t('character.cardAuthorUpdateFailed', { error: errorMessage }) : '更新作者失败: ' + errorMessage, 'error');
                     authorInput.value = savedAuthor;
-                } finally { saving = false; }
+                } finally {
+                    saving = false;
+                    if (pendingRestoreOnSaveFinish) {
+                        pendingRestoreOnSaveFinish = false;
+                        authorInput.value = savedAuthor;
+                    }
+                }
             };
+            authorInput.addEventListener('input', () => {
+                pendingRestoreOnSaveFinish = false;
+            });
             authorInput.addEventListener('blur', saveAuthor);
             authorInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') {
@@ -1115,7 +1125,11 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                     authorInput.blur();
                 } else if (e.key === 'Escape') {
                     e.preventDefault();
-                    authorInput.value = savedAuthor;
+                    if (saving) {
+                        pendingRestoreOnSaveFinish = true;
+                    } else {
+                        authorInput.value = savedAuthor;
+                    }
                     authorInput.blur();
                 }
             });

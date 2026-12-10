@@ -353,6 +353,12 @@ def _mount_character_card_manager(
 
 
 def _audit_typography_and_theme(page: Page, *, theme: str, title_selector: str) -> dict:
+    """Audit Stellar typography rules and guard against Qingchuang day / Xinghui dark cross-theme palette bleed.
+
+    Semantic tokens (--nk-danger red, --nk-dot-ok green, --nk-pink accents) remain allowed; colorIssues
+    specifically flags star-gold hues (30-58 deg) bleeding into day theme and sky-cyan hues (183-215 deg)
+    bleeding into dark theme.
+    """
     return page.evaluate(
         """([isDark, titleSel]) => {
             const root = getComputedStyle(document.documentElement);
@@ -1040,7 +1046,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "风格设定",
         "select": "选择风格",
         "eyebrow": "角色风格设置",
-        "warning_prefix": "切换风格",
+        "warning_full": "切换风格不会改动角色卡原本设定，但会清空当前角色近期聊天上下文。",
         "tier2": "特色风格",
     },
     "zh-TW": {
@@ -1050,7 +1056,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "風格設定",
         "select": "選擇風格",
         "eyebrow": "角色風格設定",
-        "warning_prefix": "切換風格",
+        "warning_full": "切換風格不會改動角色卡原本設定，但會清空當前角色近期聊天上下文。",
         "tier2": "特色風格",
     },
     "en": {
@@ -1060,7 +1066,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "Style Settings",
         "select": "Choose Style",
         "eyebrow": "Character Style Settings",
-        "warning_prefix": "Switching style",
+        "warning_full": "Switching style keeps the original character card intact, but clears this character's recent chat context.",
         "tier2": "Featured Styles",
     },
     "ja": {
@@ -1070,7 +1076,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "スタイル設定",
         "select": "スタイルを選択",
         "eyebrow": "キャラクタースタイル設定",
-        "warning_prefix": "スタイルを切り替え",
+        "warning_full": "スタイルを切り替えてもキャラクターカード元の設定は変わらず、このキャラクターの直近チャット文脈のみクリアされます。",
         "tier2": "個性派スタイル",
     },
     "ko": {
@@ -1080,7 +1086,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "스타일 설정",
         "select": "스타일 선택",
         "eyebrow": "캐릭터 스타일 설정",
-        "warning_prefix": "스타일을 바꿔도",
+        "warning_full": "스타일을 바꿔도 캐릭터 카드 원래 설정은 유지되며, 이 캐릭터의 최근 대화 문맥만 비워집니다.",
         "tier2": "특색 스타일",
     },
     "ru": {
@@ -1090,7 +1096,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "Настройка стиля",
         "select": "Выбрать стиль",
         "eyebrow": "Настройка стиля персонажа",
-        "warning_prefix": "Смена стиля",
+        "warning_full": "Смена стиля сохранит исходную карточку персонажа, но очистит недавний контекст чата этого персонажа.",
         "tier2": "Яркие стили",
     },
     "es": {
@@ -1100,7 +1106,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "Configuración de estilo",
         "select": "Elegir estilo",
         "eyebrow": "Configuración de estilo del personaje",
-        "warning_prefix": "Cambiar de estilo",
+        "warning_full": "Cambiar de estilo mantiene intacta la tarjeta original, pero borra el contexto reciente del chat de este personaje.",
         "tier2": "Estilos destacados",
     },
     "pt": {
@@ -1110,7 +1116,7 @@ _EXPECTED_STYLE_COPY = {
         "setting": "Configuração de estilo",
         "select": "Escolher estilo",
         "eyebrow": "Configuração de estilo do personagem",
-        "warning_prefix": "Trocar o estilo",
+        "warning_full": "Trocar o estilo mantém o cartão original intacto, mas limpa o contexto recente do chat deste personagem.",
         "tier2": "Estilos em destaque",
     },
 }
@@ -1379,7 +1385,7 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
         )
         assert not onboarding_report["issues"], f"[{lang}] onboarding issues: {onboarding_report['issues']}"
         assert onboarding_report["eyebrowText"] == expected_copy["eyebrow"], f"[{lang}] {onboarding_report}"
-        assert onboarding_report["warningText"].startswith(expected_copy["warning_prefix"]), f"[{lang}] {onboarding_report}"
+        assert onboarding_report["warningText"] == expected_copy["warning_full"], f"[{lang}] {onboarding_report}"
         assert expected_copy["tier2"] in onboarding_report["tierLabels"], f"[{lang}] {onboarding_report}"
         for forbidden in _FORBIDDEN_LEGACY_TERMS:
             assert forbidden not in onboarding_report["modalText"], f"[{lang}] legacy term {forbidden!r} in onboarding"
@@ -1388,3 +1394,114 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
         page.wait_for_selector("[data-testid='character-personality-overlay'][hidden]", state="attached", timeout=5000)
         page.locator(".panel-close-btn").click()
         page.wait_for_timeout(420)
+
+
+@pytest.mark.frontend
+def test_character_card_manager_review_regressions_compact_publish_a11y_and_onboarding(page: Page):
+    """Verify PR 4747 review fixes: compact API key access, Publish tab vertical stacking, a11y attributes, docked tabindex, and onboarding z-index."""
+    _mount_character_card_manager(page, theme="light", viewport=(800, 720))
+
+    # 1. At 800px compact width, .workshop-integration-info must stay reachable so #api-key-settings-btn can be opened.
+    page.locator(".sidebar-guide-summary").click()
+    compact_api_rect = page.evaluate(
+        """() => {
+            const btn = document.getElementById('api-key-settings-btn');
+            if (!btn) return null;
+            const r = btn.getBoundingClientRect();
+            return { width: r.width, height: r.height, visible: getComputedStyle(btn).display !== 'none' };
+        }"""
+    )
+    assert compact_api_rect and compact_api_rect["visible"] and compact_api_rect["width"] > 20 and compact_api_rect["height"] > 16, compact_api_rect
+
+    # 2. Open a saved card at 800px to verify docked name input tabIndex=-1 and paired button alignment.
+    page.locator(".chara-card-item").first.click()
+    page.wait_for_selector(".catgirl-panel-wrapper.phase-expand", timeout=5000)
+    panel_compact_state = page.evaluate(
+        """() => {
+            const nameInput = document.querySelector('.catgirl-panel-wrapper .profile-row.is-docked-to-nameplate input[name="档案名"]');
+            const pairedEdit = document.querySelector('.catgirl-panel-wrapper .setting-field-row.is-paired-half .setting-field-edit-btn');
+            const pairedDel = document.querySelector('.catgirl-panel-wrapper .setting-field-row.is-paired-half .setting-field-delete.nk-btn');
+            return {
+                dockedTabIndex: nameInput ? nameInput.tabIndex : null,
+                dockedDisabled: nameInput ? nameInput.disabled : null,
+                pairedEditTransform: pairedEdit ? getComputedStyle(pairedEdit).transform : null,
+                pairedDelTransform: pairedDel ? getComputedStyle(pairedDel).transform : null,
+            };
+        }"""
+    )
+    assert panel_compact_state["dockedTabIndex"] == -1, panel_compact_state
+    assert panel_compact_state["dockedDisabled"] is False, panel_compact_state
+    assert panel_compact_state["pairedEditTransform"] == "none", panel_compact_state
+    assert panel_compact_state["pairedDelTransform"] == "none", panel_compact_state
+
+    # 3. Switch to desktop 1280x820 and open the Publish tab: .character-card-layout must stack vertically (column), not row.
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.wait_for_timeout(80)
+    page.locator('.catgirl-panel-wrapper .panel-tab[data-tab="steam"]').click()
+    page.wait_for_selector("#character-card-layout", timeout=5000)
+    publish_state = page.evaluate(
+        """() => {
+            const layout = document.getElementById('character-card-layout');
+            const topRow = layout?.querySelector('.character-card-top-row');
+            const bottomRow = layout?.querySelector('.character-card-bottom-row');
+            const topRect = topRow ? topRow.getBoundingClientRect() : null;
+            const bottomRect = bottomRow ? bottomRow.getBoundingClientRect() : null;
+            return {
+                flexDirection: layout ? getComputedStyle(layout).flexDirection : null,
+                stackedVertically: Boolean(topRect && bottomRect && bottomRect.top >= topRect.bottom - 1),
+                overflowX: layout ? (layout.scrollWidth > layout.clientWidth + 2) : null,
+            };
+        }"""
+    )
+    assert publish_state == {"flexDirection": "column", "stackedVertically": True, "overflowX": False}, publish_state
+
+    # 4. Onboarding overlay z-index must stay above index.html chat overlay (100000).
+    page.locator('.catgirl-panel-wrapper .panel-tab[data-tab="settings"]').click()
+    page.locator("[data-testid='character-personality-select']").click()
+    page.wait_for_selector("[data-testid='character-personality-overlay']:not([hidden])", timeout=5000)
+    overlay_z = page.evaluate(
+        "() => Number(getComputedStyle(document.querySelector('[data-testid=\"character-personality-overlay\"]')).zIndex)"
+    )
+    assert overlay_z > 100000, overlay_z
+    page.locator("[data-testid='character-personality-skip']").click()
+    page.wait_for_selector("[data-testid='character-personality-overlay'][hidden]", state="attached", timeout=5000)
+    page.locator(".panel-close-btn").click()
+    page.wait_for_timeout(420)
+
+    # 5. Tab switching updates aria-selected in both directions; modal close buttons carry i18n title/aria bindings.
+    page.locator("#workshop-tabs .tab").nth(1).click()
+    page.wait_for_timeout(160)
+    tab_a11y = page.evaluate(
+        """() => ({
+            tabsAfterSub: Array.from(document.querySelectorAll('#workshop-tabs .tab')).map((el) => ({
+                active: el.classList.contains('active'),
+                selected: el.getAttribute('aria-selected'),
+            })),
+            detailsClose: {
+                titleKey: document.querySelector('#itemDetailsModal .modal-close')?.getAttribute('data-i18n-title'),
+                ariaKey: document.querySelector('#itemDetailsModal .modal-close')?.getAttribute('data-i18n-aria'),
+            },
+            uploadClose: {
+                titleKey: document.querySelector('#uploadToWorkshopModal .modal-close')?.getAttribute('data-i18n-title'),
+                ariaKey: document.querySelector('#uploadToWorkshopModal .modal-close')?.getAttribute('data-i18n-aria'),
+            },
+        })"""
+    )
+    assert tab_a11y["tabsAfterSub"] == [
+        {"active": False, "selected": "false"},
+        {"active": True, "selected": "true"},
+    ], tab_a11y
+    assert tab_a11y["detailsClose"] == {"titleKey": "common.close", "ariaKey": "common.close"}, tab_a11y
+    assert tab_a11y["uploadClose"] == {"titleKey": "common.close", "ariaKey": "common.close"}, tab_a11y
+
+    page.evaluate("() => window.switchTab('character-cards-content')")
+    tabs_after_cards = page.evaluate(
+        """() => Array.from(document.querySelectorAll('#workshop-tabs .tab')).map((el) => ({
+            active: el.classList.contains('active'),
+            selected: el.getAttribute('aria-selected'),
+        }))"""
+    )
+    assert tabs_after_cards == [
+        {"active": True, "selected": "true"},
+        {"active": False, "selected": "false"},
+    ], tabs_after_cards

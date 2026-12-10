@@ -419,6 +419,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     const profileFieldsList = document.createElement('div');
     profileFieldsList.className = 'panel-profile-fields-list';
+    profileFieldsList.addEventListener('input', function (event) {
+        if (event && event.target && event.target.tagName === 'TEXTAREA') {
+            _syncProfileFieldsGridLayout(profileFieldsList);
+        }
+    });
     profileSection.appendChild(profileFieldsList);
     form.appendChild(profileSection);
 
@@ -818,9 +823,13 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const lockHint = document.createElement('span');
         lockHint.className = 'panel-new-lock-hint';
         lockHint.dataset.i18n = 'character.createRoleUnlockHint';
-        lockHint.textContent = (window.t && typeof window.t === 'function')
-            ? window.t('character.createRoleUnlockHint')
-            : '先填写档案名并确认创建，随后可继续补充设定、风格与音色';
+        const unlockFallback = '先填写档案名并确认创建，随后可继续补充设定、风格与音色';
+        const unlockTranslated = (window.t && typeof window.t === 'function')
+            ? window.t('character.createRoleUnlockHint', unlockFallback)
+            : unlockFallback;
+        lockHint.textContent = (unlockTranslated && unlockTranslated !== 'character.createRoleUnlockHint')
+            ? unlockTranslated
+            : unlockFallback;
         addFieldArea.appendChild(lockHint);
     }
     profileSection.appendChild(addFieldArea);
@@ -1530,6 +1539,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         nameplateEl.querySelectorAll('.card-nameplate-rename-btn').forEach(el => el.remove());
         if (!isNew && name) {
             baseWrapper.classList.add('is-docked-to-nameplate');
+            baseWrapper.setAttribute('aria-hidden', 'true');
+            nameInput.tabIndex = -1;
             if (nameplateTitleEl) {
                 nameplateTitleEl.textContent = name;
                 nameplateTitleEl.classList.remove('is-placeholder');
@@ -3462,9 +3473,16 @@ function _refreshOpenCatgirlPanelActions() {
     const deleteBtn = wrapper.querySelector('.card-panel-actions .delete-btn');
     if (deleteBtn) {
         deleteBtn.classList.toggle('disabled', isCurrent);
-        deleteBtn.title = isCurrent
+        const deleteKey = isCurrent
+            ? 'character.cannotDeleteCurrentCard'
+            : 'character.deleteCard';
+        const deleteLabel = isCurrent
             ? (window.t ? window.t('character.cannotDeleteCurrentCard') : '当前正在使用的角色卡无法删除，请先切换到其他角色卡')
             : (window.t ? window.t('character.deleteCard') : '删除角色卡');
+        deleteBtn.dataset.i18nTitle = deleteKey;
+        deleteBtn.dataset.i18nAria = deleteKey;
+        deleteBtn.title = deleteLabel;
+        deleteBtn.setAttribute('aria-label', deleteLabel);
     }
 }
 

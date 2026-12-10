@@ -1310,6 +1310,7 @@
                 const currentCharacterName = this.currentCharacterName;
                 const openReason = this.openReason;
                 confirmButton.disabled = true;
+                confirmButton.setAttribute('aria-busy', 'true');
                 confirmButton.classList.add('success');
                 try {
                     await requestJson(
@@ -1339,6 +1340,8 @@
                     confirmButton.disabled = false;
                     confirmButton.classList.remove('success');
                     throw error;
+                } finally {
+                    confirmButton.removeAttribute('aria-busy');
                 }
             });
             actions.appendChild(confirmButton);

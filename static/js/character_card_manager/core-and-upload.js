@@ -887,31 +887,35 @@ function switchTab(tabId, event) {
     const selectedTab = document.getElementById(tabId);
     if (!selectedTab) return;
 
-    // 已经是激活状态，直接同步按钮高亮即可
+    // 已经是激活状态，直接同步按钮高亮与 aria-selected 即可
     const tabButtons = document.querySelectorAll('.tab');
-    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+    const syncTabButtonState = (activeEvent) => {
         tabButtons.forEach(btn => {
             const onclick = btn.getAttribute('onclick') || '';
-            btn.classList.toggle('active', onclick.includes(tabId));
+            const isActive = onclick.includes(tabId)
+                || Boolean(activeEvent && activeEvent.currentTarget === btn);
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
         });
+    };
+    if (selectedTab.classList.contains('active') && !selectedTab.classList.contains('tab-leaving')) {
+        syncTabButtonState(event);
         return;
     }
 
     _viewSwitching = true;
     const unlockTabLayout = lockWorkshopTabLayoutForSwitch();
 
-    // 同步按钮 active 状态（点击事件 / 编程调用都覆盖）
-    tabButtons.forEach(btn => {
-        const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
-    });
-    if (event && event.currentTarget && event.currentTarget.classList) {
-        event.currentTarget.classList.add('active');
-    }
+    // 同步按钮 active 与 aria-selected 状态（点击事件 / 编程调用都覆盖）
+    syncTabButtonState(event);
     const sidebarButtons = document.querySelectorAll('.sidebar-tab-button');
     sidebarButtons.forEach(btn => {
         const onclick = btn.getAttribute('onclick') || '';
-        btn.classList.toggle('active', onclick.includes(tabId));
+        const isActive = onclick.includes(tabId);
+        btn.classList.toggle('active', isActive);
+        if (btn.getAttribute('role') === 'tab' || btn.hasAttribute('aria-selected')) {
+            btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        }
     });
 
     // 找到当前激活视图。切换时不叠放、不位移，避免两个面板短暂覆盖或抖动。

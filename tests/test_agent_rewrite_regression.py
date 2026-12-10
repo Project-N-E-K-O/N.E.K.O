@@ -1492,12 +1492,14 @@ def test_character_card_manager_cloudsave_button_uses_icon_badge():
     css_source = Path("static/css/character_card_manager.css").read_text(encoding="utf-8")
 
     assert "class=\"sidebar-cloudsave-icon\"" in template_source
-    for expected in (
-        ".sidebar-cloudsave-icon",
-        ".sidebar-cloudsave-btn:focus-visible",
-        "var(--nk-primary-soft)",
-    ):
-        assert expected in css_source
+    assert ".sidebar-cloudsave-btn:focus-visible" in css_source
+    icon_rule = re.search(
+        r"[^{}]*\.sidebar-cloudsave-icon\s*\{([^}]*)\}",
+        css_source,
+        flags=re.DOTALL,
+    )
+    assert icon_rule is not None, "Expected CSS rule block for .sidebar-cloudsave-icon"
+    assert re.search(r"background\s*:\s*var\(--nk-primary-soft\)", icon_rule.group(1)), icon_rule.group(1)
 
 
 def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():

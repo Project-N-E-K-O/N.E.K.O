@@ -150,6 +150,7 @@ def test_home_and_chat_opt_in_and_the_rules_exist_once() -> None:
         if "/static/common_dialogs.js" not in template:
             continue
         assert "/static/css/neko-ui.css" in template, f"{tpl_path.name} loads common_dialogs.js without neko-ui.css"
+        assert "/static/neko-ui.js" in template, f"{tpl_path.name} loads common_dialogs.js without neko-ui.js"
         body_tag = re.search(r"<body class=\"([^\"]*)\"", template)
         classes = set(body_tag.group(1).split()) if body_tag else set()
         assert classes & {"nk-dialogs", "nk-standalone-page"}, (

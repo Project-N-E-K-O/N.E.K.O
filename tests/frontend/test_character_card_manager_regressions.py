@@ -1507,14 +1507,25 @@ def test_master_add_field_prompt_keeps_fade_out_final_frame_until_removal(
                 return nativeSetTimeout(callback, delay, ...args);
             };
 
-            overlay.querySelector('.modal-btn-primary').click();
-            await closeScheduled;
-            await wait(280);
-            const opacityAfterFadeOut = getComputedStyle(overlay).opacity;
-            const connectedAfterFadeOut = overlay.isConnected;
-            const closingFillMode = getComputedStyle(overlay).animationFillMode;
-
-            window.setTimeout = originalSetTimeout;
+            let opacityAfterFadeOut;
+            let connectedAfterFadeOut;
+            let closingFillMode;
+            try {
+                overlay.querySelector('.modal-btn-primary').click();
+                await Promise.race([
+                    closeScheduled,
+                    new Promise((_, reject) => nativeSetTimeout(
+                        () => reject(new Error('Expected 200ms close cleanup timer was not scheduled within 1500ms')),
+                        1500,
+                    )),
+                ]);
+                await wait(280);
+                opacityAfterFadeOut = getComputedStyle(overlay).opacity;
+                connectedAfterFadeOut = overlay.isConnected;
+                closingFillMode = getComputedStyle(overlay).animationFillMode;
+            } finally {
+                window.setTimeout = originalSetTimeout;
+            }
             await wait(200);
 
             return {

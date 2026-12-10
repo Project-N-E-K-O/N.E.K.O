@@ -1061,6 +1061,8 @@ function _companionApplyActions(state, actions) {
     // reload 后复活。所以只要真发生了删除（纯 remove、没有 update/create 顺带亮按钮的场景）
     // 就把 Save / Cancel 显式亮出来，让那条 fallback 提示是可操作的。
     if (removedTags.length && state.form) {
+        const fl = state.form.querySelector('.panel-profile-fields-list');
+        if (fl && typeof fl._syncGridLayout === 'function') fl._syncGridLayout();
         const sb = state.form.querySelector('#save-button');
         const cb = state.form.querySelector('#cancel-button');
         if (sb) sb.style.display = '';
@@ -1220,6 +1222,8 @@ async function _companionTryAutoSave(state) {
             // autosave 一旦失败、提示用户「手动点 Save 重试」时按钮却不可见 → 删除丢失
             //（Codex #3328942158）。跟直连 remove_field 路径一样，这里把 Save/Cancel 亮出。
             if (expectedRemovals.length) {
+                const rfl = state.form.querySelector('.panel-profile-fields-list');
+                if (rfl && typeof rfl._syncGridLayout === 'function') rfl._syncGridLayout();
                 const rsb = state.form.querySelector('#save-button');
                 const rcb = state.form.querySelector('#cancel-button');
                 if (rsb) rsb.style.display = '';
