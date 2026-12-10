@@ -483,7 +483,15 @@ class ToolCallingMixin:
             entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
             offline_only_token = _toolkit_include_offline_only.set(include_offline_only)
             try:
-                result = await self.tool_registry.execute(call)
+                if call.public_lookup and call.name == DISPATCH_TOOL_NAME:
+                    dispatcher = self.tool_registry.get(DISPATCH_TOOL_NAME)
+                    if same_turn and dispatcher is not None and dispatcher.metadata.get("source") == "builtin":
+                        text = await self._handle_dispatch_task_call(call.arguments, lookup_only=True)
+                    else:
+                        text = _loc(TASK_TOOL_UNREACHABLE, _normalize_memory_prompt_lang(self.user_language))
+                    result = ToolResult(call_id=call.call_id, name=call.name, output=text)
+                else:
+                    result = await self.tool_registry.execute(call)
             finally:
                 if toolkit_entry is not None and toolkit_entry[1] == PENDING:
                     if not builtin_toolkit:
@@ -1472,7 +1480,7 @@ class ToolCallingMixin:
             return None, True
         return data, True
 
-    async def _handle_dispatch_task_call(self, arguments: dict) -> str:
+    async def _handle_dispatch_task_call(self, arguments: dict, *, lookup_only: bool = False) -> str:
         """Handler for ``dispatch_task``: hand her sentence to the task brain and return its receipt.
 
         The receipt is the conclusion of the task brain's first round (already
@@ -1507,6 +1515,7 @@ class ToolCallingMixin:
                 **({"source_message_ref": f"conversation_input:{input_id}"} if input_id else {}),
                 "conversation_id": dispatch_turn,
                 "language": self.user_language,
+                **({"lookup_only": True} if lookup_only else {}),
                 **({"input_mode": input_mode} if input_mode in ("audio", "voice") else {}),
             },
         )

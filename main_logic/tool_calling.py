@@ -166,6 +166,8 @@ class ToolCall:
     # Host-only ownership, never encoded into model arguments/history.
     reply_owner: Any = field(default=None, repr=False)
     host_reply: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    # Set by the host's recovery of a current, explicit public lookup.
+    public_lookup: bool = False
 
 
 @dataclass

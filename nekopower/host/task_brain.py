@@ -136,6 +136,7 @@ class Receipt:
     # ambiguous, unclear, or failed to deliver, so ``also_new`` was intentionally
     # not dispatched.
     also_new_not_dispatched: bool = False
+    result_line: str = ""
 
     @property
     def first(self) -> Commission | None:
@@ -197,6 +198,12 @@ class TurnCheck:
 
 
 # Receipts of a dispatch made for her that she has to act on at once.
+# Shipped public-information entries available to a recovered dialogue lookup.
+_PUBLIC_LOOKUP_ENTRIES = {
+    "lifekit": frozenset({"get_weather", "hourly_forecast", "currency_convert", "air_quality"}),
+    "web_search": frozenset({"search", "search_summary"}),
+}
+
 _RECEIPTS_TO_ACT_ON = frozenset({"no_capability", "ambiguous", "unclear_answer", "stop_failed"})
 
 # Told about a direct plugin call's progress: ``(commission, update)``.
@@ -379,7 +386,7 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
         note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
-        return templates["no_capability"].format(reason=reason) + note
+        return templates["no_capability"].format(reason=receipt.result_line or reason) + note
     if receipt.kind == "duplicate" and first is not None:
         return templates["duplicate"].format(title=title, status=status_word(first.status, lang)) + note
     if receipt.kind == "ambiguous":
@@ -673,6 +680,7 @@ class TaskBrain:
         generation: int | None = None,
         source_message_ref: str | None = None,
         input_mode: str = "",
+        lookup_only: bool = False,
 
     ) -> Receipt:
         """Take one sentence from her and return the receipt of the first round.
@@ -713,6 +721,8 @@ class TaskBrain:
             return Receipt(kind="nothing_active")
 
         first_kwargs: dict[str, Any] = {}
+        if lookup_only:
+            first_kwargs["lookup_only"] = True
         if input_mode:
             first_kwargs["input_mode"] = input_mode
         if raw_user_text:
@@ -807,6 +817,7 @@ class TaskBrain:
         *,
         input_mode: str = "",
         raw_user_text: str = "",
+        lookup_only: bool = False,
 
     ) -> Receipt:
         from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
@@ -818,6 +829,25 @@ class TaskBrain:
         request = await self._request(text, user_text, lanlan_name, lang)
         if raw_user_text and not request.raw_user_text:
             request = replace(request, raw_user_text=raw_user_text)
+        if lookup_only:
+            # A recovered lookup cannot control commissions, grant permissions,
+            # or launch a general-purpose task agent.
+            plugins = []
+            for plugin in request.plugins:
+                available = _PUBLIC_LOOKUP_ENTRIES.get(plugin.get("id"), ())
+                entries = [entry for entry in visible_entries(plugin) if entry.get("id") in available]
+                if entries:
+                    plugins.append({**plugin, "entries": entries})
+            if not plugins:
+                return Receipt(kind="no_capability", reason=await self._no_capability_reason())
+            if not self._is_enabled() or generation != self._dispatch_generation:
+                return Receipt(kind="no_capability", reason="stopped")
+            lookup_request = DecisionRequest(dispatch_text=text, user_text=user_text, lang=lang, plugins=plugins)
+            return await self._file_new_commission(
+                text, user_text, lanlan_name=lanlan_name, conversation_id=conversation_id, lang=lang,
+                source=source, source_message_ref=source_message_ref, input_mode=input_mode,
+                request=lookup_request, triage=Triage(kind="new"), calls=0, lookup_only=True,
+            )
         triage = await self._decision.triage(request)
         # What was read is acted on as it was read. One that ended while the
         # lists were read is among those under way and those that ended: an
@@ -1129,6 +1159,7 @@ class TaskBrain:
         triage: Triage,
         calls: int,
         follows: dict[str, Any] | None = None,
+        lookup_only: bool = False,
 
     ) -> Receipt:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
@@ -1146,7 +1177,7 @@ class TaskBrain:
             source_message_ref=source_message_ref,
             conversation_id=conversation_id,
             lang=lang,
-            pr_auto_allowed=int(has_github_pr_keyword(request.grounding_user_text)),
+            pr_auto_allowed=int(not lookup_only and has_github_pr_keyword(request.grounding_user_text)),
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
@@ -1160,7 +1191,22 @@ class TaskBrain:
                 if callable(mark_voice):
                     mark_voice(commission.id)
         request.active = [item for item in request.active if item.id != commission.id]
-        self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
+        if lookup_only:
+            worker = self._spawn(
+                self._second_round(commission, request, triage, lookup_only=True), commission_id=commission.id,
+            )
+            # The outer dispatch owns the early receipt if a real lookup or
+            # permission decision takes longer than a dialogue turn can wait.
+            await asyncio.shield(worker)
+            finished = await self._ledger.get(commission.id)
+            if finished is not None and finished.status == "failed":
+                return Receipt(
+                    kind="no_capability",
+                    reason=await self._no_capability_reason(),
+                    result_line=finished.result_summary or "",
+                )
+        else:
+            self._spawn(self._second_round(commission, request, triage, follows=follows or {}), commission_id=commission.id)
         return Receipt(kind="accepted", commissions=[commission], model_calls=calls, unread=triage.unread)
 
     async def _execute_stop_triage(
@@ -1406,6 +1452,7 @@ class TaskBrain:
         triage: Triage,
         *,
         follows: dict[str, Any] | None = None,
+        lookup_only: bool = False,
     ) -> None:
         """Choose who does a commission, and hand it over.
 
@@ -1425,9 +1472,16 @@ class TaskBrain:
                     request,
                     active=[item for item in request.active if item.id != prior_id or item.status not in ENDED_STATUSES],
                 )
-            request.preferences = await self._preferences.render(request.match_text)
+            if not lookup_only:
+                request.preferences = await self._preferences.render(request.match_text)
             selection = await self._decision.select(request, triage)
-            if commission.pr_delivery_requested and selection.route != "duplicate":
+            if lookup_only:
+                _, entry = find_entry(request.plugins, selection.plugin_id or "", selection.entry_id)
+                if selection.route != "plugin" or not entry:
+                    selection = Selection(route="none", reason="no matching public lookup")
+                else:
+                    selection = replace(selection, preference=None)
+            if not lookup_only and commission.pr_delivery_requested and selection.route != "duplicate":
                 # Keep the assessors' preferences and plugin candidates, while ensuring
                 # that PR work runs in a task agent rather than through a direct entry.
                 available = await self._task_agent_available()

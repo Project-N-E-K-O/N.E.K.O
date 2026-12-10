@@ -1068,6 +1068,7 @@ async def nekopower_dispatch(payload: Dict[str, Any]):
         lang=lang,
         source="dispatch",
         input_mode=input_mode if isinstance(input_mode, str) else "",
+        **({"lookup_only": True} if payload.get("lookup_only") is True else {}),
     )
     logger.info(
         "[NekoPower] dispatch: lanlan=%s kind=%s reason=%s model_calls=%d",

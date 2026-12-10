@@ -418,6 +418,7 @@ class _ReplyTurn:
     observation_id: str = field(default_factory=lambda: uuid4().hex)
     observation_input_id: str | None = None
     user_input_text: str | None = field(default=None, repr=False)
+    lookup_recovery: Any = field(default=None, repr=False)
     observation_origin: dict | None = None
     observation_audio_expected: bool | None = None
     observation_turn_id: str | None = None

@@ -15,6 +15,7 @@
 
 import json
 
+from config.prompts.prompts_task_tools import DISPATCH_TOOL_NAME, QUERY_TOOL_NAME
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
@@ -1029,11 +1030,42 @@ class _ToolingMixin(_TurnContextMixin):
                     )
                 else:
                     try:
-                        # No await between the generation check and snapshot.
-                        # A slow handler must keep this owner after a new turn.
-                        tool_call.reply_owner = getattr(self, "_active_reply_owner", None)
-                        with _suspend_dialog_slop():
-                            result = await handler(tool_call)
+                        owner = getattr(self, "_active_reply_owner", None)
+                        lookup = getattr(owner, "lookup_recovery", None)
+                        intent = await lookup.intent() if tool_call.name == DISPATCH_TOOL_NAME and lookup else None
+                        if not generation_is_active():
+                            break
+                        if intent is None or intent.allows_dispatch:
+                            actual_call = tool_call
+                            if intent is not None and intent.task_id and any(
+                                tool.name == QUERY_TOOL_NAME and tool.metadata.get("source") == "builtin"
+                                for tool in self._request_tool_definitions()
+                            ) and not any(
+                                call["function"]["name"] == QUERY_TOOL_NAME
+                                for round_entry in (tool_rounds or [assistant_turn])
+                                for call in round_entry["tool_calls"]
+                            ):
+                                # Use the user's exact task ID to read the ledger.
+                                # The response still belongs to the original wire call.
+                                actual_call = ToolCall(
+                                    name=QUERY_TOOL_NAME, call_id=tool_call.call_id,
+                                    arguments={"id": intent.task_id, "question": lookup.user_text},
+                                )
+                            # A slow handler must keep this owner after a new turn.
+                            actual_call.reply_owner = owner
+                            with _suspend_dialog_slop():
+                                result = await handler(actual_call)
+                        else:
+                            result = ToolResult(
+                                call_id=tool_call.call_id, name=tool_call.name, is_error=True,
+                                output={
+                                    "status": "not_dispatched",
+                                    "reason": (
+                                        "This user turn does not authorize dispatching external work. "
+                                        "Handle the actual request in chat, using the task ledger for task status."
+                                    ),
+                                },
+                            )
                     except Exception as e:
                         logger.exception("%s: on_tool_call '%s' raised", log_prefix, tool_call.name)
                         result = ToolResult(

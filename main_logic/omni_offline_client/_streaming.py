@@ -1622,6 +1622,7 @@ class _StreamingMixin:
             if _summary_prev_max_tokens is not None and getattr(self, "llm", None) is not None:
                 self.llm.max_completion_tokens = _summary_prev_max_tokens
             raise
+        lookup_recovery = None
         try:
             _resident_entry = self._register_resident_context(user_message_ref[0], turn_context)
             # A displaced reply's frontend notice goes out before this reply
@@ -1629,6 +1630,12 @@ class _StreamingMixin:
             await self._run_displaced_followup()
             reroll_count = 0
             set_call_type("conversation")
+            from ._lookup import LookupRecovery
+
+            lookup_text = getattr(reply_owner, "user_input_text", None)
+            lookup_recovery = LookupRecovery(lookup_text) if lookup_text and not cache_ephemeral else None
+            if lookup_recovery is not None:
+                reply_owner.lookup_recovery = lookup_recovery
 
             # Defensive check: ensure conversation history contains at least one user message.
             has_user_message = any(isinstance(msg, HumanMessage) for msg in self._conversation_history)
@@ -1963,7 +1970,7 @@ class _StreamingMixin:
                             _attempt_sent_message = user_message_ref[0]
 
                         _prepare_attempt_request()
-                        async for chunk in self._astream_visible_with_tools(
+                        tool_stream = self._astream_visible_with_tools(
                             self._conversation_history,
                             _tool_image_slots=_turn_tool_image_slots,
                             _tool_bus_frames=_turn_tool_bus_frames,
@@ -1972,7 +1979,12 @@ class _StreamingMixin:
                             _instruction=_ephemeral_context,
                             _before_fallback_request=_prepare_attempt_request,
                             **_focus_overrides,
-                        ):
+                        )
+                        if lookup_recovery is not None:
+                            tool_stream = lookup_recovery.stream(
+                                self, tool_stream, self._conversation_history, generation=response_generation,
+                            )
+                        async for chunk in tool_stream:
                             # The empty chunk a cancelled tool loop hands up is
                             # not a token: it must not set the TTFT metric.
                             if not _ttft_recorded and not getattr(chunk, "_answered_ack", False):
@@ -2970,6 +2982,8 @@ class _StreamingMixin:
             task_cancelled = True
             raise
         finally:
+            if lookup_recovery is not None:
+                reply_owner.lookup_recovery = None
             # Before other cleanup, remove base64 from history so subsequent requests do not
             # resend it (token counter uses short image placeholders, invisible to truncation).
             response_cancelled = self._active_response_generation != response_generation
