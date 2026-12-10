@@ -515,6 +515,7 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-settings-panel {
     bottom: calc(100% + var(--nk-s-2, 8px));
 }
 
+:root body #subtitle-settings-panel.hidden,
 #subtitle-settings-panel.hidden {
     display: none;
 }
@@ -528,7 +529,6 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-settings-panel {
     padding: 2px 2px var(--nk-s-2);
     margin-bottom: var(--nk-s-1);
     border-bottom: 1px solid var(--nk-line);
-    -webkit-app-region: drag;
     user-select: none;
 }
 

@@ -756,7 +756,7 @@
             }
             btn.addEventListener('click', dismiss);
             box.addEventListener('keydown', function(e) {
-                if (e && e.key === 'Enter' && e.target !== btn) {
+                if (e && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') && e.target !== btn) {
                     if (typeof e.preventDefault === 'function') e.preventDefault();
                     dismiss();
                 }

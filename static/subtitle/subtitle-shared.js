@@ -1276,7 +1276,16 @@
         var bounds = getPanelBounds(options.panelBounds);
         var baseFont = options.baseFont || DEFAULT_SUBTITLE_FONT_SIZE;
         var minFont = options.minFont || 12;
-        var fontFamily = options.fontFamily || 'var(--nk-font-voice-hand, "Noto Sans SC", system-ui, sans-serif)';
+        var targetTextEl = options.textEl || (typeof document !== 'undefined' ? document.getElementById('subtitle-text') : null);
+        var computedText = (targetTextEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function')
+            ? window.getComputedStyle(targetTextEl)
+            : null;
+        var fontFamily = options.fontFamily
+            || (computedText && computedText.fontFamily)
+            || 'var(--nk-font-voice-hand, "Noto Sans SC", system-ui, sans-serif)';
+        var fontWeight = options.fontWeight
+            || (computedText && computedText.fontWeight)
+            || '400';
         var maxWidth = options.maxWidth || bounds.width;
         var minHeight = options.minHeight || bounds.height;
         var maxHeight = options.maxHeight || Math.max(minHeight, options.availableHeight || bounds.height);
@@ -1300,7 +1309,7 @@
         node.style.boxSizing = 'border-box';
         node.style.display = 'block';
         node.style.fontSize = baseFont + 'px';
-        node.style.fontWeight = '500';
+        node.style.fontWeight = String(fontWeight);
         node.style.lineHeight = '1.5';
         node.style.fontFamily = fontFamily;
         node.style.whiteSpace = 'nowrap';

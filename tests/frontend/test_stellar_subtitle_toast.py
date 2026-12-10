@@ -658,6 +658,24 @@ def test_subtitle_settings_window_ipc_and_controls_contract(page: Page):
     assert {"type": "opacity", "value": 75} in changes
     assert {"type": "danmakuMode", "value": False} in changes
 
+    # Settings panel .hidden must override body.subtitle-settings-window-host display:flex,
+    # and header must remain non-draggable display chrome.
+    panel_behavior = page.evaluate(
+        """() => {
+            const panel = document.getElementById('subtitle-settings-panel');
+            const header = panel.querySelector('.subtitle-settings-header');
+            const appRegion = getComputedStyle(header).getPropertyValue('-webkit-app-region').trim();
+            panel.classList.add('hidden');
+            const hiddenDisplay = getComputedStyle(panel).display;
+            panel.classList.remove('hidden');
+            const shownDisplay = getComputedStyle(panel).display;
+            return { appRegion, hiddenDisplay, shownDisplay };
+        }"""
+    )
+    assert panel_behavior["appRegion"] != "drag", panel_behavior
+    assert panel_behavior["hiddenDisplay"] == "none", panel_behavior
+    assert panel_behavior["shownDisplay"] == "flex", panel_behavior
+
 
 @pytest.mark.parametrize(
     "locale",
@@ -918,8 +936,8 @@ def test_toast_window_nts_override_and_interactions(page: Page):
     assert page.locator(".prominent-notice-title").text_content() == "第二条"
     assert page.locator("#prominent-notice-overlay button").text_content().strip() == "下一个"
 
-    # Dismiss 2nd -> 3rd shows "确认"
-    page.click("#prominent-notice-overlay button")
+    # Dismiss 2nd via Space on focused dialog -> 3rd shows "确认"
+    page.keyboard.press("Space")
     page.wait_for_timeout(260)
     assert page.locator(".prominent-notice-title").text_content() == "第三条"
     assert page.locator("#prominent-notice-overlay button").text_content().strip() == "确认"
@@ -928,6 +946,22 @@ def test_toast_window_nts_override_and_interactions(page: Page):
     page.keyboard.press("Enter")
     page.wait_for_timeout(260)
     assert page.locator("#prominent-notice-overlay").count() == 0
+
+    # Multiline status toast must preserve explicit \n line breaks (white-space: pre-wrap)
+    multiline_check = page.evaluate(
+        """() => {
+            const el = document.getElementById('status-toast-text');
+            window.__toastCallbacks.status({ message: '单行测试', duration: 15000 });
+            const singleH = el.getBoundingClientRect().height;
+            window.__toastCallbacks.status({ message: '第一行错误\\n第二行解决建议', duration: 15000 });
+            const multiH = el.getBoundingClientRect().height;
+            const ws = getComputedStyle(el).whiteSpace;
+            window.__toastCallbacks.status({ message: '测试复制与关闭', duration: 15000 });
+            return { ws, singleH, multiH };
+        }"""
+    )
+    assert multiline_check["ws"] == "pre-wrap", multiline_check
+    assert multiline_check["multiH"] >= multiline_check["singleH"] * 1.6, multiline_check
 
     # Click status toast text to copy, then click close button
     page.click("#status-toast-text")

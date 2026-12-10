@@ -150,6 +150,7 @@ body {
   min-width: 0;
   color: inherit;
   font: inherit;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: copy;
   user-select: text;
