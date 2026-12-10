@@ -442,6 +442,13 @@ _toolkit_call_outcome_entry: contextvars.ContextVar[list | None] = contextvars.C
     "toolkit_call_outcome_entry",
     default=None,
 )
+# Whether the session that invoked a running toolkit call allows offline-only
+# components, decided once in ToolCallingMixin._on_tool_call. None outside a
+# dispatched call (direct callers fall back to inspecting ``self.session``).
+_toolkit_include_offline_only: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "toolkit_include_offline_only",
+    default=None,
+)
 # Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``
 # can attach budget-surviving memory ids onto ``ToolResult`` and let
 # ``OmniOfflineClient._run_tool_round`` anchor them strictly to persisted tool

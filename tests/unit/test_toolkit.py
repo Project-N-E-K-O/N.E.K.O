@@ -1133,3 +1133,84 @@ def test_every_judge_prompt_names_the_builtin_scope(lang):
     last = TURN_CHECK_PROMPT[lang].splitlines()[-1]
     assert '"external|settings|builtin|both"' in last
     assert last.count("builtin") >= 2
+
+
+def test_screen_strict_optional_rejects_unexpected_extra_params():
+    # Extra non-empty params not accepted by the action are rejected on screen.
+    comp, action, params = registry.resolve_call(
+        registry.clean_arguments({
+            "component": "screen",
+            "action": "overview",
+            "snapshot_id": "snap-1",
+            "region": [0.0, 0.0, 0.5, 0.5],
+        })
+    )
+    assert comp is not None and comp.name == "screen"
+    assert action is None and params == {}
+
+    comp2, action2, _ = registry.resolve_call(
+        registry.clean_arguments({
+            "component": "screen",
+            "action": "window",
+            "snapshot_id": "snap-1",
+            "window_id": "w-1",
+            "region": [0.0, 0.0, 0.5, 0.5],
+        })
+    )
+    assert comp2 is not None and comp2.name == "screen"
+    assert action2 is None
+
+    # Empty placeholders stripped by clean_arguments are still accepted.
+    comp3, action3, params3 = registry.resolve_call(
+        registry.clean_arguments({
+            "component": "screen",
+            "action": "overview",
+            "snapshot_id": "",
+            "window_id": None,
+            "song": "",
+        })
+    )
+    assert comp3 is not None and comp3.name == "screen"
+    assert action3 is not None and action3.name == "overview" and params3 == {}
+
+    # Lenient components (music) keep dropping extra unrelated fields.
+    mcomp, mact, mparams = registry.resolve_call(
+        registry.clean_arguments({
+            "component": "music",
+            "action": "status",
+            "snapshot_id": "ignored",
+        })
+    )
+    assert mcomp is not None and mcomp.name == "music"
+    assert mact is not None and mact.name == "status" and mparams == {}
+
+
+def test_screen_handler_exception_returns_capture_failed_not_music_unavailable(monkeypatch):
+    async def boom(manager, arguments):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("main_logic.toolkit.screen.read_screen", boom)
+    mgr = _manager("zh")
+    mgr._register_toolkit_tool()
+    res = _call(mgr, {"component": "screen", "action": "overview"})
+    assert res.is_error is True
+    assert res.output["reason"] == "capture_failed"
+    assert "音乐" not in str(res.output)
+
+
+def test_invoking_realtime_session_refuses_screen_even_if_current_session_swapped():
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+    from main_logic.tool_calling import ToolCall
+
+    mgr = _manager("en")
+    mgr._register_toolkit_tool()
+    rt_session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    # Current mgr.session is offline (None/non-realtime), while the invoking session is realtime.
+    res = asyncio.run(
+        mgr._on_tool_call(
+            ToolCall(name=TOOLKIT_TOOL_NAME, arguments={"component": "screen", "action": "overview"}, call_id="rt-swap"),
+            invoking_session=rt_session,
+        )
+    )
+    assert res.output["status"] == "invalid_request"
+    assert "screen." not in res.output["note"]

@@ -79,10 +79,16 @@ class ComponentSpec:
     # Offline-only components (e.g. ``screen``) require the offline client's
     # multimodal tool-loop lifecycle and are omitted from realtime voice schemas.
     offline_only: bool = False
-    # Reject non-empty optional parameters of the wrong type instead of dropping
-    # them silently (prevents malformed screen continuation/region args from
-    # falling back to an unintended desktop capture).
+    # Reject non-empty optional parameters of the wrong type and unexpected
+    # extra parameters instead of dropping them silently (prevents malformed
+    # screen continuation/region args from falling back to an unintended
+    # desktop capture).
     strict_optional: bool = False
+    # Whether calls to this component count as a toolkit call for the builtin
+    # post-turn check (False for pure read-only lookup components like ``screen``
+    # so reading the screen does not suppress follow-up checks for acting
+    # capabilities such as ``music``).
+    counts_for_turn_check: bool = True
 
     def action(self, name: str) -> Optional[ActionSpec]:
         return next((a for a in self.actions if a.name == name), None)
@@ -147,6 +153,12 @@ def action_acts(component: str, action: str) -> bool:
     """Whether ``component.action`` is an action (not a lookup). Unknown: False."""
     spec = find_action(component, action)
     return bool(spec and spec.acts)
+
+
+def component_counts_for_turn_check(component: str) -> bool:
+    """Whether ``component`` counts as a toolkit call for post-turn checks. Unknown: True."""
+    spec = next((c for c in _component_specs() if c.name == component), None)
+    return True if spec is None else bool(spec.counts_for_turn_check)
 
 
 def valid_combinations(manager: Any = None, *, include_offline_only: bool = True) -> str:
@@ -235,6 +247,12 @@ def resolve_call(
         return None, None, {}
     action = component.action(action_name)
     if action is None:
+        return component, None, {}
+    allowed_params = {*action.required, *action.optional}
+    if component.strict_optional and any(
+        key not in ("component", "action") and key not in allowed_params
+        for key in arguments
+    ):
         return component, None, {}
     schemas = {param.name: param.schema for param in component.params}
     params = {

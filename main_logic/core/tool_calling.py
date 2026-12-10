@@ -34,6 +34,7 @@ from main_logic.core._shared import (
     _tool_call_fallback_turn_id,
     _toolkit_call_arrival_owner,
     _toolkit_call_outcome_entry,
+    _toolkit_include_offline_only,
 )
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from main_logic.toolkit.turn_check import (
@@ -273,9 +274,8 @@ class ToolCallingMixin:
         # tool registered under the name take the ordinary path.
         current_session = getattr(self, "session", None)
         turn_session = invoking_session if invoking_session is not None else current_session
-        screen_toolkit_call = self._is_screen_toolkit_call(call) and not isinstance(
-            turn_session, OmniRealtimeClient
-        )
+        include_offline_only = not isinstance(turn_session, OmniRealtimeClient)
+        screen_toolkit_call = self._is_screen_toolkit_call(call) and include_offline_only
         builtin_screen_reader = screen_toolkit_call and ToolCallingMixin._held_by_builtin(
             self.tool_registry, TOOLKIT_TOOL_NAME
         )
@@ -347,7 +347,7 @@ class ToolCallingMixin:
         # runs, and the post-turn check must still see that she called it.
         # The handler fills in the outcome (main_logic.toolkit.turn_check).
         toolkit_entry = None
-        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin():
+        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin() and not builtin_screen_reader:
             # Under the user turn the reply answers, read now: a newer turn
             # may start (and an older reply close) while it runs.
             if call.reply_owner is not None:
@@ -481,6 +481,7 @@ class ToolCallingMixin:
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
             entry_token = _toolkit_call_outcome_entry.set(toolkit_entry)
+            offline_only_token = _toolkit_include_offline_only.set(include_offline_only)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
@@ -492,6 +493,7 @@ class ToolCallingMixin:
                         # Cancelled (or failed) before the handler filled it in:
                         # called, but it did not act.
                         toolkit_entry[1] = INTERRUPTED
+                _toolkit_include_offline_only.reset(offline_only_token)
                 _toolkit_call_outcome_entry.reset(entry_token)
                 _toolkit_call_arrival_owner.reset(owner_at_arrival_token)
                 _tool_call_fallback_turn_id.reset(turn_token)
@@ -507,7 +509,7 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
-        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and self._toolkit_result_expires(call):
+        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and self._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():
             # Keep the capture's original revocation epoch, even if consent
@@ -969,10 +971,11 @@ class ToolCallingMixin:
         current = str(getattr(self, "current_speech_id", "") or "")
         return origin_turn_id not in self._toolkit_turn_lineage(current)
 
-    def _toolkit_result_expires(self, call) -> bool:
+    def _toolkit_result_expires(self, call, *, include_offline_only: bool | None = None) -> bool:
         from main_logic.toolkit import registry as toolkit_registry
 
-        include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
+        if include_offline_only is None:
+            include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
         _component, action, _params = toolkit_registry.resolve_call(
             toolkit_registry.clean_arguments(call.arguments),
             self,
@@ -995,7 +998,17 @@ class ToolCallingMixin:
             outcome = await action.handler(self, params, is_stale)
         except Exception as e:
             logger.warning("[%s] toolkit %s failed: %s", self.lanlan_name, choice, type(e).__name__)
-            outcome = toolkit_registry.ActionOutcome("unavailable")
+            if choice.startswith("screen."):
+                from main_logic.screen_inspection import failure
+
+                failed = failure(self, "capture_failed")
+                outcome = toolkit_registry.ActionOutcome(
+                    status="capture_failed",
+                    output=failed["output"],
+                    is_error=True,
+                )
+            else:
+                outcome = toolkit_registry.ActionOutcome("unavailable")
         # Read by the builtin post-turn check of the call's own turn.
         record(choice, outcome.status)
         if not is_stale() and action.acts and outcome.definitive:
@@ -1024,16 +1037,13 @@ class ToolCallingMixin:
         # on every way out, so a refused or invalid call still counts as called.
         entry = _toolkit_call_outcome_entry.get()
 
-        def _record(choice: str, status: str) -> None:
-            if entry is not None:
-                entry[:] = [choice, status]
-            elif not _is_stale():
-                outcomes = getattr(self, "_turn_toolkit_outcomes", None)
-                if isinstance(outcomes, list):
-                    outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
-
         args = toolkit_registry.clean_arguments(arguments)
-        include_offline_only = not isinstance(getattr(self, "session", None), OmniRealtimeClient)
+        ctx_offline_only = _toolkit_include_offline_only.get()
+        include_offline_only = (
+            ctx_offline_only
+            if ctx_offline_only is not None
+            else not isinstance(getattr(self, "session", None), OmniRealtimeClient)
+        )
         component, action, params = toolkit_registry.resolve_call(
             args, self, include_offline_only=include_offline_only,
         )
@@ -1041,6 +1051,20 @@ class ToolCallingMixin:
 
         def _is_stale() -> bool:
             return self._toolkit_call_is_stale(origin_turn_id)
+
+        counts_component = component is None or component.counts_for_turn_check
+
+        def _record(choice: str, status: str) -> None:
+            if not counts_component:
+                if entry is not None:
+                    entry[:] = [choice, NOT_COUNTED]
+                return
+            if entry is not None:
+                entry[:] = [choice, status]
+            elif not _is_stale():
+                outcomes = getattr(self, "_turn_toolkit_outcomes", None)
+                if isinstance(outcomes, list):
+                    outcomes.append(ToolkitCall(choice, status, user_turn_serial_of(self, origin_turn_id)))
 
         owner = _toolkit_call_arrival_owner.get()
         if action is None:

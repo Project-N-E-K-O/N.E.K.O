@@ -80,6 +80,7 @@ COMPONENT = ComponentSpec(
     name="screen",
     offline_only=True,
     strict_optional=True,
+    counts_for_turn_check=False,
     params=(
         ParamSpec("snapshot_id", {"type": "string"}),
         ParamSpec("window_id", {"type": "string"}),
