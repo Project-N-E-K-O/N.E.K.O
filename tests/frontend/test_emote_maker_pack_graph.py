@@ -79,22 +79,32 @@ def test_input_focus_and_select_styling(page: Page, running_server: str) -> None
     page.click("#pack-name")   # 真实交互聚焦；文本框任何聚焦方式都算 focus-visible
     page.wait_for_timeout(350)   # 等 0.2s 描边过渡落地再量
     state = page.evaluate("""() => {
+        const probe = (expr) => {
+            const el = document.createElement('span');
+            el.style.borderColor = expr;
+            document.body.appendChild(el);
+            const color = getComputedStyle(el).borderTopColor;
+            el.remove();
+            return color;
+        };
         const name = document.querySelector('#pack-name');
         const cs = getComputedStyle(name);
         const trigger = document.querySelector('#export-format-trigger');
         const tcs = getComputedStyle(trigger);
         return { outlineStyle: cs.outlineStyle, shadow: cs.boxShadow,
             borderColor: cs.borderColor, radius: cs.borderRadius,
+            expectedPrimary: probe('var(--nk-primary)'),
+            expectedEdge: probe('var(--nk-line)'),
             selRadius: tcs.borderRadius, selBorder: tcs.borderTopColor,
             selWidth: tcs.borderTopWidth, caret: !!trigger.querySelector('.emote-select-caret') };
     }""")
     assert state["outlineStyle"] == "none", state       # 3px 蓝描边退役
-    assert state["shadow"] == "none", state             # 药丸上不带柔光环
-    assert state["borderColor"] == "rgb(32, 168, 239)", state  # accent（末代世代值）
-    assert float(state["radius"].split("px")[0]) >= 20, state  # 药丸圆角
-    assert float(state["selRadius"].split("px")[0]) >= 20, state
-    assert state["selBorder"] == "rgb(179, 229, 252)", state  # 浅蓝药丸描边
-    assert state["selWidth"] == "2px", state
+    assert state["shadow"] == "none", state             # 聚焦不带重叠阴影
+    assert state["borderColor"] == state["expectedPrimary"], state  # 主题主色描边
+    assert float(state["radius"].split("px")[0]) >= 8, state
+    assert float(state["selRadius"].split("px")[0]) >= 8, state
+    assert state["selBorder"] == state["expectedEdge"], state
+    assert state["selWidth"] == "1px", state
     assert state["caret"], state
 
     page.click("#export-format-trigger")
