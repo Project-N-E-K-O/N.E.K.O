@@ -266,3 +266,94 @@ test('Live2D and PNGTuber main-page probes accept #react-chat-window-root withou
     true,
   );
 });
+
+test('appButtons.enqueueCapturedScreenshotResult compresses and syncs to React host without legacy screenshot DOM', async () => {
+  const buttonsSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
+  const start = buttonsSrc.indexOf('    function getActiveScreenshotItems()');
+  const end = buttonsSrc.indexOf('    mod.ensureImportImageInput =', start);
+  assert.ok(start >= 0 && end > start, 'screenshot helpers block not found in app-buttons.js');
+
+  function makeFakeElement(tag) {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      src: '',
+      alt: '',
+      title: '',
+      dataset: {},
+      style: {},
+      children: [],
+      scrollLeft: 0,
+      scrollWidth: 0,
+      classList: makeClassList(),
+      appendChild(child) { this.children.push(child); return child; },
+      remove() {},
+      addEventListener() {},
+      querySelector(sel) {
+        if (sel === '.screenshot-thumbnail') {
+          return this.children.find((c) => c.className === 'screenshot-thumbnail') || null;
+        }
+        return null;
+      },
+    };
+    return el;
+  }
+
+  const reactAttachments = [];
+  const toasts = [];
+  const compressedCalls = [];
+  const env = createStandaloneEnv({ includeLegacyBox: false });
+  const S = { screenshotCounter: 0, dom: { screenshotsList: null, screenshotThumbnailContainer: null, screenshotCount: null } };
+  const mod = {
+    compressScreenshotDataUrlTo720p: async (url) => {
+      compressedCalls.push(url);
+      return 'data:image/jpeg;base64,COMPRESSED_720P';
+    },
+    normalizeImageDataUrlForPendingList: async (url) => url,
+  };
+  const ctx = {
+    S,
+    U: { isMobile: () => false },
+    mod,
+    document: { createElement: makeFakeElement },
+    window: {
+      reactChatWindowHost: {
+        getState: () => ({ composerAttachments: [] }),
+        setComposerAttachments: (items) => { reactAttachments.push(items); },
+      },
+      showStatusToast: (msg) => { toasts.push(msg); },
+      addEventListener() {},
+    },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ available: false, enabled: false }) }),
+    setTimeout: () => 0,
+    clearTimeout() {},
+    Promise,
+    Array,
+    Date,
+    String,
+    JSON,
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(buttonsSrc.slice(start, end), ctx, {
+    filename: 'static/app/app-buttons.js#screenshot-helpers',
+    timeout: 5000,
+  });
+
+  // Wire real appButtons into the chat.html standalone window environment and dispatch screenshot event.
+  env.windowObj.appButtons = mod;
+  env.windowObj.dispatchEvent({
+    type: 'neko:screenshot-result',
+    detail: { dataUrl: 'data:image/png;base64,RAW_FULL_RES', originalDataUrl: 'data:image/png;base64,RAW_FULL_RES' },
+  });
+  await flushMicrotasks();
+
+  assert.deepEqual(compressedCalls, ['data:image/png;base64,RAW_FULL_RES']);
+  assert.ok(S.dom.screenshotsList, 'detached fallback screenshotsList should be created lazily');
+  assert.equal(reactAttachments.length, 1);
+  assert.equal(reactAttachments[0].length, 1);
+  assert.equal(reactAttachments[0][0].url, 'data:image/jpeg;base64,COMPRESSED_720P');
+  assert.ok(toasts.length >= 1);
+});

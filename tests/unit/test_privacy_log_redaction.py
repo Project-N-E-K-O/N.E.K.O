@@ -198,22 +198,61 @@ async def test_music_search_route_logs_query_length_not_query_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from main_routers import music_router
+    from utils import music_crawlers
 
-    secret_query = "SECRET_SONG_SEARCH_QUERY_42"
+    secret_query = "SECRET_CHINESE_SONG_QUERY_周杰伦_42"
 
-    async def _fake_fetch(*, keyword: str, limit: int) -> dict[str, Any]:
-        assert keyword == secret_query
-        return {"success": True, "data": []}
+    class _FakeCrawler:
+        _cookie_invalid = False
+        _personalization_error_code = ""
 
-    monkeypatch.setattr(music_router, "fetch_music_content", _fake_fetch)
+        async def search(self, keyword: str, limit: int = 10, **_kwargs: Any) -> list[dict[str, Any]]:
+            assert keyword == secret_query
+            return [
+                {
+                    "name": "Demo Song",
+                    "artist": "Demo Artist",
+                    "url": "https://example.com/1",
+                    "audio_url": "https://example.com/1.mp3",
+                    "platform": "netease",
+                    "source": "netease",
+                }
+            ]
 
-    with _capture_logger(music_router.logger, logging.INFO) as sink:
+    fake = _FakeCrawler()
+    monkeypatch.setattr(
+        music_crawlers,
+        "get_music_crawlers",
+        lambda: {
+            "netease": fake,
+            "qqmusic": fake,
+            "musopen": fake,
+            "bandcamp": fake,
+            "soundcloud": fake,
+            "fma": fake,
+            "jamendo": fake,
+            "internet_archive": fake,
+            "itunes": fake,
+        },
+    )
+    monkeypatch.setattr(music_crawlers, "is_china_region", lambda: True)
+
+    with (
+        _capture_logger(music_router.logger, logging.INFO) as router_sink,
+        _capture_logger(music_crawlers.logger, logging.INFO) as crawler_sink,
+    ):
         resp = await music_router.search_music(query=secret_query, limit=10)
+        # Also exercise a real crawler search method (Musopen unmatched keyword path).
+        musopen_res = await music_crawlers.MusopenCrawler().search(secret_query, limit=1)
 
-    assert resp["success"] is True
-    messages = [r.getMessage() for r in sink.records]
-    assert any(f"query_len={len(secret_query)}" in m for m in messages), messages
-    assert all(secret_query not in m for m in messages), messages
+    assert resp["success"] is True, resp
+    assert musopen_res == []
+    router_messages = [r.getMessage() for r in router_sink.records]
+    crawler_messages = [r.getMessage() for r in crawler_sink.records]
+    assert any(f"query_len={len(secret_query)}" in m for m in router_messages), router_messages
+    assert any(f"keyword_len={len(secret_query)}" in m for m in crawler_messages), crawler_messages
+    assert all(secret_query not in m for m in router_messages), router_messages
+    assert all(secret_query not in m for m in crawler_messages), crawler_messages
 
 
 def test_runtime_chat_voice_cloning_and_card_assist_logs_avoid_raw_body_interpolation() -> None:

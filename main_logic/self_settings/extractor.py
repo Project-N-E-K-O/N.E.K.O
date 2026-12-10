@@ -93,6 +93,7 @@ class TurnCheckExtractionResult:
     claimed_value: Any = None
     claimed_value_provided: bool = False
     operation_kind: str = "set"
+    operation_kind_explicit: bool = False
 
 
 def extract_fast_path(
@@ -394,24 +395,28 @@ async def extract_turn_check_lookup_intent(
     if not clean_req:
         return TurnCheckExtractionResult(status=EXTRACTION_STATUS_UNAVAILABLE, reason="empty_request")
 
-    if not (classify_claim_operation and ((raw_user_text or "").strip() or (raw_reply_text or "").strip())):
-        exact_spec = resolve_exact_canonical_key(clean_req)
-        if exact_spec is not None:
-            return TurnCheckExtractionResult(
-                status=EXTRACTION_STATUS_MATCHED,
-                intent=ExtractedIntent(
-                    action="get",
-                    key=exact_spec.key,
-                    value=None,
-                    user_requested_this_change=False,
-                    confidence=1.0,
-                    raw_request=clean_req,
-                    used_llm=False,
-                    value_provided=False,
-                ),
-                setting_key=exact_spec.key,
+    needs_claim_classification = bool(
+        classify_claim_operation and ((raw_user_text or "").strip() or (raw_reply_text or "").strip())
+    )
+    exact_spec = resolve_exact_canonical_key(clean_req)
+    # Non-writable (guided/denied) keys never depend on operation_kind, so keep
+    # their 0-LLM exact-key fast path even when classify_claim_operation=True.
+    if exact_spec is not None and (not exact_spec.is_writable or not needs_claim_classification):
+        return TurnCheckExtractionResult(
+            status=EXTRACTION_STATUS_MATCHED,
+            intent=ExtractedIntent(
+                action="get",
+                key=exact_spec.key,
+                value=None,
+                user_requested_this_change=False,
+                confidence=1.0,
+                raw_request=clean_req,
                 used_llm=False,
-            )
+                value_provided=False,
+            ),
+            setting_key=exact_spec.key,
+            used_llm=False,
+        )
 
     resolved_voices_hint = voices_hint
     resolved_presets_hint = presets_hint
@@ -471,8 +476,20 @@ async def extract_turn_check_lookup_intent(
     raw_claimed = parsed.get("value") if "value" in parsed else None
     claimed_provided = "value" in parsed and raw_claimed is not None
     raw_op = parsed.get("operation_kind")
-    op_kind = raw_op.strip().lower() if isinstance(raw_op, str) else ""
-    if op_kind not in _VALID_CLAIM_OPERATIONS:
+    op_explicit = False
+    if raw_op is None or (isinstance(raw_op, str) and not raw_op.strip()):
+        op_kind = "set"
+    elif isinstance(raw_op, str) and raw_op.strip().lower() in _VALID_CLAIM_OPERATIONS:
+        op_kind = raw_op.strip().lower()
+        op_explicit = True
+    else:
+        if classify_claim_operation and spec.is_writable:
+            return TurnCheckExtractionResult(
+                status=EXTRACTION_STATUS_UNAVAILABLE,
+                reason="invalid_operation_kind",
+                setting_key=spec.key,
+                used_llm=True,
+            )
         op_kind = "set"
     return TurnCheckExtractionResult(
         status=EXTRACTION_STATUS_MATCHED,
@@ -491,6 +508,7 @@ async def extract_turn_check_lookup_intent(
         claimed_value=raw_claimed if claimed_provided else None,
         claimed_value_provided=claimed_provided,
         operation_kind=op_kind,
+        operation_kind_explicit=op_explicit,
     )
 
 

@@ -3682,7 +3682,8 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     assert "operation_kind" in SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
     assert "'restore_default'" in SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
 
-    # Extractor normalizes operation_kind and defaults omitted/unknown values safely to "set".
+    # Extractor normalizes explicit operation_kind, keeps omitted as non-explicit "set",
+    # and rejects non-empty invalid operation_kind values for writable claimed_done checks.
     _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None, "operation_kind": "restore_default"})
     ext_restore = await extractor.extract_turn_check_lookup_intent(
         request="把界面语言恢复默认",
@@ -3692,16 +3693,54 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         config_manager=env.cm,
     )
     assert ext_restore.operation_kind == "restore_default"
+    assert ext_restore.operation_kind_explicit is True
 
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None, "operation_kind": "bogus"})
-    ext_fallback = await extractor.extract_turn_check_lookup_intent(
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    ext_omitted = await extractor.extract_turn_check_lookup_intent(
         request="界面语言设置",
         raw_user_text="改成英语",
         raw_reply_text="已改成英语",
         classify_claim_operation=True,
         config_manager=env.cm,
     )
-    assert ext_fallback.operation_kind == "set"
+    assert ext_omitted.status == extractor.EXTRACTION_STATUS_MATCHED
+    assert ext_omitted.operation_kind == "set"
+    assert ext_omitted.operation_kind_explicit is False
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None, "operation_kind": "bogus"})
+    ext_invalid = await extractor.extract_turn_check_lookup_intent(
+        request="界面语言设置",
+        raw_user_text="撤销语言修改",
+        raw_reply_text="已经撤销了",
+        classify_claim_operation=True,
+        config_manager=env.cm,
+    )
+    assert ext_invalid.status == extractor.EXTRACTION_STATUS_UNAVAILABLE
+    assert ext_invalid.reason == "invalid_operation_kind"
+
+    # Non-writable exact canonical key keeps its 0-LLM fast path in claimed_done even if LLM fails.
+    async def _boom_llm(**_kwargs: Any) -> Any:
+        raise RuntimeError("recognition llm timeout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extractor, "_call_extractor_llm", _boom_llm)
+        env.mgr.proactive_callbacks.clear()
+        out_exact_denied = await ss_turn_check.handle_self_settings_turn_check(
+            lanlan_name="Lan",
+            verdict="claimed_done",
+            task="proactiveVisionEnabled",
+            user_text="关掉隐私模式",
+            reply_text="已经帮你关掉隐私模式了",
+            lang="zh",
+            event_id="ev-r10-1-exact-denied-zero-llm",
+            conversation_id="conv-live-1",
+            ledger=env.ledger,
+            config_manager=env.cm,
+        )
+    assert out_exact_denied.action == "corrected"
+    assert out_exact_denied.reason == "claimed_not_writable"
+    assert out_exact_denied.model_calls == 0
+    assert len(env.mgr.proactive_callbacks) == 1
 
     # 1. ui.language via="tool" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match;
     #    and via="rollback" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match.
