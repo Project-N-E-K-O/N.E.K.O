@@ -6,9 +6,11 @@ the value changes, and the components keep their look when the page ships a
 global rule aimed at every range input (dark-mode.css has one).
 """
 
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1159,6 +1161,59 @@ def test_scrollers_get_one_slim_capsule_scrollbar_in_both_themes(page: Page, dar
     expected = {"standard": ["auto", "auto"], "width": "10px", "radius": "999px", "inset": "3px",
                 "clip": "padding-box", "track": "rgba(0, 0, 0, 0)"}
     assert result == {"box": expected, "textarea": expected}
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_scrollbar_thumb_keeps_its_inset_while_hovered(browser_type, browser_type_launch_args, dark: bool) -> None:
+    # The night stylesheet's thumb:hover rule outranks the resting thumb rule, and its `background`
+    # shorthand resets background-clip. A hover rule that only changed the colour let the thumb
+    # spread over the whole 10px gutter while the pointer was on it.
+    # Headless Chromium is launched with --hide-scrollbars (nothing painted, nothing to hover), and
+    # CDP's Emulation.setScrollbarsHidden does not bring them back, so this test runs its own browser.
+    browser = browser_type.launch(**{**browser_type_launch_args, "ignore_default_args": ["--hide-scrollbars"]})
+    try:
+        _check_thumb_inset_while_hovered(browser.new_page(), dark)
+    finally:
+        browser.close()
+
+
+def _check_thumb_inset_while_hovered(page: Page, dark: bool) -> None:
+    page.set_content("<main id='host'></main>")
+    if dark:
+        page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    page.add_style_tag(path=str(ROOT / "static" / "css" / "dark-mode.css"))
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.evaluate(
+        """() => {
+            const box = document.createElement('div');
+            box.className = 'nk-scrollbar';
+            box.style.cssText = 'position:fixed;left:20px;top:20px;width:200px;height:120px;'
+                + 'overflow:auto;background:#000;margin:0';
+            box.innerHTML = '<div style="height:600px"></div>';
+            document.getElementById('host').appendChild(box);
+        }"""
+    )
+    # The vertical gutter is x 210-220; the thumb (28px minimum) starts at the top, y 20-48.
+    row_y = 34
+
+    def gutter_row() -> list:
+        shot = page.screenshot(clip={"x": 210, "y": row_y, "width": 10, "height": 1}, animations="disabled")
+        img = Image.open(BytesIO(shot)).convert("RGB")
+        return [img.getpixel((x, 0)) for x in range(img.width)]
+
+    def painted(row: list) -> int:
+        return sum(1 for px in row if max(px) > 24)
+
+    resting = gutter_row()
+    page.mouse.move(215, row_y)
+    page.wait_for_timeout(100)
+    hovered = gutter_row()
+    # 3px of clear inset on each side: the thumb is 4px wide at rest and while hovered.
+    assert painted(resting) == 4
+    assert painted(hovered) == 4
+    # ...and the hover rule did apply: the thumb is brighter under the pointer.
+    assert sum(hovered[5]) > sum(resting[5])
 
 
 @pytest.mark.frontend

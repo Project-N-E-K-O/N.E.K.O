@@ -2296,7 +2296,11 @@ html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) {
     background: color-mix(in srgb, var(--nk-line-strong) 55%, transparent) padding-box !important;
   }
   html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:hover,
-  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:active { background-color: var(--nk-line-strong) !important; }
+  html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea)::-webkit-scrollbar-thumb:active {
+    /* 写完整的 background 带 padding-box：夜间 dark-mode.css 的滑块悬停规则权重比上面那条高，它的 background 简写会把裁剪复位，
+       只改颜色的话悬停时滑块会铺满 10px、留白没了 */
+    background: var(--nk-line-strong) padding-box !important;
+  }
 }
 
 /* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。
