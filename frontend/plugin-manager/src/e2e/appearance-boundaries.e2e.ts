@@ -436,7 +436,7 @@ appearanceTest('the installed head keeps its buttons in one row and fits narrow 
   await moreActions.click()
   const menu = page.locator('.action-menu__popper:visible')
   await expect(menu.locator('.el-dropdown-menu__item')).toHaveText([
-    /Check for updates/, /Import/, /Refresh/, /Reload all/, /Mirror sources/, /Packaging/,
+    /Check for updates/, /Import/, /Refresh/, /Reload all/, /Packaging/,
   ])
   // Reloading everything restarts running plugins only: with some running it can be chosen.
   await expect(menuItem(page, 'reloadAll')).not.toHaveClass(/is-disabled/)
