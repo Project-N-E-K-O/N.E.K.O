@@ -267,93 +267,274 @@ test('Live2D and PNGTuber main-page probes accept #react-chat-window-root withou
   );
 });
 
-test('appButtons.enqueueCapturedScreenshotResult compresses and syncs to React host without legacy screenshot DOM', async () => {
+test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
   const buttonsSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-buttons.js'), 'utf8');
-  const start = buttonsSrc.indexOf('    function getActiveScreenshotItems()');
-  const end = buttonsSrc.indexOf('    mod.ensureImportImageInput =', start);
-  assert.ok(start >= 0 && end > start, 'screenshot helpers block not found in app-buttons.js');
 
   function makeFakeElement(tag) {
+    let innerHtmlVal = '';
     const el = {
-      tagName: tag.toUpperCase(),
+      tagName: String(tag || 'div').toUpperCase(),
       id: '',
+      type: '',
+      accept: '',
+      multiple: false,
+      disabled: false,
+      value: '',
       className: '',
-      innerHTML: '',
       textContent: '',
       src: '',
       alt: '',
       title: '',
+      width: 0,
+      height: 0,
       dataset: {},
       style: {},
       children: [],
       scrollLeft: 0,
       scrollWidth: 0,
       classList: makeClassList(),
-      appendChild(child) { this.children.push(child); return child; },
-      remove() {},
-      addEventListener() {},
+      listeners: new Map(),
+      get innerHTML() { return innerHtmlVal; },
+      set innerHTML(v) {
+        innerHtmlVal = String(v || '');
+        if (innerHtmlVal === '') this.children.length = 0;
+      },
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.parentNode && Array.isArray(this.parentNode.children)) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        }
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      contains() { return false; },
       querySelector(sel) {
         if (sel === '.screenshot-thumbnail') {
           return this.children.find((c) => c.className === 'screenshot-thumbnail') || null;
         }
         return null;
       },
+      getContext(kind) {
+        if (kind !== '2d') return null;
+        return { fillStyle: '', fillRect() {}, drawImage() {} };
+      },
+      toDataURL(mime, quality) {
+        encodedCalls.push({ width: this.width, height: this.height, mime, quality });
+        return `data:${mime};base64,COMPRESSED_${this.width}x${this.height}`;
+      },
     };
     return el;
   }
 
+  const encodedCalls = [];
   const reactAttachments = [];
+  const sentPayloads = [];
   const toasts = [];
-  const compressedCalls = [];
-  const env = createStandaloneEnv({ includeLegacyBox: false });
-  const S = { screenshotCounter: 0, dom: { screenshotsList: null, screenshotThumbnailContainer: null, screenshotCount: null } };
-  const mod = {
-    compressScreenshotDataUrlTo720p: async (url) => {
-      compressedCalls.push(url);
-      return 'data:image/jpeg;base64,COMPRESSED_720P';
+  const composerHiddenCalls = [];
+  const hostCallbacks = {};
+
+  // Only keep the non-legacy hidden #sidebar controls (never part of #chat-container).
+  // All #chat-container descendants (#textSendButton, #textInputBox, #screenshotButton,
+  // #screenshots-list, #screenshot-thumbnail-container, #screenshot-count, #clear-all-screenshots,
+  // #text-input-area) are intentionally absent.
+  const elements = new Map();
+  for (const id of ['micButton', 'muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton']) {
+    const btn = makeFakeElement('button');
+    btn.id = id;
+    elements.set(id, btn);
+  }
+
+  const windowListeners = new Map();
+  const documentListeners = new Map();
+  const bodyEl = makeFakeElement('body');
+  const docObj = {
+    body: bodyEl,
+    documentElement: makeFakeElement('html'),
+    createElement: makeFakeElement,
+    getElementById: (id) => elements.get(id) || null,
+    addEventListener(type, fn) {
+      if (!documentListeners.has(type)) documentListeners.set(type, []);
+      documentListeners.get(type).push(fn);
     },
-    normalizeImageDataUrlForPendingList: async (url) => url,
   };
-  const ctx = {
-    S,
-    U: { isMobile: () => false },
-    mod,
-    document: { createElement: makeFakeElement },
-    window: {
-      reactChatWindowHost: {
-        getState: () => ({ composerAttachments: [] }),
-        setComposerAttachments: (items) => { reactAttachments.push(items); },
-      },
-      showStatusToast: (msg) => { toasts.push(msg); },
-      addEventListener() {},
+
+  const reactChatWindowHost = {
+    getState: () => ({ composerAttachments: [] }),
+    setComposerAttachments: (items) => { reactAttachments.push(items); },
+    setOnComposerSubmit: (fn) => { hostCallbacks.onComposerSubmit = fn; },
+    setOnComposerImportImage: (fn) => { hostCallbacks.onComposerImportImage = fn; },
+    setOnComposerScreenshot: (fn) => { hostCallbacks.onComposerScreenshot = fn; },
+    setOnComposerRemoveAttachment: (fn) => { hostCallbacks.onComposerRemoveAttachment = fn; },
+    setOnAvatarInteraction: (fn) => { hostCallbacks.onAvatarInteraction = fn; },
+    setHomeTutorialInteractionLocked() {},
+    appendOptimisticUserMessage: () => 'opt-msg-1',
+    updateMessageStatus() {},
+    removeMessage() {},
+  };
+
+  const S = {
+    screenshotCounter: 0,
+    dom: {},
+    isTextSessionActive: true,
+    isRecording: false,
+    voiceChatActive: false,
+    proactiveChatEnabled: false,
+    socket: {
+      readyState: 1,
+      send(raw) { sentPayloads.push(JSON.parse(raw)); },
     },
+  };
+
+  const winObj = {
+    appState: S,
+    appConst: {},
+    appUtils: { isMobile: () => false },
+    reactChatWindowHost,
+    lanlan_config: { lanlan_name: 'Lan' },
+    t: (key) => key,
+    showStatusToast: (msg) => { toasts.push(msg); },
+    showVoicePreparingToast() {},
+    hideVoicePreparingToast() {},
+    syncVoiceChatComposerHidden: (hidden) => { composerHiddenCalls.push(hidden); },
+    syncFloatingMicButtonState() {},
+    syncFloatingScreenButtonState() {},
+    stopRecording() {},
+    waitForVoiceConfigSwitchReady: () => Promise.resolve({ timedOut: true }),
+    sessionStartIsCurrent: () => false,
+    sessionStartSuperseded: () => false,
+    hasAnyChatModeEnabled: () => false,
+    resetProactiveChatBackoff() {},
+    startScreenSharing() {},
+    stopScreenSharing() {},
+    stopMicCapture() {},
+    appendMessage() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent(ev) {
+      const list = (windowListeners.get(ev.type) || []).slice();
+      for (const fn of list) fn(ev);
+      return true;
+    },
+  };
+
+  class FakeImage {
+    set src(val) {
+      this._src = val;
+      this.naturalWidth = 1920;
+      this.naturalHeight = 1080;
+      setImmediate(() => { if (typeof this.onload === 'function') this.onload(); });
+    }
+    get src() { return this._src || ''; }
+  }
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+
+  const ctx = {
+    window: winObj,
+    document: docObj,
+    console: { log() {}, warn() {}, error() {}, debug() {} },
+    Image: FakeImage,
+    CustomEvent: FakeCustomEvent,
+    WebSocket: { OPEN: 1 },
+    File: class FakeFile {},
+    navigator: { userAgent: '' },
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ available: false, enabled: false }) }),
     setTimeout: () => 0,
     clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
     Promise,
     Array,
     Date,
+    Math,
+    Number,
     String,
+    Object,
     JSON,
+    Error,
+    encodeURIComponent,
   };
   ctx.globalThis = ctx;
-  vm.runInNewContext(buttonsSrc.slice(start, end), ctx, {
-    filename: 'static/app/app-buttons.js#screenshot-helpers',
+
+  vm.runInNewContext(buttonsSrc, ctx, {
+    filename: 'static/app/app-buttons.js',
     timeout: 5000,
   });
 
-  // Wire real appButtons into the chat.html standalone window environment and dispatch screenshot event.
-  env.windowObj.appButtons = mod;
+  // 1) Full appButtons.init() completes without throwing even though #chat-container is gone.
+  assert.doesNotThrow(() => { winObj.appButtons.init(); });
+  assert.equal(winObj.__NEKO_SCREENSHOT_CAPTURE_READY__, true);
+  assert.equal(typeof hostCallbacks.onComposerSubmit, 'function');
+  assert.equal(typeof hostCallbacks.onComposerScreenshot, 'function');
+  assert.equal(typeof hostCallbacks.onComposerRemoveAttachment, 'function');
+  assert.ok(S.dom.screenshotsList, 'detached fallback screenshotsList should be initialized');
+
+  // 2) Wire real appButtons into the standalone chat.html window controller and enqueue a 1080p screenshot.
+  const env = createStandaloneEnv({ includeLegacyBox: false });
+  env.windowObj.appButtons = winObj.appButtons;
   env.windowObj.dispatchEvent({
     type: 'neko:screenshot-result',
-    detail: { dataUrl: 'data:image/png;base64,RAW_FULL_RES', originalDataUrl: 'data:image/png;base64,RAW_FULL_RES' },
+    detail: { dataUrl: 'data:image/png;base64,RAW_1080P', originalDataUrl: 'data:image/png;base64,RAW_1080P' },
   });
   await flushMicrotasks();
+  await flushMicrotasks();
 
-  assert.deepEqual(compressedCalls, ['data:image/png;base64,RAW_FULL_RES']);
-  assert.ok(S.dom.screenshotsList, 'detached fallback screenshotsList should be created lazily');
-  assert.equal(reactAttachments.length, 1);
-  assert.equal(reactAttachments[0].length, 1);
-  assert.equal(reactAttachments[0][0].url, 'data:image/jpeg;base64,COMPRESSED_720P');
+  assert.equal(encodedCalls.length, 1, 'real compressScreenshotDataUrlTo720p should run');
+  assert.equal(encodedCalls[0].width, 1280);
+  assert.equal(encodedCalls[0].height, 720);
+  assert.equal(encodedCalls[0].mime, 'image/jpeg');
+  assert.ok(
+    reactAttachments.some((items) => items.length === 1 && items[0].url === 'data:image/jpeg;base64,COMPRESSED_1280x720'),
+    'compressed screenshot should be synced to React host composer attachments',
+  );
   assert.ok(toasts.length >= 1);
+
+  // 3) Submitting via React composer callback sends both the queued screenshot and text over WebSocket.
+  const submitted = await hostCallbacks.onComposerSubmit({
+    text: 'hello with screenshot',
+    requestId: 'req-no-legacy-1',
+    submitMethod: 'enter',
+  });
+  assert.equal(submitted, true);
+  assert.ok(
+    sentPayloads.some((p) => p.action === 'stream_data' && p.input_type === 'screen' && p.data === 'data:image/jpeg;base64,COMPRESSED_1280x720'),
+    'queued screenshot should be sent over WebSocket with input_type=screen',
+  );
+  assert.ok(
+    sentPayloads.some((p) => p.action === 'stream_data' && p.input_type === 'text' && p.data === 'hello with screenshot'),
+    'composer text should be sent over WebSocket',
+  );
+  assert.equal(S.dom.screenshotsList.children.length, 0, 'pending screenshot list should clear after send');
+  assert.deepEqual(reactAttachments[reactAttachments.length - 1], []);
+
+  // 4) Voice start failure (e.g. voice config switch timeout) cleanly restores React composer
+  //    and shows error toast even when legacy #text-input-area is absent.
+  S.isTextSessionActive = false;
+  const micClickListeners = elements.get('micButton').listeners.get('click') || [];
+  assert.equal(micClickListeners.length, 1);
+  const toastsBeforeVoiceFail = toasts.length;
+  await micClickListeners[0]();
+  assert.deepEqual(composerHiddenCalls, [true, false], 'React composer should hide on start and unhide on catch');
+  assert.equal(elements.get('micButton').disabled, false, 'micButton should be re-enabled after failure');
+  assert.ok(toasts.length > toastsBeforeVoiceFail, 'error toast should still be shown after catch recovery');
 });
