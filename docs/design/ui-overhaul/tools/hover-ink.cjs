@@ -170,6 +170,30 @@ async function background(page, textId) {
   return averageOf(shot);
 }
 
+// 这处字所在那一块底上「点亮」用的颜色：点亮渐变的两头和点亮上的字色（按它自己那块底解析变量）
+const litColors = (page, textId) => page.evaluate((t) => {
+  const node = document.querySelector(`[data-hover-ink-text="${t}"]`);
+  const probe = document.createElement('i');
+  probe.style.display = 'none';
+  node.appendChild(probe);
+  const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+  const out = { a: read('--nk-lit-a'), b: read('--nk-lit-b'), on: read('--nk-on-lit') };
+  probe.remove();
+  return out;
+}, textId);
+// 底色落在点亮渐变（a 到 b 那一条线）上：沿线取点，最近的一点色差在 12 以内
+function onLitGradient(bg, lit) {
+  const a = parseColor(lit.a);
+  const b = parseColor(lit.b);
+  if (!a || !b) return false;
+  let best = Infinity;
+  for (let i = 0; i <= 20; i += 1) {
+    const t = i / 20;
+    best = Math.min(best, deltaE(bg, a.rgb.map((c, k) => c + (b.rgb[k] - c) * t)));
+  }
+  return best <= 12;
+}
+
 function measure(colorText, bg) {
   const fg = parseColor(colorText);
   const ink = over(fg, bg);
@@ -211,8 +235,14 @@ async function auditHover(page, label, rootSelector, restInside) {
       if (!backed && b.deltaE < a.deltaE - DROP) problems.push('比平时更不显眼');
       if (a.contrast >= 4.5 && b.contrast < 4.5) problems.push('悬停后对比度不到 4.5');
       const pending = !!(problems.length && PENDING[theme] && PENDING[theme].test(target.classes));
-      // 悬停时整颗点亮（晴窗是蓝到粉的渐变上白字）：规范 5.2 登记过的已知例外，palette-check.cjs 也只打印不算不及格
-      const known = !!(problems.length && theme === 'light' && b.ink === '#ffffff');
+      // 悬停时整颗点亮（晴窗是蓝到粉的渐变上白字）：规范 5.2 登记过的已知例外，palette-check.cjs 也只打印不算不及格。
+      // 只认真的点亮：字是点亮上的字色，身后的底也确实在点亮渐变上；别处的白字照常判
+      let known = false;
+      if (problems.length && theme === 'light') {
+        const lit = await litColors(page, textId);
+        const on = parseColor(lit.on);
+        known = !!(on && hex(on.rgb) === b.ink && onLitGradient(hoverBg, lit));
+      }
       results.push({ where: label, key: target.key, text: target.text, rest: a, hover: b, problems, pending, known });
       await page.mouse.move(box.x + Math.min(box.w / 2, 60), box.y + box.h / 2, { steps: 3 });
       await page.waitForTimeout(600);
@@ -223,9 +253,11 @@ async function auditHover(page, label, rootSelector, restInside) {
 
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--mute-audio'] });
-  const { ctx, page } = await openPage(browser);
+  let ctx = null;
+  let page = null;
   let fatal = '';
   try {
+    ({ ctx, page } = await openPage(browser));
     const clickAt = async (sel) => { const r = await page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; }, sel); await page.mouse.move(r[0], r[1]); await page.mouse.down(); await page.mouse.up(); await page.mouse.move(250, 250); };
     await showBar(page); await clickAt(`#${P}-btn-settings`); await page.waitForTimeout(900);
     await auditHover(page, '快捷面板', `#${P}-popup-settings`);
@@ -242,10 +274,12 @@ async function auditHover(page, label, rootSelector, restInside) {
     await showBar(page); await clickAt(`.${P}-trigger-btn`); await page.waitForTimeout(1500);
     await auditHover(page, '语音面板', `#${P}-popup-mic`);
   } catch (e) {
+    // 页面没打开（后端没起、地址不对）也算没跑完，和「有不及格」分开
     fatal = String(e).split('\n').slice(0, 2).join(' | ');
+  } finally {
+    if (ctx) await ctx.close().catch(() => {});
+    await browser.close().catch(() => {});
   }
-  await ctx.close();
-  await browser.close();
 
   const label = theme === 'dark' ? '夜间' : '日间';
   if (fatal) { console.log(`没跑完（${label}）：${fatal}`); process.exit(2); }

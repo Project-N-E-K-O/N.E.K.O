@@ -214,6 +214,44 @@ def test_finishing_a_slow_read_fades_the_spinner_and_eases_the_content_in_once(p
     assert after == {"swaps": 0, "height": "", "friends": 1}
 
 
+PRESS_ARROW_DOWN_ON_PRESENCE = """async (waitFor) => {
+    // Wait (frame by frame) for the moment under test, then press the key on the presence button
+    // and look at the focus in the same task: callers expect render() to have redrawn by then.
+    const t0 = performance.now();
+    while (!document.querySelector(waitFor)) {
+        if (performance.now() - t0 > 5000) return { reached: false };
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    const toggle = document.querySelector('.neko-social-hub-presence-toggle');
+    toggle.focus();
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    const active = document.activeElement;
+    return { reached: true, focused: active && active.getAttribute('role'),
+             menu: !!document.querySelector('.neko-social-hub-presence-menu') };
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("moment", ["spinner fading", "content easing in"])
+def test_arrow_keys_on_the_presence_button_work_while_a_slow_read_finishes(page: Page, moment: str) -> None:
+    held = _open_hub_on_a_slow_read(page)
+    if moment == "spinner fading":
+        # Reopening keeps the signed-in account on screen above the spinner, so the button is there.
+        while held:
+            held.pop(0).fulfill(json=HUB_BODY)
+        page.wait_for_function("!document.querySelector('.is-loading, .nk-swap-enter, .nk-swap-leaving')")
+        page.evaluate("window.nekoSocialHub.close(); window.nekoSocialHub.open()")
+        page.wait_for_selector(".neko-social-hub-layer:not([hidden]) .neko-social-hub-empty.is-loading")
+        page.wait_for_selector(".neko-social-hub-presence-toggle")
+        wait_for = ".neko-social-hub-empty.is-loading.nk-swap-leaving"
+    else:
+        wait_for = ".neko-social-hub-panel .nk-swap-enter .neko-social-hub-presence-toggle"
+    while held:
+        held.pop(0).fulfill(json=HUB_BODY)
+    result = page.evaluate(PRESS_ARROW_DOWN_ON_PRESENCE, wait_for)
+    assert result == {"reached": True, "focused": "menuitemradio", "menu": True}
+
+
 @pytest.mark.frontend
 def test_finishing_a_slow_read_shows_the_content_at_once_when_motion_is_reduced(page: Page) -> None:
     page.emulate_media(reduced_motion="reduce")

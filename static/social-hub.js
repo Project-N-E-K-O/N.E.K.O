@@ -1330,7 +1330,9 @@
   // 读取完的那一下（总纲 3.6「异步换内容」，用样式库现成的三件套）：转圈的卡先淡出（beginSwapLeave），
   // 再换成新内容：面板高度从转圈时的高度补到新高度、新出现的内容按 .nk-swap-enter 进场（smoothSwap）。
   // 只在「画着转圈 → 读完」这一次播；好友上下线、邀请、改在线状态这些重画不走这里，不重播。
-  // 过渡没播完时又来的重画先记下，播完再画一次最新的；又回到读取中就马上放弃过渡。
+  // render() 一直是同步的：调用方画完马上要用新的节点（按方向键打开在线状态菜单后立刻聚焦第一项）。
+  // 所以转圈还在淡出时有人要画，就不等它淡完、马上换成新内容（照样进场）；进场播到一半有人要画，动画直接到位、按最新状态画；
+  // 又回到读取中（重试）也是动画直接到位。
   // 减少动效、没加载样式库（预览页）、面板没在屏幕上时直接换，内容不会停在透明里。
   var loadingSwap = null;
   function swapMotionReady() {
@@ -1361,50 +1363,52 @@
     if (panel && typeof panel._nekoHeightDone === 'function') panel._nekoHeightDone();
   }
   function startLoadingSwap(card) {
-    var swap = { dirty: false, leave: window.NekoUI.beginSwapLeave(card), slide: null, timer: 0 };
+    var swap = { phase: 'leave', leave: window.NekoUI.beginSwapLeave(card), slide: null, timer: 0 };
     loadingSwap = swap;
     (swap.leave ? swap.leave.done : Promise.resolve()).then(function () {
-      if (loadingSwap !== swap) return;
-      // 转圈时已经在面板上的区块（换账号、重开时的账号区、缓存的推荐）不算新内容，不重播
-      var before = new Set(Array.from(panel.children).map(function (node) { return node.classList[0]; }));
-      var reveal = [];
-      var shift = 0;
-      try {
-        window.NekoUI.smoothSwap(panel, function () {
-          var oldTop = Number.parseFloat(panel.style.top);
-          reveal = renderPanel({ entering: before });
-          // 面板变高时底边会越出屏幕，顶边要往上挪：按新高度先定好位置，再从原来的位置滑过去
-          if (!standalone && state.open) {
-            keepPanelInViewport();
-            var newTop = Number.parseFloat(panel.style.top);
-            if (Number.isFinite(oldTop) && Number.isFinite(newTop)) shift = oldTop - newTop;
-          }
-        }, { content: function () { return reveal; } });
-      } catch (error) {
-        // 画的时候出错也要放开，不然之后的重画都会被当成「过渡没播完」一直攒着
-        loadingSwap = null;
-        throw error;
-      }
-      var base = motionMs('--nk-t-base', 360);
-      if (Math.abs(shift) >= 1 && typeof panel.animate === 'function') {
-        var ease = String(window.getComputedStyle(panel).getPropertyValue('--nk-ease') || '').trim() || 'ease';
-        try { swap.slide = panel.animate([{ translate: '0 ' + shift + 'px' }, { translate: '0 0' }], { duration: base, easing: ease }); } catch (_) {}
-      }
-      var extra = String(window.getComputedStyle(panel).getPropertyValue('--nk-rise-extra') || '').trim();
-      var longest = Math.max(base, extra && extra !== 'none' ? motionMs('--nk-t-slow', 560) : 0);
-      swap.timer = setTimeout(function () {
-        if (loadingSwap !== swap) return;
-        loadingSwap = null;
-        if (swap.dirty) render();
-        else if (state.open && !standalone) keepPanelInViewport();
-      }, longest + 80);
+      if (loadingSwap === swap && swap.phase === 'leave') enterLoadingSwap(swap);
     });
+  }
+  function enterLoadingSwap(swap) {
+    swap.phase = 'enter';
+    // 转圈时已经在面板上的区块（换账号、重开时的账号区、缓存的推荐）不算新内容，不重播
+    var before = new Set(Array.from(panel.children).map(function (node) { return node.classList[0]; }));
+    var reveal = [];
+    var shift = 0;
+    try {
+      window.NekoUI.smoothSwap(panel, function () {
+        var oldTop = Number.parseFloat(panel.style.top);
+        reveal = renderPanel({ entering: before });
+        // 面板变高时底边会越出屏幕，顶边要往上挪：按新高度先定好位置，再从原来的位置滑过去
+        if (!standalone && state.open) {
+          keepPanelInViewport();
+          var newTop = Number.parseFloat(panel.style.top);
+          if (Number.isFinite(oldTop) && Number.isFinite(newTop)) shift = oldTop - newTop;
+        }
+      }, { content: function () { return reveal; } });
+    } catch (error) {
+      if (loadingSwap === swap) loadingSwap = null;
+      throw error;
+    }
+    var base = motionMs('--nk-t-base', 360);
+    if (Math.abs(shift) >= 1 && typeof panel.animate === 'function') {
+      var ease = String(window.getComputedStyle(panel).getPropertyValue('--nk-ease') || '').trim() || 'ease';
+      try { swap.slide = panel.animate([{ translate: '0 ' + shift + 'px' }, { translate: '0 0' }], { duration: base, easing: ease }); } catch (_) {}
+    }
+    var extra = String(window.getComputedStyle(panel).getPropertyValue('--nk-rise-extra') || '').trim();
+    var longest = Math.max(base, extra && extra !== 'none' ? motionMs('--nk-t-slow', 560) : 0);
+    swap.timer = setTimeout(function () {
+      if (loadingSwap !== swap) return;
+      loadingSwap = null;
+      if (state.open && !standalone) keepPanelInViewport();
+    }, longest + 80);
   }
   function render() {
     if (!panel) return;
-    if (loadingSwap) {
-      if (state.loading) cancelLoadingSwap();
-      else { loadingSwap.dirty = true; return; }
+    var swap = loadingSwap;
+    if (swap) {
+      if (!state.loading && swap.phase === 'leave') { enterLoadingSwap(swap); return; }
+      cancelLoadingSwap();
     }
     var card = !state.loading && swapMotionReady() ? loadingCardOnScreen() : null;
     if (card) startLoadingSwap(card);

@@ -96,11 +96,14 @@ const CLOSE_SETTINGS = 'window.NekoAvatarMenu.closeSettings() || 1';
 const TOGGLE_QUICK = "document.getElementById('live2d-btn-settings').click()";
 const TOGGLE_VOICE = "document.querySelector('.live2d-trigger-btn').click()";
 const subwindow = (key) => `document.querySelector('#live2d-popup-mic [data-neko-mic-main-action="${key}"]').click()`;
-// 喵宇宙读得慢时先出转圈，读完再换成内容、面板长高。把读取挂住，等转圈出来以后再放行，看换内容的那一下
-const HOLD_HUB = "(() => { if (!window.__nekoRealFetch) window.__nekoRealFetch = window.fetch; const real = window.__nekoRealFetch; window.fetch = (url, opts) => String(url).includes('/api/community/visit-hub') ? new Promise((resolve) => { window.__nekoReleaseHub = () => resolve(real(url, opts)); }) : real(url, opts); return 1; })()";
-const UNHOLD_HUB = '(() => { if (window.__nekoRealFetch) window.fetch = window.__nekoRealFetch; return 1; })()';
+// 喵宇宙读得慢时先出转圈，读完再换成内容、面板长高。把读取挂住，等转圈出来以后再放行，看换内容的那一下。
+// 挂住的读取排成队，放行、收尾时全放（中途可能还有一次静默刷新的读取，只放最后一个会把打开时那次永远挂着）
+const HOLD_HUB = "(() => { if (!window.__nekoRealFetch) window.__nekoRealFetch = window.fetch; const real = window.__nekoRealFetch; window.__nekoHeldHub = window.__nekoHeldHub || []; window.__nekoReleaseHub = () => window.__nekoHeldHub.splice(0).forEach((go) => go()); window.fetch = (url, opts) => String(url).includes('/api/community/visit-hub') ? new Promise((resolve) => { window.__nekoHeldHub.push(() => resolve(real(url, opts))); }) : real(url, opts); return 1; })()";
+const UNHOLD_HUB = '(() => { if (window.__nekoRealFetch) window.fetch = window.__nekoRealFetch; if (window.__nekoReleaseHub) window.__nekoReleaseHub(); return 1; })()';
+// 读完、换完：转圈没了，换内容的进场也播完了
+const HUB_SETTLED = "!document.querySelector('.neko-social-hub-panel .is-loading') && !document.querySelector('.neko-social-hub-panel .nk-swap-enter, .neko-social-hub-panel .nk-swap-leaving')";
 
-// [名字, 打开之前要做的准备, 打开的动作, 看完以后的收尾]
+// [名字, 打开之前要做的准备, 打开的动作, 看完以后的收尾, 可选：要等到成立才算看完的条件]
 const SURFACES = [
   ['快捷面板', [], TOGGLE_QUICK, [TOGGLE_QUICK]],
   ['语音面板', [], TOGGLE_VOICE, []],
@@ -119,7 +122,7 @@ const SURFACES = [
   ['设置 · 进阶', [], openSettings('advanced'), [CLOSE_SETTINGS]],
   ['设置 · 桌面', [], openSettings('desktop'), [CLOSE_SETTINGS]],
   ['喵宇宙面板', [], 'window.nekoSocialHub.open()', ['window.nekoSocialHub.close()']],
-  ['喵宇宙面板：转圈以后读完', [HOLD_HUB, 'window.nekoSocialHub.open()'], 'window.__nekoReleaseHub()', ['window.nekoSocialHub.close()', UNHOLD_HUB]],
+  ['喵宇宙面板：转圈以后读完', [HOLD_HUB, 'window.nekoSocialHub.open()'], 'window.__nekoReleaseHub()', ['window.nekoSocialHub.close()', UNHOLD_HUB], HUB_SETTLED],
 ];
 
 // ── 有壳的时候（--shell）────────────────────────────────
@@ -147,9 +150,14 @@ const SHELL_SURFACES = [
 const surfaces = shellMode ? SHELL_SURFACES : SURFACES;
 
 const steps = [{ eval: SHOW_BAR }, { wait: 900 }, { eval: STOP_MODEL }, { wait: 300 }];
-surfaces.forEach(([name, before, open, after]) => {
+surfaces.forEach(([name, before, open, after, settled]) => {
   before.forEach((code) => { steps.push({ eval: code }, { wait: 500 }); });
   steps.push({ eval: SAMPLER }, { eval: `window.__scrollFlashStart(${JSON.stringify(open)})` }, { wait: 1500 });
+  // 有「看完」的条件时接着逐帧量，等它成立（最多 8 秒）；到时还不成立，这一项算没跑完，不能当作没闪
+  if (settled) {
+    steps.push({ eval: `new Promise((resolve) => { const t0 = performance.now(); const check = () => ((${settled}) || performance.now() - t0 > 8000 ? resolve(1) : setTimeout(check, 50)); check(); })` });
+    steps.push({ eval: `(${settled}) ? 1 : 0`, print: `settled|${name}` });
+  }
   steps.push({ eval: 'window.__scrollFlashReport()', print: `flash|${name}` });
   after.forEach((code) => { steps.push({ eval: code }, { wait: 700 }); });
   steps.push({ eval: SHOW_BAR });
@@ -179,6 +187,7 @@ output.split('\n').forEach((line) => {
   const text = line.trim();
   if (text.startsWith('step ') && text.includes(' failed: ')) { brokenSteps.push(`${theme} ${text.slice(0, 200)}`); return; }
   if (text.startsWith('FATAL shell: ')) { brokenSteps.push(`${theme} ${text.slice(0, 200)}`); return; }
+  if (text.startsWith('settled|')) { if (!text.endsWith(': 1')) brokenSteps.push(`${theme} ${text.slice('settled|'.length, text.indexOf(': '))}：8 秒内没等到读完、换完`); return; }
   if (!text.startsWith('flash|')) return;
   const cut = text.indexOf(': ');
   const name = text.slice('flash|'.length, cut);
