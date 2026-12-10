@@ -24,6 +24,20 @@ def test_next_wake_retains_retry_and_origin_deadlines_without_one_second_ticks(t
     assert scheduler.next_wake_at() is None
 
 
+def test_a_repaired_selector_or_login_releases_only_its_own_block(tmp_path):
+    scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db')
+    scheduler.failure('role', 'profile', 1, 'old', ChatSyncServiceError(401), selector=True)
+    assert scheduler.ready('role', 'profile', 1, 'new', manual=True)
+    scheduler.selector_received('role', selector_only=True)
+    assert scheduler.ready('role', 'profile', 1, 'old', manual=True)
+
+    scheduler.failure('role', 'profile', 1, 'new', OSError(), selector=True)
+    scheduler.failure('role', 'profile', 1, 'new', ValueError('chat_sync_login_required'))
+    scheduler.request_check('role', 'profile', verified_login=(1, 'new'))
+    assert scheduler.ready('role', 'profile', 1, 'new', manual=True)
+    assert scheduler.last_error('role') is None
+
+
 def test_only_fixed_capture_diagnostics_are_stored(tmp_path):
     scheduler = ChatSyncScheduler(tmp_path / 'scheduler.db')
     with pytest.raises(ValueError, match='^invalid_long_term_diagnostic$'):

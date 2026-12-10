@@ -51,7 +51,10 @@ class ChatSyncScheduler:
                     last_success INTEGER,
                     PRIMARY KEY(domain,channel));
             """)
-            if 'last_success' not in {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}:
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(scheduler_tasks)')}
+            if 'selector_error' not in columns:
+                conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN selector_error TEXT')
+            if 'last_success' not in columns:
                 # Existing attempts are not evidence of a successful sync.
                 conn.execute('ALTER TABLE scheduler_tasks ADD COLUMN last_success INTEGER')
 
@@ -72,8 +75,10 @@ class ChatSyncScheduler:
                 # Only the old local resolver error is recoverable here. HTTP
                 # rejection, integrity errors and retry deadlines remain intact.
                 generation, session = verified_login
-                conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL,last_error=NULL "
-                             "WHERE domain=? AND channel=? AND last_error='chat_sync_login_required' "
+                conn.execute("UPDATE scheduler_tasks SET blocked_generation=NULL,blocked_session=NULL, "
+                             "last_error=NULLIF(last_error,'chat_sync_login_required'), "
+                             "selector_error=NULLIF(selector_error,'chat_sync_login_required') "
+                             "WHERE domain=? AND channel=? AND COALESCE(selector_error,last_error)='chat_sync_login_required' "
                              "AND blocked_generation=? AND blocked_session=?", (domain, channel, generation, session))
             conn.execute("UPDATE scheduler_tasks SET due_at=0 WHERE domain=? AND channel=?", (domain, channel))
 
@@ -150,6 +155,15 @@ class ChatSyncScheduler:
                          "blocked_session=NULL,last_error=NULL,last_success=? WHERE domain=? AND channel=?",
                          (None if pending else self.clock(), domain, channel))
 
+    def selector_received(self, domain, *, selector_only):
+        """A selector receipt repairs its own error without certifying the profile body."""
+        with closing(self._connect()) as conn, conn:
+            if selector_only:
+                conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,blocked_session=NULL "
+                             "WHERE domain=? AND channel='profile' AND (last_error IS NULL OR selector_error IS NOT NULL)", (domain,))
+            conn.execute("UPDATE scheduler_tasks SET selector_error=NULL WHERE domain=? AND channel='profile' "
+                         "AND selector_error IS NOT NULL", (domain,))
+
     def profile_export_error(self, domain, code):
         """Preserve the last confirmed sync and keep the next profile check eligible."""
         if code not in {"invalid_character_profile", "character_profile_unsupported_value"}:
@@ -185,7 +199,7 @@ class ChatSyncScheduler:
                          "AND blocked_generation=? AND last_error='long_term_archive_subject_unavailable'",
                          (domain, generation))
 
-    def failure(self, domain, channel, generation, session, exc) -> None:
+    def failure(self, domain, channel, generation, session, exc, *, selector=False) -> None:
         """Retain safe retry metadata without storing server bodies or credentials."""
         code, status = str(exc), getattr(exc, "status_code", None)
         transient = isinstance(exc, OSError) or code in {"chat_sync_unavailable", "chat_sync_network_unavailable",
@@ -228,9 +242,10 @@ class ChatSyncScheduler:
             # An unclassified I/O failure does not establish an internal defect.
             fallback = "chat_sync_unavailable" if isinstance(exc, OSError) else "chat_sync_internal_error"
             safe_code = code if code in safe_codes else fallback
-            # A cleared failure is still waiting for a new successful receipt.
-            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=?,blocked_generation=?,"
-                         "blocked_session=?,last_error=?,last_success=NULL WHERE domain=? AND channel=?", (
+            # Both operations share admission. Only a failed profile transfer invalidates its success receipt.
+            outcome = "selector_error=?" if selector else "last_error=?,last_success=NULL,selector_error=NULL"
+            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=?,blocked_generation=?,blocked_session=?,"
+                         + outcome + " WHERE domain=? AND channel=?", (
                              retry, failures, blocked, blocked_session, safe_code, domain, channel,
                          ))
             if code in {"chat_sync_session_unavailable", "chat_sync_unavailable", "chat_sync_network_unavailable"}:
@@ -242,7 +257,7 @@ class ChatSyncScheduler:
         """Read independent outcomes without exposing sessions or exception text."""
         with closing(self._connect()) as conn:
             rows = {row['channel']: row for row in conn.execute(
-                'SELECT channel,last_success,last_error,retry_at FROM scheduler_tasks WHERE domain=?',
+                'SELECT channel,last_success,COALESCE(selector_error,last_error) AS last_error,retry_at FROM scheduler_tasks WHERE domain=?',
                 (domain,),
             )}
         channels = {}
@@ -265,7 +280,7 @@ class ChatSyncScheduler:
         """Expose only the latest fixed error for local progress UI."""
         with closing(self._connect()) as conn:
             # Retired body/marker rows can keep an old error that no pass clears.
-            row = conn.execute("SELECT last_error FROM scheduler_tasks WHERE domain=? AND last_error IS NOT NULL "
+            row = conn.execute("SELECT COALESCE(selector_error,last_error) FROM scheduler_tasks WHERE domain=? AND (selector_error IS NOT NULL OR last_error IS NOT NULL) "
                                "AND channel NOT IN ('body','deletion','media','long_term_capture') "
                                "ORDER BY last_attempt DESC LIMIT 1", (domain,)).fetchone()
         return row[0] if row else None

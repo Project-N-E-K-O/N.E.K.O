@@ -2070,3 +2070,67 @@ async def test_inactive_role_finishes_only_the_selector_after_first_upload(tmp_p
         assert service.head["revision"] == 1
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("draft_error", [False, True])
+async def test_background_selector_receipt_keeps_the_last_full_profile_result(tmp_path, config, draft_error):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    offline = True
+
+    async def request(req):
+        if req.url.path == path and offline:
+            raise httpx.ReadError("offline")
+        return await service.request(req)
+
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        previous = runtime.scheduler.channel_status(DOMAIN.key())["profile"]
+        if draft_error:
+            config.data["猫娘"]["Synthetic"]["背景"] = {"unsupported": "unpublished draft"}
+            with pytest.raises(ValueError, match="character_profile_unsupported_value"):
+                await runtime.profiles.step(UID, manual=True)
+        binding = runtime.state.binding(UID)
+        runtime.profiles.store.queue_default_version(binding["binding_id"], "v1")
+        select_runtime_current(runtime, "b" * 32)
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        presence = await runtime.session_presence_provider()
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles([binding], presence)
+        assert runtime.scheduler.last_error(DOMAIN.key())
+        offline = False
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles([binding], presence)
+        assert service.versions[path] == "v1"
+        status = runtime.scheduler.channel_status(DOMAIN.key())["profile"]
+        assert status["lastSuccessAt"] == previous["lastSuccessAt"]
+        assert status["lastError"] == runtime.scheduler.last_error(DOMAIN.key()) == (
+            "character_profile_unsupported_value" if draft_error else None)
+        assert status["status"] == ("error" if draft_error else "success")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_background_selector_uploads_card_only_intent_without_reading_a_draft(tmp_path, config):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        await runtime.profiles.step(UID, manual=True)
+        service.profile_requests.clear()
+        raw = config.data["猫娘"]["Synthetic"]
+        raw["_reserved"].update(default_prompt_version="v1", default_prompt_version_pending=True)
+        raw["背景"] = "A later unpublished postcard."
+        select_runtime_current(runtime, "b" * 32)
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles(runtime.state.bindings(), await runtime.session_presence_provider())
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
+        assert "default_prompt_version_pending" not in config.data["猫娘"]["Synthetic"]["_reserved"]
+        assert service.profile_requests == []
+    finally:
+        await runtime.close()

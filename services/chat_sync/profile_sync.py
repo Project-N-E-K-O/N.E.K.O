@@ -420,7 +420,7 @@ class DesktopProfileAdapter:
                 return version if version in ("v1", "v2") else None
         return None
 
-    async def sync_default_version(self, uid, binding_id, store, request, commit, *, upload_only=False):
+    async def sync_default_version(self, uid, binding_id, store, request, commit, *, upload_only=False) -> bool:
         """Update only the base selector. An active preset or call keeps its own prompt."""
         from utils.character_memory import character_config_mutation_lock
         from utils.config_manager import delete_reserved, get_reserved, set_reserved
@@ -438,21 +438,21 @@ class DesktopProfileAdapter:
         queued = await asyncio.to_thread(store.pending_default_version, binding_id)
         pending = local if local in ("v1", "v2") else queued
         if upload_only and not pending:
-            return  # Finishing a first upload for an inactive role never polls its cloud settings.
+            return False  # Finishing a first upload for an inactive role never polls its cloud settings.
         try:
             reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
         except ValueError as error:
             # Defer only a failed selector response. Auth and rate limits still apply to the grant.
             status = getattr(error, "status_code", 0)
             if status in (400, 404, 409, 422) or 500 <= status < 600 or str(error) == "invalid_chat_sync_response":
-                return
+                return False
             raise
         if not isinstance(reply, dict) or "defaultPromptVersion" not in reply or reply["defaultPromptVersion"] not in (None, "v1", "v2"):
-            return  # Keep the pending choice and continue the independent profile transfer.
+            return False  # Keep the pending choice and continue the independent profile transfer.
         version = reply["defaultPromptVersion"]
         if pending:
             if version != pending:
-                return
+                return False
             if queued:
                 await commit(store.acknowledge_default_version, binding_id, queued)
             if local == version:
@@ -469,6 +469,7 @@ class DesktopProfileAdapter:
                     if await asyncio.to_thread(store.pending_default_version, binding_id) is None:
                         set_reserved(raw, "default_prompt_version", version)
                         await commit(self.config.save_characters, characters)
+        return True  # Only a validated selector response can clear its transport error.
 
     def busy(self, name):
         """An active/starting conversation keeps its current prompt until it is idle."""
@@ -814,6 +815,7 @@ class DesktopProfileSync:
                 raise ValueError("chat_sync_not_enabled")
             from services.chat_sync.ledger import ChatDomain
             domain = ChatDomain(binding["owner_id"], uid).key()
+            selector_only = False
             if initial_upload_only:
                 # Initial publication completes already approved bytes after a role switch.
                 # Recheck under the profile lock; this never observes/approves a newer draft.
@@ -821,8 +823,11 @@ class DesktopProfileSync:
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"]) if state else None
                 selector_only = not (state and state["base_revision"] == state["head_revision"] == 0
                                      and operation and operation["base_revision"] == 0)
-                if selector_only and not await asyncio.to_thread(self.store.pending_default_version, binding["binding_id"]):
-                    return state
+                if selector_only:
+                    # A saved card tap can survive a failed optional SQLite enqueue.
+                    queued = await asyncio.to_thread(self.store.pending_default_version, binding["binding_id"])
+                    if not queued and not await self.adapter.saved_default_version(uid, pending_only=True):
+                        return state
             authenticated = await self.runtime._session() if presence is None else None
             presence = presence or authenticated[1]
             scheduler = self.runtime.scheduler
@@ -832,6 +837,7 @@ class DesktopProfileSync:
                     # backpressure prevents an explicit resolution right now.
                     raise ValueError("chat_sync_retry_later")
                 return state if initial_upload_only else await self.local(uid)
+            selector_attempt = selector_only
             try:
                 authenticated = authenticated or await self.runtime._session()
                 if authenticated[1] != presence:
@@ -839,8 +845,13 @@ class DesktopProfileSync:
                 _, request, commit = await self.runtime._bound_transport(uid, authenticated=authenticated, expected_binding=binding,
                     automatic_only=not manual and not initial_upload_only)
                 # An initial approved upload can carry its queued choice after the user switches roles.
-                await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit, upload_only=initial_upload_only)
-                if initial_upload_only and selector_only:
+                selector_attempt = True
+                received = await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit,
+                                                                  upload_only=initial_upload_only)
+                selector_attempt = False
+                if received:
+                    await asyncio.to_thread(scheduler.selector_received, domain, selector_only=selector_only)
+                if selector_only:
                     return state  # No profile read, draft publication, or profile success receipt.
                 if not initial_upload_only:
                     state = await self.local(uid)
@@ -903,7 +914,7 @@ class DesktopProfileSync:
                 await asyncio.to_thread(scheduler.profile_export_error, domain, str(exc))
                 raise
             except (ValueError, OSError) as exc:
-                await asyncio.to_thread(scheduler.failure, domain, "profile", binding["generation"], presence, exc)
+                await asyncio.to_thread(scheduler.failure, domain, "profile", binding["generation"], presence, exc, selector=selector_attempt)
                 raise
             finally:
                 if self.runtime.recent_memory is not None:
