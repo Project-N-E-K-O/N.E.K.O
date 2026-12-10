@@ -1000,10 +1000,12 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, ret
     from memory.long_term_merge import merge_signal_votes
     previous = {(r['kind'], r['subject'], r['id']): r['metadata'] for r in (base_document or {}).get('entries', [])}
     completed_votes = _target_vote_receipts(remote, _judged_ids(remote), previous)
+    # The sender acknowledges the decision, but only the reconciled target knows which originals survived.
+    retained = retained_document or remote
     proofs = {(row['kind'], row['subject'], row['id']): row['metadata']['signalVotes']
-              for row in remote['entries'] if row['metadata'].get('signalVotes')}
+              for row in retained['entries'] if row['metadata'].get('signalVotes')}
     reported = {(row['kind'], row['subject'], row['id']): row['metadata']['signalFactIds']
-                for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
+                for row in retained['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
     retired_words = _retired_vote_wordings(remote, retained_document)
     retiring = {(r['kind'], r['subject'], r['id']): r['text'] for r in remote['entries']
                 if (r['kind'], r['subject'], r['id'], r.get('text')) in retired_words} if retired_words else {}

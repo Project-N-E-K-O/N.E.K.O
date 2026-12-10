@@ -82,6 +82,22 @@ def test_concurrent_vote_changes_preserve_independent_proofs_and_drop_withdrawn_
     assert document(merged) == merged
 
 
+def test_withdrawn_proof_cannot_attach_new_sources_to_a_rewritten_target():
+    def entry(text, ids):
+        votes = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': ids}] if ids else []
+        return {'kind': 'reflection', 'subject': 'master', 'id': 'r', 'text': text,
+                'metadata': {'signalFactIds': ['f'] if ids else [], 'signalVotes': votes}}
+
+    original = _document(entries=[entry('Tea', ['a'])])
+    base = {'document': original, 'nativeEntries': original['entries']}
+    extended = _document(entries=[entry('Tea', ['a', 'b'])])
+    rewritten = _document(entries=[entry('Coffee', [])])
+    for left, right in ((extended, rewritten), (rewritten, extended)):
+        selected = merge_documents(base, left, right, 2000)['entries'][0]
+        assert selected['text'] == 'Coffee'
+        assert selected['metadata']['signalVotes'] == []
+
+
 def test_explicit_vote_list_keeps_another_subject_after_the_bare_id_drops():
     votes = [{'subject': subject, 'factId': 'shared', 'sourceMessageIds': [subject + '-chat']}
              for subject in ('master', 'neko')]

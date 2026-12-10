@@ -3704,6 +3704,56 @@ def test_withdrawn_vote_stays_withdrawn_through_merge_import_and_reexport(same_i
         assert meta(local)['signalVotes'] == expected
 
 
+@pytest.mark.parametrize('old_peer', [False, True])
+@pytest.mark.parametrize('swap', [False, True])
+def test_withdrawing_original_keeps_concurrent_message_on_same_fact(tmp_path, old_peer, swap):
+    from memory.evidence import fact_vote_covered, recorded_fact_votes
+    from memory.long_term_sync import acknowledge_fact_votes
+
+    a, b = 'sync:' + 'a' * 32, 'sync:' + 'b' * 32
+    def proof(*messages):
+        return {'subject': 'master', 'factId': 'f', 'sourceMessageIds': list(messages)}
+
+    def snapshot(score, ids, proofs):
+        meta = {'disputation': score, 'signalFactIds': ids}
+        if proofs is not None:
+            meta['signalVotes'] = proofs
+        return document({'schemaVersion': 3, 'completedAt': 1000, 'progress': {'a': [], 'b': []},
+                         'entries': [{'kind': 'reflection', 'id': 'r', 'subject': 'master', 'text': 'Tea', 'metadata': meta}],
+                         'evidence': {'retirements': [], 'confirmations': []}})
+
+    shared = snapshot(1, ['f'], [proof(a)])
+    extended = snapshot(2, ['f'], [proof('recent:' + 'a' * 32, b)])
+    withdrawn = snapshot(0, [], None if old_peer else [])
+    left, right = (extended, withdrawn) if swap else (withdrawn, extended)
+    base = {'document': shared, 'nativeEntries': shared['entries']}
+    merged = merge_documents(base, left, right, 2000)
+    assert merged['entries'][0]['metadata']['disputation'] == 1
+    expected = [proof(b)]
+    assert merged['entries'][0]['metadata']['signalVotes'] == expected
+    assert merged['entries'][0]['metadata']['signalFactIds'] == ['f']
+    native = import_document(merged, read_views(tmp_path), merged=True, published=merged, base_document=shared)
+    atomic_write_json(tmp_path / FILES['reflections'], native['reflections'])
+    reopened = read_views(tmp_path)
+    recorded = recorded_fact_votes(reopened['reflections'][0])
+    assert fact_vote_covered(recorded, 'master', 'another-fact', ['recent:' + 'b' * 32])
+    assert not fact_vote_covered(recorded, 'master', 'another-fact', [a])
+    # A scoped original can retain a native receipt until the merged result is acknowledged.
+    if not swap:
+        existing = import_document(withdrawn, read_views(tmp_path), merged=True)
+        existing['reflections'][0]['_local_fact_votes'] = {'master:f': {
+            'id': 'f', 'subject': 'master', 'field': 'disputation', 'amount': 1, 'at': 100, 'sourceMessageIds': [a]}}
+        existing['facts'] = [{'id': 'f', 'entity': 'master', 'text': 'Scoped fact', 'scope': 'group:one'}]
+        applied = import_document(merged, existing, merged=True, published=extended, base_document=shared)
+        acknowledge_fact_votes(applied, extended, base_document=shared, retained_document=merged)
+        assert applied['reflections'][0]['_sync_metadata']['signalVotes'] == expected
+    echoed = export_document(reopened, 3000)
+    new_base = {'document': merged, 'nativeEntries': merged['entries']}
+    replay = merge_documents(new_base, echoed, merged, 4000)
+    assert replay['entries'][0]['metadata']['signalVotes'] == expected
+    assert replay['entries'][0]['metadata']['disputation'] == 1
+
+
 def test_old_peer_can_add_one_proven_vote_without_reviving_a_withdrawn_one():
     def vote(fid):
         return {'subject': 'master', 'factId': fid, 'sourceMessageIds': ['chat-' + fid]}

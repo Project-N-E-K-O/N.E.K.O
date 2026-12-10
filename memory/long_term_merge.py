@@ -182,6 +182,42 @@ def withdrawn_signal_votes(prior, now):
     return set()
 
 
+def _apply_vote_withdrawals(selected, left_base, left, right_base, right):
+    from memory.evidence import vote_message_ids
+
+    sides = [(row['metadata'], (old or {}).get('metadata', {}), row['text']) for old, row in ((left_base, left), (right_base, right))]
+    if not any('signalVotes' in now for now, _, _ in sides):
+        return
+    removed = {}
+    for now, prior, _ in sides:
+        missing = withdrawn_signal_votes(prior, now)
+        for vote in prior.get('signalVotes', ()):
+            key = vote['subject'], vote['factId']
+            if key in missing:
+                removed.setdefault(key, set()).update(vote_message_ids(vote['sourceMessageIds']))
+    if not removed:
+        return
+    # A withdrawn proof can still have a separately voted chat for the surviving wording.
+    meta = selected['metadata']
+    proofs = {(v['subject'], v['factId']): v for v in meta.get('signalVotes', ())
+              if (v['subject'], v['factId']) not in removed}
+    shared_ids = set.intersection(*(set(prior.get('signalFactIds', ())) for _, prior, _ in sides))
+    for now, _, text in sides:
+        if text != selected['text']:
+            continue
+        reported = set(now.get('signalFactIds', ()))
+        for vote in now.get('signalVotes', ()):
+            key = vote['subject'], vote['factId']
+            if key not in removed:
+                continue
+            sources = [mid for mid in vote['sourceMessageIds'] if removed[key].isdisjoint(vote_message_ids([mid]))]
+            if sources:
+                proofs[key] = {**vote, 'sourceMessageIds': sources}
+                if key[1] in shared_ids and key[1] in reported and key[1] not in meta.get('signalFactIds', ()):
+                    meta['signalFactIds'] = [*meta.get('signalFactIds', ()), key[1]][-1000:]
+    meta['signalVotes'] = list(proofs.values())[-1000:]
+
+
 def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_base):
     if local is _ABSENT or remote is _ABSENT:
         held_by_local = remote is _ABSENT
@@ -565,13 +601,8 @@ def merge_documents(base, local, remote, completed_at, *, report=None, crossing_
                 proofs = [vote for vote in known if vote['factId'] in retained]
                 if 'signalVotes' in ours['metadata'] or 'signalVotes' in yours['metadata']:
                     entries[key]['metadata']['signalVotes'] = deepcopy(proofs)
-            if ours and yours and entries[key]['metadata'].get('signalVotes'):
-                # Each snapshot can withdraw only receipts its own baseline actually held.
-                withdrawn = (withdrawn_signal_votes(old_ours['metadata'] if old_ours else {}, ours['metadata'])
-                             | withdrawn_signal_votes(old_yours['metadata'] if old_yours else {}, yours['metadata']))
-                if withdrawn:
-                    entries[key]['metadata']['signalVotes'] = [v for v in entries[key]['metadata']['signalVotes']
-                                                               if (v['subject'], v['factId']) not in withdrawn]
+            if ours and yours:
+                _apply_vote_withdrawals(entries[key], old_ours, ours, old_yours, yours)
             # An older peer can change the wording without knowing the pin field.
             if key[0] == 'persona' and 'userPinned' not in chosen['metadata'] and ours and yours:
                 for row in (ours, yours):
