@@ -765,3 +765,316 @@ def test_non_ending_handoff_scene_cannot_combine_until_handoff_fact_is_satisfied
         TurnRequestV2("t1", 1, "继续检查。"),
         opts,
     ) is True
+
+
+# ---------------------------------------------------------------------------
+# 10. Combined-turn departure verdicts & non-transfer local placement
+# ---------------------------------------------------------------------------
+
+
+def test_combined_turn_schema_prompt_and_parser_carry_departure_verdicts():
+    from jsonschema import Draft202012Validator
+
+    from services.theater.numeric_v2_actor import _turn_messages
+    from services.theater.numeric_v2_actor_output import NumericV2ActorOutputError, _parse_output
+    from services.theater.numeric_v2_structured_output import actor_output_schema
+
+    schema = actor_output_schema(fact_candidates_expected=True, combined_metric_ids=("trust",))
+    turn_eval_schema = schema["properties"]["turn_evaluation"]
+    assert "departure_attempt_quote" in turn_eval_schema["properties"]
+    assert turn_eval_schema["properties"]["player_departure_state"]["enum"] == [
+        "none",
+        "approaching_exit",
+        "left_scene",
+    ]
+    assert "departure_attempt_quote" in turn_eval_schema["required"]
+    assert "player_departure_state" in turn_eval_schema["required"]
+
+    valid_payload = {
+        "performance": "（轻声回应）先别急着走。",
+        "transition_offer": "",
+        "suggested_inputs": [],
+        "fact_candidates": [],
+        "turn_evaluation": {
+            "scene_complete": False,
+            "metric_changes": {},
+            "fact_candidates": [],
+            "departure_attempt_quote": "我离开了当前房间",
+            "player_departure_state": "left_scene",
+        },
+    }
+    Draft202012Validator(schema).validate(valid_payload)
+    parsed = _parse_output(
+        json.dumps(valid_payload, ensure_ascii=False),
+        fact_candidates_expected=True,
+        combined_evaluation=True,
+    )
+    assert parsed["_turn_evaluation"]["departure_attempt_quote"] == "我离开了当前房间"
+    assert parsed["_turn_evaluation"]["player_departure_state"] == "left_scene"
+
+    # Legacy omitted fields remain accepted by the parser (defaulting upstream to "" / "none").
+    legacy_payload = deepcopy(valid_payload)
+    legacy_payload["turn_evaluation"].pop("departure_attempt_quote")
+    legacy_payload["turn_evaluation"].pop("player_departure_state")
+    parsed_legacy = _parse_output(
+        json.dumps(legacy_payload, ensure_ascii=False),
+        fact_candidates_expected=True,
+        combined_evaluation=True,
+    )
+    assert parsed_legacy["_turn_evaluation"]["scene_complete"] is False
+
+    # Invalid departure_state or non-string quote fails closed.
+    for bad_fields in (
+        {"player_departure_state": "leaving"},
+        {"player_departure_state": True},
+        {"departure_attempt_quote": 123},
+    ):
+        bad_payload = deepcopy(valid_payload)
+        bad_payload["turn_evaluation"].update(bad_fields)
+        with pytest.raises(NumericV2ActorOutputError, match="numeric_v2_actor_turn_evaluation_invalid"):
+            _parse_output(
+                json.dumps(bad_payload, ensure_ascii=False),
+                fact_candidates_expected=True,
+                combined_evaluation=True,
+            )
+
+    # Combined Actor prompt explicitly instructs emitting departure fields in turn_evaluation.
+    engine = NumericV2Engine.from_mapping(_non_ending_story())
+    session = engine.create_session(
+        session_id="combined-prompt", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    outcome = engine.resolve_turn(session, TurnRequestV2("t0", 0, "（我离开了当前房间）"), ())
+    msgs = _turn_messages(
+        engine, session, outcome, "（我离开了当前房间）", "温和。", "小岚", "你",
+        combined_evaluation=True,
+    )
+    assert "departure_attempt_quote" in msgs[0].content
+    assert "player_departure_state" in msgs[0].content
+
+
+@pytest.mark.asyncio
+async def test_combined_shared_agreement_departure_carries_verdict_restricts_completion_and_redrafts(
+    tmp_path, monkeypatch,
+):
+    from tests.unit.test_theater_numeric_v2_shared_history_scheduling import agreement_engine
+    from tests.unit.test_theater_numeric_v2_source_delivery_routing import KEY as SHARED_KEY
+
+    engine = agreement_engine("双方已同意把设备留在原处。")
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="combined-departure-shared",
+        catgirl_binding=_binding(),
+        opening_performance={"performance": "先说说你的安排。", "suggested_inputs": []},
+    )
+    message = "（我离开了当前房间）"
+    actor_calls: list[dict] = []
+    contract_calls: list[dict] = []
+
+    async def forbidden_eval(*_args, **_kwargs):
+        raise AssertionError("combined turn should not call separate Evaluator")
+
+    async def fake_generate(self, **kwargs):
+        actor_calls.append(dict(kwargs))
+        if kwargs.get("combined_evaluation"):
+            return {
+                "performance": "（微微一怔）你这就走了吗？",
+                "transition_offer": "要不现在就去隔壁吧。",
+                "transition_offered": True,
+                "suggested_inputs": [],
+                "fact_candidates": [{"key": SHARED_KEY, "value": True, "evidence_quote": "你这就走了吗"}],
+                "_turn_evaluation": {
+                    "scene_complete": False,
+                    "metric_changes": {},
+                    "fact_candidates": [],
+                    "departure_attempt_quote": "我离开了当前房间",
+                    "player_departure_state": "left_scene",
+                },
+            }
+        # Re-draft after departure verdict settled: must carry departure context and NO shared delivery task.
+        assert kwargs.get("departure_attempt_observed") is True
+        assert kwargs.get("unconfirmed_departure_quote") == "我离开了当前房间"
+        assert not kwargs.get("source_delivery_task")
+        return {
+            "performance": "（伸手虚拦）屋里的事还没定下，先别离开。",
+            "suggested_inputs": [],
+            "fact_candidates": [],
+        }
+
+    async def fake_contract(self, **kwargs):
+        contract_calls.append(dict(kwargs))
+        assert kwargs.get("departure_attempt_observed") is True
+        assert kwargs.get("departure_blocker") == "completion_pending"
+        assert "运行时本轮仍留来源幕" in str(kwargs.get("exit_mismatch_reason") or "")
+        # Completion evidence must be restricted: player_input is withheld from the batch.
+        batch = kwargs.get("bound_completion_batch")
+        if batch is not None:
+            for claim in batch.claims:
+                assert all(ev_row.get("source") != "player_input" for ev_row in claim.get("evidence", ()))
+            if kwargs.get("bound_completion_sink") is not None:
+                kwargs["bound_completion_sink"].append(())
+        return ()
+
+    async def fake_progress_review(self, **kwargs):
+        assert kwargs.get("blocked_departure") is True
+        assert kwargs.get("review_progress") is True
+        assert kwargs.get("claims") == ()
+        return ev.NumericV2StoryEvidenceReview(direction="先确认双方对设备留置的意见。")
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", forbidden_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "review_story_evidence", fake_progress_review)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "沉稳。")
+
+    result = await wf._execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("comb-dep-1", 0, message),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert result.diagnostics["ordinary_turn_combined"] is True
+    assert result.diagnostics["evaluator_model_attempts"] == 0
+    assert len(actor_calls) == 2
+    assert actor_calls[0].get("combined_evaluation") is True
+    assert not actor_calls[1].get("combined_evaluation")
+    assert len(contract_calls) == 1
+    assert result.stored.session.current_node_id == "start"
+    assert SHARED_KEY not in result.stored.session.story_state["facts"]
+    assert result.stored.session.transition_offered is False
+    event = result.stored.ledger_events[-1]
+    assert event["player_departure_state"] == "left_scene"
+    assert event["player_departure_quote"] == "我离开了当前房间"
+    assert event["player_action_projection"]["player_left_current_scene"] is True
+
+
+@pytest.mark.asyncio
+async def test_combined_performance_turn_departure_triggers_departure_repair(tmp_path, monkeypatch):
+    story = _non_ending_story()
+    gate = deepcopy(story["nodes"][0]["route_gates"][1])
+    gate["conditions"] = {"all": [{"type": "fact_equals", "key": "scene:start:done", "value": True}]}
+    story["nodes"][0]["route_gates"] = [gate]
+    story["nodes"] = [n for n in story["nodes"] if n["id"] != "ending_stay"]
+    story["endings"] = [e for e in story["endings"] if e["id"] != "stay"]
+    engine = NumericV2Engine.from_mapping(story)
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="combined-dep-repair", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    message = "（我推门离开了当前房间）"
+    seen_repairs: list[bool] = []
+    contract_pass = {"count": 0}
+
+    async def forbidden_eval(*_args, **_kwargs):
+        raise AssertionError("combined turn should not call separate Evaluator")
+
+    async def fake_generate(self, **kwargs):
+        if kwargs.get("combined_evaluation"):
+            return {
+                "performance": "（看着门口）好，外面见。",
+                "suggested_inputs": [],
+                "fact_candidates": [],
+                "_turn_evaluation": {
+                    "scene_complete": False,
+                    "metric_changes": {},
+                    "fact_candidates": [],
+                    "departure_attempt_quote": "我推门离开了当前房间",
+                    "player_departure_state": "left_scene",
+                },
+            }
+        seen_repairs.append(bool(kwargs.get("retry_hint")))
+        if len(seen_repairs) == 1:
+            return {"performance": "（点头）既然你已经出去了，我们直接进下一幕。", "suggested_inputs": []}
+        return {"performance": "（叫住你）这边的事还没做完，我们还在房间里呢。", "suggested_inputs": []}
+
+    async def fake_contract(self, **kwargs):
+        contract_pass["count"] += 1
+        assert kwargs.get("departure_attempt_observed") is True
+        if contract_pass["count"] == 1:
+            return ("越界推进到下一幕",)
+        return ()
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", forbidden_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "沉稳。")
+
+    result = await wf._execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("comb-dep-2", 0, message),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert result.diagnostics["ordinary_turn_combined"] is True
+    assert result.diagnostics["semantic_rewrite_attempts"] == 1
+    assert seen_repairs == [False, True]
+    assert "还在房间里" in result.performance["performance"]
+    assert result.stored.ledger_events[-1]["player_departure_state"] == "left_scene"
+
+
+@pytest.mark.asyncio
+async def test_blocked_handoff_rules_preserve_authorized_local_placement_without_transfer(tmp_path, monkeypatch):
+    from services.theater.numeric_v2_actor import _turn_messages
+    from services.theater.numeric_v2_context import prompt_data_block_payload
+
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    engine = runtime.engine
+    session = current.session
+    message = "我把剑匣放在自己脚边，仍不交给旧友。"
+    outcome = engine.resolve_turn(session, TurnRequestV2("t0", 0, message), ())
+    blocked = {HANDOFF_KEY: ["剑匣"]}
+
+    # 1. Actor prompt restricts unauthorized transfer/surrender while preserving player-controlled local placement.
+    msgs = _turn_messages(
+        engine, session, outcome, message, "温和。", "小岚", "你",
+        blocked_player_handoffs=blocked,
+    )
+    actor_sys = msgs[0].content
+    assert "交出或放下该物品" not in actor_sys
+    assert "递给、交给、推给或交出给对方" in actor_sys
+    assert "留在自己掌控范围内" in actor_sys
+
+    # 2. Contract review handoff rule likewise forbids transfer/surrender while permitting player-controlled placement.
+    captured_rule = {"text": ""}
+
+    class _FakeLLM:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def ainvoke(self, messages, **_kwargs):
+            data = prompt_payload(messages[1].content)
+            for item in data["author_boundaries"]:
+                text = item["text"] if isinstance(item, dict) else str(item)
+                if "受保护物品" in text:
+                    captured_rule["text"] = text
+            return SimpleNamespace(content=json.dumps({
+                "violations": [], "player_authority": {"c0": "none", "c1": "none"},
+            }))
+
+    async def _fake_cfg(_cm):
+        return {"model": "test", "base_url": "http://localhost", "api_key": "k"}
+
+    async def _fake_create(*_a, **_k):
+        return _FakeLLM()
+
+    monkeypatch.setattr(ev, "_model_config", _fake_cfg)
+    monkeypatch.setattr(ev, "create_chat_llm_async", _fake_create)
+    monkeypatch.setattr(ev, "response_format_for", lambda *a, **kw: None)
+    evaluator = ev.NumericV2MetricEvaluator(object())
+    problems = await evaluator.verify_contract_boundaries(
+        node=engine.nodes["start"],
+        actor_performance={"performance": "（垂眼看了看你脚边的剑匣）你放稳就好，我不碰它。"},
+        player_input=message,
+        cast_scope={"player": ["你"], "active_catgirl": ["小岚"]},
+        session=session,
+        single_pass=False,
+        blocked_player_handoffs=blocked,
+    )
+    assert problems == ()
+    assert "交出、放下该物品" not in captured_rule["text"]
+    assert "递给、交给、推给或交出给对方" in captured_rule["text"]
+    assert "留在自己掌控范围内" in captured_rule["text"]

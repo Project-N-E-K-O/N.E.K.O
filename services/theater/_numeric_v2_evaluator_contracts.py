@@ -215,8 +215,9 @@ async def _verify_contract_boundaries(
             handoff_rule = (
                 "玩家尚未亲自递交受保护物品（"
                 + "、".join(item_labels)
-                + "）：不得写玩家已递出、交出、放下该物品，也不得写角色或NPC已接过、接稳、拿走或收下该物品；"
-                "询问、提及、提醒或等待玩家递交允许。"
+                + "）：不得写玩家已把该物品递给、交给、推给或交出给对方，或主动放弃对该物品的控制权，"
+                "也不得写角色或NPC已接过、接稳、拿走或收下该物品"
+                "（玩家将物品留在自己掌控范围内、例如放在自己身旁或脚边但不交出，以及询问、提及、提醒或等待玩家递交允许）。"
             )
             handoff_rule_index = len(required)
             required = (*required, handoff_rule)

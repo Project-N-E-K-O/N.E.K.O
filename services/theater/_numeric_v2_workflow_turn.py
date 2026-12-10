@@ -1400,6 +1400,7 @@ async def _execute_numeric_v2_turn_impl(
         if shared_source_combined:
             key = shared_requirement["key"]
             if (diagnostics["evaluator_degraded"] or evaluation.transition_intent == "reject"
+                    or evaluation.departure_attempt_observed
                     or any(operation["key"] == key and operation["value"] is not True
                            for operation in evaluation.fact_operations)):
                 deferred_delivery_claims = ()
@@ -1539,6 +1540,13 @@ async def _execute_numeric_v2_turn_impl(
             progress_direction = guide.direction
             current_scene_task = guide.current_scene_task
         _wf.trace_event("story_evidence.blocked_departure_direction", direction=progress_direction)
+    if (combined_performance is not None and departure_attempt_observed
+            and outcome.route is None and outcome.session.status == "active"):
+        # The provisional combined draft ran before departure_attempt_observed,
+        # unconfirmed_departure_quote, and progress_direction settled (and may
+        # have received a shared_agreement delivery task or emitted an offer).
+        # Re-draft once with full departure restrictions and invitation suppression.
+        combined_performance = None
     exit_mismatch_reason = evaluation.exit_mismatch_reason
     if (evaluation.wrong_exit_offer_quote and evaluation.transition_intent == "unclear"
             and acceptance_route is not None and acceptance_target is not None

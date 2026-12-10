@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Mapping
 
+from .numeric_v2_action_projection import PLAYER_DEPARTURE_STATES
 from .numeric_v2_json import strip_single_json_fence
 from .numeric_v2_performance import mixed_performance_blocks, valid_mixed_performance_policy
 from .numeric_v2_transition_text import is_placeholder_accept_input
@@ -470,10 +471,18 @@ def _parse_output(
     if combined_evaluation:
         evaluation = payload.pop("turn_evaluation", None)
         required = {"scene_complete", "metric_changes", "fact_candidates"}
-        allowed = required | ({"history_query"} if combined_history_lookup else set())
+        allowed = (
+            required
+            | {"departure_attempt_quote", "player_departure_state"}
+            | ({"history_query"} if combined_history_lookup else set())
+        )
+        departure_state = evaluation.get("player_departure_state", "none") if isinstance(evaluation, dict) else None
         if (not isinstance(evaluation, dict)
                 or not required <= set(evaluation) <= allowed
                 or not isinstance(evaluation.get("history_query", ""), str)
+                or not isinstance(evaluation.get("departure_attempt_quote", ""), str)
+                or not isinstance(departure_state, str)
+                or departure_state not in PLAYER_DEPARTURE_STATES
                 or type(evaluation["scene_complete"]) is not bool
                 or not isinstance(evaluation["metric_changes"], dict)
                 or not isinstance(evaluation["fact_candidates"], list)):

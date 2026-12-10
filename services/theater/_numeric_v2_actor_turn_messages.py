@@ -335,8 +335,9 @@ def _turn_messages(
             system_prompt += (
                 "\n以下物品尚未得到玩家亲自递交授权："
                 + "、".join(item_labels)
-                + "。本轮禁止把玩家写成已递出、交出或放下该物品，也禁止写角色或NPC已接过、拿走、收下或接稳该物品；"
-                "保持原持有者不变，等待玩家亲自递交。"
+                + "。本轮禁止把玩家写成已递给、交给、推给或交出给对方，或放弃对该物品的控制权，"
+                "也禁止写角色或NPC已接过、拿走、收下或接稳该物品；"
+                "若玩家明确将该物品留在自己掌控范围内（如放在自己身旁或脚边且未交出），可如实承接该动作，但保持原持有者不变，等待玩家亲自递交。"
             )
     current_player_input = str(player_input or "")
     projected_player_action = player_action_projection_for_prompt(
@@ -402,11 +403,14 @@ def _turn_messages(
         } for key, definition in engine.metric_schema.items()]
         system_prompt += (
             "\n本轮合并普通场景判断与表演：在原有输出后附加 turn_evaluation，"
-            "必须包含 scene_complete:boolean、metric_changes:object、fact_candidates:object[]。"
+            "必须包含 scene_complete:boolean、metric_changes:object、fact_candidates:object[]、"
+            "departure_attempt_quote:string、player_departure_state:string(none|approaching_exit|left_scene)。"
             + ("确实需要回忆既往事实且已给原文不足时，另填 history_query:string，写清待查的对象和问题。"
                "当前稿只回应能证实的部分，不补造旧事；无需补查时省略 history_query 或填空字符串。"
                if combined_history_lookup else "")
-            + "scene_complete 仅表示当前互动已有自然收束点，不授权换幕或结局；"
+            + "departure_attempt_quote与player_departure_state：仅当玩家本轮明确宣称已离开当前场景、正走向出口或尝试推进到下一阶段时，"
+            "摘player_input原词并填left_scene(已离开/推进)或approaching_exit(走向/停在出口)；否认离开、单纯提及或留在原处填\"\"与none。"
+            "scene_complete 仅表示当前互动已有自然收束点，不授权换幕或结局；"
             "没有已展示结果支持时为false，不把打算、推荐、后续目标当成完成。"
             "下列作者准则只用于 turn_evaluation 的 metric_changes；不进入演出、旁白或推荐，也不证明未来选项已经公开。"
             "只按本轮玩家实际输入选择变化；无变化填{}。"
