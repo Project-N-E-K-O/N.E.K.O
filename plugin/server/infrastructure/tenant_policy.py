@@ -19,6 +19,7 @@ import platform
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -158,6 +159,7 @@ class PoolPolicy:
     watchdog_sensitivity: WatchdogSensitivity = "standard"
     auto_demote: bool = True
     description: str = ""
+    pool_instance_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -175,6 +177,7 @@ class PoolPolicy:
         )
         auto_demote = bool(data.get("auto_demote", True))
         description = str(data.get("description") or "").strip()[:240]
+        pool_instance_id = str(data.get("pool_instance_id") or "").strip()
         return cls(
             pool_id=pool_id,
             builtin=builtin,
@@ -182,6 +185,7 @@ class PoolPolicy:
             watchdog_sensitivity=sensitivity,
             auto_demote=auto_demote,
             description=description,
+            pool_instance_id=pool_instance_id,
         )
 
 
@@ -485,6 +489,7 @@ class TenantPolicySnapshot:
                         watchdog_sensitivity=policy.watchdog_sensitivity,
                         auto_demote=policy.auto_demote,
                         description=desc,
+                        pool_instance_id=policy.pool_instance_id,
                     )
                 else:
                     policy = PoolPolicy(
@@ -494,6 +499,7 @@ class TenantPolicySnapshot:
                         watchdog_sensitivity=policy.watchdog_sensitivity,
                         auto_demote=policy.auto_demote,
                         description=policy.description,
+                        pool_instance_id=policy.pool_instance_id,
                     )
                 pools[policy.pool_id] = policy
         snap.pools = pools
@@ -739,6 +745,7 @@ class TenantPolicyStore:
                 watchdog_sensitivity=watchdog_sensitivity,
                 auto_demote=bool(auto_demote),
                 description=str(description or "").strip()[:240],
+                pool_instance_id=uuid.uuid4().hex,
             )
             snap.pools[pid] = pool
             self._persist_locked(snap)
@@ -783,6 +790,7 @@ class TenantPolicyStore:
                     if description is None
                     else str(description).strip()[:240]
                 ),
+                pool_instance_id=existing.pool_instance_id,
             )
             snap.pools[pid] = updated
             self._persist_locked(snap)

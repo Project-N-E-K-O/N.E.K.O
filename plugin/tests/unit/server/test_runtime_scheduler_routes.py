@@ -783,7 +783,7 @@ async def test_round5_pool_lock_reclaim_budget_shielded_put_deferred_cancel_and_
     try:
         with bounded_operation_wait(0.05):
             with pytest.raises(PluginOperationBusy):
-                await svc.delete_pool("busy_pool", apply_now=True)
+                await asyncio.wait_for(svc.delete_pool("busy_pool", apply_now=True), timeout=2.0)
         # Lock entry stays alive for first_del while it still holds it!
         assert "busy_pool" in svc._pool_lifecycle_locks
     finally:
@@ -924,3 +924,231 @@ async def test_round5_pool_lock_reclaim_budget_shielded_put_deferred_cancel_and_
     assert res_exited["success"] is True
     rec_stub = await svc.create_pool(pool_id="stub_del_pool", max_plugins=4)
     assert rec_stub["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Round-6 scheduler fixes (POST cancel shield, PUT/DELETE OSError cancel, dead-pool retry,
+    already-migrated skip, bounded wait on in-flight unloads, and skipped targets not re-queued)."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.state import state as plugin_state
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "r6_sched_policy.json")
+    shared_mgr = MagicMock()
+    shared_mgr.get_pool.return_value = None
+    shared_mgr.list_pools.return_value = []
+    shared_mgr.pool_member_counts.return_value = {}
+    shared_mgr.pool_telemetry_snapshots.return_value = {}
+    shared_mgr.refresh_all_telemetry = AsyncMock(return_value={})
+    shared_mgr.sync_pool_policy = AsyncMock(
+        return_value={"applied": True, "live_worker": False, "pending_sync": False}
+    )
+    shared_mgr.shutdown_pool = AsyncMock(return_value=True)
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(return_value={"skipped": False})
+
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+
+    # 1. Cancelled POST waits for started acreate_pool write to settle before releasing per-pool lock.
+    create_entered = asyncio.Event()
+    create_release = asyncio.Event()
+    create_committed = False
+    real_acreate = store.acreate_pool
+
+    async def _slow_acreate(**kwargs):
+        nonlocal create_committed
+        create_entered.set()
+        await create_release.wait()
+        res = await real_acreate(**kwargs)
+        create_committed = True
+        return res
+
+    monkeypatch.setattr(store, "acreate_pool", _slow_acreate)
+    t_post = asyncio.create_task(svc.create_pool(pool_id="post_shield_pool", max_plugins=4))
+    await asyncio.wait_for(create_entered.wait(), timeout=2.0)
+    t_post.cancel()
+    await asyncio.sleep(0.03)
+    assert not t_post.done()
+    assert "post_shield_pool" in svc._pool_lifecycle_locks
+    create_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(t_post, timeout=2.0)
+    assert create_committed is True
+    assert store.get_pool("post_shield_pool") is not None
+    monkeypatch.undo()
+
+    # 2. Cancelled PUT and DELETE propagate CancelledError even if background write raises OSError.
+    put_entered = asyncio.Event()
+    put_release = asyncio.Event()
+
+    async def _failing_aupdate(pid: str, **kwargs):
+        del pid, kwargs
+        put_entered.set()
+        await put_release.wait()
+        raise PermissionError("stat failed")
+
+    monkeypatch.setattr(store, "aupdate_pool", _failing_aupdate)
+    t_put_err = asyncio.create_task(svc.update_pool("post_shield_pool", max_plugins=8))
+    await asyncio.wait_for(put_entered.wait(), timeout=2.0)
+    t_put_err.cancel()
+    await asyncio.sleep(0.02)
+    put_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(t_put_err, timeout=2.0)
+    monkeypatch.undo()
+
+    del_entered = asyncio.Event()
+    del_release = asyncio.Event()
+
+    async def _failing_adelete(pid: str):
+        del pid
+        del_entered.set()
+        await del_release.wait()
+        raise OSError("policy file unreadable")
+
+    monkeypatch.setattr(store, "adelete_pool", _failing_adelete)
+    t_del_err = asyncio.create_task(svc.delete_pool("post_shield_pool", apply_now=True))
+    await asyncio.wait_for(del_entered.wait(), timeout=2.0)
+    t_del_err.cancel()
+    await asyncio.sleep(0.02)
+    del_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(t_del_err, timeout=2.0)
+    assert "post_shield_pool" not in svc._pending_pool_drains
+    monkeypatch.undo()
+
+    # 3. Retry DELETE succeeds when a previously failed delete left a registered pool object whose
+    #    worker exited on its own (empty members + is_alive() == False), instead of returning 404.
+    dead_reg = [True]
+    dead_pool_obj = MagicMock()
+    dead_pool_obj.member_plugin_ids.return_value = []
+    dead_pool_obj.is_alive.return_value = False
+    dead_pool_obj.wait_for_active_unloads = AsyncMock(return_value=True)
+    shared_mgr.get_pool.side_effect = (
+        lambda pid: dead_pool_obj if pid == "exited_orphan_pool" and dead_reg[0] else None
+    )
+
+    async def _evict_dead(pid: str) -> bool:
+        if pid == "exited_orphan_pool":
+            dead_reg[0] = False
+        return True
+
+    shared_mgr.shutdown_pool = AsyncMock(side_effect=_evict_dead)
+    res_dead_retry = await svc.delete_pool("exited_orphan_pool", apply_now=False)
+    assert res_dead_retry["already_deleted"] is True
+    assert res_dead_retry["pool_shutdown"] is True
+    assert res_dead_retry["pending_drain"] is False
+    assert dead_reg[0] is False
+    # After retirement, another DELETE returns 404 POOL_NOT_FOUND.
+    with pytest.raises(ServerDomainError) as nf2:
+        await svc.delete_pool("exited_orphan_pool", apply_now=False)
+    assert nf2.value.code == "POOL_NOT_FOUND"
+
+    # 4. DELETE skips reloading a plugin that already migrated to pool B while reloading ones still in A.
+    store.create_pool(pool_id="pool_del_a", max_plugins=4)
+    store.create_pool(pool_id="pool_dest_b", max_plugins=4)
+    store.set_assignment("plug_moved_b", target_mode="shared", pool_id="pool_del_a")
+    store.set_assignment("plug_still_a", target_mode="shared", pool_id="pool_del_a")
+    reloaded_ids: list[str] = []
+
+    async def _rec_reload(pid: str, *, only_if_running: bool = True) -> dict:
+        del only_if_running
+        reloaded_ids.append(pid)
+        return {"skipped": False}
+
+    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_rec_reload)
+    shared_mgr.get_pool.side_effect = None
+    shared_mgr.get_pool.return_value = None
+    shared_mgr.shutdown_pool = AsyncMock(return_value=True)
+    host_b = MagicMock(isolation_mode="shared", pool_id="pool_dest_b")
+    host_a = MagicMock(isolation_mode="shared", pool_id="pool_del_a")
+    with plugin_state.acquire_plugin_hosts_write_lock():
+        plugin_state.plugin_hosts["plug_moved_b"] = host_b
+        plugin_state.plugin_hosts["plug_still_a"] = host_a
+    try:
+        res_skip_b = await svc.delete_pool("pool_del_a", apply_now=True)
+        assert res_skip_b["success"] is True
+        assert reloaded_ids == ["plug_still_a"]
+        assert "plug_moved_b" not in reloaded_ids
+    finally:
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.pop("plug_moved_b", None)
+            plugin_state.plugin_hosts.pop("plug_still_a", None)
+
+    # 5. Bounded wait for in-flight unloads before shutting down an empty pool during DELETE.
+    store.create_pool(pool_id="unloading_pool", max_plugins=4)
+    unload_wait_entered = asyncio.Event()
+    unload_wait_release = asyncio.Event()
+    shutdown_called_after_unload: list[bool] = []
+    unloading_pool_obj = MagicMock()
+    unloading_pool_obj.member_plugin_ids.return_value = []
+    unloading_pool_obj.is_alive.return_value = False
+    unloading_pool_obj.active_unload_count.return_value = 1
+
+    async def _wait_unloads(*, timeout: float = 5.0) -> bool:
+        del timeout
+        unload_wait_entered.set()
+        await unload_wait_release.wait()
+        unloading_pool_obj.active_unload_count.return_value = 0
+        return True
+
+    unloading_pool_obj.wait_for_active_unloads = AsyncMock(side_effect=_wait_unloads)
+    shared_mgr.get_pool.side_effect = lambda pid: unloading_pool_obj if pid == "unloading_pool" else None
+
+    async def _shutdown_after_unload(pid: str) -> bool:
+        del pid
+        shutdown_called_after_unload.append(unloading_pool_obj.active_unload_count() == 0)
+        shared_mgr.get_pool.side_effect = None
+        shared_mgr.get_pool.return_value = None
+        return True
+
+    shared_mgr.shutdown_pool = AsyncMock(side_effect=_shutdown_after_unload)
+    t_unload_del = asyncio.create_task(svc.delete_pool("unloading_pool", apply_now=False))
+    await asyncio.wait_for(unload_wait_entered.wait(), timeout=2.0)
+    assert shutdown_called_after_unload == []  # Waiting for in-flight unload before shutting down!
+    unload_wait_release.set()
+    res_unld = await asyncio.wait_for(t_unload_del, timeout=2.0)
+    assert res_unld["pool_shutdown"] is True
+    assert shutdown_called_after_unload == [True]
+
+    # 6. Cancelled shutdown wait does NOT restore explicitly skipped (stopped) plugins into pending drains.
+    store.create_pool(pool_id="skip_cancel_pool", max_plugins=4)
+    store.set_assignment("plug_stopped", target_mode="shared", pool_id="skip_cancel_pool")
+    lifecycle_svc.reload_plugin = AsyncMock(return_value={"skipped": True})
+    sc_entered = asyncio.Event()
+    sc_release = asyncio.Event()
+
+    async def _slow_sc_shutdown(pid: str) -> bool:
+        del pid
+        sc_entered.set()
+        await sc_release.wait()
+        return True
+
+    shared_mgr.get_pool.side_effect = None
+    shared_mgr.get_pool.return_value = None
+    shared_mgr.shutdown_pool = AsyncMock(side_effect=_slow_sc_shutdown)
+    t_sc = asyncio.create_task(svc.delete_pool("skip_cancel_pool", apply_now=True))
+    await asyncio.wait_for(sc_entered.wait(), timeout=2.0)
+    t_sc.cancel()
+    await asyncio.sleep(0.02)
+    sc_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(t_sc, timeout=2.0)
+    assert "skip_cancel_pool" not in svc._pending_pool_drains
+    # Immediate recreation succeeds without false 409 POOL_DRAIN_PENDING.
+    rec_sc = await svc.create_pool(pool_id="skip_cancel_pool", max_plugins=4)
+    assert rec_sc["success"] is True

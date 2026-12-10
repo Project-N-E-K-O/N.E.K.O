@@ -958,15 +958,42 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
         host_bad_path.transport.close()
     monkeypatch.undo()
 
-    # 6. Strict registry read propagates FileNotFoundError if a discovered state-dir profiles.toml
-    #    disappears before open instead of falling back to install-dir registry!
+    # 6. Strict registry read uses [config_profiles]/[config_profiles.files], verifies state-dir
+    #    precedence before deletion, propagates FileNotFoundError even across strict retries when a
+    #    discovered state-dir profiles.toml disappears (never falling back to install-dir), and still
+    #    falls back to install-dir when state-dir profiles.toml was absent from the first lookup.
     state_dir = tmp_path / "state_prof_dir"
     state_dir.mkdir()
     install_dir = tmp_path / "install_prof_dir"
     install_dir.mkdir()
+    install_manifest = install_dir / "plugin.toml"
+    install_manifest.write_text(
+        '[plugin]\nid = "prof_vanish"\nname = "Prof Vanish"\nversion = "1.0.0"\n'
+        'entry = "plugins.prof_vanish:Demo"\nisolation = "auto"\n',
+        encoding="utf-8",
+    )
+    (state_dir / "isolated.toml").write_text('[plugin_runtime]\nisolation = "dedicated"\n', encoding="utf-8")
+    (install_dir / "base.toml").write_text('[plugin_runtime]\nisolation = "auto"\n', encoding="utf-8")
     state_profiles = state_dir / "profiles.toml"
-    state_profiles.write_text('active = "isolated"\n[files]\nisolated = "isolated.toml"\n', encoding="utf-8")
-    (install_dir / "profiles.toml").write_text('active = "base"\n[files]\nbase = "base.toml"\n', encoding="utf-8")
+    state_profiles.write_text(
+        '[config_profiles]\nactive = "isolated"\n\n[config_profiles.files]\nisolated = "isolated.toml"\n',
+        encoding="utf-8",
+    )
+    (install_dir / "profiles.toml").write_text(
+        '[config_profiles]\nactive = "base"\n\n[config_profiles.files]\nbase = "base.toml"\n',
+        encoding="utf-8",
+    )
+
+    # Verify state-dir registry takes precedence before injecting disappearance.
+    cfg_before, base_before, _path_before, _exists_before = cp_mod._resolve_profiles_source(
+        plugin_id="prof_vanish",
+        config_path=install_manifest,
+        base_config={},
+        state_config_dir=state_dir,
+        strict_profile_read=True,
+    )
+    assert base_before == state_dir
+    assert cfg_before is not None and cfg_before.get("active") == "isolated"
 
     # Simulate disappearance right after initial existence check discovers state_profiles.
     real_load_from_dir = cp_mod._load_profiles_cfg_from_dir
@@ -991,11 +1018,79 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     with pytest.raises(FileNotFoundError):
         cp_mod._resolve_profiles_source(
             plugin_id="prof_vanish",
-            config_path=install_dir / "plugin.toml",
+            config_path=install_manifest,
             base_config={},
             state_config_dir=state_dir,
             strict_profile_read=True,
         )
+
+    # Recreate state_profiles and verify resolve_effective_plugin_config_sync's retry pins the
+    # discovered state_dir instead of silently falling back to install_dir/profiles.toml!
+    state_profiles.write_text(
+        '[config_profiles]\nactive = "isolated"\n\n[config_profiles.files]\nisolated = "isolated.toml"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "plugin.server.infrastructure.config_resolver.ensure_plugin_runtime_config",
+        lambda pid, *, manifest_path: state_dir / "plugin.toml",
+    )
+    (state_dir / "plugin.toml").write_text("", encoding="utf-8")
+    with pytest.raises(FileNotFoundError):
+        resolve_effective_plugin_config_sync("prof_vanish", install_manifest)
+    monkeypatch.undo()
+
+    # Control: when state-dir profiles.toml is absent from the start, install-dir registry is selected.
+    assert not state_profiles.exists()
+    cfg_ctrl, base_ctrl, _path_ctrl, _exists_ctrl = cp_mod._resolve_profiles_source(
+        plugin_id="prof_vanish",
+        config_path=install_manifest,
+        base_config={},
+        state_config_dir=state_dir,
+        strict_profile_read=True,
+    )
+    assert base_ctrl == install_dir
+    assert cfg_ctrl is not None and cfg_ctrl.get("active") == "base"
+
+    # 7. Pool generation / instance id: deleting and recreating a same-named custom pool invalidates
+    #    stale placements captured against the old pool instance!
+    from plugin.core.shared_host import PoolUnavailableError, SharedHostManager, SharedPluginHost
+
+    gen_store = TenantPolicyStore(path=tmp_path / "gen_policy.json")
+    gen_old = gen_store.create_pool(pool_id="recreated_pool", max_plugins=4)
+    gen_store.set_assignment("manual_plug", target_mode="shared", pool_id="recreated_pool")
+    gen_mgr = SharedHostManager(policy_store=gen_store)
+    gen_toml = _make_plugin(tmp_path, "manual_plug")
+    gen_planner = TenantPlanner(policy_store=gen_store)
+    dec_old = gen_planner.resolve_placement(
+        "manual_plug",
+        gen_toml,
+        install_channel="manual",
+    )
+    assert dec_old.isolation_mode == "shared"
+    assert dec_old.pool_id == "recreated_pool"
+    assert dec_old.pool_instance_id == gen_old.pool_instance_id and dec_old.pool_instance_id
+
+    # Admin deletes empty pool and creates a new same-named custom pool.
+    gen_store.delete_pool("recreated_pool")
+    gen_new = gen_store.create_pool(pool_id="recreated_pool", max_plugins=4)
+    assert gen_new.pool_instance_id != gen_old.pool_instance_id
+
+    stale_host = SharedPluginHost(
+        "manual_plug",
+        "plugins.manual_plug:Demo",
+        gen_toml,
+        pool_id="recreated_pool",
+        pool_instance_id=dec_old.pool_instance_id,
+        pool_manager=gen_mgr,
+    )
+    try:
+        import asyncio
+
+        with pytest.raises(PoolUnavailableError) as gen_exc:
+            asyncio.run(stale_host.start(startup_timeout=2.0))
+        assert gen_exc.value.unavailable_reason == "pool_generation_changed"
+    finally:
+        stale_host.transport.close()
 
 
 def test_unaliased_dotted_import_preserves_top_level_binding_for_global_mutation_scan(

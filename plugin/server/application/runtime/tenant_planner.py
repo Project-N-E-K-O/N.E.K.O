@@ -105,6 +105,7 @@ class PlacementDecision:
     locked: bool
     eligibility: EligibilityDecision
     active_demotion: dict[str, Any] | None = None
+    pool_instance_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -688,6 +689,7 @@ class TenantPlanner:
                     locked=override.lock_assignment,
                     eligibility=eligibility,
                     active_demotion=demotion_dict,
+                    pool_instance_id=target_pool.pool_instance_id,
                 )
 
         # Priority 3: Active version-bound watchdog demotion.
@@ -751,6 +753,7 @@ class TenantPlanner:
             locked=False,
             eligibility=eligibility,
             active_demotion=demotion_dict,
+            pool_instance_id=default_pool.pool_instance_id,
         )
 
 
@@ -760,25 +763,38 @@ def resolve_effective_plugin_config_sync(
 ) -> dict[str, Any] | None:
     """Resolve merged runtime config (manifest + user runtime overrides + active profile).
 
-    Retries once on transient ``OSError``; propagates read/parse failures so
-    callers fail closed to ``dedicated`` instead of silently ignoring a user's
-    runtime ``isolation = "dedicated"`` override.
+    Retries once on transient ``OSError`` while pinning any already-discovered
+    ``profiles.toml`` directory so a vanished state-dir registry cannot fall
+    back to an install-dir registry on retry; propagates read/parse failures so
+    callers fail closed to ``dedicated``.
     """
+    from plugin.server.infrastructure.config_profiles import ProfileRegistryVanishedError
     from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 
     resolved_path = Path(config_path).expanduser().resolve(strict=False)
     last_os_err: OSError | None = None
+    required_profiles_dir: Path | None = None
     for attempt in range(2):
         try:
+            extra_kwargs: dict[str, Any] = {}
+            if required_profiles_dir is not None:
+                extra_kwargs["required_profiles_dir"] = required_profiles_dir
             resolved = resolve_plugin_config_from_path(
                 plugin_id,
                 config_path=resolved_path,
                 include_effective_config=True,
                 validate_schema=False,
                 strict_profile_read=True,
+                **extra_kwargs,
             )
             effective = resolved.get("effective_config")
             return dict(effective) if isinstance(effective, Mapping) else None
+        except ProfileRegistryVanishedError as exc:
+            last_os_err = exc
+            required_profiles_dir = exc.registry_path.parent
+            if attempt == 0:
+                continue
+            raise
         except OSError as exc:
             last_os_err = exc
             if attempt == 0:

@@ -1269,21 +1269,22 @@ class _SharedWorkerRuntime:
                 # Best-effort transport close on failed load.
                 pass
             close_tenant_plugin_logging(plugin_id)
-            for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == plugin_id]:
-                self._reserved_package_keys.pop(pkg_key, None)
-            _evict_tenant_modules(
-                plugin_id,
-                entry_point=entry_point,
-                config_path=config_path,
-                skip_package_keys=frozenset(self._reserved_package_keys),
-            )
             if self._active_watcher_gens.get(plugin_id) == watcher_gen:
                 self._active_watcher_gens.pop(plugin_id, None)
             lingering = sorted(
                 set(self.multi_auditor.live_threads_for_plugin(plugin_id))
                 | set(lingering_exec_jobs)
             )
-            if unclean_provisional > 0 or lingering:
+            if unclean_provisional == 0 and not lingering:
+                for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == plugin_id]:
+                    self._reserved_package_keys.pop(pkg_key, None)
+                _evict_tenant_modules(
+                    plugin_id,
+                    entry_point=entry_point,
+                    config_path=config_path,
+                    skip_package_keys=frozenset(self._reserved_package_keys),
+                )
+            else:
                 self._completed_unload_results[plugin_id] = (
                     load_gen,
                     {
@@ -2291,9 +2292,14 @@ class _SharedWorkerRuntime:
                         try:
                             await asyncio.wait_for(fence_ev.wait(), timeout=fence_budget)
                         except TimeoutError:
-                            # An in-flight startup put() exceeded the fence budget; flag unload unclean
-                            # so the host recycles the tainted worker process.
-                            unclean_tasks_count += 1
+                            # Re-check non-blockingly in case the sender released the lock
+                            # right before the wake-up callback arrived on this loop.
+                            if tenant.startup_send_lock.acquire(blocking=False):
+                                tenant.startup_send_lock.release()
+                            else:
+                                # An in-flight startup put() exceeded the fence budget; flag unload
+                                # unclean so the host recycles the tainted worker process.
+                                unclean_tasks_count += 1
                 finally:
                     tenant.startup_send_waiter = None
 
@@ -2436,14 +2442,6 @@ class _SharedWorkerRuntime:
         except Exception:
             pass
         close_tenant_plugin_logging(tenant.plugin_id)
-        for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == tenant.plugin_id]:
-            self._reserved_package_keys.pop(pkg_key, None)
-        _evict_tenant_modules(
-            tenant.plugin_id,
-            entry_point=tenant.entry_point,
-            config_path=tenant.config_path,
-            skip_package_keys=frozenset(self._reserved_package_keys),
-        )
         if watcher_gen_fence is not None and self._active_watcher_gens.get(tenant.plugin_id) == watcher_gen_fence:
             self._active_watcher_gens.pop(tenant.plugin_id, None)
 
@@ -2463,6 +2461,20 @@ class _SharedWorkerRuntime:
                     timeout=0.0,
                 )
         lingering = sorted(set(lingering) | set(lingering_exec_jobs))
+        is_clean = len(lingering) == 0 and unclean_tasks_count == 0
+        # Only release reserved package prefixes and evict sys.modules once the
+        # departing tenant is confirmed to have no lingering work; if still unclean,
+        # keep the reservation until the host recycles this tainted worker so any
+        # colliding tenant falls back to a dedicated host instead of overlapping.
+        if is_clean:
+            for pkg_key in [k for k, owner in self._reserved_package_keys.items() if owner == tenant.plugin_id]:
+                self._reserved_package_keys.pop(pkg_key, None)
+            _evict_tenant_modules(
+                tenant.plugin_id,
+                entry_point=tenant.entry_point,
+                config_path=tenant.config_path,
+                skip_package_keys=frozenset(self._reserved_package_keys),
+            )
 
         unload_ms = round((time.perf_counter() - started) * 1000.0, 2)
         result = {
@@ -2471,7 +2483,7 @@ class _SharedWorkerRuntime:
             "pool_id": self.pool_id,
             "lingering_threads": lingering,
             "unclean_tasks_count": unclean_tasks_count,
-            "clean": len(lingering) == 0 and unclean_tasks_count == 0,
+            "clean": is_clean,
             "unload_ms": unload_ms,
         }
         tenant.cleanup_done = True

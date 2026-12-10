@@ -1540,7 +1540,7 @@ async def test_worker_cleanup_child_tasks_late_watcher_executor_jobs_and_blocked
         load_ok = await runtime._handle_load_plugin(
             {
                 "plugin_id": "ew_live",
-                "entry_point": "ew_mod:P",
+                "entry_point": "ew_live_mod:P",
                 "config_path": str(toml_path),
                 "downlink_endpoint": "inproc://dl",
                 "uplink_endpoint": "inproc://ul",
@@ -1631,14 +1631,14 @@ async def test_worker_cleanup_child_tasks_late_watcher_executor_jobs_and_blocked
         store = TenantPolicyStore(path=tmp_path / "put_fence_policy.json")
         mgr = SharedHostManager(policy_store=store)
         pool = mgr.get_or_create_pool(BUILTIN_SHARED_POOL_ID)
-        host_b = SharedPluginHost("ew_put", "ew_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
-        host_rm = SharedPluginHost("ew_rm", "ew_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
+        host_b = SharedPluginHost("ew_put", "ew_put_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
+        host_rm = SharedPluginHost("ew_rm", "ew_rm_mod:P", toml_path, pool_id=BUILTIN_SHARED_POOL_ID, pool_manager=mgr)
         try:
             await host_b.comm_manager.prepare_startup_wait()
             load_put = await runtime._handle_load_plugin(
                 {
                     "plugin_id": "ew_put",
-                    "entry_point": "ew_mod:P",
+                    "entry_point": "ew_put_mod:P",
                     "config_path": str(toml_path),
                     "downlink_endpoint": "inproc://dl",
                     "uplink_endpoint": "inproc://ul",
@@ -1833,7 +1833,7 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
     assert owner_ready.wait(timeout=2.0)
     try:
         pool_xl._owner_loop = owner_loop
-        # Hold the owner loop thread while queueing _start_on_owner and cancelling immediately.
+        # Control (pre-create cancel): hold owner loop before _start_on_owner creates the task.
         owner_loop.call_soon_threadsafe(_block_owner_briefly)
         assert await asyncio.to_thread(owner_hold.wait, 2.0)
 
@@ -1850,6 +1850,40 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         elapsed = time.monotonic() - t0
         # Must wake immediately (nowhere near the 2.0s fallback wait!).
         assert elapsed < 0.8
+
+        # Post-create / pre-first-step cancel: sync point confirms owner.create_task() returned
+        # before blocking the first step and cancelling caller.
+        created_sync = threading.Event()
+        post_create_release = threading.Event()
+        real_create_task = owner_loop.create_task
+        first_step_ran = False
+
+        def _intercept_create_task(coro, *args, **kwargs):
+            task = real_create_task(coro, *args, **kwargs)
+            created_sync.set()
+            post_create_release.wait(timeout=2.0)
+            return task
+
+        owner_loop.create_task = _intercept_create_task  # type: ignore[method-assign]
+        try:
+            async def _blocked_first_step() -> str:
+                nonlocal first_step_ran
+                first_step_ran = True
+                return "should_not_run"
+
+            t_xl2 = asyncio.create_task(pool_xl._run_on_owner_loop(_blocked_first_step))
+            assert await asyncio.to_thread(created_sync.wait, 2.0)
+            t_xl2.cancel()
+            await asyncio.sleep(0.02)
+            post_create_release.set()
+            t1 = time.monotonic()
+            with pytest.raises(asyncio.CancelledError):
+                await t_xl2
+            assert (time.monotonic() - t1) < 0.8
+            assert first_step_ran is False
+        finally:
+            post_create_release.set()
+            owner_loop.create_task = real_create_task  # type: ignore[method-assign]
     finally:
         owner_unblock.set()
         pool_xl._owner_loop = None
@@ -2459,15 +2493,21 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         await asyncio.wait_for(bg_done.wait(), timeout=2.0)
         assert observed_deadlines == [None]
 
-        # 17. Rejected UNLOAD_PLUGIN reply (success=False) routes through unclean-unload recovery
-        #     and recycles the tainted shared worker while a roommate is still alive!
+        # 17. Rejected UNLOAD_PLUGIN reply (success=False) routes through unclean-unload recovery,
+        #     recycles the tainted shared worker while a roommate is still alive, and synthesizes
+        #     worker_exited=True (preserving unload_error) when the old worker exits so freeze()
+        #     succeeds — or worker_exited=False when the old worker refuses to exit.
         store.create_pool(pool_id="rej_unload_pool", max_plugins=4)
         pool_ru = mgr.get_or_create_pool("rej_unload_pool")
         host_ru = SharedPluginHost("ru_off", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
         host_ru_rm = SharedPluginHost("ru_rm", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
         ru_recycled: list[bool] = []
+        ru_proc_alive = [True]
+        ru_proc = MagicMock()
+        ru_proc.is_alive.side_effect = lambda: ru_proc_alive[0]
+        type(ru_proc).exitcode = property(lambda self: None if ru_proc_alive[0] else 0)
         pool_ru._worker_gen = 7
-        pool_ru._process = MagicMock(is_alive=lambda: True, exitcode=None)
+        pool_ru._process = ru_proc
         pool_ru._control_transport = MagicMock()
         pool_ru._tenants["ru_off"] = host_ru
         pool_ru._tenants["ru_rm"] = host_ru_rm
@@ -2479,6 +2519,7 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         async def _stop_ru(*, timeout: float) -> bool:
             del timeout
             ru_recycled.append(True)
+            ru_proc_alive[0] = False
             pool_ru._process = None
             pool_ru._control_transport = None
             return True
@@ -2486,14 +2527,44 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         monkeypatch.setattr(pool_ru, "_send_control_request", _reject_unload)
         monkeypatch.setattr(pool_ru, "_stop_worker_locked", _stop_ru)
         try:
-            await pool_ru.unload_tenant(host_ru, timeout=1.0)
+            ru_res = await pool_ru.unload_tenant(host_ru, timeout=1.0)
             assert ru_recycled  # Worker recycled despite success=False having no lingering_threads field!
+            assert ru_res is not None
+            assert ru_res["success"] is True
+            assert ru_res["data"]["worker_exited"] is True
+            assert ru_res["data"]["unload_error"] == "cleanup boom"
+
+            # When old worker fails to exit after recycling, report unconfirmed unload (worker_exited=False).
+            host_ru2 = SharedPluginHost("ru_off2", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
+            host_ru2_rm = SharedPluginHost("ru_rm2", "x:Y", cfg_r, pool_id="rej_unload_pool", pool_manager=mgr)
+            stuck_proc = MagicMock(is_alive=lambda: True, exitcode=None)
+            pool_ru._worker_gen = 8
+            pool_ru._process = stuck_proc
+            pool_ru._control_transport = MagicMock()
+            pool_ru._tenants["ru_off2"] = host_ru2
+            pool_ru._tenants["ru_rm2"] = host_ru2_rm
+
+            async def _stop_ru_stuck(*, timeout: float) -> bool:
+                del timeout
+                return False
+
+            monkeypatch.setattr(pool_ru, "_stop_worker_locked", _stop_ru_stuck)
+            try:
+                ru_res2 = await pool_ru.unload_tenant(host_ru2, timeout=1.0)
+                assert ru_res2 is not None
+                assert ru_res2["success"] is False
+                assert ru_res2["data"]["unloaded"] is False
+                assert ru_res2["data"]["worker_exited"] is False
+            finally:
+                host_ru2.transport.close()
+                host_ru2_rm.transport.close()
         finally:
             host_ru.transport.close()
             host_ru_rm.transport.close()
 
         # 18. Entry-package collision (e.g. demo-plugin vs demo_plugin both using plugins.demo_plugin)
-        #     is rejected BEFORE import without evicting the active roommate's loaded package!
+        #     is rejected BEFORE import without evicting the active roommate's loaded package, and
+        #     an unclean tenant unload retains _reserved_package_keys until the tainted worker exits!
         import plugin.core.shared_worker as sw_mod
 
         imported_paths: list[str] = []
@@ -2533,10 +2604,170 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             assert len(wire_replies) == 1
             assert wire_replies[0]["success"] is False
             assert wire_replies[0]["error_code"] == "package_namespace_collision"
+
+            # Unclean unload (lingering thread present) keeps _reserved_package_keys intact!
+            unclean_tenant = _SharedPluginTenant(
+                plugin_id="demo-plugin",
+                service_name="plugin.demo_plugin",
+                entry_point="plugins.demo_plugin:Plugin",
+                config_path=cfg_r,
+                logger=MagicMock(),
+                ctx=MagicMock(),
+                instance=MagicMock(),
+                child_transport=MagicMock(),
+                res_sender=MagicMock(),
+                status_sender=MagicMock(),
+                message_sender=MagicMock(),
+                comm_sender=MagicMock(),
+                entry_map={},
+                entry_meta_map={},
+                events_by_type={},
+                ui_context_map={},
+                freezable_keys=[],
+                persist_mode="none",
+                executor=MagicMock(),
+                load_gen=1,
+            )
+            monkeypatch.setattr(
+                runtime4.multi_auditor,
+                "live_threads_for_plugin",
+                lambda pid: ["zombie-thread-1"] if pid == "demo-plugin" else [],
+            )
+            monkeypatch.setattr(sw_mod, "_LINGERING_THREAD_GRACE_SECONDS", 0.01)
+            unclean_res = await runtime4._cleanup_tenant_impl(
+                unclean_tenant,
+                run_shutdown_hook=False,
+                timeout=0.5,
+            )
+            assert unclean_res["clean"] is False
+            assert runtime4._reserved_package_keys.get("plugins.demo_plugin") == "demo-plugin"
+            assert "plugins.demo_plugin" in sys.modules
+            # Colliding tenant still gets rejected with package_namespace_collision!
+            coll_after = await runtime4._handle_load_plugin(coll_msg)
+            assert coll_after["success"] is False
+            assert coll_after.get("error_code") == "package_namespace_collision"
         finally:
             runtime4._reserved_package_keys.pop("plugins.demo_plugin", None)
             runtime4._reserved_package_keys.pop("plugin.plugins.demo_plugin", None)
             sys.modules.pop("plugins.demo_plugin", None)
+
+        # 19. In-flight policy sync is NOT duplicated by /overview refresh, and a late failure
+        #     after an already-acked same version never re-arms pending_policy_sync.
+        store.create_pool(pool_id="inflight_pol_pool", max_plugins=4)
+        pool_ip = mgr.get_or_create_pool("inflight_pol_pool")
+        pool_ip._process = MagicMock(is_alive=lambda: True, exitcode=None)
+        pool_ip._control_transport = MagicMock()
+        set_wd_calls: list[dict] = []
+        first_wd_entered = asyncio.Event()
+        first_wd_release = asyncio.Event()
+
+        async def _fake_ctrl_ip(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+            del timeout
+            if cmd_type == "SET_WATCHDOG_CONFIG":
+                set_wd_calls.append(dict(payload))
+                if len(set_wd_calls) == 1:
+                    first_wd_entered.set()
+                    await first_wd_release.wait()
+                    raise asyncio.TimeoutError("late timeout")
+                return {"success": True, "data": {"updated": True}}
+            return {"success": True, "data": {"event_loop_lag_ms_p95": 1.0, "tenants": {}}}
+
+        monkeypatch.setattr(pool_ip, "_send_control_request", _fake_ctrl_ip)
+        relaxed_pol = PoolPolicy(pool_id="inflight_pol_pool", watchdog_sensitivity="relaxed")
+        t_pol_push = asyncio.create_task(pool_ip.apply_policy_update(relaxed_pol))
+        await asyncio.wait_for(first_wd_entered.wait(), timeout=2.0)
+        # Telemetry refresh while first push is in-flight must NOT send a duplicate SET_WATCHDOG_CONFIG!
+        await pool_ip.refresh_telemetry(timeout=1.0)
+        assert len(set_wd_calls) == 1
+        # Simulate that version 1 was already confirmed by another path before the late timeout lands.
+        pool_ip._applied_policy_version = pool_ip._policy_sync_version
+        first_wd_release.set()
+        late_res = await asyncio.wait_for(t_pol_push, timeout=2.0)
+        assert late_res["applied"] is True
+        assert late_res["pending_sync"] is False
+        assert pool_ip._pending_policy_sync is False
+
+        # 20. Cancelled / timed-out admission while TenantPolicyStore._lock is held releases the
+        #     caller immediately without holding self._get_lock() or leaking self._tenants!
+        store.create_pool(pool_id="admit_lock_pool", max_plugins=4)
+        pool_al = mgr.get_or_create_pool("admit_lock_pool")
+        host_al = SharedPluginHost("al_plug", "x:Y", cfg_r, pool_id="admit_lock_pool", pool_manager=mgr)
+        lock_entered = threading.Event()
+        lock_release = threading.Event()
+
+        def _hold_policy_lock() -> None:
+            with store._lock:
+                lock_entered.set()
+                lock_release.wait(timeout=3.0)
+
+        holder = threading.Thread(target=_hold_policy_lock, daemon=True)
+        holder.start()
+        assert await asyncio.to_thread(lock_entered.wait, 2.0)
+        try:
+            t_admit = asyncio.create_task(
+                pool_al.load_tenant(host_al, {"plugin_id": "al_plug"}, timeout=0.08)
+            )
+            t_start = time.monotonic()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(t_admit, timeout=1.0)
+            assert (time.monotonic() - t_start) < 0.6
+            # Pool lifecycle lock must be immediately acquirable even while policy lock is still held!
+            await asyncio.wait_for(pool_al._get_lock().acquire(), timeout=0.5)
+            pool_al._get_lock().release()
+        finally:
+            lock_release.set()
+            await asyncio.to_thread(holder.join, 2.0)
+            # Wait briefly for background admit_task thread to notice abort & exit without inserting slot.
+            await asyncio.sleep(0.05)
+            assert "al_plug" not in pool_al._tenants
+            host_al.transport.close()
+
+        # 21. Startup send fence TimeoutError re-checks startup_send_lock non-blockingly so a
+        #     released lock does NOT falsely increment unclean_tasks_count.
+        fence_tenant = _SharedPluginTenant(
+            plugin_id="fence_ok_plug",
+            service_name="plugin.fence_ok_plug",
+            entry_point="x:Y",
+            config_path=cfg_r,
+            logger=MagicMock(),
+            ctx=MagicMock(),
+            instance=MagicMock(),
+            child_transport=MagicMock(),
+            res_sender=MagicMock(),
+            status_sender=MagicMock(),
+            message_sender=MagicMock(),
+            comm_sender=MagicMock(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="none",
+            executor=MagicMock(),
+            load_gen=1,
+        )
+        # Hold startup_send_lock so cleanup enters the wait_for branch, then release it without
+        # setting fence_ev so wait_for raises TimeoutError while the lock is actually free!
+        assert fence_tenant.startup_send_lock.acquire(blocking=False)
+        real_wait_for = asyncio.wait_for
+
+        async def _release_lock_and_timeout(aw, timeout=None):
+            fence_tenant.startup_send_lock.release()
+            aw.close()
+            raise TimeoutError("simulated late wakeup")
+
+        monkeypatch.setattr(sw_mod.asyncio, "wait_for", _release_lock_and_timeout)
+        monkeypatch.setattr(runtime4.multi_auditor, "live_threads_for_plugin", lambda pid: [])
+        try:
+            fence_res = await runtime4._cleanup_tenant_impl(
+                fence_tenant,
+                run_shutdown_hook=False,
+                timeout=0.5,
+            )
+            assert fence_res["unclean_tasks_count"] == 0
+            assert fence_res["clean"] is True
+        finally:
+            monkeypatch.setattr(sw_mod.asyncio, "wait_for", real_wait_for)
     finally:
         b_refresh_release.set()
         if b_refresh_tasks:

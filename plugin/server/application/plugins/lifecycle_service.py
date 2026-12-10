@@ -173,6 +173,7 @@ def create_plugin_host(
             entry_point,
             config_path,
             pool_id=placement.pool_id,
+            pool_instance_id=placement.pool_instance_id,
             plugin_version=placement.eligibility.plugin_version,
             install_channel=placement.eligibility.install_channel,
         )
