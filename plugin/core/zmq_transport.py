@@ -490,6 +490,7 @@ class HostTransport:
 
         self._closed = False
         self._sockets_closed = False
+        self._pending_closing = False
         self._pending_closed = False
         self._downlink_state_lock = threading.Lock()
         self._pending_close_future: concurrent.futures.Future[None] | None = None
@@ -708,35 +709,58 @@ class HostTransport:
                 or self._downlink_bulk
                 or (drain_task is not None and not drain_task.done())
             )
-            if not has_pending:
+            if not has_pending and not self._pending_closing:
                 self._pending_closed = True
                 if self._pending_close_future is not None and not self._pending_close_future.done():
                     self._pending_close_future.set_result(None)
+            elif self._pending_closing and (
+                self._pending_close_future is None or self._pending_close_future.done()
+            ):
+                self._pending_close_future = concurrent.futures.Future()
 
         def close_pending() -> None:
             with self._downlink_state_lock:
-                if self._pending_closed:
+                if self._pending_closed or self._pending_closing:
                     return
+                self._pending_closing = True
                 task = self._downlink_drain_task
                 items = list(self._downlink_priority) + list(self._downlink_bulk)
                 self._downlink_priority.clear()
                 self._downlink_bulk.clear()
-                self._pending_closed = True
                 pending_fut = self._pending_close_future
-            if task is not None and not task.done():
-                try:
-                    task.cancel()
-                except RuntimeError:
-                    pass
-            for item in items:
-                self._release_downlink(item)
-                if not item['future'].done():
+            completed = False
+            idx = 0
+            try:
+                if task is not None and not task.done():
                     try:
-                        item['future'].set_exception(RuntimeError("Downlink is closed"))
+                        task.cancel()
                     except RuntimeError:
                         pass
-            if pending_fut is not None and not pending_fut.done():
-                pending_fut.set_result(None)
+                for idx, item in enumerate(items):
+                    self._release_downlink(item)
+                    if not item['future'].done():
+                        try:
+                            item['future'].set_exception(RuntimeError("Downlink is closed"))
+                        except RuntimeError:
+                            pass
+                completed = True
+            finally:
+                with self._downlink_state_lock:
+                    self._pending_closing = False
+                    if completed:
+                        self._pending_closed = True
+                    else:
+                        for leftover in items[idx:]:
+                            if not leftover.get("released") or not leftover["future"].done():
+                                target_q = (
+                                    self._downlink_bulk
+                                    if leftover.get("bounded")
+                                    else self._downlink_priority
+                                )
+                                target_q.append(leftover)
+                    pending_fut = self._pending_close_future or pending_fut
+                if completed and pending_fut is not None and not pending_fut.done():
+                    pending_fut.set_result(None)
 
         owner = self._downlink_owner_loop
         try:

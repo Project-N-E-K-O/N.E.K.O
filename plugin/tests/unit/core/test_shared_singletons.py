@@ -8223,6 +8223,71 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     finally:
         tr_cred.close()
 
+    # 10e (ii) CodeRabbit follow-up (4879639422): pausing inside _release_downlink during
+    # close_pending() must keep _pending_closed/_resources_closed False even if a second thread
+    # calls close() concurrently while queues are already cleared.
+    tr_pause = HostTransport()
+    pause_g_bytes = zmq_tr_mod._downlink_global_bytes
+    pause_g_items = zmq_tr_mod._downlink_global_items
+    pause_entered = threading.Event()
+    pause_release = threading.Event()
+    orig_pause_release = tr_pause._release_downlink
+
+    def _paused_release(item: Any) -> None:
+        pause_entered.set()
+        assert pause_release.wait(timeout=5.0)
+        orig_pause_release(item)
+
+    pause_loop = asyncio.new_event_loop()
+    try:
+        pause_fut = pause_loop.create_future()
+        pause_frame = b"y" * 64
+        pause_item = {
+            "frame": pause_frame,
+            "future": pause_fut,
+            "bounded": True,
+            "observation": False,
+            "released": False,
+            "sending": False,
+        }
+        with zmq_tr_mod._downlink_credit_lock:
+            tr_pause._downlink_bytes += len(pause_frame)
+            tr_pause._downlink_items += 1
+            zmq_tr_mod._downlink_global_bytes += len(pause_frame)
+            zmq_tr_mod._downlink_global_items += 1
+        tr_pause._downlink_bulk.append(pause_item)
+        with monkeypatch.context() as mp:
+            mp.setattr(tr_pause, "_release_downlink", _paused_release)
+            t_close1 = threading.Thread(target=tr_pause.close, daemon=True)
+            t_close1.start()
+            assert await asyncio.to_thread(pause_entered.wait, 2.0) is True
+            # Queues are already popped, yet credit release & future settlement have NOT finished:
+            # a concurrent close() must NOT observe or flip _pending_closed/_resources_closed True!
+            assert tr_pause._pending_closing is True
+            assert tr_pause._pending_closed is False
+            assert tr_pause._resources_closed is False
+            await asyncio.to_thread(tr_pause.close)
+            assert tr_pause._sockets_closed is True
+            assert tr_pause._pending_closed is False
+            assert tr_pause._resources_closed is False
+            assert not pause_fut.done()
+            # Release _release_downlink and confirm completion flips _pending_closed & frees credits.
+            pause_release.set()
+            await asyncio.to_thread(t_close1.join, 2.0)
+            assert not t_close1.is_alive()
+            assert tr_pause._pending_closing is False
+            assert tr_pause._pending_closed is True
+            assert tr_pause._resources_closed is True
+            assert pause_fut.done()
+            with pytest.raises(RuntimeError, match="Downlink is closed"):
+                pause_fut.result()
+            assert zmq_tr_mod._downlink_global_bytes == pause_g_bytes
+            assert zmq_tr_mod._downlink_global_items == pause_g_items
+    finally:
+        pause_release.set()
+        tr_pause.close()
+        pause_loop.close()
+
     # 10f. Review 6288684884 (4879564132): when a dead worker's roommates are detached in
     #      _ensure_worker_started_locked() and closing the old _control_transport fails,
     #      _finalize_worker_crash_handoff() is STILL scheduled before raising RuntimeError.
