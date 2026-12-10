@@ -89,16 +89,14 @@ function onSelect(id: string) {
 </script>
 
 <style scoped>
-.installed-head { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; }
+/* In a narrow window the buttons wrap onto a second line instead of squeezing the search away. */
+.installed-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--nk-s-3); min-width: 0; }
 /* A quiet select: no frame at rest, only when pointed at or open. */
 .installed-head__filter { width: 168px; flex: none; }
 .installed-head__filter :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
 .installed-head__filter :deep(.el-select__wrapper:hover),
 .installed-head__filter :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
 .installed-head__filter-lead { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
-.installed-head__search { width: 240px; }
+.installed-head__search { flex: 0 1 240px; min-width: 150px; }
 .installed-head__search-icon { font-size: 16px; color: var(--nk-ink-3); }
-@media (max-width: 900px) {
-  .installed-head__search { width: 180px; }
-}
 </style>

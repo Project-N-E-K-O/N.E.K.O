@@ -136,7 +136,7 @@ onMounted(async () => {
 
 <style scoped>
 .market-head { display: flex; align-items: center; gap: var(--nk-s-3); min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
-.market-head__search { width: 220px; }
+.market-head__search { flex: 0 1 220px; min-width: 150px; }
 .market-head__search-icon { font-size: 16px; color: var(--nk-ink-3); }
 /* A quiet select, like the Installed tab's filter. */
 .market-head__channel { width: 150px; flex: none; }

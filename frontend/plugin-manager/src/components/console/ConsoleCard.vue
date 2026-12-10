@@ -55,8 +55,9 @@ const LATIN = /[A-Za-z]/
 
 .console-card__name {
   margin: 0; max-width: calc(100% - 56px); min-width: 0; color: var(--nk-ink);
+  /* A long name wraps instead of being cut: the name is what tells the cards apart. */
   font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); line-height: 1.4;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .console-card__name--latin { letter-spacing: calc(var(--nk-ls, 1) * .05em); }
 .console-card__open { all: unset; cursor: pointer; color: inherit; font: inherit; letter-spacing: inherit; }

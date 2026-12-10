@@ -60,10 +60,11 @@ async function stubMarketPluginCatalog(page: Page) {
   )
 }
 
+/** The card opens the plugin's drawer; its sections are tabs at the top of it. */
 async function openMarketComments(page: Page) {
-  const card = page.locator('.market-plugin-card').filter({ hasText: plugin.name })
-  await card.getByTestId('plugin-details-button').click()
-  const dialog = page.getByRole('dialog', { name: '插件详情' })
+  const card = page.locator('.market-tile').filter({ hasText: plugin.name })
+  await card.locator('[data-card-open]').click()
+  const dialog = page.locator('.el-drawer.market-plugin-drawer')
   await dialog.getByRole('tab', { name: '评论', exact: true }).click()
   return dialog
 }
@@ -235,7 +236,7 @@ appearanceTest(
     }
 
     await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
-    const card = page.locator('.market-plugin-card').filter({ hasText: issue.plugin_name })
+    const card = page.locator('.market-tile').filter({ hasText: issue.plugin_name })
     const badge = card.getByTestId('market-awaiting-reply')
     await expect(badge).toHaveText('待回复 1')
     const dialog = await openMarketComments(page)
@@ -251,7 +252,7 @@ appearanceTest(
     expect(submittedComments[0]).toEqual(submittedComments[1])
     expect(submittedComments[0]?.reply_to_id).toBe(181)
 
-    await dialog.getByRole('tab', { name: '问题反馈' }).click()
+    await dialog.getByRole('tab', { name: '反馈', exact: true }).click()
     await dialog.getByRole('button', { name: /Cannot load the plugin/ }).click()
     await dialog.getByRole('textbox').fill('Issue reply from the desktop')
     await dialog.getByRole('button', { name: '发送', exact: true }).click()
