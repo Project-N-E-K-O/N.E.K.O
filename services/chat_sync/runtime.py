@@ -877,12 +877,16 @@ class DesktopChatSyncRuntime:
                     operation = await asyncio.to_thread(self.profiles.store.next_operation, domain)
                     initial = await asyncio.to_thread(self.profiles.store.status, domain) if operation and operation["base_revision"] == 0 else None
                     initial_upload_only = bool(initial and initial["base_revision"] == initial["head_revision"] == 0)
-                    if not initial_upload_only:
-                        await self._require_automatic_character(binding["character_uid"])
-                    if operation is not None:
+                    inactive_retry = False
+                    if not initial_upload_only and await self._current_character_uid() != binding["character_uid"]:
+                        # A failed selector PUT can outlive the first profile receipt. Retry at normal poll cadence.
+                        inactive_retry = bool(await asyncio.to_thread(self.profiles.store.pending_default_version, binding["binding_id"]))
+                        if not inactive_retry:
+                            continue
+                    if operation is not None and not inactive_retry:
                         epoch = await asyncio.to_thread(self.writer.epoch)
                         await self._hint_check(binding, presence, epoch, "profile", wake=False)
-                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only)
+                    await self.profiles.step(binding["character_uid"], presence=presence, initial_upload_only=initial_upload_only or inactive_retry)
                 except (AutomaticRoleInactive, ValueError, OSError, sqlite3.Error):
                     # Approved pending bytes and both conflict versions survive.
                     continue
@@ -1522,7 +1526,8 @@ class DesktopChatSyncRuntime:
                 # A tap either precedes this snapshot or observes the activated grant and queues normally.
                 from utils.character_memory import character_config_mutation_lock
                 async with character_config_mutation_lock:
-                    binding = await activate(await read_version(character_uid))
+                    # Recovery rotates a previous grant. Only an outstanding edit may seed its replacement.
+                    binding = await activate(await read_version(character_uid, pending_only=prepared["generation"] != 1))
             else:
                 binding = await activate()
             await self._recover_originals()

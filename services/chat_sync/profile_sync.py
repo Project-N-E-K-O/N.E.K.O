@@ -408,12 +408,14 @@ class DesktopProfileAdapter:
                 return export_profile(name, raw)
         raise ValueError("chat_sync_character_not_found")
 
-    async def saved_default_version(self, uid):
+    async def saved_default_version(self, uid, *, pending_only=False):
         """Read only the explicit choice, even when the rest of the local card cannot be exported."""
         from utils.config_manager import get_reserved
         characters = await self.config.aload_characters()
         for raw in characters.get("猫娘", {}).values():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
+                if pending_only and not get_reserved(raw, "default_prompt_version_pending"):
+                    return None
                 version = get_reserved(raw, "default_prompt_version")
                 return version if version in ("v1", "v2") else None
         return None
@@ -817,8 +819,9 @@ class DesktopProfileSync:
                 # Recheck under the profile lock; this never observes/approves a newer draft.
                 state = await asyncio.to_thread(self.store.status, domain)
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"]) if state else None
-                if (not state or state["base_revision"] != 0 or state["head_revision"] != 0
-                        or not operation or operation["base_revision"] != 0):
+                selector_only = not (state and state["base_revision"] == state["head_revision"] == 0
+                                     and operation and operation["base_revision"] == 0)
+                if selector_only and not await asyncio.to_thread(self.store.pending_default_version, binding["binding_id"]):
                     return state
             authenticated = await self.runtime._session() if presence is None else None
             presence = presence or authenticated[1]
@@ -837,6 +840,8 @@ class DesktopProfileSync:
                     automatic_only=not manual and not initial_upload_only)
                 # An initial approved upload can carry its queued choice after the user switches roles.
                 await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit, upload_only=initial_upload_only)
+                if initial_upload_only and selector_only:
+                    return state  # No profile read, draft publication, or profile success receipt.
                 if not initial_upload_only:
                     state = await self.local(uid)
                 path = f"/prototype/chat-sync/characters/{uid}/profile"

@@ -155,8 +155,10 @@ class ChatSyncScheduler:
         if code not in {"invalid_character_profile", "character_profile_unsupported_value"}:
             raise ValueError("invalid_character_profile")
         with closing(self._connect()) as conn, conn:
-            conn.execute("UPDATE scheduler_tasks SET retry_at=0,failures=0,blocked_generation=NULL,"
-                         "blocked_session=NULL,last_error=? WHERE domain=? AND channel='profile'", (code, domain))
+            # Outbox hints reset due_at. Keep a retry fence even when the same draft fails repeatedly.
+            conn.execute("UPDATE scheduler_tasks SET retry_at=?,failures=0,blocked_generation=NULL,"
+                         "blocked_session=NULL,last_error=? WHERE domain=? AND channel='profile'",
+                         (self.clock() + RETRY_BASE_MS, code, domain))
 
     def record_long_term_capture_error(self, domain, generation, code):
         """Expose fixed local publication diagnostics without gating transport."""

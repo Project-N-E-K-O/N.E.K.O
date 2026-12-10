@@ -97,6 +97,9 @@ def _build_persona_selection_payload(character_payload: dict) -> dict:
     prompt_version = _resolve_character_prompt_version(character_payload)
     has_custom_prompt = _has_custom_system_prompt(character_payload)
     if not isinstance(override, dict):
+        # Hand-written cards keep their authored prompt until v2 is explicitly applied.
+        if has_custom_prompt and get_reserved(character_payload, "default_prompt_version") != "v2":
+            prompt_version = "v1"
         return {
             "mode": "default",
             "preset_id": "",

@@ -2685,8 +2685,12 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
 
             authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
             card["背景"] = "Clara runs an antique bookshop."
+            card.setdefault("_reserved", {}).pop("default_prompt_version", None)
             card.setdefault("_reserved", {})["system_prompt"] = authored
             config_manager.save_characters(chars)
+            initial = _parse_json_response(await router_module.get_character_persona_prompt_version(name))["selection"]
+            assert initial["prompt_version"] == "v1"
+            assert _resolve_effective_character_prompt(card) == authored
             for version in ("v2", "v1"):
                 selected = await router_module.update_character_persona_prompt_version(name, _DummyRequest({"prompt_version": version}))
                 assert selected["selection"]["prompt_version"] == version

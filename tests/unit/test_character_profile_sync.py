@@ -1965,6 +1965,10 @@ async def test_invalid_local_profile_keeps_subsequent_version_polls_eligible(tmp
             status = runtime.scheduler.channel_status(domain)["profile"]
             assert status["lastError"] in {"invalid_character_profile", "character_profile_unsupported_value"}
             assert status["lastSuccessAt"] == before
+            for _ in range(5):
+                runtime.scheduler.request_check(domain, "profile")
+                assert not runtime.scheduler.ready(domain, "profile", runtime.state.binding(UID)["generation"], "session")
+            runtime.test_clock[0] += 120_000
         del config.data["猫娘"]["Synthetic"]["背景"]
         await runtime.profiles.step(UID, manual=True)
         assert runtime.scheduler.channel_status(domain)["profile"]["lastError"] is None
@@ -2010,5 +2014,59 @@ async def test_recovered_writer_sends_local_choice_before_a_stale_cloud_read(tmp
         service.versions[path] = "v2"
         await runtime.profiles.step(UID, manual=True)
         assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v2"
+    finally:
+        await runtime.close()
+
+@pytest.mark.asyncio
+async def test_recovery_does_not_upload_an_acknowledged_version(tmp_path, config):
+    from services.chat_sync.recovery import stage_authority
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        service.versions[path] = "v1"
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v1"
+        stage_authority(runtime)
+        service.versions[path] = "v2"
+        await runtime.enable(UID, "Synthetic")
+        binding = runtime.state.binding(UID)
+        assert runtime.profiles.store.pending_default_version(binding["binding_id"]) is None
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v2"
+        assert service.versions[path] == "v2"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_inactive_role_finishes_only_the_selector_after_first_upload(tmp_path, config):
+    from tests.unit.test_chat_sync_runtime import select_runtime_current
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    calls = []
+    unavailable = True
+    async def request(req):
+        calls.append((req.method, req.url.path))
+        if unavailable and req.url.path == path:
+            return httpx.Response(503)
+        return await service.request(req)
+    try:
+        local = await runtime.profiles.local(UID)
+        await runtime.profiles.approve(UID, local["local_hash"], 0)
+        select_runtime_current(runtime, "b"*32)
+        await runtime.http.aclose()
+        runtime.http = httpx.AsyncClient(transport=httpx.MockTransport(request))
+        presence = await runtime.session_presence_provider()
+        await runtime._automatic_profiles(runtime.state.bindings(), presence)
+        assert service.head["revision"] == 1
+        config.data["猫娘"]["Synthetic"]["背景"] = "A later unpublished postcard."
+        calls.clear()
+        unavailable = False
+        runtime.test_clock[0] += 180_000
+        await runtime._automatic_profiles(runtime.state.bindings(), presence)
+        assert service.versions[path] == "v1"
+        assert [(m, p) for m,p in calls if p.endswith(("/profile", "/default-prompt-version"))] == [("PUT", path)]
+        assert service.head["revision"] == 1
     finally:
         await runtime.close()
