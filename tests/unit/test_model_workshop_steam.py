@@ -249,11 +249,12 @@ def test_live2d_parent_references_stay_inside_item(installed, shared_ref):
         steam.resolve_install(config, ITEM, 12, folder)
 
 
-def test_live2d_checks_the_texture_requested_by_pixi(installed):
+@pytest.mark.parametrize("reference", ["textures/%2E%2E/../face.png", "textures//../face.png", "textures//%2e%2e/face.png"])
+def test_live2d_checks_the_texture_requested_by_pixi(installed, reference):
     folder = installed("live2d")
     entry = folder / "测试 model/Avatar.model3.json"
     model = json.loads(entry.read_bytes())
-    model["FileReferences"]["Textures"] = ["textures/%2E%2E/../face.png"]
+    model["FileReferences"]["Textures"] = [reference]
     entry.write_text(json.dumps(model))
     config = SimpleNamespace(workshop_dir=folder.parent)
     assert steam.resolve_install(config, ITEM, 12, folder)[0].entry == entry.relative_to(folder).as_posix()

@@ -14,13 +14,30 @@ from urllib.parse import unquote
 from utils.frontend_utils import _is_strictly_within, _is_within
 
 
-def workshop_relative_ref(ref: str) -> str:
-    """Collapse URL dot segments while retaining the URL spelling of actual filenames."""
-    parts = []
-    for part in ref.replace('\\', '/').split('/'):
-        decoded = unquote(part)
-        parts.append(decoded if decoded in ('.', '..') else part)
-    return posixpath.normpath('/'.join(parts))
+def _collapse_url_dots(parts: list[str], *, encoded: bool) -> list[str]:
+    result = []
+    for part in parts:
+        dot = part.lower().replace('%2e', '.') if encoded else part
+        if dot == '.':
+            continue
+        if dot == '..' and result and result[-1] != '..':
+            result.pop()
+        else:
+            result.append('..' if dot == '..' else part)
+    return result
+
+
+def workshop_relative_ref(ref: str, *, pixi: bool = False) -> str:
+    """Resolve URL segments before the static mount collapses redundant slashes."""
+    path = ref.replace('\\', '/')
+    parts = path.split('/')
+    if pixi:
+        # Moc and texture paths pass through PIXI's legacy resolver before the browser.
+        parts = _collapse_url_dots(parts, encoded=False)
+    parts = _collapse_url_dots(parts, encoded=True)
+    # An empty segment counts as a directory for '..', but not on the filesystem.
+    relative = '/'.join(part for part in parts if part)
+    return posixpath.normpath(('/' if path.startswith('/') else '') + relative)
 
 
 def workshop_ref_is_file(ref: str, config_dir: str, item_root: str) -> bool:

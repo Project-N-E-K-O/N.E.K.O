@@ -20,6 +20,8 @@ from graphlib import CycleError, TopologicalSorter
 from tempfile import TemporaryFile
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
+from utils.live2d_model_refs import workshop_relative_ref
+
 from .bundle import BundleError, BundleLimits, CompatibilityWarning, inspect_bundle, _key
 
 
@@ -160,9 +162,7 @@ class _Resources:
         _require(not (manager and ref.startswith("static/")), reference, "external_model_reference")
         if url_spelling:
             _require("?" not in ref and "#" not in ref, reference, "external_model_reference")
-            if "%2e" in ref.lower():
-                # PIXI resolves literal parents first. Only the surviving encoded dots reach the browser.
-                ref = re.sub("%2e", ".", posixpath.normpath(ref), flags=re.IGNORECASE)
+            ref = workshop_relative_ref(ref, pixi=True)
         try:
             encoded_base = quote(base, safe="/")
             if url_spelling:

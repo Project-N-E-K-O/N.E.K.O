@@ -487,12 +487,20 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
         (entry.parent / ref).write_text('{}')
     (item / 'Shared/smile%20wide.exp3.json').write_text('{}')
     (item / 'Shared/smile wide.exp3.json').write_text('{}')
+    (entry.parent / 'motions').mkdir()
+    for name in ['wave hi', 'wave%20hi']:
+        (entry.parent / 'motions' / (name + '.motion3.json')).write_text('{}')
+    local_motion = 'motions/wave%20hi.motion3.json'
     motion_record = {'File': saved_motion, 'FadeInTime': 0.8}
+    local_record = {'File': local_motion, 'FadeInTime': 0.2}
+    alternate_record = {'File': '../Shared/spare//../../idle.motion3.json', 'FadeInTime': 0.5}
+    motion_records = [motion_record, local_record, alternate_record]
     smile_record = {'File': saved_smile, 'Name': 'sad_original', 'FadeInTime': 0.4}
+    smile_records = [smile_record, {'File': '../Shared/smile%2520wide.exp3.json', 'Name': 'sad_quick', 'FadeInTime': 0.1}]
     entry.write_text(json.dumps({
-        'FileReferences': {'Motions': {'sad': [motion_record]}, 'Expressions': [smile_record]},
-        'EmotionMapping': {'motions': {'sad': [saved_motion]}, 'expressions': {
-            'sad': [saved_smile], '常驻': [smile, '../Shared/smile%20wide.exp3.json'],
+        'FileReferences': {'Motions': {'sad': motion_records}, 'Expressions': smile_records},
+        'EmotionMapping': {'motions': {'sad': [r['File'] for r in motion_records]}, 'expressions': {
+            'sad': [r['File'] for r in smile_records], '常驻': [smile, '../Shared/smile%20wide.exp3.json'],
         }},
     }))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
@@ -508,22 +516,31 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
             page.locator('.singleselect-item[data-info*="Selected%2520.model3.json"]').first.click()
             group = page.locator('.emotion-motion-select[data-emotion="happy"]')
             group.locator('.multiselect-header').click(timeout=6000)
-            assert page.locator('.emotion-motion-select[data-emotion="sad"] input:checked').count() == 1
+            sad_motions = page.locator('.emotion-motion-select[data-emotion="sad"] input:checked')
+            assert sorted(sad_motions.evaluate_all("(inputs) => inputs.map(i => i.getAttribute('aria-label'))")) == ['idle', 'wave hi']
             selected = page.locator('.emotion-expression-select[data-emotion="sad"] input:checked')
             assert selected.count() == 1 and selected.get_attribute('aria-label') == 'smile%2520wide'
             group.locator(f'input[value="{motion}"]').check(timeout=6000)
+            group.get_by_role('checkbox', name='wave%20hi', exact=True).check()
             with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
                 page.locator('#save-btn').click()
             assert saved.value.ok and saved.value.json()['success'], saved.value.text()
             model = json.loads(entry.read_text())
             mapping = model['EmotionMapping']
-            assert mapping['motions']['happy'] == [motion]
-            assert mapping['motions']['sad'] == [saved_motion]
-            assert mapping['expressions']['sad'] == [saved_smile]
+            assert sorted(mapping['motions']['happy']) == [motion, 'motions/wave%2520hi.motion3.json']
+            assert mapping['motions']['sad'] == [r['File'] for r in motion_records]
+            assert mapping['expressions']['sad'] == [r['File'] for r in smile_records]
             assert mapping['expressions']['常驻'] == [smile, '../Shared/smile%20wide.exp3.json']
-            assert model['FileReferences']['Motions']['sad'] == [motion_record]
-            assert smile_record in model['FileReferences']['Expressions']
+            assert model['FileReferences']['Motions']['sad'] == motion_records
+            assert [r for r in model['FileReferences']['Expressions'] if r['Name'].startswith('sad_')] == smile_records
             assert (item / 'Other.model3.json').read_text() == '{}'
+            sad = page.locator('.emotion-motion-select[data-emotion="sad"]')
+            sad.locator('.multiselect-header').click()
+            sad.get_by_role('checkbox', name='idle', exact=True).uncheck()
+            with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as cleared:
+                page.locator('#save-btn').click()
+            assert cleared.value.ok and cleared.value.json()['success']
+            assert json.loads(entry.read_text())['FileReferences']['Motions']['sad'] == [local_record]
         finally:
             browser.close()
 
@@ -543,10 +560,11 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     texture = model['FileReferences']['Textures'][0]
     texture_dir, filename = texture.rsplit('/', 1)
     model['FileReferences']['Textures'] = [f'{texture_dir}/%2E%2E/../{filename}']
-    (item / 'Shared').mkdir()
-    shared_expression = '../Shared/happy.exp3.json'
-    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/happy.exp3.json')
-    declared_expression = '%2e%2e/Shared/happy.exp3.json'
+    (item / 'Shared/expressions').mkdir(parents=True)
+    shared_expression = '../Shared/expressions/happy.exp3.json'
+    shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', (item / entry).parent / shared_expression)
+    # The emotion manager fetches its URL directly, without PIXI's preliminary dot resolution.
+    declared_expression = 'unused/%2e%2e/../Shared/expressions//../happy.exp3.json'
     model['EmotionMapping']['expressions']['happy'] = [declared_expression]
     shared_motion = '../Shared/wave.motion3.json'
     shutil.copyfile((item / entry).parent / 'motions/mtn_02.motion3.json', item / 'Shared/wave.motion3.json')
@@ -570,7 +588,7 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
         browser = pw.chromium.launch(channel='chromium')
         try:
             page = browser.new_page(viewport={'width': 800, 'height': 600})
-            texture_url = url + '/workshop/200/' + quote(str(Path(entry).parent / texture))
+            texture_url = url + '/workshop/200/' + quote((Path(entry).parent / texture).as_posix())
             with page.expect_response(lambda r: r.url == texture_url and r.ok):
                 page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)

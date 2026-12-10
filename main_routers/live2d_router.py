@@ -945,11 +945,6 @@ def get_emotion_mapping(model_name: str, entry: str | None = None):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
-def _normalize_posix_model_ref(file_path: str) -> str:
-    """Normalize a relative Live2D model asset path to POSIX forward slashes."""
-    return str(pathlib.PurePosixPath(file_path.replace("\\", "/")))
-
-
 def _has_nonempty_mapping_files(value: object) -> bool:
     """Return True when an emotion mapping group contains at least one file entry."""
     if isinstance(value, str):
@@ -974,6 +969,11 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
     """
     Update the emotion mapping config of the specified Live2D model.
     """
+    def normalize_file_ref(file_path: str) -> str:
+        path = file_path.replace("\\", "/")
+        # Steam files contain URL references. Removing an empty segment can change the target of '..'.
+        return path if entry is not None else str(pathlib.PurePosixPath(path))
+
     try:
         data = await request.json()
         
@@ -1038,7 +1038,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                             continue
                         raw_file = item.get('File')
                         if isinstance(raw_file, str) and raw_file.strip():
-                            norm_file = _normalize_posix_model_ref(raw_file)
+                            norm_file = normalize_file_ref(raw_file)
                             existing_by_file.setdefault(norm_file, deque()).append(item)
 
                 files_iter = [files] if isinstance(files, str) else (files or [])
@@ -1046,7 +1046,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                 for file_path in files_iter:
                     if not isinstance(file_path, str):
                         continue
-                    normalized = _normalize_posix_model_ref(file_path)
+                    normalized = normalize_file_ref(file_path)
                     bucket = existing_by_file.get(normalized)
                     if bucket:
                         reused = deepcopy(bucket.popleft())
@@ -1107,7 +1107,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                         continue
                     files_iter = [files] if isinstance(files, str) else (files if isinstance(files, list) else [])
                     counts = Counter(
-                        _normalize_posix_model_ref(file_path)
+                        normalize_file_ref(file_path)
                         for file_path in files_iter
                         if isinstance(file_path, str) and file_path.strip()
                     )
@@ -1134,7 +1134,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = _normalize_posix_model_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = normalize_file_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
                 if not norm_file:
                     continue
                 matching_prev = [
@@ -1183,7 +1183,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = _normalize_posix_model_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = normalize_file_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
 
                 matched_group = assigned_prev_group.get(idx)
                 if matched_group is None:
@@ -1216,7 +1216,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                 for file_path in files_iter:
                     if not isinstance(file_path, str):
                         continue
-                    normalized = _normalize_posix_model_ref(file_path)
+                    normalized = normalize_file_ref(file_path)
                     bucket = existing_by_group_file.get((emotion, normalized))
                     if bucket:
                         reused = deepcopy(bucket.popleft())

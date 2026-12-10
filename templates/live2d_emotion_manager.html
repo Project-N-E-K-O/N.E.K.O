@@ -999,6 +999,7 @@
             saveBtn.disabled = true;
             resetBtn.disabled = true;
             document.querySelectorAll('.custom-multiselect').forEach(ms => {
+                ms.restoredEmotionFiles = [];
                 const optionsContainer = ms.querySelector('.multiselect-options');
                 if (optionsContainer) {
                     optionsContainer.innerHTML = '';
@@ -1362,31 +1363,54 @@
         function restoreEmotionFiles(control, files, legacyFiles, workshopModelUrl) {
             if (!control) return;
             const options = new Map();
-            const shared = new Map();
+            control.restoredEmotionFiles = [];
             for (const input of control.querySelectorAll('input')) {
                 input.checked = false;
-                options.set(input.value, input);
-                if (workshopModelUrl && input.value.startsWith('../')) {
-                    shared.set(new URL(input.value, workshopModelUrl).href, input);
+                // Scanned names are filesystem paths; shared declarations already use URL spelling.
+                if (workshopModelUrl && !input.value.startsWith('../')) {
+                    input.value = input.value.split('/').map(encodeURIComponent).join('/');
                 }
+                const key = workshopModelUrl ? workshopResourceKey(input.value, workshopModelUrl) : input.value;
+                if (key !== null) options.set(key, input);
             }
-            for (const file of [...normalizePreservedFileList(files), ...normalizePreservedFileList(legacyFiles)]) {
-                let input = options.get(file);
-                if (!input && shared.size) {
-                    // The shared-file list collapses URL dot segments. Keep filename escapes intact.
-                    try {
-                        input = shared.get(new URL(file, workshopModelUrl).href);
-                    } catch {
-                        continue;
-                    }
-                }
+            const stored = normalizePreservedFileList(files);
+            const modernFiles = new Set(stored);
+            const legacy = normalizePreservedFileList(legacyFiles).filter(file => !modernFiles.has(file));
+            for (const file of [...stored, ...legacy]) {
+                const key = workshopModelUrl ? workshopResourceKey(file, workshopModelUrl) : file;
+                const input = options.get(key);
                 if (input) {
                     input.checked = true;
-                    // Saving the author's spelling also preserves per-file Cubism metadata.
-                    input.value = file;
+                    // One checkbox may represent several ordered Cubism records with different fade times.
+                    control.restoredEmotionFiles.push({ input, file });
                 }
             }
             updateMultiselectHeader(control);
+        }
+
+        function workshopResourceKey(file, base) {
+            try {
+                const url = new URL(file, base);
+                if (url.origin !== base.origin || url.search || url.hash) return null;
+                // A lone percent is a literal filename character at the static mount.
+                const path = decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+                return path.replace(/\/{2,}/g, '/');
+            } catch {
+                return null;
+            }
+        }
+
+        function selectedEmotionFiles(control) {
+            const added = new Set(control.querySelectorAll('input:checked'));
+            const files = [];
+            for (const { input, file } of control.restoredEmotionFiles) {
+                if (input.checked) {
+                    files.push(file);
+                    added.delete(input);
+                }
+            }
+            for (const input of added) files.push(input.value);
+            return files;
         }
 
         // 加载情感映射配置
@@ -1459,12 +1483,12 @@
                 const expressionMS = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"]`);
 
                 if (motionMS) {
-                    const selected = Array.from(motionMS.querySelectorAll('input:checked')).map(cb => cb.value);
+                    const selected = selectedEmotionFiles(motionMS);
                     if (selected.length > 0) uiMotions[emotion] = selected;
                 }
 
                 if (expressionMS) {
-                    const selected = Array.from(expressionMS.querySelectorAll('input:checked')).map(cb => cb.value);
+                    const selected = selectedEmotionFiles(expressionMS);
                     if (selected.length > 0) uiExpressions[emotion] = selected;
                 }
             });
