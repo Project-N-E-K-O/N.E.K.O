@@ -78,9 +78,14 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // pack stays eager), and to 972_000 after #4664 (~966.8 KB measured, +3.0 KB
   // from 5 new @element-plus/icons-vue icons in PluginList.vue landing in the
   // single shared icons module while all 30 dual-mode card motifs remain
-  // lazy-loaded off the initial route), while RemoteUnlockCard, ChannelsTab,
+  // lazy-loaded off the initial route), and to 985_000 with the floating
+  // scrollbars (~979.0 KB measured, +13.1 KB over main at 965.9 KB after
+  // #4734: the floating scrollbar section of static/neko-ui.js, sliced at
+  // build time into virtual:neko-floatbar.js and loaded as its own ~13.0 KB
+  // chunk right after mount, so the entry above only grows by the import
+  // itself), while RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.
-  expect(scriptBytes).toBeLessThan(972_000)
+  expect(scriptBytes).toBeLessThan(985_000)
   expect(stylesheetBytes).toBeLessThan(130_000)
 })

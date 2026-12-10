@@ -984,8 +984,8 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: var(--nk-s-1) var(--nk-s-2) var(--nk-s-4) 0;
+  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽并进右内边距，字段位置不变，滑块浮在这条留白里 */
+  padding: var(--nk-s-1) calc(var(--nk-s-2) + 10px) var(--nk-s-4) 0;
   container-type: inline-size;
   container-name: config-fields;
 }
@@ -1230,6 +1230,8 @@ onBeforeUnmount(() => {
 }
 .page-scroll .config-content {
   overflow: visible;
+  /* 不滚就没有原来那条槽（槽只在滚动容器上留）：右内边距照旧 */
+  padding-right: var(--nk-s-2);
 }
 .page-scroll .config-nav {
   max-height: 200px;

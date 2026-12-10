@@ -121,13 +121,14 @@
 
 **滚动条出现、消失时，整个版面横向跳一下**
 - 现象：喵能力控制台重做预览稿（2026-12，还没进产品）里，同一页里一个页签的内容超过一屏、另一个不到一屏，来回切换时，页标题、页签条、右上角的控件一起横着跳。居中的内容每次跳半个滚动条宽（预览稿上量到 7.5 像素），贴右的跳一整个（15 像素）。一级导航之间长页和短页来回切也一样。这是切换时很重的一个晕动来源，可之前几轮逐帧检查、截图对比都没发现（原因见下面「检查上的坑」）。
-- 为什么错：浏览器自带的滚动条占版面的宽度，出现和消失都会改变可用宽度，整个版面跟着重排。样式库现在的 `.nk-scrollbar` 只是给自带的滚动条换了样子（细圆头），仍然占 10 像素宽。总纲 3.6 只管了「进场时不许闪滚动条」（`.nk-scroll-settle`），没管内容长短变了以后滚动条出没带来的跳动。
+- 为什么错：浏览器自带的滚动条占版面的宽度，出现和消失都会改变可用宽度，整个版面跟着重排。当时样式库的 `.nk-scrollbar` 只是给自带的滚动条换了样子（细圆头），仍然占 10 像素宽（这个类已经删了）。总纲 3.6 只管了「进场时不许闪滚动条」（`.nk-scroll-settle`），没管内容长短变了以后滚动条出没带来的跳动。
 - 正确做法：
-  - 首选把自带的滚动条藏掉（`scrollbar-width: none`，滚轮、键盘、触摸板照常能滚），换成自己画的、浮在内容上面的一条细圆头：不占版面宽度，颜色跟主题走，平时很淡，在滚、悬停、拖动时变清楚，内容放得下就不显示。样式库里还没有这个零件，要做成样式库里的共用零件，不在页面里各写各的。
-  - 共用零件做出来之前，凡是内容长短会变的滚动容器（切页签、切一级导航、筛选、展开收起），至少写 `scrollbar-gutter: stable`，把滚动条的位置一直留着；整页滚动的写在 `html` 上。
-  - 检查上的坑：Playwright 启动无头 Chromium 时默认带 `--hide-scrollbars`，滚动条既不画也不占宽度，所以逐帧采样、截图对比都量不到这个跳动；之前几轮检查全部通过，就是这个原因。量这类问题要让浏览器把滚动条显示出来：启动时去掉这个参数（JS 写 `ignoreDefaultArgs: ['--hide-scrollbars']`，Python 写 `ignore_default_args=["--hide-scrollbars"]`，`tests/frontend/test_neko_ui_components.py` 里有现成的写法）。然后比切换前后几个地标（外壳、页标题、页签条、贴右的控件）的左右边位置，以及视口内容宽度（`document.documentElement.clientWidth`，或真正在滚的容器的 `clientWidth`）。断言写法见 `anti-flat-layout.md` 第三节第 10 条。
+  - 用样式库的浮动滚动条（`static/css/neko-ui.css`「浮动滚动条」一段、`static/neko-ui.js` 同名一节）：加载了样式库的页面自动生效，自带的滚动条藏掉（滚轮、键盘、触摸板照常能滚），换成浮在内容上面的一条细圆头，不占版面宽度，颜色跟主题走，平时很淡，在滚、悬停、拖动时变清楚，内容放得下就不显示。喵能力控制台构建时从同一份代码切出来用。
+  - 页面不再写自己的滚动条样式：`::-webkit-scrollbar`、`scrollbar-color`、`scrollbar-width`（`none` 除外）、`scrollbar-gutter` 都不写，`design-lint`（PR CI 里跑）会报错，控制台那边由 `nekoUiExtract.test.ts` 扫。`design-lint` 的例外名单（`SCROLLBAR_EXCEPTIONS`）按文件记了处数，在登记过的文件里新写一处也会超出处数报错；但同一份文件里删一处旧的、同时加一处新的，处数不变，它查不出来，评审时要看改动本身，不能拿「design-lint 过了」当没加的证据。以前「零件出来之前先写 `scrollbar-gutter: stable`」的做法作废：在浮动滚动条范围里它什么也不留，还会被拦。原来靠槽留出的那条边如果是内容需要的留白，改成右内边距。
+  - 某一块不要滚动条，写 `scrollbar-width: none`，浮动滑块也不画；非留自带滚动条不可的（下拉 `select`、桌面壳的紧凑聊天窗 `chat.html`）标 `data-nk-scrollbar="native"`。
+  - 检查上的坑：Playwright 启动无头 Chromium 时默认带 `--hide-scrollbars`，滚动条既不画也不占宽度，所以逐帧采样、截图对比都量不到这个跳动；之前几轮检查全部通过，就是这个原因。量这类问题要让浏览器把滚动条显示出来：启动时去掉这个参数（JS 写 `ignoreDefaultArgs: ['--hide-scrollbars']`，Python 写 `ignore_default_args=["--hide-scrollbars"]`，`tests/frontend/test_neko_ui_float_scrollbar.py` 里有现成的写法，控制台的在 `frontend/plugin-manager/src/e2e/plugin-detail-layout.e2e.ts`「浮动滚动条」那一组）。然后比切换前后几个地标（外壳、页标题、页签条、贴右的控件）的左右边位置，以及视口内容宽度（`document.documentElement.clientWidth`，或真正在滚的容器的 `clientWidth`）。断言写法见 `anti-flat-layout.md` 第三节第 10 条。
 
-  这一条总纲里还没有，等项目负责人定了补进总纲（滚动容器统一用浮动滚动条）；在那之前照这里做。
+  总纲里「滚动容器统一用浮动滚动条」这一条，另有一个只改总纲的 PR 等项目负责人定；定之前照这里做。
 
 ## 字和文案
 

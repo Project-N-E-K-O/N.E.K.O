@@ -375,7 +375,8 @@ function rewriteReadmeUrls(html: string): string {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽改成右内边距，内容位置不变，滑块浮在这条留白里 */
+  padding-right: 10px;
 }
 :global(.market-plugin-detail-dialog .el-dialog__footer) { flex: none; }
 .market-plugin-detail__hero { display: flex; align-items: flex-start; gap: var(--nk-s-4); }

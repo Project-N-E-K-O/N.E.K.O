@@ -67,6 +67,17 @@
 :root .el-message--error .el-message__icon { color: var(--nk-danger); }
 :root .el-message--info .el-message__icon { color: var(--nk-primary-ink); }
 
+/* 3. Element Plus 自己画的滚动条（el-scrollbar：下拉、菜单、表格里那条；样式库的浮动滚动条不画它们）
+   和浮动滚动条一个样子：平时是「字的第二档」26%，鼠标移上去是「鼠标移上去」的颜色（--nk-hover-ink）。
+   写在全局：它长在 el-select / el-dropdown / el-table 里面，不会单独按组件自动加载；
+   变量写在 .el-scrollbar 上，不写在 :root 上：Element Plus 在 .el-scrollbar 自己身上声明了这几个变量的默认值 */
+:root .el-scrollbar {
+  --el-scrollbar-bg-color: var(--nk-ink-2);
+  --el-scrollbar-opacity: .26;
+  --el-scrollbar-hover-bg-color: var(--nk-hover-ink, var(--nk-primary));
+  --el-scrollbar-hover-opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root .el-button,
   :root .el-button.is-just-lit,
