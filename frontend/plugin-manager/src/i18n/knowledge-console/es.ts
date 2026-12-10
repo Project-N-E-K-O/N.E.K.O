@@ -1,7 +1,7 @@
 import type { KnowledgeConsoleMessages } from './en-US'
 
 const messages: KnowledgeConsoleMessages = {
-  status: 'Lo que puede consultar al charlar: {count} entrada en uso | Lo que puede consultar al charlar: {count} entradas en uso',
+  status: 'Puede consultar {count} entrada | Puede consultar {count} entradas',
   head: {
     market: 'Buscar en el mercado',
     marketHint: 'Abre en el navegador la página de conocimiento del mercado',

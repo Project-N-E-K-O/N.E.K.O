@@ -1,7 +1,7 @@
 import type { KnowledgeConsoleMessages } from './en-US'
 
 const messages: KnowledgeConsoleMessages = {
-  status: 'Что она может посмотреть во время разговора, включено записей: {count}',
+  status: 'Доступно ей записей: {count}',
   head: {
     market: 'Найти в маркете',
     marketHint: 'Откроет страницу знаний маркета в браузере',

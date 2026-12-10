@@ -81,7 +81,7 @@ function reasonMessage(reason: unknown): string {
 /* Why it stopped is read in full. */
 .knowledge-jobs__stopped :deep(.list-row__sub) { white-space: normal; }
 .knowledge-jobs :deep(.el-button + .el-button) { margin-left: 0; }
-@media (max-width: 720px) {
+@media (max-width: 960px) {
   .knowledge-jobs :deep(.list-row) { grid-template-columns: minmax(0, 1fr) auto; gap: 6px var(--nk-s-4); }
   .knowledge-jobs :deep(.list-row__meta) { grid-column: 1; grid-row: 2; }
   .knowledge-jobs :deep(.list-row__trail) { grid-column: 2; grid-row: 1 / span 2; flex-wrap: wrap; }

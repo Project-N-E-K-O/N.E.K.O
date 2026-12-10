@@ -902,7 +902,7 @@ describe('KnowledgeManager under the console’s head', () => {
       { ...pack(true, 'a'), entries: 40, disabled_entries: 4 }, { ...pack(true, 'b'), entries: 8 }, { ...pack(false, 'c'), entries: 100 },
     ] })
     await mount()
-    expect(knowledgeStatusLine.value).toBe('What she can look up while chatting: 44 entries in use')
+    expect(knowledgeStatusLine.value).toBe('She has 44 entries to look up')
     api.status.mockResolvedValue(readyStatus(false))
     await refresh()
     expect(knowledgeStatusLine.value).toBe('')

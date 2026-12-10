@@ -84,7 +84,7 @@ function countOf(pack: KnowledgePack): string {
 .pack-row__count { font-variant-numeric: tabular-nums; }
 .pack-row__switch { position: relative; z-index: 1; }
 /* No room for both: how many entries goes under the name. */
-@media (max-width: 720px) {
+@media (max-width: 960px) {
   .pack-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--nk-s-4); }
   .pack-row :deep(.list-row__meta) { grid-column: 1; grid-row: 2; white-space: normal; }
   .pack-row :deep(.list-row__trail) { grid-column: 2; grid-row: 1 / span 2; }

@@ -1,7 +1,7 @@
 import type { KnowledgeConsoleMessages } from './en-US'
 
 const messages: KnowledgeConsoleMessages = {
-  status: '会話中に調べられる資料。使用中の項目は {count} 件',
+  status: '会話中に調べられる項目：{count} 件',
   head: {
     market: 'マーケットで探す',
     marketHint: 'マーケットのナレッジページをブラウザで開きます',

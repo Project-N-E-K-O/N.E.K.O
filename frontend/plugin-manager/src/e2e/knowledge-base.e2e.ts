@@ -95,7 +95,7 @@ appearanceTest('its tabs have addresses, and the old address opens the first of 
   await page.goto(`${PREVIEW_ORIGIN}/ui/knowledge?v=7`)
   await expect(currentTab(page)).toHaveText('Overview')
   await expect(panel(page, 'overview')).toContainText('Look things up while chatting')
-  await expect(page.getByTestId('console-status')).toHaveText('What she can look up while chatting: 12 entries in use')
+  await expect(page.getByTestId('console-status')).toHaveText('She has 12 entries to look up')
   await expect(page.getByTestId('knowledge-index')).toHaveText('Vectors 36 / 48, 75%')
 
   await tabLink(page, 'entries').click()

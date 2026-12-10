@@ -209,12 +209,14 @@ function entryPreview(row: KnowledgeEntry): string {
 .pack-option__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pack-option__id { flex-shrink: 0; color: var(--nk-ink-3); font-family: var(--nk-font-mono); font-size: var(--nk-fs-xs); letter-spacing: 0; }
 
-@media (max-width: 720px) {
-  .knowledge-entries__search { flex: 1 1 100%; }
-  .knowledge-entries__pack { flex: 1 1 160px; width: auto; }
+@media (max-width: 960px) {
   .knowledge-entries__list :deep(.list-row) { grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--nk-s-4); }
   .knowledge-entries__list :deep(.list-row__meta) { grid-column: 1; grid-row: 2; }
   .knowledge-entries__list :deep(.list-row__trail) { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (max-width: 720px) {
+  .knowledge-entries__search { flex: 1 1 100%; }
+  .knowledge-entries__pack { flex: 1 1 160px; width: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .knowledge-entries__list { transition: none; } }
 </style>

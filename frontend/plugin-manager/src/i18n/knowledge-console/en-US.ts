@@ -4,7 +4,7 @@
  * (components/knowledge/words.ts). One module per language, all of one shape.
  */
 const messages = {
-  status: 'What she can look up while chatting: {count} entry in use | What she can look up while chatting: {count} entries in use',
+  status: 'She has {count} entry to look up | She has {count} entries to look up',
   head: {
     market: 'Find in the market',
     marketHint: 'Opens the market’s knowledge page in a browser',

@@ -441,7 +441,7 @@ async function exportPack() {
 .pack-drawer { position: relative; }
 .pack-drawer__section { background: none; }
 .pack-drawer__section > :deep(.knowledge-row:first-child) { padding-top: 0; }
-.pack-drawer__material { width: 190px; }
+.pack-drawer__material { width: 220px; }
 .pack-drawer__index { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-4); margin-top: 8px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
 .pack-drawer__warn { color: var(--nk-warn); }
 
