@@ -581,9 +581,10 @@ def test_a_modal_dialog_that_scrolls_itself_keeps_the_thumb_on_top(spage: Page) 
 
 
 HIDDEN_ON_PURPOSE = """
-<style>.tabs { scrollbar-width: none; }</style>
-<div data-nk-scrollbar="float" style="position:fixed;left:20px;top:20px;display:flex;gap:30px">
+<style>@import url("data:text/css,.imported%7Bscrollbar-width:none%7D"); .tabs { scrollbar-width: none; }</style>
+<div data-nk-scrollbar="float" style="position:fixed;left:20px;top:20px;display:flex;flex-wrap:wrap;gap:30px;width:700px">
   <div id="tabs" class="tabs" style="width:200px;height:120px;overflow:auto"><div id="tabs-content" style="height:600px"></div></div>
+  <div id="imported" class="imported" style="width:200px;height:120px;overflow:auto"><div style="height:600px"></div></div>
   <div id="inline" style="width:200px;height:120px;overflow:auto;scrollbar-width:none"><div style="height:600px"></div></div>
   <div id="plain" style="width:200px;height:120px;overflow:auto"><div style="height:600px"></div></div>
 </div>
@@ -594,16 +595,17 @@ HIDDEN_ON_PURPOSE = """
 def test_scrollers_the_page_hides_on_purpose_get_no_thumb_and_stay_clickable(spage: Page) -> None:
     # A tab strip or a list that hints "more" with a fade: the page wrote scrollbar-width: none
     # itself and wants no scrollbar at all. The thumb must not appear there, and the strip along
-    # its edge keeps taking clicks.
+    # its edge keeps taking clicks. The rule may sit in a stylesheet pulled in with @import
+    # (index.css imports base.css and others).
     _install(spage, HIDDEN_ON_PURPOSE)
     spage.evaluate("window.__hits = 0; document.getElementById('tabs-content').addEventListener('click', () => { window.__hits += 1; })")
     shown = {}
-    for name in ["tabs", "inline", "plain"]:
+    for name in ["tabs", "imported", "inline", "plain"]:
         box = spage.locator(f"#{name}").bounding_box()
         spage.mouse.move(box["x"] + 60, box["y"] + 60)
         spage.wait_for_timeout(FADE_MS)
         shown[name] = spage.evaluate("() => { const b = document.querySelector('.nk-floatbar--y'); return !!b && b.classList.contains('is-on'); }")
-    assert shown == {"tabs": False, "inline": False, "plain": True}
+    assert shown == {"tabs": False, "imported": False, "inline": False, "plain": True}
     tabs = spage.locator("#tabs").bounding_box()
     spage.mouse.click(tabs["x"] + tabs["width"] - 5, tabs["y"] + 20)
     assert spage.evaluate("window.__hits") == 1

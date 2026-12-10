@@ -76,7 +76,6 @@ watch(() => props.current, () => { void nextTick(() => placeInk(reducedMotion())
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
   box-shadow: inset 0 -1px 0 var(--nk-line);
 }
-.console-tabs::-webkit-scrollbar { display: none; }
 .console-tabs__tab {
   position: relative; flex: none; display: inline-flex; align-items: center; height: 48px; padding: 0 16px;
   color: var(--nk-ink-2); text-decoration: none; white-space: nowrap; border-radius: var(--nk-r-row) var(--nk-r-row) 0 0;
