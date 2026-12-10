@@ -1,6 +1,12 @@
-/* ===== 猫娘社区「页内嵌入拟态窗」样式 =====
-   宿主桌面保持可交互：backdrop 只承载窗口、不拦截整屏点击；
-   窗口 / iframe / 关闭按钮显式 pointer-events:auto（见 static/social-embed.js）。 */
+/* =====================================================================
+   猫娘社区「页内嵌入拟态窗」样式 — 晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   - 宿主桌面保持可交互：backdrop 只承载窗口、不拦截整屏点击（pointer-events: none）；
+     窗口 / iframe / 关闭按钮 / 缩放把手显式 pointer-events: auto（见 static/social-embed.js）。
+   - 窗口外壳采用纸面底（--nk-surface-solid）+ 描边（--nk-line-strong）+ .nk-surface-enter，
+     标题栏采用 .nk-glass--sky 晴空/夜空玻璃 + 四芒星与 .nk-winbtn--close 关闭钮。
+   - 零硬编码彩色、零 [data-theme="dark"] 覆写，字号七档、字重 <= 500。
+   ===================================================================== */
 
 .neko-social-embed-backdrop {
   position: fixed;
@@ -8,12 +14,6 @@
   z-index: 2000000;
   background: transparent;
   pointer-events: none;
-  animation: neko-social-embed-fade 0.18s ease;
-}
-
-@keyframes neko-social-embed-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 .neko-social-embed-window {
@@ -24,31 +24,32 @@
   height: min(800px, 88vh);
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  box-sizing: border-box;
+  border-radius: var(--nk-r-card);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
   overflow: hidden;
-  background: #0e1118;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
   pointer-events: auto;
-  animation: neko-social-embed-pop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
   will-change: left, top, width, height;
 }
 
-@keyframes neko-social-embed-pop {
-  from { transform: translateY(10px) scale(0.98); opacity: 0; }
-  to { transform: none; opacity: 1; }
-}
-
 .neko-social-embed-titlebar {
+  position: relative;
   flex: 0 0 auto;
-  height: 44px;
+  height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 0 16px;
-  background: linear-gradient(180deg, #1a1f2e, #141823);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  gap: 12px;
+  padding: 0 12px 0 18px;
+  background: var(--nk-glass-sky);
+  border-bottom: 1px solid var(--nk-line);
+  color: var(--nk-ink);
   -webkit-user-select: none;
-  user-select: none;
+          user-select: none;
   cursor: grab;
   touch-action: none;
 }
@@ -60,60 +61,81 @@
 .neko-social-embed-window.is-resizing,
 .neko-social-embed-window.is-resizing .neko-social-embed-titlebar {
   -webkit-user-select: none;
-  user-select: none;
+          user-select: none;
 }
 
 .neko-social-embed-title {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #eaeefb;
-  letter-spacing: 0.02em;
+  gap: 10px;
+  min-width: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-page-title-track);
 }
 
 .neko-social-embed-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #ff9ecf, #b06bff);
-  box-shadow: 0 0 8px rgba(176, 107, 255, 0.7);
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--nk-star);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim));
 }
 
-.neko-social-embed-close {
+:root .neko-social-embed-close {
+  flex: none;
   width: 30px;
   height: 30px;
-  border: none;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cfd6e4;
-  font-size: 15px;
-  line-height: 1;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-2);
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: background 0.15s, color 0.15s;
+  padding: 0;
+  margin: 0;
   pointer-events: auto;
-  cursor: pointer;
+  transition: background-color var(--nk-t-base) ease, color var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.neko-social-embed-close:hover {
-  background: rgba(255, 90, 120, 0.85);
-  color: #fff;
+:root .neko-social-embed-close svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  pointer-events: none;
+}
+
+:root .neko-social-embed-close:hover {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root .neko-social-embed-close:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+:root .neko-social-embed-close:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 .neko-social-embed-iframe {
   flex: 1 1 auto;
   width: 100%;
-  border: none;
-  background: #fff;
+  border: 0;
+  background: var(--nk-surface-solid);
   pointer-events: auto;
 }
 
 .neko-social-embed-resize-handle {
   position: absolute;
-  z-index: 2;
+  z-index: 6;
   pointer-events: auto;
   touch-action: none;
 }

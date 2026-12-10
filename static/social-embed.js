@@ -10,9 +10,8 @@
 
   var BACKDROP_ID = 'neko-social-embed-backdrop';
 
-  function close() {
+  function close(immediate) {
     var el = document.getElementById(BACKDROP_ID);
-    if (el && el.parentNode) el.parentNode.removeChild(el);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('pointermove', onDragMove, true);
     document.removeEventListener('pointerup', onDragEnd, true);
@@ -33,6 +32,17 @@
     restoreResizeHitTesting();
     dragState = null;
     resizeState = null;
+    if (!el) return;
+    el.removeAttribute('id');
+    var win = el.querySelector('.neko-social-embed-window');
+    var removeEl = function () {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    };
+    if (!immediate && win && window.NekoUI && typeof window.NekoUI.playLeave === 'function') {
+      window.NekoUI.playLeave(win, removeEl);
+    } else {
+      removeEl();
+    }
   }
 
   var dragState = null;
@@ -279,32 +289,37 @@
       console.warn('[social-embed] blocked non-http(s) url:', parsed.protocol);
       return false;
     }
-    close(); // 已开则先关，避免叠加多个
+    close(true); // 已开则先关，避免叠加多个
 
     var backdrop = document.createElement('div');
     backdrop.id = BACKDROP_ID;
     backdrop.className = 'neko-social-embed-backdrop';
 
     var win = document.createElement('div');
-    win.className = 'neko-social-embed-window';
+    win.className = 'neko-social-embed-window nk nk-shell-enter nk-surface-enter';
+    win.setAttribute('role', 'dialog');
+    win.setAttribute('aria-label', (window.t && window.t('buttons.social')) || 'nekoverse');
 
     var bar = document.createElement('div');
-    bar.className = 'neko-social-embed-titlebar';
+    bar.className = 'neko-social-embed-titlebar nk-titlebar nk-glass--sky nk-streak-enter';
     bar.addEventListener('pointerdown', function (e) { startDrag(e, win, bar); });
 
     var title = document.createElement('div');
     title.className = 'neko-social-embed-title';
     var dot = document.createElement('span');
-    dot.className = 'neko-social-embed-dot';
+    dot.className = 'neko-social-embed-dot nk-star--idle';
+    dot.setAttribute('aria-hidden', 'true');
     title.appendChild(dot);
-    title.appendChild(document.createTextNode((window.t && window.t('buttons.social')) || 'nekoverse'));
+    var titleText = document.createElement('span');
+    titleText.textContent = (window.t && window.t('buttons.social')) || 'nekoverse';
+    title.appendChild(titleText);
 
     var closeBtn = document.createElement('button');
-    closeBtn.className = 'neko-social-embed-close';
+    closeBtn.className = 'neko-social-embed-close nk-winbtn nk-winbtn--close';
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', (window.t && window.t('common.close')) || 'Close');
-    closeBtn.textContent = '✕'; // ✕
-    closeBtn.addEventListener('click', close);
+    closeBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    closeBtn.addEventListener('click', function () { close(false); });
 
     bar.appendChild(title);
     bar.appendChild(closeBtn);
