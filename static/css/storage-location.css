@@ -109,7 +109,9 @@ body.storage-location-modal-open {
   color: var(--sl-ink);
   box-shadow: var(--sl-shadow-2);
   pointer-events: auto;
-  overflow: visible;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* 弹窗直接子元素关闭钮 */
@@ -369,6 +371,15 @@ body.storage-location-modal-open {
   letter-spacing: 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.storage-location-path-item--inline .storage-location-path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-overflow: ellipsis;
 }
 
 .storage-location-input-row {

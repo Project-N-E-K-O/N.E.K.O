@@ -396,3 +396,53 @@ def test_legacy_hosts_without_neko_ui_render_storage_location_cleanly(page: Page
     assert storage_legacy["bg"] != "rgba(0, 0, 0, 0)"
     assert storage_legacy["btnH"] >= 36
     assert storage_legacy["btnRadius"] == "999px"
+
+
+@pytest.mark.frontend
+def test_storage_location_long_path_and_short_viewport_stay_scrollable(page: Page) -> None:
+    """Long current roots stay single-line truncated and overflowing modal content stays scrollable."""
+    deep_root = "C:\\" + "\\".join(f"deeply_nested_segment_{i:02d}" for i in range(18)) + "\\N.E.K.O"
+    mocks = {
+        "/api/system/status": {"ok": True, "ready": False, "status": "migration_required", "storage": {"selection_required": True}},
+        "/api/storage/location/bootstrap": {
+            "ok": True,
+            "selection_required": True,
+            "blocking_reason": "selection_required",
+            "current_root": deep_root,
+            "recommended_root": "D:\\NekoData\\N.E.K.O",
+        },
+    }
+    _mount_host(page, theme="light", api_mocks=mocks)
+    page.set_viewport_size({"width": 900, "height": 420})
+    page.add_script_tag(url="http://neko.test/static/app/app-storage-location.js")
+    page.wait_for_selector("#storage-location-overlay:not([hidden]) .storage-location-intro-card", timeout=5000)
+    page.locator(".storage-location-intro-actions .nk-btn--secondary").click()
+    page.wait_for_selector(".storage-location-selection-panel:visible", timeout=5000)
+
+    metrics = page.evaluate(
+        """() => {
+            const modal = document.querySelector('.storage-location-modal');
+            const inlinePath = document.querySelector('.storage-location-path-item--inline .storage-location-path');
+            const mcs = getComputedStyle(modal);
+            const pcs = getComputedStyle(inlinePath);
+            modal.scrollTop = modal.scrollHeight;
+            const actions = document.querySelector('.storage-location-actions');
+            const aRect = actions.getBoundingClientRect();
+            return {
+                modalOverflowY: mcs.overflowY,
+                modalOverflowX: mcs.overflowX,
+                inlineWhiteSpace: pcs.whiteSpace,
+                inlineTextOverflow: pcs.textOverflow,
+                inlineHeight: Math.round(inlinePath.getBoundingClientRect().height),
+                inlineTitle: inlinePath.title,
+                actionsReachable: aRect.bottom <= window.innerHeight + 1,
+            };
+        }"""
+    )
+    assert metrics["modalOverflowY"] == "auto", metrics
+    assert metrics["modalOverflowX"] == "hidden", metrics
+    assert metrics["inlineWhiteSpace"] == "nowrap", metrics
+    assert metrics["inlineTextOverflow"] == "ellipsis", metrics
+    assert metrics["inlineHeight"] <= 44, metrics
+    assert metrics["inlineTitle"] == deep_root, metrics
+    assert metrics["actionsReachable"] is True, metrics
