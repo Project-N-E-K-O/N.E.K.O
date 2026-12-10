@@ -291,18 +291,25 @@ class RuntimeSchedulerService:
                 },
             )
         async with self._get_pool_lock(norm_pool_id):
-            pending_drains = self._pending_pool_drains.get(norm_pool_id)
-            if norm_pool_id in self._draining_pools or pending_drains:
+            pending_drains = set(self._pending_pool_drains.get(norm_pool_id) or ())
+            live_pool = self.shared_manager.get_pool(norm_pool_id)
+            live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+            live_orphan_members: list[str] = []
+            if live_members:
+                existing_policy = await asyncio.to_thread(self.policy_store.get_pool, norm_pool_id)
+                if existing_policy is None:
+                    live_orphan_members = list(live_members)
+            if norm_pool_id in self._draining_pools or pending_drains or live_orphan_members:
                 raise ServerDomainError(
                     code="POOL_DRAIN_PENDING",
                     message=(
-                        f"Pool '{norm_pool_id}' still has pending tenant migrations from a prior delete; "
-                        "retry delete_pool before recreating it"
+                        f"Pool '{norm_pool_id}' still has pending tenant migrations or live members "
+                        "from a prior delete; drain it before recreating"
                     ),
                     status_code=409,
                     details={
                         "pool_id": norm_pool_id,
-                        "pending_plugins": sorted(pending_drains or ()),
+                        "pending_plugins": sorted(pending_drains | set(live_orphan_members)),
                     },
                 )
             try:

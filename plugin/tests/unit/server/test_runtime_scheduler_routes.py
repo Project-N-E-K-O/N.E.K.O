@@ -636,6 +636,27 @@ async def test_concurrent_create_pool_blocked_during_delete_drain_and_allowed_af
     recreated = await svc.create_pool(pool_id="custom_drain", max_plugins=4)
     assert recreated["success"] is True
 
+    # delete_pool(apply_now=False) leaving live members in the deleted pool MUST also block
+    # same-name create_pool until those live members drain, then allow recreation.
+    live_members = ["plug_still_running"]
+    fake_live_pool = MagicMock()
+    fake_live_pool.member_plugin_ids.side_effect = lambda: list(live_members)
+    shared_mgr.get_pool.side_effect = lambda pid: fake_live_pool if pid == "custom_drain" and live_members else None
+
+    del_deferred = await svc.delete_pool("custom_drain", apply_now=False)
+    assert del_deferred["success"] is True
+    assert del_deferred["pending_drain"] is True
+    assert del_deferred["remaining_plugins"] == ["plug_still_running"]
+
+    with pytest.raises(ServerDomainError) as exc_info4:
+        await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert exc_info4.value.code == "POOL_DRAIN_PENDING"
+    assert exc_info4.value.status_code == 409
+
+    live_members.clear()
+    recreated_after_drain = await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert recreated_after_drain["success"] is True
+
 
 def test_bus_subscription_separates_host_table_lock_from_downlink_sender_lookup(
     monkeypatch: pytest.MonkeyPatch,
