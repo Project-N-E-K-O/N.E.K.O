@@ -19,10 +19,11 @@ function pack(id: string, name: string, extra: Record<string, unknown> = {}) {
   }
 }
 
-async function knowledgeFixture(page: Page) {
+async function knowledgeFixture(page: Page, morePacks = 0) {
   const packs = [
     pack('imp.appliances', 'Appliance manuals'),
     pack('mkt.plants', 'House plants', { origin: 'market', sources_managed: false, enabled: false }),
+    ...Array.from({ length: morePacks }, (_, index) => pack(`imp.more-${index}`, `Pack ${index}`)),
   ]
   const entries = Array.from({ length: 45 }, (_, index) => ({
     pack_id: 'imp.appliances', title: `Entry ${index + 1}`, terms: { alias: ['other name'], recognition: [] }, tags: [], summary: '',
@@ -109,7 +110,8 @@ appearanceTest('its tabs have addresses, and the old address opens the first of 
 })
 
 appearanceTest('one tab gives way to another under a head that stays: never empty, only the new one moves, back to the top', async ({ page }) => {
-  await knowledgeFixture(page)
+  // Both tabs longer than the window: the next one would otherwise stay scrolled where the last one was.
+  await knowledgeFixture(page, 30)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(`${PREVIEW_ORIGIN}/ui/knowledge?tab=entries`)
   await expect(panel(page, 'entries').locator('[data-entry]')).toHaveCount(20)

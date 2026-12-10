@@ -39,7 +39,8 @@ vi.mock('@/api/knowledge', async (importOriginal) => ({
 }))
 
 import { CONSOLE_PLACE } from '@/components/layout/consoleNav'
-import { knowledgeHead } from '@/components/knowledge/knowledgeView'
+import { knowledgeHead, knowledgeView } from '@/components/knowledge/knowledgeView'
+import { knowledgeStatusLine } from '@/components/layout/knowledgeStatus'
 import KnowledgeManager from './KnowledgeManager.vue'
 
 const NativeMutationObserver = globalThis.MutationObserver
@@ -895,6 +896,74 @@ describe('KnowledgeManager overview', () => {
   })
 })
 
+describe('KnowledgeManager under the console’s head', () => {
+  it('says in the head how many entries are in use, and nothing while there are none or it is off', async () => {
+    api.packs.mockResolvedValue({ ok: true, packs: [
+      { ...pack(true, 'a'), entries: 40, disabled_entries: 4 }, { ...pack(true, 'b'), entries: 8 }, { ...pack(false, 'c'), entries: 100 },
+    ] })
+    await mount()
+    expect(knowledgeStatusLine.value).toBe('What she can look up while chatting: 44 entries in use')
+    api.status.mockResolvedValue(readyStatus(false))
+    await refresh()
+    expect(knowledgeStatusLine.value).toBe('')
+    api.status.mockResolvedValue(readyStatus())
+    api.packs.mockResolvedValue({ ok: true, packs: [] })
+    await refresh()
+    expect(knowledgeStatusLine.value).toBe('')
+  })
+
+  it('keeps the tab it is on while the head moves on to another entry', async () => {
+    const container = await mount('packs')
+    expect(container.querySelector('[data-tab-panel="packs"]')).toBeTruthy()
+    tab.value = 'market'
+    await flush()
+    expect(container.querySelector('[data-tab-panel="packs"]')).toBeTruthy()
+  })
+
+  it('loads the entries when opened straight on them', async () => {
+    await mount('entries')
+    expect(api.entries).toHaveBeenCalledExactlyOnceWith({ query: '', pack_id: '', limit: 20, offset: 0 })
+  })
+
+  it.each(['pack.json', 'pack.zip'])('imports a ready pack at once (%s), the head’s button busy meanwhile', async name => {
+    let finish!: (value: object) => void
+    api.importPack.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await mount()
+    await importFile(name)
+    expect(api.importPack).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('.el-dialog')).toBeNull()
+    expect(knowledgeView.importing).toBe(true)
+    // A second file meanwhile is not taken.
+    await importFile(name)
+    expect(api.importPack).toHaveBeenCalledTimes(1)
+    finish({ ok: true, pack_id: 'imp.new', job_id: 'import-1', state: 'queued' })
+    await flush()
+    expect(knowledgeView.importing).toBe(false)
+  })
+
+  it('has the import in the middle of the page while there is no pack, and not once there is one', async () => {
+    const container = await mount()
+    expect(container.querySelector('[data-testid="knowledge-empty"] input[type="file"]')).toBeTruthy()
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true)] })
+    await refresh()
+    expect(container.querySelector('[data-testid="knowledge-empty"]')).toBeNull()
+    expect(container.querySelector('[data-pack-id="imp.test"]')).toBeTruthy()
+  })
+
+  it('counts the packs that are installed: one removed but for its documents is listed, not counted', async () => {
+    const status = readyStatus()
+    api.status.mockResolvedValue({ ...status, status: { ...status.status, packs: 3, entries: 50, disabled_entries: 2 } })
+    api.packs.mockResolvedValue({ ok: true, packs: [pack(true, 'a'), pack(false, 'b'), { ...pack(false, 'gone'), retained: true }] })
+    const container = await mount()
+    const numbers = () => [...container.querySelectorAll('.knowledge-numbers__value')].map(value => value.textContent)
+    expect(numbers()).toEqual(['50', '2', '1'])
+    expect(container.querySelector('[data-number="entries"]')?.textContent).toContain('2 of them off')
+    await openTab('packs')
+    expect(container.querySelector('[data-testid="knowledge-pack-count"]')?.textContent).toBe('2 data packs, 1 on')
+    expect(container.querySelectorAll('[data-pack-id]')).toHaveLength(3)
+  })
+})
+
 describe('KnowledgeManager job polling', () => {
   it.each(['failed', 'cancelled'] as const)('uses export-specific notification for a %s export', async state => {
     vi.useFakeTimers()
@@ -961,6 +1030,26 @@ describe('KnowledgeManager job polling', () => {
     await vi.advanceTimersByTimeAsync(3_100)
     await flush()
     expect(api.entries.mock.calls.length).toBeGreaterThan(entriesWhileStarting)
+  })
+
+  it('says in the row at once that its entry was turned off, before the list is read again', async () => {
+    const entry = {
+      pack_id: 'fixture-pack', title: 'Kotatsu', terms: {}, tags: [], summary: '', content_preview: 'heated table', material_type: 'knowledge',
+      source: { name: 'Fixture', homepage: '', license: '' }, disabled: false,
+    }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 1, offset: 0, limit: 20, has_more: false, items: [entry] })
+      .mockReturnValue(new Promise(() => {}))
+    api.entry.mockResolvedValue({ ok: true, entry: { ...entry, content: 'A heated table.' } })
+    api.setEntryDisabled.mockResolvedValue({ ok: true, disabled: true })
+    const container = await mount('entries')
+    const row = () => container.querySelector<HTMLElement>('[data-entry="Kotatsu"]')!
+    expect(row().textContent).toContain(words.entries.on)
+    row().click()
+    await flush()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-entry-switch"]')!.click()
+    await flush()
+    expect(row().textContent).toContain(words.entries.off)
+    api.entries.mockReset()
   })
 
   it('reloads the catalog after toggling an entry', async () => {
