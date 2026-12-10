@@ -481,6 +481,12 @@
             const live2dSteps = [
                 {
                     element: '#persistent-expression-select-btn',
+                    onHighlighted: () => {
+                        const disclosure = document.getElementById('persistent-disclosure');
+                        if (disclosure && !disclosure.open) {
+                            disclosure.open = true;
+                        }
+                    },
                     popover: {
                         title: this.t('tutorial.model_manager.live2d.step4.title', '常驻表情'),
                         description: this.t('tutorial.model_manager.live2d.step4.desc', '选择一个常驻表情，让模型持续保持该表情，直到你再次更改。')
@@ -851,6 +857,34 @@
             this.setMemoryBrowserRolePanelOpen(state.roleOpen);
         }
 
+        captureModelManagerTutorialUiState() {
+            if (this.currentPage !== 'model_manager' || this._modelManagerTutorialUiState) return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (!disclosure) return;
+            this._modelManagerTutorialUiState = {
+                persistentDisclosureOpen: !!disclosure.open
+            };
+        }
+
+        prepareModelManagerTutorialUi() {
+            if (this.currentPage !== 'model_manager') return;
+            if (PageTutorialManager.getModelManagerDisplayMode() !== 'live2d') return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (disclosure && !disclosure.open) {
+                disclosure.open = true;
+            }
+        }
+
+        restoreModelManagerTutorialUiState() {
+            const state = this._modelManagerTutorialUiState;
+            this._modelManagerTutorialUiState = null;
+            if (!state) return;
+            const disclosure = document.getElementById('persistent-disclosure');
+            if (disclosure) {
+                disclosure.open = !!state.persistentDisclosureOpen;
+            }
+        }
+
         isElementVisible(element) {
             if (!element) return false;
             const style = window.getComputedStyle(element);
@@ -908,10 +942,13 @@
 
             this.captureMemoryBrowserTutorialUiState();
             this.prepareMemoryBrowserTutorialUi();
+            this.captureModelManagerTutorialUiState();
+            this.prepareModelManagerTutorialUi();
             const steps = this.getValidSteps();
             if (steps.length === 0) {
                 console.warn('[PageTutorial] no valid tutorial steps:', this.currentPage);
                 this.restoreMemoryBrowserTutorialUiState();
+                this.restoreModelManagerTutorialUiState();
                 return false;
             }
 
@@ -919,6 +956,7 @@
             if (!DriverClass) {
                 console.warn('[PageTutorial] driver missing');
                 this.restoreMemoryBrowserTutorialUiState();
+                this.restoreModelManagerTutorialUiState();
                 return false;
             }
 
@@ -1176,6 +1214,7 @@
             this.hideSkipButton();
             this.restoreEmotionPicker();
             this.restoreMemoryBrowserTutorialUiState();
+            this.restoreModelManagerTutorialUiState();
 
             this.isTutorialRunning = false;
             this.driver = null;
