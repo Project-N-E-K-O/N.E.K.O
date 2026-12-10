@@ -429,9 +429,15 @@ _MOBILE_VOTE_MESSAGE = re.compile(
 )
 
 
+def vote_message_identity(mid):
+    if isinstance(mid, str) and (match := _MOBILE_VOTE_MESSAGE.fullmatch(mid)):
+        return 'sync:' + match[1]
+    return mid
+
+
 def vote_message_ids(messages):
     """Compare original chats without rewriting the evidence frozen in a receipt."""
-    return {'sync:' + match[1] if isinstance(mid, str) and (match := _MOBILE_VOTE_MESSAGE.fullmatch(mid)) else mid for mid in messages}
+    return {vote_message_identity(mid) for mid in messages}
 
 
 def legacy_single_chat_votes(facts, cold_ids=()):

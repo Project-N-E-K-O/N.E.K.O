@@ -2234,3 +2234,25 @@ async def test_only_the_current_scopes_legacy_batch_breaks_a_tie_at_the_synthesi
         assert sorted(r['id'] for r in rows if r.get('absorbed')) == sorted(f['id'] for f in facts[:limit])
     else:
         assert len(created) == 1 and created[0]['source_fact_ids'] == sorted(f['id'] for f in facts)[:limit]
+
+
+@pytest.mark.parametrize('already_here', ['alias-only', 'all'])
+def test_partial_receipt_keeps_200_distinct_chats_with_an_extra_local_alias(tmp_path, already_here):
+    from memory.long_term_sync import _portable_partial_receipt, export_document, import_document, matches_mobile_partial_synthesis, read_views
+    from memory.evidence import vote_message_ids
+    shared = ['sync:' + f'{i:032x}' for i in range(200)]
+    fact = {'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'A known preference', 'metadata': {
+        'source': 'user_observation', 'sourceMessageIds': shared, 'sourceCreatedAt': 1001}}
+    def packet(row):
+        return {'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                'evidence': {'confirmations': [], 'retirements': []}, 'entries': [row]}
+    recent = shared[-1].replace('sync:', 'recent:')
+    peer = {**fact, 'metadata': {**fact['metadata'], 'sourceMessageIds': [*shared[:-1], recent]}}
+    local_ids = [shared[-1]] if already_here == 'alias-only' else shared
+    existing = import_document(packet({**fact, 'metadata': {**fact['metadata'], 'sourceMessageIds': local_ids}}), read_views(tmp_path))
+    native = import_document(packet(peer), existing)
+    assert len(native['facts'][0]['source_message_ids']) == 201
+    projected = export_document(native, 101)['entries'][0]
+    assert vote_message_ids(projected['metadata']['sourceMessageIds']) == set(shared)
+    assert projected['metadata']['sourceCreatedAt'] == 1001
+    assert matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt([fact]))

@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from memory._reflection.schema import incomplete_synthesis_topics, matches_synthesis_feedback, matches_synthesis_vote_score, mobile_batch_id, mobile_batch_sources, mobile_synthesis_seed, recovered_synthesis_evidence, synthesis_sources
 from memory import cold_store
-from memory.evidence import count_fact_sources, reinforcement_change, vote_message_ids
+from memory.evidence import count_fact_sources, reinforcement_change, vote_message_identity, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
@@ -362,12 +362,20 @@ def _project_fact_chats(native, metadata, source_evidence):
         def source_time(key):
             original = (source_evidence or {}).get(key)
             return original[1] if original and original[0] == role and type(original[1]) in (int, float) else None
-        # Unknown chronology fills remaining slots; it never displaces newer verified evidence.
-        selected = sorted(sources, key=lambda key: source_time(key) if source_time(key) is not None else float('-inf'))[-200:]
+        def rank(key):
+            at = source_time(key)
+            return at if at is not None else float('-inf')
+        # Equivalent spellings share one slot; keep the one with the best original evidence.
+        distinct = {}
+        for source in sources:
+            identity = vote_message_identity(source)
+            if identity not in distinct or rank(source) > rank(distinct[identity]):
+                distinct[identity] = source
+        selected = sorted(distinct.values(), key=rank)[-200:]
         metadata['sourceMessageIds'] = selected
         times = [source_time(key) for key in selected]
         if all(value is not None for value in times): metadata['sourceCreatedAt'] = max(times)
-        else: metadata.pop('sourceCreatedAt', None)
+        elif len(distinct) > len(selected): metadata.pop('sourceCreatedAt', None)
 
 
 def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_peer=False, withdrawals=None):
