@@ -6913,7 +6913,17 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         "        return lambda *a, **kw: 'plugin_desc'\n"
         "\n"
         "class PartialPluginDescCall(functools.partial):\n"
-        "    __call__ = _PluginInstanceOnlyDesc()\n",
+        "    __call__ = _PluginInstanceOnlyDesc()\n"
+        "\n"
+        "class _PluginStaticDescSub(staticmethod):\n"
+        "    def __get__(self, inst, owner=None):\n"
+        "        return lambda *a, **kw: 'plugin_static_desc'\n"
+        "\n"
+        "class PartialPluginStaticDescSub(functools.partial):\n"
+        "    __call__ = _PluginStaticDescSub(len)\n"
+        "\n"
+        "class PartialPluginStaticBuiltin(functools.partial):\n"
+        "    __call__ = staticmethod(plain_plugin_fn)\n",
         encoding="utf-8",
     )
     spec = importlib.util.spec_from_file_location("r14_plug_callable_mod", plug_callable_file)
@@ -6940,6 +6950,17 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
 
     class _HostPartialThrowingCodeProp(functools.partial):
         __call__ = _HostThrowingCodePropDesc()
+
+    class _HostThrowingFuncStaticSub(staticmethod):
+        @property
+        def __func__(self) -> Any:
+            raise RuntimeError("staticmethod subclass __func__ getter must not be invoked")
+
+    class _HostPartialThrowingStaticFunc(functools.partial):
+        __call__ = _HostThrowingFuncStaticSub(len)
+
+    class _HostPartialThrowingStaticPluginFunc(functools.partial):
+        __call__ = _HostThrowingFuncStaticSub(plug_mod.plain_plugin_fn)
 
     @functools.wraps(plug_mod.plain_plugin_fn)
     def _host_wrapping_plugin() -> Any:
@@ -6982,6 +7003,15 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         assert aud_call.match_plugin_callable(_HostPartialDescCall(plug_mod.plain_plugin_fn)) == "plug_call_owner"
         assert aud_call.match_plugin_callable(_HostPartialThrowingCodeProp(time.sleep, 0)) is None
         assert aud_call.match_plugin_callable(plug_mod.PartialPluginDescCall(time.sleep, 0)) == "plug_call_owner"
+        # Review 6287977429 (4878969084): only exact built-in staticmethod/classmethod uses __func__
+        # fast path; custom subclasses inspect __get__ (or C slot) without triggering overridden __func__.
+        assert aud_call.match_plugin_callable(plug_mod.PartialPluginStaticDescSub(time.sleep, 0)) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(plug_mod.PartialPluginStaticBuiltin(time.sleep, 0)) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(_HostPartialThrowingStaticFunc(time.sleep, 0)) is None
+        assert (
+            aud_call.match_plugin_callable(_HostPartialThrowingStaticPluginFunc(time.sleep, 0))
+            == "plug_call_owner"
+        )
         # Review 6286830174 (4878018213): 8 layers of host @functools.wraps still check final target.
         assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 8)) == "plug_call_owner"
         assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 9)) is None
@@ -7635,3 +7665,265 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         for t_left in (td1, td2_task_holder.get("task")):
             if t_left is not None and not t_left.done():
                 await asyncio.wait_for(t_left, timeout=2.0)
+
+    # 8c (ii) Review 6287977429 Nitpick: event-controlled counterpart where late td2 is registered
+    # after first shutdown_pool() enters its wait window and released within the SAME budget,
+    # proving the first shutdown_pool() loops to observe td2 and returns True + evicts the pool.
+    store.create_pool(pool_id="r14_late_td_same_budget_pool", max_plugins=4)
+    pool_late_sb = mgr.get_or_create_pool("r14_late_td_same_budget_pool")
+    pool_late_sb._owner_loop = asyncio.get_running_loop()
+    sb_td1_release = asyncio.Event()
+    sb_td2_registered = asyncio.Event()
+    sb_td2_release = asyncio.Event()
+    sb_td2_holder: dict[str, asyncio.Task[Any]] = {}
+
+    async def _sb_td1_body() -> None:
+        await sb_td1_release.wait()
+        td2_sb = asyncio.create_task(sb_td2_release.wait(), name="shared-startup-abort:late_sb_plug")
+        sb_td2_holder["task"] = td2_sb
+        pool_late_sb._register_host_teardown_task(td2_sb)
+        sb_td2_registered.set()
+
+    sb_td1 = asyncio.create_task(_sb_td1_body(), name="shared-host-shutdown:first_sb_plug")
+    pool_late_sb._register_host_teardown_task(sb_td1)
+    sd_same_budget: asyncio.Task[bool] | None = None
+    try:
+        sd_same_budget = asyncio.create_task(
+            mgr.shutdown_pool("r14_late_td_same_budget_pool", timeout=1.5)
+        )
+        await asyncio.sleep(0.03)
+        sb_td1_release.set()
+        await asyncio.wait_for(sb_td2_registered.wait(), timeout=2.0)
+        # While td2 is still pending, first shutdown_pool() must NOT have settled yet.
+        await asyncio.sleep(0.03)
+        assert not sd_same_budget.done()
+        sb_td2_release.set()
+        assert await asyncio.wait_for(sd_same_budget, timeout=2.0) is True
+        assert sb_td2_holder["task"].done()
+        assert pool_late_sb._retired is True
+        assert mgr.get_pool("r14_late_td_same_budget_pool") is None
+    finally:
+        sb_td1_release.set()
+        sb_td2_release.set()
+        if sd_same_budget is not None and not sd_same_budget.done():
+            try:
+                await asyncio.wait_for(sd_same_budget, timeout=2.0)
+            except Exception:
+                pass
+        for t_left in (sb_td1, sb_td2_holder.get("task")):
+            if t_left is not None and not t_left.done():
+                await asyncio.wait_for(t_left, timeout=2.0)
+
+    # 9. Review 6287977429 (4878969035 + 4878969054 + 4878969069):
+    # 9a. HostTransport.close() closes sockets/ctx even if owner.call_soon_threadsafe() raises
+    #     RuntimeError, and separates send-rejection (_closed) from physical cleanup
+    #     (_resources_closed) so a failed close is retried rather than becoming a no-op.
+    from plugin.core.zmq_transport import HostTransport
+
+    tr_race = HostTransport()
+    try:
+        class _StoppedAfterCheckLoop:
+            def is_running(self) -> bool:
+                return True
+
+            def call_soon_threadsafe(self, _cb: Any, *_a: Any) -> None:
+                raise RuntimeError("Event loop is closed")
+
+        tr_race._downlink_owner_loop = _StoppedAfterCheckLoop()  # type: ignore[assignment]
+        tr_race.close()
+        assert tr_race._closed is True
+        assert tr_race._resources_closed is True
+        assert tr_race._dl_sock.closed is True
+        assert tr_race._ul_sock.closed is True
+        assert tr_race._msg_sock.closed is True
+        assert tr_race._img_sock.closed is True
+        assert tr_race._ctx.closed is True
+    finally:
+        tr_race.close()
+
+    store.create_pool(pool_id="r14_tr_retry_pool", max_plugins=4)
+    pool_tr_retry = mgr.get_or_create_pool("r14_tr_retry_pool")
+    pool_tr_retry._owner_loop = asyncio.get_running_loop()
+    host_tr_retry = SharedPluginHost(
+        "tr_retry_plug", "x:Y", cfg, pool_id="r14_tr_retry_pool", pool_manager=mgr
+    )
+    host_tr_retry._pool = pool_tr_retry
+    host_tr_retry._loaded = False
+    orig_dl_close = host_tr_retry.transport._dl_sock.close
+    dl_close_attempts = 0
+
+    def _flaky_dl_close(linger: int | None = None) -> None:
+        nonlocal dl_close_attempts
+        dl_close_attempts += 1
+        if dl_close_attempts == 1:
+            raise RuntimeError("simulated transient socket close failure")
+        orig_dl_close(linger=linger)
+
+    with _plugin_state.acquire_plugin_hosts_write_lock():
+        _plugin_state.plugin_hosts["tr_retry_plug"] = host_tr_retry
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(host_tr_retry.transport._dl_sock, "close", _flaky_dl_close)
+            with pytest.raises(RuntimeError, match="Failed to close transport resources"):
+                await host_tr_retry.shutdown(timeout=2.0)
+            assert dl_close_attempts == 1
+            assert host_tr_retry.transport._closed is True
+            assert host_tr_retry.transport._resources_closed is False
+            assert host_tr_retry._transport_closed is False
+            assert host_tr_retry._shutdown_completed is False
+            assert _plugin_state.plugin_hosts.get("tr_retry_plug") is host_tr_retry
+            # Retry must NOT no-op on _closed==True; it closes remaining sockets and finishes cleanup.
+            await host_tr_retry.shutdown(timeout=2.0)
+            assert dl_close_attempts == 2
+            assert host_tr_retry.transport._resources_closed is True
+            assert host_tr_retry._transport_closed is True
+            assert host_tr_retry._shutdown_completed is True
+            assert "tr_retry_plug" not in _plugin_state.plugin_hosts
+    finally:
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            if _plugin_state.plugin_hosts.get("tr_retry_plug") is host_tr_retry:
+                _plugin_state.plugin_hosts.pop("tr_retry_plug", None)
+        host_tr_retry.transport.close()
+        await mgr.shutdown_pool("r14_tr_retry_pool", timeout=1.0)
+
+    # 9b. No lock-order inversion in pool_member_counts() (releases mgr._lock before acquiring
+    #     pool._tenants_lock) and non-blocking _abort_admission() when admission worker is slow.
+    store.create_pool(pool_id="r14_lock_order_pool", max_plugins=4)
+    pool_lo = mgr.get_or_create_pool("r14_lock_order_pool")
+    pool_lo._owner_loop = asyncio.get_running_loop()
+    orig_member_count = pool_lo.member_count
+    mgr_lock_free_during_member_count = False
+
+    def _spy_member_count() -> int:
+        nonlocal mgr_lock_free_during_member_count
+        # Probe from a second thread because mgr._lock is an RLock (same thread could re-enter).
+        probe_res: list[bool] = []
+
+        def _probe() -> None:
+            acquired = mgr._lock.acquire(blocking=False)
+            if acquired:
+                mgr._lock.release()
+            probe_res.append(acquired)
+
+        t = threading.Thread(target=_probe)
+        t.start()
+        t.join(timeout=2.0)
+        mgr_lock_free_during_member_count = bool(probe_res and probe_res[0])
+        return orig_member_count()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_lo, "member_count", _spy_member_count)
+        counts = mgr.pool_member_counts()
+        assert "r14_lock_order_pool" in counts
+        assert mgr_lock_free_during_member_count is True
+
+    # Non-blocking _abort_admission(): even while worker thread holds policy callback blocked,
+    # admission timeout returns on the event loop immediately without blocking on worker release,
+    # and late worker completion still leaves _pending_admissions cleanly rolled back.
+    admit_entered_ev = threading.Event()
+    admit_release_ev = threading.Event()
+    orig_run_policy = store.run_with_policy_lock
+
+    def _blocking_policy_lock(fn: Any) -> Any:
+        def _wrapped(snap: Any) -> Any:
+            admit_entered_ev.set()
+            admit_release_ev.wait(timeout=5.0)
+            return fn(snap)
+
+        return orig_run_policy(_wrapped)
+
+    host_nb = SharedPluginHost(
+        "nb_abort_plug", "x:Y", cfg, pool_id="r14_lock_order_pool", pool_manager=mgr
+    )
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(store, "run_with_policy_lock", _blocking_policy_lock)
+            t0 = time.monotonic()
+            with pytest.raises(TimeoutError, match="startup deadline expired during admission"):
+                await pool_lo.load_tenant(host_nb, {"plugin_id": "nb_abort_plug"}, timeout=0.12)
+            elapsed = time.monotonic() - t0
+            assert admit_entered_ev.is_set()
+            # Event loop returned promptly while worker thread is still blocked on admit_release_ev!
+            assert elapsed < 1.0
+            admit_release_ev.set()
+            # Let admit_task settle and verify no reservation leaked.
+            for _ in range(100):
+                if not pool_lo._background_tasks:
+                    break
+                await asyncio.sleep(0.01)
+            assert pool_lo.member_plugin_ids() == []
+            assert host_nb._admission_rolled_back is True
+    finally:
+        admit_release_ev.set()
+        host_nb.transport.close()
+        await mgr.shutdown_pool("r14_lock_order_pool", timeout=1.0)
+
+    # 9c. Review 6287977429 (4878969069): failed comm_manager.shutdown() keeps host registered in
+    #     state.plugin_hosts AND tracked on the pool so pool.shutdown() retries comm cleanup
+    #     without repeating remote unload and only evicts host & pool once comm cleanup succeeds.
+    store.create_pool(pool_id="r14_comm_retry_pool", max_plugins=4)
+    pool_cr = mgr.get_or_create_pool("r14_comm_retry_pool")
+    pool_cr._owner_loop = asyncio.get_running_loop()
+    host_cr = SharedPluginHost(
+        "comm_retry_pool_plug", "x:Y", cfg, pool_id="r14_comm_retry_pool", pool_manager=mgr
+    )
+    host_cr._pool = pool_cr
+    host_cr._loaded = True
+    host_cr._stopped = False
+    cr_unload_calls = 0
+    cr_comm_calls = 0
+    cr_allow_comm = False
+
+    async def _cr_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal cr_unload_calls
+        cr_unload_calls += 1
+        return {"success": True, "data": {"clean": True}}
+
+    async def _cr_comm(timeout: float = 5.0) -> None:
+        nonlocal cr_comm_calls
+        cr_comm_calls += 1
+        if not cr_allow_comm:
+            raise TimeoutError("simulated cross-loop consumer cancel timeout")
+
+    with _plugin_state.acquire_plugin_hosts_write_lock():
+        _plugin_state.plugin_hosts["comm_retry_pool_plug"] = host_cr
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_cr, "unload_tenant", _cr_unload)
+            mp.setattr(host_cr.comm_manager, "shutdown", _cr_comm)
+            with pytest.raises(TimeoutError, match="consumer cancel timeout"):
+                await host_cr.shutdown(timeout=1.0)
+            assert cr_unload_calls == 1
+            assert cr_comm_calls == 1
+            assert host_cr._comm_cleaned is False
+            assert host_cr._host_table_cleaned is False
+            assert host_cr._shutdown_completed is False
+            # Host remains discoverable in plugin_hosts and tracked on the pool.
+            assert _plugin_state.plugin_hosts.get("comm_retry_pool_plug") is host_cr
+            assert host_cr in pool_cr._pending_cleanup_hosts
+            # Pool shutdown retries comm cleanup without repeating unload; still failing -> not evicted.
+            assert await mgr.shutdown_pool("r14_comm_retry_pool", timeout=0.4) is False
+            assert cr_unload_calls == 1
+            assert cr_comm_calls == 2
+            assert pool_cr._retired is False
+            assert mgr.get_pool("r14_comm_retry_pool") is pool_cr
+            assert _plugin_state.plugin_hosts.get("comm_retry_pool_plug") is host_cr
+            # Once comm cleanup succeeds, pool shutdown finishes cleanup and evicts both host & pool.
+            cr_allow_comm = True
+            assert await mgr.shutdown_pool("r14_comm_retry_pool", timeout=1.0) is True
+            assert cr_unload_calls == 1
+            assert cr_comm_calls == 3
+            assert host_cr._comm_cleaned is True
+            assert host_cr._host_table_cleaned is True
+            assert host_cr._shutdown_completed is True
+            assert "comm_retry_pool_plug" not in _plugin_state.plugin_hosts
+            assert host_cr not in pool_cr._pending_cleanup_hosts
+            assert pool_cr._retired is True
+            assert mgr.get_pool("r14_comm_retry_pool") is None
+    finally:
+        cr_allow_comm = True
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            if _plugin_state.plugin_hosts.get("comm_retry_pool_plug") is host_cr:
+                _plugin_state.plugin_hosts.pop("comm_retry_pool_plug", None)
+        host_cr.transport.close()
+        await mgr.shutdown_pool("r14_comm_retry_pool", timeout=1.0)

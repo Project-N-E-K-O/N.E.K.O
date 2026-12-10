@@ -1149,7 +1149,7 @@ class MultiPluginSystemAuditor:
                 call_code = None
                 if isinstance(subclass_call, (types.FunctionType, types.MethodType)):
                     call_code = subclass_call.__code__
-                elif isinstance(subclass_call, (staticmethod, classmethod)):
+                elif type(subclass_call) in (staticmethod, classmethod):
                     inner_call = subclass_call.__func__
                     if isinstance(inner_call, (types.FunctionType, types.MethodType)):
                         call_code = inner_call.__code__
@@ -1157,6 +1157,14 @@ class MultiPluginSystemAuditor:
                     desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
                     if isinstance(desc_get, (types.FunctionType, types.MethodType)):
                         call_code = desc_get.__code__
+                    elif isinstance(subclass_call, staticmethod):
+                        inner_call = staticmethod.__func__.__get__(subclass_call, staticmethod)
+                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                            call_code = inner_call.__code__
+                    elif isinstance(subclass_call, classmethod):
+                        inner_call = classmethod.__func__.__get__(subclass_call, classmethod)
+                        if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                            call_code = inner_call.__code__
                 owner = self._match_code_owner(call_code)
                 if owner is not None:
                     return owner

@@ -488,6 +488,7 @@ class HostTransport:
         self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
 
         self._closed = False
+        self._resources_closed = False
         self._downlink_priority = deque()
         self._downlink_bulk = deque()
         self._downlink_bytes = 0
@@ -683,9 +684,10 @@ class HostTransport:
     # ── lifecycle ────────────────────────────────────────────────
 
     def close(self) -> None:
-        if self._closed:
-            return
         self._closed = True
+        if self._resources_closed:
+            return
+
         def close_pending():
             task = self._downlink_drain_task
             if task is not None and not task.done():
@@ -702,24 +704,35 @@ class HostTransport:
             current = asyncio.get_running_loop()
         except RuntimeError:
             current = None
-        if owner is not None and owner is not current and owner.is_running():
-            owner.call_soon_threadsafe(close_pending)
-        else:
-            close_pending()
-        for sock in (
-            self._dl_sock,
-            self._ul_sock,
-            self._msg_sock,
-            self._img_sock,
-        ):
-            try:
-                sock.close(linger=0)
-            except Exception:
-                pass
         try:
-            self._ctx.term()
-        except Exception:
-            pass
+            if owner is not None and owner is not current and owner.is_running():
+                try:
+                    owner.call_soon_threadsafe(close_pending)
+                except RuntimeError:
+                    close_pending()
+            else:
+                close_pending()
+        finally:
+            sockets_closed = True
+            for sock in (
+                self._dl_sock,
+                self._ul_sock,
+                self._msg_sock,
+                self._img_sock,
+            ):
+                if getattr(sock, "closed", False):
+                    continue
+                try:
+                    sock.close(linger=0)
+                except Exception:
+                    sockets_closed = False
+            if sockets_closed and not getattr(self._ctx, "closed", False):
+                try:
+                    self._ctx.term()
+                except Exception:
+                    sockets_closed = False
+            if sockets_closed:
+                self._resources_closed = True
 
 
 # ═══════════════════════════════════════════════════════════════════

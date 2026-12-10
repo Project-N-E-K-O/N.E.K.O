@@ -264,6 +264,7 @@ class SharedPluginHost(PluginHostBase):
         self._shutdown_future: concurrent.futures.Future[Any] | None = None
         self._comm_cleaned: bool = False
         self._transport_closed: bool = False
+        self._remote_unload_attempted: bool = False
         self._local_resources_cleaned: bool = False
         self._host_table_cleaned: bool = False
         self._shutdown_completed: bool = False
@@ -585,10 +586,11 @@ class SharedPluginHost(PluginHostBase):
                 host_instance_id=self._host_instance_id,
             )
             self._clear_host_bus_subscriptions()
-            comm_cleaned = False
+            comm_cleaned = self._comm_cleaned
             try:
-                await self.comm_manager.shutdown(timeout=timeout)
-                comm_cleaned = True
+                if not comm_cleaned:
+                    await self.comm_manager.shutdown(timeout=timeout)
+                    comm_cleaned = True
             except Exception:
                 # Best-effort comm manager teardown during failed-startup rollback.
                 pass
@@ -596,10 +598,10 @@ class SharedPluginHost(PluginHostBase):
             try:
                 if not transport_closed:
                     self.transport.close()
-                transport_closed = True
+                    transport_closed = bool(getattr(self.transport, "_resources_closed", True))
             except Exception:
                 # Best-effort transport close during failed-startup rollback.
-                pass
+                transport_closed = bool(getattr(self.transport, "_resources_closed", False))
             with self._state_lock:
                 if comm_cleaned:
                     self._comm_cleaned = True
@@ -609,6 +611,12 @@ class SharedPluginHost(PluginHostBase):
                 self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
                 if self._shutdown_task is cur_task:
                     self._shutdown_task = None
+            cleanup_pool = self._pool
+            if cleanup_pool is not None:
+                if self._local_resources_cleaned:
+                    cleanup_pool._clear_pending_host_cleanup(self)
+                else:
+                    cleanup_pool._track_pending_host_cleanup(self)
 
     async def _abort_startup_after_failure(
         self,
@@ -629,9 +637,11 @@ class SharedPluginHost(PluginHostBase):
                 join_task = existing_task
             elif self._shutdown_future is not None and not self._shutdown_future.done():
                 join_future = self._shutdown_future
-            elif not self._comm_cleaned:
+            elif not self._local_resources_cleaned:
                 self._unreported_exit_handling = True
-                pool = None if self._transport_closed else self._pool
+                pool = None if (self._remote_unload_attempted or self._transport_closed) else self._pool
+                if pool is not None:
+                    self._remote_unload_attempted = True
                 if pool is not None and unload_remote:
                     # Keep CH_COMM RPCs (e.g. self.config.base_dump()) open while remote
                     # UNLOAD_PLUGIN runs lifecycle.shutdown after a startup timeout;
@@ -650,8 +660,9 @@ class SharedPluginHost(PluginHostBase):
                 )
                 self._shutdown_task = abort_task
 
-        if abort_task is not None and pool is not None:
-            pool._register_host_teardown_task(abort_task)
+        teardown_pool = self._pool
+        if abort_task is not None and teardown_pool is not None:
+            teardown_pool._register_host_teardown_task(abort_task)
 
         self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
@@ -771,6 +782,12 @@ class SharedPluginHost(PluginHostBase):
                     )
                     if self._shutdown_task is cur_task:
                         self._shutdown_task = None
+                cleanup_pool = self._pool
+                if cleanup_pool is not None:
+                    if self._shutdown_completed:
+                        cleanup_pool._clear_pending_host_cleanup(self)
+                    else:
+                        cleanup_pool._track_pending_host_cleanup(self)
             return None
 
         unload_result: dict[str, Any] | None = None
@@ -782,34 +799,39 @@ class SharedPluginHost(PluginHostBase):
                 pool.detach_tenant(self.plugin_id)
         finally:
             self._draining_shutdown_rpc = False
-            comm_cleaned = False
+            comm_cleaned = self._comm_cleaned
             try:
-                await self.comm_manager.shutdown(timeout=timeout)
-                comm_cleaned = True
+                if not comm_cleaned:
+                    await self.comm_manager.shutdown(timeout=timeout)
+                    comm_cleaned = True
             finally:
-                host_table_cleaned = False
+                host_table_cleaned = self._host_table_cleaned
                 transport_closed = self._transport_closed
+                state.remove_downlink_sender(
+                    self.plugin_id,
+                    expected_sender=self.comm_manager.send_plugin_response,
+                    host_instance_id=self._host_instance_id,
+                )
+                self._clear_host_bus_subscriptions()
                 try:
-                    with state.acquire_plugin_hosts_write_lock():
-                        if state.plugin_hosts.get(self.plugin_id) is self:
-                            state.plugin_hosts.pop(self.plugin_id, None)
-                        state.remove_downlink_sender(
-                            self.plugin_id,
-                            expected_sender=self.comm_manager.send_plugin_response,
-                            host_instance_id=self._host_instance_id,
-                        )
-                        host_table_cleaned = True
-                finally:
-                    if not host_table_cleaned:
-                        state.remove_downlink_sender(
-                            self.plugin_id,
-                            expected_sender=self.comm_manager.send_plugin_response,
-                            host_instance_id=self._host_instance_id,
-                        )
-                    self._clear_host_bus_subscriptions()
                     if not transport_closed:
                         self.transport.close()
-                        transport_closed = True
+                        transport_closed = bool(getattr(self.transport, "_resources_closed", True))
+                    if comm_cleaned and transport_closed and not host_table_cleaned:
+                        with state.acquire_plugin_hosts_write_lock():
+                            if state.plugin_hosts.get(self.plugin_id) is self:
+                                state.plugin_hosts.pop(self.plugin_id, None)
+                            state.remove_downlink_sender(
+                                self.plugin_id,
+                                expected_sender=self.comm_manager.send_plugin_response,
+                                host_instance_id=self._host_instance_id,
+                            )
+                            host_table_cleaned = True
+                    elif comm_cleaned and not transport_closed:
+                        raise RuntimeError(
+                            f"Failed to close transport resources for shared plugin '{self.plugin_id}'"
+                        )
+                finally:
                     with self._state_lock:
                         if comm_cleaned:
                             self._comm_cleaned = True
@@ -825,6 +847,12 @@ class SharedPluginHost(PluginHostBase):
                         )
                         if self._shutdown_task is cur_task:
                             self._shutdown_task = None
+                    cleanup_pool = self._pool
+                    if cleanup_pool is not None:
+                        if self._shutdown_completed:
+                            cleanup_pool._clear_pending_host_cleanup(self)
+                        else:
+                            cleanup_pool._track_pending_host_cleanup(self)
         return unload_result
 
     async def _shutdown_with_result(
@@ -877,11 +905,18 @@ class SharedPluginHost(PluginHostBase):
                 else:
                     self._unreported_exit_handling = True
                     self._startup_aborted = True
-                    # If shutdown_sync() local fallback already detached & closed transport,
-                    # skip remote unload/pool detach while still running comm_manager.shutdown()
-                    # and host-table cleanup.
-                    pool = None if self._transport_closed else self._pool
-                    was_loaded = False if self._transport_closed else self._loaded
+                    # If remote unload was already attempted (or shutdown_sync() local
+                    # fallback already detached & closed transport), skip remote
+                    # unload/pool detach while retrying only unfinished local cleanup
+                    # (comm_manager.shutdown, transport.close, host-table removal).
+                    pool = (
+                        None
+                        if (self._remote_unload_attempted or self._transport_closed)
+                        else self._pool
+                    )
+                    was_loaded = False if pool is None else self._loaded
+                    if pool is not None:
+                        self._remote_unload_attempted = True
                     if pool is not None and was_loaded:
                         # Keep CH_COMM RPCs (e.g. self.config.base_dump()) open while UNLOAD_PLUGIN
                         # runs lifecycle.shutdown, while immediately revoking is_alive() and trigger().
@@ -902,8 +937,9 @@ class SharedPluginHost(PluginHostBase):
                         )
                         self._shutdown_task = created_task
 
-        if created_task is not None and pool is not None:
-            pool._register_host_teardown_task(created_task)
+        teardown_pool = self._pool
+        if created_task is not None and teardown_pool is not None:
+            teardown_pool._register_host_teardown_task(created_task)
 
         if join_task is not None:
             return await self._await_unload_task(join_task)
@@ -1169,11 +1205,21 @@ class SharedPluginHost(PluginHostBase):
             host_instance_id=self._host_instance_id,
         )
         self._clear_host_bus_subscriptions()
-        self.transport.close()
-        with self._state_lock:
-            self._transport_closed = True
-            self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
-            self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
+        transport_closed = self._transport_closed
+        try:
+            if not transport_closed:
+                self.transport.close()
+                transport_closed = bool(getattr(self.transport, "_resources_closed", True))
+        finally:
+            with self._state_lock:
+                self._remote_unload_attempted = True
+                if transport_closed:
+                    self._transport_closed = True
+                self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
+                self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
+            cleanup_pool = self._pool
+            if cleanup_pool is not None and not self._shutdown_completed:
+                cleanup_pool._track_pending_host_cleanup(self)
 
     async def trigger(
         self,
@@ -1302,6 +1348,7 @@ class SharedWorkerPool:
         self._background_tasks_lock = threading.Lock()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._host_teardown_tasks: set[asyncio.Task[Any]] = set()
+        self._pending_cleanup_hosts: set[SharedPluginHost] = set()
 
     def register_cold_start_deadline(
         self,
@@ -1987,6 +2034,14 @@ class SharedWorkerPool:
                         name=f"shared-heartbeat-stall:{self.pool_id}",
                     )
                     break
+
+    def _track_pending_host_cleanup(self, host: SharedPluginHost) -> None:
+        with self._background_tasks_lock:
+            self._pending_cleanup_hosts.add(host)
+
+    def _clear_pending_host_cleanup(self, host: SharedPluginHost) -> None:
+        with self._background_tasks_lock:
+            self._pending_cleanup_hosts.discard(host)
 
     def _register_host_teardown_task(self, task: asyncio.Task[Any]) -> None:
         if task.done():
@@ -2685,10 +2740,9 @@ class SharedWorkerPool:
         # Synchronize policy-existence, pool-generation, and tenant slot admission
         # under TenantPolicyStore._lock WITHOUT holding self._get_lock(), so a slow
         # policy-store write or cancelled startup never blocks concurrent pool
-        # unloads/shutdowns. An inner admit_state_lock coordinates atomic cancel /
-        # deadline fencing between the caller loop and the admission worker thread.
-        admit_state_lock = threading.Lock()
-        admit_cancelled_flag = False
+        # unloads/shutdowns. A lock-free threading.Event coordinates cancel / deadline
+        # fencing without ever blocking the event loop on the admission worker thread.
+        admit_cancelled = threading.Event()
         admit_committed = False
 
         def _admit_from_state(
@@ -2699,91 +2753,99 @@ class SharedWorkerPool:
             active_demotion: Any | None = None,
         ) -> str | None:
             nonlocal admit_committed
-            with admit_state_lock:
-                if admit_cancelled_flag or host._startup_aborted:
-                    return "startup_aborted"
-                if time.monotonic() >= deadline:
-                    return "startup_timeout"
-                if not eff_enabled:
-                    return "shared_host_disabled"
-                if override is not None:
-                    override_mode = getattr(override, "target_mode", None)
-                    override_pool = getattr(override, "pool_id", None)
-                    if override_mode == "dedicated":
-                        return "assignment_changed_to_dedicated"
-                    if override_mode == "shared" and override_pool and override_pool != self.pool_id:
-                        return "assignment_pool_changed"
-                    if host._planned_reason_code == "user_override_shared" and (
-                        override_mode != "shared" or override_pool != self.pool_id
-                    ):
-                        return "assignment_override_cleared"
-                elif host._planned_reason_code == "user_override_shared":
-                    return "assignment_override_cleared"
-                if active_demotion is not None:
-                    locked_override = bool(
-                        override is not None
-                        and getattr(override, "target_mode", None) == "shared"
-                        and getattr(override, "lock_assignment", False)
-                    )
-                    if not locked_override:
-                        return "watchdog_demoted"
-                if policy is None:
-                    with self._tenants_lock:
-                        no_tenants = (
-                            not self._tenants
-                            and not self._pending_admissions
-                            and not self._retiring
-                            and self._shutdown_in_progress == 0
-                        )
-                    with self._background_tasks_lock:
-                        has_pending_teardown = any(not t.done() for t in self._host_teardown_tasks)
-                    if (
-                        no_tenants
-                        and not has_pending_teardown
-                        and self._active_unloads == 0
-                        and self._active_unload_ops == 0
-                        and not self.is_alive()
-                        and not self._starting_worker
-                    ):
-                        self._retired = True
-                        self._manager._evict_if_same(self.pool_id, self)
-                    return "pool_policy_deleted"
-                if (
-                    host._expected_pool_instance_id is not None
-                    and policy.pool_instance_id != host._expected_pool_instance_id
+            if admit_cancelled.is_set() or host._startup_aborted:
+                return "startup_aborted"
+            if time.monotonic() >= deadline:
+                return "startup_timeout"
+            if not eff_enabled:
+                return "shared_host_disabled"
+            if override is not None:
+                override_mode = getattr(override, "target_mode", None)
+                override_pool = getattr(override, "pool_id", None)
+                if override_mode == "dedicated":
+                    return "assignment_changed_to_dedicated"
+                if override_mode == "shared" and override_pool and override_pool != self.pool_id:
+                    return "assignment_pool_changed"
+                if host._planned_reason_code == "user_override_shared" and (
+                    override_mode != "shared" or override_pool != self.pool_id
                 ):
-                    return "pool_generation_changed"
+                    return "assignment_override_cleared"
+            elif host._planned_reason_code == "user_override_shared":
+                return "assignment_override_cleared"
+            if active_demotion is not None:
+                locked_override = bool(
+                    override is not None
+                    and getattr(override, "target_mode", None) == "shared"
+                    and getattr(override, "lock_assignment", False)
+                )
+                if not locked_override:
+                    return "watchdog_demoted"
+            if policy is None:
                 with self._tenants_lock:
-                    if (
-                        self._retired
-                        or self._retiring
-                        or self._shutdown_in_progress > 0
-                        or self._manager.get_pool(self.pool_id) is not self
-                    ):
-                        return "pool_retired"
-                    occupied = set(self._tenants.keys()) | set(self._pending_admissions.keys())
-                    if host.plugin_id not in occupied and len(occupied) >= policy.max_plugins:
-                        raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
-                    # Scope crash-suspect strikes and severe-blocking history to the loaded version
-                    # so upgrading a plugin resets prior-version observations.
-                    for stale_key in [
-                        k for k in self._crash_strikes
-                        if k[0] == host.plugin_id and k[1] != host.plugin_version
-                    ]:
-                        self._crash_strikes.pop(stale_key, None)
-                    profile = self._profile_for(host.plugin_id)
-                    profile.sync_version(
-                        host.plugin_version,
-                        install_channel=host.install_channel,
+                    no_tenants = (
+                        not self._tenants
+                        and not self._pending_admissions
+                        and not self._retiring
+                        and self._shutdown_in_progress == 0
                     )
-                    profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
-                    # Reserve in _pending_admissions until promoted under self._get_lock()
-                    # with a live worker_gen, so crash handoff for an older worker never
-                    # detaches an unbound incoming startup reservation.
-                    self._pending_admissions[host.plugin_id] = host
-                    admit_committed = True
-                    host._admission_rolled_back = False
-                return None
+                with self._background_tasks_lock:
+                    has_pending_teardown = (
+                        any(not t.done() for t in self._host_teardown_tasks)
+                        or bool(self._pending_cleanup_hosts)
+                    )
+                if (
+                    no_tenants
+                    and not has_pending_teardown
+                    and self._active_unloads == 0
+                    and self._active_unload_ops == 0
+                    and not self.is_alive()
+                    and not self._starting_worker
+                ):
+                    self._retired = True
+                    self._manager._evict_if_same(self.pool_id, self)
+                return "pool_policy_deleted"
+            if (
+                host._expected_pool_instance_id is not None
+                and policy.pool_instance_id != host._expected_pool_instance_id
+            ):
+                return "pool_generation_changed"
+            with self._tenants_lock:
+                if admit_cancelled.is_set() or host._startup_aborted:
+                    return "startup_aborted"
+                if (
+                    self._retired
+                    or self._retiring
+                    or self._shutdown_in_progress > 0
+                    or self._manager.get_pool(self.pool_id) is not self
+                ):
+                    return "pool_retired"
+                occupied = set(self._tenants.keys()) | set(self._pending_admissions.keys())
+                if host.plugin_id not in occupied and len(occupied) >= policy.max_plugins:
+                    raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
+                # Scope crash-suspect strikes and severe-blocking history to the loaded version
+                # so upgrading a plugin resets prior-version observations.
+                for stale_key in [
+                    k for k in self._crash_strikes
+                    if k[0] == host.plugin_id and k[1] != host.plugin_version
+                ]:
+                    self._crash_strikes.pop(stale_key, None)
+                profile = self._profile_for(host.plugin_id)
+                profile.sync_version(
+                    host.plugin_version,
+                    install_channel=host.install_channel,
+                )
+                profile.crash_strikes = self._crash_strikes.get((host.plugin_id, host.plugin_version), 0)
+                # Reserve in _pending_admissions until promoted under self._get_lock()
+                # with a live worker_gen, so crash handoff for an older worker never
+                # detaches an unbound incoming startup reservation.
+                self._pending_admissions[host.plugin_id] = host
+                admit_committed = True
+                if admit_cancelled.is_set() or host._startup_aborted:
+                    if self._pending_admissions.get(host.plugin_id) is host:
+                        self._pending_admissions.pop(host.plugin_id, None)
+                    admit_committed = False
+                    return "startup_aborted"
+            return None
 
         def _admit_with_policy_snapshot(snap: TenantPolicySnapshot) -> str | None:
             env_override = is_shared_host_env_enabled()
@@ -2836,6 +2898,15 @@ class SharedWorkerPool:
                 self._background_tasks.discard(task)
             if not task.cancelled():
                 task.exception()
+            if admit_cancelled.is_set():
+                if admit_committed:
+                    _rollback_pending_reservation()
+                else:
+                    host._admission_rolled_back = True
+                    with self._tenants_lock:
+                        no_tenants = not self._tenants and not self._pending_admissions
+                    if no_tenants:
+                        self._schedule_idle_worker_cleanup()
 
         admit_task.add_done_callback(_finish_admit_task)
 
@@ -2853,13 +2924,10 @@ class SharedWorkerPool:
                 self._schedule_idle_worker_cleanup()
 
         def _abort_admission() -> None:
-            nonlocal admit_cancelled_flag
             host._startup_aborted = True
             host._admission_rolled_back = True
-            with admit_state_lock:
-                admit_cancelled_flag = True
-                was_committed = admit_committed
-            if was_committed:
+            admit_cancelled.set()
+            if admit_task.done() and admit_committed:
                 _rollback_pending_reservation()
 
         admit_budget = deadline - time.monotonic()
@@ -2884,6 +2952,7 @@ class SharedWorkerPool:
         if reject_reason is not None:
             host._admission_rolled_back = True
             raise PoolUnavailableError(host.plugin_id, self.pool_id, reject_reason)
+        host._admission_rolled_back = False
 
         # Wait for any in-flight UNLOAD_PLUGIN RPC on this pool to settle (so an
         # unclean unload recycles the tainted worker before we bind to it) and
@@ -3788,6 +3857,24 @@ class SharedWorkerPool:
                 finally:
                     for detach in foreign_detaches:
                         detach()
+            pending_cleanup_settled = True
+            with self._background_tasks_lock:
+                pending_hosts = list(self._pending_cleanup_hosts)
+            for pending_host in pending_hosts:
+                remaining_cleanup = bg_deadline - running_loop.time()
+                if remaining_cleanup <= 0:
+                    pending_cleanup_settled = False
+                    break
+                inner_timeout = min(remaining_cleanup, max(0.05, remaining_cleanup * 0.8))
+                try:
+                    await asyncio.wait_for(
+                        pending_host._shutdown_with_result(timeout=inner_timeout),
+                        timeout=remaining_cleanup,
+                    )
+                except Exception:
+                    pending_cleanup_settled = False
+                if not pending_host._shutdown_completed:
+                    pending_cleanup_settled = False
             with self._background_tasks_lock:
                 done_tasks = [task for task in list(self._background_tasks) if task.done()]
                 for task in done_tasks:
@@ -3795,6 +3882,8 @@ class SharedWorkerPool:
                     self._host_teardown_tasks.discard(task)
                 if any(task is not cur_task and not task.done() for task in self._background_tasks):
                     bg_settled = False
+                if self._pending_cleanup_hosts:
+                    pending_cleanup_settled = False
             for task in done_tasks:
                 if not task.cancelled():
                     try:
@@ -3804,6 +3893,7 @@ class SharedWorkerPool:
             settled = bool(
                 exited
                 and bg_settled
+                and pending_cleanup_settled
                 and self._is_process_exited(self._process)
                 and not self._starting_worker
             )
@@ -3971,7 +4061,8 @@ class SharedHostManager:
 
     def pool_member_counts(self) -> dict[str, int]:
         with self._lock:
-            return {pid: pool.member_count() for pid, pool in self._pools.items()}
+            pools = list(self._pools.items())
+        return {pid: pool.member_count() for pid, pool in pools}
 
     def get_runtime_telemetry_snapshot(self) -> dict[str, dict[str, Any]]:
         """Return a non-blocking snapshot of pool & tenant telemetry keyed by ``pool_id``."""
