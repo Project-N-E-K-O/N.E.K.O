@@ -3286,61 +3286,9 @@
             '#mmd-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '#pngtuber-popup-mic.neko-mic-popup-surface::-webkit-scrollbar,',
             '.neko-mic-popup-scroll::-webkit-scrollbar{width:0;height:0;}',
-            '.neko-mic-popup-scroll{scrollbar-width:none;-ms-overflow-style:none;}',
-            '.neko-mic-popup-scrollbar-thumb{position:absolute;right:3px;top:0;width:4px;min-height:18px;border-radius:999px;background:rgba(128,128,128,0.55);opacity:0;transition:opacity 120ms ease;pointer-events:none;z-index:2;}',
-            '.neko-mic-popup-scrollbar-thumb.is-visible{opacity:1;}'
+            '.neko-mic-popup-scroll{scrollbar-width:none;-ms-overflow-style:none;}'
         ].join('');
         document.head.appendChild(style);
-    }
-
-    function attachTransientMicPopupScrollbar(scrollNode, hostNode) {
-        var thumb = document.createElement('div');
-        thumb.className = 'neko-mic-popup-scrollbar-thumb';
-        hostNode.appendChild(thumb);
-        var hideTimer = null;
-        var frameId = null;
-        var updateThumb = function () {
-            frameId = null;
-            var maxScroll = Math.max(0, scrollNode.scrollHeight - scrollNode.clientHeight);
-            if (maxScroll <= 0) {
-                thumb.classList.remove('is-visible');
-                return;
-            }
-            var scrollRect = scrollNode.getBoundingClientRect();
-            var hostRect = hostNode.getBoundingClientRect();
-            var trackTop = scrollRect.top - hostRect.top;
-            var trackHeight = scrollNode.clientHeight;
-            var thumbHeight = Math.max(18, Math.round((scrollNode.clientHeight / scrollNode.scrollHeight) * trackHeight));
-            var thumbTop = trackTop + Math.round((scrollNode.scrollTop / maxScroll) * Math.max(0, trackHeight - thumbHeight));
-            thumb.style.height = thumbHeight + 'px';
-            thumb.style.transform = 'translateY(' + thumbTop + 'px)';
-        };
-        var showScrollbar = function () {
-            thumb.classList.add('is-visible');
-            if (!frameId) frameId = window.requestAnimationFrame(updateThumb);
-            if (hideTimer) window.clearTimeout(hideTimer);
-            hideTimer = window.setTimeout(function () {
-                thumb.classList.remove('is-visible');
-                hideTimer = null;
-            }, 850);
-        };
-        scrollNode.addEventListener('scroll', showScrollbar, { passive: true });
-        scrollNode.addEventListener('wheel', showScrollbar, { passive: true });
-        scrollNode.addEventListener('touchmove', showScrollbar, { passive: true });
-        return function cleanupTransientMicPopupScrollbar() {
-            if (hideTimer) {
-                window.clearTimeout(hideTimer);
-                hideTimer = null;
-            }
-            if (frameId) {
-                window.cancelAnimationFrame(frameId);
-                frameId = null;
-            }
-            scrollNode.removeEventListener('scroll', showScrollbar);
-            scrollNode.removeEventListener('wheel', showScrollbar);
-            scrollNode.removeEventListener('touchmove', showScrollbar);
-            if (thumb.parentNode) thumb.parentNode.removeChild(thumb);
-        };
     }
 
     async function enumerateAndCacheMediaDevices() {
@@ -3550,10 +3498,6 @@
                 renderGeneration !== voiceRecognitionPopoverRenderGeneration
                 || !isPopupAvailable()
             ) return false;
-if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
-                micPopup.__nekoMicScrollbarCleanup();
-                micPopup.__nekoMicScrollbarCleanup = null;
-            }
             micPopup.innerHTML = '';
 
             var hasMicrophoneDevices = audioInputs.length > 0;
@@ -3562,7 +3506,7 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
             var leftColumn = document.createElement('div');
             leftColumn.className = 'neko-mic-popup-scroll';
             Object.assign(leftColumn.style, { flex: '0 0 100%', width: '100%', minWidth: '0', minHeight: '0', maxWidth: '100%', display: 'flex', flexDirection: 'column', overflowY: 'auto' });
-            micPopup.__nekoMicScrollbarCleanup = attachTransientMicPopupScrollbar(leftColumn, micPopup);
+            // 滚动条是样式库的浮动滚动条（加载了样式库就自动生效）：鼠标在这一栏里时贴着它的右边出来，能拖、跟主题走
             // 面板比内容矮时，底部出渐隐和小三角，提示下面还有（通用组件，滚到底自动消失）
             window.NekoUI.attachScrollHint(leftColumn);
 
@@ -4489,7 +4433,6 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     flex: '0 0 auto', minWidth: '0', gap: '4px' });
                 body.appendChild(content);
                 panel._nekoMicSubwindowBody = content;
-                attachTransientMicPopupScrollbar(body, panel);
                 window.NekoUI.attachScrollHint(body);
 
                 document.body.appendChild(panel);

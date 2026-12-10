@@ -5,6 +5,8 @@
 //        离得远的就是「自己调出来的新颜色」，要报。确实需要时在那一行写注释「色板外：理由」，写了理由的不报。
 //      - 新界面的脚本里不许写死颜色。
 //      - 幽灵按钮（nk-btn--ghost）只许出现在窗口标题栏（.nk-page-header / .nk-titlebar）或取消/关闭/收起等退出动作上，正文里的入口与工具不得用它（见 4.2）。
+//      - 新界面的样式表（PAGE_CSS）里不写自带滚动条的样式：::-webkit-scrollbar*、scrollbar-color、scrollbar-width（none 除外）、scrollbar-gutter。
+//        滚动条由样式库的浮动滚动条统一画；铺开期间只报数（SCROLLBAR_RULE_STRICT），例外登记在 SCROLLBAR_EXCEPTIONS。
 //   2. 查真页面（要起后端，加 --page）：能显示全的面板有没有出滚动提示、面板有没有被压矮、亮起状态的图标和底色对比够不够；
 //      再把每个面板里所有元素的颜色扫一遍：夜间是星辉，主色是金，界面里出现天蓝就是有地方没跟着主题换；
 //      日间是品牌蓝，不用金色，出现金色或黄色就报。豁免圆钮亮起时角上的那颗星，
@@ -49,6 +51,12 @@ const NEW_UI_JS = ['static/neko-ui.js', ...MENU_JS, 'static/app/app-settings-win
 // 原来美术画的图标上的颜色（static/icons/*_on.png、locked_icon.png），也算色板
 const BRAND_ART = ['#4bd4ff', '#3fc0ff', '#48b6fd'];
 const NEAR = 14;      // 和色板里最近的颜色差多少以内算「在色板里」（CIE76 色差）
+// 滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），新界面的样式表不再写自己的。
+// 统一滚动条铺开期间只报数不拦；最后一个铺开 PR 改成 true
+const SCROLLBAR_RULE_STRICT = false;
+// 有合理例外登记在这里并写明原因：{ file: 'static/css/xxx.css', match: '声明里的子串' 或 /正则/, why: '为什么非写不可' }。
+// 命中的不报，在「留意」里列一行带上理由
+const SCROLLBAR_EXCEPTIONS = [];
 const problems = [];
 const notes = [];
 const report = (where, what) => problems.push(`${where}  ${what}`);
@@ -160,6 +168,38 @@ function lintSources() {
         report(`${rel(file)}:${index + 1}`, `脚本里写死了颜色 ${raw}，改用 var(--nk-*)。`);
       });
     });
+  }
+}
+
+// 新界面的样式表里不写自带滚动条的样式：滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效）。
+// 报：选择器里的 ::-webkit-scrollbar（含 -thumb、-track 这些）；scrollbar-color；scrollbar-width 除 none 以外的取值；
+// scrollbar-gutter（浮动滚动条不占宽度，留槽只会留下一条空白）。藏掉自带的写 scrollbar-width: none，不报。
+let scrollbarLeft = 0;
+function lintScrollbars() {
+  const SCROLLBAR_FIX = '滚动条由样式库的浮动滚动条统一画（data-nk-scrollbar="float"，加载了样式库的页面自动生效），页面不再写自己的；要藏掉自带的写 scrollbar-width: none。';
+  for (const file of PAGE_CSS) {
+    for (const decl of declarations(file)) {
+      const text = decl.text;
+      let what = '';
+      if (!text.startsWith('@') && /::-webkit-scrollbar/i.test(text)) what = '选择器里有 ::-webkit-scrollbar';
+      else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
+      else if (/^scrollbar-gutter\s*:/i.test(text)) what = 'scrollbar-gutter';
+      else {
+        const width = /^scrollbar-width\s*:\s*(.*)$/is.exec(text);
+        if (width && width[1].replace(/!important/i, '').trim().toLowerCase() !== 'none') what = `scrollbar-width: ${width[1].trim()}`;
+      }
+      if (!what) continue;
+      const where = `${rel(file)}:${decl.line}`;
+      const excused = SCROLLBAR_EXCEPTIONS.find((entry) => entry.file === rel(file)
+        && (entry.match instanceof RegExp ? entry.match.test(text) : text.includes(entry.match)));
+      if (excused) {
+        notes.push(`${where}  自带滚动条的样式（已登记例外：${excused.why}）`);
+        continue;
+      }
+      const message = `自带滚动条的样式（${what}）：${SCROLLBAR_FIX}｜${text.replace(/\s+/g, ' ').slice(0, 70)}`;
+      if (SCROLLBAR_RULE_STRICT) report(where, message);
+      else { notes.push(`${where}  ${message}`); scrollbarLeft += 1; }
+    }
   }
 }
 
@@ -620,6 +660,7 @@ function lintGhostButtons() {
 
 (async () => {
   lintSources();
+  lintScrollbars();
   lintGhostButtons();
   lintCopy();
   if (process.argv.includes('--page')) {
@@ -629,6 +670,7 @@ function lintGhostButtons() {
     }
   }
   if (notes.length) { console.log('留意（不算错）：'); notes.forEach((n) => console.log('  · ' + n)); }
+  if (scrollbarLeft) console.log(`\n自带滚动条样式还剩 ${scrollbarLeft} 处（只报数，不算错）`);
   if (problems.length) { console.log(`\n有问题 ${problems.length} 处：`); problems.forEach((p) => console.log('  ✗ ' + p)); process.exit(1); }
   console.log('\n没有查出问题。');
 })();

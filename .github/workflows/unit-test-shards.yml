@@ -465,6 +465,53 @@ jobs:
       - name: Run social hub presence menu browser regressions
         run: python tests/frontend/test_social_hub_presence_browser.py -v
 
+  float-scrollbar-layout-browser:
+    name: floating scrollbar layout (Chromium actual page)
+    # Browser checks run after merging into main; pull requests run the
+    # source-mode design-lint only (design guideline 5.3).
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The Chromium install step is capped at 9 minutes (timeout-minutes on the
+    # step); this budget covers that plus the job's normal run time.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install locked browser test dependencies
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          packages = tomllib.loads(pathlib.Path('uv.lock').read_text())['package']
+          names = {'pytest', 'pytest-playwright', 'playwright', 'pillow'}
+          pinned = [f"{p['name']}=={p['version']}" for p in packages if p['name'] in names]
+          assert len(pinned) == len(names), 'Browser test dependencies must be locked'
+          subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pinned])
+          PY
+
+      - name: Install Chromium for Playwright
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: python -m playwright
+
+      # The tests launch their own browser without --hide-scrollbars: headless
+      # Chromium hides scrollbars and takes away their width by default, so the
+      # layout shift they guard against could not show up otherwise.
+      - name: Run floating scrollbar layout regressions
+        run: >-
+          python -m pytest -c /dev/null --confcutdir=tests/frontend
+          tests/frontend/test_neko_ui_float_scrollbar.py
+          --browser chromium -q -o cache_dir=${{ runner.temp }}/float-scrollbar-pytest-cache
+
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
     if: github.event_name != 'pull_request'

@@ -352,7 +352,9 @@ def test_social_hub_renders_three_followable_recommendations_without_auto_rotati
     assert "width: min(360px, calc(100vw - 24px))" in styles
     assert "max-height: min(620px, calc(100vh - 24px))" in styles
     assert "panel.offsetWidth || 360" in source
-    assert "scrollbar-gutter: stable" in styles
+    # The friend list scrolls under the library's floating scrollbar, which takes no width:
+    # a reserved gutter would only leave an empty strip.
+    assert "scrollbar-gutter" not in styles
     assert "background: rgba(226, 244, 255, 0.42)" not in styles
     assert "[data-theme=\"dark\"] .neko-social-hub-recommendations" not in styles
     assert "tr('visit.socialHub.recommendedUsers', '你可能感兴趣的人')" in source

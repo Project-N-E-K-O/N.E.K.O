@@ -695,7 +695,7 @@
     }
 
     function buildQuickPanel(manager, prefix, popup) {
-        const root = el('div', 'nk nk-quick nk-scrollbar');
+        const root = el('div', 'nk nk-quick');
         root.setAttribute('data-nk-quick', prefix);
 
         // 头部：她的名字 + 昼夜切换
@@ -2313,8 +2313,6 @@
         root.setAttribute('data-nk-owner', prefix);
         // 下拉列表挂在这一层里：跟着窗口一起摘掉，桌面端的透明窗口也认它是能点的区域
         root.setAttribute('data-nk-menu-host', '');
-        // 整扇窗（连同挂在这一层里的下拉列表）用浮动滚动条：自带的藏掉，换成浮在内容上、不占宽度的一条（样式库「浮动滚动条」）
-        root.setAttribute('data-nk-scrollbar', 'float');
 
         const panel = el('section', 'nk-panel nk-panel--solid nk-set');
         panel.setAttribute('role', 'dialog');

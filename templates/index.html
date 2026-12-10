@@ -238,7 +238,8 @@
             </div>
         </div>
     </div>
-    <div id="react-chat-window-overlay" hidden>
+    <!-- 聊天窗自己画滑块（消息列表、历史），不用样式库的浮动滚动条：保持它原来的样子 -->
+    <div id="react-chat-window-overlay" data-nk-scrollbar="native" hidden>
         <div id="react-chat-window-backdrop"></div>
         <div id="react-chat-window-shell" role="dialog" aria-modal="true" aria-labelledby="react-chat-window-title">
             <div id="react-chat-window-drag-handle" aria-hidden="true"></div>

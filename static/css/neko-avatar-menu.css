@@ -778,8 +778,7 @@
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 设置窗口的滚动条是浮动的（脚本在整扇窗上标了 data-nk-scrollbar="float"，样子在样式库「浮动滚动条」那一段）；
-   快捷面板的还是 .nk-scrollbar（样式库「滚动条」那一节） */
+/* 设置窗口、快捷面板的滚动条都是样式库的浮动滚动条（加载了样式库就自动生效，「浮动滚动条」那一段），不在这里写 */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */

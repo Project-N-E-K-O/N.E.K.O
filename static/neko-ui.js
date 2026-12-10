@@ -1351,9 +1351,12 @@
     // 自带的滚动条要占版面的宽度：长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳半个到一个滚动条宽。
     // 所以标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉（neko-ui.css「浮动滚动条」一节），
     // 换成这里画的一条细圆头：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳；颜色跟着主题走。
+    // 加载了样式库的页面自动生效：这个文件一跑就在 <html> 上标 data-nk-scrollbar="float"，页面什么都不用写。
+    // 整页不想要的（聊天窗自己画了滑块，桌面端的紧凑聊天窗又只认它上报的点击范围），在模板的 <html> 上先写 data-nk-scrollbar="native"。
     // 不用每个容器各接一遍：整页只有一条竖的、一条横的，在文档上听指针和滚动，
-    // 鼠标在哪个可滚动元素里、哪个正在滚、正在拖哪一个，就画在哪一个的边上。
-    // 鼠标在里面时很淡；滚的时候深一点；移到滑块上、拖着的时候是主色、稍微宽一点；内容放得下就不显示。
+    // 鼠标在哪个可滚动元素里、哪个正在被用户滚、正在拖哪一个，就画在哪一个的边上。
+    // 鼠标在里面时很淡；用户滚的时候深一点（程序自己滚的不算，字幕自动往下走不该一闪一闪）；
+    // 移到滑块上、拖着的时候换成「鼠标移上去」的那个颜色（--nk-hover-ink）、稍微宽一点；内容放得下就不显示。
     // 只换样子不接管滚动：滚轮、键盘、触摸板、读屏照常由浏览器处理；滑块能拖，在滑块上滚滚轮照样滚它下面那一块。
     // 范围里想留着自带滚动条的（自己画了滚动条的编辑器之类）标 data-nk-scrollbar="native"。原生下拉 <select> 不处理。
     const FLOATBAR = {
@@ -1362,6 +1365,7 @@
         strip: 14,        // 滚动条那一溜的宽度（滑块本身 6px，悬停 8px，靠外边）
         grip: 14,         // 能拖大小的多行输入框：右下角让出拖柄
         idleMs: 900,      // 停止滚动多久以后回到「很淡」
+        intentMs: 1200,   // 用户刚滚过滚轮、按过键、碰过屏幕的这段时间里发生的滚动，才算「用户在滚」
         pollMs: 500,      // 显示着、或者指针停在范围里的时候，隔这么久重新看一次（兜底：指针没动而底下的内容变长了、祖先挪了位置）
         settleFrames: 4,  // 连续这么多帧位置不变就不再逐帧量
         maxFrames: 180    // 一次最多逐帧量这么多帧（祖先在播很长的动画时）
@@ -1369,7 +1373,7 @@
     // 范围里也不画的：原生下拉；Element Plus 的 el-scrollbar 自己画了一条
     const FLOATBAR_SKIP = 'select, .el-scrollbar__wrap';
     const FLOATBAR_AXES = ['y', 'x'];
-    const floatbars = { y: null, x: null, pointer: null, pointerAt: null, pointerRaf: 0, frame: 0, still: 0, frames: 0, sig: '', poll: 0, watched: [], ro: null, mo: null, last: new WeakMap() };
+    const floatbars = { y: null, x: null, pointer: null, pointerAt: null, intentAt: -Infinity, pointerRaf: 0, frame: 0, still: 0, frames: 0, sig: '', poll: 0, watched: [], ro: null, mo: null, last: new WeakMap() };
 
     function floatbarViewport() {
         return document.scrollingElement || document.documentElement;
@@ -1539,7 +1543,7 @@
         // 颜色取它所在的那块玻璃上的：导航栏、内容区的「字的第二档」不一样。每次都重读：在设置里换了日夜，滚动条跟着换
         const style = getComputedStyle(target);
         const ink = style.getPropertyValue('--nk-ink-2').trim();
-        const hot = style.getPropertyValue('--nk-primary').trim();
+        const hot = (style.getPropertyValue('--nk-hover-ink') || style.getPropertyValue('--nk-primary')).trim();
         const y = bar.axis === 'y';
         const box = floatbarBox(target);
         const clip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
@@ -1738,8 +1742,12 @@
         const before = floatbars.last.get(el) || { x: 0, y: 0 };
         const now = { x: el.scrollLeft, y: el.scrollTop };
         floatbars.last.set(el, now);
+        // 程序自己滚的（字幕往下走、切分区时回到顶上、滚到选中项）只挪位置，不把滑块点深
+        const byUser = Date.now() - floatbars.intentAt < FLOATBAR.intentMs
+            || FLOATBAR_AXES.some((axis) => floatbars[axis] && floatbars[axis].drag === el);
         let moved = FLOATBAR_AXES.filter((axis) => before[axis] !== now[axis]);
         if (!moved.length) moved = FLOATBAR_AXES.filter((axis) => floatbarCanScroll(el, axis));
+        if (!byUser) moved = [];
         moved.forEach((axis) => {
             const bar = floatbarGet(axis);
             bar.active = el;
@@ -1753,9 +1761,21 @@
     }
 
     function installFloatbars() {
-        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function' || typeof window.addEventListener !== 'function') return;
+        // 加载了样式库就整页生效；模板里先写了 data-nk-scrollbar 的（比如聊天窗写的 native）照它的
+        const html = document.documentElement;
+        if (html && !html.hasAttribute('data-nk-scrollbar')) html.setAttribute('data-nk-scrollbar', 'float');
         const listen = { capture: true, passive: true };
         document.addEventListener('scroll', floatbarOnScroll, listen);
+        // 记下用户刚刚有没有在滚：滚轮、手指划、按滚动用的键。点按钮不算：点导航切分区时内容区会被程序滚回顶上，那一下不该点深
+        const intent = () => { floatbars.intentAt = Date.now(); };
+        ['wheel', 'touchmove'].forEach((type) => window.addEventListener(type, intent, listen));
+        const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+        window.addEventListener('keydown', (event) => {
+            const target = event.target;
+            const typing = target && target.nodeType === 1 && (target.isContentEditable || target.matches('input, textarea, select, button, [role="button"]'));
+            if (SCROLL_KEYS.indexOf(event.key) !== -1 && !typing) intent();
+        }, listen);
         document.addEventListener('pointerover', (event) => {
             if (event.pointerType === 'touch' || floatbarOwns(event.target)) return;   // 指针在滚动条自己身上：还是原来那一块
             floatbars.pointer = event.target;
@@ -1792,9 +1812,15 @@
             });
         }, listen));
         window.addEventListener('resize', floatbarKick, { passive: true });
-        // 祖先在播进场、收起这类动画时滚动条要跟着挪：动画开始、结束都重量
+        // 祖先在播进场、收起这类动画时滚动条要跟着挪：动画开始、结束都重量。
+        // 没在显示的时候，动画一结束就重新看指针底下是哪一块：进场时的 .nk-scroll-settle 播完，那一块才算「能滚」
         ['animationstart', 'animationend', 'transitionrun', 'transitionend'].forEach((type) => {
-            document.addEventListener(type, () => { if (floatbars.y && floatbars.y.shown || floatbars.x && floatbars.x.shown) floatbarKick(); }, listen);
+            document.addEventListener(type, () => {
+                if (floatbars.y && floatbars.y.shown || floatbars.x && floatbars.x.shown) floatbarKick();
+                else if (floatbars.pointerAt && /end$/.test(type) && !floatbars.pointerRaf && typeof requestAnimationFrame === 'function') {
+                    floatbars.pointerRaf = requestAnimationFrame(floatbarResolvePointer);
+                }
+            }, listen);
         });
     }
     installFloatbars();

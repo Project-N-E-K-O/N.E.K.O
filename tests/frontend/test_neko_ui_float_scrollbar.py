@@ -3,10 +3,13 @@
 A native scrollbar takes up layout width, so switching between content that overflows and
 content that fits moved everything that was centred or right-aligned sideways. Inside a
 data-nk-scrollbar="float" scope the native scrollbars are hidden and the library draws one
-thin thumb over the edge of whichever scroller the pointer is in, is scrolling or is being
-dragged. These tests check that the layout no longer moves, that the thumb tells the truth
-about the content (length, position), that it can be dragged, that nested scrollers keep
-their own edges, and that the colours come from the theme variables.
+thin thumb over the edge of whichever scroller the pointer is in, the user is scrolling or
+is being dragged. Every page that loads the library gets the scope on <html> by itself; a
+template that writes data-nk-scrollbar="native" there keeps native scrollbars. These tests
+check that the layout no longer moves (on a plain page, in the settings window and in the
+community hub), that the thumb tells the truth about the content (length, position), that it
+can be dragged, that nested scrollers keep their own edges, that only the user's own
+scrolling darkens it, and that the colours come from the theme variables.
 
 Headless Chromium is launched with --hide-scrollbars, which hides native scrollbars and
 takes away their width: nothing in this file could fail there. Every test here runs in a
@@ -14,13 +17,17 @@ browser of its own launched without that switch, like the pixel test in
 test_neko_ui_components.py.
 """
 
+import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 from .test_settings_desktop_window import _install as install_settings_window
 from .test_settings_desktop_window import _open as open_settings_window
+from .test_social_hub_stellar import HUB_BODY, _open_hub
 
 ROOT = Path(__file__).resolve().parents[2]
 NEKO_UI = ROOT / "static" / "neko-ui.js"
@@ -49,12 +56,16 @@ def spage(visible_scrollbars):
     assert errors == []
 
 
-def _install(page: Page, body: str, *, theme: str = "light", palette: str | None = None) -> None:
+def _install(
+    page: Page, body: str, *, theme: str = "light", palette: str | None = None, page_scope: str | None = None
+) -> None:
+    """A blank page with the library. page_scope is what the template writes on <html> (None: nothing)."""
     page.set_content(f"<!doctype html><html><body style='margin:0'>{body}</body></html>")
     page.evaluate(
-        "([theme, palette]) => { document.documentElement.setAttribute('data-theme', theme);"
-        " if (palette) document.documentElement.setAttribute('data-nk-palette', palette); }",
-        [theme, palette],
+        "([theme, palette, scope]) => { document.documentElement.setAttribute('data-theme', theme);"
+        " if (palette) document.documentElement.setAttribute('data-nk-palette', palette);"
+        " if (scope) document.documentElement.setAttribute('data-nk-scrollbar', scope); }",
+        [theme, palette, page_scope],
     )
     # Same order as the templates: the night stylesheet's global !important scrollbar rules first.
     page.add_style_tag(path=str(DARK_MODE_CSS))
@@ -115,7 +126,9 @@ def _switch_back_and_forth(page: Page) -> list[dict]:
 @pytest.mark.frontend
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_switching_long_and_short_content_never_moves_the_layout(spage: Page, theme: str) -> None:
-    _install(spage, SHELL % 'data-nk-scrollbar="float"', theme=theme)
+    # Nothing on the page asks for it: loading the library is enough.
+    _install(spage, SHELL % "", theme=theme)
+    assert spage.evaluate("document.documentElement.dataset.nkScrollbar") == "float"
     states = _switch_back_and_forth(spage)
     # It really did switch between overflowing and fitting, and the thumb came and went with it.
     assert [state["overflows"] for state in states] == [True, False] * 3
@@ -130,10 +143,13 @@ def test_switching_long_and_short_content_never_moves_the_layout(spage: Page, th
 
 @pytest.mark.frontend
 def test_without_the_float_scope_the_same_switch_does_move_the_layout(spage: Page) -> None:
-    # The control for the test above: same page, native scrollbars. If this stops jumping, the
-    # browser is hiding scrollbars and the test above proves nothing.
-    _install(spage, SHELL % "")
+    # The control for the test above: same page, but the template keeps native scrollbars (as the
+    # chat window does). If this stops jumping, the browser is hiding scrollbars and the test above
+    # proves nothing.
+    _install(spage, SHELL % "", page_scope="native")
+    assert spage.evaluate("document.documentElement.dataset.nkScrollbar") == "native"
     states = _switch_back_and_forth(spage)
+    assert all(not state["thumbShown"] for state in states)
     assert max(state["nativeBar"] for state in states) > 0
     assert len({state["clientWidth"] for state in states}) == 2
     pins = {state["landmarks"][4] for state in states}
@@ -196,8 +212,8 @@ def test_thumb_length_and_position_follow_the_content(spage: Page) -> None:
     spage.wait_for_timeout(150)
     bottom = spage.evaluate(READ_THUMB)
     assert bottom["thumb"][3] == pytest.approx(box["bottom"] - 3, abs=1)
-    # Scrolling makes it a step darker for a moment.
-    assert bottom["active"] is True
+    # The page moved it by itself (no wheel, no keys): the thumb follows but does not darken.
+    assert bottom["active"] is False
 
 
 @pytest.mark.frontend
@@ -215,9 +231,10 @@ def test_dragging_the_thumb_scrolls_the_content_and_stays_out_of_the_pages_way(s
     spage.mouse.move(x, y)
     spage.wait_for_timeout(FADE_MS)
     hovered = spage.evaluate(READ_THUMB)
-    primary = spage.evaluate("() => { const p = document.createElement('i'); p.style.background = 'var(--nk-primary)';"
+    primary = spage.evaluate("() => { const p = document.createElement('i'); p.style.background = 'var(--nk-hover-ink)';"
                              " document.body.appendChild(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; }")
-    # Under the pointer the thumb turns the theme's primary colour and gets wider.
+    # Under the pointer the thumb takes the theme's "pointer is on it" colour (--nk-hover-ink:
+    # the deep blue text colour by day, gold at night) and gets wider.
     assert hovered["colour"] == primary
     assert hovered["thumb"][2] - hovered["thumb"][0] > resting["thumb"][2] - resting["thumb"][0]
 
@@ -329,7 +346,7 @@ def test_thumb_colours_come_from_the_theme_variables(spage: Page, theme: str, pa
             document.getElementById('box').appendChild(p); const c = getComputedStyle(p).backgroundColor; p.remove(); return c; };
         return { rest: probe('color-mix(in srgb, var(--nk-ink-2) 26%, transparent)'),
                  active: probe('color-mix(in srgb, var(--nk-ink-2) 50%, transparent)'),
-                 hot: probe('var(--nk-primary)') };
+                 hot: probe('var(--nk-hover-ink)') };
     }""")
     spage.mouse.move(150, 120)
     spage.wait_for_timeout(FADE_MS)
@@ -414,7 +431,9 @@ def test_settings_window_switches_long_and_short_sections_without_moving(visible
     try:
         errors = install_settings_window(page)
         open_settings_window(page, "chat")
-        assert page.evaluate("document.getElementById('neko-settings-window').dataset.nkScrollbar") == "float"
+        # The window asks for nothing itself: the library put the scope on the page.
+        assert page.evaluate("document.documentElement.dataset.nkScrollbar") == "float"
+        assert page.evaluate("document.getElementById('neko-settings-window').hasAttribute('data-nk-scrollbar')") is False
         # Find one section that overflows the pane and one that fits.
         sections = page.evaluate("Array.from(document.querySelectorAll('.nk-set__navbtn')).map((b) => b.dataset.nkNav)")
         sizes = {}
@@ -442,6 +461,105 @@ def test_settings_window_switches_long_and_short_sections_without_moving(visible
         assert len({state["landmarks"][3] for state in states}) == 1
         # The thumb lives in the window's own layer, which the desktop shell counts as clickable.
         assert states[0]["thumbHost"] == "neko-settings-window"
+        # ...and it is really painted on top of the pane, not hidden under the window's glass.
+        page.locator(f".nk-set__navbtn[data-nk-nav='{long}']").click()
+        page.mouse.move(pane["x"] + pane["width"] / 2, pane["y"] + 200)
+        page.wait_for_timeout(FADE_MS)
+        thumb = page.locator(".nk-floatbar--y .nk-floatbar__thumb").bounding_box()
+        y = int(thumb["y"] + thumb["height"] / 2)
+        shot = page.screenshot(clip={"x": int(thumb["x"]) - 30, "y": y, "width": 34, "height": 1}, animations="disabled")
+        row = Image.open(BytesIO(shot)).convert("RGB")
+        on_thumb = row.getpixel((30 + int(thumb["width"] / 2), 0))
+        beside = row.getpixel((0, 0))
+        assert sum(abs(a - b) for a, b in zip(on_thumb, beside)) > 30, (on_thumb, beside)
         assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.frontend
+def test_the_chat_window_keeps_its_own_scrollbars() -> None:
+    # The chat draws its own thumbs (message list, history), and the desktop compact chat window
+    # only takes clicks inside the areas the page reports: a floating thumb there could not be
+    # grabbed. So chat.html opts the whole page out, and the home page opts out the chat overlay.
+    chat = (ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
+    home = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    assert '<html lang="en" data-nk-scrollbar="native">' in chat
+    assert '<div id="react-chat-window-overlay" data-nk-scrollbar="native" hidden>' in home
+
+
+@pytest.mark.frontend
+def test_only_the_users_own_scrolling_darkens_the_thumb(spage: Page) -> None:
+    # Subtitles creep down by themselves, a section switch puts the pane back at the top: the
+    # thumb follows such moves but does not flash darker. The wheel and the keyboard do darken it.
+    _install(spage, BOX)
+    spage.mouse.move(150, 120)
+    spage.wait_for_timeout(FADE_MS)
+    for step in range(4):
+        spage.evaluate("(top) => { document.getElementById('box').scrollTop = top; }", 40 * (step + 1))
+        spage.wait_for_timeout(60)
+        assert spage.evaluate(READ_THUMB)["active"] is False
+    spage.mouse.wheel(0, 80)
+    spage.wait_for_timeout(120)
+    assert spage.evaluate(READ_THUMB)["active"] is True
+    spage.wait_for_timeout(1400)
+    assert spage.evaluate(READ_THUMB)["active"] is False
+    spage.evaluate("document.getElementById('box').tabIndex = 0; document.getElementById('box').focus()")
+    spage.keyboard.press("PageDown")
+    spage.wait_for_timeout(120)
+    assert spage.evaluate(READ_THUMB)["active"] is True
+
+
+HUB_LAYOUT = """() => {
+    const panel = document.querySelector('.neko-social-hub-panel');
+    const scroller = panel.querySelector('.neko-social-hub-friend-scroller');
+    const friend = panel.querySelector('.neko-social-hub-friend:not(.neko-social-hub-recommendation)');
+    const title = panel.querySelector('.neko-social-hub-title').getBoundingClientRect();
+    const f = friend.getBoundingClientRect();
+    const p = panel.getBoundingClientRect();
+    const bar = document.querySelector('.nk-floatbar--y');
+    return {
+        friends: panel.querySelectorAll('.neko-social-hub-friend:not(.neko-social-hub-recommendation)').length,
+        overflows: scroller.scrollHeight > scroller.clientHeight + 1,
+        nativeBar: scroller.offsetWidth - scroller.clientWidth,
+        clientWidth: scroller.clientWidth,
+        landmarks: [p.left, p.right, title.left, f.left, f.right],
+        thumbShown: !!bar && bar.classList.contains('is-on'),
+    };
+}"""
+
+
+@pytest.mark.frontend
+def test_social_hub_friend_list_switches_long_and_short_without_moving(visible_scrollbars) -> None:
+    context = visible_scrollbars.new_context(locale="zh-CN")
+    page = context.new_page()
+    try:
+        body = json.loads(json.dumps(HUB_BODY))
+        friends = [
+            {"id": f"friend-{i}", "display_name": f"Friend {i}", "avatar_url": "hue:90", "online": True, "presence_status": "online"}
+            for i in range(30)
+        ]
+        body["friends"] = list(friends)
+        _open_hub(page, side="right", left=300, body=body)
+        page.wait_for_function("document.querySelectorAll('.neko-social-hub-friend:not(.neko-social-hub-recommendation)').length === 30")
+        page.wait_for_timeout(900)
+        assert page.evaluate("document.documentElement.dataset.nkScrollbar") == "float"
+        states = []
+        for count in [30, 1, 30, 1]:
+            body["friends"][:] = friends[:count]
+            page.evaluate("window.nekoSocialHub.refresh()")
+            page.wait_for_function(
+                "(n) => document.querySelectorAll('.neko-social-hub-friend:not(.neko-social-hub-recommendation)').length === n", arg=count
+            )
+            scroller = page.locator(".neko-social-hub-friend-scroller").bounding_box()
+            page.mouse.move(scroller["x"] + 60, scroller["y"] + 20)
+            page.wait_for_timeout(900)
+            states.append(page.evaluate(HUB_LAYOUT))
+        assert [state["friends"] for state in states] == [30, 1, 30, 1]
+        assert [state["overflows"] for state in states] == [True, False, True, False]
+        assert [state["thumbShown"] for state in states] == [True, False, True, False]
+        assert {state["nativeBar"] for state in states} == {0}
+        assert len({state["clientWidth"] for state in states}) == 1
+        assert len({tuple(state["landmarks"]) for state in states}) == 1
     finally:
         context.close()
