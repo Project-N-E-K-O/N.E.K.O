@@ -1,0 +1,272 @@
+/* =====================================================================
+   凭证获取新手教程页（/api/auth/guide）：晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css、window_controls.css 与 neko-page.css。
+   - 单流程独立阅读页：整窗冰晶 / 暗玻璃，页头晴空 / 夜空，舞台收宽 <= 720px；
+   - 首屏紧接展示步骤 1 主角，卡片采用标准 .nk-card 材质，零 backdrop-filter；
+   - 零硬编码彩色字面量，零 [data-theme="dark"] 颜色覆写，晴窗 / 星辉 / 黑金全走 --nk-* 变量；
+   - 字号严格限定七档，字重 <= 500，按钮严格复用五档 .nk-btn。
+   ===================================================================== */
+
+html,
+body {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body.cookies-guide-page {
+  overflow-x: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.cookies-guide-page.neko-page-minimized {
+  min-height: 0;
+  overflow: hidden;
+}
+
+body.cookies-guide-page.neko-page-minimized .guide-shell {
+  display: none;
+}
+
+/* ---------- 粘性晴空 / 夜空页头 ---------- */
+body.cookies-guide-page .app-header.nk-page-header {
+  position: sticky;
+  top: 0;
+}
+
+.cookies-guide-page .header-brand {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--nk-s-3);
+}
+
+.cookies-guide-page .header-right {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+/* ---------- 单栏阅读舞台（<= 720px） ---------- */
+.guide-shell {
+  position: relative;
+  z-index: 1;
+  width: min(720px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: var(--nk-s-5) 0 var(--nk-s-8);
+}
+
+.guide-hero {
+  margin-bottom: var(--nk-s-5);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.guide-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font-num);
+  letter-spacing: calc(var(--nk-ls, 1) * .14em);
+  text-transform: uppercase;
+}
+
+.guide-eyebrow::before {
+  content: "";
+  width: 18px;
+  height: var(--nk-lit-stroke);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary);
+}
+
+.guide-hero h1 {
+  margin: var(--nk-s-2) 0 var(--nk-s-2);
+  color: var(--nk-ink);
+  font: var(--nk-fw-title) var(--nk-fs-2xl)/1.25 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+}
+
+.guide-subtitle {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ---------- 五步一体化教程卡（单卡细线分区，去五块碎盒堆叠） ---------- */
+.steps {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+}
+
+.step {
+  position: relative;
+  padding: var(--nk-s-6);
+  overflow: hidden;
+  contain: layout paint style;
+  border-top: 1px solid var(--nk-line);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.step:first-child {
+  border-top: 0;
+}
+
+.step-header {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: var(--nk-s-3);
+  align-items: start;
+  margin-bottom: var(--nk-s-4);
+}
+
+.step-number {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-title {
+  margin: 0 0 4px;
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+.step-copy {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.step-tip {
+  display: inline-flex;
+  align-items: center;
+  margin-top: var(--nk-s-2);
+  padding: 4px 10px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+.step-media,
+.step-gallery figure {
+  position: relative;
+  contain: paint;
+  margin: 0;
+  padding: var(--nk-s-2);
+  overflow: hidden;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-2);
+}
+
+.step-media img,
+.step-gallery img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 520px;
+  object-fit: contain;
+  border-radius: var(--nk-r-row);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.step-gallery {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: var(--nk-s-3);
+  align-items: stretch;
+}
+
+.step-gallery figure {
+  display: grid;
+  place-items: center;
+  min-height: 220px;
+}
+
+.step-gallery img {
+  max-height: 280px;
+}
+
+/* ---------- 安全提醒条（左细线静默提示条，不叠多余外卡） ---------- */
+.security-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--nk-s-3);
+  margin-top: var(--nk-s-5);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: 0;
+  border-inline-start: 3px solid var(--nk-primary);
+  border-radius: 0 var(--nk-r-row) var(--nk-r-row) 0;
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.security-note svg {
+  flex: none;
+  color: var(--nk-primary-ink-base);
+  margin-top: 2px;
+}
+
+.security-note strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--nk-ink);
+  font-weight: 500;
+}
+
+/* ---------- 底部返回操作 ---------- */
+.guide-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--nk-s-5);
+}
+
+@media (max-width: 680px) {
+  .guide-shell {
+    padding-top: var(--nk-s-4);
+  }
+
+  .step {
+    padding: var(--nk-s-4);
+  }
+
+  .step-gallery {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .step-gallery figure {
+    min-height: 0;
+  }
+
+  .guide-footer .back-button {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-hero,
+  .steps {
+    animation: none !important;
+  }
+}

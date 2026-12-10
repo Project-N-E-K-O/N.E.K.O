@@ -1,0 +1,562 @@
+/* =====================================================================
+   推荐记录上传设备管理页（/api/proactive/feedback/manage）：晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css、window_controls.css 与 neko-page.css。
+   - 本页由 FileResponse 直接返回静态 HTML，不含 Jinja2 语法；
+   - 单流程一体化工作表（<= 640px）：单一 .nk-card 内用 1px solid var(--nk-line)
+     切分状态顶栏、设备行列表与内联启用底栏，彻底消除多块大胶囊割裂与边缘错位；
+   - 全部文字、输入框与右侧按钮严格落在同一套 24px 左右垂线轨上；
+   - 零硬编码彩色字面量，零 [data-theme="dark"] 颜色覆写，晴窗 / 星辉 / 黑金全走 --nk-* 变量；
+   - 字号严格限定七档，字重 <= 500，按钮严格复用五档 .nk-btn。
+   ===================================================================== */
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body.feedback-devices-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* ---------- 顶栏 ---------- */
+.feedback-devices-page .feedback-devices-header {
+  flex: 0 0 auto;
+}
+
+.feedback-devices-brand {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--nk-s-3);
+}
+
+.feedback-devices-brand .nk-page-header__title {
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 内容滚动容器与单栏舞台（<= 640px） ---------- */
+.feedback-devices-content {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding: var(--nk-s-6) var(--nk-s-5) var(--nk-s-8);
+}
+
+.feedback-devices-stage {
+  width: min(640px, 100%);
+  margin: 0 auto;
+}
+
+.feedback-devices-content:has(#coming-soon:not([hidden])) {
+  display: grid;
+  place-items: center;
+}
+
+.feedback-devices-content:has(#coming-soon:not([hidden])) .feedback-devices-stage {
+  width: min(420px, 100%);
+}
+
+/* ---------- Coming soon 暂未开放兜底态（仅 URL 直访且协议未启时可见） ---------- */
+.coming-soon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: var(--nk-s-8) var(--nk-s-6);
+  gap: var(--nk-s-3);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.coming-soon-art {
+  position: relative;
+  width: min(156px, 52vw);
+  height: min(156px, 52vw);
+  margin-bottom: var(--nk-s-1);
+  border-radius: 50%;
+  border: 2px solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-1);
+  overflow: hidden;
+  background: var(--nk-surface-2);
+}
+
+.coming-soon-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* 仅切换日夜双版插画资产，不涉及颜色覆写 */
+.coming-soon-art-dark {
+  display: none;
+}
+
+[data-theme="dark"] .coming-soon-art-light {
+  display: none;
+}
+
+[data-theme="dark"] .coming-soon-art-dark {
+  display: block;
+}
+
+.coming-soon h1 {
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-fw-title) var(--nk-fs-2xl)/1.3 var(--nk-font-display);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+}
+
+.coming-soon-message {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.6 var(--nk-font);
+  letter-spacing: var(--nk-track);
+}
+
+/* ---------- 一体化设备工作表（单卡 + 细线分区 + 严格 24px 左右垂线轨） ---------- */
+.feedback-management {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+}
+
+.feedback-sheet {
+  --feedback-rail: var(--nk-s-6);
+  padding: 0;
+  overflow: visible;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 顶区：状态行 + 简介 + 刷新钮 */
+.feedback-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  padding: var(--nk-s-5) var(--feedback-rail) var(--nk-s-4);
+}
+
+.feedback-sheet-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.feedback-status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.feedback-status-line .nk-status-dot {
+  flex: none;
+}
+
+#status {
+  margin: 0;
+  min-height: 1.4em;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  overflow-wrap: anywhere;
+}
+
+.feedback-sheet-desc {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 刷新钮与设备移除钮保持完全一致的宽度与右侧垂线轨 */
+body.feedback-devices-page .feedback-row-action.nk-btn--sm,
+body.feedback-devices-page .feedback-device-remove.nk-btn--sm {
+  flex: none;
+  min-width: 72px;
+}
+
+/* ---------- 升级提示条（内嵌细线区，左细线 + 琥珀圆点） ---------- */
+.feedback-upgrade-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--feedback-rail);
+  border-top: 1px solid var(--nk-line);
+  border-inline-start: 3px solid var(--nk-warn);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.feedback-upgrade-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.feedback-upgrade-copy::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
+.feedback-upgrade-strip p {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.feedback-upgrade-link {
+  text-decoration: none;
+}
+
+.feedback-upgrade-link:hover {
+  text-decoration: none;
+}
+
+/* ---------- 设备控制区（列表行 + 底栏内联启用） ---------- */
+.feedback-controls {
+  border-top: 1px solid var(--nk-line);
+}
+
+.feedback-devices-list {
+  margin: 0;
+  padding: 0 var(--feedback-rail);
+  list-style: none;
+}
+
+.feedback-devices-list:empty {
+  display: none;
+}
+
+.feedback-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-4);
+  min-height: 56px;
+  padding: 12px 0;
+  border-top: 1px solid var(--nk-line);
+}
+
+.feedback-device-row:first-child {
+  border-top: 0;
+}
+
+.feedback-device-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  overflow-wrap: anywhere;
+}
+
+.feedback-device-remove {
+  margin-inline-start: auto;
+}
+
+/* ---------- 底部启用本机区（与设备列表同卡细线分隔，输入框与主按钮单行齐平） ---------- */
+.feedback-activate-band {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-5) var(--feedback-rail);
+  border-radius: 0 0 var(--nk-r-card) var(--nk-r-card);
+  background: var(--nk-surface-2);
+}
+
+.feedback-controls:has(.feedback-devices-list:not(:empty)) .feedback-activate-band {
+  border-top: 1px solid var(--nk-line);
+}
+
+.feedback-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feedback-field label {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.feedback-activate-row {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+}
+
+.feedback-input,
+.feedback-select {
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  padding: 0 14px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
+}
+
+.feedback-activate-row .feedback-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.feedback-activate-btn {
+  flex: none;
+}
+
+.feedback-input::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+.feedback-input:hover:not(:disabled),
+.feedback-select:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+}
+
+.feedback-input:focus,
+.feedback-select:focus {
+  outline: 0;
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+.feedback-input:disabled,
+.feedback-select:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.feedback-select-wrap {
+  position: relative;
+}
+
+.feedback-select {
+  padding-inline-end: 36px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.feedback-select-wrap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 12px;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background: var(--nk-ink-2);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+}
+
+/* ---------- 卡外静默脚注（不包碎盒、与卡片左垂线轨严格对齐） ---------- */
+.feedback-footnote {
+  margin: 0;
+  padding: 0 var(--nk-s-6);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* ---------- 上传内容说明弹窗（精简两句、双程过渡、适配 375x360 窄短视口） ---------- */
+.feedback-information {
+  display: none;
+  flex-direction: column;
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-panel);
+  background: var(--nts-modal-bg, var(--nk-surface-solid));
+  color: var(--nts-modal-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-2);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  translate: 0 var(--nk-rise-shift, 14px);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    translate var(--nk-t-base) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete,
+    overlay var(--nk-t-fast) allow-discrete;
+}
+
+.feedback-information[open] {
+  display: flex;
+  opacity: 1;
+  translate: 0 0;
+}
+
+@starting-style {
+  .feedback-information[open] {
+    opacity: 0;
+    translate: 0 var(--nk-rise-shift, 14px);
+  }
+}
+
+.feedback-information::backdrop {
+  background: var(--nts-overlay-bg, var(--nk-scrim));
+  -webkit-backdrop-filter: blur(6px);
+          backdrop-filter: blur(6px);
+  opacity: 0;
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-fast) allow-discrete,
+    overlay var(--nk-t-fast) allow-discrete;
+}
+
+.feedback-information[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .feedback-information[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.feedback-information-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-4);
+}
+
+.feedback-information h2 {
+  margin: 0 0 var(--nk-s-3);
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+.feedback-information p {
+  margin: 0 0 var(--nk-s-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.feedback-information p:last-child {
+  margin-bottom: 0;
+}
+
+.feedback-information form {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  margin: 0;
+  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
+  border-top: 1px solid var(--nk-line);
+}
+
+.feedback-information form button {
+  min-width: 112px;
+}
+
+/* ---------- 响应式（含 375x360 窄短窗口合同） ---------- */
+@media (max-width: 560px) {
+  .feedback-devices-content {
+    padding: var(--nk-s-4) var(--nk-s-3) var(--nk-s-6);
+  }
+
+  .feedback-sheet {
+    --feedback-rail: var(--nk-s-4);
+  }
+
+  .feedback-sheet-head {
+    flex-wrap: wrap;
+  }
+
+  .feedback-activate-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .feedback-activate-btn {
+    width: 100%;
+  }
+
+  .feedback-footnote {
+    padding: 0 var(--nk-s-4);
+  }
+
+  .coming-soon {
+    padding: var(--nk-s-6) var(--nk-s-4);
+  }
+
+  .feedback-information-body {
+    padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-3);
+  }
+
+  .feedback-information form {
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+
+  .feedback-information form button {
+    width: 100%;
+  }
+}
+
+@media (max-height: 440px) {
+  .feedback-information {
+    border-radius: var(--nk-r-card);
+  }
+
+  .feedback-information-body {
+    padding: var(--nk-s-3) var(--nk-s-4);
+  }
+
+  .feedback-information form {
+    padding: var(--nk-s-2) var(--nk-s-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coming-soon,
+  .feedback-sheet {
+    animation: none !important;
+  }
+
+  .feedback-information,
+  .feedback-information::backdrop {
+    transition: none !important;
+  }
+}

@@ -205,11 +205,12 @@ def test_credentials_shared_submit_button_is_scoped_to_the_latest_request():
 def test_credentials_mascot_bubble_leaves_the_accessibility_tree_when_hidden():
     """The bubble carries aria-live, so opacity alone still gets announced."""
     template = read_text("templates/cookies_login.html")
+    stylesheet = read_text("static/css/cookies_login.css")
 
     assert 'class="mascot-bubble" aria-live="polite"' in template
-    base = re.search(r"\n        \.mascot-bubble \{(?P<body>[\s\S]*?)\n        \}", template)
+    base = re.search(r"(?:^|\n)\.mascot-bubble \{(?P<body>[\s\S]*?)\n\}", stylesheet)
     visible = re.search(
-        r"\n        \.mascot-bubble\.visible \{(?P<body>[\s\S]*?)\n        \}", template
+        r"(?:^|\n)\.mascot-bubble\.visible \{(?P<body>[\s\S]*?)\n\}", stylesheet
     )
     assert base and visible
     assert "visibility: hidden;" in base.group("body")
@@ -217,7 +218,7 @@ def test_credentials_mascot_bubble_leaves_the_accessibility_tree_when_hidden():
     assert re.search(
         r"\.character-banner\.credential-privacy-active \.mascot-bubble \{"
         r"[\s\S]*?visibility: hidden !important;",
-        template,
+        stylesheet,
     )
 
 
@@ -298,21 +299,21 @@ def test_credentials_guide_screenshot_keeps_no_readable_cookie_value():
 
 
 def test_credentials_tutorial_link_has_distinct_interaction_states():
-    template = read_text("templates/cookies_login.html")
+    stylesheet = read_text("static/css/cookies_login.css")
 
-    assert ".tutorial-link:hover {" in template
-    assert ".tutorial-link:focus-visible {" in template
-    assert ".tutorial-link:active {" in template
-    assert "0 0 0 3px var(--accent-glow)" in template
-    assert ".tutorial-link:is(:hover, :focus-visible) .tutorial-link-icon" in template
-    assert ".tutorial-link:is(:hover, :focus-visible) .tutorial-link-arrow" in template
+    assert ".tutorial-link:hover {" in stylesheet
+    assert ".tutorial-link:focus-visible {" in stylesheet
+    assert ".tutorial-link:active {" in stylesheet
+    assert "0 0 0 3px var(--nk-primary-soft)" in stylesheet
+    assert ".tutorial-link:is(:hover, :focus-visible) .tutorial-link-icon" in stylesheet
+    assert ".tutorial-link:is(:hover, :focus-visible) .tutorial-link-arrow" in stylesheet
 
 
 def test_credentials_qr_entry_does_not_reflow_twice_on_platform_switch():
-    template = read_text("templates/cookies_login.html")
+    stylesheet = read_text("static/css/cookies_login.css")
     script = read_text("static/js/cookies_login.js")
 
-    qr_styles = re.findall(r"#QRLogin \{(?P<body>[\s\S]*?)\n\s*\}", template)
+    qr_styles = re.findall(r"#QRLogin \{(?P<body>[\s\S]*?)\n\s*\}", stylesheet)
     assert qr_styles
     assert all("transition: all" not in style for style in qr_styles)
     assert any("transition: max-height" in style for style in qr_styles)
@@ -325,13 +326,15 @@ def test_credentials_qr_entry_does_not_reflow_twice_on_platform_switch():
 
 def test_credentials_mobile_layout_uses_one_vertical_scroll_container():
     template = read_text("templates/cookies_login.html")
+    stylesheet = read_text("static/css/cookies_login.css")
 
     assert "height: 760px" not in template
-    assert "(max-width: 900px) and (max-height: 540px)" in template
+    assert "height: 760px" not in stylesheet
+    assert "(max-width: 900px) and (max-height: 540px)" in stylesheet
     assert re.search(
         r"@media \(max-width: 640px\),[\s\S]*?\.tab-content \{"
         r"[\s\S]*?height: auto;[\s\S]*?max-height: none;[\s\S]*?overflow: visible;",
-        template,
+        stylesheet,
     )
 
 
@@ -373,6 +376,7 @@ def test_credentials_page_and_guide_share_window_control_buttons():
 
 def test_credentials_guide_uses_the_five_step_screenshot_sequence():
     guide = read_text("templates/cookies_guide.html")
+    guide_css = read_text("static/css/cookies_guide.css")
     expected_assets = {
         "step-1-site.png": (417, 181),
         "step-1-login.png": (386, 425),
@@ -384,8 +388,8 @@ def test_credentials_guide_uses_the_five_step_screenshot_sequence():
 
     assert guide.count('class="step" data-step=') == 5
     assert 'data-i18n-aria="cookiesLogin.guide.stepsLabel"' in guide
-    assert "contain: layout paint style;" in guide
-    assert "backdrop-filter: none;" in guide
+    assert "contain: layout paint style;" in guide_css
+    assert "backdrop-filter: none;" in guide_css
     for asset, (width, height) in expected_assets.items():
         assert f"/static/images/cookies/guide/{asset}" in guide
         assert f'width="{width}" height="{height}"' in guide
