@@ -818,10 +818,10 @@
             const actions = document.createElement('div');
             actions.className = 'emote-confirm-actions';
             const cancel = document.createElement('button');
-            cancel.className = 'emote-confirm-cancel';
+            cancel.className = 'nk-btn nk-btn--ghost nk-btn--sm emote-confirm-cancel';
             cancel.textContent = t('emoteMaker.confirmCancel');
             const ok = document.createElement('button');
-            ok.className = 'emote-confirm-ok';
+            ok.className = 'nk-btn nk-btn--primary nk-btn--sm emote-confirm-ok';
             ok.textContent = t('common.confirm');
             ok.disabled = true;
             const finish = (value) => { document.removeEventListener('keydown', onKey, true); dialog.remove(); resolve(value); };
@@ -1043,12 +1043,15 @@
         const open = document.createElement('button');
         open.type = 'button';
         open.className = 'template-lib-open';
+        const thumb = document.createElement('span');
+        thumb.className = 'template-lib-thumb';
+        thumb.setAttribute('aria-hidden', 'true');
         const label = document.createElement('span');
         label.className = 'asset-card-label';
         // 显示名的裁决在库里（用户改的名 > 来源名 > 模板自报名 > 包名），别在这再写一条链
         label.textContent = templateLibraryModule.entryLabel(entry)
             || t('emoteMaker.templateSceneList');
-        open.append(label);
+        open.append(thumb, label);
         // 单击=装回模板，双击=改名：不延迟的话，双击的头一下已经把模板切过去了。
         // 240ms 的延迟对一次重导入级的操作无感。当前使用中的那条点了没去处，就地挡住。
         // 处理器放在**卡片层**而不是内层按钮上：卡片有 padding，点边缘时 target 是
@@ -1248,6 +1251,78 @@
 
 
 
+    const PART_SLOT_ICON_PATHS = Object.freeze({
+        bangs: '<path d="M4 11c0-4.4 3.6-7 8-7s8 2.6 8 7"/><path d="M8 6.5c-.5 3.5-1.5 6-3 8"/><path d="M12 4.5c0 4-.5 6.8-1.2 9.5"/><path d="M16 6.5c.5 3.5 1.5 6 3 8"/>',
+        hair: '<path d="M5 17c-1-2-1.5-4.5-1-7.5C4.8 5.5 8 3.5 12 3.5s7.2 2 8 6c.5 3 0 5.5-1 7.5"/><path d="M8 10c1.2 1.8 2.6 2.5 4 2.5s2.8-.7 4-2.5"/><path d="M6.5 19.5c1.2-1 2-2.6 2-4.5"/><path d="M17.5 19.5c-1.2-1-2-2.6-2-4.5"/>',
+        eyebrow: '<path d="M3.5 13.5c1.8-2.4 4.2-3 6.5-1.8"/><path d="M20.5 13.5c-1.8-2.4-4.2-3-6.5-1.8"/>',
+        eye: '<path d="M2.5 12s3.8-5.5 9.5-5.5S21.5 12 21.5 12s-3.8 5.5-9.5 5.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.6"/>',
+        mouth: '<path d="M4.5 11.5c1.5 3 4.2 3.8 6 1.5a1.8 1.8 0 0 1 3 0c1.8 2.3 4.5 1.5 6-1.5"/>',
+        blush: '<ellipse cx="12" cy="12.5" rx="7.5" ry="4.5"/><path d="M8.5 14l1.5-3"/><path d="M11.5 14l1.5-3"/><path d="M14.5 14l1.5-3"/>',
+        expression: '<circle cx="12" cy="12" r="8.5"/><path d="M9 10.2v.4"/><path d="M15 10.2v.4"/><path d="M8.8 14.5c1 1.4 2.1 2 3.2 2s2.2-.6 3.2-2"/>',
+        earring: '<circle cx="12" cy="6.5" r="2.5"/><path d="M12 9v3"/><path d="M12 12l3 4.2-3 4.3-3-4.3L12 12z"/>',
+        ear: '<path d="M4.5 17.5L5.5 7l5 4.2c1-.2 2-.2 3 0L18.5 7l1 10.5"/><path d="M7.5 14l.5-3.2 2.4 2"/><path d="M16.5 14l-.5-3.2-2.4 2"/>',
+        glasses: '<circle cx="7.5" cy="12.5" r="3.8"/><circle cx="16.5" cy="12.5" r="3.8"/><path d="M11.3 12.2h1.4"/><path d="M3.7 12L2.5 11"/><path d="M20.3 12l1.2-1"/>',
+        headwear: '<path d="M4 16.5L5.5 8l4.2 4L12 6.5l2.3 5.5 4.2-4 1.5 8.5H4z"/><path d="M5 19.5h14"/>',
+        ribbon: '<circle cx="12" cy="12" r="2"/><path d="M10.2 11L4.5 7.5v9l5.7-3.5"/><path d="M13.8 11l5.7-3.5v9l-5.7-3.5"/>',
+        outfit: '<path d="M8.5 4.5L5 6.5l-2 4 3 1.5v7.5h12V12l3-1.5-2-4-3.5-2a3.5 3.5 0 0 1-7 0z"/>',
+        hand: '<circle cx="7.2" cy="9.5" r="1.6"/><circle cx="12" cy="7.5" r="1.6"/><circle cx="16.8" cy="9.5" r="1.6"/><path d="M7.5 15.8c0-2.1 2-3.8 4.5-3.8s4.5 1.7 4.5 3.8c0 1.6-1.3 2.7-2.8 2.7-.8 0-1.2-.3-1.7-.3s-.9.3-1.7.3c-1.5 0-2.8-1.1-2.8-2.7z"/>',
+        prop: '<path d="M4.5 19.5L13 11"/><path d="M15.5 4.5l1.2 3 3 1.2-3 1.2-1.2 3-1.2-3-3-1.2 3-1.2 1.2-3z"/>',
+        wing: '<path d="M20 5c-5.5 0-10.5 3-13.5 8.5-.8 1.5-1.5 3.2-2 5.5 2.5-.5 4.5-1.5 6.2-3 3.2-2.8 5.8-5.5 9.3-11z"/><path d="M8.5 15.5l4-1"/><path d="M11.5 12l4-.8"/>',
+        effect: '<path d="M10.5 4.5l1.4 3.6 3.6 1.4-3.6 1.4-1.4 3.6-1.4-3.6-3.6-1.4 3.6-1.4 1.4-3.6z"/><path d="M18 14l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2z"/><path d="M6 16.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4z"/>',
+        star: '<path d="M12 3.5l2.2 6.3L20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2L12 3.5z"/>',
+    });
+
+    const PART_SLOT_ICON_RULES = Object.freeze([
+        ['earring', /(?<![a-z])(?:earrings?|piercings?)(?![a-z])|耳饰|耳环|耳坠|ピアス|イヤリング|귀걸|серьг|pendiente|arete|brinco/i],
+        ['headwear', /(?<![a-z])(?:headwear|hairpins?|hairclips?|headbands?|hats?|caps?|crowns?|tiaras?|hoods?)(?![a-z])|头饰|发卡|发夹|发饰|帽子?|皇冠|王冠|カチューシャ|髪飾|帽子|머리띠|머리핀|모자|голов|ободок|шляп|заколк|sombrero|diadema|chapéu|tiara/i],
+        ['bangs', /(?<![a-z])(?:bangs?|fringes?|forelocks?)(?![a-z])|刘海|前发|前髪|앞머리|чёлк|челк|flequillo|franja/i],
+        ['hair', /(?<![a-z])(?:hair|ahoge|twintails?|ponytails?|braids?)(?![a-z])|发型|头发|呆毛|马尾|发丝|髪|ヘア|머리|волос|причёск|прическ|pelo|cabello|cabelo/i],
+        ['glasses', /(?<![a-z])(?:glasses|eyewear|goggles?|monocles?|spectacles?)(?![a-z])|眼镜|墨镜|护目镜|メガネ|眼鏡|안경|очки|gafas|lentes|óculos/i],
+        ['eyebrow', /(?<![a-z])(?:eyebrows?|brows?)(?![a-z])|眉|まゆ|눈썹|бров|ceja|sobrancelha/i],
+        ['eye', /(?<![a-z])(?:eyes?|pupils?|iris|lashes?)(?![a-z])|眼|瞳|目|눈|глаз|зрач|ojo|olho/i],
+        ['mouth', /(?<![a-z])(?:mouths?|lips?|fangs?|tongues?)(?![a-z])|嘴|口|唇|입|рот|губ|boca/i],
+        ['blush', /(?<![a-z])(?:blush|cheeks?|rouge)(?![a-z])|腮红|脸红|脸颊|チーク|頬|볼터치|румян|щек|rubor|mejilla|bochecha/i],
+        ['ear', /(?<![a-z])(?:ears?|nekomimi|kemono)(?![a-z])|猫耳|兽耳|兔耳|狐耳|耳|みみ|耳|귀|уш|ухо|oreja|orelha/i],
+        ['ribbon', /(?<![a-z])(?:ribbons?|bows?|ties?|scarf|scarves|collars?|necks?|chokers?)(?![a-z])|领结|蝴蝶结|丝带|围巾|颈饰|领带|项圈|リボン|ネクタイ|マフラー|리본|스카프|목걸|бант|галстук|шарф|lazo|corbata|bufanda|laço|gravata/i],
+        ['outfit', /(?<![a-z])(?:outfits?|clothes?|clothing|dress(?:es)?|coats?|jackets?|tops?|shirts?|skirts?|uniforms?|costumes?|sleeves?|bod(?:y|ies))(?![a-z])|服装|衣服|上衣|裙|外套|制服|套装|衣|服|衣装|의상|옷|одежд|костюм|плать|ropa|vestido|roupa/i],
+        ['prop', /(?<![a-z])(?:props?|items?|held|hold|wands?|staffs?|toys?|weapons?|bags?|umbrellas?|cups?|books?)(?![a-z])|手持|道具|物品|挂件|随身|持ち物|アイテム|小物|소품|아이템|предмет|аксессуар|objeto|acessório/i],
+        ['hand', /(?<![a-z])(?:hands?|gestures?|fingers?|paws?|arms?|gloves?)(?![a-z])|手势|手部|猫爪|手|爪|ハンド|手|손|рук|жест|лап|mano|gesto|mão/i],
+        ['wing', /(?<![a-z])(?:wings?|tails?|feathers?|halos?)(?![a-z])|翼|翅|尾巴?|羽|羽根|尻尾|날개|꼬리|крыл|хвост|ala|cola|asa|cauda/i],
+        ['effect', /(?<![a-z])(?:effects?|fx|vfx|bg|backgrounds?|back|auras?|sparkles?|particles?|frames?|filters?)(?![a-z])|特效|背景|粒子|光效|氛围|边框|エフェクト|背景|효과|배경|эффект|фон|efecto|fondo|efeito|fundo/i],
+        ['expression', /(?<![a-z])(?:expressions?|faces?|moods?|emotions?|smiles?)(?![a-z])|表情|脸|颜|顔|표정|얼굴|лиц|эмоц|выражен|expresión|rostro|cara|expressão/i],
+    ]);
+
+    function resolvePartSlotIconKey(partId, label) {
+        const hay = `${String(partId || '')} ${String(label || '')}`.replace(/([a-z])([A-Z])/g, '$1 $2');
+        for (const [key, pattern] of PART_SLOT_ICON_RULES) {
+            if (pattern.test(hay)) return key;
+        }
+        return 'star';
+    }
+
+    function createPartSlotIcon(partId, label) {
+        const key = resolvePartSlotIconKey(partId, label);
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'part-slot-icon');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', '15');
+        svg.setAttribute('height', '15');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.6');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.dataset.partIcon = key;
+        svg.innerHTML = PART_SLOT_ICON_PATHS[key] || PART_SLOT_ICON_PATHS.star;
+        return svg;
+    }
+
+    window.NekoEmotePartIcons = Object.freeze({
+        resolveKey: resolvePartSlotIconKey,
+        create: createPartSlotIcon,
+    });
+
     function normalizeTemplateToken(value) {
         return String(value || '')
             .replace(/\[[^\]]*\]/g, '')
@@ -1278,9 +1353,10 @@
                 : (selected?.value ? [selected.value] : []);
             const row = document.createElement('label');
             row.className = 'template-compat-row';
-            row.title = getCatalogLabel(group) || groupId;
+            const labelText = getCatalogLabel(group) || groupId;
+            row.title = labelText;
             const name = document.createElement('span');
-            name.textContent = getCatalogLabel(group) || groupId;
+            name.append(createPartSlotIcon(groupId, labelText), document.createTextNode(labelText));
             const select = document.createElement('select');
             select.dataset.templateSkinGroup = groupId;
             select.disabled = !values.length || !hasSpineRenderer();
@@ -1293,9 +1369,15 @@
                     select.appendChild(option);
                 });
             }
+            const defaultSelected = (templatePackage?.character?.skins || []).find(
+                (item) => normalizeTemplateToken(item.group) === normalizeTemplateToken(groupId),
+            );
+            const defaultValue = defaultSelected?.value || '';
+            row.classList.toggle('is-customized', Boolean(selected?.value) && selected.value !== defaultValue);
             select.addEventListener('change', () => {
                 const value = select.value;
                 if (!value) return;
+                row.classList.toggle('is-customized', value !== defaultValue);
                 const next = selections.filter((item) => normalizeTemplateToken(item.group) !== normalizeTemplateToken(groupId));
                 next.push({ group: groupId, value });
                 recordChange('templateSkins', next);
@@ -1337,9 +1419,10 @@
             const style = styles.find((item) => item.name === part.id);
             const row = document.createElement('label');
             row.className = 'template-compat-row';
+            const labelText = getCatalogLabel(part);
             const title = document.createElement('span');
-            title.textContent = getCatalogLabel(part);
-            const searchTerms = [title.textContent, part.id];
+            title.append(createPartSlotIcon(part.id, labelText), document.createTextNode(labelText));
+            const searchTerms = [labelText, part.id];
             const select = document.createElement('select');
             select.dataset.templateAttachmentSlot = part.id;
             select.disabled = !hasSpineRenderer();
@@ -1356,7 +1439,9 @@
             }
             const value = style?.attachmentMode === 'replace' ? `attachment:${style.attachment}` : style?.attachmentMode;
             select.value = [...select.options].some((option) => option.value === value) ? value : 'auto';
+            row.classList.toggle('is-customized', select.value !== 'auto');
             select.addEventListener('change', () => {
+                row.classList.toggle('is-customized', select.value !== 'auto');
                 const next = getTemplateSlotStyles();
                 const target = next.find((item) => item.name === part.id);
                 if (!target) return;
@@ -5075,6 +5160,7 @@
         let left = anchor.left;
         let top = anchor.top;
         if (scope === 'changed') {
+            editor.style.maxHeight = `${Math.max(0, window.innerHeight - 2 * gap)}px`;
             const leftOfSwatch = anchor.left - editor.offsetWidth - gap;
             left = leftOfSwatch >= gap ? leftOfSwatch : anchor.right + gap;
         } else {
@@ -5505,23 +5591,31 @@
 
         if (templatePackage) {
             const scene = getImportedScenes().find((item) => item.id === state.selectedSceneId);
+            const rootStyle = getComputedStyle(document.documentElement);
+            const primaryColor = rootStyle.getPropertyValue('--nk-primary').trim() || '#24aaf4';
+            const primarySoft = rootStyle.getPropertyValue('--nk-primary-soft').trim() || 'rgba(36, 170, 244, 0.08)';
+            const inkColor = rootStyle.getPropertyValue('--nk-primary-ink').trim() || '#1b6fa8';
+            const mutedColor = rootStyle.getPropertyValue('--nk-ink-2').trim() || '#6d8eae';
+            const fontFamily = rootStyle.getPropertyValue('--nk-font').trim() || 'sans-serif';
             context.save();
-            context.fillStyle = 'rgba(36, 170, 244, 0.06)';
+            context.fillStyle = primarySoft;
             context.fillRect(86, 86, CANVAS_SIZE - 172, CANVAS_SIZE - 172);
-            context.strokeStyle = 'rgba(36, 170, 244, 0.42)';
+            context.strokeStyle = primaryColor;
+            context.globalAlpha = 0.48;
             context.setLineDash([14, 12]);
             context.lineWidth = 4;
             context.strokeRect(86, 86, CANVAS_SIZE - 172, CANVAS_SIZE - 172);
             context.setLineDash([]);
-            context.fillStyle = '#1b6fa8';
+            context.globalAlpha = 1;
+            context.fillStyle = inkColor;
             context.textAlign = 'center';
             context.textBaseline = 'middle';
-            context.font = '700 34px "Microsoft YaHei", sans-serif';
+            context.font = `500 34px ${fontFamily}`;
             context.fillText(currentTemplateLabel() || t('emoteMaker.title'), CANVAS_SIZE / 2, 402);
-            context.font = '600 24px "Microsoft YaHei", sans-serif';
-            context.fillStyle = '#6d8eae';
+            context.font = `500 24px ${fontFamily}`;
+            context.fillStyle = mutedColor;
             context.fillText(scene?.name || t('emoteMaker.templateSceneList'), CANVAS_SIZE / 2, 470);
-            context.font = '500 20px "Microsoft YaHei", sans-serif';
+            context.font = `400 20px ${fontFamily}`;
             context.fillText(t('emoteMaker.templateNoRuntime'), CANVAS_SIZE / 2, 548);
             context.restore();
         }
@@ -7292,7 +7386,7 @@
         right: Object.freeze([220, 560]),
         dock: Object.freeze([180, 620]),
     });
-    const layout = { left: 300, right: 360, dock: 0 };
+    const layout = { left: 244, right: 288, dock: 0 };
 
     // 静态像素上限在窄窗口下会把面板拖出屏幕外（实测 1120px 窗口把两侧拖到
     // 520/560 会让网格溢出 52px、右栏出界 36px，而且手柄自己也跑出可视区，
@@ -9280,7 +9374,16 @@
             }
         });
         window.addEventListener('localechange', renderAll);
+        const onThemeVisualChange = () => {
+            if (templatePackage && !hasSpineRenderer()) {
+                void renderCanvas();
+            }
+        };
+        window.addEventListener('neko-theme-changed', onThemeVisualChange);
+        window.addEventListener('neko-palette-changed', onThemeVisualChange);
         window.addEventListener('pagehide', () => {
+            window.removeEventListener('neko-theme-changed', onThemeVisualChange);
+            window.removeEventListener('neko-palette-changed', onThemeVisualChange);
             persistTemplateSession();
             spineRendererGeneration += 1;
             disposeSpineRenderer();
@@ -9294,6 +9397,12 @@
         canvas.height = CANVAS_SIZE;
         history.length = 0;
         future.length = 0;
+        if (window.NekoUI && typeof window.NekoUI.enhanceSlider === 'function') {
+            ['#animation-progress', '#animation-speed', '#adjust-x', '#adjust-y', '#adjust-rotation', '#adjust-scale'].forEach((selector) => {
+                const input = $(selector);
+                if (input) window.NekoUI.enhanceSlider(input);
+            });
+        }
         loadExportSettings();
         loadLayout();
         loadTemplateSession();
