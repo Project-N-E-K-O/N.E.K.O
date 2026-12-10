@@ -158,8 +158,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function pageConfig(modelPath) {
-  return { json: async () => ({ success: modelPath !== null, model_type: 'live2d', model_path: modelPath }) };
+function pageConfig(modelPath, extra) {
+  return { json: async () => ({ success: modelPath !== null, model_type: 'live2d', model_path: modelPath, ...extra }) };
 }
 
 function loadModelHost(responses, reloadModel) {
@@ -214,6 +214,22 @@ test('an unchanged model is not reloaded on promotion', async () => {
     await until(() => fetches.length === 2);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(reloads, []);
+  } finally {
+    stop();
+  }
+});
+
+test('a lighting change alone is reloaded on promotion', async () => {
+  // Same VRM file, new lighting saved by the controller: page_config says so.
+  const { control, fetches, reloads, stop } = loadModelHost([
+    pageConfig('same.vrm', { lighting: { ambient: 0.4 } }), pageConfig('same.vrm', { lighting: { ambient: 0.9 } }),
+  ]);
+  try {
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    assert.equal(fetches.length, 2);
   } finally {
     stop();
   }
@@ -1137,6 +1153,36 @@ test('after its cancel is acknowledged, the chat window shows a request asked in
   control.receive({ event: 'queue', state: 'cancelled' });
   control.receive({ event: 'queue', state: 'queued' }); // the pet window's request
   assert.equal(card.hidden, false);
+  stop();
+});
+
+test('a refusal that ends a withdrawn request lets the next request show its card', () => {
+  // Cancelled after the backend had already refused: no cancel acknowledgement
+  // comes, the refusal is the last word on that request.
+  const { control, stop, card, toasts } = queuedPage();
+  card.querySelector('.neko-tq-cancel').click();
+  toasts.length = 0;
+  control.receive({ event: 'denied', reason: 'busy' });
+  assert.deepEqual(toasts, []);
+  control.receive({ event: 'queue', state: 'queued' }); // asked again in the pet window
+  assert.equal(card.hidden, false);
+  stop();
+});
+
+test('a handover of the old connection does not hold the new one', () => {
+  // Switching character replaces the socket before the old one's close is
+  // handled: its handover must not keep blocking the new character.
+  const listeners = {};
+  const { control, stop } = loadModule([], {
+    window: { addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); } },
+  });
+  control.receive({ event: 'handover_pending' });
+  assert.equal(control.blocksProactive(), true);
+  (listeners['voice-input-socket-open'] || []).forEach((fn) => fn({}));
+  assert.equal(control.blocksProactive(), false);
+  // Said again on the new connection when it still applies.
+  control.receive({ event: 'handover_pending' });
+  assert.equal(control.blocksProactive(), true);
   stop();
 });
 

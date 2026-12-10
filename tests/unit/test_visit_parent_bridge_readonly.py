@@ -39,7 +39,8 @@ def test_read_only_page_does_not_recover_the_visit_transport():
         """
     )
     assert out["controller"] == {"applied": True, "frame": True, "visitId": "AbCdEfGhIjKlMnOpQrStUv"}
-    assert out["readonly"] == {"applied": False, "frame": False, "visitId": ""}
+    # true: nothing to recover here, so the display relay stops checking.
+    assert out["readonly"] == {"applied": True, "frame": False, "visitId": ""}
 
 
 def test_page_told_it_is_read_only_before_the_frame_is_ready_hands_over_no_token():

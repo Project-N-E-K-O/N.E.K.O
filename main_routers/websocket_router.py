@@ -792,6 +792,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 stop_share()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[%s] screen share stop on demotion failed: %s", lanlan_name, exc)
+        # Before the first await too: a window capture asked meanwhile must not
+        # pick this socket, which can no longer answer it.
+        try:
+            from utils.capture_bridge import unmark_capture_client
+            unmark_capture_client(lanlan_name, expected_websocket=websocket)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
         registered_voice = _voice_connection_sockets.get(lanlan_name)
         if registered_voice is not None and registered_voice[0] == this_session_id:
             _voice_connection_sockets.pop(lanlan_name, None)
@@ -808,11 +815,6 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     await revoke_voice_connection(str(this_session_id))
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("[%s] voice lease revoke on demotion failed: %s", lanlan_name, exc)
-        try:
-            from utils.capture_bridge import unmark_capture_client
-            unmark_capture_client(lanlan_name, expected_websocket=websocket)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("[capture_bridge] unmark on demotion failed: %s", exc)
 
     async def _on_terminal_promoted() -> None:
         # This read-only socket just took input control. Agent results that

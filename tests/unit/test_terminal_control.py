@@ -1014,6 +1014,31 @@ async def test_visit_starting_while_the_handover_waits_denies_it(monkeypatch) ->
 
 
 @pytest.mark.asyncio
+async def test_visit_starting_during_the_final_check_keeps_the_controller(monkeypatch) -> None:
+    # The busy check runs before the final check is sent; a visit that
+    # starts while the controller tidies its windows must still stop it.
+    import utils.visit_route_state as visit_route_state
+
+    visiting = False
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    monkeypatch.setattr(visit_route_state, "is_visit_route_active", lambda _name: visiting)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    assert a.control("check")[-1]["phase"] == "final"
+    visiting = True
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("denied"))
+
+    assert b.control("denied")[-1]["reason"] == "visit"
+    assert manager.websocket is a
+    assert not [f for f in b.control("role") if f["role"] == "controller"]
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_theater_in_progress_denies_the_request(monkeypatch) -> None:
     import utils.theater_activity as theater_activity
 

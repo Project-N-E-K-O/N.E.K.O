@@ -94,7 +94,6 @@ _DEVICE_CALL_RE = re.compile(
     r"getUserMedia|getDisplayMedia|window\.open\(|new Audio\(|\.play\(\)|AudioContext"
     r"|location\.(?:href|assign|replace|reload)"
 )
-_HANDLER_SCAN_CHARS = 4000
 
 # Copied on purpose although their handler acts on the page.
 COPIED_ACTING_FRAMES = {
@@ -107,8 +106,8 @@ def _handler_blocks() -> dict[str, str]:
     hits = list(_HANDLED_TYPE_RE.finditer(source))
     blocks: dict[str, str] = {}
     for index, match in enumerate(hits):
+        # Up to the next handled type: a long handler is read to its end.
         end = hits[index + 1].start() if index + 1 < len(hits) else len(source)
-        end = min(end, match.start() + _HANDLER_SCAN_CHARS)
         blocks[match.group(1)] = blocks.get(match.group(1), "") + source[match.start():end]
     return blocks
 
@@ -223,18 +222,38 @@ def test_readonly_branch_allows_only_the_listed_actions() -> None:
 # ---- G4: every page with the chat socket loads the lock ------------------------
 
 
+_SCRIPT_SRC_RE = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"'?#]+)""", re.IGNORECASE)
+_SOCKET_SCRIPT = "/static/app/app-websocket.js"
+
+
+def _scripts_in(html: str) -> list[str]:
+    """The scripts a page really loads, in order (commented-out tags left out)."""
+    return _SCRIPT_SRC_RE.findall(re.sub(r"<!--.*?-->", "", html, flags=re.S))
+
+
+def _page_scripts(path: Path) -> list[str]:
+    return _scripts_in(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def _socket_pages() -> list[Path]:
+    return [path for path in sorted((ROOT / "templates").rglob("*.html")) if _SOCKET_SCRIPT in _page_scripts(path)]
+
+
+def test_page_scripts_skip_commented_out_tags() -> None:
+    assert {_SOCKET_SCRIPT, "/static/app/app-readonly-lock.js"} <= set(_page_scripts(ROOT / "templates" / "index.html"))
+    html = '<!-- <script src="/static/app/app-readonly-lock.js?v=1"></script> -->\n<script src="/static/a.js?v=2"></script>'
+    assert _scripts_in(html) == ["/static/a.js"]
+
+
 def test_pages_with_the_chat_socket_load_the_lock_first() -> None:
-    pages = [
-        path for path in sorted((ROOT / "templates").rglob("*.html"))
-        if "/static/app/app-websocket.js" in path.read_text(encoding="utf-8", errors="replace")
-    ]
+    pages = _socket_pages()
     assert {path.name for path in pages} >= {"index.html", "chat.html"}
     for path in pages:
-        html = path.read_text(encoding="utf-8", errors="replace")
-        socket_at = html.index("/static/app/app-websocket.js")
+        scripts = _page_scripts(path)
+        socket_at = scripts.index(_SOCKET_SCRIPT)
         for module in ("/static/app/app-readonly-lock.js", "/static/app/app-terminal-control.js"):
-            assert module in html, f"{path.name} opens the chat socket without {module}"
-            assert html.index(module) < socket_at, f"{path.name} must load {module} before app-websocket.js"
+            assert module in scripts, f"{path.name} opens the chat socket without {module}"
+            assert scripts.index(module) < socket_at, f"{path.name} must load {module} before app-websocket.js"
 
 
 # ---- G5: the shutdown signal still goes through sendBeacon ---------------------
@@ -285,6 +304,19 @@ _HANDOVER_HOOKS = [
     ("closeMemoryBrowser", "static/js/memory_browser.js", r"window\.closeMemoryBrowser = closeMemoryBrowser"),
     ("memory-unsaved-switch-dialog", "templates/memory_browser.html", r"id=\"memory-unsaved-switch-dialog\""),
 ]
+
+
+def test_demoted_socket_leaves_window_capture_before_any_wait() -> None:
+    # A window capture asked while the demotion callback awaits would still
+    # pick this socket, which can no longer answer it.
+    source = _read(_ROUTER)
+    start = source.index("async def _on_terminal_demoted")
+    body = source[start:source.index("async def _on_terminal_promoted", start)]
+    code = [line for line in body.splitlines()[1:] if not line.strip().startswith("#")]
+    unmark = next((i for i, line in enumerate(code) if "unmark_capture_client(" in line), None)
+    first_wait = next((i for i, line in enumerate(code) if "await " in line), len(code))
+    assert unmark is not None, "demotion no longer unregisters the capture client"
+    assert unmark < first_wait, "unregister the capture client before the first await in _on_terminal_demoted"
 
 
 def test_pre_handover_check_hooks_still_exist() -> None:
@@ -422,10 +454,7 @@ def test_only_the_known_code_opens_a_chat_socket() -> None:
 
 
 def test_only_the_known_pages_load_the_chat_socket() -> None:
-    pages = sorted(
-        path.name for path in (ROOT / "templates").rglob("*.html")
-        if "/static/app/app-websocket.js" in path.read_text(encoding="utf-8", errors="replace")
-    )
+    pages = sorted(path.name for path in _socket_pages())
     assert pages == sorted(_CHAT_SOCKET_PAGES), (
         "a new page with the chat socket is a terminal of its own (in the desktop app, "
         f"a window locked read-only by the pet window); see the note above. Found: {pages}"

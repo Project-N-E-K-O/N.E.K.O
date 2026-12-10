@@ -1216,8 +1216,10 @@
         if (!snap || requestSeq !== recoverySeq || gen !== state.liveGen || state.frame !== frameAtSend) return false;
         var cfg = win.lanlan_config;
         if (cfg && cfg.lanlan_name && cfg.lanlan_name !== lanlanName) return false;
-        // A read-only page leaves the visit to the controller's page.
-        if (readonlyTerminal()) return false;
+        // A read-only page leaves the visit to the controller's page: nothing
+        // to recover here, so callers stop checking (true, as when visits are
+        // unavailable). false would make the display relay retry for good.
+        if (readonlyTerminal()) return true;
         // 本机访问限制或未提供串门接口时结束临时核对；拒绝访问不能证明已有场次结束。
         if (snap === VISIT_UNAVAILABLE) return true;
         if (snap.active === false) {

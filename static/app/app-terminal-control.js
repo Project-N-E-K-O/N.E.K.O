@@ -962,7 +962,10 @@
             var response = await fetch(url);
             var data = await response.json();
             if (!data || !data.success) return null;
-            return [data.model_type || '', data.live3d_sub_type || '', data.model_path || ''].join('|');
+            // The look saved with the model too (VRM lighting, PNGTuber
+            // settings): a change to it alone also needs the reload.
+            return [data.model_type || '', data.live3d_sub_type || '', data.model_path || '',
+                JSON.stringify(data.lighting || null), JSON.stringify(data.pngtuber || null)].join('|');
         } catch (_) {
             return null;
         }
@@ -1102,7 +1105,12 @@
                 break;
             case 'denied':
                 // An answer already on its way to a request withdrawn here.
-                if (requestCancelled) break;
+                // It ends that request (no cancel acknowledgement follows), so
+                // what comes next belongs to a new one, maybe from the other window.
+                if (requestCancelled) {
+                    requestCancelled = false;
+                    break;
+                }
                 onDenied(message.reason);
                 break;
             default:
@@ -1114,6 +1122,12 @@
     // The new connection may have become the controller without any frame
     // (single terminal left), so a locked page asks for its role once.
     window.addEventListener('voice-input-socket-open', function () {
+        // A check or a handover belongs to the connection it came on. The old
+        // one's close may have been skipped (a character switch replaces it
+        // first), so clear them here too; the backend says them again on this
+        // connection when they still apply.
+        abortCheck();
+        setHandoverPending(false);
         if (role !== 'readonly') {
             // A shell chat window opened after its pet window was told it is
             // read-only never saw that frame: ask once. The backend answers
