@@ -671,3 +671,39 @@ async def test_only_last_pending_message_has_media_preserves_both_chunks():
     assert first == rows[:32] and tail == rows[32:]
     second, empty = ExternalChannelAdapter._split_fitting_batch(tail, max_tokens=100000)
     assert first + second == rows and not empty
+
+
+@pytest.mark.parametrize("core_ok", [False, True])
+async def test_core_turn_does_not_taint_existing_scoped_session(tmp_path, monkeypatch, core_ok):
+    from tests.unit.nekopower.host_fakes import scripted_runtime
+    from tests.unit.nekopower.fakes import ScriptedLLM, finish, say
+    from tests.unit.nekopower.test_platform_dialogue_models import MAIN
+    from nekopower.host import channel_adapter
+    monkeypatch.setattr(channel_adapter, "_SESSION_BUSY_RETRY_SECONDS", 0)
+    llm = ScriptedLLM([[say("scoped before"), finish()], [say("scoped after"), finish()]])
+    async with setup(tmp_path, character_model_provider=AsyncMock(return_value=MAIN),
+                     runtime_factory=scripted_runtime(lambda spec: llm)) as (host, memory, source):
+        memory.owner = False
+        await send(host, source, 100)
+        before = await host.ledger.get_channel_binding("Neko", "ext_qq_official_dm", "owner")
+        assert before is not None and not before.memory_policy().get("owner_private_provenance")
+        memory.owner = True
+        host.channel_adapter._owner_core_turn = AsyncMock(return_value=DialogueTurnResult(
+            ok=core_ok, fallback=False, text="private desktop reply" if core_ok else "",
+            reason="" if core_ok else "session_busy", session_id="core:Neko" if core_ok else ""))
+        await send(host, source, 101)
+        after_core = await host.ledger.get_channel_binding("Neko", "ext_qq_official_dm", "owner")
+        assert after_core.session_id == before.session_id
+        assert not after_core.memory_policy().get("owner_private_provenance")
+        if core_ok:
+            rows = await host.ledger.run(lambda c: c.execute("SELECT payload_json FROM channel_outbox").fetchall())
+            reply = next(json.loads(row[0]) for row in rows if "private desktop reply" in row[0])
+            assert reply["owner_only"] is True
+        else:
+            # Settle the deliberately busy pending input before testing the next independent turn.
+            await host.ledger.run(lambda c: c.execute("UPDATE channel_messages SET status='done' WHERE external_message_id='message-101'"))
+        memory.owner = False
+        await send(host, source, 102)
+        after = await host.ledger.get_channel_binding("Neko", "ext_qq_official_dm", "owner")
+        assert after.session_id == before.session_id
+        assert "scoped before" in str(llm.requests[-1])

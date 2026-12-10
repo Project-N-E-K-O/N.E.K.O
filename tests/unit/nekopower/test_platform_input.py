@@ -649,16 +649,22 @@ async def test_close_before_sender_releases_only_committed_fence(ingress, monkey
     connection = Connection()
     worker = asyncio.create_task(service._send_item(connection, item))
     service.task = worker
+    waiting = closing = None
     try:
         if during_lock:
-            await entered.wait()
+            waiting = asyncio.create_task(entered.wait())
+            done, _ = await asyncio.wait({waiting, worker}, timeout=2, return_when=asyncio.FIRST_COMPLETED)
+            if worker in done:
+                result = await worker
+                pytest.fail(f"sender exited before delivery fence: {result!r}")
+            assert waiting in done, "sender did not reach delivery fence within 2 seconds"
             await asyncio.sleep(.05)
             closing = asyncio.create_task(service.close())
             await asyncio.sleep(2.2 if during_lock == "beyond_grace" else .05)
             if during_lock == "beyond_grace":
                 assert not closing.done()  # Shutdown joins the queued release, rather than discarding it.
             lock.rollback()
-            await closing
+            await asyncio.wait_for(asyncio.shield(closing), 5)
         else:
             with pytest.raises(asyncio.CancelledError):
                 await worker
@@ -674,9 +680,11 @@ async def test_close_before_sender_releases_only_committed_fence(ingress, monkey
     finally:
         lock.rollback()
         lock.close()
-        if not worker.done():
-            worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        tasks = [task for task in (worker, waiting, closing) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -933,3 +941,49 @@ async def test_stop_preserves_cancellation_when_release_transaction_fails(ingres
         monkeypatch.setattr(host.ledger, "run", original_run)
     row = await host.ledger.run(lambda c: dict(c.execute("SELECT * FROM channel_outbox").fetchone()))
     assert row["status"] == "unknown_delivery" and row["attempts"] == 0
+
+
+@pytest.mark.parametrize("change", ["revoke", "rebind", "deny", "require_approval"])
+async def test_capability_wait_rechecks_consent_before_media_io(ingress, monkeypatch, change):
+    from nekopower.host import platform_core_client
+    from tests.unit.nekopower.messenger_dispatch_helpers import state_by_external
+    host, bridge, source, scheduled, send = ingress
+    bridge._governance = host.governance
+    await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                    authorized=True, lanlan_name="Cat")
+    await send(attachments=[{"type": "audio", "url": "https://cdn.example/voice.wav"}])
+    slug = (await _latest_item(host, bridge))["channel_slug"]
+    async def capabilities(**kwargs):
+        if change in {"revoke", "rebind"}:
+            await bridge.set_channel_policy(platform=source.platform, chat_type="group", external_chat_id="g",
+                                            authorized=change != "revoke", lanlan_name="Other" if change == "rebind" else "Cat")
+        else:
+            await host.governance.upsert_policy(scope_kind="channel", scope_value=slug,
+                action_pattern="dialogue_turn", mode=change, created_by="desktop_ui")
+        return {"supports_images": True}
+    monkeypatch.setattr(bridge._channels, "capabilities", capabilities, raising=False)
+    resolver = AsyncMock(return_value=[])
+    monkeypatch.setattr(platform_core_client, "resolve_batch_media", resolver)
+    await _dispatch_stored(bridge, monkeypatch)
+    resolver.assert_not_awaited()
+    assert not bridge._channels.calls
+    row = await state_by_external(host.ledger, "m1")
+    assert row["status"] == ("awaiting_approval" if change == "require_approval" else "done")
+    assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM budget_usage_ledger").fetchone()[0]) == 0
+
+
+@pytest.mark.parametrize("outcome", ["failed", "delivered"])
+async def test_disable_reenable_revokes_inflight_retry_but_keeps_success_ack(ingress, outcome):
+    host, bridge, source, scheduled, send = ingress
+    policy = dict(platform=source.platform, chat_type="group", external_chat_id="g", lanlan_name="Cat")
+    await bridge.set_channel_policy(**policy, authorized=True)
+    await bridge.enqueue_outbound(channel_slug="test:g", plugin_id=source.binding_id,
+        platform=source.platform, external_chat_id="g", text="reply", semantic_key="disable-inflight")
+    item, = (await bridge.pull_outbound(source.binding_id, {}))["items"]
+    assert (await bridge.begin_outbound_delivery(source.binding_id, item))["ok"]
+    await bridge.set_channel_policy(**policy, authorized=False)
+    await bridge.set_channel_policy(**policy, authorized=True)
+    assert not (await bridge.release_outbound_delivery(source.binding_id, item))["changed"]
+    result = await bridge.ack_outbound(source.binding_id, {**item, "status": outcome})
+    assert result["status"] == ("delivered" if outcome == "delivered" else "unknown_delivery")
+    assert not (await bridge.pull_outbound(source.binding_id, {}))["items"]

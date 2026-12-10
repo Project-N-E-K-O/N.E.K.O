@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+from dataclasses import dataclass
 import base64
 import hashlib
 import io
@@ -206,6 +208,21 @@ def _observe_task(task):
         task.exception()
 
 
+@dataclass
+class _MediaExtraction:
+    output: dict
+    reusable: dict
+    retryable: bool
+
+
+# Permanent policy/format failures remain cached. Only transient attachment
+# failures can start another extraction; an in-flight task is always joined.
+_RETRYABLE_MEDIA_ERRORS = frozenset({
+    "media_http_error", "media_timeout", "media_read_failed", "media_decoder_busy",
+    "audio_transcript_empty", "audio_transcript_invalid", "media_batch_too_large",
+})
+
+
 class PlatformMediaResolver:
     """Deduplicate bounded extraction jobs without accessing any chat history."""
 
@@ -237,8 +254,12 @@ class PlatformMediaResolver:
             if task.done() and now - created > settings.PLATFORM_MEDIA_CACHE_SECONDS:
                 del self.entries[old]
         entry = self.entries.get(key)
-        if entry is None:
-            if len(self.entries) >= settings.PLATFORM_MEDIA_CACHE_ENTRIES:
+        previous = None
+        if entry is not None and entry[0].done() and not entry[0].cancelled():
+            if entry[0].exception() is None and entry[0].result().retryable:
+                previous = entry[0].result()
+        if entry is None or previous is not None:
+            if entry is None and len(self.entries) >= settings.PLATFORM_MEDIA_CACHE_ENTRIES:
                 # Evict only finished entries; running jobs remain deduplicated.
                 old = next((k for k, (t, _) in self.entries.items() if t.done()), None)
                 if old is None:
@@ -246,14 +267,15 @@ class PlatformMediaResolver:
                 del self.entries[old]
             task = asyncio.create_task(self._resolve(
                 character, contents, allow_images=allow_images, image_offset=image_offset,
-                byte_budget=byte_budget, text_budget=text_budget))
+                byte_budget=byte_budget, text_budget=text_budget, reusable=previous.reusable if previous else {}))
             task.add_done_callback(_observe_task)
             self.entries[key] = (task, now)
         else:
             task = entry[0]
         try:
             # Retrying a dropped HTTP call joins the same ASR instead of billing twice.
-            return await asyncio.shield(task)
+            extraction = await asyncio.shield(task)
+            return copy.deepcopy(extraction.output)
         except Exception:
             if self.entries.get(key, (None,))[0] is task:
                 self.entries.pop(key, None)
@@ -271,26 +293,31 @@ class PlatformMediaResolver:
         task.add_done_callback(_observe_task)
         return await asyncio.shield(task)
 
-    async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget):
+    async def _resolve(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable):
         async with asyncio.timeout(settings.PLATFORM_MEDIA_DOWNLOAD_SECONDS):
             await self.slots.acquire()
         try:
             return await self._extract(
                 character, contents, allow_images=allow_images, image_offset=image_offset,
-                byte_budget=byte_budget, text_budget=text_budget)
+                byte_budget=byte_budget, text_budget=text_budget, reusable=reusable)
         finally:
             self.slots.release()
 
-    async def _extract(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget):
+    async def _extract(self, character, contents, *, allow_images, image_offset, byte_budget, text_budget, reusable):
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
         images, messages, media_texts, transcripts, transcriptions, image_counts = [], [], [], [], [], []
-        byte_count = 0
+        reusable = copy.deepcopy(reusable)
+        # Retained successes still consume this request's logical byte budget.
+        # Reserve them before retrying earlier failures so they cannot be starved.
+        byte_count = sum(value["bytes"] for value in reusable.values())
+        cached_images_left = sum(value["item"]["body_status"] == "image_attached" for value in reusable.values())
+        retryable = False
         text_left = text_budget
         attachment_count = 0
         attachments = [a for c in contents for a in c.get("attachments", [])]
         text_slots = sum(a.get("type", "file") not in {"image", "video"}
                          for a in attachments[:settings.PLATFORM_INPUT_MAX_ATTACHMENTS])
-        for content in contents:
+        for content_index, content in enumerate(contents):
             image_start = len(images)
             evidence, speech, recognized = [], [], {}
             for index, attachment in enumerate(content.get("attachments", [])):
@@ -310,75 +337,99 @@ class PlatformMediaResolver:
                 if item["type"] not in {"image", "video"} and text_slots:
                     text_allowance = text_left // text_slots
                     text_slots -= 1
+                cached = reusable.get((content_index, index))
+                transcript = ""
+                bytes_before = byte_count
+                if cached is not None:
+                    item = dict(cached["item"])
+                    transcript = cached["transcript"]
+                    if "text" in item:
+                        item["truncated"] = item.get("truncated", False) or len(item["text"]) > text_allowance
+                        item["text"] = item["text"][:text_allowance]
+                        text_left -= len(item["text"])
+                    if cached["image"] is not None:
+                        cached_images_left -= 1
+                        item["image_index"] = image_offset + len(images) + 1
+                        images.append(cached["image"])
                 try:
                     async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                        if attachment_count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
-                            raise MediaError("media_count_limit")
-                        if time.monotonic() >= deadline:
-                            raise MediaError("media_timeout")
-                        kind = item["type"]
-                        if kind == "image" and not allow_images:
-                            raise MediaError("vision_unavailable")
-                        if kind == "video":
-                            raise MediaError("video_unsupported")
-                        if kind != "image" and text_allowance <= 0:
-                            raise MediaError("media_text_budget_exhausted")
-                        if kind == "image" and image_offset + len(images) >= settings.PLATFORM_MEDIA_MAX_IMAGES:
-                            raise MediaError("image_count_limit")
-                        transcript = attachment.get("transcript")
-                        if kind == "audio" and isinstance(transcript, str) and transcript.strip():
-                            transcript = transcript.strip()
-                            item.update(body_status="platform_transcript", text=transcript[:text_allowance])
-                            item["truncated"] = len(transcript) > text_allowance
-                            text_left -= len(item["text"])
-                        else:
-                            if byte_count >= byte_budget:
-                                raise MediaError("media_batch_too_large")
-                            url = attachment.get("url") or ""
-                            if not url:
-                                raise MediaError("media_url_missing")
-                            allowance = min(settings.PLATFORM_MEDIA_MAX_BYTES,
-                                            byte_budget - byte_count)
-                            # Failed/partial downloads conservatively spend their reservation.
-                            # Otherwise repeated bad streams could evade the aggregate cap.
-                            byte_count += allowance
-                            try:
-                                data = await self.downloader(url, max_bytes=allowance)
-                            except MediaNotReadError:
-                                # Only an explicit zero-body outcome refunds the
-                                # reservation; unknown/partial reads stay charged.
-                                byte_count -= allowance
-                                raise
-                            if len(data) > allowance:
-                                raise MediaError("media_batch_too_large")
-                            byte_count -= allowance - len(data)
-                            if kind == "image":
-                                image = await self._run_cpu(prepare_image, data)
-                                item.update(body_status="image_attached", image_index=image_offset + len(images) + 1,
-                                            first_frame_only=image.pop("first_frame_only"))
-                                images.append(image)
-                            elif kind == "audio":
-                                pcm = await self._run_cpu(decode_audio, data)
-                                async with asyncio.timeout(settings.PLATFORM_MEDIA_ASR_SECONDS):
-                                    transcript = await self.transcribe(character, pcm)
-                                if not isinstance(transcript, str):
-                                    raise MediaError("audio_transcript_invalid")
+                        if cached is None:
+                            if attachment_count > settings.PLATFORM_INPUT_MAX_ATTACHMENTS:
+                                raise MediaError("media_count_limit")
+                            if time.monotonic() >= deadline:
+                                raise MediaError("media_timeout")
+                            kind = item["type"]
+                            if kind == "image" and not allow_images:
+                                raise MediaError("vision_unavailable")
+                            if kind == "video":
+                                raise MediaError("video_unsupported")
+                            if kind != "image" and text_allowance <= 0:
+                                raise MediaError("media_text_budget_exhausted")
+                            if kind == "image" and image_offset + len(images) + cached_images_left >= settings.PLATFORM_MEDIA_MAX_IMAGES:
+                                raise MediaError("image_count_limit")
+                            transcript = attachment.get("transcript")
+                            if kind == "audio" and isinstance(transcript, str) and transcript.strip():
                                 transcript = transcript.strip()
-                                if not transcript:
-                                    raise MediaError("audio_transcript_empty")
-                                item.update(body_status="transcribed", text=transcript[:text_allowance],
-                                            truncated=len(transcript) > text_allowance)
+                                item.update(body_status="platform_transcript", text=transcript[:text_allowance])
+                                item["truncated"] = len(transcript) > text_allowance
                                 text_left -= len(item["text"])
                             else:
-                                document = await self._run_cpu(read_document, item["name"],
-                                                                  attachment.get("content_type", ""), data)
-                                item.update(body_status="extracted", text=document["content"][:text_allowance],
-                                            truncated=bool(document.get("truncated")) or len(document["content"]) > text_allowance)
-                                text_left -= len(item["text"])
+                                if byte_count >= byte_budget:
+                                    raise MediaError("media_batch_too_large")
+                                url = attachment.get("url") or ""
+                                if not url:
+                                    raise MediaError("media_url_missing")
+                                allowance = min(settings.PLATFORM_MEDIA_MAX_BYTES,
+                                                byte_budget - byte_count)
+                                # Failed/partial downloads conservatively spend their reservation.
+                                # Otherwise repeated bad streams could evade the aggregate cap.
+                                byte_count += allowance
+                                try:
+                                    data = await self.downloader(url, max_bytes=allowance)
+                                except MediaNotReadError:
+                                    # Only an explicit zero-body outcome refunds the
+                                    # reservation; unknown/partial reads stay charged.
+                                    byte_count -= allowance
+                                    raise
+                                if len(data) > allowance:
+                                    raise MediaError("media_batch_too_large")
+                                byte_count -= allowance - len(data)
+                                if kind == "image":
+                                    image = await self._run_cpu(prepare_image, data)
+                                    item.update(body_status="image_attached", image_index=image_offset + len(images) + 1,
+                                                first_frame_only=image.pop("first_frame_only"))
+                                    images.append(image)
+                                elif kind == "audio":
+                                    pcm = await self._run_cpu(decode_audio, data)
+                                    async with asyncio.timeout(settings.PLATFORM_MEDIA_ASR_SECONDS):
+                                        transcript = await self.transcribe(character, pcm)
+                                    if not isinstance(transcript, str):
+                                        raise MediaError("audio_transcript_invalid")
+                                    transcript = transcript.strip()
+                                    if not transcript:
+                                        raise MediaError("audio_transcript_empty")
+                                    item.update(body_status="transcribed", text=transcript[:text_allowance],
+                                                truncated=len(transcript) > text_allowance)
+                                    text_left -= len(item["text"])
+                                else:
+                                    document = await self._run_cpu(read_document, item["name"],
+                                                                      attachment.get("content_type", ""), data)
+                                    item.update(body_status="extracted", text=document["content"][:text_allowance],
+                                                truncated=bool(document.get("truncated")) or len(document["content"]) > text_allowance)
+                                    text_left -= len(item["text"])
                 except Exception as exc:
                     # Never echo a URL, provider exception, path, key or raw content.
                     item["reason"] = (str(exc) if isinstance(exc, MediaError) else
                                       "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed")
+                if item["body_status"] in {"transcribed", "platform_transcript", "image_attached", "extracted"}:
+                    if cached is None:
+                        reusable[(content_index, index)] = {
+                            "item": dict(item), "transcript": transcript,
+                            "image": images[-1] if item["body_status"] == "image_attached" else None,
+                            "bytes": byte_count - bytes_before,
+                        }
+                elif item.get("reason") in _RETRYABLE_MEDIA_ERRORS:
+                    retryable = True
                 if not supplied and item["body_status"] == "transcribed":
                     speech.append(transcript)
                     recognized[str(index)] = transcript
@@ -396,5 +447,6 @@ class PlatformMediaResolver:
             image_counts.append(len(images) - image_start)
             text = str(content.get("text") or "")
             messages.append(text + ("\n" + media_text if media_text else ""))
-        return {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
+        output = {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
                 "transcriptions": transcriptions, "images": images, "image_counts": image_counts, "guidance": PLATFORM_MEDIA_GUIDANCE}
+        return _MediaExtraction(output, reusable, retryable)

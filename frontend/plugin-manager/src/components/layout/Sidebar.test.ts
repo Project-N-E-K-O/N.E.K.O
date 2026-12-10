@@ -17,7 +17,7 @@ vi.mock('@/i18n', () => ({
   getLocale: () => 'en-US',
   i18n: { global: { t: (key: string) => key, locale: { value: 'en-US' } } },
 }))
-const routeState = vi.hoisted(() => ({ path: '/' }))
+const routeState = vi.hoisted(() => ({ path: '/', name: '', params: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRoute: () => routeState }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 
@@ -56,7 +56,7 @@ async function mountSidebar(): Promise<{ container: HTMLDivElement; unmount: () 
           h(
             'div',
             { 'data-to': String(props.to) },
-            slots.default?.({ isActive: false, isExactActive: false, navigate: async () => { routeState.path = String(props.to) } }),
+            slots.default?.({ isActive: routeState.path.replace(/\/$/, '') === String(props.to), isExactActive: routeState.path.replace(/\/$/, '') === String(props.to), navigate: async () => { routeState.path = String(props.to) } }),
           )
       },
     }),
@@ -74,6 +74,8 @@ describe('Sidebar navigation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     routeState.path = '/'
+    routeState.name = ''
+    routeState.params = {}
     vi.mocked(nkFlash).mockClear()
     const saved = new Map<string, string>()
     vi.stubGlobal('localStorage', {
@@ -233,8 +235,20 @@ describe('Sidebar navigation', () => {
 
   it.each(['/adapters', '/adapters/qq-official', '/adapter/adapter%23demo/ui'])('平台子页 %s 高亮总览入口', async (path) => {
     routeState.path = path
+    routeState.name = path.startsWith('/adapter/') ? 'AdapterUI' : ''
+    routeState.params = { id: 'adapter#demo' }
     const mounted = await mountSidebar()
     expect(getByRole(mounted.container, 'button', { name: 'nav.platformAdapters' }).getAttribute('aria-current')).toBe('page')
+    mounted.unmount()
+  })
+
+  it.each(['/adapter/mcp_adapter/ui', '/adapter/mcp_adapter/ui/'])('MCP route %s only marks its own entry', async (path) => {
+    routeState.path = path
+    routeState.name = 'AdapterUI'
+    routeState.params = { id: 'mcp_adapter' }
+    const mounted = await mountSidebar()
+    expect(getByRole(mounted.container, 'button', { name: 'nav.platformAdapters' }).getAttribute('aria-current')).not.toBe('page')
+    expect(getByRole(mounted.container, 'button', { name: 'MCP 适配器' }).getAttribute('aria-current')).toBe('page')
     mounted.unmount()
   })
 

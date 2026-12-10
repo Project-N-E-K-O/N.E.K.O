@@ -262,9 +262,7 @@ def _read_cold_channel_binding(
             "WHERE cb.lanlan_name = ? AND cb.channel_kind = ? AND cb.session_key = ?",
             (lanlan_name, channel_kind, session_key),
         ).fetchone()
-        if row is None:
-            return None
-        binding = dict(row, native=False)
+        binding = dict(row, native=False) if row is not None else {"native": False}
         try:
             binding["native"] = bool(conn.execute(
                 "SELECT 1 FROM plugin_platform_bindings p WHERE p.enabled=1 "
@@ -276,7 +274,7 @@ def _read_cold_channel_binding(
             # Adapter tables may not exist before the first native connection.
             # Do not discard the persisted model or dismissal in that case.
             pass
-        return binding
+        return binding if row is not None or binding["native"] else None
     except sqlite3.OperationalError:
         return None
     finally:
@@ -336,7 +334,7 @@ async def probe_cold_dialogue_capabilities(
         model_slot = str(bound_row.get("model_slot") or "")
         model_tier = str(bound_row.get("model_tier") or "")
         model_set = str(bound_row.get("model_set") or "")
-        if model_tier == "conversation" and not model_set:
+        if (bound_row.get("native") or model_tier == "conversation") and not model_set:
             from nekopower.host.platform_dialogue_models import character_model_choice, unavailable_character_model
             from utils.dialogue_model import configured_character_model
             choice = (await character_model_choice(configured_character_model)

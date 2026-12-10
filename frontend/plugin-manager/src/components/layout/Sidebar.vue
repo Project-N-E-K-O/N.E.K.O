@@ -310,7 +310,7 @@ const adapters = computed(() => [
 function isAdapterActive(id: string): boolean {
   if (id !== '@host:platforms') return false
   return route.path === '/adapters' || route.path.startsWith('/adapters/') ||
-    (route.path.startsWith('/adapter/') && route.path !== '/adapter/mcp_adapter/ui')
+    (route.name === 'AdapterUI' && route.params.id !== 'mcp_adapter')
 }
 
 type NavItem = { path: string; icon: Component; label: string; guideId?: string }

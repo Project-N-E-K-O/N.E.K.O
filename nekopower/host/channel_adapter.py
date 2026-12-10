@@ -1432,8 +1432,9 @@ class ExternalChannelAdapter:
             )
             if not authorized:
                 conn.execute(
-                    "UPDATE channel_outbox SET status = 'expired', last_error = 'channel_revoked' "
-                    "WHERE platform = ? AND external_chat_id = ? AND status = 'pending'",
+                    "UPDATE channel_outbox SET status = CASE WHEN status = 'unknown_delivery' THEN status ELSE 'expired' END, "
+                    "last_error = 'channel_revoked', lease_token = '' "
+                    "WHERE platform = ? AND external_chat_id = ? AND status IN ('pending', 'unknown_delivery')",
                     (clean_platform, clean_chat),
                 )
             else:
@@ -4525,7 +4526,7 @@ class ExternalChannelAdapter:
             return
         await self._finish_turn(plan, turn, result)
 
-    async def _resolve_scoped_media(self, plan: _TurnPlan) -> tuple[list[dict[str, Any]], list]:
+    async def _resolve_scoped_media(self, plan: _TurnPlan) -> tuple[list[dict[str, Any]], list] | None:
         from nekopower.host.platform_core_client import resolve_batch_media
 
         allow_images = True
@@ -4537,6 +4538,22 @@ class ExternalChannelAdapter:
                 allow_images = caps.get("supports_images") is True
             except Exception:
                 allow_images = False
+        # Capability lookup can suspend while consent, binding or governance changes.
+        # Recheck before any media I/O, without reserving the unsplit turn budget.
+        if plan.chat_type == "group":
+            if not await self._build_turn_policy(plan) or not await self._admit_media_policy(plan):
+                return None
+        authorized, live_policy, unavailable = await self._check_authorization_with_retry(
+            plugin_id=plan.plugin_id, platform=plan.platform, chat_type=plan.chat_type,
+            external_chat_id=plan.external_chat_id, peer_sender_id=plan.peer_sender_id,
+        )
+        if unavailable:
+            await self._retry_claim(plan.claim, "trust_store_unavailable", plan=plan)
+            return None
+        if not authorized or (live_policy and live_policy.get("lanlan_name")
+                              and live_policy["lanlan_name"] != plan.lanlan_name):
+            await self._end_claim(plan.claim, OUTCOME_UNAUTHORIZED)
+            return None
         batch = [dict(item) for item in plan.claim.items]
         for item in batch:
             saved = item.get("media_batch") or {}
@@ -4579,7 +4596,10 @@ class ExternalChannelAdapter:
     async def _prepare_group_media(self, plan: _TurnPlan) -> tuple[_TurnPlan | None, tuple[list, list]]:
         """Resolve before dialogue admission; defer whole overflowing messages atomically."""
         claim = plan.claim
-        batch, images = await self._resolve_scoped_media(plan)
+        resolved = await self._resolve_scoped_media(plan)
+        if resolved is None:
+            return None, ([], [])
+        batch, images = resolved
         fits = 0
         for end in range(1, len(batch) + 1):
             try:
@@ -5566,7 +5586,7 @@ class ExternalChannelAdapter:
                     claim.model_started = True
                     # Keep admission, leases, live trust checks and durable outbox
                     # settlement on the same path as every other platform turn.
-                    turn.mark_owner_private_delivered()
+                    turn.state["owner_only_reply"] = True
                     # ASR writeback can complete before a confirmed-unstarted
                     # busy result. Refresh hints even on this lease's short retry.
                     def refreshed_speech(conn):
@@ -5592,8 +5612,11 @@ class ExternalChannelAdapter:
                     ):
                         from utils.tokenize import count_tokens
 
-                        media_batch, media_images = (prepared_media if prepared_media is not None
-                                                     else await self._resolve_scoped_media(plan))
+                        resolved = (prepared_media if prepared_media is not None
+                                    else await self._resolve_scoped_media(plan))
+                        if resolved is None:
+                            return None
+                        media_batch, media_images = resolved
                         try:
                             turn.incoming_section = self._render_incoming_section(
                                 media_batch, chat_type=plan.chat_type, platform=plan.platform,
@@ -5806,7 +5829,8 @@ class ExternalChannelAdapter:
             if not still_authorized or character_changed:
                 outcome = OUTCOME_UNAUTHORIZED
             else:
-                used_owner_private_context = bool(turn.state.get("owner_private_delivered"))
+                used_owner_private_context = bool(turn.state.get("owner_private_delivered")
+                                                  or turn.state.get("owner_only_reply"))
                 provenance_check_failed = owner_private_mark_failed
                 if not used_owner_private_context and not provenance_check_failed and plan.chat_type == "dm":
                     try:

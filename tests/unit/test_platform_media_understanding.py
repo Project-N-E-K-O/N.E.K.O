@@ -79,9 +79,13 @@ async def test_dns_private_resolution_never_connects(monkeypatch):
     loop = asyncio.get_running_loop()
     lookup = AsyncMock(return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
     monkeypatch.setattr(loop, "getaddrinfo", lookup)
-    with pytest.raises(Exception):
+    import aiohttp
+    connect = AsyncMock(side_effect=AssertionError("private address reached connection phase"))
+    monkeypatch.setattr(aiohttp.TCPConnector, "_wrap_create_connection", connect)
+    with pytest.raises(media.MediaError, match="^unsafe_media_address$"):
         await media.download_media("http://cdn.example/image")
     lookup.assert_awaited_once()
+    connect.assert_not_awaited()
 
 
 @pytest.mark.parametrize("case", ["ok", "redirect_private", "declared_large", "stream_large", "encoded", "http404"])
@@ -472,3 +476,43 @@ async def test_media_budget_reservations_bound_download_and_text_and_cache():
     assert download.await_count == 2 and download.call_args.kwargs["max_bytes"] == 200
     zero = await resolver.resolve("cat", contents, byte_budget=0, text_budget=0)
     assert download.await_count == 2 and '"reason": "media_text_budget_exhausted"' in zero["media_texts"][0]
+
+
+async def test_partial_cache_retries_only_failed_positions_and_reuses_successes():
+    attempts = []
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def download(url, **kwargs):
+        attempts.append(url)
+        if url == "retry":
+            if attempts.count(url) == 1:
+                raise media.MediaNotReadError("media_http_error")
+            entered.set()
+            await release.wait()
+        return png() if url == "image" else b"document words" if url == "document" else wav()
+    transcribe = AsyncMock(side_effect=["saved", "recovered"])
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    contents = [{"attachments": [{"type": "audio", "url": "ok"}, {"type": "audio", "url": "retry"},
+        {"type": "image", "url": "image"}, {"type": "file", "url": "document", "name": "a.txt"}]}]
+    first = await resolver.resolve("cat", contents)
+    assert first["transcripts"] == [["saved"]]
+    waiter = asyncio.create_task(resolver.resolve("cat", contents))
+    duplicate = None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        duplicate = asyncio.create_task(resolver.resolve("cat", contents))
+        await asyncio.sleep(0)
+        release.set()
+        second, joined = await asyncio.wait_for(asyncio.gather(waiter, duplicate), 2)
+        assert second == joined and second["transcripts"] == [["saved", "recovered"]]
+        assert second["images"] == first["images"] and "document words" in second["texts"][0]
+        assert attempts == ["ok", "retry", "image", "document", "retry"]
+        assert transcribe.await_count == 2
+        assert await resolver.resolve("cat", contents) == second
+        assert len(attempts) == 5
+    finally:
+        release.set()
+        tasks = [t for t in (waiter, duplicate) if t is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

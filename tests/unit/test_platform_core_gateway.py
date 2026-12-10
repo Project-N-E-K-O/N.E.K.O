@@ -484,8 +484,11 @@ async def test_authority_profile_semantics(monkeypatch, profile, expected):
 
 async def test_authority_transport_failure_is_unavailable_not_revocation(monkeypatch):
     from main_routers import platform_dialogue_router as routes
-    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=AsyncMock(side_effect=httpx.ReadTimeout("private"))))
+    monkeypatch.setattr(routes, "instance_key", lambda: "test-instance-key")
+    post = AsyncMock(side_effect=httpx.ReadTimeout("private"))
+    monkeypatch.setattr(routes, "get_internal_http_client", lambda: SimpleNamespace(post=post))
     assert await routes._authorize(request()) is None
+    post.assert_awaited_once()
 
 
 async def test_media_identity_and_revocation_are_rechecked():
@@ -915,20 +918,26 @@ async def test_cancelled_desktop_queue_holds_lane_until_children_stop():
             platform_entered.set()
     lane.defer_desktop(callback, size=1)
     worker = lane._desktop_worker
-    await started.wait()
-    worker.cancel()
-    await cancelling.wait()
-    contender = asyncio.create_task(platform())
+    contender = None
     try:
+        await asyncio.wait_for(started.wait(), 2)
+        worker.cancel()
+        await asyncio.wait_for(cancelling.wait(), 2)
+        contender = asyncio.create_task(platform())
         await asyncio.sleep(0)
         assert lane.desktop_count == 1
         assert not platform_entered.is_set()
+        release.set()
+        await asyncio.wait_for(asyncio.shield(contender), 2)
+        assert platform_entered.is_set()
+        assert not lane.desktop_pending
     finally:
         release.set()
-        await asyncio.gather(worker, return_exceptions=True)
-        await asyncio.wait_for(contender, 2)
-    assert platform_entered.is_set()
-    assert not lane.desktop_pending
+        tasks = [task for task in (worker, contender) if task is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
 
 @pytest.mark.parametrize("contents", [
     [{"attachments": [{"type": "audio", "transcript": "I like tea"}]}, {"text": "Correction: I like coffee"}],
@@ -1311,3 +1320,30 @@ async def test_media_failure_preserves_quote_and_unread_context_without_archivin
     assert contents == before
     assert [platform_content_fingerprint(c) for c in contents] == fingerprints
     assert persist.await_count == (1 if speech_kind == "stored" else 0)
+
+
+async def test_unstarted_busy_retry_recovers_failed_audio_without_retranscribing_success():
+    from utils import platform_media as media
+    from tests.unit.test_platform_media_understanding import wav
+    manager = Manager()
+    attempts = []
+    async def download(url, **kwargs):
+        attempts.append(url)
+        if url == "later" and attempts.count("later") == 1:
+            manager.input_mode = "audio"  # Desktop took the lane while extraction awaited I/O.
+            raise media.MediaNotReadError("media_http_error")
+        return wav()
+    transcribe = AsyncMock(side_effect=["saved first words", "recovered second words"])
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolver.resolve)
+    req = request(contents=[{"text": "voice", "attachments": [
+        {"type": "audio", "url": "first"}, {"type": "audio", "url": "later"}]}])
+    first = await gateway.submit(req)
+    assert first["reason"] == "session_busy" and not first["started"] and manager.calls == 0
+    manager.input_mode = "text"
+    second = await gateway.submit(req)
+    assert second["ok"] and manager.calls == 1
+    assert attempts == ["first", "later", "later"] and transcribe.await_count == 2
+    assert "saved first words" in manager.history[-1] and "recovered second words" in manager.history[-1]
+    assert await gateway.submit(req) == second
+    assert attempts == ["first", "later", "later"] and manager.calls == 1
