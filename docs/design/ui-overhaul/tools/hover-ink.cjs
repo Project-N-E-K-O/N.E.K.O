@@ -9,7 +9,8 @@
 //   - 「显不显眼」用 CIELAB 色差（亮度和鲜艳程度一起算）。不用对比度比大小：对比度只看亮度，
 //     星辉里悬停变成金色的字亮度比平时近白的字低一点，对比度会小一点，可金色明明更显眼；
 //   - 悬停后的色差比平时小 2 以上，或者平时够 4.5、悬停后对比度不到 4.5，就报出来，退出码 1；
-//     悬停时身后垫了一层底的（按钮）显眼靠的是那层底，只查 4.5 的底线。
+//     悬停时身后垫了一层底的（按钮）显眼靠的是那层底，只查 4.5 的底线；
+//   - 晴窗有两种已知例外，只打印数：点亮上的白字（规范 5.2），冰晶和卡片上从正文深蓝换成主色的字（见下面的说明）。
 // 只看字（自己带文字的元素），图标不看。
 //
 // 用法：node hover-ink.cjs [light|dark] [-v]     一次一两分钟；-v 把每一处量到的数都打出来
@@ -27,13 +28,10 @@ const MOCK = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirnam
 const P = 'live2d';
 const DROP = 2;   // 色差小到人眼分不出的那一截不算
 
-// 已知、等定的：这几处悬停用的是所在底上的「主色的字」，在晴窗里比平时的字浅（晴空上对比度不到 4.5）。
-// 换色还是豁免定了以后，从这里删掉。只打印数，不算不及格。按整个类名比（nk-pillrow 不带上 nk-pillrow__* 子控件）
-const PENDING = {
-  light: ['nk-toggle-row', 'nk-pillrow', 'nk-setrow--legacy', 'nk-setrow--link', 'nk-set__card', 'nk-disclosure__head', 'nk-mutebtn', 'nk-keyrec__clear', 'neko-social-hub-presence-toggle'],
-  dark: [],
-};
-const isPending = (classes) => String(classes).split(/\s+/).some((name) => PENDING[theme].includes(name));
+// 晴窗里悬停的字在哪块底上都是主色的字（--nk-hover-ink = --nk-primary-ink-base，#215f97，负责人 12-10 定的）。
+// 冰晶和卡片上平时的名字是正文的深海军蓝（--nk-ink），比主色的字还深，悬停以后色差会小一截（对比度 11 左右变成 6 左右）：
+// 这是定过的，记成已知例外，只打印数。只认三样都对上的：晴窗、平时是所在底的正文字色、悬停正好是 --nk-hover-ink；
+// 只有「比平时更不显眼」这一条，4.5 的底线照常判
 
 // ── 颜色 ───────────────────────────────────────────────────
 function decodePng(buf) {
@@ -177,17 +175,24 @@ async function background(page, textId) {
   return averageOf(shot);
 }
 
-// 这处字所在那一块底上「点亮」用的颜色：点亮渐变的两头和点亮上的字色（按它自己那块底解析变量）
-const litColors = (page, textId) => page.evaluate((t) => {
+// 这处字所在那一块底上的几种字色：点亮渐变的两头、点亮上的字色、正文的字色、悬停的字色（按它自己那块底解析变量）。
+// 变量没设时给一个认得出的占位色：探针放在字里面，不给的话会继承字自己的颜色，看着像对上了
+const VAR_UNSET = 'rgb(1, 2, 3)';
+const inkVars = (page, textId) => page.evaluate(([t, unset]) => {
   const node = document.querySelector(`[data-hover-ink-text="${t}"]`);
   const probe = document.createElement('i');
   probe.style.display = 'none';
   node.appendChild(probe);
-  const read = (name) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
-  const out = { a: read('--nk-lit-a'), b: read('--nk-lit-b'), on: read('--nk-on-lit') };
+  const read = (name) => { probe.style.color = `var(${name}, ${unset})`; return getComputedStyle(probe).color; };
+  const out = { a: read('--nk-lit-a'), b: read('--nk-lit-b'), on: read('--nk-on-lit'), body: read('--nk-ink'), hover: read('--nk-hover-ink') };
   probe.remove();
   return out;
-}, textId);
+}, [textId, VAR_UNSET]);
+const sameColor = (x, y) => {
+  const p = parseColor(x);
+  const q = parseColor(y);
+  return !!(p && q && hex(p.rgb) === hex(q.rgb) && Math.abs(p.a - q.a) < 0.01);
+};
 // 底色落在点亮渐变（a 到 b 那一条线）上：沿线取点，最近的一点色差在 12 以内
 function onLitGradient(bg, lit) {
   const a = parseColor(lit.a);
@@ -242,16 +247,18 @@ async function auditHover(page, label, rootSelector, restInside) {
       const backed = deltaE(restBg, hoverBg) > 3;
       if (!backed && b.deltaE < a.deltaE - DROP) problems.push('比平时更不显眼');
       if (a.contrast >= 4.5 && b.contrast < 4.5) problems.push('悬停后对比度不到 4.5');
-      const pending = !!(problems.length && isPending(target.classes));
-      // 悬停时整颗点亮（晴窗是蓝到粉的渐变上白字）：规范 5.2 登记过的已知例外，palette-check.cjs 也只打印不算不及格。
-      // 只认真的点亮：字是点亮上的字色，身后的底也确实在点亮渐变上；别处的白字照常判
-      let known = false;
+      // 晴窗的两种已知例外，都只打印不算不及格：
+      // lit   悬停时整颗点亮（蓝到粉的渐变上白字）：规范 5.2 登记过的，palette-check.cjs 也只打印。
+      //       只认真的点亮：字是点亮上的字色，身后的底也确实在点亮渐变上；别处的白字照常判
+      // brand 平时是正文深蓝、悬停换成主色的字，只差在色差小了一截（见开头的说明）
+      let known = '';
       if (problems.length && theme === 'light') {
-        const lit = await litColors(page, textId);
-        const on = parseColor(lit.on);
-        known = !!(on && hex(on.rgb) === b.ink && onLitGradient(hoverBg, lit));
+        const inks = await inkVars(page, textId);
+        const on = parseColor(inks.on);
+        if (on && hex(on.rgb) === b.ink && onLitGradient(hoverBg, inks)) known = 'lit';
+        else if (problems.length === 1 && problems[0] === '比平时更不显眼' && sameColor(rest[i], inks.body) && sameColor(hover[i], inks.hover)) known = 'brand';
       }
-      results.push({ where: label, key: target.key, text: target.text, rest: a, hover: b, problems, pending, known });
+      results.push({ where: label, key: target.key, text: target.text, rest: a, hover: b, problems, known });
       await page.mouse.move(box.x + Math.min(box.w / 2, 60), box.y + box.h / 2, { steps: 3 });
       await page.waitForTimeout(600);
     }
@@ -293,14 +300,13 @@ async function auditHover(page, label, rootSelector, restInside) {
   if (fatal) { console.log(`没跑完（${label}）：${fatal}`); process.exit(2); }
   if (!results.length) { console.log(`没量到任何悬停会变色的字（${label}），多半是页面没打开对。`); process.exit(2); }
   const line = (r) => `${r.where} ${r.key}「${r.text}」 平时 ${r.rest.ink} 对 ${r.rest.bg}：对比度 ${r.rest.contrast}、色差 ${r.rest.deltaE}；悬停 ${r.hover.ink} 对 ${r.hover.bg}：对比度 ${r.hover.contrast}、色差 ${r.hover.deltaE}`;
-  const failed = results.filter((r) => r.problems.length && !r.pending && !r.known);
-  const pending = results.filter((r) => r.pending);
+  const failed = results.filter((r) => r.problems.length && !r.known);
   const known = results.filter((r) => r.known);
-  if (verbose) results.forEach((r) => console.log(`  ${r.problems.length ? (r.pending ? '待定' : r.known ? '已知例外' : '不及格') : '好'}  ${line(r)}`));
-  pending.forEach((r) => console.log(`  待定（${r.problems.join('、')}）  ${line(r)}`));
-  known.forEach((r) => console.log(`  已知例外（晴窗点亮上的白字，规范 5.2）  ${line(r)}`));
+  const KNOWN_NOTE = { lit: '晴窗点亮上的白字，规范 5.2', brand: '晴窗悬停换成主色的字，比平时的正文深蓝浅，12-10 定的' };
+  if (verbose) results.forEach((r) => console.log(`  ${r.problems.length ? (r.known ? '已知例外' : '不及格') : '好'}  ${line(r)}`));
+  known.forEach((r) => console.log(`  已知例外（${KNOWN_NOTE[r.known]}）  ${line(r)}`));
   if (!failed.length) {
-    const notes = [pending.length ? `${pending.length} 处是登记过的待定项` : '', known.length ? `${known.length} 处是已知例外` : ''].filter(Boolean).join('，');
+    const notes = known.length ? `${known.length} 处是已知例外` : '';
     console.log(`量了 ${results.length} 处悬停会变色的字（${label}），没有悬停以后更不显眼的${notes ? `；${notes}` : ''}。`);
     process.exit(0);
   }
