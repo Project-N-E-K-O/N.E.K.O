@@ -1,29 +1,33 @@
 <template>
   <div class="power-home">
+    <!-- Into the entry's head, beside the line on where things stand; here where there is no head (a test mounting the page alone). -->
+    <Teleport defer :to="head?.actions.value ?? 'body'" :disabled="!head?.actions.value">
+      <el-button
+        :type="asking ? 'default' : 'primary'" class="create nk-starcorner" data-testid="familiar-create" @click="openCreate"
+      >＋ {{ t('power.home.create') }}</el-button>
+    </Teleport>
+    <FamiliarColony v-if="view === 'colony'" ref="board" @asking="asking = $event">
+      <template #trail><ViewSwitch :view="view" @show="show" /></template>
+    </FamiliarColony>
+    <template v-else>
+      <!-- The cards are loaded when they are first asked for. -->
+      <FamiliarBoard ref="board" />
+      <div class="trail"><ViewSwitch :view="view" @show="show" /></div>
+    </template>
     <PowerBar />
-    <div class="actions">
-      <div class="views" role="group" :aria-label="t('power.home.view')">
-        <button
-          v-for="name in VIEWS" :key="name" type="button" class="view" :class="{ on: view === name }"
-          :aria-pressed="view === name" :data-view="name" @click="show(name, $event)"
-        >{{ t(`power.home.views.${name}`) }}</button>
-      </div>
-      <button type="button" class="el-button el-button--primary create nk-starcorner" data-testid="familiar-create" @click="openCreate">＋ {{ t('power.home.create') }}</button>
-    </div>
-    <FamiliarColony v-if="view === 'colony'" ref="board" />
-    <!-- The cards are loaded when they are first asked for. -->
-    <FamiliarBoard v-else ref="board" />
     <!-- Loaded when first asked for: the form and what it is drawn with are not part of the first page. -->
     <NewFamiliarDialog v-if="asked" v-model="creating" @made="made" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
+import { defineAsyncComponent, defineComponent, h, ref } from 'vue'
+import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import FamiliarColony from '@/components/power/colony/FamiliarColony.vue'
 import PowerBar from '@/components/power/home/PowerBar.vue'
+import { useConsoleHead } from '@/components/layout/consoleNav'
 import { onPowerFlipped } from '@/composables/usePowerState'
 import { nkFlash } from '@/motion/nkFlash'
 
@@ -34,12 +38,27 @@ type View = (typeof VIEWS)[number]
 const VIEW_KEY = 'neko-power-home-view'
 const { t } = useI18n()
 const router = useRouter()
+const head = useConsoleHead()
 // Whichever of the two is shown: both can be asked to read the board anew.
 const board = ref<{ load: () => unknown } | null>(null)
 // The switch is in the titlebar: once it was flipped, the board is read anew.
 onPowerFlipped(() => { void board.value?.load() })
 // The colony unless the user chose the list; kept in this browser.
 const view = ref<View>(kept())
+// One lit button on the screen: while a question waits on the canvas, its "allow" is; "summon" otherwise.
+const asking = ref(false)
+
+/** The two ways the familiars are shown, at the end of the line below them. */
+const ViewSwitch = defineComponent({
+  props: { view: { type: String as PropType<View>, required: true } },
+  emits: ['show'],
+  setup(props, { emit }) {
+    return () => h('div', { class: 'views', role: 'group', 'aria-label': t('power.home.view') }, VIEWS.map(name => h('button', {
+      type: 'button', class: ['view', { on: props.view === name }], 'aria-pressed': props.view === name, 'data-view': name,
+      onClick: (event: MouseEvent) => emit('show', name, event),
+    }, t(`power.home.views.${name}`))))
+  },
+})
 
 function kept(): View {
   try {
@@ -51,6 +70,7 @@ function kept(): View {
 function show(name: View, event?: MouseEvent) {
   const changed = view.value !== name
   view.value = name
+  if (name !== 'colony') asking.value = false
   if (changed && event?.currentTarget instanceof Element) nkFlash(event.currentTarget)
   try {
     localStorage.setItem(VIEW_KEY, name)
@@ -75,12 +95,12 @@ function made(project: string, sessionId: string) {
 
 <style scoped>
 .power-home { max-width: 1400px; margin: 0 auto; padding: var(--nk-s-6); display: flex; flex-direction: column; gap: var(--nk-s-4); }
-.actions { display: flex; align-items: center; justify-content: space-between; gap: var(--nk-s-3); flex-wrap: wrap; }
-.views { display: flex; gap: 2px; padding: 2px; background: var(--nk-surface-sunken); border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); }
-.view { font: 500 var(--nk-fs-sm) / 1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: var(--nk-ink-2); background: none; border: 0; border-radius: var(--nk-r-pill); padding: 6px 14px; cursor: pointer; transition: background var(--nk-t-base), color var(--nk-t-base); }
-.view:hover:not(.on) { color: var(--nk-ink); background: var(--nk-primary-soft); }
-.view.on { color: var(--nk-on-lit); background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
-.view:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
+.trail { display: flex; justify-content: flex-end; }
+.power-home :deep(.views) { flex: none; display: flex; gap: 2px; padding: 2px; background: var(--nk-surface-sunken); border: var(--nk-stroke) solid var(--nk-line); border-radius: var(--nk-r-pill); }
+.power-home :deep(.view) { font: 500 var(--nk-fs-sm) / 1 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: var(--nk-ink-2); background: none; border: 0; border-radius: var(--nk-r-pill); padding: 6px 14px; cursor: pointer; transition: background var(--nk-t-base), color var(--nk-t-base); }
+.power-home :deep(.view:hover:not(.on)) { color: var(--nk-ink); background: var(--nk-primary-soft); }
+.power-home :deep(.view.on) { color: var(--nk-on-lit); background: var(--nk-lit); box-shadow: var(--nk-lit-glow); }
+.power-home :deep(.view:focus-visible) { outline: 2px solid var(--nk-primary); outline-offset: 2px; }
 .create { height: auto; padding: 9px 18px; }
-@media (prefers-reduced-motion: reduce) { .view { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .power-home :deep(.view) { transition: none; } }
 </style>

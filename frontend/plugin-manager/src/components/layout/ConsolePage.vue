@@ -9,6 +9,8 @@
       <header class="console-head">
         <h1 class="console-head__title">{{ t(section.label) }}</h1>
         <p v-if="status" class="console-head__status" data-testid="console-status">{{ status }}</p>
+        <!-- The page's own buttons, teleported here (`useConsoleHead`). -->
+        <div ref="actions" class="console-head__actions" />
       </header>
       <ConsoleTabs v-if="section.tabs.length > 1" :tabs="section.tabs" :current="place.tab" :label="t(section.label)" />
     </template>
@@ -29,12 +31,12 @@
  * the page as it always was (the sidebar's entry, still lit, leads back to the entry; a back link
  * in a head of their own comes with each page's redesign).
  */
-import { computed, provide } from 'vue'
+import { computed, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
 import { powerEnabled } from '@/composables/usePowerState'
 import ConsoleTabs from './ConsoleTabs.vue'
-import { CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
+import { CONSOLE_HEAD, CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
 
 const props = defineProps<{ route: RouteLike }>()
 const { t } = useI18n()
@@ -42,6 +44,10 @@ const pluginStore = usePluginStore()
 
 const place = computed(() => placeOf(props.route))
 provide(CONSOLE_PLACE, place)
+// What the page says of where things stand, and where its buttons go.
+const pageStatus = ref<string | null>(null)
+const actions = ref<HTMLElement | null>(null)
+provide(CONSOLE_HEAD, { status: pageStatus, actions })
 const section = computed(() => (place.value.section ? sectionById(place.value.section) : null))
 const staged = computed(() => !!place.value.tab)
 // Pages bound to the height of the window (lists and logs scrolling on their own).
@@ -54,7 +60,9 @@ const wide = computed(() => place.value.section === 'plugins')
 const status = computed(() => {
   switch (place.value.section) {
     case 'familiars':
-      return t(powerEnabled.value === false ? 'console.familiarsStatusOff' : 'console.familiarsStatus')
+      if (powerEnabled.value === false) return t('console.familiarsStatusOff')
+      // The home page says where things stand among the familiars; the other tabs, what the entry is.
+      return (place.value.tab === 'now' && pageStatus.value) || t('console.familiarsStatus')
     case 'plugins': {
       // Said once both what is installed and what runs were read: a count read halfway would be wrong.
       if (!pluginStore.pluginSummarySnapshotLoaded || !pluginStore.pluginStatusSnapshotLoaded) return ''
@@ -83,6 +91,8 @@ const status = computed(() => {
 .console-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px var(--nk-s-5); min-height: 48px; margin: 0 0 var(--nk-s-3); }
 .console-head__title { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .console-head__status { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); }
+.console-head__actions { display: flex; align-items: center; gap: var(--nk-s-2); margin-left: auto; align-self: center; }
+.console-head__actions:empty { display: none; }
 
 .console-body { position: relative; display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
 .console-page--fill > .console-body { flex: 1 1 0; min-height: 0; }

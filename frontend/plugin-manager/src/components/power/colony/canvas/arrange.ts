@@ -1,0 +1,587 @@
+/**
+ * Where the familiars of the colony stand: worked out, not put by hand.
+ *
+ * The unit is one "body": the size a familiar is drawn at. Each project is one group:
+ *
+ * 1. Its members take cells of a hexagonal grid (1 apart in a row, 0.8 between rows) that touch
+ *    each other, one cell each: a group's area grows with how many are in it, a lone familiar is
+ *    one familiar and a little ground.
+ * 2. The leader takes the middle cell; the others queue breadth first by who started whom, each
+ *    taking the free cell nearest to its starter and to the middle (measured on a wide oval), so
+ *    whoever started one stands beside it. Those asleep come last, beside each other. The one
+ *    whose question is open is swapped to the edge, its bubble hanging outwards. A cell held
+ *    before is kept, so a member coming or going does not move everybody.
+ * 3. The groups are relaxed against each other: pulled towards an anchor by how much they matter
+ *    (waiting for the user, then busy, idle, all asleep), pushed apart wherever two points of two
+ *    groups come closer than their radii. The same data gives the same picture every time.
+ * 4. The whole is scaled to fill 85% of the canvas; a familiar is drawn 72 to 160 px (a leader a
+ *    tenth larger), and smaller only where a narrow window cannot hold them at 72.
+ *
+ * Once the user moved a group the scale is kept (`Memory.manual`) and the groups only push each
+ * other apart from where they are (`settleManual`); nothing is laid out anew until the user tidies.
+ * Nothing here touches the page: the canvas draws what this returns.
+ */
+
+/** A point. */
+export interface Pt { x: number; y: number }
+
+/** How a familiar stands, as far as where it stands goes. */
+export type Mood = 'waiting' | 'busy' | 'idle' | 'sleeping'
+
+export interface Body {
+  id: string
+  leader: boolean
+  parent: string | null
+  mood: Mood
+}
+
+export interface Group {
+  key: string
+  /** The loose commissions and the messengers: no leader, nobody larger. */
+  loose: boolean
+  bodies: Body[]
+  /** The size of the group's name tag, in pixels (measured). */
+  tag: { w: number; h: number }
+}
+
+/** What is kept between one layout and the next (and between visits of the page). */
+export interface Memory {
+  /** The cell each familiar stood in last. */
+  slots: Record<string, string>
+  /** Where each group stands, in bodies. */
+  pos: Record<string, Pt>
+  /** The scale the last layout came to, as the guess for the next. */
+  sEst: number
+  /** Set once the user moved a group: the scale and the middle stay, nothing is laid out anew. */
+  manual: { s: number; mx: number; my: number } | null
+  /** The group the user moved last: the others make room for it. */
+  hot: string | null
+  posKnown: boolean
+}
+
+export const newMemory = (): Memory => ({ slots: {}, pos: {}, sEst: 120, manual: null, hot: null, posKnown: false })
+
+// ── The measures (in bodies) ────────────────────────────────────
+/** Two familiars side by side. */
+export const COL = 1.0
+/** Two rows: they are wider than high, so rows can stand closer. */
+export const ROW = 0.8
+/** How far the pad reaches around each familiar (half its width is 0.36). */
+export const PAD_R = 0.52
+/** Two familiars of two groups stay 2 × this apart: 0.28 of ground between their pads. */
+export const MEMBER_R = 0.66
+/** What a group's name tag and an open question take (others keep out of it). */
+export const GHOST_R = 0.26
+/** How much of the canvas the colony fills. */
+export const FILL = 0.85
+export const MIN_PX = 72
+export const MAX_PX = 160
+/** Smaller than 72 only where the canvas cannot hold them otherwise, never below this. */
+export const FLOOR_PX = 52
+/** The size the artwork is laid out at: everything else is scaled from it. */
+export const BASE_PX = 160
+/** Where the middle of a familiar's body is in its square, from the top (152 of 256). */
+export const BODY_Y = 0.594
+/** A leader is drawn this much larger, in a group of two or more. */
+export const LEAD_K = 1.1
+
+// ── Small tools ─────────────────────────────────────────────────
+export function hash(text: string): number {
+  let x = 2166136261
+  for (let i = 0; i < text.length; i += 1) {
+    x ^= text.charCodeAt(i)
+    x = Math.imul(x, 16777619)
+  }
+  return x >>> 0
+}
+/** A random sequence of its own for each name: the same every time. */
+export function seeded(text: string): () => number {
+  let a = hash(text) || 1
+  return () => {
+    a = (a + 0x6D2B79F5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y)
+
+// ── Within a group: hexagonal cells from the middle out ─────────
+interface Cell extends Pt { key: string }
+
+export function hexCells(n: number): Cell[] {
+  const ring = Math.ceil(Math.sqrt(n)) + 2
+  const out: Cell[] = []
+  for (let r = -ring; r <= ring; r += 1) {
+    for (let q = -ring; q <= ring; q += 1) {
+      out.push({ x: (q + ((r & 1) ? 0.5 : 0)) * COL, y: r * ROW, key: `${q},${r}` })
+    }
+  }
+  return out
+}
+
+/** The order the members take their cells in: the leader, then by who started whom, those asleep last. */
+export function memberOrder(list: Body[]): Body[] {
+  if (!list.length) return []
+  const ids = new Set(list.map(m => m.id))
+  const roots = list.filter(m => !m.parent || !ids.has(m.parent))
+  const first = roots.find(m => m.leader) ?? roots[0] ?? list[0]!
+  const order = [first]
+  const queue = [first]
+  while (queue.length) {
+    const cur = queue.shift()!
+    for (const m of list) if (m.parent === cur.id && !order.includes(m)) { order.push(m); queue.push(m) }
+  }
+  for (const m of list) if (!order.includes(m)) order.push(m)
+  const rest = order.slice(1)
+  return [order[0]!, ...rest.filter(m => m.mood !== 'sleeping'), ...rest.filter(m => m.mood === 'sleeping')]
+}
+
+/** Where each member of a group stands, in bodies from the group's own middle cell. */
+export function placeMembers(group: Group, askId: string | null, slots: Record<string, string>): Array<{ id: string; x: number; y: number }> {
+  const list = group.bodies
+  const order = memberOrder(list)
+  const cells = hexCells(list.length)
+  const taken = new Map<string, Cell>()
+  const at: Record<string, Cell> = {}
+  const rnd = seeded(group.key)
+  const tilt = rnd() * Math.PI * 2
+  const near = (s: Pt) => [...taken.values()].some(o => dist(o, s) < 1.05)
+  order.forEach((m, index) => {
+    const sticky = slots[m.id]
+    const kept = sticky && !taken.has(sticky) ? cells.find(c => c.key === sticky) : undefined
+    if (kept && (index === 0 || near(kept))) { taken.set(kept.key, kept); at[m.id] = kept; return }
+    if (index === 0) {
+      const middle = cells.find(c => c.key === '0,0')!
+      taken.set(middle.key, middle); at[m.id] = middle; return
+    }
+    const anchor = (m.parent && at[m.parent]) || at[order[0]!.id]!
+    const sleepers = order.slice(0, index).filter(o => o.mood === 'sleeping').map(o => at[o.id]!)
+    const sleepC = sleepers.length
+      ? { x: sleepers.reduce((a, s) => a + s.x, 0) / sleepers.length, y: sleepers.reduce((a, s) => a + s.y, 0) / sleepers.length }
+      : null
+    let best: Cell | null = null
+    let bestCost = Infinity
+    for (const s of cells) {
+      if (taken.has(s.key) || !near(s)) continue
+      // From the middle on a wide oval: groups grow sideways, as the canvas does.
+      let cost = dist(s, anchor) * (m.mood === 'sleeping' && sleepC ? 0.4 : 1) + Math.hypot(s.x, s.y * 1.4) * 0.6
+      if (m.mood === 'sleeping' && sleepC) cost += dist(s, sleepC) * 0.9
+      // A tie goes the way the group's seed points: the same every time.
+      cost += (((Math.atan2(s.y, s.x) - tilt + Math.PI * 4) % (Math.PI * 2)) * 0.001)
+      if (cost < bestCost) { bestCost = cost; best = s }
+    }
+    taken.set(best!.key, best!); at[m.id] = best!
+  })
+  // The one whose question is open stands at the edge, the bubble hanging outwards.
+  const asker = askId ? list.find(m => m.id === askId) : undefined
+  if (asker && list.length > 1) {
+    const cx = list.reduce((a, m) => a + at[m.id]!.x, 0) / list.length
+    const side = at[asker.id]!.x >= cx ? 1 : -1
+    const outer = list.slice().sort((a, b) => side * (at[b.id]!.x - at[a.id]!.x) || Math.abs(at[a.id]!.y) - Math.abs(at[b.id]!.y))[0]!
+    if (outer !== asker && side * (at[outer.id]!.x - at[asker.id]!.x) > 0.2) {
+      const swap = at[asker.id]!
+      at[asker.id] = at[outer.id]!
+      at[outer.id] = swap
+    }
+  }
+  for (const m of list) slots[m.id] = at[m.id]!.key
+  return list.map(m => ({ id: m.id, x: at[m.id]!.x, y: at[m.id]!.y }))
+}
+
+/** How much a group matters: waiting for the user 0, busy 1, idle 2, all asleep 3. */
+export function rankOf(list: Body[]): number {
+  if (list.some(m => m.mood === 'waiting')) return 0
+  if (list.some(m => m.mood === 'busy')) return 1
+  if (list.some(m => m.mood === 'idle')) return 2
+  return 3
+}
+// How hard each rank is pulled to its anchor: those waiting for the user the hardest, a little
+// forward of the middle; those all asleep the least, so others push them to the side.
+const RANK = [
+  { k: 0.13, ax: 0, ay: 0.35 },
+  { k: 0.1, ax: 0, ay: 0 },
+  { k: 0.075, ax: 0, ay: 0 },
+  { k: 0.05, ax: 0, ay: -0.2 },
+] as const
+
+// ── Between groups ──────────────────────────────────────────────
+interface Spot extends Pt { r: number }
+export interface Box { x: number; y: number; w: number; h: number }
+
+export interface Cluster {
+  key: string
+  group: Group
+  spots: Array<{ id: string; x: number; y: number }>
+  /** The middle of its members. */
+  cen: Pt
+  /** Its members, its tag and its bubble as points another group keeps out of. */
+  pts: Spot[]
+  tagBox: Box
+  bubbleBox: (Box & { side: number }) | null
+  rank: number
+  mass: number
+  /** Where it stands (the offset of its own cells), in bodies. */
+  o: Pt
+}
+
+export function buildClusters(groups: Group[], placed: Map<string, Cluster['spots']>, s: number, ask: { id: string; w: number; h: number } | null): Cluster[] {
+  return groups.map(group => {
+    const spots = placed.get(group.key)!
+    const cen = { x: spots.reduce((a, sp) => a + sp.x, 0) / spots.length, y: spots.reduce((a, sp) => a + sp.y, 0) / spots.length }
+    const pts: Spot[] = spots.map(sp => ({ x: sp.x, y: sp.y, r: MEMBER_R }))
+    const minX = Math.min(...spots.map(sp => sp.x))
+    const maxX = Math.max(...spots.map(sp => sp.x))
+    const minY = Math.min(...spots.map(sp => sp.y))
+    const tagW = group.tag.w / s
+    const tagH = group.tag.h / s
+    const tagBox = { x: (minX + maxX) / 2 - tagW / 2, y: minY - 0.78 - tagH / 2, w: tagW, h: tagH }
+    for (let x = tagBox.x; x <= tagBox.x + tagW + 0.01; x += 0.36) pts.push({ x, y: tagBox.y + tagH / 2, r: GHOST_R })
+    let bubbleBox: Cluster['bubbleBox'] = null
+    const asker = ask ? spots.find(sp => sp.id === ask.id) : undefined
+    if (asker && ask) {
+      const side = spots.length === 1 ? 1 : (asker.x >= cen.x ? 1 : -1)
+      const bw = ask.w / s
+      const bh = ask.h / s
+      bubbleBox = { x: side > 0 ? asker.x + 0.52 : asker.x - 0.52 - bw, y: asker.y - bh * 0.62, w: bw, h: bh, side }
+      const nx = Math.max(2, Math.ceil(bw / 0.5))
+      const ny = Math.max(2, Math.ceil(bh / 0.5))
+      for (let i = 0; i <= nx; i += 1) {
+        for (let j = 0; j <= ny; j += 1) {
+          pts.push({ x: bubbleBox.x + 0.12 + ((bw - 0.24) * i) / nx, y: bubbleBox.y + 0.1 + ((bh - 0.2) * j) / ny, r: GHOST_R })
+        }
+      }
+    }
+    return { key: group.key, group, spots, cen, pts, tagBox, bubbleBox, rank: rankOf(group.bodies), mass: spots.length + 1, o: { x: 0, y: 0 } }
+  })
+}
+
+/** What a group covers, in its own bodies: familiars (with what shows above their heads), pad, tag, and the bubble when asked. */
+export function clusterBox(c: Cluster, withBubble: boolean) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  const grow = (ax: number, ay: number, bx: number, by: number) => {
+    x0 = Math.min(x0, ax); y0 = Math.min(y0, ay); x1 = Math.max(x1, bx); y1 = Math.max(y1, by)
+  }
+  for (const sp of c.spots) grow(sp.x - PAD_R - 0.05, sp.y - 0.66, sp.x + PAD_R + 0.05, sp.y + PAD_R + 0.1)
+  grow(c.tagBox.x, c.tagBox.y, c.tagBox.x + c.tagBox.w, c.tagBox.y + c.tagBox.h)
+  if (withBubble && c.bubbleBox) grow(c.bubbleBox.x, c.bubbleBox.y, c.bubbleBox.x + c.bubbleBox.w, c.bubbleBox.y + c.bubbleBox.h)
+  return { x0, y0, x1, y1 }
+}
+
+/** The most crowded pair of points of two groups: how far they overlap, and the way from a to b. Null: they do not. */
+export function squeeze(a: Cluster, b: Cluster): { worst: number; nx: number; ny: number } | null {
+  let worst = 0, ex = 0, ey = 0, ed = 0
+  for (const p of a.pts) {
+    for (const q of b.pts) {
+      const dx = (b.o.x + q.x) - (a.o.x + p.x)
+      const dy = (b.o.y + q.y) - (a.o.y + p.y)
+      const d = Math.hypot(dx, dy)
+      const over = p.r + q.r - d
+      if (over > worst) { worst = over; ex = dx; ey = dy; ed = d }
+    }
+  }
+  if (worst <= 0) return null
+  if (ed < 1e-4) {
+    ex = (b.o.x + b.cen.x) - (a.o.x + a.cen.x)
+    ey = (b.o.y + b.cen.y) - (a.o.y + a.cen.y)
+    ed = Math.hypot(ex, ey)
+    if (ed < 1e-4) { ex = 1; ey = 0.3; ed = Math.hypot(ex, ey) }
+  }
+  return { worst, nx: ex / ed, ny: ey / ed }
+}
+
+/**
+ * Lay the groups out against each other: each pulled to the anchor of its rank (harder up and
+ * down than sideways, so the colony comes out as wide as the canvas), then the most crowded pair
+ * of each two pushed apart; at the end only pushed, until none crowds another.
+ */
+export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
+  const ITER = 420
+  const stretch = Math.min(aspect * aspect, 4)
+  // Where they start: by rank (those waiting first, then by key) along a sunflower spiral squashed
+  // to the canvas; the i-th √i from the middle. One laid out before starts where it was.
+  const order = clusters.slice().sort((a, b) => a.rank - b.rank || hash(a.key) - hash(b.key))
+  const mean = clusters.reduce((a, c) => a + Math.sqrt(c.spots.length), 0) / Math.max(clusters.length, 1)
+  order.forEach((c, i) => {
+    const was = memory.pos[c.key]
+    if (was) { c.o = { x: was.x, y: was.y }; return }
+    const rnd = seeded(`${c.key}:start`)
+    const ang = i * 2.39996 + rnd() * 0.5
+    const far = (1.1 + mean) * Math.sqrt(i + 0.3) * (memory.posKnown ? 1.6 : 1)
+    c.o = { x: Math.cos(ang) * far * Math.sqrt(aspect) - c.cen.x, y: Math.sin(ang) * far / Math.sqrt(aspect) - c.cen.y }
+  })
+  const push = (a: Cluster, b: Cluster) => {
+    const hit = squeeze(a, b)
+    if (!hit) return false
+    const wa = b.mass / (a.mass + b.mass)
+    const wb = 1 - wa
+    a.o.x -= hit.nx * hit.worst * wa; a.o.y -= hit.ny * hit.worst * wa
+    b.o.x += hit.nx * hit.worst * wb; b.o.y += hit.ny * hit.worst * wb
+    return true
+  }
+  for (let it = 0; it < ITER; it += 1) {
+    const t = it / ITER
+    const cool = t < 0.75 ? 1 : (1 - t) * 4
+    for (const c of clusters) {
+      const g = RANK[c.rank]!
+      c.o.x += (g.ax - (c.o.x + c.cen.x)) * g.k * cool
+      c.o.y += (g.ay - (c.o.y + c.cen.y)) * g.k * cool * stretch
+    }
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) push(clusters[i]!, clusters[j]!)
+  }
+  for (let it = 0; it < 800; it += 1) {
+    let moved = false
+    for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) moved = push(clusters[i]!, clusters[j]!) || moved
+    if (!moved) break
+  }
+}
+
+/**
+ * After the user moved a group: each group goes on from where it stood (a new one takes the first
+ * free place near the middle), and they only push each other apart, kept inside the canvas. The
+ * group moved last does not give way; the others do (sliding along an edge they are pushed into).
+ * One caught between an edge and another group then walks to the nearest free place; only where
+ * the canvas is too full for that do all give way, the one moved last a little as well.
+ */
+export function settleManual(clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory) {
+  const hw = W / 2 / s
+  const hh = H / 2 / s
+  const fitIn = (c: Cluster) => {
+    const b = clusterBox(c, false)
+    const lo = { x: mx - hw + 0.04 - b.x0, y: my - hh + 0.04 - b.y0 }
+    const hi = { x: mx + hw - 0.04 - b.x1, y: my + hh - 0.04 - b.y1 }
+    c.o.x = lo.x > hi.x ? (lo.x + hi.x) / 2 : clamp(c.o.x, lo.x, hi.x)
+    c.o.y = lo.y > hi.y ? (lo.y + hi.y) / 2 : clamp(c.o.y, lo.y, hi.y)
+  }
+  const placed: Cluster[] = []
+  const fresh: Cluster[] = []
+  for (const c of clusters) {
+    const was = memory.pos[c.key]
+    if (was) { c.o = { x: was.x, y: was.y }; placed.push(c) } else fresh.push(c)
+  }
+  for (const c of fresh) {
+    // A new group: along a spiral out from the middle, the first place nobody crowds.
+    for (let k = 0; k < 240; k += 1) {
+      const r = 0.45 * Math.sqrt(k)
+      const a = k * 2.39996
+      c.o = { x: mx + Math.cos(a) * r * Math.sqrt(W / H) - c.cen.x, y: my + Math.sin(a) * r / Math.sqrt(W / H) - c.cen.y }
+      fitIn(c)
+      if (!placed.some(o => squeeze(c, o))) break
+    }
+    placed.push(c)
+  }
+  // Push one group: what an edge holds back of the push turns into a slide along that edge.
+  const shove = (c: Cluster, dx: number, dy: number, from: Cluster) => {
+    if (Math.abs(dx) + Math.abs(dy) < 1e-6) return
+    const x0 = c.o.x + dx
+    const y0 = c.o.y + dy
+    c.o.x = x0; c.o.y = y0
+    fitIn(c)
+    const bx = Math.min(Math.abs(x0 - c.o.x), Math.abs(dx))
+    const by = Math.min(Math.abs(y0 - c.o.y), Math.abs(dy))
+    if (bx + by < 1e-4) return
+    const sx = (c.o.x + c.cen.x) - (from.o.x + from.cen.x)
+    const sy = (c.o.y + c.cen.y) - (from.o.y + from.cen.y)
+    c.o.x += by * (sx >= 0 ? 1 : -1)
+    c.o.y += bx * (sy >= 0 ? 1 : -1)
+    fitIn(c)
+  }
+  const crowded = (c: Cluster) => clusters.some(o => {
+    if (o === c) return false
+    const hit = squeeze(c, o)
+    return !!hit && hit.worst >= 1e-3
+  })
+  const pushAll = (heavy: (c: Cluster) => number, rounds: number) => {
+    let moved = true
+    for (let it = 0; it < rounds && moved; it += 1) {
+      moved = false
+      for (let i = 0; i < clusters.length; i += 1) {
+        for (let j = i + 1; j < clusters.length; j += 1) {
+          const a = clusters[i]!, b = clusters[j]!
+          const hit = squeeze(a, b)
+          // A thousandth of a body is rounding, not crowding (or it would push for ever).
+          if (!hit || hit.worst < 1e-3) continue
+          const wa = heavy(b) / (heavy(a) + heavy(b))
+          const wb = 1 - wa
+          shove(a, -hit.nx * hit.worst * wa, -hit.ny * hit.worst * wa, b)
+          shove(b, hit.nx * hit.worst * wb, hit.ny * hit.worst * wb, a)
+          moved = true
+        }
+      }
+    }
+    return moved
+  }
+  for (const c of clusters) fitIn(c)
+  const hotHeavy = (c: Cluster) => (c.key === memory.hot ? 1e6 : c.mass)
+  if (!pushAll(hotHeavy, 240)) return
+  for (const c of clusters) {
+    if (c.key === memory.hot || !crowded(c)) continue
+    const from = { x: c.o.x, y: c.o.y }
+    let found = false
+    for (let k = 1; k < 400 && !found; k += 1) {
+      const r = 0.36 * Math.sqrt(k)
+      const a = k * 2.39996
+      c.o = { x: from.x + Math.cos(a) * r, y: from.y + Math.sin(a) * r }
+      fitIn(c)
+      found = !crowded(c)
+    }
+    if (!found) c.o = from
+  }
+  if (!pushAll(hotHeavy, 120)) return
+  pushAll(c => c.mass, 400)
+}
+
+// ── The whole layout ────────────────────────────────────────────
+export interface CatSpot {
+  id: string
+  group: string
+  /** The middle of its body, in pixels of the canvas. */
+  x: number
+  y: number
+  /** How large it is drawn, in pixels. */
+  size: number
+  lead: boolean
+}
+export interface GroupSpot {
+  key: string
+  rank: number
+  cats: CatSpot[]
+  /** Where the middle of its tag is, in pixels. */
+  tagAt: Pt
+  /** Where the bubble was given room (its top left corner, in pixels), and on which side of the familiar. */
+  bubble: { x: number; y: number; side: number } | null
+}
+export interface Layout {
+  /** Pixels per body. */
+  s: number
+  /** The point of the world at the middle of the canvas, in bodies. */
+  mx: number
+  my: number
+  W: number
+  H: number
+  cats: CatSpot[]
+  groups: GroupSpot[]
+  clusters: Cluster[]
+  askId: string | null
+}
+export interface ArrangeInput {
+  groups: Group[]
+  W: number
+  H: number
+  /** The open question: whose it is and how large its bubble is, in pixels. */
+  ask: { id: string; w: number; h: number } | null
+}
+
+export const sizeOf = (s: number, lead: boolean) => Math.min(MAX_PX, s * (lead ? LEAD_K : 1))
+export const isLead = (group: Group, body: Body) => body.leader && !group.loose && group.bodies.length > 1
+
+/** One whole layout: members in their cells, groups relaxed (or settled after a move), scaled to the canvas. */
+export function arrange(input: ArrangeInput, memory: Memory): Layout {
+  const { W, H, ask } = input
+  const groups = input.groups.filter(g => g.bodies.length)
+  const placed = new Map(groups.map(g => [g.key, placeMembers(g, ask?.id ?? null, memory.slots)] as const))
+  const aspect = clamp(W / Math.max(H, 1), 1, 2.6)
+  let s = memory.sEst
+  let mx = 0
+  let my = 0
+  let clusters: Cluster[]
+  if (memory.manual) {
+    s = memory.manual.s; mx = memory.manual.mx; my = memory.manual.my
+    clusters = buildClusters(groups, placed, s, ask)
+    settleManual(clusters, W, H, s, mx, my, memory)
+  } else {
+    let box = { x0: 0, y0: 0, x1: 0, y1: 0 }
+    clusters = []
+    for (let pass = 0; pass < 3; pass += 1) {
+      clusters = buildClusters(groups, placed, s, ask)
+      relax(clusters, aspect, memory)
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+      for (const c of clusters) {
+        const b = clusterBox(c, true)
+        x0 = Math.min(x0, c.o.x + b.x0); y0 = Math.min(y0, c.o.y + b.y0)
+        x1 = Math.max(x1, c.o.x + b.x1); y1 = Math.max(y1, c.o.y + b.y1)
+      }
+      if (!clusters.length) { x0 = y0 = -1; x1 = y1 = 1 }
+      box = { x0, y0, x1, y1 }
+      const bw = Math.max(x1 - x0, 1)
+      const bh = Math.max(y1 - y0, 1)
+      const fit = Math.min((0.96 * W) / bw, (0.96 * H) / bh)
+      const next = Math.min(clamp(Math.min((FILL * W) / bw, (FILL * H) / bh), MIN_PX, MAX_PX), Math.max(fit, FLOOR_PX))
+      const settled = Math.abs(next - s) / s < 0.06
+      s = next
+      if (settled) break
+    }
+    memory.sEst = s
+    mx = (box.x0 + box.x1) / 2
+    my = (box.y0 + box.y1) / 2
+  }
+  for (const c of clusters) memory.pos[c.key] = { x: c.o.x, y: c.o.y }
+  memory.posKnown = clusters.length > 0
+  return draw(clusters, s, mx, my, W, H, ask?.id ?? null)
+}
+
+/** World (bodies) to the canvas (pixels). */
+export const toPx = (L: Pick<Layout, 's' | 'mx' | 'my' | 'W' | 'H'>, p: Pt): Pt => ({ x: L.W / 2 + (p.x - L.mx) * L.s, y: L.H / 2 + (p.y - L.my) * L.s })
+/** The canvas (pixels) to the world (bodies). */
+export const toWorld = (L: Pick<Layout, 's' | 'mx' | 'my' | 'W' | 'H'>, p: Pt): Pt => ({ x: (p.x - L.W / 2) / L.s + L.mx, y: (p.y - L.H / 2) / L.s + L.my })
+
+function draw(clusters: Cluster[], s: number, mx: number, my: number, W: number, H: number, askId: string | null): Layout {
+  const L = { s, mx, my, W, H }
+  const cats: CatSpot[] = []
+  const groups: GroupSpot[] = clusters.map(c => {
+    const bodies = new Map(c.group.bodies.map(b => [b.id, b]))
+    const mine = c.spots.map(sp => {
+      const lead = isLead(c.group, bodies.get(sp.id)!)
+      const at = toPx(L, { x: c.o.x + sp.x, y: c.o.y + sp.y })
+      const cat = { id: sp.id, group: c.key, x: at.x, y: at.y, size: sizeOf(s, lead), lead }
+      cats.push(cat)
+      return cat
+    })
+    return {
+      key: c.key, rank: c.rank, cats: mine,
+      tagAt: toPx(L, { x: c.o.x + c.tagBox.x + c.tagBox.w / 2, y: c.o.y + c.tagBox.y + c.tagBox.h / 2 }),
+      bubble: c.bubbleBox ? { ...toPx(L, { x: c.o.x + c.bubbleBox.x, y: c.o.y + c.bubbleBox.y }), side: c.bubbleBox.side } : null,
+    }
+  })
+  return { ...L, cats, groups, clusters, askId }
+}
+
+/**
+ * Where the open question's bubble goes: where the layout gave it room, unless that covers a
+ * familiar or a tag or leaves the canvas; then the nearest free place around its familiar (either
+ * side, or below it where a group was moved into a corner).
+ */
+export function placeBubble(L: Layout, size: { w: number; h: number }, tags: Map<string, { w: number; h: number }>): { x: number; y: number; side: number } | null {
+  const cat = L.cats.find(c => c.id === L.askId)
+  if (!cat) return null
+  const reserved = L.groups.find(g => g.key === cat.group)?.bubble ?? null
+  const { w: bw, h: bh } = size
+  const boxes = L.cats.map(c => ({ x: c.x - c.size * 0.4, y: c.y - c.size * 0.62, w: c.size * 0.8, h: c.size * 0.98 }))
+  for (const g of L.groups) {
+    const t = tags.get(g.key)
+    if (t) boxes.push({ x: g.tagAt.x - t.w / 2 - 6, y: g.tagAt.y - t.h / 2 - 6, w: t.w + 12, h: t.h + 12 })
+  }
+  const overlap = (b: Pt) => boxes.reduce((sum, o) => {
+    const ix = Math.max(0, Math.min(b.x + bw, o.x + o.w) - Math.max(b.x, o.x))
+    const iy = Math.max(0, Math.min(b.y + bh, o.y + o.h) - Math.max(b.y, o.y))
+    return sum + ix * iy
+  }, 0)
+  const inside = (b: { x: number; y: number; side: number }) => ({
+    x: clamp(b.x, 8, Math.max(8, L.W - bw - 8)), y: clamp(b.y, 8, Math.max(8, L.H - bh - 8)), side: b.side,
+  })
+  const cands: Array<{ x: number; y: number; side: number }> = []
+  if (reserved) cands.push(inside(reserved))
+  const gap = cat.size * 0.5
+  for (const side of [1, -1]) {
+    for (const fy of [-0.62, -0.95, -0.3, -1.3, 0]) cands.push(inside({ x: side > 0 ? cat.x + gap : cat.x - gap - bw, y: cat.y + bh * fy, side }))
+  }
+  for (const fx of [-0.5, -0.15, -0.85]) cands.push(inside({ x: cat.x + bw * fx, y: cat.y + cat.size * 0.45, side: fx > -0.5 ? -1 : 1 }))
+  let best = cands[0]!
+  let bestCost = Infinity
+  cands.forEach((b, i) => {
+    const cost = overlap(b) * 50 + Math.hypot(b.x + bw / 2 - cat.x, b.y + bh / 2 - cat.y) + (i === 0 && reserved ? -40 : 0)
+    if (cost < bestCost) { bestCost = cost; best = b }
+  })
+  return best
+}

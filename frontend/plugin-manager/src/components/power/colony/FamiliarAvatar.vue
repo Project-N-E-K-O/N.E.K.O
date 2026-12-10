@@ -17,11 +17,13 @@ const props = withDefaults(defineProps<{
   lean?: number
   successCue?: string
   successEnabled?: boolean
+  /** Drawn this many pixels square, as the colony's canvas does (scaled from there); 42 or 54 otherwise. */
+  size?: number
 }>(), { successEnabled: true })
 const Fallback = defineComponent({
   inheritAttrs: false,
   setup: () => () => h(FamiliarPlaceholder, {
-    avatar: props.avatar, look: props.look, leader: props.leader, dragging: props.dragging,
+    avatar: props.avatar, look: props.look, leader: props.leader, dragging: props.dragging, size: props.size,
   }),
 })
 const Figure =

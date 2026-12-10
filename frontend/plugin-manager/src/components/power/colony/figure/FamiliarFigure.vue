@@ -5,6 +5,7 @@
     :look="look"
     :leader="leader"
     :dragging="dragging"
+    :size="size"
   />
   <span
     v-else
@@ -12,7 +13,7 @@
     :class="[
       `figure--${look}`,
       `pose-${pose}`,
-      { 'figure--lead': leader, 'is-clone': clone, 'is-held': dragging, 'is-released': released },
+      { 'figure--lead': leader && !size, 'figure--sized': !!size, 'is-clone': clone, 'is-held': dragging, 'is-released': released },
     ]"
     :data-avatar="clone ? 'shadow' : role"
     :data-role="role"
@@ -81,6 +82,8 @@ const props = withDefaults(
     lean?: number
     successCue?: string
     successEnabled?: boolean
+    /** Drawn this many pixels square (the colony's canvas); 42, or 54 for a leader, otherwise. */
+    size?: number
   }>(),
   { dragging: false, lean: 0, successCue: '', successEnabled: true }
 )
@@ -101,8 +104,9 @@ const role = computed(() =>
 const pose = computed(() =>
   props.dragging ? 'dragging' : celebrating.value ? 'success' : POSES[props.look]
 )
+const drawnAt = computed(() => props.size || (props.leader ? 54 : 42))
 const layers = computed(() =>
-  familiarRig(role.value, clone.value, pose.value, props.leader ? 54 : 42)
+  familiarRig(role.value, clone.value, pose.value, drawnAt.value)
 )
 const failed = computed(() => layers.value.some(layer => failedSources.value.has(layer.src)))
 const grounded = computed(() =>
@@ -112,7 +116,8 @@ const moving = computed(() =>
   pose.value === 'unlanded' ? layers.value.filter((l) => l.group !== 'paper') : layers.value
 )
 const style = computed(() => ({
-  '--canvas-scale': (props.leader ? 54 : 42) / 256,
+  ...(props.size ? { width: `${props.size}px`, height: `${props.size}px` } : {}),
+  '--canvas-scale': drawnAt.value / 256,
   '--drag-lean': `${props.lean}deg`,
   '--phase': phase,
   '--work-period': `${clone.value ? 3.2 : WORK_SECONDS[role.value]}s`,
