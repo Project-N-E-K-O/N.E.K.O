@@ -46,7 +46,7 @@ import type { GivenAnswer } from '../ask'
  * for all of a commission, picking among options, answering in words: "answer" (or "more" beside
  * the quick ones) opens the whole question where all of it is shown.
  */
-const props = defineProps<{ ask: BoardAsk; name: string; project?: string | null; busy: string; error: string; place?: string | null; side?: 'left' | 'right' }>()
+const props = defineProps<{ ask: BoardAsk; name: string; project?: string | null; busy: string; error: string; place?: string | null; side?: 'left' | 'right' | 'below' | 'above' }>()
 const emit = defineEmits<{ answer: [given: GivenAnswer]; more: [] }>()
 const { t, te } = useI18n()
 
@@ -127,5 +127,7 @@ function give(given: GivenAnswer) {
 /* Which side of the familiar it hangs on is set by the canvas (`data-side` on its frame). */
 .tail--right { left: -8px; border-left-width: 1px; border-bottom-width: 1px; transform: translateY(-50%) rotate(45deg); }
 .tail--left { right: -8px; border-top-width: 1px; border-right-width: 1px; transform: translateY(-50%) rotate(45deg); }
+.tail--below { top: -8px; left: var(--cc-tail-x, 40px); border-top-width: 1px; border-left-width: 1px; transform: translateX(-50%) rotate(45deg); }
+.tail--above { top: auto; bottom: -8px; left: var(--cc-tail-x, 40px); border-bottom-width: 1px; border-right-width: 1px; transform: translateX(-50%) rotate(45deg); }
 @media (prefers-reduced-motion: reduce) { .colony-ask { animation: none; } }
 </style>

@@ -785,7 +785,6 @@ const messages = {
       waitingOne: '{name} is waiting for a word from you',
       waitingMany: '{name} and {count} more are waiting for you',
       withRest: '{lead}; besides, {rest}',
-      restQuiet: '{lead}; the rest are taking it easy',
       only: 'Only {name} is here: {doing}',
       allAsleep: 'All {count} are asleep. Wake them when there is something to do',
     },

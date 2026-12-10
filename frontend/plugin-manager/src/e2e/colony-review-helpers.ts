@@ -32,8 +32,18 @@ const FIELD = '[data-testid="colony-field"]'
 /** The canvas is laid out and its frame loop (loaded after the first screen) has taken over. */
 export async function colonyReady(page: Page) {
   await expect(page.locator(`${FIELD}.is-ready`)).toBeVisible()
+  // The frame loop is there and has drawn its first frame: every familiar on the canvas stands somewhere
+  // (an empty canvas is ready as it is).
   await expect
-    .poll(() => page.locator(FIELD).evaluate((el) => Boolean((el as unknown as { __colony?: unknown }).__colony)))
+    .poll(() =>
+      page.locator(FIELD).evaluate((el) => {
+        const engine = (el as unknown as { __colony?: { debug(): { cats: Array<{ id: string; x: number; y: number }> } } }).__colony
+        if (!engine) return false
+        const shown = el.querySelectorAll('.cc-cat:not(.is-leaving)').length
+        const cats = engine.debug().cats
+        return cats.length === shown && cats.every((cat) => Number.isFinite(cat.x) && Number.isFinite(cat.y))
+      })
+    )
     .toBe(true)
 }
 

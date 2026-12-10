@@ -778,7 +778,6 @@ const messages: PowerMessages = {
       waitingOne: '{name} があなたの一言を待っています',
       waitingMany: '{name} とほか {count} 匹があなたの返事を待っています',
       withRest: '{lead}。ほかに {rest}',
-      restQuiet: '{lead}。ほかはみんなひと休み',
       only: '{name} だけがいます：{doing}',
       allAsleep: '{count} 匹ともおやすみ中。用があれば起こしてください',
     },

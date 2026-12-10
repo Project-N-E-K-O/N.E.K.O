@@ -29,7 +29,8 @@ export function narrate(n: NowCounts, t: Translate): string {
     const lead = n.waiting.length === 1
       ? t(`${K}.waitingOne`, { name: n.waiting[0] })
       : t(`${K}.waitingMany`, { name: n.waiting[0], count: n.waiting.length - 1 })
-    return rest ? t(`${K}.withRest`, { lead, rest }) : t(`${K}.restQuiet`, { lead })
+    // Nobody else there (all of them wait): who waits, and nothing more.
+    return rest ? t(`${K}.withRest`, { lead, rest }) : lead
   }
   if (n.total === 1 && n.only) return t(`${K}.only`, { name: n.only.name, doing: n.only.doing })
   if (n.sleeping === n.total) return t(`${K}.allAsleep`, { count: n.total })

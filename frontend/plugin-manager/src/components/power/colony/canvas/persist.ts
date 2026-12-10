@@ -19,7 +19,11 @@ export function placeKey(group: string): string {
   const whole = `${PLACE_PREFIX}${group}`
   if (whole.length <= PLACE_KEY_MAX) return whole
   const tail = `#${hash(group).toString(36)}`
-  return `${whole.slice(0, PLACE_KEY_MAX - tail.length)}${tail}`
+  let cut = PLACE_KEY_MAX - tail.length
+  // Not between the two halves of a character beyond the basic plane: half of one is no text the host can write.
+  const code = whole.charCodeAt(cut - 1)
+  if (code >= 0xD800 && code <= 0xDBFF) cut -= 1
+  return `${whole.slice(0, cut)}${tail}`
 }
 
 export const isPlaceKey = (key: string) => key.startsWith(PLACE_PREFIX)

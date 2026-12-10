@@ -46,7 +46,8 @@ export function padTarget(circles: ArrayLike<number>, floor: number, shape: Floa
   for (let i = 0; i < PAD_N; i += 1) {
     let sum = 0
     for (let k = -2; k <= 2; k += 1) sum += WIDE[(i + k + PAD_N) % PAD_N]!
-    out[i] = Math.max(RAW[i]!, sum / 5) * (shape ? shape[i]! : 1)
+    // The pad's own irregularity on the rounded outline, never inside a member's own circle.
+    out[i] = Math.max(RAW[i]!, (sum / 5) * (shape ? shape[i]! : 1))
   }
 }
 

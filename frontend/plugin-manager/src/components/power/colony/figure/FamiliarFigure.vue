@@ -84,6 +84,8 @@ const props = withDefaults(
     successEnabled?: boolean
     /** Drawn this many pixels square (the colony's canvas); 42, or 54 for a leader, otherwise. */
     size?: number
+    /** How large it is shown on the screen where that differs from `size` (scaled down): its marks are sized for that. */
+    shownAt?: number
   }>(),
   { dragging: false, lean: 0, successCue: '', successEnabled: true }
 )
@@ -106,7 +108,7 @@ const pose = computed(() =>
 )
 const drawnAt = computed(() => props.size || (props.leader ? 54 : 42))
 const layers = computed(() =>
-  familiarRig(role.value, clone.value, pose.value, drawnAt.value)
+  familiarRig(role.value, clone.value, pose.value, props.shownAt || drawnAt.value)
 )
 const failed = computed(() => layers.value.some(layer => failedSources.value.has(layer.src)))
 const grounded = computed(() =>

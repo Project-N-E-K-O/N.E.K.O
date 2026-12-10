@@ -1,9 +1,10 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getColonyLayout: vi.fn(), saveColonyLayout: vi.fn() }))
 vi.mock('@/api/console', () => api)
 
-import { flushPlaces, loadPlaces, putPlaces, resetColonyPlaces, useColonyPlaces } from './places'
+import { flushPlaces, forgetAllPlaces, loadPlaces, putPlaces, resetColonyPlaces, useColonyPlaces } from './places'
 
 /**
  * Where the user moved the groups, as the host keeps it: read once, sent a moment after a move
@@ -13,6 +14,7 @@ const settle = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolv
 
 beforeEach(() => {
   vi.resetAllMocks()
+  localStorage.clear()
   resetColonyPlaces()
   vi.useFakeTimers()
 })
@@ -116,6 +118,71 @@ describe('the places of the groups, kept by the host', () => {
     expect(api.saveColonyLayout.mock.calls[1]![0]).toEqual({ 'colony.group:project:Blog': { x: 25, y: 35 } })
     answers[1]!({ positions: {} })
     await settle()
+  })
+
+  it('keeps a move the host took while the first read was on its way over what that read brings', async () => {
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    const { places } = useColonyPlaces()
+    const reading = loadPlaces()
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 }, 'colony.group:loose': null })
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+    // The read answers late, with what the host kept before the move.
+    answer({ positions: { 'colony.group:project:Blog': { x: 80, y: 80 }, 'colony.group:loose': { x: 10, y: 10 }, 'colony.group:channels': { x: 50, y: 50 } } })
+    await reading
+    expect(places.value).toEqual({ 'colony.group:project:Blog': { x: 20, y: 30 }, 'colony.group:channels': { x: 50, y: 50 } })
+  })
+
+  it('tidied before the host was read: forgets every group the host keeps once it is read', async () => {
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    const reading = loadPlaces()
+    forgetAllPlaces(['colony.group:project:Blog'])
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Blog': null }, { merge: true })
+    // A group not shown now, kept by the host: forgotten too, once the read tells of it. Nothing else of the host's is.
+    answer({ positions: { 'colony.group:project:Blog': { x: 80, y: 80 }, 'colony.group:project:Away': { x: 10, y: 10 }, 'old-familiar-id': { x: 5, y: 5 } } })
+    await reading
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Away': null }, { merge: true })
+    expect(useColonyPlaces().places.value).toEqual({})
+  })
+
+  it('tidied once the host was read: forgets what it keeps at once, and nothing more after', async () => {
+    api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:project:Away': { x: 10, y: 10 } } })
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    await loadPlaces()
+    forgetAllPlaces(['colony.group:project:Blog'])
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+    expect(api.saveColonyLayout).toHaveBeenCalledWith({ 'colony.group:project:Away': null, 'colony.group:project:Blog': null }, { merge: true })
+  })
+
+  it('sends again after a reload what was not taken before it, and keeps nothing once it is taken', async () => {
+    api.saveColonyLayout.mockRejectedValue(new Error('offline'))
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 }, 'colony.group:loose': null })
+    await flushPlaces()
+    // The page is loaded anew (nothing of it is left but what this browser keeps).
+    resetColonyPlaces()
+    api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:project:Blog': { x: 80, y: 80 }, 'colony.group:loose': { x: 5, y: 5 } } })
+    api.saveColonyLayout.mockReset().mockResolvedValue({ positions: {} })
+    const { places } = useColonyPlaces()
+    await loadPlaces()
+    // What was not taken stands over what the host still keeps, and is sent again.
+    expect(places.value).toEqual({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(api.saveColonyLayout).toHaveBeenCalledWith({ 'colony.group:project:Blog': { x: 20, y: 30 }, 'colony.group:loose': null }, { merge: true })
+    // Taken: another reload sends nothing.
+    resetColonyPlaces()
+    api.saveColonyLayout.mockClear()
+    await loadPlaces()
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
   })
 
   it('starts from nothing again once reset', async () => {

@@ -48,6 +48,8 @@ export function gatherAt(L: Layout, cells: Array<{ id: string; x: number; y: num
   const at = { x: x / M, y: y / M }
   let lm = 0, lx = 0, ly = 0
   for (const sp of cells) {
+    // The same familiars on both sides: one that only just came (not standing anywhere yet) counts on neither.
+    if (!now.has(sp.id)) continue
     const m = say.get(sp.id) ?? FEEL.SAY.member
     lm += m; lx += m * sp.x; ly += m * sp.y
   }

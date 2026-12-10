@@ -778,7 +778,6 @@ const messages: PowerMessages = {
       waitingOne: '{name} espera una palabra tuya',
       waitingMany: '{name} y {count} más esperan tu respuesta',
       withRest: '{lead}; además, {rest}',
-      restQuiet: '{lead}; los demás descansan',
       only: 'Solo está {name}: {doing}',
       allAsleep: 'Los {count} duermen. Despiértalos cuando haya algo que hacer',
     },

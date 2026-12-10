@@ -19,6 +19,8 @@ const props = withDefaults(defineProps<{
   successEnabled?: boolean
   /** Drawn this many pixels square, as the colony's canvas does (scaled from there); 42 or 54 otherwise. */
   size?: number
+  /** How large it is shown on the screen where that differs from `size` (scaled down): its marks are sized for that. */
+  shownAt?: number
 }>(), { successEnabled: true })
 const Fallback = defineComponent({
   inheritAttrs: false,

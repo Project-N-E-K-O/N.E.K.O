@@ -35,7 +35,7 @@
         <span class="cc-cat__wander" data-wander>
           <span class="cc-cat__face" data-face>
             <FamiliarAvatar
-              :avatar="cat.avatar" :profession="cat.profession" :look="cat.look" :leader="cat.leader" :size="BASE_PX"
+              :avatar="cat.avatar" :profession="cat.profession" :look="cat.look" :leader="cat.leader" :size="BASE_PX" :shown-at="shownAt[cat.id]"
               :dragging="heldId === cat.id" :lean="heldId === cat.id ? lean : 0" :success-cue="cat.successCue" :success-enabled="successEnabled"
             />
           </span>
@@ -44,12 +44,15 @@
     </div>
     <div class="cc-marks">
       <!-- A group's name and how it stands; a project's opens it in the familiar space. A team's list beside it. -->
-      <div v-for="tag in tagList" :key="tag.key" :ref="el => keep(tagEls, tag.key, el)" class="cc-tag" :class="[`cc-tag--${tag.kind}`, { 'is-leaving': tag.leaving }]" :data-tag="tag.key">
+      <div
+        v-for="tag in tagList" :key="tag.key" :ref="el => keep(tagEls, tag.key, el)" class="cc-tag" :class="[`cc-tag--${tag.kind}`, { 'is-leaving': tag.leaving }]"
+        :data-tag="tag.key" :inert="tag.leaving || undefined"
+      >
         <component
           :is="tag.loose ? 'span' : 'button'" class="cc-tag__main" :type="tag.loose ? undefined : 'button'"
           :aria-label="tag.loose ? undefined : t('power.colony.openProject', { name: tag.name })" @click="tag.loose || emit('openLand', tag.key)"
         >
-          <span class="cc-tag__name">{{ tag.name }}</span><span class="cc-tag__note">{{ tag.note }}</span>
+          <span class="cc-tag__name" :title="tag.name">{{ tag.name }}</span><span class="cc-tag__note">{{ tag.note }}</span>
         </component>
         <button
           v-for="team in tag.teams" :key="team.id" type="button" class="cc-tag__team" :class="{ 'is-open': openedTeam === team.id }"
@@ -66,7 +69,7 @@
       <!-- What one said a moment ago, above its head. -->
       <span v-for="said in saids" :key="`said:${said.id}`" :ref="el => keepHang(said.id, 'said', el)" class="cc-said" data-hang="said" :data-said="said.id">{{ said.text }}</span>
       <div
-        v-if="asker" ref="bubbleFrame" class="cc-ask" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px` }"
+        v-if="asker" ref="bubbleFrame" class="cc-ask" :data-ask-of="asker.id" :data-side="bubbleSide" :style="{ '--cc-tail-y': `${tailY}px`, '--cc-tail-x': `${tailX}px` }"
       >
         <ColonyAsk
           :ask="asker.ask!" :name="asker.name" :project="askerProject" :busy="answering?.[asker.commission ?? ''] ?? ''" :error="failed?.[asker.commission ?? ''] ?? ''"
@@ -98,7 +101,7 @@ import { BASE_PX, MIN_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld } f
 import type { ArrangeInput, Group, Layout, Memory } from './canvas/arrange'
 import type { CatFacts, ColonyEngine, EngineHost, Scene } from './canvas/engine'
 import { catTransform, hangTransform, stillPads, tagTransform } from './canvas/paint'
-import { fromPercent, isPlaceKey, movedPlace, placeKey, toPercent } from './canvas/persist'
+import { fromPercent, movedPlace, placeKey, toPercent } from './canvas/persist'
 import { useColonyPlaces } from './canvas/places'
 import { bodyOf, kindOf, moodOf } from './members'
 import type { ColonyMember, Territory } from './members'
@@ -203,6 +206,8 @@ const marks = computed(() => present.value
   .map(cat => ({ id: cat.id, name: cat.name, unborn: cat.look === 'unborn', size: markSize.value })))
 const saids = computed(() => present.value.filter(cat => cat.said && cat.id !== asker.value?.id).map(cat => ({ id: cat.id, text: cat.said })))
 const markSize = ref(28)
+// How large each familiar is shown (whole pixels): its marks are sized for that, though it is laid out at BASE_PX.
+const shownAt = shallowReactive<Record<string, number>>({})
 
 // ── The layout ──────────────────────────────────────────────────
 const world = ref<HTMLElement | null>(null)
@@ -234,9 +239,13 @@ const height = ref(MIN_H)
 const memory: Memory = colonyMemory
 const arranged = ref(!!memory.manual)
 let scene: Scene | null = null
-const bubbleSide = ref<'left' | 'right'>('right')
+type BubbleSide = 'left' | 'right' | 'below' | 'above'
+const SIDES: Record<number, BubbleSide> = { 1: 'right', [-1]: 'left', 2: 'below', [-2]: 'above' }
+const bubbleSide = ref<BubbleSide>('right')
+// Where the tail meets the bubble's edge: down its side beside the familiar, across its top or bottom under or above the group.
 const tailY = ref(40)
-const { places, loaded: placesLoaded, load: loadPlaces, put: putPlaces, flush: flushPlaces } = useColonyPlaces()
+const tailX = ref(40)
+const { places, loaded: placesLoaded, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetPlaces } = useColonyPlaces()
 
 /** The canvas's height: the window's, below where it starts, never less than MIN_H. */
 function fitHeight() {
@@ -298,7 +307,26 @@ function workedOut(groups: Group[], W: number, ask: ArrangeInput['ask']): Layout
 
 /** Where the user put the groups before, from the host: taken once the colony is laid out the worked-out way first. */
 function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
-  if (memory.manual || !placesLoaded.value) return
+  if (!placesLoaded.value) return
+  if (memory.manual) {
+    // Read only after the user moved a group here: the others stand where the host kept them
+    // (the scale and the height stay as they are now).
+    if (!movedEarly.size) return
+    const L = scene?.layout
+    const m = memory.manual
+    const H = m.h ?? L?.H ?? roomHeight
+    if (L) {
+      for (const g of groups) {
+        const at = places.value[placeKey(g.key)]
+        const c = L.clusters.find(each => each.key === g.key)
+        if (!at || !c || movedEarly.has(g.key)) continue
+        const w = toWorld({ s: m.s, mx: m.mx, my: m.my, W, H }, fromPercent(at, W, H))
+        memory.pos[g.key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
+      }
+    }
+    movedEarly.clear()
+    return
+  }
   const saved = groups.map(g => [g, places.value[placeKey(g.key)]] as const).filter(([, at]) => !!at)
   if (!saved.length) return
   const L0 = workedOut(groups, W, ask)
@@ -321,8 +349,10 @@ function relayout() {
   const groups = groupsFor()
   const frame = bubbleFrame.value
   const bubbleW = frame?.offsetWidth || 280
-  // Room is kept for the bubble beside its familiar unless it would take most of the canvas's width.
-  const ask = asker.value && frame ? { id: asker.value.id, w: bubbleW, h: frame.offsetHeight || 150, reserve: bubbleW <= W * BUBBLE_SHARE } : null
+  // Room is kept for the bubble beside its familiar; where that would take most of the canvas's width, under its group.
+  const ask = asker.value && frame
+    ? { id: asker.value.id, w: bubbleW, h: frame.offsetHeight || 150, place: bubbleW <= W * BUBBLE_SHARE ? 'side' as const : 'below' as const }
+    : null
   adoptPlaces(groups, W, ask)
   // Once the user moved a group, the scale, the middle and the canvas's height stay.
   const L = memory.manual
@@ -332,6 +362,10 @@ function relayout() {
   height.value = H
   arranged.value = !!memory.manual
   markSize.value = Math.max(26, Math.round(L.s * 0.3))
+  for (const c of L.cats) {
+    const px = Math.round(c.size)
+    if (shownAt[c.id] !== px) shownAt[c.id] = px
+  }
   const tags = new Map(groups.map(g => [g.key, g.tag] as const))
   let bubble: Scene['bubble'] = null
   if (ask && frame) {
@@ -339,8 +373,9 @@ function relayout() {
     const cat = L.cats.find(c => c.id === ask.id)
     if (spot && cat) {
       bubble = { id: ask.id, x: spot.x, y: spot.y }
-      bubbleSide.value = spot.side > 0 ? 'right' : 'left'
+      bubbleSide.value = SIDES[spot.side] ?? 'right'
       tailY.value = Math.round(clamp(cat.y - cat.size * 0.2 - spot.y, 22, Math.max(22, ask.h - 22)))
+      tailX.value = Math.round(clamp(cat.x - spot.x, 22, Math.max(22, ask.w - 22)))
     }
   }
   scene = { layout: L, facts: factsFor(), bubble, tags }
@@ -397,7 +432,7 @@ const host: EngineHost = {
     const land = memberLand.value.get(id)
     if (land && !land.loose) emit('part', land.name)
   },
-  moved: keepPlaces,
+  moved: key => keepPlaces(key),
   gone(id) { leavingCats.delete(id) },
 }
 
@@ -416,12 +451,16 @@ function loadEngine() {
 }
 
 // ── Where the user put them ─────────────────────────────────────
-function keepPlaces() {
+function keepPlaces(movedKey: string) {
   const L = scene?.layout
   if (!L) return
   arranged.value = true
   const changes: Record<string, { x: number; y: number }> = {}
   for (const c of L.clusters) {
+    // Before the host was read, only the group the user moved: the others' places there are not known yet,
+    // and where they stand here (worked out) would overwrite them.
+    if (!placesLoaded.value && c.key !== movedKey) continue
+    if (!placesLoaded.value) movedEarly.add(movedKey)
     const at = toPercent(toPx(L, { x: c.o.x + c.cen.x, y: c.o.y + c.cen.y }), L.W, L.H)
     const key = placeKey(c.key)
     if (movedPlace(places.value[key], at)) changes[key] = at
@@ -429,10 +468,10 @@ function keepPlaces() {
   putPlaces(changes)
 }
 function tidy() {
-  const forget: Record<string, null> = {}
-  for (const key of Object.keys(places.value)) if (isPlaceKey(key)) forget[key] = null
-  for (const g of groupsNow.value) forget[placeKey(g.key)] = null
-  putPlaces(forget)
+  // What was let go a moment ago gathers no more: it walks to its place in the worked-out layout.
+  engine?.forgetMoves()
+  // Every group's place the host keeps (once it was read, also of groups not shown now).
+  forgetPlaces(groupsNow.value.map(g => placeKey(g.key)))
   resetColonyMemory()
   arranged.value = false
   relayout()
@@ -517,7 +556,7 @@ watch(groupsNow, (now, before) => {
 })
 watch(signature, () => relayout(), { flush: 'post' })
 watch(() => props.replaying, frozen => { engine?.setFrozen(frozen); if (scene) relayout() })
-watch(placesLoaded, loaded => { if (loaded && !memory.manual) relayout() })
+watch(placesLoaded, loaded => { if (loaded && (!memory.manual || movedEarly.size)) relayout() })
 // A held one that went (its project put away elsewhere) is let go: nothing is said of the gate any more.
 watch(present, now => { if (heldId.value && !now.some(cat => cat.id === heldId.value)) host.held(null, 0) })
 
@@ -577,9 +616,12 @@ import { newMemory as freshMemory } from './canvas/arrange'
 
 /** Where the groups stand, kept while the page is open: coming back to the home page goes on from there. */
 const colonyMemory = freshMemory()
+/** Groups the user moved before the host was read: where they stand is the user's, not what the host kept. */
+const movedEarly = new Set<string>()
 /** Forget every move (tidying up; tests). */
 export function resetColonyMemory() {
   Object.assign(colonyMemory, freshMemory())
+  movedEarly.clear()
 }
 </script>
 
@@ -588,7 +630,7 @@ export function resetColonyMemory() {
 .cc {
   position: relative; overflow: hidden; isolation: isolate; box-sizing: border-box; min-height: 460px;
   border-radius: var(--nk-r-panel); background: color-mix(in srgb, var(--nk-sky-a) 30%, transparent);
-  user-select: none; -webkit-user-select: none; touch-action: none;
+  user-select: none; -webkit-user-select: none;
 }
 /* Nothing is shown before the first layout is written (one frame at most). */
 .cc:not(.is-ready) > :is(.cc-pads, .cc-cats, .cc-marks) { visibility: hidden; }
@@ -637,6 +679,8 @@ export function resetColonyMemory() {
 }
 /* What is pressed and dragged is the familiar's body, not its whole square. */
 .cc-cat::before { content: ""; position: absolute; left: 16%; top: 38%; width: 68%; height: 52%; border-radius: 50%; pointer-events: auto; cursor: grab; }
+/* Only what is dragged keeps touches for itself; the ground between scrolls the page (a narrow window's canvas grows higher). */
+.cc-cat, .cc-pad { touch-action: none; }
 .cc-cat--unborn::before { cursor: pointer; }
 .cc.is-replaying .cc-cat::before { cursor: pointer; }
 .cc-cat:focus-visible::before { box-shadow: 0 0 0 calc(var(--nk-stroke) * 2) var(--nk-primary); }
@@ -653,22 +697,23 @@ export function resetColonyMemory() {
 
 .cc-tag {
   position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; gap: 2px; pointer-events: auto; white-space: nowrap;
+  max-width: calc(var(--cc-room, 100%) - 8px);
   transition: opacity var(--nk-t-slow) var(--nk-ease);
 }
 .cc-tag.is-leaving { opacity: 0; pointer-events: none; }
 .cc-tag__main {
-  display: inline-flex; align-items: baseline; gap: var(--nk-s-2); padding: var(--nk-s-1) var(--nk-s-3); border: 0; border-radius: var(--nk-r-row);
+  display: inline-flex; align-items: baseline; min-width: 0; gap: var(--nk-s-2); padding: var(--nk-s-1) var(--nk-s-3); border: 0; border-radius: var(--nk-r-row);
   background: color-mix(in srgb, var(--nk-surface-solid) 70%, transparent); color: var(--nk-ink); font: inherit;
   transition: background var(--nk-t-fast) var(--nk-ease);
 }
 button.cc-tag__main { cursor: pointer; }
 button.cc-tag__main:hover { background: var(--nk-surface-solid); }
 button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-visible { outline: calc(var(--nk-stroke) * 1.4) solid var(--nk-primary); outline-offset: 2px; }
-.cc-tag__name { font: var(--nk-type-label); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .08em); }
-.cc-tag__note { font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
+.cc-tag__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: var(--nk-type-label); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .08em); }
+.cc-tag__note { flex: none; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
 .cc-tag--ask .cc-tag__note { color: var(--nk-primary-ink); }
 .cc-tag__team {
-  padding: var(--nk-s-1) var(--nk-s-2); border: 0; border-radius: var(--nk-r-row); cursor: pointer;
+  flex: none; padding: var(--nk-s-1) var(--nk-s-2); border: 0; border-radius: var(--nk-r-row); cursor: pointer;
   background: color-mix(in srgb, var(--nk-surface-solid) 70%, transparent); color: var(--nk-primary-ink);
   font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); transition: background var(--nk-t-fast) var(--nk-ease);
 }

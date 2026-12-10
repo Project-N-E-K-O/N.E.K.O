@@ -321,6 +321,28 @@ describe('the question in the colony', () => {
     expect(byTest('colony-ask-error')?.textContent).toContain(words.ask.stale)
   })
 
+  it('is answered from a line above the canvas where its project is not drawn yet', async () => {
+    const leader = { id: 'q7', kind: 'permission', category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'leader', title: 'Garden', project: 'Garden', reason: 'third_member', by: 'host',
+    } }
+    api.listCommissions.mockResolvedValue(asked([row({ id: 'c7', project: 'Garden', ask: leader })]))
+    api.answerCommission.mockResolvedValue({ success: true })
+    await mount(FamiliarColony)
+    // Nobody of the project on the board yet: nobody to press, so a line of its own.
+    expect(document.querySelector('[data-group="project:Garden"]')).toBeNull()
+    const line = document.querySelector('[data-beside="c7"]') as HTMLElement | null
+    expect(line?.textContent).toContain('Garden')
+    await click(line!.querySelector('button'))
+    await click(choice('once'))
+    expect(api.answerCommission).toHaveBeenCalledWith('c7', { choice: 'once', text: undefined, question_id: 'q7' })
+  })
+
+  it('is no line of its own where its project is drawn', async () => {
+    await mount(FamiliarColony)
+    expect(cat('beside:c9')).toBeTruthy()
+    expect(document.querySelector('[data-beside]')).toBeNull()
+  })
+
   it('goes once it is taken back', async () => {
     vi.useFakeTimers()
     await mount(FamiliarColony)

@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, defineComponent, h, ref } from 'vue'
+import { defineAsyncComponent, defineComponent, h, nextTick, ref } from 'vue'
 import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -69,8 +69,11 @@ function kept(): View {
 }
 function show(name: View, event?: MouseEvent) {
   const changed = view.value !== name
+  // The switch is drawn anew with the view it belongs to: the focus goes with it to the same choice.
+  const focused = changed && event?.currentTarget instanceof HTMLElement && document.activeElement === event.currentTarget
   view.value = name
   if (name !== 'colony') asking.value = false
+  if (focused) void nextTick(() => document.querySelector<HTMLElement>(`.power-home [data-view="${name}"]`)?.focus())
   if (changed && event?.currentTarget instanceof Element) nkFlash(event.currentTarget)
   try {
     localStorage.setItem(VIEW_KEY, name)

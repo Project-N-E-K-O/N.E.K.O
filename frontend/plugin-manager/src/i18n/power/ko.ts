@@ -778,7 +778,6 @@ const messages: PowerMessages = {
       waitingOne: '{name}이(가) 한마디를 기다려요',
       waitingMany: '{name} 외 {count}마리가 대답을 기다려요',
       withRest: '{lead}. 그 밖에 {rest}',
-      restQuiet: '{lead}. 나머지는 쉬고 있어요',
       only: '{name}만 있어요: {doing}',
       allAsleep: '{count}마리 모두 자는 중이에요. 일이 있으면 깨워 주세요',
     },

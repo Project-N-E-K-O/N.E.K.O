@@ -22,6 +22,8 @@
  * Nothing here touches the page: the canvas draws what this returns.
  */
 
+import { COS, PAD_N, SIN, padShape, padTarget } from './pad'
+
 /** A point. */
 export interface Pt { x: number; y: number }
 
@@ -219,14 +221,18 @@ export interface Cluster {
   spots: Array<{ id: string; x: number; y: number }>
   /** The middle of its members. */
   cen: Pt
-  /** Its members, its tag and its bubble as points another group keeps out of. */
+  /** Its members, its tag and its bubble as points another group keeps out of, and where its pad bridges between its members. */
   pts: Spot[]
+  /** The same without the pad's bridges: enough while the groups are still being pulled into place. */
+  core: Spot[]
   tagBox: Box
   bubbleBox: (Box & { side: number }) | null
   rank: number
   mass: number
   /** Where it stands (the offset of its own cells), in bodies. */
   o: Pt
+  /** How far its points reach from its middle (radii included): two groups further apart than both cannot crowd. */
+  reach: number
 }
 
 export function buildClusters(groups: Group[], placed: Map<string, Cluster['spots']>, s: number, ask: ArrangeInput['ask']): Cluster[] {
@@ -234,20 +240,31 @@ export function buildClusters(groups: Group[], placed: Map<string, Cluster['spot
     const spots = placed.get(group.key)!
     const cen = { x: spots.reduce((a, sp) => a + sp.x, 0) / spots.length, y: spots.reduce((a, sp) => a + sp.y, 0) / spots.length }
     const pts: Spot[] = spots.map(sp => ({ x: sp.x, y: sp.y, r: MEMBER_R }))
+    const bridges: Spot[] = []
+    padBridges(group.key, spots, cen, bridges)
     const minX = Math.min(...spots.map(sp => sp.x))
     const maxX = Math.max(...spots.map(sp => sp.x))
     const minY = Math.min(...spots.map(sp => sp.y))
     const tagW = group.tag.w / s
     const tagH = group.tag.h / s
     const tagBox = { x: (minX + maxX) / 2 - tagW / 2, y: minY - 0.78 - tagH / 2, w: tagW, h: tagH }
-    for (let x = tagBox.x; x <= tagBox.x + tagW + 0.01; x += 0.36) pts.push({ x, y: tagBox.y + tagH / 2, r: GHOST_R })
+    // Points along the tag's middle, each wide enough to cover the tag up to its corners and a little
+    // more: another group's pad reaches past its familiars' circles where it rounds them off.
+    const tagR = Math.max(GHOST_R, Math.hypot(0.18, tagH / 2) + 0.12)
+    for (let x = tagBox.x; x <= tagBox.x + tagW + 0.01; x += 0.36) pts.push({ x, y: tagBox.y + tagH / 2, r: tagR })
     let bubbleBox: Cluster['bubbleBox'] = null
-    const asker = ask && ask.reserve !== false ? spots.find(sp => sp.id === ask.id) : undefined
+    const asker = ask && ask.place !== 'none' ? spots.find(sp => sp.id === ask.id) : undefined
     if (asker && ask) {
-      const side = spots.length === 1 ? 1 : (asker.x >= cen.x ? 1 : -1)
       const bw = ask.w / s
       const bh = ask.h / s
-      bubbleBox = { x: side > 0 ? asker.x + 0.52 : asker.x - 0.52 - bw, y: asker.y - bh * 0.62, w: bw, h: bh, side }
+      if (ask.place === 'below') {
+        // A narrow canvas: under the group, its tail pointing up at the familiar that asks.
+        const bottom = Math.max(...spots.map(sp => sp.y)) + PAD_R + 0.3
+        bubbleBox = { x: asker.x - bw / 2, y: bottom, w: bw, h: bh, side: 2 }
+      } else {
+        const side = spots.length === 1 ? 1 : (asker.x >= cen.x ? 1 : -1)
+        bubbleBox = { x: side > 0 ? asker.x + 0.52 : asker.x - 0.52 - bw, y: asker.y - bh * 0.62, w: bw, h: bh, side }
+      }
       const nx = Math.max(2, Math.ceil(bw / 0.5))
       const ny = Math.max(2, Math.ceil(bh / 0.5))
       for (let i = 0; i <= nx; i += 1) {
@@ -256,8 +273,29 @@ export function buildClusters(groups: Group[], placed: Map<string, Cluster['spot
         }
       }
     }
-    return { key: group.key, group, spots, cen, pts, tagBox, bubbleBox, rank: rankOf(group.bodies), mass: spots.length + 1, o: { x: 0, y: 0 } }
+    const core = pts.slice()
+    pts.push(...bridges)
+    const reach = pts.reduce((most, p) => Math.max(most, Math.hypot(p.x - cen.x, p.y - cen.y) + p.r), 0)
+    return { key: group.key, group, spots, cen, pts, core, tagBox, bubbleBox, rank: rankOf(group.bodies), mass: spots.length + 1, o: { x: 0, y: 0 }, reach }
   })
+}
+
+const PAD_OUT = new Float64Array(PAD_N)
+/**
+ * Where a group's pad reaches out past its familiars' own circles (it is rounded off between them,
+ * bridging the hollows): a few points of its edge there, each half the gap kept between two pads,
+ * so that another group's pad or tag keeps that gap from the pad itself and not only from the
+ * familiars on it.
+ */
+function padBridges(key: string, spots: Array<{ x: number; y: number }>, cen: Pt, pts: Spot[]) {
+  const circles: number[] = []
+  for (const sp of spots) circles.push(sp.x - cen.x, sp.y - cen.y, PAD_R)
+  padTarget(circles, PAD_R * 0.9, padShape(key), PAD_OUT)
+  for (let i = 0; i < PAD_N; i += 4) {
+    const x = cen.x + COS[i]! * PAD_OUT[i]!, y = cen.y + SIN[i]! * PAD_OUT[i]!
+    const nearest = Math.min(...spots.map(sp => Math.hypot(sp.x - x, sp.y - y)))
+    if (nearest > PAD_R + 0.03) pts.push({ x, y, r: MEMBER_R - PAD_R })
+  }
 }
 
 /** What a group covers, in its own bodies: familiars (with what shows above their heads), pad, tag, and the bubble when asked. */
@@ -274,6 +312,9 @@ export function clusterBox(c: Cluster, withBubble: boolean) {
 
 /** The most crowded pair of points of two groups: how far they overlap, and the way from a to b. Null: they do not. */
 export function squeeze(a: Cluster, b: Cluster): { worst: number; nx: number; ny: number } | null {
+  // Further apart than both reach: no pair of their points can overlap.
+  if (a.reach !== undefined && b.reach !== undefined &&
+    Math.hypot((b.o.x + b.cen.x) - (a.o.x + a.cen.x), (b.o.y + b.cen.y) - (a.o.y + a.cen.y)) > a.reach + b.reach) return null
   let worst = 0, ex = 0, ey = 0, ed = 0
   for (const p of a.pts) {
     for (const q of b.pts) {
@@ -323,6 +364,9 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
     b.o.x += hit.nx * hit.worst * wb; b.o.y += hit.ny * hit.worst * wb
     return true
   }
+  // Pulled into place by the familiars, tags and bubble alone; the pads' bridges count in the pushing at the end.
+  const full = clusters.map(c => c.pts)
+  for (const c of clusters) c.pts = c.core
   for (let it = 0; it < ITER; it += 1) {
     const t = it / ITER
     const cool = t < 0.75 ? 1 : (1 - t) * 4
@@ -333,6 +377,7 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
     }
     for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) push(clusters[i]!, clusters[j]!)
   }
+  clusters.forEach((c, i) => { c.pts = full[i]! })
   for (let it = 0; it < 800; it += 1) {
     let moved = false
     for (let i = 0; i < clusters.length; i += 1) for (let j = i + 1; j < clusters.length; j += 1) moved = push(clusters[i]!, clusters[j]!) || moved
@@ -455,7 +500,7 @@ export interface GroupSpot {
   cats: CatSpot[]
   /** Where the middle of its tag is, in pixels. */
   tagAt: Pt
-  /** Where the bubble was given room (its top left corner, in pixels), and on which side of the familiar. */
+  /** Where the bubble was given room (its top left corner, in pixels), and where of the familiar: 1 right, -1 left, 2 below, -2 above. */
   bubble: { x: number; y: number; side: number } | null
 }
 export interface Layout {
@@ -476,11 +521,12 @@ export interface ArrangeInput {
   W: number
   H: number
   /**
-   * The open question: whose it is and how large its bubble is, in pixels. `reserve: false`: no room
-   * is kept for the bubble (a narrow canvas, where it would take most of the width); it is put
-   * where it covers least once the familiars stand (`placeBubble`).
+   * The open question: whose it is and how large its bubble is, in pixels, and where room is kept
+   * for it: beside its familiar (`side`, the default), under its group (`below`: a narrow canvas,
+   * where beside it would take most of the width), or nowhere (`none`; `placeBubble` then finds it
+   * the place that covers least).
    */
-  ask: { id: string; w: number; h: number; reserve?: boolean } | null
+  ask: { id: string; w: number; h: number; place?: 'side' | 'below' | 'none' } | null
   /** Draw the canvas only as high as the colony needs (but not below this): a canvas grown for a narrow window. */
   shrinkTo?: number
 }
@@ -503,6 +549,12 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
   if (memory.manual) {
     s = memory.manual.s; mx = memory.manual.mx; my = memory.manual.my
     clusters = buildClusters(groups, placed, s, ask)
+    // The canvas got smaller than the groups as they stand: drawn smaller (where they stand, kept), never below the floor.
+    const fit = fitsIn(clusters, memory, W, H)
+    if (fit < s) {
+      s = Math.max(FLOOR_PX, fit)
+      clusters = buildClusters(groups, placed, s, ask)
+    }
     settleManual(clusters, W, H, s, mx, my, memory)
   } else {
     let box = { x0: 0, y0: 0, x1: 0, y1: 0 }
@@ -536,6 +588,19 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
   return draw(clusters, s, mx, my, W, H, ask?.id ?? null)
 }
 
+/** The largest scale at which the groups, where they stand now (`memory.pos`), fit in the canvas. */
+function fitsIn(clusters: Cluster[], memory: Memory, W: number, H: number) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+  for (const c of clusters) {
+    const o = memory.pos[c.key]
+    if (!o) continue
+    const b = clusterBox(c, true)
+    x0 = Math.min(x0, o.x + b.x0); y0 = Math.min(y0, o.y + b.y0); x1 = Math.max(x1, o.x + b.x1); y1 = Math.max(y1, o.y + b.y1)
+  }
+  if (x0 === Infinity) return Infinity
+  return Math.min((0.96 * W) / Math.max(x1 - x0, 1), (0.96 * H) / Math.max(y1 - y0, 1))
+}
+
 /** World (bodies) to the canvas (pixels). */
 export const toPx = (L: Pick<Layout, 's' | 'mx' | 'my' | 'W' | 'H'>, p: Pt): Pt => ({ x: L.W / 2 + (p.x - L.mx) * L.s, y: L.H / 2 + (p.y - L.my) * L.s })
 /** The canvas (pixels) to the world (bodies). */
@@ -564,23 +629,27 @@ function draw(clusters: Cluster[], s: number, mx: number, my: number, W: number,
 
 /**
  * Where the open question's bubble goes: where the layout gave it room, unless that covers a
- * familiar or a tag or leaves the canvas; then the nearest free place around its familiar (either
- * side, or below it where a group was moved into a corner).
+ * familiar or a tag or leaves the canvas; then the nearest free place around its familiar: either
+ * side, or under or above its group. It never covers the familiar that asks if any place does not;
+ * covering others of its group is worse than covering another group. `side`: 1 right of the
+ * familiar, -1 left, 2 below its group, -2 above it.
  */
 export function placeBubble(L: Layout, size: { w: number; h: number }, tags: Map<string, { w: number; h: number }>): { x: number; y: number; side: number } | null {
   const cat = L.cats.find(c => c.id === L.askId)
   if (!cat) return null
   const reserved = L.groups.find(g => g.key === cat.group)?.bubble ?? null
   const { w: bw, h: bh } = size
-  const boxes = L.cats.map(c => ({ x: c.x - c.size * 0.4, y: c.y - c.size * 0.62, w: c.size * 0.8, h: c.size * 0.98 }))
+  const catBox = (c: CatSpot) => ({ x: c.x - c.size * 0.4, y: c.y - c.size * 0.62, w: c.size * 0.8, h: c.size * 0.98 })
+  // How bad covering each is: the one that asks never, its group's others more than anyone else.
+  const boxes = L.cats.map(c => ({ ...catBox(c), weight: c.id === cat.id ? 5000 : c.group === cat.group ? 150 : 50 }))
   for (const g of L.groups) {
     const t = tags.get(g.key)
-    if (t) boxes.push({ x: g.tagAt.x - t.w / 2 - 6, y: g.tagAt.y - t.h / 2 - 6, w: t.w + 12, h: t.h + 12 })
+    if (t) boxes.push({ x: g.tagAt.x - t.w / 2 - 6, y: g.tagAt.y - t.h / 2 - 6, w: t.w + 12, h: t.h + 12, weight: 50 })
   }
   const overlap = (b: Pt) => boxes.reduce((sum, o) => {
     const ix = Math.max(0, Math.min(b.x + bw, o.x + o.w) - Math.max(b.x, o.x))
     const iy = Math.max(0, Math.min(b.y + bh, o.y + o.h) - Math.max(b.y, o.y))
-    return sum + ix * iy
+    return sum + ix * iy * o.weight
   }, 0)
   const inside = (b: { x: number; y: number; side: number }) => ({
     x: clamp(b.x, 8, Math.max(8, L.W - bw - 8)), y: clamp(b.y, 8, Math.max(8, L.H - bh - 8)), side: b.side,
@@ -591,11 +660,19 @@ export function placeBubble(L: Layout, size: { w: number; h: number }, tags: Map
   for (const side of [1, -1]) {
     for (const fy of [-0.62, -0.95, -0.3, -1.3, 0]) cands.push(inside({ x: side > 0 ? cat.x + gap : cat.x - gap - bw, y: cat.y + bh * fy, side }))
   }
-  for (const fx of [-0.5, -0.15, -0.85]) cands.push(inside({ x: cat.x + bw * fx, y: cat.y + cat.size * 0.45, side: fx > -0.5 ? -1 : 1 }))
+  // Under and above its group (tag included), across from the familiar.
+  const own = L.cats.filter(c => c.group === cat.group)
+  const tagged = L.groups.find(g => g.key === cat.group)
+  const top = Math.min(...own.map(c => c.y - c.size * 0.66), tagged ? tagged.tagAt.y - 18 : Infinity)
+  const bottom = Math.max(...own.map(c => c.y + c.size * 0.5))
+  for (const fx of [-0.5, -0.2, -0.8]) {
+    cands.push(inside({ x: cat.x + bw * fx, y: bottom + 10, side: 2 }))
+    cands.push(inside({ x: cat.x + bw * fx, y: top - bh - 10, side: -2 }))
+  }
   let best = cands[0]!
   let bestCost = Infinity
   cands.forEach((b, i) => {
-    const cost = overlap(b) * 50 + Math.hypot(b.x + bw / 2 - cat.x, b.y + bh / 2 - cat.y) + (i === 0 && reserved ? -40 : 0)
+    const cost = overlap(b) + Math.hypot(b.x + bw / 2 - cat.x, b.y + bh / 2 - cat.y) + (i === 0 && reserved ? -40 : 0)
     if (cost < bestCost) { bestCost = cost; best = b }
   })
   return best

@@ -778,7 +778,6 @@ const messages: PowerMessages = {
       waitingOne: '{name}在等你一句話',
       waitingMany: '{name}和另外 {count} 隻在等你回話',
       withRest: '{lead}；另外 {rest}',
-      restQuiet: '{lead}；別的都歇著',
       only: '只有{name}在：{doing}',
       allAsleep: '{count} 隻都在睡，有事叫醒牠們就行',
     },

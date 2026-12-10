@@ -7,12 +7,13 @@
  * (several moves become one request), one request after the other, only the keys that changed
  * (`merge`), so what another window sent for other groups stays. What was not taken is sent again
  * on the next tick or once the network is back; what was changed here and not yet taken wins
- * over what the host answers meanwhile.
+ * over what the host answers meanwhile. It is kept in this browser as well until it is taken, so
+ * a reload before then (offline, say) sends it again.
  */
 import { ref, shallowRef } from 'vue'
 import { getColonyLayout, saveColonyLayout } from '@/api/console'
 import type { Pt } from './arrange'
-import { placesOf } from './persist'
+import { isPlaceKey, placesOf } from './persist'
 
 const SEND_AFTER_MS = 400
 
@@ -26,6 +27,40 @@ const pending = new Map<string, Pt | null>()
 let chain: Promise<unknown> = Promise.resolve()
 let timer: ReturnType<typeof setTimeout> | null = null
 let reading: Promise<void> | null = null
+/** What the host confirmed while a read was on its way: newer than what that read brings. */
+let confirmedDuringRead: Map<string, Pt | null> | null = null
+/** Tidied before the host was read: every group's place it keeps is to be forgotten once it is. */
+let forgetOnRead = false
+/** Whether what was left waiting in this browser (by an earlier page) was taken up. */
+let tookUpWaiting = false
+const WAITING_KEY = 'nk.colony.places.waiting'
+
+/** Keep what waits to be taken in this browser too (or nothing, once all was taken). */
+function keepWaiting() {
+  try {
+    if (pending.size) localStorage.setItem(WAITING_KEY, JSON.stringify(Object.fromEntries(pending)))
+    else localStorage.removeItem(WAITING_KEY)
+  } catch {
+    // Not kept: sent again only for as long as this page stays open.
+  }
+}
+
+/** What an earlier page left waiting to be taken: sent again, unless changed here since. */
+function takeUpWaiting(onError?: (failure: unknown) => void) {
+  if (tookUpWaiting) return
+  tookUpWaiting = true
+  let left: Record<string, unknown> = {}
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? 'null')
+    if (raw && typeof raw === 'object') left = raw as Record<string, unknown>
+  } catch {
+    return
+  }
+  const changes: Record<string, Pt | null> = placesOf(left)
+  for (const [key, value] of Object.entries(left)) if (isPlaceKey(key) && value === null) changes[key] = null
+  for (const key of Object.keys(changes)) if (pending.has(key)) delete changes[key]
+  putPlaces(changes, onError)
+}
 
 function overlay(base: Record<string, Pt>): Record<string, Pt> {
   const next = { ...base }
@@ -38,17 +73,33 @@ function overlay(base: Record<string, Pt>): Record<string, Pt> {
 
 /** Read what the host keeps (once; again only after a read failed). */
 export function loadPlaces(): Promise<void> {
+  takeUpWaiting()
   if (loaded.value) return Promise.resolve()
   if (reading) return reading
+  const confirmed = new Map<string, Pt | null>()
+  confirmedDuringRead = confirmed
   reading = (async () => {
     try {
       const res = await getColonyLayout()
-      known.value = overlay(placesOf(res?.positions))
+      const read = placesOf(res?.positions)
+      // A move the host took while this read was on its way is newer than what the read brings.
+      confirmed.forEach((value, key) => {
+        if (value) read[key] = value
+        else delete read[key]
+      })
+      known.value = overlay(read)
       loaded.value = true
+      if (forgetOnRead) {
+        forgetOnRead = false
+        const forget: Record<string, null> = {}
+        for (const key of Object.keys(read)) if (isPlaceKey(key) && !pending.has(key)) forget[key] = null
+        putPlaces(forget)
+      }
     } catch {
       // Tried again on the next tick: the colony is laid out without until then.
     } finally {
       reading = null
+      if (confirmedDuringRead === confirmed) confirmedDuringRead = null
     }
   })()
   return reading
@@ -65,7 +116,11 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
     if (!sending.length) return
     try {
       const res = await saveColonyLayout(Object.fromEntries(sending), { merge: true })
-      for (const [key, value] of sending) if (pending.get(key) === value) pending.delete(key)
+      for (const [key, value] of sending) {
+        if (pending.get(key) === value) pending.delete(key)
+        confirmedDuringRead?.set(key, value)
+      }
+      keepWaiting()
       dirty.value = pending.size > 0
       if (res?.positions && typeof res.positions === 'object') known.value = overlay(placesOf(res.positions))
     } catch (failure) {
@@ -81,14 +136,27 @@ export function putPlaces(changes: Record<string, Pt | null>, onError?: (failure
   const keys = Object.keys(changes)
   if (!keys.length) return
   for (const key of keys) pending.set(key, changes[key] ?? null)
+  keepWaiting()
   known.value = overlay(known.value)
   dirty.value = true
   if (timer) clearTimeout(timer)
   timer = setTimeout(() => { void flushPlaces(onError) }, SEND_AFTER_MS)
 }
 
+/**
+ * Forget every group's place (tidying up): all the host is known to keep, and these keys besides
+ * (the groups shown now). Before the host was read, what it keeps is forgotten once it is.
+ */
+export function forgetAllPlaces(keys: string[], onError?: (failure: unknown) => void) {
+  const forget: Record<string, null> = {}
+  for (const key of Object.keys(known.value)) if (isPlaceKey(key)) forget[key] = null
+  for (const key of keys) forget[key] = null
+  if (!loaded.value) forgetOnRead = true
+  putPlaces(forget, onError)
+}
+
 export function useColonyPlaces() {
-  return { places: known, loaded, dirty, load: loadPlaces, put: putPlaces, flush: flushPlaces }
+  return { places: known, loaded, dirty, load: loadPlaces, put: putPlaces, flush: flushPlaces, forgetAll: forgetAllPlaces }
 }
 
 /** Back to nothing read and nothing waiting (for tests). */
@@ -101,4 +169,7 @@ export function resetColonyPlaces() {
   dirty.value = false
   chain = Promise.resolve()
   reading = null
+  confirmedDuringRead = null
+  forgetOnRead = false
+  tookUpWaiting = false
 }

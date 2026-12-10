@@ -57,8 +57,8 @@ export interface EngineHost {
   gateOver(on: boolean): void
   /** A familiar was dropped at the gate: its project is to be put away (once the user says so). */
   parted(id: string): void
-  /** The user moved a group: where the groups stand now is to be kept. */
-  moved(): void
+  /** The user moved a group (this one; others may have made room for it): where the groups stand now is to be kept. */
+  moved(key: string): void
   /** One that left has walked off; it may be taken off the page. */
   gone(id: string): void
 }
@@ -295,6 +295,18 @@ export class ColonyEngine {
     this.kick()
   }
 
+  /** The user tidied up: nothing let go a moment ago gathers any more; those waiting walk to their new places. */
+  forgetMoves() {
+    this.regroupAt.clear()
+    this.settled = {}
+    for (const r of this.cats.values()) {
+      if (!r.hold) continue
+      r.hold = false
+      if (r.body) r.body.armed = true
+    }
+    this.kick()
+  }
+
   /** Hold strolls and hops back, for measuring a drag alone (the page does not use it). */
   pauseLife(paused: boolean) {
     this.lifePaused = paused
@@ -368,8 +380,8 @@ export class ColonyEngine {
     const alive = this.step(now, dt)
     this.samples.push(performance.now() - t0)
     if (this.samples.length > 3000) this.samples.splice(0, 1000)
-    if (alive) this.raf = requestAnimationFrame(this.frame)
-    else this.last = 0
+    // A step may have asked for a frame already (a group gathered and the colony was laid out anew): never a second.
+    if (alive) { if (!this.raf) this.raf = requestAnimationFrame(this.frame) } else if (!this.raf) this.last = 0
   }
   private live() { return !reduced() && !this.frozen }
 
@@ -868,13 +880,13 @@ export class ColonyEngine {
     this.commit(key, gathered.o)
   }
   /** Set a group in its new place: from now on the scale stays and the others make room for it. */
-  private commit(key: string, o: Pt) {
+  private commit(key: string, o: Pt, snapping = true) {
     const L = this.scene!.layout
     const memory = this.host.memory
     if (!memory.manual) memory.manual = { s: L.s, mx: L.mx, my: L.my, h: L.H }
     // Let go near another group (where it comes to stand, inside the canvas): it moves up against it.
     const hot = L.clusters.find(c => c.key === key)
-    if (hot) {
+    if (hot && snapping) {
       const others = L.clusters.filter(c => c !== hot).map(c => ({ ...c, o: memory.pos[c.key] ?? c.o }))
       const m = memory.manual!
       const probe = { ...hot, o: { x: o.x, y: o.y } }
@@ -893,7 +905,7 @@ export class ColonyEngine {
       r.hold = false
     }
     this.host.relayout()
-    this.host.moved()
+    this.host.moved(key)
     this.kick()
   }
 
@@ -905,7 +917,8 @@ export class ColonyEngine {
     const was = this.host.memory.pos[rec.group] ?? L.clusters.find(c => c.key === rec.group)?.o
     if (!was) return
     for (const r of this.cats.values()) if (r.group === rec.group && !r.leaving && r.sl) this.startBody(r, true)
-    this.commit(rec.group, { x: was.x + dx * FEEL.NUDGE, y: was.y + dy * FEEL.NUDGE })
+    // A step of the keys is no drop: it does not move up against a group near it (or a group could never be stepped away).
+    this.commit(rec.group, { x: was.x + dx * FEEL.NUDGE, y: was.y + dy * FEEL.NUDGE }, false)
   }
 
   private endDrags: (() => void) | null = null
@@ -915,14 +928,15 @@ export class ColonyEngine {
   padDown(key: string, e: PointerEvent) {
     if (e.button !== 0 || !this.scene || this.frozen || this.endDrags) return
     const start = { x: e.clientX, y: e.clientY }
+    const pointer = e.pointerId
     let dragging = false
     const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointer) return
       const dx = ev.clientX - start.x, dy = ev.clientY - start.y
       if (!dragging && Math.hypot(dx, dy) < FEEL.DRAG_PX) return
       if (!dragging) {
         dragging = true
         this.setTip(null)
-        this.regroupAt.delete(key)
         this.padDrag = { key, dx: 0, dy: 0 }
         this.host.world.classList.add('is-moving-pad')
         for (const r of this.cats.values()) if (r.group === key && !r.leaving && !r.drag && r.sl) this.startBody(r, true)
@@ -947,8 +961,8 @@ export class ColonyEngine {
       if (!commit) { for (const r of this.cats.values()) if (r.group === key && r.body) r.body.armed = true; this.kick(); return }
       this.commit(key, { x: o0.x + d.dx / L.s, y: o0.y + d.dy / L.s })
     }
-    const up = () => finish(true)
-    const cancel = () => finish(false)
+    const up = (ev: PointerEvent) => { if (ev.pointerId === pointer) finish(true) }
+    const cancel = (ev: PointerEvent) => { if (ev.pointerId === pointer) finish(false) }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', cancel)
@@ -977,7 +991,8 @@ export class ColonyEngine {
         dragging = true
         this.setTip(null)
         rec.wan = null; rec.hop = null; rec.away = null; rec.body = null; rec.hold = false
-        this.regroupAt.delete(rec.group)
+        // The group's gathering (for one let go a moment ago) waits while this one is held (`handling`); it
+        // starts anew once this one is let go, and goes on as it was where this drag is called off.
         this.heldId = id
       }
       const r = this.host.world.getBoundingClientRect()

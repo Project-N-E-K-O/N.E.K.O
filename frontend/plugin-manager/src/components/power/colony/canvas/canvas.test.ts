@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BASE_PX, LEAD_K, MAX_PX, MEMBER_R, MIN_PX, arrange, buildClusters, dist, hexCells, memberOrder, newMemory, placeMembers, settleManual, squeeze,
+  BASE_PX, FLOOR_PX, LEAD_K, MAX_PX, MEMBER_R, MIN_PX, PAD_R, arrange, buildClusters, dist, hexCells, memberOrder, newMemory, placeBubble, placeMembers, settleManual, squeeze,
   toPx, toWorld,
 } from './arrange'
 import type { Body, Group, Mood } from './arrange'
 import { FEEL } from './feel'
 import { gapBetween, gatherAt, sayWeights, snapShift } from './drag'
 import { narrate } from './narrate'
-import { COS, PAD_N, SIN, integrate, padTarget, ringPath } from './pad'
+import { COS, PAD_N, SIN, integrate, padShape, padTarget, ringPath } from './pad'
+import { padCircles, padRest } from './paint'
 import { PLACE_KEY_MAX, PLACE_PREFIX, fromPercent, isPlaceKey, placeKey, placesOf, toPercent } from './persist'
 
 const body = (id: string, over: Partial<Body> = {}): Body => ({ id, leader: false, parent: null, mood: 'idle', ...over })
@@ -112,9 +113,13 @@ describe('the whole colony', () => {
     const one = arrange({ groups: [group('loose', [body('x')], true)], W: 1040, H: 600, ask: null }, newMemory())
     expect(one.cats[0]!.size).toBe(MAX_PX)
     expect(Math.abs(one.cats[0]!.x - 520)).toBeLessThan(40)
-    const many = arrange({ groups: Array.from({ length: 8 }, (_, i) => team(`p${i}`, 3)), W: 1040, H: 600, ask: null }, newMemory())
+    const many = arrange({ groups: Array.from({ length: 8 }, (_, i) => team(`p${i}`, 3)), W: 1040, H: 760, ask: null }, newMemory())
     expect(many.s).toBeGreaterThanOrEqual(MIN_PX)
     expect(many.s).toBeLessThan(MAX_PX)
+    // Where they do not fit at 72 (the canvas then grows higher, ColonyCanvas.vue), smaller, never below the floor.
+    const tight = arrange({ groups: Array.from({ length: 8 }, (_, i) => team(`p${i}`, 3)), W: 600, H: 400, ask: null }, newMemory())
+    expect(tight.s).toBeLessThan(MIN_PX)
+    expect(tight.s).toBeGreaterThanOrEqual(FLOOR_PX)
   })
 
   it('pulls the group that waits for the user to the middle and lets those asleep go to the side', () => {
@@ -151,6 +156,24 @@ describe('the whole colony', () => {
     }
   })
 
+  it('draws the groups smaller where the window got too narrow for them as the user left them, and only then', () => {
+    const memory = newMemory()
+    const groups = [group('p', [body('L', { leader: true }), body('a', { parent: 'L' }), body('b', { parent: 'L' })])]
+    const L0 = arrange({ groups, W: 1400, H: 700, ask: null }, memory)
+    expect(L0.s).toBeGreaterThan(130)
+    memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: 700 }
+    memory.hot = 'p'
+    // The same size again: the scale stays.
+    expect(arrange({ groups, W: 1400, H: 700, ask: null }, memory).s).toBe(L0.s)
+    const L1 = arrange({ groups, W: 390, H: 700, ask: null }, memory)
+    expect(L1.s).toBeLessThan(L0.s)
+    expect(L1.s).toBeGreaterThanOrEqual(FLOOR_PX)
+    for (const c of L1.cats) {
+      expect(c.x - c.size / 2).toBeGreaterThanOrEqual(-1)
+      expect(c.x + c.size / 2).toBeLessThanOrEqual(391)
+    }
+  })
+
   it('keeps every group inside the canvas while giving way', () => {
     const memory = newMemory()
     const groups = daily()
@@ -167,6 +190,63 @@ describe('the whole colony', () => {
       expect(p.x).toBeLessThan(1040)
       expect(p.y).toBeGreaterThan(0)
       expect(p.y).toBeLessThan(600)
+    }
+  })
+})
+
+describe('many groups on one canvas', () => {
+  /** Each group's pad at rest as a polygon (pixels), drawn as the canvas draws it. */
+  function padPolygons(L: ReturnType<typeof arrange>) {
+    const out = new Map<string, Array<[number, number]>>()
+    for (const g of L.groups) {
+      const { cx, cy, base } = padRest(g.cats, L.s)
+      const r = new Float64Array(PAD_N)
+      padTarget(padCircles(g.cats, L.s, cx, cy), base * PAD_R * 0.9, padShape(g.key), r)
+      out.set(g.key, Array.from(r, (v, i) => [cx + COS[i]! * v, cy + SIN[i]! * v] as [number, number]))
+    }
+    return out
+  }
+  const inside = ([x, y]: [number, number], poly: Array<[number, number]>) => {
+    let hit = false
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
+      const [xi, yi] = poly[i]!, [xj, yj] = poly[j]!
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit
+    }
+    return hit
+  }
+  const crowd = () => Array.from({ length: 12 }, (_, i) => ({ ...team(`p${i}`, 1 + (i % 4), (['busy', 'idle', 'sleeping', 'waiting'] as Mood[])[i % 4]), tag: { w: 128, h: 30 } }))
+
+  it('keeps the gap between their pads, and no tag on another group’s pad', () => {
+    for (const [W, H] of [[1040, 626], [1040, 783], [504, 900]] as const) {
+      const L = arrange({ groups: crowd(), W, H, ask: null }, newMemory())
+      const pads = padPolygons(L)
+      for (const [a, pa] of pads) {
+        for (const [b, pb] of pads) {
+          if (a === b) continue
+          expect(pa.filter(pt => inside(pt, pb)).length, `${a} on ${b} at ${W}x${H}`).toBe(0)
+        }
+        // Corners and middle of every other group's tag (laid out 128 × 30) stay off this pad.
+        for (const g of L.groups) {
+          if (g.key === a) continue
+          const { x, y } = g.tagAt
+          for (const corner of [[x - 64, y - 15], [x + 64, y - 15], [x - 64, y + 15], [x + 64, y + 15], [x, y]] as Array<[number, number]>) {
+            expect(inside(corner, pa), `tag of ${g.key} on pad of ${a} at ${W}x${H}`).toBe(false)
+          }
+        }
+      }
+    }
+  })
+
+  it('on a narrow canvas gives the bubble room under the group that asks, and never covers the one that asks', () => {
+    const groups = [team('asks', 4, 'busy'), team('b', 3), team('c', 2, 'idle'), team('d', 1, 'sleeping')]
+    const ask = { id: 'asks-2', w: 278, h: 150, place: 'below' as const }
+    const L = arrange({ groups, W: 294, H: 900, ask }, newMemory())
+    const spot = placeBubble(L, { w: 278, h: 150 }, new Map(groups.map(g => [g.key, g.tag] as const)))!
+    expect(spot.side).toBe(2)
+    for (const c of L.cats) {
+      // The body of each familiar (as hit tests take it) is not under the bubble.
+      const covers = c.x + c.size * 0.36 > spot.x && c.x - c.size * 0.36 < spot.x + 278 && c.y + c.size * 0.3 > spot.y && c.y - c.size * 0.32 < spot.y + 150
+      expect(covers, c.id).toBe(false)
     }
   })
 })
@@ -189,6 +269,22 @@ describe('the pad under a group', () => {
     expect(d.startsWith('M')).toBe(true)
     expect(d.endsWith('Z')).toBe(true)
     expect(d.split('C').length - 1).toBe(PAD_N)
+  })
+
+  it('keeps its own irregular outline outside every member, also a single one in the middle', () => {
+    for (const circles of [[0, 0, 50], [0, 0, 50, 90, 10, 50, -60, 40, 50]]) {
+      for (const key of ['project:Blog', 'project:搬家清单', 'channels', 'loose']) {
+        const out = new Float64Array(PAD_N)
+        padTarget(circles, 40, padShape(key), out)
+        for (let k = 0; k < circles.length; k += 3) {
+          for (let i = 0; i < PAD_N; i += 1) {
+            const along = circles[k]! * COS[i]! + circles[k + 1]! * SIN[i]!
+            const perp2 = circles[k]! ** 2 + circles[k + 1]! ** 2 - along ** 2
+            if (perp2 < circles[k + 2]! ** 2) expect(out[i]).toBeGreaterThanOrEqual(along + Math.sqrt(circles[k + 2]! ** 2 - perp2) - 1e-6)
+          }
+        }
+      }
+    }
   })
 
   it('follows a step with a spring that overshoots a little and settles where it is told', () => {
@@ -229,6 +325,15 @@ describe('where a group gathers after a drag', () => {
     const say = sayWeights(four(held))
     return gatherAt(L, cells, at, say)!.o.x / 3
   }
+
+  it('counts one that only just came (standing nowhere yet) on neither side of the weighing', () => {
+    const L = { s: 100, mx: 0, my: 0, W: 1000, H: 600 } as never
+    const cells = [{ id: 'L', x: 0, y: 0 }, { id: 'a', x: 1, y: 0 }, { id: 'new', x: -1, y: 0 }]
+    const at = new Map([['L', toPx(L, { x: 2, y: 0 })], ['a', toPx(L, { x: 3, y: 0 })]] as const)
+    const say = sayWeights([{ id: 'L', kind: 'lead', held: false }, { id: 'a', kind: 'member', held: false }])
+    // Where the two standing are is where their own cells come to lie: the group moves by exactly 2.
+    expect(gatherAt(L, cells, at, say)!.o.x).toBeCloseTo(2, 6)
+  })
 
   it('hardly moves for one light one (it walks back), follows two, and goes with a dragged leader', () => {
     expect(share(['a'])).toBeLessThan(0.1)
@@ -290,6 +395,19 @@ describe('where the groups are kept by the host', () => {
     expect(placeKey(`${long}二`)).not.toBe(key)
   })
 
+  it('never cuts a key between the two halves of a character beyond the basic plane', () => {
+    // A run of such characters, so the cut falls inside it, on either half, whatever the length of the hash.
+    for (let n = 70; n < 110; n += 1) {
+      const key = placeKey(`project:${'a'.repeat(n)}${'😀'.repeat(40)}`)
+      expect(key.length).toBeLessThanOrEqual(PLACE_KEY_MAX)
+      // Each half of such a character is followed (or preceded) by its other half: none stands alone.
+      for (let i = 0; i < key.length; i += 1) {
+        const c = key.charCodeAt(i)
+        if (c >= 0xD800 && c <= 0xDBFF) { expect(key.charCodeAt(i + 1)).toBeGreaterThanOrEqual(0xDC00); i += 1 } else expect(c >= 0xDC00 && c <= 0xDFFF).toBe(false)
+      }
+    }
+  })
+
   it('reads only its own keys, never the spots the old colony kept per familiar', () => {
     const read = placesOf({
       'colony.group:project:Blog': { x: 40.5, y: 60 }, 'session-uuid-1': { x: 10, y: 10 },
@@ -313,7 +431,7 @@ describe('the line beside the title', () => {
     expect(narrate({ waiting: ['Scout'], busy: 2, idle: 1, sleeping: 0, total: 4 }, t))
       .toBe('withRest{"lead":"waitingOne{\\"name\\":\\"Scout\\"}","rest":"busy{\\"count\\":2}sepidle{\\"count\\":1}"}')
     expect(narrate({ waiting: ['A', 'B', 'C'], busy: 0, idle: 0, sleeping: 0, total: 3 }, t))
-      .toBe('restQuiet{"lead":"waitingMany{\\"name\\":\\"A\\",\\"count\\":2}"}')
+      .toBe('waitingMany{"name":"A","count":2}')
   })
 
   it('says when there is nobody, only one, or all asleep', () => {

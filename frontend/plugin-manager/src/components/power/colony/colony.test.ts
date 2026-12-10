@@ -401,6 +401,22 @@ describe('the colony canvas', () => {
     expect(said.openLand).toEqual([['project:Blog']])
   })
 
+
+  it('takes a group that is leaving out of the keyboard’s way while its tag fades', async () => {
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    sized()
+    const { props } = canvas([pair(), loose])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    expect(tagOf('loose')?.hasAttribute('inert')).toBe(false)
+    state.props = { ...state.props, lands: [pair()] }
+    await flush()
+    // Still there a moment, fading: nothing in it is reached with the keys.
+    const going = document.querySelector('[data-tag="loose"]')
+    expect(going?.classList.contains('is-leaving')).toBe(true)
+    expect(going?.hasAttribute('inert')).toBe(true)
+    expect(tagOf('project:Blog')?.hasAttribute('inert')).toBe(false)
+  })
   it('shows what one asks beside it, a mark at the shoulders of the others, and answers from there', async () => {
     const ask = (id: string) => ({ id, kind: 'permission', category: 'run_command', detail: { command: `npm run ${id}` }, options: ['once', 'deny'] })
     const lands = [territory([
@@ -479,6 +495,30 @@ describe('the colony canvas', () => {
     await flush()
     expect(byTest('colony-tidy')).toBeNull()
     await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenLastCalledWith({ 'colony.group:project:Blog': null }, { merge: true }), { timeout: 3000 })
+  })
+
+  it('moved before the host was read: sends only that group, and the others stand where the host kept them once read', async () => {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    const { props } = canvas([pair(), loose])
+    await mount(ColonyCanvas, props)
+    await engineThere()
+    cat('kid')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    // Not the loose ones too, though they stand somewhere: where the host keeps them is not known yet.
+    expect(Object.keys(api.saveColonyLayout.mock.calls[0]![0])).toEqual(['colony.group:project:Blog'])
+    const blog = (colonyEngine()!.debug().pads as Record<string, { cx: number }>)['project:Blog']!.cx
+    // The host answers late: the loose ones were kept at the far right, the group moved here as it was.
+    answer({ positions: { 'colony.group:loose': { x: 90, y: 50 }, 'colony.group:project:Blog': { x: 5, y: 5 } } })
+    await vi.waitFor(() => {
+      const pads = colonyEngine()!.debug().pads as Record<string, { cx: number }>
+      const W = (document.querySelector('[data-testid="colony-field"]') as HTMLElement).clientWidth
+      expect(pads.loose!.cx / W).toBeGreaterThan(0.75)
+      expect(Math.abs(pads['project:Blog']!.cx - blog)).toBeLessThan(40)
+    }, { timeout: 3000 })
   })
 
   it('moves the whole group of the familiar that has the focus with the arrow keys', async () => {

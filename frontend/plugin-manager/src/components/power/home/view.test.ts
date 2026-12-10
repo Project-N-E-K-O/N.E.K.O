@@ -41,8 +41,14 @@ async function mount() {
 }
 const shown = () => [...document.querySelectorAll('[data-stub]')].map(element => element.getAttribute('data-stub'))
 const view = (name: string) => document.querySelector(`[data-view="${name}"]`) as HTMLElement
-/** Where the switch between the views is: at the end of the colony's last line, or below the list. */
-const switchIn = () => view('colony')?.closest('[data-stub], .trail')?.getAttribute('data-stub') ?? 'trail'
+/** Where the switch is: in the colony's line (its stub), or in the line below the list (`.trail`). Fails where it is neither. */
+function switchIn() {
+  const button = view('colony')
+  expect(button).toBeTruthy()
+  const place = button!.closest('[data-stub], .trail')
+  expect(place).toBeTruthy()
+  return place!.getAttribute('data-stub') ?? (place!.classList.contains('trail') ? 'trail' : '')
+}
 
 beforeEach(() => localStorage.clear())
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = '' })
@@ -69,6 +75,19 @@ describe('the two views of the familiars on the home page', () => {
     cleanup?.()
     await mount()
     expect(shown()).toEqual(['colony', 'bar'])
+  })
+
+  it('keeps the keyboard on the switch, drawn anew with the view chosen', async () => {
+    await mount()
+    view('list').focus()
+    view('list').click()
+    await flush()
+    expect(shown()).toEqual(['list', 'bar'])
+    expect(document.activeElement).toBe(view('list'))
+    view('colony').focus()
+    view('colony').click()
+    await flush()
+    expect(document.activeElement).toBe(view('colony'))
   })
 
   it('is the colony when what was kept is nothing it knows', async () => {

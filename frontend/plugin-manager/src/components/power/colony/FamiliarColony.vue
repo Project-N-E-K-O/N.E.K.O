@@ -2,6 +2,11 @@
   <section class="colony" data-testid="familiar-colony">
     <p v-if="said" class="notice notice--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
     <p v-if="error" class="notice notice--warn" role="status" data-testid="board-error">{{ error }}</p>
+    <!-- Whether another is to be opened for a project the board does not show yet: answered from here meanwhile. -->
+    <p v-for="item in besidesUndrawn" :key="item.id" class="notice notice--warn" :data-beside="item.id">
+      {{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }} · {{ askSummary(item.ask, t, te) }}
+      <el-button size="small" type="primary" plain @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
+    </p>
 
     <ColonyCanvas
       v-if="lands.length"
@@ -79,7 +84,7 @@ import { useRouter } from 'vue-router'
 import { archiveProject, getWaits } from '@/api/console'
 import type { BoardAsk, BoardCard } from '@/api/console'
 import { useConsoleHead } from '@/components/layout/consoleNav'
-import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
+import { answeringAs, askSummary, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
 import { sendAnswer, useAskAnswers } from '../useAskAnswers'
 import { describeConsoleError, familiarLook, familiarName } from '../powerFormat'
@@ -169,13 +174,14 @@ function member(card: BoardCard): ColonyMember {
   const at = scene.value.get(card.id)
   const base = {
     id: card.id, name: nameOfCard(card), avatar: card.avatar, profession: originalProfession(card, costumes.value), leader: card.leader,
-    parent: card.parent, team: card.team ?? null, doing: card.doing,
+    parent: card.parent, team: card.team ?? null,
   }
   if (position.value === null) {
     // As it stands now; what it said lately stays above it for a while.
     const fresh = at && clock.value - at.saidAt <= SAID_SECONDS ? at.said : ''
     const waits = card.commission?.status === 'waiting_user' ? card.commission : null
-    return { ...base, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
+    // What it is at now: only as things stand now, not at a moment replayed.
+    return { ...base, doing: card.doing, look: familiarLook(card), successCue: successCues.value[card.id], said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
   }
   // Replayed: as the entries up to the moment leave it. One that comes in later was not
   // there yet; one the entries never name stood by all along, and so does one from the
@@ -234,7 +240,14 @@ const lands = computed<Territory[]>(() => {
   return made
 })
 const waiting = computed(() => cards.value.filter(card => card.state === 'waiting_user' && card.commission))
-/** Whose question the bubble shows: the one the user picked while it still waits, or the earliest that waits. None while replaying. */
+/** Of those whether another is to be opened, the ones whose project the colony does not draw (yet): no familiar of theirs to press. */
+const besidesUndrawn = computed(() => (position.value === null
+  ? besides.value.filter(item => !lands.value.some(land => land.key === `project:${item.project}`))
+  : []))
+/**
+ * Whose question the bubble shows: the one the user picked while it still waits, or else the first that waits in
+ * the board's order (the board says nothing of when each asked). None while replaying.
+ */
 const askId = computed(() => {
   if (position.value !== null) return null
   const asks = waiting.value.filter(card => card.commission?.ask)
