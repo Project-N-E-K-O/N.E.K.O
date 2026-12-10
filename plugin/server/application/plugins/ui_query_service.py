@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -737,17 +738,33 @@ _HOSTED_TYPE_BRACE_PREFIX = frozenset({
 
 
 # ECMAScript IdentifierStart / IdentifierPart (ID_Start / ID_Continue, plus `$`,
-# `_`, ZWNJ and ZWJ). Python's `str.isidentifier()` follows XID_Start /
-# XID_Continue, which matches for these purposes. Mirrors the `\p{ID_Start}` /
-# `\p{ID_Continue}` predicates in hostedTsxModule.mjs.
+# `_`, ZWNJ and ZWJ). Mirrors the `\p{ID_Start}` / `\p{ID_Continue}` predicates
+# in hostedTsxModule.mjs. Python's `str.isidentifier()` is NOT used: it follows
+# the NFKC-closed XID_* sets, which drop characters JS accepts (e.g. U+037A).
+# ID_Start = L* + Nl + Other_ID_Start; ID_Continue adds Mn, Mc, Nd, Pc and
+# Other_ID_Continue (UAX #31; Pattern_Syntax/White_Space never fall in these).
+_HOSTED_ID_START_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl"})
+_HOSTED_ID_CONTINUE_CATEGORIES = frozenset({"Mn", "Mc", "Nd", "Pc"})
+_HOSTED_OTHER_ID_START = frozenset(chr(cp) for cp in (0x1885, 0x1886, 0x2118, 0x212E, 0x309B, 0x309C))
+_HOSTED_OTHER_ID_CONTINUE = frozenset(
+    chr(cp) for cp in (0x00B7, 0x0387, *range(0x1369, 0x1372), 0x19DA, 0x200C, 0x200D)
+)
+
+
 def _hosted_is_identifier_start(value: str) -> bool:
-    return bool(value) and (value in {"_", "$"} or value.isidentifier())
+    if not value:
+        return False
+    if value in {"_", "$"} or value in _HOSTED_OTHER_ID_START:
+        return True
+    return unicodedata.category(value) in _HOSTED_ID_START_CATEGORIES
 
 
 def _hosted_is_identifier_char(value: str) -> bool:
-    return bool(value) and (
-        value in {"_", "$", "\u200c", "\u200d"} or f"a{value}".isidentifier()
-    )
+    if not value:
+        return False
+    if _hosted_is_identifier_start(value) or value in _HOSTED_OTHER_ID_CONTINUE:
+        return True
+    return unicodedata.category(value) in _HOSTED_ID_CONTINUE_CATEGORIES
 
 
 def _hosted_read_identifier(source: str, index: int) -> tuple[str, int] | None:
@@ -1444,6 +1461,7 @@ def _hosted_is_type_only_named_item(raw_item: str) -> bool:
       - `type`            -> value binding named `type`
       - `type as`         -> type-only binding named `as`
       - `type as X`       -> value binding `type` renamed to `X`
+      - `type as "x"`     -> value binding `type` re-exported under a string name
       - `type as as`      -> value binding `type` renamed to `as`
       - `type as as X`    -> type-only binding `as` renamed to `X`
     """
@@ -1455,6 +1473,9 @@ def _hosted_is_type_only_named_item(raw_item: str) -> bool:
         return False
     if _hosted_matches_keyword(raw_item, after_type, "as"):
         after_as = _hosted_skip_trivia(raw_item, after_type + len("as"))
+        # `type as "kind"`: ES string alias for the value `type`, not type-only.
+        if raw_item[after_as : after_as + 1] in {'"', "'"}:
+            return False
         ident = _hosted_read_identifier(raw_item, after_as)
         if ident is None:
             return True

@@ -76,19 +76,43 @@ function isJsxHostedPath(path) {
   return true
 }
 
+// Identifiers may contain supplementary-plane code points (e.g. U+10400), which
+// are two UTF-16 code units; read whole code points, not `source[index]`.
+function codePointStringAt(source, index) {
+  if (index < 0 || index >= source.length) return ''
+  return String.fromCodePoint(source.codePointAt(index))
+}
+
+function codePointStringBefore(source, index) {
+  if (index <= 0) return ''
+  const low = source.charCodeAt(index - 1)
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = source.charCodeAt(index - 2)
+    if (high >= 0xd800 && high <= 0xdbff) return source.slice(index - 2, index)
+  }
+  return source[index - 1] || ''
+}
+
+function isIdentifierStartAt(source, index) {
+  return isIdentifierStart(codePointStringAt(source, index))
+}
+
 function readIdentifier(source, index) {
-  if (index >= source.length || !isIdentifierStart(source[index])) return null
-  let end = index + 1
-  while (end < source.length && isIdentifierChar(source[end])) end += 1
+  if (!isIdentifierStartAt(source, index)) return null
+  let end = index + codePointStringAt(source, index).length
+  while (end < source.length) {
+    const char = codePointStringAt(source, end)
+    if (!isIdentifierChar(char)) break
+    end += char.length
+  }
   return { value: source.slice(index, end), end }
 }
 
 function matchesKeyword(source, index, keyword) {
   const end = index + keyword.length
   if (source.slice(index, end) !== keyword) return false
-  const before = index > 0 ? source[index - 1] || '' : ''
-  const after = end < source.length ? source[end] || '' : ''
-  return !isIdentifierChar(before) && !isIdentifierChar(after)
+  return !isIdentifierChar(codePointStringBefore(source, index))
+    && !isIdentifierChar(codePointStringAt(source, end))
 }
 
 function skipLineComment(source, index) {
@@ -412,7 +436,7 @@ function skipJsxElement(source, index, options) {
       const probe = skipTrivia(source, cursor + 1)
       if (
         probe < source.length
-        && (source[probe] === '/' || source[probe] === '>' || isIdentifierStart(source[probe]))
+        && (source[probe] === '/' || source[probe] === '>' || isIdentifierStartAt(source, probe))
       ) {
         const tag = skipJsxTag(source, cursor, { ...options, allowJsx: true })
         cursor = tag.end
@@ -570,7 +594,7 @@ function trySkipTypeAliasDeclaration(source, index, options = {}) {
       prevText = '>'
       continue
     }
-    if (isIdentifierStart(char)) {
+    if (isIdentifierStartAt(source, cursor)) {
       const ident = readIdentifier(source, cursor)
       prevText = ident.value
       cursor = ident.end
@@ -826,7 +850,7 @@ function skipBalancedBraces(source, index, options = {}) {
         }
       }
     }
-    if (isIdentifierStart(char)) {
+    if (isIdentifierStartAt(source, cursor)) {
       if (
         rejectDynamicImport
         && !inTypeAnnotation
@@ -895,6 +919,8 @@ function isTypeOnlyNamedItem(rawItem) {
   if (afterType >= rawItem.length) return false
   if (matchesKeyword(rawItem, afterType, 'as')) {
     const afterAs = skipTrivia(rawItem, afterType + 'as'.length)
+    // `type as "kind"`: ES string alias for the value `type`, not a type-only item.
+    if (rawItem[afterAs] === '"' || rawItem[afterAs] === "'") return false
     const ident = readIdentifier(rawItem, afterAs)
     if (!ident) return true
     if (ident.value !== 'as') return false
@@ -1147,9 +1173,12 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
       && (seenInitializer || char !== '=')
       && char !== ','
       && !CONTINUATION_OPERATORS.has(prevText)
-      // A line starting with one of these never triggers ASI, so the
-      // initializer continues (`= 2\n/ 2, second = 3` is still one statement).
-      && !'+-*%&|^?:./([`'.includes(char)
+      && !'+-*%&|^?:.'.includes(char)
+      // Inside an initializer, a line starting with one of these never triggers
+      // ASI (`= 2\n/ 2, second = 3` is still one statement). Before any `=`
+      // (`export let count\n(f)()`) the declaration has ended and they start a
+      // new statement.
+      && !(seenInitializer && '/([`'.includes(char))
     ) {
       return false
     }
@@ -1267,7 +1296,7 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
       if (char === ',') return true
       if (char === ';') return false
     }
-    if (isIdentifierStart(char)) {
+    if (isIdentifierStartAt(source, cursor)) {
       const word = readIdentifier(source, cursor)
       cursor = word.end
       prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(word.value) ? 'keyword' : 'ident'
@@ -1596,7 +1625,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
         }
       }
     }
-    if (isIdentifierStart(char)) {
+    if (isIdentifierStartAt(source, index)) {
       const ident = readIdentifier(source, index)
       index = ident.end
       if (!inTypeAnnotation && prevText !== '.') {

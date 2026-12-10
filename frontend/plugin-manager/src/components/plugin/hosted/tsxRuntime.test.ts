@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildHostedTsxDocument } from './tsxRuntime'
+import { assertHostedExportContract, findHostedRelativeImportSpecifiers } from './hostedTsxModule.mjs'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../..')
@@ -1021,6 +1022,40 @@ export default function Fake() {}
       { path: 'ui/other.ts', source: 'export default "-cafe"' },
     ])
     expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
+
+    // Supplementary-plane identifier (U+10400, two UTF-16 code units) and
+    // U+037A (ID_Start in JS, excluded from Python's XID_Start).
+    const astral = String.fromCodePoint(0x10400)
+    const ypogegrammeni = `x${String.fromCodePoint(0x037a)}`
+    const { root: astralRoot } = executeHostedDocument(`
+      import ${astral} from "./helper"
+      import * as ${ypogegrammeni} from "./other"
+      export default function Panel() { return <strong id="astral">{${astral} + ${ypogegrammeni}.default}</strong> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/helper.ts', source: 'export default "astral"' },
+      { path: 'ui/other.ts', source: 'export default "-ns"' },
+    ])
+    expect(astralRoot.querySelector('#astral')?.textContent).toBe('astral-ns')
+  })
+
+  it('keeps `type as "string-name"` re-exports as runtime dependencies', () => {
+    expect(findHostedRelativeImportSpecifiers(
+      'export { type as "kind" } from "./helper"\nexport { type as } from "./types"\n',
+      { allowJsx: false },
+    )).toEqual({ runtime: ['./helper'], typeOnly: ['./types'] })
+  })
+
+  it('ends an uninitialized export declaration at a newline before a parenthesized statement', () => {
+    // The export-contract scanner only; Sucrase 3.35 itself joins this `(`
+    // line onto `count` as a call, so the module cannot be executed here.
+    expect(() => assertHostedExportContract(
+      'export let count\n((x: number) => x)(0), ((y: number) => y)(1);\n',
+      { allowJsx: false },
+    )).not.toThrow()
+    expect(() => assertHostedExportContract(
+      'export const first = 2\n  / 2, second = 3\n',
+      { allowJsx: false },
+    )).toThrow(/multiple declarators/)
   })
 
   it('runs static dependencies before the importing module body, in source order, once', () => {

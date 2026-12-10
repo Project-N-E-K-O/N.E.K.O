@@ -770,6 +770,20 @@ def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, cla
     assert payload["dependencies"] == []
 
 
+def test_surface_source_keeps_value_reexport_with_string_alias(tmp_path) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "import './barrel'\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {
+            "barrel.js": "export { type as \"kind\" } from './helper.js'\n",
+            "helper.js": "export const type = 'value'\n",
+        },
+    )
+    # Post-order: a dependency is listed before the module that imports it.
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.js", "ui/barrel.js"]
+
+
 def test_surface_source_keeps_value_import_type_as_as(tmp_path) -> None:
     payload = _run_single_surface(
         tmp_path,
@@ -806,6 +820,10 @@ def test_surface_source_keeps_import_after_js_trivia_and_jsx_edge_cases(tmp_path
         pytest.param(chr(0x6587), id="cjk"),
         pytest.param(f"cafe{chr(0x0301)}", id="combining-mark"),
         pytest.param(f"* as ns{chr(0x0301)}", id="namespace-combining-mark"),
+        # U+037A is ID_Start in JS but not XID_Start (str.isidentifier()).
+        pytest.param(f"x{chr(0x037A)}", id="js-id-not-xid"),
+        pytest.param(f"* as ns{chr(0x037A)}", id="namespace-js-id-not-xid"),
+        pytest.param(chr(0x10400), id="supplementary-plane"),
     ],
 )
 def test_surface_source_reads_unicode_import_bindings(tmp_path, binding) -> None:
