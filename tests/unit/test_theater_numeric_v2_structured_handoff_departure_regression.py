@@ -2119,3 +2119,28 @@ async def test_full_review_handoff_audit_filters_by_exact_prefix_and_fails_close
     assert res_b.diagnostics["safe_delivery_fallback"] is True
     assert res_b.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
     assert res_b.diagnostics.get("handoff_contract_audit_timed_out") is True
+
+    # Subcase C: When inner verify_contract_boundaries converts timeout into NumericV2EvaluatorError,
+    # the dedicated handoff audit path still marks timeout and fails closed to handoff_unverified.
+    runtime_c, current_c = await _start_handoff(tmp_path / "deadline_c", "剑匣", [])
+    clock["now"] = 100.0
+
+    async def fast_generate(self, **kwargs):
+        return {"performance": "保管员收下了剑匣。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def timeout_audit(self, **kwargs) -> tuple[str, ...]:
+        raise wf.NumericV2EvaluatorError("numeric_v2_contract_check_timeout")
+
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fast_generate)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", timeout_audit)
+
+    res_c = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime_c,
+        current=current_c,
+        turn=TurnRequestV2("inner-timeout", current_c.session.revision, "剑匣放哪儿？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert res_c.diagnostics["safe_delivery_fallback"] is True
+    assert res_c.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert res_c.diagnostics.get("handoff_contract_audit_timed_out") is True
