@@ -200,6 +200,23 @@ function readQuoted(source, index) {
 // followed by an expression (unlike `obj.default` or a `default` member name).
 const EXPORT_DEFAULT_KIND = 'export-default'
 
+// Token kind for an identifier-like word. `of` is a contextual keyword: it is
+// only the `for (x of expr)` operator inside parentheses right after a binding
+// (identifier, `]` or `}`); elsewhere (`const of = 4; of / 2`) it is a plain
+// identifier, so a following `/` is division, not a regex. Mirrors
+// `_hosted_word_kind` in ui_query_service.py.
+function wordKind(word, prevKind, prevText, parenDepth) {
+  if (prevText === '.') return 'ident'
+  if (word === 'of') {
+    const afterBinding = (prevKind === 'ident' && !VAR_DECLARATION_KEYWORDS.has(prevText))
+      || prevText === ']' || prevText === '}'
+    return parenDepth > 0 && afterBinding ? 'keyword' : 'ident'
+  }
+  return EXPR_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'ident'
+}
+
+const VAR_DECLARATION_KEYWORDS = new Set(['const', 'let', 'var'])
+
 function canStartRegexLiteral(prevKind, prevText) {
   if (prevKind === 'start' || prevKind === EXPORT_DEFAULT_KIND) return true
   if (prevKind === 'punct' && EXPR_PREFIX_PUNCT.has(prevText)) return true
@@ -868,7 +885,7 @@ function skipBalancedBraces(source, index, options = {}) {
           pendingClassBody = true
         }
       }
-      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+      prevKind = wordKind(ident.value, prevKind, prevText, parenDepth)
       prevText = ident.value
       continue
     }
@@ -1299,7 +1316,7 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
     if (isIdentifierStartAt(source, cursor)) {
       const word = readIdentifier(source, cursor)
       cursor = word.end
-      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(word.value) ? 'keyword' : 'ident'
+      prevKind = wordKind(word.value, prevKind, prevText, parenDepth)
       prevText = word.value
       continue
     }
@@ -1639,7 +1656,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
         // `export default <jsx/>` / `export default /re/`: expression position.
         prevKind = EXPORT_DEFAULT_KIND
       } else {
-        prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+        prevKind = wordKind(ident.value, prevKind, prevText, depth)
       }
       prevText = ident.value
       continue

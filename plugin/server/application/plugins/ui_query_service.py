@@ -883,6 +883,25 @@ def _hosted_read_quoted(source: str, index: int) -> tuple[str, int] | None:
 _HOSTED_EXPORT_DEFAULT_KIND = "export-default"
 
 
+def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, paren_depth: int) -> str:
+    """Token kind for an identifier-like word.
+
+    `of` is a contextual keyword: only the `for (x of expr)` operator inside
+    parentheses right after a binding (identifier, `]` or `}`); elsewhere
+    (`const of = 4; of / 2`) it is a plain identifier, so a following `/` is
+    division, not a regex. Mirrors `wordKind` in hostedTsxModule.mjs.
+    """
+    if prev_text == ".":
+        return "ident"
+    if word == "of":
+        after_binding = (
+            (prev_kind == "ident" and prev_text not in {"const", "let", "var"})
+            or prev_text in {"]", "}"}
+        )
+        return "keyword" if paren_depth > 0 and after_binding else "ident"
+    return "keyword" if word in _HOSTED_EXPR_PREFIX_KEYWORDS else "ident"
+
+
 def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
     if prev_kind in {"start", _HOSTED_EXPORT_DEFAULT_KIND}:
         return True
@@ -1434,7 +1453,7 @@ def _hosted_skip_balanced_braces(
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
-            prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
+            prev_kind = _hosted_word_kind(word, prev_kind, prev_text, paren_depth)
             prev_text = word
             continue
         if char.isdigit():
@@ -1910,7 +1929,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                 # `export default <jsx/>` / `export default /re/`: expression position.
                 prev_kind = _HOSTED_EXPORT_DEFAULT_KIND
             else:
-                prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
+                prev_kind = _hosted_word_kind(word, prev_kind, prev_text, depth)
             prev_text = word
             continue
         if char.isdigit():

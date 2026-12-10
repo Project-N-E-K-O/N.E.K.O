@@ -770,6 +770,24 @@ def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, cla
     assert payload["dependencies"] == []
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param("const of = 4; const half = of / 2; void half;\n", id="of-identifier-division"),
+        pytest.param("function f(of) { return of / 2 } void f;\n", id="of-parameter-division"),
+        pytest.param("for (const item of /a}/.exec('a}') || []) { void item }\n", id="for-of-regex"),
+    ],
+)
+def test_surface_source_keeps_import_after_contextual_of(tmp_path, prefix) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        f"{prefix}import './helper';\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {"helper.ts": "export const ready = true\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
+
+
 def test_surface_source_keeps_value_reexport_with_string_alias(tmp_path) -> None:
     payload = _run_single_surface(
         tmp_path,

@@ -1041,6 +1041,24 @@ export default function Fake() {}
     expect(astralRoot.querySelector('#astral')?.textContent).toBe('astral-ns')
   })
 
+  it('treats `of` as an identifier outside for...of so a following `/` is division', () => {
+    const prefixes = [
+      'const of = 4; const half = of / 2; void half;\n',
+      'function f(of: number) { return of / 2 } void f;\n',
+      'for (const item of /a}/.exec("a}") || []) { void item }\n',
+      'for (const [k] of [[1]]) { void k }\nconst rx = /}/; void rx;\n',
+    ]
+    for (const prefix of prefixes) {
+      const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
+        export default function Panel() { return <strong id="val">{tailValue}</strong> }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])
+      expect(root.querySelector('#val')?.textContent).toBe('preserved')
+    }
+  })
+
   it('keeps `type as "string-name"` re-exports as runtime dependencies', () => {
     expect(findHostedRelativeImportSpecifiers(
       'export { type as "kind" } from "./helper"\nexport { type as } from "./types"\n',
