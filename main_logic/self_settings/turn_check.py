@@ -34,7 +34,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import inspect
-import re
 import time
 from typing import Any
 import uuid
@@ -82,54 +81,6 @@ _SELF_SETTINGS_TURN_CHECKS_MAX = 256
 _SELF_SETTINGS_TURN_CHECKS_SEEN: "OrderedDict[str, None]" = OrderedDict()
 _TURN_CHECK_NOTICE_PRIORITY = 10
 _turn_check_order_seq: int = 0
-_UNDO_CLAIM_RE = re.compile(
-    r"(?:撤销|撤銷|撤回|回滚|回滾|恢复|恢復|还原|還原|改回|调回|調回|变回|變回|退回"
-    r"|\b(?:undo|undid|undone|revert(?:ed|ing)?|roll(?:ed|ing)?\s*back|rollback"
-    r"|restor(?:e|ed|ing)|reset(?:ting)?\s+back|back\s+to\s+(?:before|previous|original|default))\b"
-    r"|元に戻|戻し|取り消|取消|ロールバック"
-    r"|되돌|복원|취소|원래대로|롤백"
-    r"|отмен\w*|верну\w*|восстанов\w*|откат\w*"
-    r"|deshac\w*|deshice|deshech\w*|desfaz\w*|desfiz|desfeit\w*|revert\w*|restaur\w*)",
-    re.IGNORECASE,
-)
-_STRICT_UNDO_CLAIM_RE = re.compile(
-    r"(?:撤销|撤銷|撤回|回滚|回滾"
-    r"|\b(?:undo|undid|undone|roll(?:ed|ing)?\s*back|rollback)\b"
-    r"|取り消|取消|ロールバック"
-    r"|취소|롤백"
-    r"|отмен\w*|откат\w*"
-    r"|deshac\w*|deshice|deshech\w*|desfaz\w*|desfiz|desfeit\w*)",
-    re.IGNORECASE,
-)
-_RESTORE_DEFAULT_CLAIM_RE = re.compile(
-    r"(?:(?:恢复|恢復|还原|還原|重置|重設|改回|调回|調回|变回|變回|退回|回到|回归|回歸|设回|設回"
-    r"|设为|設為|设置为|設置為|改成|改为|改為|换回|換回|换成|換成|切回|切换回|切換回|切换为|切換為|用回)"
-    r"(?:了|成|为|為|到|回){0,2}(?:系统|系統)?(?:默认|預設)"
-    r"|(?:跟随|跟隨|随|隨)(?:了)?(?:系统|系統)(?:默认|預設|语言|語言)?"
-    r"|(?:清除|清空|取消)(?:了)?(?:自定义|自訂|人设|人設|人格|性格|当前|當前)?(?:预设|預設|语言覆盖|語言覆蓋)"
-    r"|\b(?:restor(?:e|ed|ing)|reset(?:ting)?|revert(?:ed|ing)?|return(?:ed|ing)?|back|us(?:e|ed|ing))"
-    r"(?:\s+(?:it|this|that|to|back|the)){0,3}\s+(?:system\s+)?defaults?\b"
-    r"|\b(?:restor(?:e|ed|ing)|reset(?:ting)?|revert(?:ed|ing)?|return(?:ed|ing)?"
-    r"|set(?:ting)?|switch(?:ed|ing)?|chang(?:e|ed|ing))\b[^.!?\n]{0,40}\bto\s+(?:the\s+)?(?:system\s+)?defaults?\b"
-    r"|\bfollow(?:s|ed|ing)?\s+(?:the\s+)?system(?:\s+(?:default|language))?\b"
-    r"|\b(?:clear(?:ed|ing)?|unset(?:ting)?|remov(?:e|ed|ing))"
-    r"(?:\s+(?:the|my|current|custom|persona|personality|language)){0,3}\s+(?:preset|override)\b"
-    r"|(?:デフォルト|初期値|システム(?:デフォルト|言語))"
-    r"(?:に(?:戻|もど|リセット|設定|変更|切替|切り替|合わせ|従)|へ(?:戻|もど|リセット|切替|切り替))"
-    r"|(?:プリセット|言語設定)(?:を)?(?:クリア|解除|リセット)"
-    r"|(?:기본값|시스템\s*(?:기본값|언어))(?:으로|로)\s*(?:되돌|복원|초기화|변경|설정|전환|따르)"
-    r"|(?:프리셋|언어\s*설정)(?:을|를)?\s*(?:초기화|해제|지우)"
-    r"|\b(?:сброс\w*|восстанов\w*|верн\w*|переключ\w*|установ\w*)"
-    r"\s+(?:\w+\s+){0,2}(?:по\s+умолчанию|системн\w+\s+язык\w*)\b"
-    r"|\b(?:по\s+умолчанию|системн\w+\s+настройк\w*)\s+(?:восстановлен\w*|возвращен\w*|установлен\w*)\b"
-    r"|\b(?:restaur\w*|restablec\w*|volv\w*|cambi\w*|pon\w*|us\w*)"
-    r"\s+(?:(?:\w+\s+){0,2}a\s+)?(?:los?\s+)?(?:valores?\s+)?(?:predeterminad\w*|por\s+defecto)\b"
-    r"|\bsigu(?:e|iendo)\s+(?:el\s+)?(?:idioma\s+del\s+)?sistema\b"
-    r"|\b(?:restaur\w*|redefin\w*|volt\w*|alter\w*|mud\w*|us\w*)"
-    r"\s+(?:(?:\w+\s+){0,2}para\s+)?(?:os?\s+)?(?:valores?\s+)?padr(?:ão|ao|ões|oes)\b"
-    r"|\bsegu(?:e|indo)\s+o\s+(?:padr(?:ão|ao)\s+do\s+|idioma\s+do\s+)?sistema\b)",
-    re.IGNORECASE,
-)
 
 
 @dataclass(slots=True)
@@ -403,30 +354,6 @@ async def _send_external_fallback(
             type(exc).__name__,
         )
         return False
-
-
-def _looks_like_undo_claim(user_text: str, resolved_task: str, reply_text: str) -> bool:
-    """Return whether a ``claimed_done`` turn claims a rollback/restore rather than a forward change."""
-    combined = "\n".join(part for part in (user_text or "", resolved_task or "", reply_text or "") if part).strip()
-    if not combined:
-        return False
-    return bool(_UNDO_CLAIM_RE.search(combined))
-
-
-def _looks_like_strict_undo_claim(user_text: str, resolved_task: str, reply_text: str) -> bool:
-    """Return whether a ``claimed_done`` turn explicitly claims an undo/rollback operation."""
-    combined = "\n".join(part for part in (user_text or "", resolved_task or "", reply_text or "") if part).strip()
-    if not combined:
-        return False
-    return bool(_STRICT_UNDO_CLAIM_RE.search(combined))
-
-
-def _looks_like_restore_default_claim(user_text: str, resolved_task: str, reply_text: str) -> bool:
-    """Return whether a ``claimed_done`` turn claims resetting a setting to its default or system default."""
-    combined = "\n".join(part for part in (user_text or "", resolved_task or "", reply_text or "") if part).strip()
-    if not combined:
-        return False
-    return bool(_RESTORE_DEFAULT_CLAIM_RE.search(combined))
 
 
 def _resolve_watermark_target_value(
@@ -992,6 +919,8 @@ async def handle_self_settings_turn_check(
         extraction = await extract_turn_check_lookup_intent(
             request=resolved_task,
             raw_user_text=user_text,
+            raw_reply_text=reply_text,
+            classify_claim_operation=True,
             config_manager=config_manager,
         )
         calls = 1 if extraction.used_llm else 0
@@ -1018,10 +947,9 @@ async def handle_self_settings_turn_check(
                 outcome = await _maybe_fallback()
                 outcome.model_calls = calls
             else:
-                is_strict_undo = _looks_like_strict_undo_claim(user_text, resolved_task, reply_text)
-                is_restore_default = (not is_strict_undo) and _looks_like_restore_default_claim(
-                    user_text, resolved_task, reply_text
-                )
+                op_kind = (getattr(extraction, "operation_kind", "set") or "set").strip().lower()
+                is_strict_undo = op_kind == "undo"
+                is_restore_default = op_kind == "restore_default"
                 has_default_target, default_target = (
                     service.resolve_default_reset_value(spec) if is_restore_default else (False, None)
                 )
@@ -1080,10 +1008,7 @@ async def handle_self_settings_turn_check(
                         model_calls=calls,
                     )
                 else:
-                    is_undo_claim = is_strict_undo or (
-                        not is_supported_restore_default
-                        and _looks_like_undo_claim(user_text, resolved_task, reply_text)
-                    )
+                    is_undo_claim = is_strict_undo or (is_restore_default and not has_default_target)
                     latest_fn = getattr(active_ledger, "latest_recent_applied_change", None)
                     recent_record: dict[str, Any] | None = None
                     recent_matched = False

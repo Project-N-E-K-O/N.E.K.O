@@ -1618,7 +1618,7 @@ async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_che
     assert out_rb_non_undo.action == "corrected"
     assert out_rb_non_undo.reason == "no_record"
 
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_rb_undo = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -3506,7 +3506,7 @@ async def test_r8_1_claimed_done_undo_requires_actual_rollback_record(env, monke
     )
     fwd_ts = datetime.fromisoformat(fwd_rec["created_at"].replace("Z", "+00:00")).timestamp()
 
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_hallucinated = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -3651,7 +3651,7 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
         async def has_recent_applied_change(self, *_args: Any, **_kwargs: Any) -> bool:
             return True
 
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled"})
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "operation_kind": "undo"})
     env.mgr.proactive_callbacks.clear()
     out_bool_undo = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -3672,35 +3672,39 @@ async def test_r9_1_claimed_done_ui_language_reset_checks_raw_override(env, monk
 
 @pytest.mark.asyncio
 async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env, monkeypatch) -> None:
+    from config.prompts.prompts_self_settings import SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
     from main_logic.self_settings.registry import PROACTIVE_PRESETS
 
-    # Negative check: "default" modifying the OLD value must NOT trigger restore-default detection.
-    assert ss_turn_check._looks_like_restore_default_claim("把默认的日语改成英语", "改成英语", "已改成英语") is False
-    assert (
-        ss_turn_check._looks_like_restore_default_claim(
-            "change the default Japanese to English", "switch to English", "Switched to English"
-        )
-        is False
-    )
-    assert (
-        ss_turn_check._looks_like_restore_default_claim(
-            "switch the default voice to Puck", "switch voice to Puck", "Switched voice to Puck"
-        )
-        is False
-    )
-    # Positive check: common multi-char ZH suffixes and EN object-between-verb-and-to phrases MUST match.
-    for phrase in (
-        "已经把界面语言恢复成了默认",
-        "把界面语言设回系统默认",
-        "I reset the UI language to default.",
-        "I reset the UI language to the system default.",
-        "I set the interface language to default.",
-        "I switched the interface language to the system default.",
-    ):
-        assert ss_turn_check._looks_like_restore_default_claim(phrase, phrase, phrase) is True, phrase
+    # Regex claim matchers are retired in favor of structured operation_kind from the lookup extractor LLM.
+    assert not hasattr(ss_turn_check, "_UNDO_CLAIM_RE")
+    assert not hasattr(ss_turn_check, "_STRICT_UNDO_CLAIM_RE")
+    assert not hasattr(ss_turn_check, "_RESTORE_DEFAULT_CLAIM_RE")
+    assert "operation_kind" in SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
+    assert "'restore_default'" in SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT
 
-    # 1. ui.language via="tool" new_value=None + live None + "把界面语言恢复默认" -> recent_ledger_match;
-    #    and via="rollback" new_value=None + live None + "把界面语言恢复默认" -> recent_ledger_match.
+    # Extractor normalizes operation_kind and defaults omitted/unknown values safely to "set".
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None, "operation_kind": "restore_default"})
+    ext_restore = await extractor.extract_turn_check_lookup_intent(
+        request="把界面语言恢复默认",
+        raw_user_text="帮我把界面语言恢复默认",
+        raw_reply_text="已经把界面语言恢复默认了",
+        classify_claim_operation=True,
+        config_manager=env.cm,
+    )
+    assert ext_restore.operation_kind == "restore_default"
+
+    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None, "operation_kind": "bogus"})
+    ext_fallback = await extractor.extract_turn_check_lookup_intent(
+        request="界面语言设置",
+        raw_user_text="改成英语",
+        raw_reply_text="已改成英语",
+        classify_claim_operation=True,
+        config_manager=env.cm,
+    )
+    assert ext_fallback.operation_kind == "set"
+
+    # 1. ui.language via="tool" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match;
+    #    and via="rollback" new_value=None + live None + operation_kind="restore_default" -> recent_ledger_match.
     await env.prefs.asave_ui_language_override(None)
     ui_tool_rec = await env.ledger.record_change(
         lanlan_name="Lan",
@@ -3712,7 +3716,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         new_value=None,
     )
     ui_tool_ts = datetime.fromisoformat(ui_tool_rec["created_at"].replace("Z", "+00:00")).timestamp()
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "ui.language", "value": None, "operation_kind": "restore_default"},
+    )
     env.mgr.proactive_callbacks.clear()
     out_ui_tool = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -3781,7 +3788,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     preset_reset_ts = datetime.fromisoformat(preset_reset_rec["created_at"].replace("Z", "+00:00")).timestamp()
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_setting_value", _fake_read_preset_none)
-        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_preset_reset = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -3815,7 +3825,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         new_value=False,
     )
     sub_def_ts = datetime.fromisoformat(sub_def_rec["created_at"].replace("Z", "+00:00")).timestamp()
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "subtitleEnabled", "value": None})
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "subtitleEnabled", "value": None, "operation_kind": "restore_default"},
+    )
     env.mgr.proactive_callbacks.clear()
     out_sub_def = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -3843,7 +3856,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         new_value=dict(PROACTIVE_PRESETS["normal"]),
     )
     pm_def_ts = datetime.fromisoformat(pm_def_rec["created_at"].replace("Z", "+00:00")).timestamp()
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "proactive.mode", "value": None})
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "restore_default"},
+    )
     out_pm_def = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
         verdict="claimed_done",
@@ -3873,7 +3889,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         new_value="ja",
     )
     ui_ja_ts = datetime.fromisoformat(ui_ja_rec["created_at"].replace("Z", "+00:00")).timestamp()
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "ui.language", "value": None, "operation_kind": "restore_default"},
+    )
     for idx, (u_text, r_text, lang_code) in enumerate(
         (
             ("Follow the system default language", "The interface now follows the system default.", "en"),
@@ -3918,7 +3937,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     preset_a_ts = datetime.fromisoformat(preset_a_rec["created_at"].replace("Z", "+00:00")).timestamp()
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_setting_value", _fake_read_preset_a)
-        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_preset_false = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -3939,6 +3961,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
 
         # 6. Anti-regression: ordinary non-default confirmation without target value (value: None)
         #    MUST preserve recent_ledger_match for both ui.language="ja" and non-default persona_preset!
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "set"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_preset_plain = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -3989,7 +4015,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         new_value=None,
     )
     ui_tool_ts2 = datetime.fromisoformat(ui_tool_rec2["created_at"].replace("Z", "+00:00")).timestamp()
-    _mock_extractor_llm(monkeypatch, {"action": "get", "key": "ui.language", "value": None})
+    _mock_extractor_llm(
+        monkeypatch,
+        {"action": "get", "key": "ui.language", "value": None, "operation_kind": "undo"},
+    )
     env.mgr.proactive_callbacks.clear()
     out_nested_zh = await ss_turn_check.handle_self_settings_turn_check(
         lanlan_name="Lan",
@@ -4019,7 +4048,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     preset_reset_ts2 = datetime.fromisoformat(preset_reset_rec2["created_at"].replace("Z", "+00:00")).timestamp()
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_setting_value", _fake_read_preset_none)
-        _mock_extractor_llm(patch, {"action": "get", "key": "character.persona_preset", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_restore_en_ok = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -4038,6 +4070,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
         assert out_restore_en_ok.reason == "recent_ledger_match"
         assert env.mgr.proactive_callbacks == []
 
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.persona_preset", "value": None, "operation_kind": "undo"},
+        )
         out_nested_en = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
             verdict="claimed_done",
@@ -4072,7 +4108,10 @@ async def test_r10_1_claimed_done_restore_default_vs_undo_and_explicit_reset(env
     voice_tool_ts = datetime.fromisoformat(voice_tool_rec["created_at"].replace("Z", "+00:00")).timestamp()
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_setting_value", _fake_read_voice)
-        _mock_extractor_llm(patch, {"action": "get", "key": "character.voice_id", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "character.voice_id", "value": None, "operation_kind": "restore_default"},
+        )
         out_voice_def = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
             verdict="claimed_done",
@@ -5497,7 +5536,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     rb_ts = datetime.fromisoformat(rb_change["created_at"].replace("Z", "+00:00")).timestamp()
     _mock_extractor_llm(
         monkeypatch,
-        {"action": "get", "key": "proactive.mode", "value": None},
+        {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "undo"},
     )
     env.mgr.proactive_callbacks.clear()
     out_3_match = await ss_turn_check.handle_self_settings_turn_check(
@@ -5554,7 +5593,7 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     ui_ja_ts = datetime.fromisoformat(ui_ja_rec["created_at"].replace("Z", "+00:00")).timestamp()
     _mock_extractor_llm(
         monkeypatch,
-        {"action": "get", "key": "ui.language", "value": "ja"},
+        {"action": "get", "key": "ui.language", "value": "ja", "operation_kind": "restore_default"},
     )
     env.mgr.proactive_callbacks.clear()
     out_4_restore_mis = await ss_turn_check.handle_self_settings_turn_check(
@@ -5723,7 +5762,10 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
         patch.setattr(service, "read_current_setting_value", _fail_read_val)
-        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_partial = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -5756,7 +5798,10 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
         patch.setattr(service, "read_current_setting_value", _fail_read_val)
-        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_full = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
@@ -5789,7 +5834,10 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(service, "read_current_proactive_mode_snapshot", _fail_proactive_snap)
         patch.setattr(service, "read_current_setting_value", _fail_read_val)
-        _mock_extractor_llm(patch, {"action": "get", "key": "proactive.mode", "value": None})
+        _mock_extractor_llm(
+            patch,
+            {"action": "get", "key": "proactive.mode", "value": None, "operation_kind": "restore_default"},
+        )
         env.mgr.proactive_callbacks.clear()
         out_str = await ss_turn_check.handle_self_settings_turn_check(
             lanlan_name="Lan",
