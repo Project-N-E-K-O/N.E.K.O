@@ -734,7 +734,10 @@
         function renderProminentNotice(notice, onDismiss) {
             injectPnAnimations();
 
-            var displayText = notice.message || notice.message_en || '';
+            var fallbackText = notice.message || notice.message_en || '';
+            var displayText = notice.code
+                ? translateText(notice.code, fallbackText)
+                : fallbackText;
 
             // 通知主进程：取消鼠标穿透（需要点击确认按钮）
             prominentNoticeInteractive = true;

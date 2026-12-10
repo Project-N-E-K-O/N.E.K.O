@@ -760,7 +760,18 @@ async function loadHostedTsx() {
       const context = split.context
       enterLoadPhase('render', loadId)
       document = (module as Awaited<ReturnType<typeof loadTsxRenderer>>).buildHostedTsxDocument({
-        source: response.source, dependencies: response.dependencies, pluginId, surface, context, locale: requestLocale,
+        source: response.source,
+        dependencies: response.dependencies,
+        pluginId,
+        surface,
+        context,
+        locale: requestLocale,
+        errorLabels: {
+          renderFailed: t('plugins.hostedUi.renderFailed'),
+          rerender: t('plugins.hostedUi.rerender'),
+          copyError: t('plugins.hostedUi.copyError'),
+          openLogs: t('plugins.hostedUi.openLogs'),
+        },
       })
     }
     if (!isCurrent()) return

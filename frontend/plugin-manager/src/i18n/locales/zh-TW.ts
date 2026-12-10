@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: '目標位址不安全，已攔截'
     },
     hostedUi: {
-      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。'
-    }
+      pluginNotRunning: '外掛未執行。請先啟動該外掛，再執行這個操作。',
+      renderFailed: '外掛介面算繪失敗',
+      rerender: '重新算繪',
+      copyError: '複製錯誤',
+      openLogs: '檢視日誌'
+    },
+    argsJson: '參數 (JSON)',
+    invalidJsonArgs: '參數不是有效的 JSON 格式',
+    loadFailed: '載入外掛失敗'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: '記憶體占比',
     pendingRequests: '待處理請求',
     totalExecutions: '總執行次數',
-    noData: '暫無資料'
+    noData: '暫無資料',
+    memoryMb: '記憶體使用 (MB)',
+    updatedAt: '更新時間'
   },
   logs: {
     title: '日誌',

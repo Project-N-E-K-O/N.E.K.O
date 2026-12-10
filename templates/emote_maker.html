@@ -82,12 +82,12 @@
 
             <div class="resize-handle resize-handle-col" id="resize-left" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-aria="emoteMaker.resizeLibraryAria" aria-label="调整素材库宽度"></div>
 
-            <section class="workspace-panel panel-surface" aria-label="预览">
+            <section class="workspace-panel panel-surface" data-i18n-aria="emoteMaker.previewTitle" aria-label="预览">
                 <div class="workspace-heading">
                     <div>
                         <span class="eyebrow" data-i18n="emoteMaker.previewTitle">表情包制作</span>
                     </div>
-                    <div class="workspace-tools" aria-label="画布工具">
+                    <div class="workspace-tools" data-i18n-aria="emoteMaker.canvasToolsAria" aria-label="画布工具">
                         <button id="undo-btn" class="tool-button" type="button" data-i18n="emoteMaker.undo">撤销</button>
                         <button id="redo-btn" class="tool-button" type="button" data-i18n="emoteMaker.redo">重做</button>
                         <button id="fit-btn" class="tool-button" type="button" data-i18n="emoteMaker.fitWindow">适应窗口</button>
@@ -98,8 +98,8 @@
                 <div class="canvas-stage">
                     <div class="canvas-frame" id="canvas-frame">
                         <canvas id="wardrobe-artwork-behind" width="1024" height="1024" aria-hidden="true" hidden></canvas>
-                        <canvas id="emote-canvas" width="1024" height="1024" aria-label="表情包预览"></canvas>
-                        <canvas id="emote-spine-canvas" width="1024" height="1024" aria-label="动画表情包预览" hidden></canvas>
+                        <canvas id="emote-canvas" width="1024" height="1024" data-i18n-aria="emoteMaker.previewCanvasAria" aria-label="表情包预览"></canvas>
+                        <canvas id="emote-spine-canvas" width="1024" height="1024" data-i18n-aria="emoteMaker.animatedPreviewCanvasAria" aria-label="动画表情包预览" hidden></canvas>
                         <div id="wardrobe-placements" hidden>
                             <canvas id="wardrobe-artwork" width="1024" height="1024" aria-hidden="true" hidden></canvas>
                             <div id="wardrobe-transform" class="wardrobe-transform" hidden>
@@ -118,9 +118,9 @@
                         <button id="canvas-import-btn" class="canvas-import-button" type="button" data-i18n="emoteMaker.selectTemplateArchive">导入 Spine ZIP</button>
                     </div>
                     <div class="canvas-zoom">
-                        <button id="zoom-out-btn" type="button" aria-label="缩小">−</button>
+                        <button id="zoom-out-btn" type="button" data-i18n-aria="emoteMaker.zoomOut" aria-label="缩小">−</button>
                         <output id="zoom-value">100%</output>
-                        <button id="zoom-in-btn" type="button" aria-label="放大">+</button>
+                        <button id="zoom-in-btn" type="button" data-i18n-aria="emoteMaker.zoomIn" aria-label="放大">+</button>
                     </div>
                     <div id="wardrobe-sprite-menu" hidden>
                         <label><span data-i18n="emoteMaker.wardrobeSpriteBinding">跟随骨骼</span>
@@ -251,7 +251,7 @@
                                 </div>
                                 <div class="group-action-row">
                                     <button id="new-group-btn" class="group-create-btn" type="button" data-i18n="emoteMaker.newGroupFromCurrent">按当前配置创建组</button>
-                                    <button id="new-group-help" class="group-help" type="button" aria-label="按当前配置创建组是什么意思">?</button>
+                                    <button id="new-group-help" class="group-help" type="button" data-i18n-aria="emoteMaker.newGroupHelpAria" aria-label="按当前配置创建组是什么意思">?</button>
                                 </div>
                                 <p class="panel-note" data-i18n="emoteMaker.groupContextHint">右键中间的动作列表，就能加入当前组。</p>
                             </div>
