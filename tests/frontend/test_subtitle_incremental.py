@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -2738,6 +2739,18 @@ def test_web_subtitle_write_text_uses_danmaku_renderer_when_mode_enabled(
     assert result["items"] == ["第一段，第二段，", "第三段。第四段！", "第五段？"]
 
 
+def _extract_gradient_alphas(bg_image: str) -> list[float]:
+    alphas: list[float] = []
+    for match in re.finditer(r"color\(\s*srgb\s+([^)]+)\)|rgba?\(([^)]+)\)", bg_image):
+        if match.group(1) is not None:
+            parts = match.group(1).split("/")
+            alphas.append(float(parts[1].strip()) if len(parts) == 2 else 1.0)
+        else:
+            parts = [p for p in re.split(r"[\s,/]+", match.group(2).strip()) if p]
+            alphas.append(float(parts[3]) if len(parts) >= 4 else 1.0)
+    return alphas
+
+
 @pytest.mark.frontend
 def test_subtitle_background_opacity_tracks_dark_theme(
     mock_page: Page,
@@ -2826,7 +2839,10 @@ def test_subtitle_background_opacity_tracks_dark_theme(
     assert result["dark"]["softMidAlpha"] == "0.8"
     assert result["dark"]["softEdgeAlpha"] == "0.8"
     assert result["dark"]["opacityDataset"] == "80"
-    assert "0.8)" in result["dark"]["backgroundColor"]
+    assert result["dark"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["dark"]["backgroundImage"].startswith("linear-gradient(")
+    dark_alphas = _extract_gradient_alphas(result["dark"]["backgroundImage"])
+    assert len(dark_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in dark_alphas), result["dark"]
     assert result["dark"]["boxShadow"] == "none"
     assert result["dark"]["borderRadius"] == "22px"
     assert result["dark"]["color"] == "rgb(238, 234, 250)"
@@ -2834,12 +2850,16 @@ def test_subtitle_background_opacity_tracks_dark_theme(
     assert result["dark"]["textShadow"] != "none"
     assert result["dark"]["textStroke"] != "rgba(0, 0, 0, 0)"
     assert result["light"]["inlineBackground"] == ""
-    assert "0.8)" in result["light"]["backgroundColor"]
-    assert result["light"]["backgroundColor"] != result["dark"]["backgroundColor"]
+    assert result["light"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["light"]["backgroundImage"].startswith("linear-gradient(")
+    light_alphas = _extract_gradient_alphas(result["light"]["backgroundImage"])
+    assert len(light_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in light_alphas), result["light"]
+    assert result["light"]["backgroundImage"] != result["dark"]["backgroundImage"]
     assert result["light"]["color"] == "rgb(34, 55, 81)"
     assert result["light"]["textColor"] == "rgb(34, 55, 81)"
     assert result["light"]["textStroke"] != "rgba(0, 0, 0, 0)"
-    assert result["darkAfterAttributeChange"]["backgroundColor"] == result["dark"]["backgroundColor"]
+    assert result["darkAfterAttributeChange"]["backgroundColor"] == "rgba(0, 0, 0, 0)"
+    assert result["darkAfterAttributeChange"]["backgroundImage"] == result["dark"]["backgroundImage"]
     assert [
         {
             "value": row["value"],
@@ -2856,9 +2876,16 @@ def test_subtitle_background_opacity_tracks_dark_theme(
         {"value": 50, "cssAlpha": "0.5", "softAlpha": "0.5", "softMidAlpha": "0.5", "softEdgeAlpha": "0.5", "opacityDataset": "50", "boxShadow": "none"},
         {"value": 100, "cssAlpha": "1", "softAlpha": "1", "softMidAlpha": "1", "softEdgeAlpha": "1", "opacityDataset": "100", "boxShadow": "none"},
     ]
-    assert result["opacityBounds"][0]["backgroundColor"].endswith("0)")
-    assert "0.5)" in result["opacityBounds"][1]["backgroundColor"]
-    assert result["opacityBounds"][2]["backgroundColor"] != result["opacityBounds"][1]["backgroundColor"]
+    for row in result["opacityBounds"]:
+        assert row["backgroundColor"] == "rgba(0, 0, 0, 0)"
+        assert row["backgroundImage"].startswith("linear-gradient(")
+    zero_alphas = _extract_gradient_alphas(result["opacityBounds"][0]["backgroundImage"])
+    half_alphas = _extract_gradient_alphas(result["opacityBounds"][1]["backgroundImage"])
+    full_alphas = _extract_gradient_alphas(result["opacityBounds"][2]["backgroundImage"])
+    assert len(zero_alphas) >= 2 and all(abs(alpha - 0.0) < 0.01 for alpha in zero_alphas), result["opacityBounds"][0]
+    assert len(half_alphas) >= 2 and all(abs(alpha - 0.5) < 0.01 for alpha in half_alphas), result["opacityBounds"][1]
+    assert len(full_alphas) >= 2 and all(abs(alpha - 1.0) < 0.01 for alpha in full_alphas), result["opacityBounds"][2]
+    assert result["opacityBounds"][2]["backgroundImage"] != result["opacityBounds"][1]["backgroundImage"]
 
 
 @pytest.mark.frontend
@@ -2917,7 +2944,10 @@ def test_standalone_subtitle_background_uses_stored_dark_theme_on_open(
 
     assert result["theme"] == "dark"
     assert result["inlineBackground"] == ""
-    assert "0.8)" in result["background"]
+    assert result["background"] == "rgba(0, 0, 0, 0)"
+    assert result["backgroundImage"].startswith("linear-gradient(")
+    stored_alphas = _extract_gradient_alphas(result["backgroundImage"])
+    assert len(stored_alphas) >= 2 and all(abs(alpha - 0.8) < 0.01 for alpha in stored_alphas), result
     assert result["boxShadow"] == "none"
     assert result["borderRadius"] == "22px"
     assert result["htmlBackground"] == "rgba(0, 0, 0, 0)"
