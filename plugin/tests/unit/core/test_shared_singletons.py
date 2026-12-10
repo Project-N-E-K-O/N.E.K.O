@@ -4323,8 +4323,14 @@ async def test_shared_runtime_coderabbit_round9_fixes(
     t_stubborn = mgr.spawn_recovery_task(_same_loop_stubborn(), name="same-loop-stubborn")
     t_prompt = mgr.spawn_recovery_task(_same_loop_prompt(), name="same-loop-prompt")
     await asyncio.wait_for(stubborn_started.wait(), timeout=2.0)
+    shutdown_task = asyncio.create_task(mgr.shutdown_all(timeout=0.05))
     try:
-        settled = await asyncio.wait_for(mgr.shutdown_all(timeout=0.05), timeout=3.0)
+        t0 = time.monotonic()
+        done_sd, _pending_sd = await asyncio.wait({shutdown_task}, timeout=0.6)
+        elapsed_sd = time.monotonic() - t0
+        assert shutdown_task in done_sd, "shutdown_all(timeout=0.05) did not settle within 0.6s"
+        assert elapsed_sd < 0.6, f"expected 0.05s budget (not bumped to 1.0s), took {elapsed_sd:.3f}s"
+        settled = shutdown_task.result()
         assert settled is False
         assert prompt_done.is_set()
         assert t_prompt.done()
@@ -4333,6 +4339,9 @@ async def test_shared_runtime_coderabbit_round9_fixes(
         assert t_stubborn in mgr._recovery_tasks
     finally:
         stubborn_release.set()
+        if not shutdown_task.done():
+            shutdown_task.cancel()
+            await asyncio.gather(shutdown_task, return_exceptions=True)
         await asyncio.wait_for(t_stubborn, timeout=2.0)
         assert await asyncio.wait_for(mgr.shutdown_all(timeout=1.0), timeout=3.0) is True
 
@@ -4631,3 +4640,286 @@ async def test_shared_runtime_coderabbit_round9_fixes(
         assert srv_lc_mod.plugin_router.stop.await_count == 2
     finally:
         srv_lc_ops_mod._operations_shutting_down = prev_ops_shutting_down
+
+
+@pytest.mark.asyncio
+async def test_shared_runtime_coderabbit_round10_fixes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify CodeRabbit Review 6284086295 fixes:
+    1) locked target_mode='auto' override clears a prior user_override_shared plan at admission;
+    2) FREEZE -> UNLOAD_PLUGIN control replies both bypass a saturated tenant default executor;
+    3) FREEZE reply failure rolls back checkpoint via control_reply_executor (not default executor),
+       and exits (returns False) instead of resuming if clear() returns Err;
+    4) reload_plugin(..., expected_host_instance_id=...) skips when host was already replaced
+       (even within the same shared pool) while reloading when the faulting host is still active.
+    """
+    import concurrent.futures
+    import queue
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.core.shared_host import (
+        PoolUnavailableError,
+        SharedHostManager,
+        SharedPluginHost,
+        SharedWorkerPool,
+    )
+    from plugin.core.shared_worker import _SharedPluginTenant, _SharedWorkerRuntime
+    from plugin.core.state import state
+    from plugin.core.system_audit import MultiPluginSystemAuditor
+    from plugin.core.tenant_kernel import TenantCommandKernel
+    from plugin.core.zmq_transport import CH_CMD
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    # 1. Locked target_mode='auto' rejects stale user_override_shared plan with assignment_override_cleared.
+    store = TenantPolicyStore(path=tmp_path / "r10_state.json")
+    store.create_pool(pool_id="r10_custom", max_plugins=4)
+    store.set_assignment("auto_locked_plug", target_mode="auto", lock_assignment=True)
+    mgr = SharedHostManager(policy_store=store)
+    pool = SharedWorkerPool("r10_custom", manager=mgr, policy_store=store)
+    mgr._pools["r10_custom"] = pool
+    cfg = tmp_path / "auto_locked_plug" / "plugin.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('[plugin]\nid = "auto_locked_plug"\nversion = "1.0.0"\nentry = "main:Demo"\n', encoding="utf-8")
+    host_auto = SharedPluginHost(
+        "auto_locked_plug",
+        "main:Demo",
+        cfg,
+        pool_id="r10_custom",
+        pool_manager=mgr,
+        plugin_version="1.0.0",
+        planned_reason_code="user_override_shared",
+    )
+    try:
+        with pytest.raises(PoolUnavailableError) as exc_auto:
+            await pool.load_tenant(host_auto, {"plugin_id": "auto_locked_plug"}, timeout=2.0)
+        assert exc_auto.value.unavailable_reason == "assignment_override_cleared"
+    finally:
+        host_auto.transport.close()
+
+    # 2. Full FREEZE -> UNLOAD_PLUGIN control reply path completes promptly under saturated default executor.
+    loop = asyncio.get_running_loop()
+    prev_default_exec = getattr(loop, "_default_executor", None)
+    tiny_default = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    hog_started = threading.Event()
+    hog_release = threading.Event()
+
+    def _hog_default() -> None:
+        hog_started.set()
+        hog_release.wait(timeout=5.0)
+
+    loop.set_default_executor(tiny_default)
+    hog_fut = loop.run_in_executor(None, _hog_default)
+    assert hog_started.wait(timeout=2.0)
+
+    multi = MultiPluginSystemAuditor(project_root=tmp_path)
+    ctrl_replies: list[dict] = []
+    ctrl_sender = MagicMock()
+    ctrl_sender.put.side_effect = lambda payload, timeout=10.0: ctrl_replies.append(payload)
+    ctrl_transport = MagicMock()
+    ctrl_transport.channel_sender.return_value = ctrl_sender
+    runtime = _SharedWorkerRuntime(
+        pool_id="r10_sat_pool",
+        control_transport=ctrl_transport,
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    tenant_replies: list[dict] = []
+    tenant_res_sender = MagicMock()
+    tenant_res_sender.put.side_effect = lambda payload, timeout=10.0: tenant_replies.append(payload)
+    tenant_ctx = MagicMock()
+    tenant_ctx._handler_scope.return_value = MagicMock(__enter__=lambda s: None, __exit__=lambda s, *a: None)
+    tenant = _SharedPluginTenant(
+        plugin_id="frz_unload_plug",
+        service_name="Plugin_frz_unload_plug",
+        entry_point="main:Demo",
+        config_path=cfg,
+        logger=MagicMock(),
+        ctx=tenant_ctx,
+        instance=MagicMock(),
+        child_transport=MagicMock(),
+        res_sender=tenant_res_sender,
+        status_sender=MagicMock(),
+        message_sender=MagicMock(),
+        comm_sender=MagicMock(),
+        entry_map={},
+        entry_meta_map={},
+        events_by_type={},
+        ui_context_map={},
+        freezable_keys=[],
+        persist_mode="off",
+        executor=MagicMock(),
+        load_gen=1,
+    )
+    runtime.tenants["frz_unload_plug"] = tenant
+    try:
+        kernel = runtime._build_tenant_command_kernel(tenant)
+        keep_running = await asyncio.wait_for(
+            kernel.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-sat-1"}),
+            timeout=1.5,
+        )
+        assert keep_running is False
+        assert len(tenant_replies) == 1 and tenant_replies[0]["success"] is True
+
+        await asyncio.wait_for(
+            runtime._dispatch_control_command(
+                {
+                    "type": "UNLOAD_PLUGIN",
+                    "req_id": "unload-sat-1",
+                    "plugin_id": "frz_unload_plug",
+                    "timeout": 1.0,
+                }
+            ),
+            timeout=1.5,
+        )
+        assert len(ctrl_replies) == 1
+        assert ctrl_replies[0]["req_id"] == "unload-sat-1"
+        assert ctrl_replies[0]["success"] is True
+        assert ctrl_replies[0]["data"]["unloaded"] is True
+
+        # 3a. FREEZE reply queue.Full rolls back via _clear_state on control_reply_executor
+        #     WITHOUT touching saturated default executor, keeping loop alive.
+        sync_cleared = {"n": 0}
+
+        class _SdkLikePersistence:
+            def _clear_state(self) -> bool:
+                sync_cleared["n"] += 1
+                return True
+
+            async def clear(self):
+                raise AssertionError("should use _clear_state on control_reply_executor")
+
+        inst_rb = SimpleNamespace(_state_persistence=_SdkLikePersistence())
+        ctx_rb = SimpleNamespace(_image_uploads_blocked=False)
+        full_sender = MagicMock()
+        full_sender.put.side_effect = queue.Full("backpressure")
+        kernel_rb = TenantCommandKernel(
+            plugin_id="rb_ok_plug",
+            ctx=ctx_rb,
+            instance=inst_rb,
+            logger=MagicMock(),
+            res_sender=full_sender,
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=["x"],
+            persist_mode="auto",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _i: (),
+            ui_context_budget_fn=lambda _t: 1.0,
+            await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+            resolve_cancel_run_id_fn=lambda _m: None,
+            resolve_trigger_task_key_fn=lambda _m: "k",
+            persist_state_fn=AsyncMock(return_value=None),
+            run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+            handle_config_update_fn=lambda _m: asyncio.sleep(0),
+            send_response_via_thread=True,
+            control_reply_executor=runtime._get_control_reply_executor(),
+        )
+        keep_rb = await asyncio.wait_for(
+            kernel_rb.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-rb-ok"}),
+            timeout=1.5,
+        )
+        assert keep_rb is True
+        assert sync_cleared["n"] == 1
+        assert ctx_rb._image_uploads_blocked is False
+
+        # 3b. When clear() returns Err (is_ok() == False), kernel exits (returns False)
+        #     instead of resuming with an undeleted checkpoint on disk.
+        class _ErrClearPersistence:
+            async def clear(self):
+                return SimpleNamespace(is_ok=lambda: False, error="EACCES")
+
+        inst_err = SimpleNamespace(_state_persistence=_ErrClearPersistence())
+        ctx_err = SimpleNamespace(_image_uploads_blocked=False)
+        kernel_err = TenantCommandKernel(
+            plugin_id="rb_err_plug",
+            ctx=ctx_err,
+            instance=inst_err,
+            logger=MagicMock(),
+            res_sender=full_sender,
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=["x"],
+            persist_mode="off",
+            executor=MagicMock(),
+            run_tasks={},
+            iter_methods=lambda _i: (),
+            ui_context_budget_fn=lambda _t: 1.0,
+            await_within_budget_fn=lambda _a, _b: asyncio.sleep(0, result=(True, None)),
+            resolve_cancel_run_id_fn=lambda _m: None,
+            resolve_trigger_task_key_fn=lambda _m: "k",
+            persist_state_fn=AsyncMock(return_value=None),
+            run_with_downlink_fn=lambda _a, _h: asyncio.sleep(0),
+            handle_config_update_fn=lambda _m: asyncio.sleep(0),
+            send_response_via_thread=False,
+        )
+        keep_err = await asyncio.wait_for(
+            kernel_err.dispatch_message(CH_CMD, {"type": "FREEZE", "req_id": "frz-rb-err"}),
+            timeout=1.5,
+        )
+        assert keep_err is False
+    finally:
+        hog_release.set()
+        await hog_fut
+        loop._default_executor = prev_default_exec  # type: ignore[attr-defined]
+        tiny_default.shutdown(wait=True)
+        if runtime._control_reply_executor is not None:
+            runtime._control_reply_executor.shutdown(wait=False, cancel_futures=True)
+        multi.close()
+
+    # 4. reload_plugin(..., expected_host_instance_id=...) skips replaced host in same pool,
+    #    and reloads when faulting host instance is still current.
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op_r10.lock"))
+    monkeypatch.setattr(
+        "plugin.server.application.plugin_project_commands.require_plugin_project_available",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._preflight_project_source",
+        AsyncMock(return_value=None),
+    )
+    lc = PluginLifecycleService()
+    stop_mock = AsyncMock(return_value={"success": True})
+    start_mock = AsyncMock(return_value={"success": True, "skipped": False})
+    monkeypatch.setattr(lc, "stop_plugin", stop_mock)
+    monkeypatch.setattr(lc, "start_plugin", start_mock)
+
+    old_host = MagicMock(isolation_mode="shared", pool_id="r10_custom", _host_instance_id="host-old-1")
+    new_host = MagicMock(isolation_mode="shared", pool_id="r10_custom", _host_instance_id="host-new-2")
+    with state.acquire_plugin_hosts_write_lock():
+        state.plugin_hosts["r10_recover_plug"] = new_host
+    try:
+        res_skip = await lc.reload_plugin(
+            "r10_recover_plug",
+            only_if_running=True,
+            expected_host_instance_id="host-old-1",
+        )
+        assert res_skip["skipped"] is True
+        assert res_skip["reason"] == "host_replaced"
+        assert stop_mock.await_count == 0
+        assert start_mock.await_count == 0
+
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["r10_recover_plug"] = old_host
+        res_run = await lc.reload_plugin(
+            "r10_recover_plug",
+            only_if_running=True,
+            expected_host_instance_id="host-old-1",
+        )
+        assert res_run.get("skipped") is not True
+        assert stop_mock.await_count == 1
+        assert start_mock.await_count == 1
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.pop("r10_recover_plug", None)

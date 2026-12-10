@@ -729,27 +729,58 @@ class TenantCommandKernel:
             if ret["success"] and sent:
                 return False
             if ret["success"] and not sent:
-                self.logger.error(
-                    "{} Freeze succeeded locally for plugin '{}' but reply delivery failed; "
-                    "keeping command loop active so host does not observe a silent exit",
-                    self._log_prefix,
-                    self.plugin_id,
-                )
+                rollback_ok = True
                 if persisted_state:
+                    rollback_ok = False
                     state_persistence = getattr(self.instance, "_state_persistence", None) or getattr(
                         self.instance, "_freeze_checkpoint", None
                     )
+                    sync_clear = getattr(state_persistence, "_clear_state", None)
                     clear_fn = getattr(state_persistence, "clear", None)
-                    if callable(clear_fn):
-                        try:
-                            clear_res = clear_fn()
-                            if inspect.isawaitable(clear_res):
-                                await clear_res
-                        except Exception:
-                            self.logger.warning(
-                                "{} Failed to roll back freeze checkpoint after reply delivery failure",
-                                self._log_prefix,
+                    try:
+                        if callable(sync_clear) and self._control_reply_executor is not None:
+                            loop = asyncio.get_running_loop()
+                            clear_res = await asyncio.wait_for(
+                                loop.run_in_executor(self._control_reply_executor, sync_clear),
+                                timeout=2.0,
                             )
+                        elif callable(sync_clear) and not self._send_control_response_via_thread:
+                            clear_res = sync_clear()
+                        elif callable(clear_fn):
+                            raw_clear = clear_fn()
+                            clear_res = (
+                                await asyncio.wait_for(raw_clear, timeout=2.0)
+                                if inspect.isawaitable(raw_clear)
+                                else raw_clear
+                            )
+                        else:
+                            clear_res = None
+                        is_ok = getattr(clear_res, "is_ok", None)
+                        if callable(is_ok):
+                            rollback_ok = bool(is_ok())
+                        elif callable(sync_clear) or callable(clear_fn):
+                            rollback_ok = True
+                    except Exception:
+                        self.logger.warning(
+                            "{} Failed to roll back freeze checkpoint after reply delivery failure",
+                            self._log_prefix,
+                        )
+                        rollback_ok = False
+                if not rollback_ok:
+                    self.logger.error(
+                        "{} Freeze succeeded locally for plugin '{}' and reply delivery failed, "
+                        "and freeze checkpoint rollback could not be confirmed; exiting command loop "
+                        "to avoid resuming with a stale on-disk checkpoint",
+                        self._log_prefix,
+                        self.plugin_id,
+                    )
+                    return False
+                self.logger.error(
+                    "{} Freeze succeeded locally for plugin '{}' but reply delivery failed; "
+                    "rolled back checkpoint and keeping command loop active so host does not observe a silent exit",
+                    self._log_prefix,
+                    self.plugin_id,
+                )
             self.ctx._image_uploads_blocked = False
             return True
 

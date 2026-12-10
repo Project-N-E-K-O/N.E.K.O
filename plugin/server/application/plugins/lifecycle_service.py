@@ -1796,7 +1796,12 @@ class PluginLifecycleService:
                 replanned_host: PluginHostContract | None = None
                 if (
                     isinstance(exc, PoolUnavailableError)
-                    and exc.unavailable_reason in {"assignment_pool_changed", "assignment_override_cleared"}
+                    and exc.unavailable_reason
+                    in {
+                        "assignment_pool_changed",
+                        "assignment_override_cleared",
+                        "pool_policy_deleted",
+                    }
                 ):
                     replanned_host = await asyncio.to_thread(
                         create_plugin_host,
@@ -2410,6 +2415,7 @@ class PluginLifecycleService:
         only_if_running: bool = False,
         skip_in_development: bool = False,
         only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
@@ -2426,12 +2432,17 @@ class PluginLifecycleService:
         ``only_if_in_pool`` serves shared-pool deletion: re-verifies under the
         plugin lifecycle lock that the running plugin is still hosted in the
         deleted pool, skipping reload if a concurrent migration already moved it.
+
+        ``expected_host_instance_id`` serves shared-host crash/recycle/demotion
+        recovery callbacks: skips reloading if the faulting host instance has
+        already been replaced before the recovery callback acquired the lock.
         """
         result = await self._reload_plugin_locked(
             plugin_id,
             only_if_running=only_if_running,
             skip_in_development=skip_in_development,
             only_if_in_pool=only_if_in_pool,
+            expected_host_instance_id=expected_host_instance_id,
         )
         sink = _RELOAD_SETTLED_OUTCOME.get()
         if sink is not None:
@@ -2445,6 +2456,7 @@ class PluginLifecycleService:
         only_if_running: bool = False,
         skip_in_development: bool = False,
         only_if_in_pool: str | None = None,
+        expected_host_instance_id: str | None = None,
     ) -> dict[str, object]:
         from plugin.server.application.plugin_project_commands import require_plugin_project_available
 
@@ -2466,6 +2478,23 @@ class PluginLifecycleService:
         await _preflight_project_source(plugin_id)
 
         is_running = await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
+        if expected_host_instance_id is not None and is_running:
+            def _host_matches_instance_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return False
+                return getattr(cur_host, "_host_instance_id", None) == expected_host_instance_id
+
+            if not await asyncio.to_thread(_host_matches_instance_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "host_replaced",
+                    "message": "Plugin host was already replaced before recovery ran",
+                }
         if only_if_in_pool is not None and is_running:
             def _host_in_pool_sync() -> bool:
                 with state.acquire_plugin_hosts_read_lock():

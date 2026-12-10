@@ -994,7 +994,12 @@ class ServerLifecycleService:
         """Connect shared-worker watchdog demotion & crash recovery to PluginLifecycleService."""
         from plugin.core.shared_host import get_shared_host_manager
 
-        async def _migrate_plugin(plugin_id: str, reason: str) -> None:
+        async def _migrate_plugin(
+            plugin_id: str,
+            reason: str,
+            *,
+            host_instance_id: str | None = None,
+        ) -> None:
             from plugin.server.application.plugins import lifecycle_service as _lifecycle_mod
 
             if getattr(_lifecycle_mod, "_operations_shutting_down", False):
@@ -1008,6 +1013,7 @@ class ServerLifecycleService:
                 await self._plugin_lifecycle_service.reload_plugin(
                     plugin_id,
                     only_if_running=True,
+                    expected_host_instance_id=host_instance_id,
                 )
             except Exception as exc:
                 logger.warning(

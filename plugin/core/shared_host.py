@@ -14,6 +14,7 @@ import asyncio
 import collections
 import concurrent.futures
 import contextvars
+import inspect
 import multiprocessing
 import os
 import sys
@@ -65,7 +66,27 @@ _WORKER_START_TIMEOUT_SECONDS = 25.0
 _WORKER_CONTROL_TIMEOUT_SECONDS = 15.0
 _CRASH_RECENT_LOAD_WINDOW_SECONDS = 15.0
 
-MigrationHandler = Callable[[str, str], Awaitable[None]]
+MigrationHandler = Callable[..., Awaitable[None]]
+
+
+def _invoke_migration_handler(
+    handler: MigrationHandler,
+    plugin_id: str,
+    reason: str,
+    *,
+    host_instance_id: str | None = None,
+) -> Awaitable[None]:
+    """Invoke ``handler`` forwarding ``host_instance_id`` when supported by its signature."""
+    if host_instance_id is not None:
+        try:
+            params = inspect.signature(handler).parameters
+            if "host_instance_id" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                return handler(plugin_id, reason, host_instance_id=host_instance_id)
+        except (TypeError, ValueError):
+            pass
+    return handler(plugin_id, reason)
 
 
 class PoolCapacityFullError(PluginLifecycleError):
@@ -1597,6 +1618,11 @@ class SharedWorkerPool:
         migrate_now: bool,
     ) -> None:
         plugin_version, install_channel = self._resolve_tenant_identity(plugin_id)
+        with self._tenants_lock:
+            target_host = self._tenants.get(plugin_id)
+            target_host_instance_id = (
+                getattr(target_host, "_host_instance_id", None) if target_host is not None else None
+            )
 
         async def _persist_and_migrate() -> None:
             try:
@@ -1626,7 +1652,12 @@ class SharedWorkerPool:
                 if migrate_now:
                     handler = self._manager.get_migration_handler()
                     if handler is not None:
-                        await handler(plugin_id, reason_code)
+                        await _invoke_migration_handler(
+                            handler,
+                            plugin_id,
+                            reason_code,
+                            host_instance_id=target_host_instance_id,
+                        )
             except Exception:
                 self.logger.exception(
                     "Failed to record/migrate watchdog demotion for '{}' ({})",
@@ -1673,7 +1704,7 @@ class SharedWorkerPool:
                 )
                 await self._stop_worker_locked(timeout=2.0)
 
-            to_recover: list[tuple[str, str]] = []
+            to_recover: list[tuple[str, str, str]] = []
             if blamed_plugin_id and blamed_reason is not None:
                 plugin_version = blamed_version
                 install_channel = blamed_channel
@@ -1706,13 +1737,18 @@ class SharedWorkerPool:
                     if blamed_plugin_id and host.plugin_id == blamed_plugin_id and blamed_reason is not None
                     else reason
                 )
-                to_recover.append((host.plugin_id, host_reason))
+                to_recover.append((host.plugin_id, host_reason, host._host_instance_id))
 
             handler = self._manager.get_migration_handler()
             if handler is not None:
-                for pid, rec_reason in to_recover:
+                for pid, rec_reason, rec_host_id in to_recover:
                     self._manager.spawn_recovery_task(
-                        handler(pid, rec_reason),
+                        _invoke_migration_handler(
+                            handler,
+                            pid,
+                            rec_reason,
+                            host_instance_id=rec_host_id,
+                        ),
                         name=f"shared-recycle-recover:{self.pool_id}:{pid}",
                     )
         finally:
@@ -1744,7 +1780,7 @@ class SharedWorkerPool:
         sole_tenant = len(affected) == 1
         thresholds = await asyncio.to_thread(self._thresholds)
         crash_threshold = 1 if sole_tenant else int(thresholds["crash_suspect_threshold"])
-        to_recover: list[tuple[str, str]] = []
+        to_recover: list[tuple[str, str, str]] = []
 
         for host in affected:
             is_suspect = (
@@ -1792,13 +1828,18 @@ class SharedWorkerPool:
                             event_code="crash_suspect",
                             metrics_summary=evidence,
                         )
-            to_recover.append((host.plugin_id, reason))
+            to_recover.append((host.plugin_id, reason, host._host_instance_id))
 
         handler = self._manager.get_migration_handler()
         if handler is not None:
-            for plugin_id, reason in to_recover:
+            for plugin_id, reason, rec_host_id in to_recover:
                 self._manager.spawn_recovery_task(
-                    handler(plugin_id, reason),
+                    _invoke_migration_handler(
+                        handler,
+                        plugin_id,
+                        reason,
+                        host_instance_id=rec_host_id,
+                    ),
                     name=f"shared-crash-recover:{self.pool_id}:{plugin_id}",
                 )
 
@@ -1876,6 +1917,10 @@ class SharedWorkerPool:
                         return "assignment_changed_to_dedicated"
                     if override_mode == "shared" and override_pool and override_pool != self.pool_id:
                         return "assignment_pool_changed"
+                    if host._planned_reason_code == "user_override_shared" and (
+                        override_mode != "shared" or override_pool != self.pool_id
+                    ):
+                        return "assignment_override_cleared"
                 elif host._planned_reason_code == "user_override_shared":
                     return "assignment_override_cleared"
                 if active_demotion is not None:
@@ -2497,7 +2542,12 @@ class SharedWorkerPool:
                 if handler is not None:
                     for roommate in remaining_roommates:
                         self._manager.spawn_recovery_task(
-                            handler(roommate.plugin_id, "worker_recycle_recovery"),
+                            _invoke_migration_handler(
+                                handler,
+                                roommate.plugin_id,
+                                "worker_recycle_recovery",
+                                host_instance_id=roommate._host_instance_id,
+                            ),
                             name=f"shared-recycle-roommate:{self.pool_id}:{roommate.plugin_id}",
                         )
         unload_confirmed_by_reply = (
@@ -3028,12 +3078,13 @@ class SharedHostManager:
                     task_loop.call_soon_threadsafe(_cancel_and_hook)
                 except RuntimeError:
                     return
+                wait_budget = max(float(timeout), 0.0)
                 await asyncio.wait_for(
                     asyncio.wrap_future(done_fut, loop=running_loop),
-                    timeout=max(float(timeout), 1.0),
+                    timeout=wait_budget,
                 )
 
-            wait_budget = max(float(timeout), 1.0)
+            wait_budget = max(float(timeout), 0.0)
             foreign_wrappers: list[asyncio.Task[Any]] = [
                 asyncio.create_task(_cancel_and_await_foreign(task_loop, task))
                 for task_loop, task in foreign_loop_tasks

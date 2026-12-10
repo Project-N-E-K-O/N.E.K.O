@@ -1550,29 +1550,41 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             assert sorted(shutdown_called) == ["builtin_shared", "custom_drain_s"]
 
             # 2. Real lock contention on TenantPolicyStore._lock and HostStateStore._lock:
-            #    BOTH PUT /fault-reporting and PUT /settings (apply_now=False) must pass deadlines
-            #    derived from _OPERATION_WAIT_BUDGET_SECONDS (0.08s), return 409 under real
-            #    contention, and leave disk state unmodified!
+            #    Verify at deadline-creation time that _OPERATION_WAIT_BUDGET_SECONDS (0.08s)
+            #    produces the exact deadline passed to both real locks (immune to threadpool
+            #    scheduling delay), while retaining real 409 and disk-unchanged assertions!
+            from plugin.server.application.plugins import operation_lock as op_lock_mod
+            from plugin.server.application.runtime import scheduler_service as sched_mod
+
             monkeypatch.setattr(routes_mod, "_OPERATION_WAIT_BUDGET_SECONDS", 0.08)
 
-            policy_lock_budgets: list[float | None] = []
-            host_lock_budgets: list[float | None] = []
+            created_deadlines: list[tuple[float, float]] = []
+            orig_wait_deadline = op_lock_mod._wait_deadline
+
+            def _spy_wait_deadline() -> float | None:
+                now_ts = time.monotonic()
+                dl = orig_wait_deadline()
+                if dl is not None:
+                    created_deadlines.append((now_ts, dl))
+                return dl
+
+            monkeypatch.setattr(op_lock_mod, "_wait_deadline", _spy_wait_deadline)
+            monkeypatch.setattr(sched_mod, "_wait_deadline", _spy_wait_deadline)
+
+            policy_lock_deadlines: list[float | None] = []
+            host_lock_deadlines: list[float | None] = []
             orig_acquire_policy = store._acquire_policy_lock
             orig_acquire_rlock = store.host_state_store._acquire_rlock
 
             @contextlib.contextmanager
             def _spy_acquire_policy(deadline: float | None):
-                policy_lock_budgets.append(
-                    None if deadline is None else (deadline - time.monotonic())
-                )
+                policy_lock_deadlines.append(deadline)
                 with orig_acquire_policy(deadline):
                     yield
 
             @contextlib.contextmanager
             def _spy_acquire_rlock(lock, *, deadline, timeout_error_factory):
-                host_lock_budgets.append(
-                    None if deadline is None else (deadline - time.monotonic())
-                )
+                host_lock_deadlines.append(deadline)
                 with orig_acquire_rlock(
                     lock,
                     deadline=deadline,
@@ -1582,6 +1594,18 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
 
             monkeypatch.setattr(store, "_acquire_policy_lock", _spy_acquire_policy)
             monkeypatch.setattr(store.host_state_store, "_acquire_rlock", _spy_acquire_rlock)
+
+            def _assert_created_from_80ms_budget(observed: list[float | None], label: str) -> None:
+                assert created_deadlines, f"expected _wait_deadline() to be called for {label}"
+                for created_at, dl in created_deadlines:
+                    budget = dl - created_at
+                    assert 0.06 <= budget <= 0.12, (
+                        f"{label}: expected ~0.08s creation budget, got {budget:.4f}s"
+                    )
+                known_dls = {dl for _, dl in created_deadlines}
+                assert observed and all(dl in known_dls for dl in observed), (
+                    f"{label}: lock received {observed}, expected subset of {sorted(known_dls)}"
+                )
 
             def _hold_lock_in_thread(lock_obj: threading.RLock) -> tuple[threading.Event, threading.Thread]:
                 acquired = threading.Event()
@@ -1600,7 +1624,8 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             # 2a. Contend TenantPolicyStore._lock for PUT /fault-reporting & PUT /settings.
             rel_p, th_p = _hold_lock_in_thread(store._lock)
             try:
-                policy_lock_budgets.clear()
+                created_deadlines.clear()
+                policy_lock_deadlines.clear()
                 resp_busy_fault = await client.put(
                     "/plugin/runtime/fault-reporting",
                     json={"enabled": True},
@@ -1608,11 +1633,10 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_fault.status_code == 409
                 assert resp_busy_fault.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
-                assert policy_lock_budgets and all(
-                    b is not None and -0.05 <= b <= 0.12 for b in policy_lock_budgets
-                ), f"expected policy lock deadline from 0.08s budget, got {policy_lock_budgets}"
+                _assert_created_from_80ms_budget(policy_lock_deadlines, "fault-reporting/policy")
 
-                policy_lock_budgets.clear()
+                created_deadlines.clear()
+                policy_lock_deadlines.clear()
                 resp_busy_settings = await client.put(
                     "/plugin/runtime/settings",
                     json={"shared_host_enabled": True, "apply_now": False},
@@ -1620,9 +1644,7 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_settings.status_code == 409
                 assert resp_busy_settings.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
-                assert policy_lock_budgets and all(
-                    b is not None and -0.05 <= b <= 0.12 for b in policy_lock_budgets
-                ), f"expected policy lock deadline from 0.08s budget, got {policy_lock_budgets}"
+                _assert_created_from_80ms_budget(policy_lock_deadlines, "settings/policy")
             finally:
                 rel_p.set()
                 th_p.join(timeout=2.0)
@@ -1633,7 +1655,8 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
             # 2b. Contend HostStateStore._lock directly for PUT /fault-reporting & PUT /settings.
             rel_h, th_h = _hold_lock_in_thread(store.host_state_store._lock)
             try:
-                host_lock_budgets.clear()
+                created_deadlines.clear()
+                host_lock_deadlines.clear()
                 resp_busy_fault_hs = await client.put(
                     "/plugin/runtime/fault-reporting",
                     json={"enabled": True},
@@ -1641,11 +1664,10 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_fault_hs.status_code == 409
                 assert resp_busy_fault_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
-                assert host_lock_budgets and all(
-                    b is not None and -0.05 <= b <= 0.12 for b in host_lock_budgets
-                ), f"expected host_state lock deadline from 0.08s budget, got {host_lock_budgets}"
+                _assert_created_from_80ms_budget(host_lock_deadlines, "fault-reporting/host_state")
 
-                host_lock_budgets.clear()
+                created_deadlines.clear()
+                host_lock_deadlines.clear()
                 resp_busy_settings_hs = await client.put(
                     "/plugin/runtime/settings",
                     json={"shared_host_enabled": True, "apply_now": False},
@@ -1653,9 +1675,7 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
                 )
                 assert resp_busy_settings_hs.status_code == 409
                 assert resp_busy_settings_hs.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
-                assert host_lock_budgets and all(
-                    b is not None and -0.05 <= b <= 0.12 for b in host_lock_budgets
-                ), f"expected host_state lock deadline from 0.08s budget, got {host_lock_budgets}"
+                _assert_created_from_80ms_budget(host_lock_deadlines, "settings/host_state")
             finally:
                 rel_h.set()
                 th_h.join(timeout=2.0)
@@ -1885,6 +1905,17 @@ async def test_global_disable_retry_recovers_offline_plugin_and_reports_inconsis
         assert res_env_blocked["env_overridden"] is True
         assert res_env_blocked["superseded"] is False
         assert res_env_blocked["remaining_shared_plugins"] == ["env_stuck_plug"]
+        assert all(tid != main_tid for tid in sync_eff_calls)
+
+        # Round 10 (4875744124): /overview also computes shared_host_enabled from snap + env
+        # without ever calling sync effective_shared_host_enabled on the HTTP event-loop thread.
+        shared_mgr.get_runtime_telemetry_snapshot = MagicMock(return_value={})
+        shared_mgr.pool_member_counts = MagicMock(return_value={})
+        shared_mgr.get_tenant_profile = MagicMock(return_value=None)
+        sync_eff_calls.clear()
+        overview = await svc.get_overview(refresh_telemetry=False)
+        assert overview["shared_host_enabled"] is True
+        assert overview["policy_shared_host_enabled"] is False
         assert all(tid != main_tid for tid in sync_eff_calls)
     finally:
         lc_mod._hot_reload_failed.discard("retry_plug")

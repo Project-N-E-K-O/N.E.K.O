@@ -1220,3 +1220,44 @@ def test_runtime_policy_path_override_treats_explicit_default_exec_root_as_defau
     _, scope_custom = hss.resolve_host_state_location(state_root=state_root)
     assert loc_custom.exec_root_scope == expected_custom_scope
     assert scope_custom == expected_custom_scope
+
+    # 4. Broken SDK plugins dir (e.g. symlink loop raising RuntimeError from get_plugin_state_root)
+    #    must not block explicit NEKO_PLUGIN_HOST_STATE_PATH + PLUGIN_CONFIG_ROOT resolution.
+    import plugin.settings as plugin_settings_mod
+
+    monkeypatch.setattr(
+        plugin_settings_mod,
+        "get_plugin_state_root",
+        lambda: (_ for _ in ()).throw(RuntimeError("Symlink loop")),
+    )
+    explicit_state = tmp_path / "explicit_host_state.json"
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(explicit_state))
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(default_exec_root))
+    p_sym, s_sym = hss.resolve_host_state_location()
+    assert p_sym == explicit_state.resolve()
+    assert s_sym == DEFAULT_EXEC_ROOT_SCOPE
+
+    # 5. Dynamic storage_policy.json switch invalidates cached scope on HostStateStore even
+    #    when NEKO_PLUGIN_HOST_STATE_PATH is fixed and NEKO_STORAGE_SELECTED_ROOT is unset.
+    anchor_root = tmp_path / "anchor"
+    root_a = tmp_path / "data_a"
+    root_b = tmp_path / "data_b"
+    policy_file = anchor_root / "state" / "storage_policy.json"
+    policy_file.parent.mkdir(parents=True, exist_ok=True)
+    policy_file.write_text(json.dumps({"selected_root": str(root_a)}), encoding="utf-8")
+
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(anchor_root))
+    exec_a = root_a / ".neko-plugin-installations" / "plugins"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_a))
+
+    store_dyn = HostStateStore()
+    assert store_dyn.path == explicit_state.resolve()
+    assert store_dyn.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+
+    # Switch storage_policy.json to root_b (with distinct file length/mtime) -> exec_a is now custom!
+    policy_file.write_text(
+        json.dumps({"selected_root": str(root_b), "switched": True}),
+        encoding="utf-8",
+    )
+    assert store_dyn.exec_root_scope == compute_exec_root_scope(exec_a)

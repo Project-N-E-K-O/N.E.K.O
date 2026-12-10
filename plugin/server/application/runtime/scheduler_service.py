@@ -353,8 +353,9 @@ class RuntimeSchedulerService:
             return rows
 
         plugin_rows = await asyncio.to_thread(_evaluate_all_sync)
+        effective_enabled = await self._resolve_effective_shared_host_enabled(snap)
         return {
-            "shared_host_enabled": self.policy_store.effective_shared_host_enabled(),
+            "shared_host_enabled": effective_enabled,
             "policy_shared_host_enabled": snap.shared_host_enabled,
             "min_market_reputation_score": snap.min_market_reputation_score,
             "marketplace_fault_reporting_enabled": snap.marketplace_fault_reporting_enabled,

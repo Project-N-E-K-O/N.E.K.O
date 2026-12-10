@@ -147,21 +147,12 @@ def resolve_host_state_location(*, state_root: Path | None = None) -> tuple[Path
     5. ``<state_root.parent>/plugin_host_state.json`` (default).
     """
     default_exec_root: Path | None = None
-    if os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip():
-        if state_root is not None:
-            default_exec_root = (
-                Path(state_root).expanduser().resolve().parent
-                / ".neko-plugin-installations"
-                / "plugins"
-            )
-        else:
-            from plugin.settings import get_plugin_state_root
-
-            default_exec_root = (
-                get_plugin_state_root().parent.resolve()
-                / ".neko-plugin-installations"
-                / "plugins"
-            )
+    if state_root is not None and os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip():
+        default_exec_root = (
+            Path(state_root).expanduser().resolve().parent
+            / ".neko-plugin-installations"
+            / "plugins"
+        )
     env_override = resolve_env_host_state_override(default_exec_root=default_exec_root)
     if env_override is not None:
         return env_override
@@ -400,20 +391,24 @@ class HostStateStore:
         )
         policy_sig: tuple[int, int, int] | None = None
         settings_getter = None
-        if (
+        has_explicit_state_path = bool(env_key[0] or env_key[1] or env_key[2])
+        needs_dynamic_root = (
             self._path_override is None
             and self._state_root_override is None
-            and not env_key[0]
-            and not env_key[1]
-            and not env_key[2]
             and not env_key[4]
-        ):
-            settings_mod = sys.modules.get("plugin.settings")
-            settings_getter = (
-                getattr(settings_mod, "get_plugin_state_root", None)
-                if settings_mod is not None
-                else None
+            and (
+                not has_explicit_state_path
+                or (bool(env_key[3]) and self._exec_root_scope_override is None)
             )
+        )
+        if needs_dynamic_root:
+            if not has_explicit_state_path:
+                settings_mod = sys.modules.get("plugin.settings")
+                settings_getter = (
+                    getattr(settings_mod, "get_plugin_state_root", None)
+                    if settings_mod is not None
+                    else None
+                )
             policy_path = resolve_storage_policy_path()
             try:
                 st = os.stat(policy_path)

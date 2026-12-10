@@ -2295,7 +2295,11 @@ class _SharedWorkerRuntime:
             self.logger.exception("[SharedWorker] Control command '{}' failed", cmd_type)
             reply = {"req_id": req_id, "success": False, "data": None, "error": str(exc)}
         try:
-            await asyncio.to_thread(self.control_res_sender.put, reply, timeout=10.0)
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                self._get_control_reply_executor(),
+                lambda: self.control_res_sender.put(reply, timeout=10.0),
+            )
         except Exception:
             self.logger.exception("[SharedWorker] Failed to send control reply for req_id={}", req_id)
 
