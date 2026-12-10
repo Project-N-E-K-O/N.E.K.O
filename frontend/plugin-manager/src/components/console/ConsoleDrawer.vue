@@ -10,6 +10,7 @@
     :append-to-body="true"
     :destroy-on-close="destroyOnClose"
     :close-on-click-modal="closeOnClickModal"
+    :close-on-press-escape="closeOnPressEscape"
     :before-close="beforeClose"
     class="console-drawer"
     :class="drawerClass"
@@ -49,6 +50,8 @@ withDefaults(defineProps<{
   size?: string
   destroyOnClose?: boolean
   closeOnClickModal?: boolean
+  closeOnPressEscape?: boolean
+  /** Asked before a click outside or Esc closes it (the close button always closes). */
   beforeClose?: (done: () => void) => void
   drawerClass?: string
   testid?: string
@@ -56,6 +59,7 @@ withDefaults(defineProps<{
   size: 'min(520px, calc(100vw - 48px))',
   destroyOnClose: false,
   closeOnClickModal: true,
+  closeOnPressEscape: true,
   beforeClose: undefined,
   drawerClass: '',
   testid: undefined,

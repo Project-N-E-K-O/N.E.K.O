@@ -19,7 +19,18 @@ export interface SwitchablePlugin {
   name: string
   displayName?: string
   source?: string
+  status?: string
   autoStart?: boolean
+  /** Set to start with N.E.K.O, but the user's approval of that is still awaited (a new install). */
+  autostart_pending?: boolean
+}
+
+/**
+ * Whether the plugin is in use, as its switch shows it: running now, or set to start with N.E.K.O
+ * (stopped from its menu, or stopped by an error, it is still in use and comes back next time).
+ */
+export function inUse(plugin: SwitchablePlugin): boolean {
+  return plugin.status === 'running' || (plugin.autoStart === true && plugin.source !== 'project')
 }
 
 /** Plugins whose switch is under way, shared by every card: a second flip waits for the first. */
@@ -35,25 +46,35 @@ export function usePluginUseSwitch() {
 
   async function turnOn(plugin: SwitchablePlugin): Promise<boolean> {
     const name = nameOf(plugin)
-    let started: boolean
-    try {
-      started = await startGate.startWithReview(plugin.id)
-    } catch (error) {
-      console.warn('[plugin-switch] start failed', plugin.id, error)
-      ElMessage.error(w('installed.switchOnFailed', { name }))
-      return false
+    // Already running (started from its page): only the "start with N.E.K.O" half is left to do.
+    const starts = plugin.status !== 'running'
+    if (starts) {
+      let started: boolean
+      try {
+        started = await startGate.startWithReview(plugin.id)
+      } catch (error) {
+        console.warn('[plugin-switch] start failed', plugin.id, error)
+        ElMessage.error(w('installed.switchOnFailed', { name }))
+        return false
+      }
+      // Turned down in the review (permissions, dependencies): nothing was changed.
+      if (!started) return false
     }
-    // Turned down in the review (permissions, dependencies): nothing was changed.
-    if (!started) return false
     if (!keepsAutoStart(plugin)) {
       ElMessage.success(w('installed.switchedOnOnce', { name }))
       return true
     }
-    if (plugin.autoStart !== true) {
+    // A new install can be set to start with N.E.K.O and still wait for the user's approval of it:
+    // turning the switch on is that approval, so it is sent then too.
+    if (plugin.autoStart !== true || plugin.autostart_pending === true) {
       try {
         await pluginStore.setAutoStart(plugin.id, true)
       } catch (error) {
-        console.warn('[plugin-switch] auto-start on failed, stopping again', plugin.id, error)
+        console.warn('[plugin-switch] auto-start on failed', plugin.id, error)
+        if (!starts) {
+          ElMessage.error(w('installed.switchOnFailed', { name }))
+          return false
+        }
         try {
           await pluginStore.stop(plugin.id)
           ElMessage.error(w('installed.switchOnFailed', { name }))
@@ -70,18 +91,26 @@ export function usePluginUseSwitch() {
 
   async function turnOff(plugin: SwitchablePlugin): Promise<boolean> {
     const name = nameOf(plugin)
-    try {
-      await pluginStore.stop(plugin.id)
-    } catch (error) {
-      console.warn('[plugin-switch] stop failed', plugin.id, error)
-      ElMessage.error(w('installed.switchOffFailed', { name }))
-      return false
+    // Not running (stopped from its menu, or by an error): only "start with N.E.K.O" is left to undo.
+    const stops = plugin.status === 'running'
+    if (stops) {
+      try {
+        await pluginStore.stop(plugin.id)
+      } catch (error) {
+        console.warn('[plugin-switch] stop failed', plugin.id, error)
+        ElMessage.error(w('installed.switchOffFailed', { name }))
+        return false
+      }
     }
     if (keepsAutoStart(plugin) && plugin.autoStart === true) {
       try {
         await pluginStore.setAutoStart(plugin.id, false)
       } catch (error) {
-        console.warn('[plugin-switch] auto-start off failed, starting again', plugin.id, error)
+        console.warn('[plugin-switch] auto-start off failed', plugin.id, error)
+        if (!stops) {
+          ElMessage.error(w('installed.switchOffFailed', { name }))
+          return false
+        }
         try {
           await pluginStore.start(plugin.id)
           ElMessage.error(w('installed.switchOffFailed', { name }))

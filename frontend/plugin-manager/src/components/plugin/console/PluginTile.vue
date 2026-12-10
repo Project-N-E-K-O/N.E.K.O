@@ -27,9 +27,9 @@
       </router-link>
       <span class="plugin-tile__end">
         <el-switch
-          :model-value="running"
+          :model-value="used"
           :loading="switching"
-          :disabled="switching"
+          :disabled="switching || starting"
           :aria-label="w('installed.switchLabel', { name })"
           data-testid="plugin-tile-switch"
           @update:model-value="emit('toggle', !!$event)"
@@ -61,6 +61,7 @@ import type { ResolvedPluginListAction } from '@/composables/usePluginListContex
 import type { PluginWorkbenchItem } from '@/composables/usePluginWorkbench'
 import { isPartlyUnconfirmed } from '@/utils/pluginCapabilities'
 import { ERROR_STATUSES } from './installedView'
+import { inUse } from './usePluginUseSwitch'
 import { usePluginConsoleWords } from './words'
 
 const props = defineProps<{
@@ -95,13 +96,20 @@ const encodedId = computed(() => encodeURIComponent(props.plugin.id))
 const detailTo = computed(() => `/plugins/${encodedId.value}`)
 // The diagnosis page comes with the developer center; until then its log is the place to look.
 const diagnoseTo = computed(() => ({ path: `/plugins/${encodedId.value}`, query: { tab: 'logs' } }))
-const running = computed(() => props.plugin.status === 'running')
+// The switch shows whether it is in use (running, or set to start with N.E.K.O); while the host is
+// starting it, there is nothing to flip yet.
+const used = computed(() => inUse(props.plugin))
+const starting = computed(() => props.plugin.status === 'loading' || props.plugin.status === 'pending')
 
 const state = computed<{ kind: StateKind; text: string }>(() => {
   const status = props.plugin.status || 'stopped'
   if (ERROR_STATUSES.has(status)) return { kind: 'error', text: w('installed.state.stopped') }
   if (props.hasUpdate) return { kind: 'update', text: w('installed.filter.update') }
   if (status === 'running') return { kind: 'on', text: w('installed.state.running') }
+  // In use but not running now (stopped from its menu): it comes back with N.E.K.O, so not "off".
+  if (used.value && status !== 'loading' && status !== 'pending' && status !== 'dependencies_pending') {
+    return { kind: 'off', text: w('installed.state.stopped') }
+  }
   if (status === 'loading') return { kind: 'wait', text: w('installed.state.starting') }
   if (status === 'pending') return { kind: 'wait', text: w('installed.state.waiting') }
   if (status === 'dependencies_pending') return { kind: 'wait', text: w('installed.state.deps') }

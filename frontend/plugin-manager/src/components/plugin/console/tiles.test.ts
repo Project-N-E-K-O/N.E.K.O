@@ -28,7 +28,7 @@ async function mount(component: Component, props: Record<string, unknown>) {
     .map((name) => [name, (...args: unknown[]) => events.push([name, args])]))
   const app = createApp({ render: () => h(component, { ...props, ...listeners }) })
   app.component('RouterLink', defineComponent({ props: ['to'], setup: (p, { slots, attrs }) => () => h('a', { ...attrs, href: typeof p.to === 'string' ? p.to : `${p.to.path}?tab=${p.to.query.tab}` }, slots.default?.()) }))
-  app.component('ElSwitch', defineComponent({ props: { modelValue: Boolean }, emits: ['update:modelValue'], setup: (p, { attrs, emit }) => () => h('button', { ...attrs, 'aria-checked': String(p.modelValue), onClick: () => emit('update:modelValue', !p.modelValue) }) }))
+  app.component('ElSwitch', defineComponent({ props: { modelValue: Boolean, disabled: Boolean }, emits: ['update:modelValue'], setup: (p, { attrs, emit }) => () => h('button', { ...attrs, 'aria-checked': String(p.modelValue), disabled: p.disabled, onClick: () => emit('update:modelValue', !p.modelValue) }) }))
   app.component('ElButton', defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, slots.default?.()) }))
   app.component('ElDropdownMenu', defineComponent({ setup: (_, { slots, attrs }) => () => h('div', attrs, slots.default?.()) }))
   app.component('ElDropdown', defineComponent({ emits: ['command'], setup: (_, { slots, attrs, expose, emit }) => { expose({ handleOpen: opened, handleClose: () => {} }); provideCommand((cmd) => emit('command', cmd)); return () => h('div', attrs, [slots.default?.(), slots.dropdown?.()]) } }))
@@ -91,6 +91,28 @@ describe('an installed plugin’s card', () => {
     }
     const { root } = await mount(PluginTile, { plugin: installed(), actions: [], hasUpdate: true })
     expect(root.querySelector('[data-state]')?.getAttribute('data-state')).toBe('update')
+  })
+
+  it('shows a plugin set to start with N.E.K.O as in use even while it is stopped, and holds the switch while it starts', async () => {
+    let tile = await mount(PluginTile, { plugin: installed({ status: 'stopped', autoStart: true }), actions: [] })
+    expect(tile.root.querySelector('[data-testid="plugin-tile-switch"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(tile.root.querySelector('.state-dot')?.textContent).toBe('installed.state.stopped')
+    cleanup()
+    tile = await mount(PluginTile, { plugin: installed({ status: 'crashed', autoStart: true }), actions: [] })
+    expect(tile.root.querySelector('[data-testid="plugin-tile-switch"]')?.getAttribute('aria-checked')).toBe('true')
+    cleanup()
+    tile = await mount(PluginTile, { plugin: installed({ status: 'stopped' }), actions: [] })
+    expect(tile.root.querySelector('[data-testid="plugin-tile-switch"]')?.getAttribute('aria-checked')).toBe('false')
+    expect(tile.root.querySelector('.state-dot')?.textContent).toBe('installed.state.off')
+    cleanup()
+    for (const status of ['loading', 'pending']) {
+      tile = await mount(PluginTile, { plugin: installed({ status }), actions: [] })
+      expect(tile.root.querySelector('[data-testid="plugin-tile-switch"]')?.hasAttribute('disabled')).toBe(true)
+      cleanup()
+    }
+    // Missing dependencies: turning it on is how they get installed (the start review asks for them).
+    tile = await mount(PluginTile, { plugin: installed({ status: 'dependencies_pending' }), actions: [] })
+    expect(tile.root.querySelector('[data-testid="plugin-tile-switch"]')?.hasAttribute('disabled')).toBe(false)
   })
 
   it('marks an adapter with a small tag instead of a section of its own', async () => {

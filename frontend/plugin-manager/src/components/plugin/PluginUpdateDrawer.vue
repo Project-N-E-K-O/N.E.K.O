@@ -5,6 +5,8 @@
     :model-value="updates.popupOpen"
     :title="w('updates.title')"
     :close-label="w('updates.close')"
+    :close-on-click-modal="false"
+    :before-close="holdWhileWorking"
     @update:model-value="onModel"
   >
     <template #sub><span data-testid="plugin-update-sub">{{ subText }}</span></template>
@@ -229,6 +231,19 @@ const subText = computed(() => (
 
 function onModel(open: boolean): void {
   if (!open) updates.closePopup()
+}
+
+/**
+ * Closing the list stops "update all" before its next plugin and cancels an upgrade waiting for
+ * its preview to be confirmed (the old window was not modal: only its own close button did that).
+ * So a click beside the drawer never closes it, and Esc does only while nothing is under way;
+ * the close button always does, as before.
+ */
+function holdWhileWorking(done: () => void): void {
+  const working = updates.batchRunning
+    || !!installTask.upgradePreview
+    || (installTask.owner === 'float' && installTask.running)
+  if (!working) done()
 }
 
 // A failed or partial check must not read as "nothing to update" — the two

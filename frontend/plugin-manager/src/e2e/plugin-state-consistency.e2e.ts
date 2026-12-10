@@ -125,8 +125,11 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
     await expect(page.locator('.plugin-actions').getByRole('button', { name: 'Start', exact: true })).toBeVisible()
   }
   await page.locator('[data-yui-guide-id="plugin-detail-back"]').click()
+  // The stale report does not make the card say it runs. Its switch says "in use": the plugin is set
+  // to start with N.E.K.O (runtime_auto_start), so it is stopped now, not off.
   await expect(card.locator('.state-dot')).toHaveAttribute('data-state', 'off')
-  await expect(card.getByRole('switch')).not.toBeChecked()
+  await expect(card.locator('.state-dot')).toHaveText('Stopped')
+  await expect(card.getByRole('switch')).toBeChecked()
 })
 
 test('the market tab shows install again after the plugin was removed on the installed tab', async ({

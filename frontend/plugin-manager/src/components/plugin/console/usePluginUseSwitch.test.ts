@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent } from 'vue'
-import { usePluginUseSwitch } from './usePluginUseSwitch'
+import { inUse, usePluginUseSwitch } from './usePluginUseSwitch'
 
 /**
  * The card's switch means "use this plugin": two settings on the server (running now, starting
@@ -84,7 +84,7 @@ describe('the "use this plugin" switch', () => {
 
   it('off: stops it, then no longer starts it by itself', async () => {
     const { flip } = useSwitch()
-    await expect(flip(plugin({ autoStart: true }), false)).resolves.toBe(true)
+    await expect(flip(plugin({ autoStart: true, status: 'running' }), false)).resolves.toBe(true)
     expect(store.stop).toHaveBeenCalledWith('mail')
     expect(store.setAutoStart).toHaveBeenCalledWith('mail', false)
     expect(message.success).toHaveBeenCalledWith('installed.switchedOff')
@@ -93,7 +93,7 @@ describe('the "use this plugin" switch', () => {
   it('off: starts it again when its starting by itself could not be turned off', async () => {
     store.setAutoStart.mockRejectedValue(new Error('refused'))
     const { flip } = useSwitch()
-    await expect(flip(plugin({ autoStart: true }), false)).resolves.toBe(false)
+    await expect(flip(plugin({ autoStart: true, status: 'running' }), false)).resolves.toBe(false)
     expect(store.start).toHaveBeenCalledWith('mail')
     expect(message.error).toHaveBeenCalledWith('installed.switchOffFailed')
   })
@@ -101,7 +101,7 @@ describe('the "use this plugin" switch', () => {
   it('off: a stop that fails changes nothing else', async () => {
     store.stop.mockRejectedValue(new Error('busy'))
     const { flip } = useSwitch()
-    await expect(flip(plugin({ autoStart: true }), false)).resolves.toBe(false)
+    await expect(flip(plugin({ autoStart: true, status: 'running' }), false)).resolves.toBe(false)
     expect(store.setAutoStart).not.toHaveBeenCalled()
     expect(message.error).toHaveBeenCalledWith('installed.switchOffFailed')
   })
@@ -109,7 +109,7 @@ describe('the "use this plugin" switch', () => {
   it('a workbench project only starts and stops: it never starts by itself', async () => {
     const { flip } = useSwitch()
     await flip(plugin({ source: 'project' }), true)
-    await flip(plugin({ source: 'project', autoStart: true }), false)
+    await flip(plugin({ source: 'project', autoStart: true, status: 'running' }), false)
     expect(store.setAutoStart).not.toHaveBeenCalled()
     expect(store.stop).toHaveBeenCalledTimes(1)
   })
@@ -127,4 +127,44 @@ describe('the "use this plugin" switch', () => {
     await first
     expect(a.isBusy('mail')).toBe(false)
   })
+
+  it('on: sends the approval a new install still waits for, even when it is set to start already', async () => {
+    const { flip } = useSwitch()
+    await flip(plugin({ autoStart: true, autostart_pending: true }), true)
+    expect(store.setAutoStart).toHaveBeenCalledWith('mail', true)
+    store.setAutoStart.mockClear()
+    await flip(plugin({ autoStart: true, autostart_pending: false }), true)
+    expect(store.setAutoStart).not.toHaveBeenCalled()
+  })
+
+  it('on: for a plugin running already, only sets it to start with N.E.K.O (nothing to stop if that fails)', async () => {
+    store.setAutoStart.mockRejectedValueOnce(new Error('refused'))
+    const { flip } = useSwitch()
+    await expect(flip(plugin({ status: 'running' }), true)).resolves.toBe(false)
+    expect(gate.startWithReview).not.toHaveBeenCalled()
+    expect(store.stop).not.toHaveBeenCalled()
+    expect(message.error).toHaveBeenCalledWith('installed.switchOnFailed')
+  })
+
+  it('off: for a plugin stopped already but set to start, only undoes that (nothing to start again if that fails)', async () => {
+    const { flip } = useSwitch()
+    await expect(flip(plugin({ status: 'crashed', autoStart: true }), false)).resolves.toBe(true)
+    expect(store.stop).not.toHaveBeenCalled()
+    expect(store.setAutoStart).toHaveBeenCalledWith('mail', false)
+    store.setAutoStart.mockRejectedValueOnce(new Error('refused'))
+    await expect(flip(plugin({ status: 'stopped', autoStart: true }), false)).resolves.toBe(false)
+    expect(store.start).not.toHaveBeenCalled()
+    expect(message.error).toHaveBeenCalledWith('installed.switchOffFailed')
+  })
 })
+
+describe('whether a plugin is in use', () => {
+  it('is running now, or set to start with N.E.K.O (a workbench project never starts by itself)', () => {
+    expect(inUse(plugin({ status: 'running' }))).toBe(true)
+    expect(inUse(plugin({ status: 'crashed', autoStart: true }))).toBe(true)
+    expect(inUse(plugin({ status: 'stopped', autoStart: true }))).toBe(true)
+    expect(inUse(plugin({ status: 'stopped' }))).toBe(false)
+    expect(inUse(plugin({ status: 'stopped', autoStart: true, source: 'project' }))).toBe(false)
+  })
+})
+

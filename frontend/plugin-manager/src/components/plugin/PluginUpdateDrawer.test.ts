@@ -118,8 +118,15 @@ function mount() {
   app.component('ElIcon', defineComponent({ setup: (_, { slots }) => () => h('span', slots.default?.()) }))
   // The drawer's layer: its content is there while it is open, gone while closed.
   app.component('ElDrawer', defineComponent({
-    props: { modelValue: Boolean },
-    setup: (props, { slots }) => () => (props.modelValue ? h('div', { class: 'stub-drawer' }, slots.default?.()) : null),
+    props: { modelValue: Boolean, closeOnClickModal: Boolean, beforeClose: Function },
+    emits: ['update:modelValue'],
+    setup: (props, { slots, emit }) => () => (props.modelValue
+      ? h('div', { class: 'stub-drawer', 'data-close-on-click-modal': String(props.closeOnClickModal) }, [
+        // Esc, as Element Plus handles it: through `before-close`.
+        h('button', { 'data-testid': 'stub-esc', onClick: () => (props.beforeClose ? props.beforeClose(() => emit('update:modelValue', false)) : emit('update:modelValue', false)) }),
+        slots.default?.(),
+      ])
+      : null),
   }))
   app.component('ElTag', defineComponent({
     setup: (_, { slots }) => () => h('span', { class: 'stub-tag' }, slots.default?.()),
@@ -572,4 +579,30 @@ describe('the list of updates (a drawer)', () => {
 
     expect(store.check).toHaveBeenCalledWith({ force: true })
   })
+
+  it('is not closed by a click beside it, and Esc waits while updates or a preview are under way', async () => {
+    const store = makeStore({ candidates: [candidate()] })
+    const root = mount()
+    expect(root.querySelector('.stub-drawer')?.getAttribute('data-close-on-click-modal')).toBe('false')
+
+    store.batchRunning = true
+    await nextTick()
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(store.closePopup).not.toHaveBeenCalled()
+
+    store.batchRunning = false
+    installTask.upgradePreview = { current_version: '1.0.0', target_version: '1.1.0' } as MarketUpgradePreview
+    await nextTick()
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(store.closePopup).not.toHaveBeenCalled()
+
+    installTask.upgradePreview = null
+    await nextTick()
+    ;(root.querySelector('[data-testid="stub-esc"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(store.closePopup).toHaveBeenCalledTimes(1)
+  })
 })
+
