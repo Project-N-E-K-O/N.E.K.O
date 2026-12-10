@@ -1197,8 +1197,13 @@ class TaskBrain:
             )
             # The outer dispatch owns the early receipt if a real lookup or
             # permission decision takes longer than a dialogue turn can wait.
-            await asyncio.shield(worker)
+            # Waiting without awaiting the result distinguishes a stopped worker
+            # from cancellation of this dispatch's first round.
+            await asyncio.wait({worker})
             finished = await self._ledger.get(commission.id)
+            if finished is not None and finished.status == "cancelled":
+                return Receipt(kind="stopped", commissions=[finished], model_calls=calls)
+            worker.result()
             if finished is not None and finished.status == "failed":
                 return Receipt(
                     kind="no_capability",

@@ -1,4 +1,5 @@
 """Regression coverage for a main dialogue reply that skipped its lookup."""
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -288,3 +289,56 @@ async def test_lookup_wire_prompt_has_a_total_input_cap():
     # No model method exists on this object. An over-budget prompt must exit first.
     messages = [{"role": "user", "content": " weather" * (_lookup._REVIEW_INPUT_MAX_TOKENS + 1)}]
     assert await _lookup._complete_review(object(), messages) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_commission", [True, False])
+async def test_lookup_dispatch_distinguishes_worker_stop_from_caller_cancellation(tmp_path, monkeypatch, stop_commission):
+    from config import nekopower_settings
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host, pick_plugin
+    from tests.unit.nekopower.plugin_server_fake import FakePluginServer, entry, finish, plugin
+
+    monkeypatch.setattr(nekopower_settings, "DISPATCH_FIRST_ROUND_SECONDS", 10.0)
+    server = FakePluginServer.install(monkeypatch)
+
+    async def weather(_args):
+        return finish({"reply": "sunny"})
+
+    server.add_plugin(
+        plugin("lifekit", "Weather", [entry("get_weather", "Read weather")]), get_weather=weather,
+    )
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM(fine=[pick_plugin("lifekit", "get_weather")]))
+    started, release = asyncio.Event(), asyncio.Event()
+    select = host.brain._decision.select
+
+    async def pause_selection(request, triage):
+        started.set()
+        await release.wait()
+        return await select(request, triage)
+
+    monkeypatch.setattr(host.brain._decision, "select", pause_selection)
+    dispatch = asyncio.create_task(host.dispatch(
+        "look up today's weather in Bristol", lanlan_name="Lan",
+        user_text="Could you check today's weather in Bristol?", lookup_only=True,
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=3)
+        (commission,) = await host.ledger.select(lanlan_name="Lan")
+        if stop_commission:
+            await host.abort(commission.id)
+            receipt = await asyncio.wait_for(dispatch, timeout=3)
+            assert (receipt.kind, receipt.commission_id) == ("stopped", commission.id)
+            assert server.calls == []
+        else:
+            dispatch.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await dispatch
+            release.set()
+            await asyncio.wait_for(host.brain.settle(), timeout=3)
+            assert len(server.calls) == 1
+    finally:
+        release.set()
+        if not dispatch.done():
+            dispatch.cancel()
+            await asyncio.gather(dispatch, return_exceptions=True)
+        await host.shutdown()
