@@ -8474,8 +8474,8 @@
         "fullySynced": "当前队列已清空，且已有通过核验的云端回执。",
         "awaitingEnable": "请明确启用本机，才会开始本机上传。",
         "informationTitle": "上传内容说明",
-        "informationData": "上传主动搭话的展示、确认／跳过等反馈，以及播放状态／时长、推荐内容信息、时间和相关设置；记录会关联社区账号和设备。",
-        "informationExcluded": "此反馈通道不上传完整聊天记录、录音文件或屏幕截图。",
+        "informationData": "上传推荐互动、播放反馈及相关设置变更，并关联当前账号与设备。",
+        "informationExcluded": "不上传聊天记录、录音文件或屏幕截图。",
         "informationNote": "“我知道了”仅关闭说明，不改变上传设置。",
         "informationClose": "我知道了"
     },
