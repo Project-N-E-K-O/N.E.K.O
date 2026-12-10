@@ -1309,21 +1309,13 @@ class _SharedWorkerRuntime:
             ):
                 _prepare_child_current_plugin_import_root(config_path, tenant_logger)
                 module_path, class_name = entry_point.split(":", 1)
-                import_started = time.perf_counter()
-                prev_owner = self._active_sync_owner
-                self._active_sync_owner = (plugin_id, "import", import_started, True)
-                try:
+                with self._sync_owner_scope(plugin_id, "import", cold_start=True):
                     mod = _import_plugin_module(
                         module_path,
                         config_path,
                         tenant_logger,
                         source_only=False,
                     )
-                finally:
-                    self._active_sync_owner = prev_owner
-                import_ms = (time.perf_counter() - import_started) * 1000.0
-                if import_ms >= self.soft_lag_ms:
-                    self._record_sync_block(plugin_id, "import", import_ms, cold_start=True)
                 cls = getattr(mod, class_name)
 
                 if isinstance(cls, type) and issubclass(cls, PluginRouter):
@@ -1366,16 +1358,8 @@ class _SharedWorkerRuntime:
                     notify=False,
                 )
 
-                init_started = time.perf_counter()
-                prev_owner = self._active_sync_owner
-                self._active_sync_owner = (plugin_id, "init", init_started, True)
-                try:
+                with self._sync_owner_scope(plugin_id, "init", cold_start=True):
                     instance = cls(ctx)
-                finally:
-                    self._active_sync_owner = prev_owner
-                init_ms = (time.perf_counter() - init_started) * 1000.0
-                if init_ms >= self.soft_lag_ms:
-                    self._record_sync_block(plugin_id, "init", init_ms, cold_start=True)
 
                 freezable_keys = list(getattr(instance, "__freezable__", []) or [])
                 try:
@@ -1582,16 +1566,8 @@ class _SharedWorkerRuntime:
                 if startup_fn is not None:
                     try:
                         with ctx._handler_scope("lifecycle.startup"):
-                            sync_started = time.perf_counter()
-                            prev_owner = self._active_sync_owner
-                            self._active_sync_owner = (plugin_id, "lifecycle.startup", sync_started, True)
-                            try:
+                            with self._sync_owner_scope(plugin_id, "lifecycle.startup", cold_start=True):
                                 res = startup_fn()
-                            finally:
-                                self._active_sync_owner = prev_owner
-                            elapsed_ms = (time.perf_counter() - sync_started) * 1000.0
-                            if elapsed_ms >= self.soft_lag_ms:
-                                self._record_sync_block(plugin_id, "lifecycle.startup", elapsed_ms, cold_start=True)
                             if inspect.isawaitable(res):
                                 await self._run_tenant_with_downlink(
                                     tenant,
@@ -1612,13 +1588,8 @@ class _SharedWorkerRuntime:
                 if unfreeze_fn is not None and getattr(ctx, "_restored_from_freeze", False):
                     try:
                         with ctx._handler_scope("lifecycle.unfreeze"):
-                            sync_started = time.perf_counter()
-                            prev_owner = self._active_sync_owner
-                            self._active_sync_owner = (plugin_id, "lifecycle.unfreeze", sync_started, True)
-                            try:
+                            with self._sync_owner_scope(plugin_id, "lifecycle.unfreeze", cold_start=True):
                                 res = unfreeze_fn()
-                            finally:
-                                self._active_sync_owner = prev_owner
                             if inspect.isawaitable(res):
                                 await self._run_tenant_with_downlink(
                                     tenant,
@@ -1725,13 +1696,8 @@ class _SharedWorkerRuntime:
             try:
                 with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
                     with tenant.ctx._handler_scope(f"timer.{fn_name}"):
-                        started = time.perf_counter()
-                        prev_owner = self._active_sync_owner
-                        self._active_sync_owner = (tenant.plugin_id, f"timer.{fn_name}", started, False)
-                        try:
+                        with self._sync_owner_scope(tenant.plugin_id, f"timer.{fn_name}"):
                             res = fn()
-                        finally:
-                            self._active_sync_owner = prev_owner
                         if inspect.isawaitable(res):
                             await _drive_timed_coro(
                                 res,
@@ -1740,10 +1706,6 @@ class _SharedWorkerRuntime:
                                 f"timer.{fn_name}",
                                 self,
                             )
-                        else:
-                            elapsed_ms = (time.perf_counter() - started) * 1000.0
-                            if elapsed_ms >= self.soft_lag_ms:
-                                self._record_sync_block(tenant.plugin_id, f"timer.{fn_name}", elapsed_ms)
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -1763,13 +1725,8 @@ class _SharedWorkerRuntime:
         try:
             with _tenant_execution_scope(tenant.plugin_id, tenant.service_name):
                 with tenant.ctx._handler_scope(f"{event_type}.{fn_name}"):
-                    started = time.perf_counter()
-                    prev_owner = self._active_sync_owner
-                    self._active_sync_owner = (tenant.plugin_id, f"{event_type}.{fn_name}", started, False)
-                    try:
+                    with self._sync_owner_scope(tenant.plugin_id, f"{event_type}.{fn_name}"):
                         res = fn()
-                    finally:
-                        self._active_sync_owner = prev_owner
                     if inspect.isawaitable(res):
                         await _drive_timed_coro(
                             res,
@@ -2352,13 +2309,8 @@ class _SharedWorkerRuntime:
                         watcher_gen=watcher_gen_fence,
                     ):
                         with tenant.ctx._handler_scope("lifecycle.shutdown"):
-                            sync_started = time.perf_counter()
-                            prev_owner = self._active_sync_owner
-                            self._active_sync_owner = (tenant.plugin_id, "lifecycle.shutdown", sync_started, False)
-                            try:
+                            with self._sync_owner_scope(tenant.plugin_id, "lifecycle.shutdown"):
                                 res = shutdown_fn()
-                            finally:
-                                self._active_sync_owner = prev_owner
                             if inspect.isawaitable(res):
                                 sd_task = self._create_internal_task(
                                     self._run_tenant_with_downlink(

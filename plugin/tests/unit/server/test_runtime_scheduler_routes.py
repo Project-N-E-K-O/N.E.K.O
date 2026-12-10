@@ -326,7 +326,14 @@ async def test_delete_pool_preserves_worker_on_failed_migration_and_allows_retry
 
     reload_attempts = {"n": 0}
 
-    async def _reload(pid: str, *, only_if_running: bool = False):
+    async def _reload(
+        pid: str,
+        *,
+        only_if_running: bool = False,
+        only_if_in_pool: str | None = None,
+    ):
+        del pid, only_if_running
+        assert only_if_in_pool == "custom_a"
         reload_attempts["n"] += 1
         if reload_attempts["n"] == 1:
             raise RuntimeError("operation busy")
@@ -384,7 +391,14 @@ async def test_delete_pool_retry_recovers_stopped_tenant_after_failed_restart(
 
     reloaded_ids: list[str] = []
 
-    async def _reload(pid: str, *, only_if_running: bool = False):
+    async def _reload(
+        pid: str,
+        *,
+        only_if_running: bool = False,
+        only_if_in_pool: str | None = None,
+    ):
+        del only_if_running
+        assert only_if_in_pool == "custom_b"
         reloaded_ids.append(pid)
         if len(reloaded_ids) == 1:
             # Stop half succeeded (alpha removed from live_members), then start half failed!
@@ -559,7 +573,15 @@ async def test_concurrent_create_pool_blocked_during_delete_drain_and_allowed_af
     fail_reload = True
 
     class _FakeLifecycle:
-        async def reload_plugin(self, plugin_id: str, *, only_if_running: bool = True) -> dict:
+        async def reload_plugin(
+            self,
+            plugin_id: str,
+            *,
+            only_if_running: bool = True,
+            only_if_in_pool: str | None = None,
+        ) -> dict:
+            del plugin_id, only_if_running
+            assert only_if_in_pool == "custom_drain"
             reload_entered.set()
             await reload_release.wait()
             if fail_reload:
@@ -771,8 +793,14 @@ async def test_round5_pool_lock_reclaim_budget_shielded_put_deferred_cancel_and_
     reload_entered = asyncio.Event()
     reload_release = asyncio.Event()
 
-    async def _blocking_reload(pid: str, *, only_if_running: bool = True) -> dict:
+    async def _blocking_reload(
+        pid: str,
+        *,
+        only_if_running: bool = True,
+        only_if_in_pool: str | None = None,
+    ) -> dict:
         del pid, only_if_running
+        assert only_if_in_pool == "busy_pool"
         reload_entered.set()
         await reload_release.wait()
         return {"skipped": False}
@@ -1065,8 +1093,14 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     store.set_assignment("plug_still_a", target_mode="shared", pool_id="pool_del_a")
     reloaded_ids: list[str] = []
 
-    async def _rec_reload(pid: str, *, only_if_running: bool = True) -> dict:
+    async def _rec_reload(
+        pid: str,
+        *,
+        only_if_running: bool = True,
+        only_if_in_pool: str | None = None,
+    ) -> dict:
         del only_if_running
+        assert only_if_in_pool == "pool_del_a"
         reloaded_ids.append(pid)
         return {"skipped": False}
 
@@ -1176,40 +1210,14 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
     shared_mgr.get_pool.side_effect = None
     shared_mgr.get_pool.return_value = None
 
-    # 8. Cancelling DELETE(apply_now=True) mid-reload settles the started reload, prunes it from
-    #    _pending_pool_drains, and keeps only unstarted targets pending!
-    store.create_pool(pool_id="mid_rel_cancel_pool", max_plugins=4)
-    store.set_assignment("plug_1", target_mode="shared", pool_id="mid_rel_cancel_pool")
-    store.set_assignment("plug_2", target_mode="shared", pool_id="mid_rel_cancel_pool")
-    svc._pending_pool_drains["mid_rel_cancel_pool"] = {"plug_1", "plug_2"}
-    p1_entered = asyncio.Event()
-    p1_release = asyncio.Event()
-    p1_completed = False
-
-    async def _slow_p1_reload(pid: str, *, only_if_running: bool = True, only_if_in_pool: str | None = None) -> dict:
-        nonlocal p1_completed
-        del only_if_running, only_if_in_pool
-        if pid == "plug_1":
-            p1_entered.set()
-            await p1_release.wait()
-            p1_completed = True
-        return {"skipped": False}
-
-    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_slow_p1_reload)
-    t_mid_del = asyncio.create_task(svc.delete_pool("mid_rel_cancel_pool", apply_now=True))
-    await asyncio.wait_for(p1_entered.wait(), timeout=2.0)
-    t_mid_del.cancel()
-    await asyncio.sleep(0.02)
-    assert not t_mid_del.done()  # Shielded while plug_1 reload finishes!
-    p1_release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(t_mid_del, timeout=2.0)
-    assert p1_completed is True
-    assert svc._pending_pool_drains.get("mid_rel_cancel_pool") == {"plug_2"}
-
-    # 9. PluginLifecycleService.reload_plugin(only_if_in_pool=...) re-checks pool ownership under
-    #    the plugin lifecycle lock and skips if the plugin already migrated to another pool.
+    # 8. Cancelling DELETE(apply_now=True) respects @serialized_plugin_operation boundaries:
+    #    8a) Cancelling while reload is still QUEUED on plugin_operation_lock cancels immediately,
+    #        does NOT stop/start the plugin, and keeps the plugin in _pending_pool_drains for retry.
+    #    8b) Cancelling AFTER reload acquired plugin_operation_lock shields the in-progress reload
+    #        through completion, prunes it from _pending_pool_drains, and keeps unstarted targets.
     from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+    from plugin.server.application.runtime import scheduler_service as sched_mod
 
     real_lc = PluginLifecycleService()
     monkeypatch.setattr(
@@ -1224,20 +1232,163 @@ async def test_round6_scheduler_cancel_retry_migration_and_inflight_unload_fixes
         "plugin.server.application.plugins.lifecycle_service._plugin_is_running_sync",
         lambda _pid: True,
     )
-    stop_spy = AsyncMock()
-    monkeypatch.setattr(real_lc, "stop_plugin", stop_spy)
-    migrated_host = MagicMock(isolation_mode="shared", pool_id="pool_b")
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.lifecycle_service._clear_static_ui_config_sync",
+        lambda _pid: None,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.capability_analysis_service.schedule_analysis",
+        lambda _pid: None,
+    )
+    real_svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=real_lc,
+    )
+
+    # 8a: Queued reload waiting on plugin_operation_lock cancels immediately!
+    store.create_pool(pool_id="queued_cancel_pool", max_plugins=4)
+    store.set_assignment("plug_q", target_mode="shared", pool_id="queued_cancel_pool")
+    q_stop_spy = AsyncMock()
+    q_start_spy = AsyncMock(return_value={"success": True, "skipped": False})
+    monkeypatch.setattr(real_lc, "stop_plugin", q_stop_spy)
+    monkeypatch.setattr(real_lc, "start_plugin", q_start_spy)
+    q_lock_held = asyncio.Event()
+    q_lock_release = asyncio.Event()
+
+    async def _hold_op_lock_q() -> None:
+        async with plugin_operation_lock.hold():
+            q_lock_held.set()
+            await q_lock_release.wait()
+
+    host_q = MagicMock(isolation_mode="shared", pool_id="queued_cancel_pool")
     with plugin_state.acquire_plugin_hosts_write_lock():
-        plugin_state.plugin_hosts["lock_check_plug"] = migrated_host
+        plugin_state.plugin_hosts["plug_q"] = host_q
+    q_holder = asyncio.create_task(_hold_op_lock_q())
     try:
-        res_skip_lock = await real_lc.reload_plugin(
-            "lock_check_plug",
-            only_if_running=True,
-            only_if_in_pool="pool_a",
-        )
-        assert res_skip_lock["skipped"] is True
-        assert res_skip_lock["reason"] == "pool_changed"
-        stop_spy.assert_not_awaited()
+        await asyncio.wait_for(q_lock_held.wait(), timeout=2.0)
+        t_q_del = asyncio.create_task(real_svc.delete_pool("queued_cancel_pool", apply_now=True))
+        await asyncio.sleep(0.05)
+        t_q_del.cancel()
+        # Cancels promptly WITHOUT waiting for q_lock_release!
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t_q_del, timeout=0.5)
+        q_lock_release.set()
+        await asyncio.wait_for(q_holder, timeout=2.0)
+        await asyncio.sleep(0.02)
+        q_stop_spy.assert_not_awaited()
+        q_start_spy.assert_not_awaited()
+        assert real_svc._pending_pool_drains.get("queued_cancel_pool") == {"plug_q"}
     finally:
+        q_lock_release.set()
+        if not q_holder.done():
+            await asyncio.gather(q_holder, return_exceptions=True)
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.pop("plug_q", None)
+
+    # 8b: Locked reload settles under @serialized_plugin_operation and prunes handled target!
+    store.create_pool(pool_id="mid_rel_cancel_pool", max_plugins=4)
+    store.set_assignment("plug_1", target_mode="shared", pool_id="mid_rel_cancel_pool")
+    store.set_assignment("plug_2", target_mode="shared", pool_id="mid_rel_cancel_pool")
+    real_svc._pending_pool_drains["mid_rel_cancel_pool"] = {"plug_1", "plug_2"}
+    p1_entered = asyncio.Event()
+    p1_release = asyncio.Event()
+    p1_completed = False
+
+    async def _slow_stop_p1(pid: str) -> dict:
+        if pid == "plug_1":
+            p1_entered.set()
+            await p1_release.wait()
+        return {"success": True}
+
+    async def _finish_start_p1(pid: str, *, persist_user_intent: bool = True) -> dict:
+        nonlocal p1_completed
+        del persist_user_intent
+        if pid == "plug_1":
+            p1_completed = True
+        return {"success": True, "skipped": False}
+
+    monkeypatch.setattr(real_lc, "stop_plugin", AsyncMock(side_effect=_slow_stop_p1))
+    monkeypatch.setattr(real_lc, "start_plugin", AsyncMock(side_effect=_finish_start_p1))
+    host_p1 = MagicMock(isolation_mode="shared", pool_id="mid_rel_cancel_pool")
+    host_p2 = MagicMock(isolation_mode="shared", pool_id="mid_rel_cancel_pool")
+    with plugin_state.acquire_plugin_hosts_write_lock():
+        plugin_state.plugin_hosts["plug_1"] = host_p1
+        plugin_state.plugin_hosts["plug_2"] = host_p2
+    try:
+        t_mid_del = asyncio.create_task(real_svc.delete_pool("mid_rel_cancel_pool", apply_now=True))
+        await asyncio.wait_for(p1_entered.wait(), timeout=2.0)
+        t_mid_del.cancel()
+        await asyncio.sleep(0.02)
+        assert not t_mid_del.done()  # Shielded inside @serialized_plugin_operation while plug_1 settles!
+        p1_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(t_mid_del, timeout=2.0)
+        assert p1_completed is True
+        assert real_svc._pending_pool_drains.get("mid_rel_cancel_pool") == {"plug_2"}
+    finally:
+        p1_release.set()
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts.pop("plug_1", None)
+            plugin_state.plugin_hosts.pop("plug_2", None)
+
+    # 9. Real DELETE -> real PluginLifecycleService.reload_plugin(only_if_in_pool="pool_a"):
+    #    scheduler first observes host in pool_a, blocks waiting for plugin_operation_lock while
+    #    another operation migrates the host to pool_b, then skips stop_plugin and leaves zero
+    #    pending drains when the lock is released!
+    store.create_pool(pool_id="pool_a", max_plugins=4)
+    store.set_assignment("lock_check_plug", target_mode="shared", pool_id="pool_a")
+    stop_spy = AsyncMock()
+    start_spy = AsyncMock(return_value={"success": True, "skipped": False})
+    monkeypatch.setattr(real_lc, "stop_plugin", stop_spy)
+    monkeypatch.setattr(real_lc, "start_plugin", start_spy)
+
+    orig_get_host = sched_mod._get_plugin_host_sync
+    scheduler_saw_pool_a = asyncio.Event()
+    loop_ref = asyncio.get_running_loop()
+
+    def _spy_get_host(pid: str):
+        host = orig_get_host(pid)
+        if pid == "lock_check_plug" and host is not None and getattr(host, "pool_id", None) == "pool_a":
+            loop_ref.call_soon_threadsafe(scheduler_saw_pool_a.set)
+        return host
+
+    monkeypatch.setattr(sched_mod, "_get_plugin_host_sync", _spy_get_host)
+    mig_lock_held = asyncio.Event()
+    mig_lock_release = asyncio.Event()
+
+    async def _hold_op_lock_and_migrate() -> None:
+        async with plugin_operation_lock.hold():
+            mig_lock_held.set()
+            await mig_lock_release.wait()
+
+    host_in_a = MagicMock(isolation_mode="shared", pool_id="pool_a")
+    migrated_host_b = MagicMock(isolation_mode="shared", pool_id="pool_b")
+    with plugin_state.acquire_plugin_hosts_write_lock():
+        plugin_state.plugin_hosts["lock_check_plug"] = host_in_a
+    mig_holder = asyncio.create_task(_hold_op_lock_and_migrate())
+    try:
+        await asyncio.wait_for(mig_lock_held.wait(), timeout=2.0)
+        t_del_a = asyncio.create_task(real_svc.delete_pool("pool_a", apply_now=True))
+        # Guarantee scheduler already read pool_a before the concurrent migration happens.
+        await asyncio.wait_for(scheduler_saw_pool_a.wait(), timeout=2.0)
+        await asyncio.sleep(0.03)
+        assert not t_del_a.done()
+        # Migrate host to pool_b BEFORE releasing plugin_operation_lock!
+        with plugin_state.acquire_plugin_hosts_write_lock():
+            plugin_state.plugin_hosts["lock_check_plug"] = migrated_host_b
+        mig_lock_release.set()
+        await asyncio.wait_for(mig_holder, timeout=2.0)
+        res_del_a = await asyncio.wait_for(t_del_a, timeout=2.0)
+        assert res_del_a["success"] is True
+        assert res_del_a["migrated_plugins"] == []
+        stop_spy.assert_not_awaited()
+        start_spy.assert_not_awaited()
+        assert "pool_a" not in real_svc._pending_pool_drains
+    finally:
+        mig_lock_release.set()
+        if not mig_holder.done():
+            await asyncio.gather(mig_holder, return_exceptions=True)
         with plugin_state.acquire_plugin_hosts_write_lock():
             plugin_state.plugin_hosts.pop("lock_check_plug", None)

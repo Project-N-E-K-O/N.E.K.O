@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,7 @@ from plugin.server.application.plugins.lifecycle_service import (
     PluginLifecycleService,
     _project_source_dir_sync,
     _resolve_bound_vendor_key_sync,
+    capture_reload_settled_outcome,
     plugin_in_development,
     plugin_needs_hot_reload_recovery,
 )
@@ -662,20 +664,7 @@ class RuntimeSchedulerService:
                     targets = sorted(set(affected) | set(live_members) | pending_drain_ids)
                     still_pending: set[str] = set()
                     reload_fn = self._lifecycle_service.reload_plugin
-                    reload_sig_target = getattr(reload_fn, "side_effect", None)
-                    if not callable(reload_sig_target):
-                        reload_sig_target = reload_fn
-                    supports_pool_filter = False
-                    try:
-                        reload_params = inspect.signature(reload_sig_target).parameters
-                        supports_pool_filter = (
-                            "only_if_in_pool" in reload_params
-                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in reload_params.values())
-                        )
-                    except (TypeError, ValueError):
-                        supports_pool_filter = False
 
-                    reload_cancelled = False
                     for pid in targets:
                         cur_host = await asyncio.to_thread(_get_plugin_host_sync, pid)
                         if cur_host is not None and (
@@ -698,32 +687,35 @@ class RuntimeSchedulerService:
                             if hosted_elsewhere and not in_deleted_pool:
                                 handled_targets.add(pid)
                                 continue
-                        reload_kwargs: dict[str, Any] = {"only_if_running": True}
-                        if supports_pool_filter:
-                            reload_kwargs["only_if_in_pool"] = norm_pool_id
-                        reload_task = asyncio.create_task(reload_fn(pid, **reload_kwargs))
-                        while not reload_task.done():
-                            try:
-                                await asyncio.shield(reload_task)
-                            except asyncio.CancelledError:
-                                reload_cancelled = True
-                                continue
-                            except Exception:
-                                break
+                        # Await reload_plugin directly without an outer shield so cancellation
+                        # reaches @serialized_plugin_operation: reloads still queued on
+                        # plugin_operation_lock cancel immediately (leaving pid pending for the
+                        # next DELETE), whereas reloads that already acquired the lock settle
+                        # and record their outcome via capture_reload_settled_outcome.
+                        settled_outcome: dict[str, Any] = {}
                         try:
-                            res = reload_task.result()
+                            with capture_reload_settled_outcome(settled_outcome):
+                                res = await reload_fn(
+                                    pid,
+                                    only_if_running=True,
+                                    only_if_in_pool=norm_pool_id,
+                                )
                             handled_targets.add(pid)
                             if not res.get("skipped"):
                                 migrated.append(pid)
                         except asyncio.CancelledError:
-                            reload_cancelled = True
-                            still_pending.add(pid)
+                            if "result" in settled_outcome:
+                                handled_targets.add(pid)
+                                settled_res = settled_outcome["result"]
+                                if isinstance(settled_res, Mapping) and not settled_res.get("skipped"):
+                                    migrated.append(pid)
+                            else:
+                                still_pending.add(pid)
+                            raise
                         except Exception as exc:
                             logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, norm_pool_id, exc)
                             failed_migrations.append({"plugin_id": pid, "error": str(exc) or type(exc).__name__})
                             still_pending.add(pid)
-                        if reload_cancelled:
-                            raise asyncio.CancelledError()
                     if still_pending:
                         self._pending_pool_drains[norm_pool_id] = still_pending
                     else:

@@ -1225,3 +1225,79 @@ def test_unaliased_dotted_import_preserves_top_level_binding_for_global_mutation
         policy_store=store,
     )
     assert elig_ok.technically_eligible is True
+
+
+def test_plugin_section_isolation_dedicated_is_schema_validated_and_unified_with_shared_host(
+    tmp_path: Path,
+) -> None:
+    """[plugin].isolation = 'dedicated' is validated by schema and enforced identically by planner and SharedPluginHost."""
+    from pydantic import ValidationError
+
+    from plugin.config.schema import (
+        PluginSectionSchema,
+        extract_isolation_preference,
+        validate_plugin_config,
+    )
+    from plugin.core.shared_host import _startup_snapshot_requires_dedicated
+
+    # Schema validates [plugin].isolation (auto/shared/dedicated) and rejects invalid values.
+    sec = PluginSectionSchema(
+        id="iso_plug",
+        name="Iso Plug",
+        entry="plugins.iso_plug:Demo",
+        isolation="DEDICATED",
+    )
+    assert sec.isolation == "dedicated"
+    with pytest.raises(ValidationError):
+        PluginSectionSchema(
+            id="iso_plug",
+            name="Iso Plug",
+            entry="plugins.iso_plug:Demo",
+            isolation="bogus",
+        )
+
+    # Dedicated in [plugin] takes precedence even when [plugin_runtime].isolation is 'shared' or 'auto'.
+    cfg_conflict = {
+        "plugin": {
+            "id": "iso_plug",
+            "name": "Iso Plug",
+            "version": "1.0.0",
+            "entry": "plugins.iso_plug:Demo",
+            "isolation": "dedicated",
+        },
+        "plugin_runtime": {"isolation": "shared"},
+    }
+    validated = validate_plugin_config(cfg_conflict)
+    assert validated.plugin.isolation == "dedicated"
+    assert extract_isolation_preference(cfg_conflict) == "dedicated"
+    assert _startup_snapshot_requires_dedicated(cfg_conflict) is True
+
+    # Planner treats [plugin].isolation = 'dedicated' as a hard dedicated requirement even with
+    # [plugin_runtime].isolation = 'shared', matching SharedPluginHost.start()'s startup check.
+    pdir = tmp_path / "plugin_sec_ded"
+    pdir.mkdir(parents=True, exist_ok=True)
+    toml_path = pdir / "plugin.toml"
+    toml_path.write_text(
+        '[plugin]\nid = "plugin_sec_ded"\nname = "Plugin Sec Ded"\nversion = "1.0.0"\n'
+        'entry = "plugins.plugin_sec_ded:Demo"\nisolation = "dedicated"\n\n'
+        '[plugin_runtime]\nisolation = "shared"\n',
+        encoding="utf-8",
+    )
+    (pdir / "__init__.py").write_text("class Demo:\n    pass\n", encoding="utf-8")
+
+    store = TenantPolicyStore(path=tmp_path / "iso_unified_policy.json")
+    planner = TenantPlanner(policy_store=store)
+    elig = evaluate_shared_host_eligibility(
+        "plugin_sec_ded",
+        toml_path,
+        install_channel="builtin",
+        policy_store=store,
+    )
+    assert elig.technically_eligible is False
+    assert "manifest_dedicated" in elig.hard_blocked_reasons
+    dec = planner.resolve_placement(
+        "plugin_sec_ded",
+        toml_path,
+        install_channel="builtin",
+    )
+    assert dec.isolation_mode == "dedicated"

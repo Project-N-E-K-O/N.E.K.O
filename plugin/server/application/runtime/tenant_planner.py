@@ -444,21 +444,13 @@ def evaluate_shared_host_eligibility(
         except Exception:
             raw_manifest_dict = {}
             manifest_unreadable = True
+    from plugin.config.schema import extract_isolation_preference
+
     manifest = dict(conf) if isinstance(conf, Mapping) else raw_manifest_dict
     pdata = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
-    runtime_sec = (
-        manifest.get("plugin_runtime")
-        if isinstance(manifest.get("plugin_runtime"), Mapping)
-        else {}
-    )
-    raw_runtime_sec = (
-        raw_manifest_dict.get("plugin_runtime")
-        if isinstance(raw_manifest_dict.get("plugin_runtime"), Mapping)
-        else {}
-    )
     plugin_version = str(pdata.get("version") or "").strip()
-    raw_effective_iso = str(runtime_sec.get("isolation") or "auto").strip().lower()
-    raw_install_iso = str(raw_runtime_sec.get("isolation") or "auto").strip().lower()
+    raw_effective_iso = extract_isolation_preference(manifest)
+    raw_install_iso = extract_isolation_preference(raw_manifest_dict)
     # Runtime config / active profile may tighten auto -> dedicated, but must
     # never weaken an installation manifest's explicit dedicated hard limit.
     if raw_install_iso == "dedicated" or raw_effective_iso == "dedicated":

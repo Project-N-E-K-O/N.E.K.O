@@ -2854,6 +2854,15 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             return await orig_release_slot(*args, **kwargs)
 
         monkeypatch.setattr(pool_nb, "release_reserved_slot", _spy_release_slot)
+        admit_entered = threading.Event()
+        orig_run_with_pool_lock = store.run_with_pool_lock
+
+        def _spy_run_with_pool_lock(pool_id: str, fn):
+            if pool_id == "admit_noblock_pool":
+                admit_entered.set()
+            return orig_run_with_pool_lock(pool_id, fn)
+
+        monkeypatch.setattr(store, "run_with_pool_lock", _spy_run_with_pool_lock)
         nb_lock_entered = threading.Event()
         nb_lock_release = threading.Event()
 
@@ -2877,11 +2886,15 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         await pool_nb._get_lock().acquire()
         try:
             t_nb0 = time.monotonic()
-            with pytest.raises(PluginLifecycleError):
-                await asyncio.wait_for(host_nb.start(startup_timeout=0.08), timeout=1.0)
-            assert (time.monotonic() - t_nb0) < 0.6
+            with pytest.raises(PluginLifecycleError) as nb_exc:
+                await asyncio.wait_for(host_nb.start(startup_timeout=0.18), timeout=1.5)
+            assert admit_entered.wait(timeout=0.5)
+            assert isinstance(nb_exc.value.__cause__, TimeoutError)
+            assert "startup deadline expired during admission" in str(nb_exc.value.__cause__)
+            assert (time.monotonic() - t_nb0) < 0.8
             assert release_slot_called == []  # Never waited on pool._get_lock()!
         finally:
+            monkeypatch.setattr(store, "run_with_pool_lock", orig_run_with_pool_lock)
             pool_nb._get_lock().release()
             nb_lock_release.set()
             if nb_holder.is_alive():
@@ -2908,6 +2921,375 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             pool_ps._pending_admissions.pop("pending_b", None)
             host_old_bound.transport.close()
             host_pending_b.transport.close()
+
+        # 26. Synchronous auto-start custom event hooks record blocking time via _sync_owner_scope()
+        #     so repeated synchronous stalls trigger watchdog demotion tracking.
+        recorded_custom_blocks: list[tuple[str, str, float, bool]] = []
+        orig_rec_block = runtime4._record_sync_block
+        runtime4.soft_lag_ms = 5.0
+        monkeypatch.setattr(
+            runtime4,
+            "_record_sync_block",
+            lambda pid, handler, ms, *, cold_start=False: recorded_custom_blocks.append(
+                (pid, handler, ms, cold_start)
+            ),
+        )
+        custom_tenant = _SharedPluginTenant(
+            plugin_id="sync_custom_plug",
+            service_name="plugin.sync_custom_plug",
+            entry_point="x:Y",
+            config_path=cfg_r,
+            logger=MagicMock(),
+            ctx=MagicMock(),
+            instance=MagicMock(),
+            child_transport=MagicMock(),
+            res_sender=MagicMock(),
+            status_sender=MagicMock(),
+            message_sender=MagicMock(),
+            comm_sender=MagicMock(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="none",
+            executor=MagicMock(),
+            load_gen=1,
+        )
+
+        def _slow_sync_custom() -> None:
+            t_end = time.perf_counter() + 0.02
+            while time.perf_counter() < t_end:
+                pass
+
+        try:
+            await runtime4._run_tenant_custom_auto(custom_tenant, _slow_sync_custom, "on_boot", "custom_evt")
+            assert len(recorded_custom_blocks) == 1
+            assert recorded_custom_blocks[0][0] == "sync_custom_plug"
+            assert recorded_custom_blocks[0][1] == "custom_evt.on_boot"
+            assert recorded_custom_blocks[0][2] >= 5.0
+            assert recorded_custom_blocks[0][3] is False
+        finally:
+            monkeypatch.setattr(runtime4, "_record_sync_block", orig_rec_block)
+
+        # 27. Cross-loop pre-admission deadline expiry keeps _admission_rolled_back=True so start()
+        #     never blocks on release_reserved_slot() / pool._get_lock().
+        store.create_pool(pool_id="xloop_preadmit_pool", max_plugins=4)
+        pool_xlp = mgr.get_or_create_pool("xloop_preadmit_pool")
+        host_xlp = SharedPluginHost("xlp_plug", "x:Y", cfg_r, pool_id="xloop_preadmit_pool", pool_manager=mgr)
+        xlp_release_called: list[bool] = []
+        orig_xlp_release = pool_xlp.release_reserved_slot
+
+        async def _spy_xlp_release(*args, **kwargs):
+            xlp_release_called.append(True)
+            return await orig_xlp_release(*args, **kwargs)
+
+        monkeypatch.setattr(pool_xlp, "release_reserved_slot", _spy_xlp_release)
+        monkeypatch.setattr(host_xlp, "_prepare_startup_config_snapshot", lambda: ({"plugin_runtime": {}}, 1, "fp"))
+        orig_run_on_owner = pool_xlp._run_on_owner_loop
+
+        async def _delay_then_run_on_owner(fn):
+            await asyncio.sleep(0.12)
+            return await orig_run_on_owner(fn)
+
+        monkeypatch.setattr(pool_xlp, "_run_on_owner_loop", _delay_then_run_on_owner)
+        await pool_xlp._get_lock().acquire()
+        try:
+            with pytest.raises(PluginLifecycleError):
+                await asyncio.wait_for(host_xlp.start(startup_timeout=0.05), timeout=1.0)
+            assert xlp_release_called == []
+            assert host_xlp._admission_rolled_back is True
+        finally:
+            pool_xlp._get_lock().release()
+            host_xlp.transport.close()
+
+        # 28. wait_for_active_unloads loops within remaining budget instead of returning False
+        #     prematurely when a second unload starts between wakeup and waiter resumption.
+        store.create_pool(pool_id="drain_loop_pool", max_plugins=4)
+        pool_dl = mgr.get_or_create_pool("drain_loop_pool")
+        pool_dl._mark_unload_op_started()
+        wait_dl_task = asyncio.create_task(pool_dl.wait_for_active_unloads(timeout=1.0))
+        await asyncio.sleep(0.02)
+        # Complete first op and immediately start a second op before wait_dl_task resumes!
+        pool_dl._mark_unload_op_finished()
+        pool_dl._mark_unload_op_started()
+        await asyncio.sleep(0.04)
+        assert not wait_dl_task.done()  # Must keep waiting within remaining budget!
+        pool_dl._mark_unload_op_finished()
+        assert await asyncio.wait_for(wait_dl_task, timeout=1.0) is True
+
+        # 29. Post-admission pool lock wait honors startup deadline, rolls back reservation by identity,
+        #     schedules background idle worker cleanup (without blocking caller), and never leaks lock.
+        store.create_pool(pool_id="lock_deadline_pool", max_plugins=4)
+        pool_ld = mgr.get_or_create_pool("lock_deadline_pool")
+        host_ld = SharedPluginHost("ld_plug", "x:Y", cfg_r, pool_id="lock_deadline_pool", pool_manager=mgr)
+        ld_stop_called: list[bool] = []
+        ld_fake_proc = MagicMock()
+        ld_fake_proc.is_alive.return_value = True
+        pool_ld._process = ld_fake_proc
+        pool_ld._control_transport = MagicMock()
+
+        async def _spy_ld_stop(*, timeout: float) -> bool:
+            del timeout
+            ld_stop_called.append(True)
+            pool_ld._process = None
+            pool_ld._control_transport = None
+            return True
+
+        monkeypatch.setattr(pool_ld, "_stop_worker_locked", _spy_ld_stop)
+        await pool_ld._get_lock().acquire()
+        try:
+            t_ld0 = time.monotonic()
+            with pytest.raises(TimeoutError) as ld_exc:
+                await asyncio.wait_for(
+                    pool_ld.load_tenant(host_ld, {"plugin_id": "ld_plug"}, timeout=0.08),
+                    timeout=1.0,
+                )
+            assert "waiting for shared pool lock" in str(ld_exc.value)
+            assert (time.monotonic() - t_ld0) < 0.5
+            assert "ld_plug" not in pool_ld._pending_admissions
+            assert "ld_plug" not in pool_ld._tenants
+            assert host_ld._admission_rolled_back is True
+            assert ld_stop_called == []  # Cleanup waits in background, never blocks timed-out caller!
+        finally:
+            pool_ld._get_lock().release()
+        # Once lock is released, background idle cleanup stops the orphaned worker!
+        await asyncio.sleep(0.05)
+        assert ld_stop_called == [True]
+        assert not pool_ld._get_lock().locked()
+        host_ld.transport.close()
+
+        # 30. Pre-dispatch rejection removes B from _tenants by identity while preserving roommates.
+        store.create_pool(pool_id="predispatch_pop_pool", max_plugins=4)
+        pool_pd = mgr.get_or_create_pool("predispatch_pop_pool")
+        host_pd_rm = SharedPluginHost("pd_roommate", "x:Y", cfg_r, pool_id="predispatch_pop_pool", pool_manager=mgr)
+        host_pd_b = SharedPluginHost("pd_b", "x:Y", cfg_r, pool_id="predispatch_pop_pool", pool_manager=mgr)
+        pd_alive = [True]
+        pd_proc = MagicMock()
+        pd_proc.is_alive.side_effect = lambda: pd_alive[0]
+        pool_pd._process = pd_proc
+        pool_pd._control_transport = MagicMock()
+        pool_pd._worker_gen = 3
+        host_pd_rm._worker_gen = 3
+        pool_pd._tenants["pd_roommate"] = host_pd_rm
+
+        async def _die_right_after_ensure(*, timeout: float, incoming_plugin_id: str | None = None) -> None:
+            del timeout, incoming_plugin_id
+            # Worker dies right before pre-dispatch check!
+            pd_alive[0] = False
+
+        monkeypatch.setattr(pool_pd, "_ensure_worker_started_locked", _die_right_after_ensure)
+        try:
+            with pytest.raises(PoolUnavailableError):
+                await pool_pd.load_tenant(host_pd_b, {"plugin_id": "pd_b"}, timeout=2.0)
+            assert "pd_b" not in pool_pd._tenants
+            assert "pd_b" not in pool_pd._pending_admissions
+            assert host_pd_b._worker_gen is None
+            assert host_pd_b._admission_rolled_back is True
+            assert pool_pd._tenants.get("pd_roommate") is host_pd_rm
+        finally:
+            pool_pd._tenants.clear()
+            pool_pd._process = None
+            pool_pd._control_transport = None
+            host_pd_rm.transport.close()
+            host_pd_b.transport.close()
+
+        # 31. Pending tenant B NEVER reuses an unclean worker (even when _tenants is empty),
+        #     while clean unload still allows pending tenant B to reuse the worker.
+        store.create_pool(pool_id="unclean_pending_pool", max_plugins=4)
+        pool_up = mgr.get_or_create_pool("unclean_pending_pool")
+        host_up_a = SharedPluginHost("up_a", "x:Y", cfg_r, pool_id="unclean_pending_pool", pool_manager=mgr)
+        host_up_b = SharedPluginHost("up_b", "x:Y", cfg_r, pool_id="unclean_pending_pool", pool_manager=mgr)
+        up_alive = [True]
+        up_proc = MagicMock()
+        up_proc.is_alive.side_effect = lambda: up_alive[0]
+        up_proc.exitcode = None
+        pool_up._process = up_proc
+        pool_up._control_transport = MagicMock()
+        pool_up._worker_gen = 10
+        host_up_a._worker_gen = 10
+        pool_up._tenants["up_a"] = host_up_a
+        up_unload_entered = asyncio.Event()
+        up_unload_release = asyncio.Event()
+        up_stopped_gens: list[int] = []
+        up_started_gens: list[int] = []
+
+        async def _fake_up_ctrl(cmd: str, payload: dict, *, timeout: float) -> dict:
+            del payload, timeout
+            if cmd == "UNLOAD_PLUGIN":
+                up_unload_entered.set()
+                await up_unload_release.wait()
+                return {
+                    "success": True,
+                    "data": {
+                        "unloaded": True,
+                        "clean": False,
+                        "lingering_threads": ["stray-thread"],
+                        "unclean_tasks_count": 0,
+                    },
+                }
+            if cmd == "LOAD_PLUGIN":
+                return {"success": True, "data": {"loaded": True}}
+            return {"success": True}
+
+        async def _fake_up_stop(*, timeout: float) -> bool:
+            del timeout
+            up_stopped_gens.append(pool_up._worker_gen)
+            up_alive[0] = False
+            up_proc.exitcode = 0
+            pool_up._process = None
+            pool_up._control_transport = None
+            return True
+
+        async def _fake_up_ensure(*, timeout: float, incoming_plugin_id: str | None = None) -> None:
+            del timeout, incoming_plugin_id
+            if (
+                pool_up.is_alive()
+                and pool_up._control_transport is not None
+                and pool_up._tainted_worker_gen != pool_up._worker_gen
+            ):
+                return
+            pool_up._worker_gen += 1
+            pool_up._tainted_worker_gen = None
+            new_p = MagicMock()
+            new_p.is_alive.return_value = True
+            new_p.exitcode = None
+            pool_up._process = new_p
+            pool_up._control_transport = MagicMock()
+            up_started_gens.append(pool_up._worker_gen)
+
+        monkeypatch.setattr(pool_up, "_send_control_request", _fake_up_ctrl)
+        monkeypatch.setattr(pool_up, "_stop_worker_locked", _fake_up_stop)
+        monkeypatch.setattr(pool_up, "_ensure_worker_started_locked", _fake_up_ensure)
+        try:
+            t_up_a = asyncio.create_task(pool_up.unload_tenant(host_up_a, timeout=2.0))
+            await asyncio.wait_for(up_unload_entered.wait(), timeout=2.0)
+            # B starts while A's UNLOAD_PLUGIN is in flight and _tenants is already empty!
+            t_up_b = asyncio.create_task(
+                pool_up.load_tenant(host_up_b, {"plugin_id": "up_b"}, timeout=2.0)
+            )
+            await asyncio.sleep(0.03)
+            assert not t_up_b.done()  # B waits for A's unload cleanliness outcome!
+            up_unload_release.set()
+            await asyncio.wait_for(t_up_a, timeout=2.0)
+            res_up_b = await asyncio.wait_for(t_up_b, timeout=2.0)
+            assert res_up_b["success"] is True
+            assert up_stopped_gens == [10]  # Tainted gen 10 was stopped even though _tenants was empty!
+            assert up_started_gens == [11]  # B spawned fresh gen 11 instead of reusing tainted gen 10!
+            assert host_up_b._worker_gen == 11
+
+            # Clean unload still allows a pending tenant C to reuse the existing gen 11 worker!
+            host_up_c = SharedPluginHost("up_c", "x:Y", cfg_r, pool_id="unclean_pending_pool", pool_manager=mgr)
+            up_clean_entered = asyncio.Event()
+            up_clean_release = asyncio.Event()
+
+            async def _fake_up_ctrl_clean(cmd: str, payload: dict, *, timeout: float) -> dict:
+                del payload, timeout
+                if cmd == "UNLOAD_PLUGIN":
+                    up_clean_entered.set()
+                    await up_clean_release.wait()
+                    return {
+                        "success": True,
+                        "data": {
+                            "unloaded": True,
+                            "clean": True,
+                            "lingering_threads": [],
+                            "unclean_tasks_count": 0,
+                        },
+                    }
+                if cmd == "LOAD_PLUGIN":
+                    return {"success": True, "data": {"loaded": True}}
+                return {"success": True}
+
+            monkeypatch.setattr(pool_up, "_send_control_request", _fake_up_ctrl_clean)
+            try:
+                t_up_b_unld = asyncio.create_task(pool_up.unload_tenant(host_up_b, timeout=2.0))
+                await asyncio.wait_for(up_clean_entered.wait(), timeout=2.0)
+                t_up_c = asyncio.create_task(
+                    pool_up.load_tenant(host_up_c, {"plugin_id": "up_c"}, timeout=2.0)
+                )
+                await asyncio.sleep(0.03)
+                up_clean_release.set()
+                await asyncio.wait_for(t_up_b_unld, timeout=2.0)
+                res_up_c = await asyncio.wait_for(t_up_c, timeout=2.0)
+                assert res_up_c["success"] is True
+                assert up_stopped_gens == [10]  # Gen 11 was NOT stopped on clean unload!
+                assert up_started_gens == [11]  # Gen 11 was reused!
+                assert host_up_c._worker_gen == 11
+            finally:
+                host_up_c.transport.close()
+        finally:
+            pool_up._tenants.clear()
+            pool_up._process = None
+            pool_up._control_transport = None
+            host_up_a.transport.close()
+            host_up_b.transport.close()
+
+        # 32. Retiring an empty pool via shutdown_pool does NOT cancel in-flight watchdog
+        #     sustained_blocking recovery handoff (owned by SharedHostManager._recovery_tasks).
+        store.create_pool(pool_id="retire_recover_pool", max_plugins=4)
+        pool_rr = mgr.get_or_create_pool("retire_recover_pool")
+        host_rr = SharedPluginHost("rr_plug", "x:Y", cfg_r, pool_id="retire_recover_pool", pool_manager=mgr)
+        rr_proc = MagicMock()
+        rr_proc.is_alive.return_value = True
+        rr_proc.exitcode = None
+        pool_rr._process = rr_proc
+        pool_rr._control_transport = MagicMock()
+        pool_rr._worker_gen = 2
+        host_rr._worker_gen = 2
+        pool_rr._tenants["rr_plug"] = host_rr
+        demote_rr_entered = asyncio.Event()
+        demote_rr_release = asyncio.Event()
+        recovered_rr: list[tuple[str, str]] = []
+        orig_mgr_handler = mgr.get_migration_handler()
+
+        async def _rr_handler(pid: str, reason: str) -> None:
+            recovered_rr.append((pid, reason))
+
+        async def _slow_rr_demote(*args, **kwargs):
+            del args, kwargs
+            demote_rr_entered.set()
+            await demote_rr_release.wait()
+            return MagicMock()
+
+        async def _fake_rr_stop(*, timeout: float) -> bool:
+            del timeout
+            rr_proc.is_alive.return_value = False
+            rr_proc.exitcode = 0
+            pool_rr._process = None
+            pool_rr._control_transport = None
+            return True
+
+        mgr.set_migration_handler(_rr_handler)
+        monkeypatch.setattr(pool_rr, "_stop_worker_locked", _fake_rr_stop)
+        monkeypatch.setattr(store, "arecord_demotion", _slow_rr_demote)
+        try:
+            pool_rr._handle_watchdog_event(
+                {
+                    "kind": "sustained_blocking",
+                    "plugin_id": "rr_plug",
+                    "attributed": True,
+                    "duration_ms": 2500.0,
+                    "p95_lag_ms": 900.0,
+                }
+            )
+            await asyncio.wait_for(demote_rr_entered.wait(), timeout=2.0)
+            # Pool is now empty while watchdog recovery awaits policy persistence.
+            assert pool_rr.member_plugin_ids() == []
+            # Default DELETE retires the empty pool immediately...
+            assert await mgr.shutdown_pool("retire_recover_pool", timeout=2.0) is True
+            assert mgr.get_pool("retire_recover_pool") is None
+            # ...without cancelling the manager-owned recovery handoff!
+            demote_rr_release.set()
+            for _ in range(40):
+                if recovered_rr:
+                    break
+                await asyncio.sleep(0.02)
+            assert recovered_rr == [("rr_plug", "event_loop_blocking_demotion")]
+        finally:
+            demote_rr_release.set()
+            mgr.set_migration_handler(orig_mgr_handler)
+            host_rr.transport.close()
     finally:
         b_refresh_release.set()
         if b_refresh_tasks:
