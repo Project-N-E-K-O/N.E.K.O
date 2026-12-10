@@ -379,6 +379,11 @@ def _project_fact_chats(native, metadata, source_evidence):
         elif len(distinct) > len(selected): metadata.pop('sourceCreatedAt', None)
 
 
+def _scoped_vote_key(binding_key, target, vote):
+    return hashlib.sha256(canonical([binding_key, target['kind'], target['subject'], target['id'], target['text'],
+                                     vote['subject'], vote['factId']])).hexdigest()
+
+
 def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_peer=False, withdrawals=None):
     scoped = {}
     for group in (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', [])):
@@ -392,12 +397,8 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
     if not scoped:
         return {}
 
-    def proof_key(target, vote):
-        return hashlib.sha256(canonical([binding_key, target['kind'], target['subject'], target['id'], target['text'],
-                                         vote['subject'], vote['factId']])).hexdigest()
-
     def sources(packet):
-        return {proof_key(target, vote): vote['sourceMessageIds']
+        return {_scoped_vote_key(binding_key, target, vote): vote['sourceMessageIds']
                 for target in (packet or {}).get('entries', ()) for vote in target['metadata'].get('signalVotes', ())
                 if ('fact', vote['subject'], vote['factId']) in scoped}
 
@@ -420,7 +421,7 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
             if key not in scoped:
                 filtered.append(vote)
                 continue
-            token = proof_key(target, vote)
+            token = _scoped_vote_key(binding_key, target, vote)
             prior_grant = grants.get(token, ())
             allowed = vote_message_ids(prior_grant)
             # A legacy peer retaining the bare fact can preserve a previously verified public spelling.
@@ -1416,7 +1417,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         # A row the document leaves as this device already exports it stays as it is:
         # rebuilding it would drop what the protocol does not carry.
         current = {(row['kind'], row['subject'], row['id']): row
-                   for row in export_document(existing, incoming['completedAt'], source_evidence=source_evidence)['entries']}
+                   for row in export_document(existing, incoming['completedAt'], source_evidence=source_evidence,
+                                              base_document=base_document if same_lineage else None, binding_key=binding_key)['entries']}
         if keep_unpublished_retirements:
             selected = {(r['kind'], r['subject'], r['id']): r for r in incoming['entries']}
             reconcile_wording_retirements(selected, [*current.values(), *incoming['entries']])
@@ -1451,6 +1453,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         if key not in pending:
             return False
         if kind != 'fact' and private(native) and native.get('source') != 'character_card':
+            if allowed := result['sync'].get('scopedVoteSources'):
+                # The projection already omits private originals. Retire those spellings from the saved
+                # receipt too, even when another chat on the same vote survives in this binding.
+                for vote in (native.get('_sync_metadata') or {}).get('signalVotes', ()):
+                    messages = allowed.get(_scoped_vote_key(binding_key, current[key], vote))
+                    if messages:
+                        vote['sourceMessageIds'] = list(messages)
             carry_target_votes(native, native, current[key]['metadata'], subject)
         return True
 

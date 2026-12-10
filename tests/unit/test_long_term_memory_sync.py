@@ -3940,11 +3940,8 @@ def test_withdrawing_original_keeps_concurrent_message_on_same_fact(tmp_path, ol
 
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('already-shared', True), ('cleared', False), ('removed', False), ('rebound', False)])
-async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, monkeypatch, next_peer, expected):
-    a, b = ('sync:' + char * 32 for char in 'ab')
-
+@pytest.fixture
+async def scoped_vote_peer(owner):
     def packet(at, messages, ids=('f',)):
         meta = {'disputation': len(messages or ()), 'signalFactIds': list(ids)}
         if messages is not None:
@@ -3967,6 +3964,14 @@ async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, mon
         assert 'scopedVoteSources' not in json.dumps(sent)
         return sent['entries'][0]['metadata']['signalVotes']
 
+    return packet, receive, capture
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('already-shared', True), ('cleared', False), ('removed', False), ('rebound', False)])
+async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, scoped_vote_peer, monkeypatch, next_peer, expected):
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    packet, receive, capture = scoped_vote_peer
     receive(1, packet(1000, [a, b] if next_peer == 'already-shared' else [a]))
     atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
                       'scope': 'group:one', 'source_message_ids': ['recent:' + 'a' * 32]}])
@@ -3985,6 +3990,35 @@ async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, mon
         assert capture() == []
     receive(3, packet(3000, [] if next_peer == 'cleared' else None, () if next_peer == 'removed' else ('f',)))
     assert capture() == (proof if expected else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scoped_originals,public_b', [(['recent:' + 'a' * 32], True), ([], False)])
+async def test_repeat_scoped_vote_preserves_native_cooldown_and_only_verified_sources(owner, scoped_vote_peer, scoped_originals, public_b):
+    from tests.unit.test_evidence_apply_signal import _install
+    a, b = ('sync:' + char * 32 for char in 'ab')
+    packet, receive, capture = scoped_vote_peer
+    receive(1, packet(1000, [a, b]))
+    atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
+                      'scope': 'group:one', 'source_message_ids': scoped_originals}])
+    expected = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}] if public_b else []
+    assert capture() == expected
+    original_peer = deepcopy(local_state(owner)['pending']['document'])
+    original_peer['entries'][0]['metadata']['signalVotes'] = packet(2000, [a, b])['entries'][0]['metadata']['signalVotes']
+    receive(2, original_peer)
+    assert read_views(owner.directory)['reflections'][0]['_sync_metadata']['signalVotes'] == expected
+    assert capture() == expected
+
+    _, _, _, engine, _ = _install(str(owner.directory.parent))
+    await engine.arecord_surfaced('Neko', ['r'])
+    original = read_views(owner.directory)['reflections'][0]
+    assert original['next_eligible_at']
+    shared = local_state(owner)['pending']['document']
+    for revision in (3, 4):
+        # Advance the remote cursor without changing the target; a plain upload echo bypasses import.
+        receive(revision, {**shared, 'progress': {'a': [str(revision) * 32], 'b': []}})
+        assert read_views(owner.directory)['reflections'][0] == original
+        assert capture() == expected
 
 
 def _withdrawal_packet(*messages, score=1):
