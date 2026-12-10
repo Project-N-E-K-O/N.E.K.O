@@ -80,6 +80,28 @@ function renderCharaCardsView() {
     document.getElementById('chara-view-list-btn')?.classList.toggle('active', charaCardsViewMode === 'list');
 }
 
+let _charaCardParticleShadowColor = '';
+
+function _formatParticleShadowColor(color) {
+    const raw = String(color || '').trim();
+    if (!raw) return 'rgba(64, 197, 241, 0.35)';
+    const hexMatch = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+        const hex = hexMatch[1].length === 3
+            ? hexMatch[1].split('').map(ch => ch + ch).join('')
+            : hexMatch[1];
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, 0.35)`;
+    }
+    const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)(?:\s*,\s*|\s+)([\d.]+)(?:\s*,\s*|\s+)([\d.]+)/i);
+    if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, 0.35)`;
+    }
+    return `color-mix(in srgb, ${raw} 35%, transparent)`;
+}
+
 function _ensureCharaCardParticleCanvas() {
     if (charaCardParticleCanvas) return;
     charaCardParticleCanvas = document.createElement('canvas');
@@ -121,6 +143,7 @@ function _teardownCharaCardParticleCanvas() {
     charaCardParticleCanvas = null;
     charaCardParticleContext = null;
     charaCardParticles = [];
+    _charaCardParticleShadowColor = '';
     charaCardParticleResizeBound = false;
     charaCardParticleResizeHandler = null;
 }
@@ -153,10 +176,12 @@ function _spawnCharaCardParticles(target) {
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const cs = getComputedStyle(document.documentElement);
+    const primaryColor = cs.getPropertyValue('--nk-primary').trim() || '#40c5f1';
+    _charaCardParticleShadowColor = _formatParticleShadowColor(primaryColor);
     const palette = [
         cs.getPropertyValue('--nk-lit-a').trim() || '#40c5f1',
         cs.getPropertyValue('--nk-lit-b').trim() || '#d9b6d8',
-        cs.getPropertyValue('--nk-primary').trim() || '#40c5f1',
+        primaryColor,
         cs.getPropertyValue('--nk-pink').trim() || '#f7a1b9',
         cs.getPropertyValue('--nk-surface-solid').trim() || '#ffffff',
     ];
@@ -175,7 +200,7 @@ function _spawnCharaCardParticles(target) {
 function _animateCharaCardParticles() {
     if (!charaCardParticleContext) return;
     charaCardParticleContext.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    const primaryToken = getComputedStyle(document.documentElement).getPropertyValue('--nk-primary').trim();
+    const shadowColor = _charaCardParticleShadowColor || 'rgba(64, 197, 241, 0.35)';
 
     charaCardParticles = charaCardParticles.filter(particle => {
         if (particle.delay > 0) {
@@ -197,7 +222,7 @@ function _animateCharaCardParticles() {
         charaCardParticleContext.translate(particle.x, particle.y);
         charaCardParticleContext.rotate(particle.rotation);
         charaCardParticleContext.fillStyle = particle.color;
-        charaCardParticleContext.shadowColor = primaryToken || 'currentColor';
+        charaCardParticleContext.shadowColor = shadowColor;
         charaCardParticleContext.shadowBlur = 7 * particle.alpha;
         charaCardParticleContext.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
         charaCardParticleContext.restore();

@@ -5,7 +5,7 @@ Zero-backend Playwright tests mounting the real Jinja template + real static ass
 with mocked API responses. Verifies:
   1. Qingchuang (light), Xinghui (dark), and Blackgold three-state theme fidelity
   2. Typography within the 7-step scale (12/13/15/17/22/30/42px), allowed fonts, maxWeight <= 500
-  3. Zero off-theme colors across visible elements and pseudo-elements
+  3. Zero cross-theme warm-amber/legacy-purple palette bleed across visible elements and pseudo-elements (semantic tokens such as --nk-danger/--nk-dot-ok/--nk-pink remain allowed)
   4. Compact gallery grid density, relocated API Key shortcut, simplified toolbar copy,
      grouped anti-flat edit panel with collapsible advanced settings, and streamlined onboarding header
 """
@@ -1434,11 +1434,44 @@ def test_character_card_manager_review_regressions_compact_publish_a11y_and_onbo
     assert panel_compact_state["pairedEditTransform"] == "none", panel_compact_state
     assert panel_compact_state["pairedDelTransform"] == "none", panel_compact_state
 
-    # 3. Switch to desktop 1280x820 and open the Publish tab: .character-card-layout must stack vertically (column), not row.
+    # 3. Switch to desktop 1280x820 while still on Settings tab: verify onboarding overlay z-index > 100000 and single static stylesheet link.
     page.set_viewport_size({"width": 1280, "height": 820})
     page.wait_for_timeout(80)
+    page.locator("[data-testid='character-personality-select']").click()
+    page.wait_for_selector("[data-testid='character-personality-overlay']:not([hidden])", timeout=5000)
+    onboarding_check = page.evaluate(
+        """() => ({
+            zIndex: Number(getComputedStyle(document.querySelector('[data-testid="character-personality-overlay"]')).zIndex),
+            onboardingStyleLinks: document.querySelectorAll('link[href*="character_personality_onboarding.css"]').length,
+            staticStyleId: Boolean(document.getElementById('character-personality-onboarding-style')),
+        })"""
+    )
+    assert onboarding_check["zIndex"] > 100000, onboarding_check
+    assert onboarding_check["onboardingStyleLinks"] == 1, onboarding_check
+    assert onboarding_check["staticStyleId"] is True, onboarding_check
+    page.locator("[data-testid='character-personality-skip']").click()
+    page.wait_for_selector("[data-testid='character-personality-overlay'][hidden]", state="attached", timeout=5000)
+
+    # 4. Editing a paired short field past 14 chars must not jump mid-typing, and must reflow cleanly on blur/change.
+    first_paired = page.locator(".catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row.is-paired-half").first
+    first_paired_ta = first_paired.locator("textarea")
+    first_paired_ta.focus()
+    first_paired_ta.fill("超过十四个字符的长昵称内容测试避免输入跳动")
+    paired_while_typing = first_paired.evaluate("(row) => row.classList.contains('is-paired-half')")
+    assert paired_while_typing is True
+    first_paired_ta.blur()
+    paired_after_blur = page.evaluate(
+        """() => {
+            const ta = document.querySelector('.catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row textarea');
+            const row = ta ? ta.closest('.setting-field-row') : null;
+            return row ? row.classList.contains('is-paired-half') : null;
+        }"""
+    )
+    assert paired_after_blur is False
+
+    # 5. Open the Publish tab: .character-card-layout must stack vertically (column), not row.
     page.locator('.catgirl-panel-wrapper .panel-tab[data-tab="steam"]').click()
-    page.wait_for_selector("#character-card-layout", timeout=5000)
+    page.wait_for_selector(".catgirl-panel-wrapper .panel-tab-steam.active #character-card-layout", timeout=5000)
     publish_state = page.evaluate(
         """() => {
             const layout = document.getElementById('character-card-layout');
@@ -1454,21 +1487,52 @@ def test_character_card_manager_review_regressions_compact_publish_a11y_and_onbo
         }"""
     )
     assert publish_state == {"flexDirection": "column", "stackedVertically": True, "overflowX": False}, publish_state
-
-    # 4. Onboarding overlay z-index must stay above index.html chat overlay (100000).
-    page.locator('.catgirl-panel-wrapper .panel-tab[data-tab="settings"]').click()
-    page.locator("[data-testid='character-personality-select']").click()
-    page.wait_for_selector("[data-testid='character-personality-overlay']:not([hidden])", timeout=5000)
-    overlay_z = page.evaluate(
-        "() => Number(getComputedStyle(document.querySelector('[data-testid=\"character-personality-overlay\"]')).zIndex)"
-    )
-    assert overlay_z > 100000, overlay_z
-    page.locator("[data-testid='character-personality-skip']").click()
-    page.wait_for_selector("[data-testid='character-personality-overlay'][hidden]", state="attached", timeout=5000)
     page.locator(".panel-close-btn").click()
     page.wait_for_timeout(420)
 
-    # 5. Tab switching updates aria-selected in both directions; modal close buttons carry i18n title/aria bindings.
+    # 6. New-role nameplate placeholder carries data-i18n, refreshes on localechange, and drops data-i18n when typed; particle shadow color keeps 35% alpha.
+    page.locator(".chara-add-btn").click()
+    page.wait_for_selector(".catgirl-panel-wrapper.phase-expand", timeout=5000)
+    new_panel_check = page.evaluate(
+        """() => {
+            const title = document.querySelector('.catgirl-panel-wrapper #card-nameplate .card-nameplate-title');
+            const initialAttr = title ? title.getAttribute('data-i18n') : null;
+            const prevT = window.t;
+            const prevLang = window.i18n ? window.i18n.language : '';
+            window.t = (key, fallback) => (key === 'character.profileName' ? 'Profile Name EN' : (prevT ? prevT(key, fallback) : fallback));
+            if (window.i18n) window.i18n.language = 'en';
+            window.dispatchEvent(new Event('localechange'));
+            const afterLocaleText = title ? title.textContent.trim() : '';
+            const afterLocaleAttr = title ? title.getAttribute('data-i18n') : null;
+            const nameInput = document.querySelector('.catgirl-panel-wrapper input[name="档案名"]');
+            nameInput.value = '自定义新猫娘';
+            nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+            const afterInputText = title ? title.textContent.trim() : '';
+            const afterInputAttr = title ? title.getAttribute('data-i18n') : null;
+            window.t = prevT;
+            if (window.i18n) window.i18n.language = prevLang;
+            return {
+                initialAttr,
+                afterLocaleText,
+                afterLocaleAttr,
+                afterInputText,
+                afterInputAttr,
+                shadowHex: typeof _formatParticleShadowColor === 'function' ? _formatParticleShadowColor('#40c5f1') : null,
+            };
+        }"""
+    )
+    assert new_panel_check == {
+        "initialAttr": "character.profileName",
+        "afterLocaleText": "Profile Name EN",
+        "afterLocaleAttr": "character.profileName",
+        "afterInputText": "自定义新猫娘",
+        "afterInputAttr": None,
+        "shadowHex": "rgba(64, 197, 241, 0.35)",
+    }, new_panel_check
+    page.locator(".panel-close-btn").click()
+    page.wait_for_timeout(420)
+
+    # 7. Tab switching updates aria-selected in both directions; modal close buttons carry i18n title/aria bindings.
     page.locator("#workshop-tabs .tab").nth(1).click()
     page.wait_for_timeout(160)
     tab_a11y = page.evaluate(

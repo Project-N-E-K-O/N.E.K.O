@@ -1085,11 +1085,13 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
             authorInput.placeholder = window.t ? window.t('character.cardAuthorPlaceholder') : '请输入作者';
             let savedAuthor = author || '';
             let saving = false;
+            let editSeq = 0;
             let pendingRestoreOnSaveFinish = false;
             const saveAuthor = async () => {
                 if (saving) return;
                 const newVal = (authorInput.value || '').trim();
                 if (newVal === (savedAuthor || '').trim()) return;
+                const requestEditSeq = editSeq;
                 saving = true;
                 try {
                     const resp = await _charTransferMutationFetch('/api/characters/catgirl/' + encodeURIComponent(name) + '/card-meta', {
@@ -1106,7 +1108,9 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                 } catch (e) {
                     const errorMessage = e.message || String(e);
                     showMessage(window.t ? window.t('character.cardAuthorUpdateFailed', { error: errorMessage }) : '更新作者失败: ' + errorMessage, 'error');
-                    authorInput.value = savedAuthor;
+                    if (editSeq === requestEditSeq && (authorInput.value || '').trim() === newVal) {
+                        authorInput.value = savedAuthor;
+                    }
                 } finally {
                     saving = false;
                     if (pendingRestoreOnSaveFinish) {
@@ -1116,6 +1120,7 @@ function renderCardMetaBlock(container, name, isNew, rawData) {
                 }
             };
             authorInput.addEventListener('input', () => {
+                editSeq += 1;
                 pendingRestoreOnSaveFinish = false;
             });
             authorInput.addEventListener('blur', saveAuthor);

@@ -419,11 +419,13 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
     const profileFieldsList = document.createElement('div');
     profileFieldsList.className = 'panel-profile-fields-list';
-    profileFieldsList.addEventListener('input', function (event) {
+    const handleProfileFieldLayoutCommit = function (event) {
         if (event && event.target && event.target.tagName === 'TEXTAREA') {
             _syncProfileFieldsGridLayout(profileFieldsList);
         }
-    });
+    };
+    profileFieldsList.addEventListener('change', handleProfileFieldLayoutCommit);
+    profileFieldsList.addEventListener('focusout', handleProfileFieldLayoutCommit);
     profileSection.appendChild(profileFieldsList);
     form.appendChild(profileSection);
 
@@ -693,11 +695,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
         profileFieldsList.appendChild(wrapper);
 
-        // textarea自动调整高度，并在短/长值变化时刷新双列成对网格
+        // textarea自动调整高度（短/长字段双列重排由 profileFieldsList 的 change/focusout 委托统一触发，避免输入中途跳动）
         _panelAttachTextareaAutoResize(textareaEl);
-        textareaEl.addEventListener('input', function () {
-            _syncProfileFieldsGridLayout(profileFieldsList);
-        });
     });
 
     _syncProfileFieldsGridLayout(profileFieldsList);
@@ -807,9 +806,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
         profileFieldsList.appendChild(wrapper);
         _panelAttachTextareaAutoResize(textareaEl);
-        textareaEl.addEventListener('input', function () {
-            _syncProfileFieldsGridLayout(profileFieldsList);
-        });
         _syncProfileFieldsGridLayout(profileFieldsList);
         if (!isNew && name) {
             panelAttachAutoSaveListener(textareaEl, name);
@@ -1542,6 +1538,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             baseWrapper.setAttribute('aria-hidden', 'true');
             nameInput.tabIndex = -1;
             if (nameplateTitleEl) {
+                nameplateTitleEl.removeAttribute('data-i18n');
                 nameplateTitleEl.textContent = name;
                 nameplateTitleEl.classList.remove('is-placeholder');
                 nameplateTitleEl.title = name;
@@ -1561,9 +1558,23 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         } else if (nameplateTitleEl) {
             const syncNewNameplate = () => {
                 const currentVal = (nameInput.value || '').trim();
-                nameplateTitleEl.textContent = currentVal || (window.t ? window.t('character.profileName') : '档案名');
-                nameplateTitleEl.classList.toggle('is-placeholder', !currentVal);
+                if (currentVal) {
+                    nameplateTitleEl.removeAttribute('data-i18n');
+                    nameplateTitleEl.textContent = currentVal;
+                    nameplateTitleEl.title = currentVal;
+                    nameplateTitleEl.classList.remove('is-placeholder');
+                } else {
+                    const translatedPlaceholder = typeof window.t === 'function' ? window.t('character.profileName') : '';
+                    const placeholderText = (translatedPlaceholder && translatedPlaceholder !== 'character.profileName')
+                        ? translatedPlaceholder
+                        : '档案名';
+                    nameplateTitleEl.setAttribute('data-i18n', 'character.profileName');
+                    nameplateTitleEl.textContent = placeholderText;
+                    nameplateTitleEl.title = placeholderText;
+                    nameplateTitleEl.classList.add('is-placeholder');
+                }
             };
+            form._syncNewNameplate = syncNewNameplate;
             syncNewNameplate();
             nameInput.addEventListener('input', syncNewNameplate);
         }
@@ -1681,6 +1692,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         });
         form.querySelectorAll('.setting-field-delete').forEach(_panelConfigureFieldDeleteButton);
         form.querySelectorAll('.setting-field-edit-btn').forEach(_panelConfigureFieldEditButton);
+        if (typeof form._syncNewNameplate === 'function') {
+            form._syncNewNameplate();
+        }
 
         refreshPersonalityDisplay();
 
