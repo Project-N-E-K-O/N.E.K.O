@@ -607,6 +607,7 @@
                 && !element.classList.contains('neko-idle-cat1-compact-mirror')
                 && !element.classList.contains('modal-dialog-theater')
                 && !element.classList.contains('visit-dialog')
+                && !element.classList.contains('neko-terminal-queue-card')
             ) return items;
             if (!shouldIncludeCompactGeometryElement(element)) return items;
             var compactGeometryItem = element.getAttribute('data-compact-geometry-item');

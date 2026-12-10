@@ -1990,6 +1990,11 @@
 
     // ======================== Public API ========================
     mod.cropImage = function cropImage(dataUrl, opts) {
+        // 多终端：截图准备期间焦点交给了其他终端，本页已只读。框选层会盖住整页，
+        // 只读锁又拦下它的按钮和 Esc，所以不打开，结果和"取消"相同。
+        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
+            return Promise.resolve(null);
+        }
         var sessionResizeHandler = null;
         return new Promise(function (resolve) {
             ensureOverlay();
@@ -2043,6 +2048,11 @@
                 sessionResizeHandler = null;
             }
         });
+    };
+
+    // 外部结束正在进行的框选（结果与"取消"相同）；没有框选时什么都不做。
+    mod.cancel = function cancel() {
+        if (resolvePromise) cancelAll();
     };
 
     // ======================== Export ========================
