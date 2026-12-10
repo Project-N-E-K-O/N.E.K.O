@@ -162,7 +162,8 @@ class _Resources:
         _require(not (manager and ref.startswith("static/")), reference, "external_model_reference")
         if url_spelling:
             _require("?" not in ref and "#" not in ref, reference, "external_model_reference")
-            ref = workshop_relative_ref(ref, pixi=True)
+            # PIXI trims the original URL. Spaces exposed by resolving "./" belong to the filename.
+            ref = workshop_relative_ref(ref.strip(), pixi=True).replace(" ", "%20")
         try:
             encoded_base = quote(base, safe="/")
             if url_spelling:

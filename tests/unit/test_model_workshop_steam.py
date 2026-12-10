@@ -216,16 +216,20 @@ def test_steam_mmd_checks_referenced_textures_only(installed, extension):
 
 
 @pytest.mark.parametrize(("filename", "reference"), [
-    ("face color.png", "face%20color.png"),
-    ("face%20color.png", "face%2520color.png"),
-    ("脸 #1.png", "%E8%84%B8%20%231.png"),
+    ("textures/face color.png", "textures/face%20color.png"),
+    ("textures/face%20color.png", "textures/face%2520color.png"),
+    ("textures/脸 #1.png", "textures/%E8%84%B8%20%231.png"),
+    (" face.png", "./ face.png"),
+    (" face.png", "textures/../ face.png"),
+    (" face.png", "%20face.png"),
+    ("face.png", " face.png"),
 ])
 def test_live2d_steam_dependencies_use_url_spelling(installed, filename, reference):
     folder = installed("live2d")
     entry = folder / "测试 model/Avatar.model3.json"
-    (entry.parent / "textures/face.png").rename(entry.parent / "textures" / filename)
+    (entry.parent / "textures/face.png").rename(entry.parent / filename)
     model = json.loads(entry.read_bytes())
-    model["FileReferences"]["Textures"] = ["textures/" + reference]
+    model["FileReferences"]["Textures"] = [reference]
     entry.write_text(json.dumps(model))
     assert steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)[0].entry == entry.relative_to(folder).as_posix()
 

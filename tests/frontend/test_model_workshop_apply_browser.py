@@ -479,9 +479,9 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     entry.parent.mkdir(parents=True)
     (item / 'Other.model3.json').write_text('{}')
     (item / 'Shared').mkdir()
-    motion = '../Shared/idle.motion3.json'
+    motion = '../idle.motion3.json'
     smile = '../Shared/smile.exp3.json'
-    saved_motion = '%2e%2e/Shared/idle.motion3.json'
+    saved_motion = '%2e%2e/Shared//../../idle.motion3.json'
     saved_smile = '.%2E/Shared/smile%2520wide.exp3.json'
     for ref in [motion, smile]:
         (entry.parent / ref).write_text('{}')
@@ -493,7 +493,7 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     local_motion = 'motions/wave%20hi.motion3.json'
     motion_record = {'File': saved_motion, 'FadeInTime': 0.8}
     local_record = {'File': local_motion, 'FadeInTime': 0.2}
-    alternate_record = {'File': '../Shared/spare//../../idle.motion3.json', 'FadeInTime': 0.5}
+    alternate_record = {'File': '../Shared/spare//../../../idle.motion3.json', 'FadeInTime': 0.5}
     motion_records = [motion_record, local_record, alternate_record]
     smile_record = {'File': saved_smile, 'Name': 'sad_original', 'FadeInTime': 0.4}
     smile_records = [smile_record, {'File': '../Shared/smile%2520wide.exp3.json', 'Name': 'sad_quick', 'FadeInTime': 0.1}]

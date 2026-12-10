@@ -40,16 +40,33 @@ def workshop_relative_ref(ref: str, *, pixi: bool = False) -> str:
     return posixpath.normpath(('/' if path.startswith('/') else '') + relative)
 
 
+def _relative_model_ref_spellings(ref: str) -> set[pathlib.PurePosixPath]:
+    """Return the relative spellings to check, or an empty set for invalid URL syntax."""
+    decoded = unquote(ref)
+    paths = set()
+    for candidate in {ref, decoded, ref.strip(' '), decoded.strip(' ')}:
+        if any(ch in ':?#' or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in candidate):
+            return set()
+        path = pathlib.PurePosixPath(candidate.replace('\\', '/'))
+        if path.is_absolute() or not path.parts:
+            return set()
+        paths.add(path)
+    return paths
+
+
 def workshop_ref_is_file(ref: str, config_dir: str, item_root: str) -> bool:
     """Check the file served by the Workshop mount, using one URL decode."""
-    if is_unsafe_model_ref(ref, config_dir, os.path.realpath(item_root), allow_parent=True):
+    if not _relative_model_ref_spellings(ref):
         return False
+    # Resolve URL segments first: an empty segment can be the directory removed by "..".
     served_path = unquote(workshop_relative_ref(ref)).replace('\\', '/')
+    if posixpath.isabs(served_path):
+        return False
     target = os.path.normpath(os.path.join(config_dir, served_path))
     return _is_strictly_within(item_root, target) and os.path.isfile(target)
 
 
-def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str, *, allow_parent: bool = False) -> bool:
+def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str) -> bool:
     """
     Whether a file reference, relative to the folder holding the model config
     (*config_dir*), would point outside the model folder: carrying a colon (URL
@@ -59,17 +76,13 @@ def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str, *
     model folder are fine. URL parsing drops tabs / newlines and strips surrounding
     spaces, so control characters are refused and the space-stripped form is checked too;
     ``?`` / ``#`` would end the path part of the URL, so they are refused as well, and so
-    is an empty reference that names no file. Installed Workshop declarations may
-    use parent segments inside the item when the reader opts in.
+    is an empty reference that names no file.
     """
-    decoded = unquote(file_path)
-    for candidate in {file_path, decoded, file_path.strip(' '), decoded.strip(' ')}:
-        if any(ch in ':?#' or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in candidate):
-            return True
-        normalized = candidate.replace('\\', '/')
-        posix = pathlib.PurePosixPath(normalized)
-        # An empty reference (``""``, ``"."``) names the config folder itself, not a file.
-        if posix.is_absolute() or not posix.parts or (not allow_parent and ".." in posix.parts):
+    paths = _relative_model_ref_spellings(file_path)
+    if not paths:
+        return True
+    for posix in paths:
+        if ".." in posix.parts:
             return True
         # Same rule as the router's directory-listing check, without its "skipped entry"
         # log: this checks client-submitted values.
