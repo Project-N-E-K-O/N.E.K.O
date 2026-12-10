@@ -6398,11 +6398,14 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             # Internal reply sender must never leak into handler requests.
             assert all("_rpc_reply_sender" not in ks for ks in seen_handler_keys)
 
-            # Once connection A closes, its reply sender must raise RpcClosedError (never route to B).
+            # Capture a reply sender while connection A is still open; once A closes,
+            # invoking that pre-bound sender must raise RpcClosedError without appending to A or B.
+            prebound_sender_a = comm_a._make_reply_sender()
             comm_a._closed = True
-            closed_sender = comm_a._make_reply_sender()
             with pytest.raises(RpcClosedError):
-                await closed_sender({"to_plugin": "conn_plug", "request_id": "req-late"})
+                await prebound_sender_a({"to_plugin": "conn_plug", "request_id": "req-late"})
+            assert len(replies_a) == 1
+            assert len(replies_b) == 1
         finally:
             a_release.set()
             await router.stop()
@@ -6600,3 +6603,145 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         same_loop_release.set()
         pool_sync._tenants.pop("sync_sameloop_plug", None)
         host_st_same.transport.close()
+
+    # 6. Review 6286026444 (4877342997 + 4877342989 + 4877343008 + 4877343025):
+    # 6a. Concurrent host.shutdown() callers join the same host-owned shutdown task;
+    #     cancelling waiter 1 neither cancels UNLOAD_PLUGIN nor prematurely closes comm_manager.
+    conc_started = asyncio.Event()
+    conc_release = asyncio.Event()
+    conc_unload_calls = 0
+    conc_comm_shutdowns = 0
+    host_conc = SharedPluginHost("conc_sd_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr)
+    host_conc._pool = pool_sync
+    host_conc._loaded = True
+    host_conc._stopped = False
+
+    async def _fake_unload_conc(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal conc_unload_calls
+        conc_unload_calls += 1
+        conc_started.set()
+        await conc_release.wait()
+        assert h._draining_shutdown_rpc is True
+        assert h.comm_manager.process_status() is True
+        return {"success": True, "data": {"clean": True, "who": "shared"}}
+
+    async def _fake_comm_shutdown_conc(timeout: float = 5.0) -> None:
+        nonlocal conc_comm_shutdowns
+        conc_comm_shutdowns += 1
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_sync, "unload_tenant", _fake_unload_conc)
+            mp.setattr(host_conc.comm_manager, "shutdown", _fake_comm_shutdown_conc)
+            w1 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
+            await asyncio.wait_for(conc_started.wait(), timeout=2.0)
+            w2 = asyncio.create_task(host_conc._shutdown_with_result(timeout=2.0))
+            await asyncio.sleep(0)
+            # Second concurrent shutdown must NOT have cleared draining or closed comm_manager.
+            assert host_conc._draining_shutdown_rpc is True
+            assert conc_comm_shutdowns == 0
+            # Cancelling waiter 1 must NOT abort the shared unload task awaited by waiter 2.
+            w1.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await w1
+            assert host_conc._draining_shutdown_rpc is True
+            assert conc_comm_shutdowns == 0
+            conc_release.set()
+            res2 = await asyncio.wait_for(w2, timeout=2.0)
+            assert res2 == {"success": True, "data": {"clean": True, "who": "shared"}}
+            assert conc_unload_calls == 1
+            assert conc_comm_shutdowns == 1
+            assert host_conc._draining_shutdown_rpc is False
+            # Subsequent shutdown after completion is an idempotent no-op.
+            assert await host_conc._shutdown_with_result(timeout=2.0) is None
+            assert conc_unload_calls == 1
+    finally:
+        conc_release.set()
+        host_conc.transport.close()
+
+    # 6b. _abort_startup_after_failure enables RPC draining ONLY when unload_remote=True.
+    abort_obs: dict[str, bool] = {}
+    host_ab_rem = SharedPluginHost("ab_rem_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr)
+    host_ab_rem._pool = pool_sync
+    host_ab_rem._loaded = False
+
+    async def _fake_abort_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        abort_obs["draining"] = h._draining_shutdown_rpc
+        abort_obs["process_status"] = bool(h.comm_manager.process_status())
+        return {"success": True, "data": {"clean": True}}
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_sync, "unload_tenant", _fake_abort_unload)
+        mp.setattr(host_ab_rem.comm_manager, "shutdown", AsyncMock())
+        await host_ab_rem._abort_startup_after_failure(timeout=2.0, unload_remote=True)
+    assert abort_obs == {"draining": True, "process_status": True}
+    assert host_ab_rem._draining_shutdown_rpc is False
+
+    abort_local_obs: dict[str, bool] = {}
+    host_ab_loc = SharedPluginHost("ab_loc_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr)
+    host_ab_loc._pool = pool_sync
+
+    async def _fake_release_slot(h: SharedPluginHost, timeout: float = 2.0) -> None:
+        abort_local_obs["draining"] = h._draining_shutdown_rpc
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_sync, "release_reserved_slot", _fake_release_slot)
+        mp.setattr(host_ab_loc.comm_manager, "shutdown", AsyncMock())
+        await host_ab_loc._abort_startup_after_failure(timeout=2.0, unload_remote=False, release_slot=True)
+    assert abort_local_obs == {"draining": False}
+
+    # 6c. MultiPluginSystemAuditor.match_plugin_callable handles non-partial callables with
+    #     .func/.args attrs and prioritizes plugin @functools.wraps wrappers over __wrapped__.
+    import functools
+    import importlib.util
+
+    plug_callable_dir = tmp_path / "plug_callable_mod"
+    plug_callable_dir.mkdir(parents=True, exist_ok=True)
+    plug_callable_file = plug_callable_dir / "mod.py"
+    plug_callable_file.write_text(
+        "import functools\n"
+        "import time\n"
+        "\n"
+        "class CallableWithFuncAttr:\n"
+        "    def __init__(self):\n"
+        "        self.func = time.sleep\n"
+        "        self.args = (0,)\n"
+        "    def __call__(self):\n"
+        "        return 'plugin'\n"
+        "\n"
+        "@functools.wraps(time.sleep)\n"
+        "def plugin_wrapping_stdlib(*args, **kwargs):\n"
+        "    return None\n"
+        "\n"
+        "def plain_plugin_fn():\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("r14_plug_callable_mod", plug_callable_file)
+    assert spec is not None and spec.loader is not None
+    plug_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(plug_mod)
+
+    @functools.wraps(plug_mod.plain_plugin_fn)
+    def _host_wrapping_plugin() -> Any:
+        return plug_mod.plain_plugin_fn()
+
+    from plugin.core.system_audit import SystemAuditor
+
+    aud_call = MultiPluginSystemAuditor()
+    try:
+        aud_call.register(
+            "plug_call_owner",
+            SystemAuditor(plugin_dir=plug_callable_dir, sender=MagicMock()),
+        )
+        assert aud_call.match_plugin_callable(plug_mod.CallableWithFuncAttr()) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(plug_mod.plugin_wrapping_stdlib) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(_host_wrapping_plugin) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(functools.partial(plug_mod.plain_plugin_fn)) == "plug_call_owner"
+        ctx_empty = contextvars.Context()
+        assert (
+            aud_call.match_plugin_callable(functools.partial(ctx_empty.run, plug_mod.plain_plugin_fn))
+            == "plug_call_owner"
+        )
+    finally:
+        aud_call.close()

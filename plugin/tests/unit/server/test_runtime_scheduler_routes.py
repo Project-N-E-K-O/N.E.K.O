@@ -2023,6 +2023,7 @@ async def test_round14_overview_excludes_evaluated_tenant_capacity_and_prefers_r
     from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
 
     store = TenantPolicyStore(path=tmp_path / "ov_cap_policy.json")
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
     store.set_shared_host_enabled(True)
     store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=1)
     store.create_pool(pool_id="ov_pool_b", max_plugins=2)

@@ -143,6 +143,8 @@ async def test_shared_worker_colocates_tenants_preserves_host_ssot_and_deduplica
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = TenantPolicyStore(path=tmp_path / "policy.json")
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
+    store.set_shared_host_enabled(True)
     store.create_pool(pool_id="test_shared", max_plugins=4, watchdog_sensitivity="standard")
     manager = SharedHostManager(policy_store=store)
 
@@ -487,6 +489,8 @@ async def test_shared_shutdown_hook_base_dump_rpc_succeeds_on_normal_and_unexpec
     from plugin.server.messaging.request_router import PluginRouter
 
     store = TenantPolicyStore(path=tmp_path / "policy_sd_rpc.json")
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
+    store.set_shared_host_enabled(True)
     store.create_pool(pool_id="sd_rpc_pool", max_plugins=4, watchdog_sensitivity="standard")
     manager = SharedHostManager(policy_store=store)
 
