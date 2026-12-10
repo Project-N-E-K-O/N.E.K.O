@@ -883,23 +883,29 @@ def _hosted_read_quoted(source: str, index: int) -> tuple[str, int] | None:
 _HOSTED_EXPORT_DEFAULT_KIND = "export-default"
 
 
-def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, paren_depth: int) -> str:
+def _hosted_word_kind(word: str, prev_kind: str, prev_text: str, in_for_header: bool) -> str:
     """Token kind for an identifier-like word.
 
-    `of` is a contextual keyword: only the `for (x of expr)` operator inside
-    parentheses right after a binding (identifier, `]` or `}`); elsewhere
-    (`const of = 4; of / 2`) it is a plain identifier, so a following `/` is
-    division, not a regex. Mirrors `wordKind` in hostedTsxModule.mjs.
+    `of` is a contextual keyword: the for...of operator only directly inside a
+    `for (...)` / `for await (...)` header (`in_for_header`) and not as the
+    binding name right after `const` / `let` / `var` (kind "decl"). Elsewhere
+    (`const of = 4; of / 2`, `x as of / 2`) it is a plain identifier, so a
+    following `/` is division, not a regex. Any assignment target works before
+    it: `for ((x) of ...)`, `for (o.const of ...)`. Mirrors `wordKind` in
+    hostedTsxModule.mjs.
     """
     if prev_text == ".":
         return "ident"
+    if word in {"const", "let", "var"}:
+        return "decl"
     if word == "of":
-        after_binding = (
-            (prev_kind == "ident" and prev_text not in {"const", "let", "var"})
-            or prev_text in {"]", "}"}
-        )
-        return "keyword" if paren_depth > 0 and after_binding else "ident"
+        return "keyword" if in_for_header and prev_kind != "decl" else "ident"
     return "keyword" if word in _HOSTED_EXPR_PREFIX_KEYWORDS else "ident"
+
+
+def _hosted_in_for_header(for_header_depths: list[int], depth: int) -> bool:
+    """Whether `depth` is the innermost open `for (...)` header's own paren depth."""
+    return bool(for_header_depths) and for_header_depths[-1] == depth
 
 
 def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
@@ -1276,6 +1282,7 @@ def _hosted_skip_balanced_braces(
     cursor = index + 1
     prev_kind = "punct"
     prev_text = "{"
+    for_header_depths: list[int] = []
     while cursor < len(source) and brace_depth > 0:
         cursor, saw_newline = _hosted_skip_trivia_with_newline(source, cursor)
         if cursor >= len(source):
@@ -1374,12 +1381,16 @@ def _hosted_skip_balanced_braces(
             if in_type_annotation and paren_depth == type_base_paren_depth:
                 type_paren_has_arrow = False
             paren_depth += 1
+            if char == "(" and prev_text == "for":
+                for_header_depths.append(paren_depth)
             cursor += 1
             prev_kind, prev_text = "punct", char
             continue
         if char in {")", "]"}:
             if in_type_annotation and paren_depth == type_base_paren_depth and type_angle_depth == 0:
                 in_type_annotation = False
+            if char == ")" and _hosted_in_for_header(for_header_depths, paren_depth):
+                for_header_depths.pop()
             paren_depth = max(0, paren_depth - 1)
             cursor += 1
             prev_kind, prev_text = "punct", char
@@ -1453,7 +1464,12 @@ def _hosted_skip_balanced_braces(
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
-            prev_kind = _hosted_word_kind(word, prev_kind, prev_text, paren_depth)
+            if word == "await" and prev_text == "for":
+                # `for await (`: keep `for` as the previous token so the header is tracked.
+                continue
+            prev_kind = _hosted_word_kind(
+                word, prev_kind, prev_text, _hosted_in_for_header(for_header_depths, paren_depth)
+            )
             prev_text = word
             continue
         if char.isdigit():
@@ -1742,6 +1758,7 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
     pending_class_body = False
     prev_kind = "start"
     prev_text = ""
+    for_header_depths: list[int] = []
     while index < len(source):
         index, saw_newline = _hosted_skip_trivia_with_newline(source, index)
         if index >= len(source):
@@ -1851,12 +1868,16 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
             if in_type_annotation and depth == type_base_paren_depth:
                 type_paren_has_arrow = False
             depth += 1
+            if char == "(" and prev_text == "for":
+                for_header_depths.append(depth)
             index += 1
             prev_kind, prev_text = "punct", char
             continue
         if char in {")", "]"}:
             if in_type_annotation and depth == type_base_paren_depth and type_angle_depth == 0:
                 in_type_annotation = False
+            if char == ")" and _hosted_in_for_header(for_header_depths, depth):
+                for_header_depths.pop()
             depth = max(0, depth - 1)
             index += 1
             prev_kind, prev_text = "punct", char
@@ -1925,11 +1946,16 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
+            if word == "await" and prev_text == "for":
+                # `for await (`: keep `for` as the previous token so the header is tracked.
+                continue
             if word == "default" and prev_kind == "ident" and prev_text == "export":
                 # `export default <jsx/>` / `export default /re/`: expression position.
                 prev_kind = _HOSTED_EXPORT_DEFAULT_KIND
             else:
-                prev_kind = _hosted_word_kind(word, prev_kind, prev_text, depth)
+                prev_kind = _hosted_word_kind(
+                    word, prev_kind, prev_text, _hosted_in_for_header(for_header_depths, depth)
+                )
             prev_text = word
             continue
         if char.isdigit():

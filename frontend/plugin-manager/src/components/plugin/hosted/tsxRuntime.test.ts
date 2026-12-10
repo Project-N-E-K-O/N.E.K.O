@@ -1047,6 +1047,13 @@ export default function Fake() {}
       'function f(of: number) { return of / 2 } void f;\n',
       'for (const item of /a}/.exec("a}") || []) { void item }\n',
       'for (const [k] of [[1]]) { void k }\nconst rx = /}/; void rx;\n',
+      'type of = number; const half = (4 as of / 2); void half;\n',
+      'let x: any; for ((x) of /[(]/.exec("(") || []) { void x }\n',
+      'const o: any = {}; for (o.const of /[(]/.exec("(") || []) { void o }\n',
+      'for (const of of /[(]/.exec("(") || []) { void of }\n',
+      // (not named `h`: that would shadow the JSX factory used by the panel below)
+      'async function loadAll() { for await (const v of /[(]/.exec("(") || []) { void v } } void loadAll;\n',
+      'function g() { let y: any; for ((y) of /[(]/.exec("(") || []) { void y } const of = 4; return of / 2 } void g;\n',
     ]
     for (const prefix of prefixes) {
       const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"

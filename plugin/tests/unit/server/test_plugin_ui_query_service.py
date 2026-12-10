@@ -776,6 +776,18 @@ def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, cla
         pytest.param("const of = 4; const half = of / 2; void half;\n", id="of-identifier-division"),
         pytest.param("function f(of) { return of / 2 } void f;\n", id="of-parameter-division"),
         pytest.param("for (const item of /a}/.exec('a}') || []) { void item }\n", id="for-of-regex"),
+        pytest.param("type of = number; const half = (4 as of / 2); void half;\n", id="of-type-after-as"),
+        pytest.param("let x; for ((x) of /[(]/.exec('(') || []) {}\n", id="for-of-parenthesized-target"),
+        pytest.param("const o = {}; for (o.const of /[(]/.exec('(') || []) {}\n", id="for-of-member-named-const"),
+        pytest.param("for (const of of /[(]/.exec('(') || []) {}\n", id="for-of-binding-named-of"),
+        pytest.param(
+            "async function loadAll() { for await (const v of /[(]/.exec('(') || []) {} } void loadAll;\n",
+            id="for-await-of-regex",
+        ),
+        pytest.param(
+            "function g() { let y; for ((y) of /[(]/.exec('(') || []) {} const of = 4; return of / 2 }\n",
+            id="nested-for-of-and-of-division",
+        ),
     ],
 )
 def test_surface_source_keeps_import_after_contextual_of(tmp_path, prefix) -> None:

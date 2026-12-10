@@ -201,21 +201,26 @@ function readQuoted(source, index) {
 const EXPORT_DEFAULT_KIND = 'export-default'
 
 // Token kind for an identifier-like word. `of` is a contextual keyword: it is
-// only the `for (x of expr)` operator inside parentheses right after a binding
-// (identifier, `]` or `}`); elsewhere (`const of = 4; of / 2`) it is a plain
-// identifier, so a following `/` is division, not a regex. Mirrors
-// `_hosted_word_kind` in ui_query_service.py.
-function wordKind(word, prevKind, prevText, parenDepth) {
+// the for...of operator only directly inside a `for (...)` / `for await (...)`
+// header (`inForHeader`) and not as the binding name right after `const` /
+// `let` / `var` (kind 'decl'). Elsewhere (`const of = 4; of / 2`, `x as of / 2`)
+// it is a plain identifier, so a following `/` is division, not a regex. Any
+// assignment target works before it: `for ((x) of ...)`, `for (o.const of ...)`.
+// Mirrors `_hosted_word_kind` in ui_query_service.py.
+function wordKind(word, prevKind, prevText, inForHeader) {
   if (prevText === '.') return 'ident'
-  if (word === 'of') {
-    const afterBinding = (prevKind === 'ident' && !VAR_DECLARATION_KEYWORDS.has(prevText))
-      || prevText === ']' || prevText === '}'
-    return parenDepth > 0 && afterBinding ? 'keyword' : 'ident'
-  }
+  if (VAR_DECLARATION_KEYWORDS.has(word)) return 'decl'
+  if (word === 'of') return inForHeader && prevKind !== 'decl' ? 'keyword' : 'ident'
   return EXPR_PREFIX_KEYWORDS.has(word) ? 'keyword' : 'ident'
 }
 
 const VAR_DECLARATION_KEYWORDS = new Set(['const', 'let', 'var'])
+
+// Paren depths of currently open `for (...)` headers; `of` is the for...of
+// operator only at the innermost header's own depth.
+function isInForHeader(forHeaderDepths, depth) {
+  return forHeaderDepths.length > 0 && forHeaderDepths[forHeaderDepths.length - 1] === depth
+}
 
 function canStartRegexLiteral(prevKind, prevText) {
   if (prevKind === 'start' || prevKind === EXPORT_DEFAULT_KIND) return true
@@ -655,6 +660,7 @@ function skipBalancedBraces(source, index, options = {}) {
   let cursor = index + 1
   let prevKind = 'punct'
   let prevText = '{'
+  const forHeaderDepths = []
   while (cursor < source.length && braceDepth > 0) {
     const skipped = skipTriviaWithNewline(source, cursor)
     const sawNewline = skipped.sawNewline
@@ -775,6 +781,7 @@ function skipBalancedBraces(source, index, options = {}) {
         typeParenHasArrow = false
       }
       parenDepth += 1
+      if (char === '(' && prevText === 'for') forHeaderDepths.push(parenDepth)
       cursor += 1
       prevKind = 'punct'
       prevText = char
@@ -784,6 +791,7 @@ function skipBalancedBraces(source, index, options = {}) {
       if (inTypeAnnotation && parenDepth === typeBaseParenDepth && typeAngleDepth === 0) {
         inTypeAnnotation = false
       }
+      if (char === ')' && isInForHeader(forHeaderDepths, parenDepth)) forHeaderDepths.pop()
       parenDepth = Math.max(0, parenDepth - 1)
       cursor += 1
       prevKind = 'punct'
@@ -885,7 +893,9 @@ function skipBalancedBraces(source, index, options = {}) {
           pendingClassBody = true
         }
       }
-      prevKind = wordKind(ident.value, prevKind, prevText, parenDepth)
+      // `for await (`: keep `for` as the previous token so the header is tracked.
+      if (ident.value === 'await' && prevText === 'for') continue
+      prevKind = wordKind(ident.value, prevKind, prevText, isInForHeader(forHeaderDepths, parenDepth))
       prevText = ident.value
       continue
     }
@@ -1316,7 +1326,8 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
     if (isIdentifierStartAt(source, cursor)) {
       const word = readIdentifier(source, cursor)
       cursor = word.end
-      prevKind = wordKind(word.value, prevKind, prevText, parenDepth)
+      // An export initializer contains no `for` statement at this level.
+      prevKind = wordKind(word.value, prevKind, prevText, false)
       prevText = word.value
       continue
     }
@@ -1394,6 +1405,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
   let pendingClassBody = false
   let prevKind = 'start'
   let prevText = ''
+  const forHeaderDepths = []
   const scanOptions = { allowJsx, rejectDynamicImport }
 
   while (index < source.length) {
@@ -1555,6 +1567,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
         typeParenHasArrow = false
       }
       depth += 1
+      if (char === '(' && prevText === 'for') forHeaderDepths.push(depth)
       index += 1
       prevKind = 'punct'
       prevText = char
@@ -1564,6 +1577,7 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
       if (inTypeAnnotation && depth === typeBaseParenDepth && typeAngleDepth === 0) {
         inTypeAnnotation = false
       }
+      if (char === ')' && isInForHeader(forHeaderDepths, depth)) forHeaderDepths.pop()
       depth = Math.max(0, depth - 1)
       index += 1
       prevKind = 'punct'
@@ -1652,11 +1666,13 @@ function scanHostedModuleUnguarded(source, { allowJsx = true, rejectDynamicImpor
           pendingClassBody = true
         }
       }
+      // `for await (`: keep `for` as the previous token so the header is tracked.
+      if (ident.value === 'await' && prevText === 'for') continue
       if (ident.value === 'default' && prevKind === 'keyword' && prevText === 'export') {
         // `export default <jsx/>` / `export default /re/`: expression position.
         prevKind = EXPORT_DEFAULT_KIND
       } else {
-        prevKind = wordKind(ident.value, prevKind, prevText, depth)
+        prevKind = wordKind(ident.value, prevKind, prevText, isInForHeader(forHeaderDepths, depth))
       }
       prevText = ident.value
       continue
