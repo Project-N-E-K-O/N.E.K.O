@@ -2311,3 +2311,112 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         assert sent_ui_replies and sent_ui_replies[0]["success"] is True
     finally:
         multi3.close()
+
+    # 14. Cross-tenant notify_conversation_read_capacity() restores Tenant B's ownership context
+    #     when triggered from Tenant A, so B's refresh task is tracked in B (NOT A) and survives A's unload.
+    from plugin.core.shared_worker import _ACTIVE_TENANT_ID, _tenant_execution_scope
+
+    multi4 = MultiPluginSystemAuditor(project_root=tmp_path)
+    runtime4 = _SharedWorkerRuntime(
+        pool_id="builtin_shared",
+        control_transport=MagicMock(),
+        sync_ctx=MagicMock(),
+        async_ctx=MagicMock(),
+        multi_auditor=multi4,
+        project_root=tmp_path,
+        worker_logger=MagicMock(),
+    )
+    loop4 = asyncio.get_running_loop()
+    prev_factory4 = loop4.get_task_factory()
+    runtime4.install_task_factory(loop4)
+    rev.set_tenant_callback_executor(runtime4._run_tenant_watcher_callback)
+    rev.notify_receiver_ready()
+
+    def _mk_tenant(pid: str) -> _SharedPluginTenant:
+        return _SharedPluginTenant(
+            plugin_id=pid,
+            service_name=f"plugin.{pid}",
+            entry_point="x:Y",
+            config_path=cfg_r,
+            logger=MagicMock(),
+            ctx=MagicMock(),
+            instance=MagicMock(),
+            child_transport=MagicMock(),
+            res_sender=MagicMock(),
+            status_sender=MagicMock(),
+            message_sender=MagicMock(),
+            comm_sender=MagicMock(),
+            entry_map={},
+            entry_meta_map={},
+            events_by_type={},
+            ui_context_map={},
+            freezable_keys=[],
+            persist_mode="none",
+            executor=MagicMock(),
+            load_gen=1,
+            watcher_gen=rev.allocate_watcher_generation(),
+        )
+
+    tenant_a = _mk_tenant("cap_tenant_a")
+    tenant_b = _mk_tenant("cap_tenant_b")
+    runtime4.tenants["cap_tenant_a"] = tenant_a
+    runtime4.tenants["cap_tenant_b"] = tenant_b
+
+    b_callback_owner: list[str | None] = []
+    b_refresh_started = asyncio.Event()
+    b_refresh_release = asyncio.Event()
+    b_refresh_tasks: list[asyncio.Task] = []
+
+    class _TenantBWatcher:
+        def _on_remote_change(self, *, bus: str, op: str, delta: dict) -> None:
+            del bus, op, delta
+
+        def _on_read_capacity_available(self) -> None:
+            b_callback_owner.append(_ACTIVE_TENANT_ID.get())
+
+            async def _b_refresh() -> None:
+                b_refresh_started.set()
+                await b_refresh_release.wait()
+
+            b_refresh_tasks.append(asyncio.create_task(_b_refresh()))
+
+    try:
+        with _tenant_execution_scope(
+            tenant_b.plugin_id,
+            tenant_b.service_name,
+            watcher_gen=tenant_b.watcher_gen,
+        ):
+            assert rev._watcher_set(
+                "sub-cap-b",
+                _TenantBWatcher(),
+                plugin_id=tenant_b.plugin_id,
+                generation=tenant_b.watcher_gen,
+            )
+
+        # Trigger capacity notification from inside Tenant A's execution scope!
+        with _tenant_execution_scope(
+            tenant_a.plugin_id,
+            tenant_a.service_name,
+            watcher_gen=tenant_a.watcher_gen,
+        ):
+            rev.notify_conversation_read_capacity()
+
+        await asyncio.wait_for(b_refresh_started.wait(), timeout=2.0)
+        assert b_callback_owner == ["cap_tenant_b"]
+        assert len(b_refresh_tasks) == 1
+        b_task = b_refresh_tasks[0]
+        assert b_task in tenant_b.bg_tasks
+        assert b_task not in tenant_a.bg_tasks
+
+        # Unloading Tenant A must NOT cancel Tenant B's refresh task!
+        await runtime4._handle_unload_plugin({"plugin_id": "cap_tenant_a", "timeout": 1.0})
+        assert not b_task.cancelled()
+        assert not b_task.done()
+    finally:
+        b_refresh_release.set()
+        if b_refresh_tasks:
+            await asyncio.gather(*b_refresh_tasks, return_exceptions=True)
+        rev._watcher_pop("sub-cap-b")
+        rev.set_tenant_callback_executor(None)
+        loop4.set_task_factory(prev_factory4)
+        multi4.close()

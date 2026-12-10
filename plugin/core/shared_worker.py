@@ -36,7 +36,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +52,7 @@ from plugin.core.bus.rev import (
     bus_watcher_owner_scope,
     dispatch_bus_change,
     notify_receiver_ready,
+    set_tenant_callback_executor,
     unregister_plugin_watchers,
 )
 from plugin.core.child_runner import (
@@ -639,6 +640,29 @@ class _SharedWorkerRuntime:
                     seen.add(t)
                     t.cancel()
         return sum(1 for t in seen if not t.done())
+
+    def _run_tenant_watcher_callback(self, owner: str, fn: Callable[[], None]) -> None:
+        """Execute a cross-tenant watcher notification inside ``owner``'s tenant scope."""
+        tenant = self.tenants.get(owner)
+        if tenant is not None:
+            with _tenant_execution_scope(
+                tenant.plugin_id,
+                tenant.service_name,
+                watcher_gen=tenant.watcher_gen or None,
+            ):
+                with self._sync_owner_scope(tenant.plugin_id, "watcher.callback"):
+                    fn()
+            return
+        prov_svc = self._provisional_service_names.get(owner)
+        if prov_svc is not None:
+            with _tenant_execution_scope(
+                owner,
+                prov_svc[1],
+                cold_start=True,
+                watcher_gen=self._active_watcher_gens.get(owner),
+            ):
+                with self._sync_owner_scope(owner, "watcher.callback", cold_start=True):
+                    fn()
 
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned while a tenant contextvar is active."""
@@ -2536,6 +2560,7 @@ class _SharedWorkerRuntime:
         # while in-flight tenant executor jobs are still tracked and awaited on unload.
         self.install_shared_executor(loop)
         self.install_task_factory(loop)
+        set_tenant_callback_executor(self._run_tenant_watcher_callback)
         notify_receiver_ready()
         self._last_loop_heartbeat = time.perf_counter()
         self._stall_stop_event.clear()
@@ -2608,6 +2633,7 @@ class _SharedWorkerRuntime:
                 self._control_tasks.add(task)
                 task.add_done_callback(self._control_tasks.discard)
         finally:
+            set_tenant_callback_executor(None)
             self._shutdown_requested = True
             self._stall_stop_event.set()
             if self._stall_monitor_thread is not None and self._stall_monitor_thread.is_alive():
