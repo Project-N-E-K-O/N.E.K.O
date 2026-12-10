@@ -1382,6 +1382,7 @@ Live2DManager.prototype._resetDerivedModelMetadata = function() {
     this._displayInfo = null;
     this._autoNamedHitAreaIds = new Set();
     this.fileReferences = null;
+    this._workshopExpressionIndex = null;
     this.emotionMapping = null;
     this.savedModelParameters = null;
     this.effectiveModelParameters = {};
@@ -2475,6 +2476,64 @@ function workshopEntryApiUrl(modelPath, resource) {
     return `/api/live2d/${resource}/${match[1]}?${new URLSearchParams({ entry })}`;
 }
 
+// The listing returns local files as filesystem names and shared files as relative URLs.
+function workshopExpressionIndex(files, declared, modelUrl, groups) {
+    const base = new URL(modelUrl, window.location.href);
+    const keyFor = file => {
+        if (typeof file !== 'string' || !file) return null;
+        try {
+            const url = new URL(file, base);
+            if (url.origin !== base.origin || url.search || url.hash) return null;
+            return decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')).replace(/\/{2,}/g, '/');
+        } catch { return null; }
+    };
+    const byPath = new Map();
+    const legacyPaths = new Map();
+    // Older configs match case-insensitively and may specify only a basename.
+    // Keep that fallback only where it identifies a single scanned file.
+    const rememberLegacy = (key, resource) => legacyPaths.set(key, legacyPaths.has(key) ? null : resource);
+    const previews = [];
+    for (const file of files) {
+        const path = file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+        const key = keyFor(path);
+        if (key === null || byPath.has(key)) continue;
+        const basename = key.split('/').pop();
+        const preview = { Name: basename.replace(/\.exp3\.json$/, ''), File: path };
+        previews.push(preview);
+        const resource = { preview, declared: [] };
+        byPath.set(key, resource);
+        rememberLegacy(key.toLowerCase(), resource);
+        rememberLegacy(basename.toLowerCase(), resource);
+    }
+    const groupNames = Object.keys(groups || {}).sort((a, b) => b.length - a.length);
+    for (const record of Array.isArray(declared) ? declared : []) {
+        if (typeof record?.Name !== 'string' || !record.Name) continue;
+        const resource = byPath.get(keyFor(record.File));
+        if (resource) resource.declared.push({
+            name: record.Name, file: record.File, group: groupNames.find(group => record.Name.startsWith(group + '_'))
+        });
+    }
+    function resourceFor(file) {
+        const key = keyFor(file);
+        if (key === null) return null;
+        return byPath.get(key) || legacyPaths.get(key.toLowerCase())
+            || (!/[\\/]/.test(file) && legacyPaths.get(key.split('/').pop().toLowerCase()));
+    }
+    return {
+        previews,
+        has: file => !!resourceFor(file),
+        lookup(file, emotion) {
+            const resource = resourceFor(file);
+            if (!resource) return null;
+            const records = resource.declared;
+            const group = emotion ? records.filter(r => r.group === emotion) : [];
+            const candidates = group.length ? group : records;
+            const record = candidates.find(r => r.file === file) || candidates[0];
+            return { name: record?.name || resource.preview.Name, file: resource.preview.File };
+        }
+    };
+}
+
 Live2DManager.workshopModelFilesUrl = modelPath => workshopEntryApiUrl(modelPath, 'model_files_by_id');
 Live2DManager.emotionMappingUrl = (name, modelPath) => workshopEntryApiUrl(modelPath, 'emotion_mapping')
     || `/api/live2d/emotion_mapping/${encodeURIComponent(name)}`;
@@ -2650,6 +2709,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     }
 
     // 加载 FileReferences 与 EmotionMapping
+    this._workshopExpressionIndex = null;
     if (options.loadEmotionMapping !== false) {
         if (settings) {
             // 保存原始 FileReferences
@@ -2659,7 +2719,9 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             // model_manager 页面在加载前已手动注入；此处为 index 等其他页面补齐相同逻辑
             let verifiedExpressionBasenames = null;
             try {
-                let filesApiUrl = Live2DManager.workshopModelFilesUrl(typeof modelPath === 'string' ? modelPath : modelPath.url);
+                const modelUrl = typeof modelPath === 'string' ? modelPath : modelPath.url;
+                const workshopApiUrl = Live2DManager.workshopModelFilesUrl(modelUrl);
+                let filesApiUrl = workshopApiUrl;
                 if (!filesApiUrl && this.modelName) {
                     filesApiUrl = `/api/live2d/model_files/${encodeURIComponent(this.modelName)}`;
                 }
@@ -2674,13 +2736,20 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
 
                         if (filesData.success !== false && Array.isArray(filesData.expression_files)) {
                             if (!this.fileReferences) this.fileReferences = {};
-                            this.fileReferences.Expressions = filesData.expression_files.map(file => ({
-                                Name: file.split('/').pop().replace('.exp3.json', ''),
-                                File: file
-                            }));
-                            verifiedExpressionBasenames = new Set(
-                                filesData.expression_files.map(f => f.split('/').pop().toLowerCase())
-                            );
+                            if (workshopApiUrl) {
+                                this._workshopExpressionIndex = workshopExpressionIndex(
+                                    filesData.expression_files, this.fileReferences.Expressions, modelUrl, settings.EmotionMapping?.expressions
+                                );
+                                this.fileReferences = { ...this.fileReferences, Expressions: this._workshopExpressionIndex.previews };
+                            } else {
+                                this.fileReferences.Expressions = filesData.expression_files.map(file => ({
+                                    Name: file.split('/').pop().replace('.exp3.json', ''),
+                                    File: file
+                                }));
+                                verifiedExpressionBasenames = new Set(
+                                    filesData.expression_files.map(f => f.split('/').pop().toLowerCase())
+                                );
+                            }
                             console.log('已从服务器更新表情文件引用:', this.fileReferences.Expressions.length, '个表情');
                         }
                         if (filesData.success !== false && Array.isArray(filesData.motion_files)) {
@@ -2702,11 +2771,12 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             }
 
             // 用服务器验证过的表情文件集过滤 emotionMapping，剔除磁盘上不存在的条目
-            if (verifiedExpressionBasenames && this.emotionMapping && this.emotionMapping.expressions) {
+            if ((verifiedExpressionBasenames || this._workshopExpressionIndex) && this.emotionMapping && this.emotionMapping.expressions) {
                 for (const emotion of Object.keys(this.emotionMapping.expressions)) {
                     const before = this.emotionMapping.expressions[emotion];
                     if (!Array.isArray(before)) continue;
                     this.emotionMapping.expressions[emotion] = before.filter(f => {
+                        if (this._workshopExpressionIndex) return this._workshopExpressionIndex.has(f);
                         const base = String(f).split('/').pop().toLowerCase();
                         return verifiedExpressionBasenames.has(base);
                     });

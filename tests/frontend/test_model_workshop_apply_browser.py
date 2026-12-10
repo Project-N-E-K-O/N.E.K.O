@@ -504,11 +504,14 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     mapped_motions = [saved_motion, local_motion, alternate_record['File']]
     # Reserve the exact second choice before matching the first choice by resource.
     mapped_smiles = ['../Shared/./smile%2520wide.exp3.json', saved_smile]
+    rewritten_motion = 'unused/%2e%2e/../idle.motion3.json'
+    repeated = [{'File': rewritten_motion, 'FadeInTime': 0.8}, {'File': motion, 'FadeInTime': 0.2}]
+    authored_motions = [motion_record, dict(local_record, File=r'.\motions\\wave hi.motion3.json'), alternate_record]
     entry.write_text(json.dumps({
-        'FileReferences': {'Motions': {'sad': motion_records}, 'Expressions': smile_records},
+        'FileReferences': {'Motions': {'sad': authored_motions, 'wave': repeated}, 'Expressions': smile_records},
         'EmotionMapping': {
             'sad': {'motion': motion, 'expression': smile_records[1]['File']},
-            'motions': {'sad': mapped_motions},
+            'motions': {'sad': mapped_motions, 'wave': [rewritten_motion, motion]},
             'expressions': {'sad': mapped_smiles, '常驻': [smile, '../Shared/smile%20wide.exp3.json']},
         },
     }))
@@ -551,6 +554,13 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
             assert model['FileReferences']['Motions']['sad'] == motion_records
             assert [r for r in model['FileReferences']['Expressions'] if r['Name'].startswith('sad_')] == list(reversed(smile_records))
             assert (item / 'Other.model3.json').read_text() == '{}'
+            # Both native paths become identical on disk. Further saves must retain both fades in order.
+            for _ in range(2):
+                with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as again:
+                    page.locator('#save-btn').click()
+                assert again.value.ok
+                wave = json.loads(entry.read_text())['FileReferences']['Motions']['wave']
+                assert wave == [dict(record, File=motion) for record in repeated]
             sad = page.locator('.emotion-motion-select[data-emotion="sad"]')
             sad.locator('.multiselect-header').click()
             sad.get_by_role('checkbox', name='idle', exact=True).uncheck()
@@ -558,6 +568,17 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
                 page.locator('#save-btn').click()
             assert cleared.value.ok and cleared.value.json()['success']
             assert json.loads(entry.read_text())['FileReferences']['Motions']['sad'] == [local_record]
+            # Add a third spelling and a duplicate occurrence, then submit the same mapping again.
+            expanded = [motion, rewritten_motion, '.././idle.motion3.json', '.././idle.motion3.json']
+            mapping['motions']['wave'] = expanded
+            for attempt in range(2):
+                assert page.request.post(saved.value.url, data=mapping).ok
+                wave = json.loads(entry.read_text())['FileReferences']['Motions']['wave']
+                if attempt == 0:
+                    first_save = wave
+                    assert [r.get('FadeInTime') for r in wave[:2]] == [0.2, 0.8]
+                else:
+                    assert wave == first_save
         finally:
             browser.close()
 
@@ -573,6 +594,10 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
     # Give A a distinct emotion mapping so the regression catches it being filtered against B.
     model = json.loads((item / entry).read_text())
+    expression_names = {'joy': '开心', 'surprise': 'smile wide', 'sad': 'smile%20wide'}
+    for name in expression_names.values():
+        directory = (item / entry).parent / 'expressions'
+        shutil.copyfile(directory / 'exp_01.exp3.json', directory / (name + '.exp3.json'))
     # PIXI resolves literal parents before Chromium receives the remaining URL.
     texture = model['FileReferences']['Textures'][0]
     texture_dir, filename = texture.rsplit('/', 1)
@@ -627,11 +652,35 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
             mapping_url = url + '/api/live2d/emotion_mapping/200'
             mapping = page.request.get(mapping_url, params={'entry': entry}).json()['config']
             mapping.setdefault('motions', {})['wave'] = [declared_motion]
+            for emotion, name in expression_names.items():
+                mapping['expressions'][emotion] = [f'expressions/{quote(name)}.exp3.json']
+            for invalid in ['%FE', '%FF']:
+                bad = {'expressions': {'joy': [f'expressions/{invalid}.exp3.json']}}
+                assert page.request.post(mapping_url, params={'entry': entry}, data=bad).status == 400
+            mapping['expressions']['delight'] = [mapping['expressions']['joy'][0].replace('expressions/', './expressions/')]
+            mapping['expressions']['legacy'] = ['EXP_01.EXP3.JSON']
+            mapping['expressions']['missing'] = ['other/exp_01.exp3.json']
             saved = page.request.post(mapping_url, params={'entry': entry}, data=mapping)
             assert saved.ok and saved.json()['success']
             assert json.loads((item / entry).read_text())['EmotionMapping']['motions']['wave'] == [declared_motion]
             page.reload()
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
+            assert page.evaluate("window.live2dManager.emotionMapping.expressions.missing") == []
+            assert page.evaluate("window.live2dManager.emotionMapping.expressions.legacy") == ['EXP_01.EXP3.JSON']
+            for emotion, name in expression_names.items():
+                ref = f'expressions/{quote(name)}.exp3.json'
+                assert page.evaluate('key => window.live2dManager.emotionMapping.expressions[key]', emotion) == [ref]
+                expected = url + '/workshop/200/' + quote(Path(entry).parent.as_posix()) + '/' + ref
+                # The stock startup motion holds the expression channel until playback finishes.
+                page.wait_for_function("!window.live2dManager.hasActiveActionMotion()", timeout=15000)
+                with page.expect_response(lambda r: r.url == expected and r.ok, timeout=5000):
+                    assert page.evaluate('emotion => window.live2dManager.playExpression(emotion)', emotion)
+            assert page.evaluate("window.live2dManager.playExpression('delight')")
+            assert page.evaluate("""() => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager.expressionManager;
+                return manager.getExpressionIndex('delight_开心') >= 0 &&
+                    manager.currentExpression === manager.expressions[manager.getExpressionIndex('delight_开心')];
+            }""")
             assert page.evaluate("""async () => Boolean(await window.live2dManager.getCurrentModel()
                 .internalModel.motionManager.loadMotion('wave', 0))""")
             assert page.evaluate("""async () => {

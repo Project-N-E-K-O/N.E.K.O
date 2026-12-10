@@ -59,7 +59,10 @@ def workshop_resource_key(ref: str) -> str | None:
     if not _relative_model_ref_spellings(ref):
         return None
     # An empty segment counts for ".." before the mount decodes the path exactly once.
-    served_path = unquote(workshop_relative_ref(ref)).replace('\\', '/')
+    try:
+        served_path = unquote(workshop_relative_ref(ref), errors='strict').replace('\\', '/')
+    except UnicodeDecodeError:
+        return None
     return None if posixpath.isabs(served_path) else posixpath.normpath(served_path)
 
 
@@ -104,6 +107,8 @@ def is_unsafe_model_ref(file_path: str, config_dir: str, model_root_real: str) -
 
 def valid_emotion_ref(ref: str, section: str, config_dir: str, model_root_real: str, *, workshop: bool) -> bool:
     """An exact Workshop entry can also map existing shared motions and expressions in its item."""
+    if workshop and workshop_resource_key(ref) is None:
+        return False
     if workshop and workshop_relative_ref(ref).startswith('../'):
         suffix = '.motion3.json' if section == 'motions' else '.exp3.json'
         return ref.endswith(suffix) and workshop_ref_is_file(ref, config_dir, model_root_real)

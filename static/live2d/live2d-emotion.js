@@ -1644,7 +1644,7 @@ Live2DManager.prototype._playExpressionNow = async function(emotion, specifiedEx
 
     // 将 basename（如 expression7.exp3.json）归一化回 FileReferences 中的真实路径（如 expressions/expression7.exp3.json）
     const resolvedRef = (typeof this.resolveExpressionReferenceByFile === 'function')
-        ? this.resolveExpressionReferenceByFile(choiceFile)
+        ? this.resolveExpressionReferenceByFile(choiceFile, emotion)
         : null;
     const resolvedExpressionName = resolvedRef && resolvedRef.name ? resolvedRef.name : null;
     const canonicalChoiceFile = resolvedRef && resolvedRef.file ? resolvedRef.file : choiceFile;

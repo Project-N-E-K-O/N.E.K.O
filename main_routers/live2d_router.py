@@ -979,33 +979,72 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
             return normalize_file_ref(ref)
         return workshop_resource_key(ref) or ''
 
-    def match_records(files: list[str], records: list):
-        """Reserve exact spellings first, then reuse other records for the same file in order."""
-        paths = [normalize_file_ref(path) for path in files]
-        slots: dict[str, deque[int]] = {}
-        for i, path in enumerate(paths):
-            slots.setdefault(path, deque()).append(i)
-        matched: list[dict | None] = [None] * len(paths)
-        remaining: dict[str, deque[dict]] = {}
-        for record in records:
-            if not isinstance(record, dict) or not isinstance(record.get('File'), str) or not record['File'].strip():
-                continue
-            exact = slots.get(normalize_file_ref(record['File']))
-            if exact:
-                matched[exact.popleft()] = record
+    def native_file_ref(path: str) -> str:
+        # PIXI consumes literal parent segments before the browser decodes encoded dots.
+        if entry is not None and '%2e' in path.lower():
+            direct = workshop_relative_ref(path)
+            if direct != workshop_relative_ref(path, pixi=True):
+                return './' + direct if direct.startswith(' ') else direct
+        return path
+
+    def match_spellings(requested, existing, identity):
+        """Reserve exact spellings, then distribute remaining spellings for each resource in order."""
+        counts = Counter(existing)
+        chosen = []
+        for spelling in requested:
+            if counts[spelling]:
+                counts[spelling] -= 1
+                chosen.append(spelling)
             else:
-                remaining.setdefault(file_key(record['File']), deque()).append(record)
-        for path, record in zip(paths, matched):
-            if record is None:
-                alternatives = remaining.get(file_key(path))
-                record = alternatives.popleft() if alternatives else None
-            native_path = record['File'] if entry is not None and record is not None else path
-            # Only encoded dot segments can give PIXI and a direct fetch different targets.
-            if entry is not None and '%2e' in native_path.lower():
-                direct = workshop_relative_ref(native_path)
-                if direct != workshop_relative_ref(native_path, pixi=True):
-                    native_path = './' + direct if direct.startswith(' ') else direct
-            yield native_path, record
+                chosen.append(None)
+        remaining = {}
+        for spelling in existing:
+            if counts[spelling]:
+                remaining.setdefault(identity(spelling), deque()).append(spelling)
+                counts[spelling] -= 1
+        for i, spelling in enumerate(requested):
+            if chosen[i] is None:
+                alternatives = remaining.get(identity(spelling))
+                if alternatives:
+                    chosen[i] = alternatives.popleft()
+        return chosen
+
+    def match_records(files: list[str], records: list, previous_files):
+        records = [r for r in records if isinstance(r, dict) and isinstance(r.get('File'), str) and r['File'].strip()]
+        paths = [normalize_file_ref(path) for path in files]
+        stored = [normalize_file_ref(r['File']) for r in records]
+        native = [native_file_ref(path) for path in stored]
+        wanted = [native_file_ref(path) for path in paths]
+        chosen = match_spellings(wanted, native, file_key)
+        aligned = entry is not None and isinstance(previous_files, list) and len(previous_files) == len(records)
+        # New records participate in exact matching too, just as they will on the next save.
+        for path, choice in zip(wanted, chosen):
+            if choice is None:
+                records.append(None)
+                stored.append(path)
+                native.append(path)
+        if None in chosen:
+            chosen = match_spellings(wanted, native, file_key)
+
+        # A PIXI rewrite can leave two records with identical File but distinct fades/names.
+        # In that bucket the previous mapping retains their slot identities, including after reordering.
+        existing_keys = []
+        by_spelling = {}
+        originals = set(stored)
+        for i, record in enumerate(records):
+            spelling = stored[i]
+            if aligned and record is not None and isinstance(previous_files[i], str):
+                previous = normalize_file_ref(previous_files[i])
+                if spelling == native[i] and previous not in originals and file_key(previous) == file_key(spelling):
+                    spelling = previous
+            key = (native[i], spelling)
+            existing_keys.append(key)
+            by_spelling.setdefault(key, deque()).append(record)
+
+        requested_keys = list(zip(chosen, paths))
+        matched = match_spellings(requested_keys, existing_keys, lambda key: key[0])
+        for native_path, key in zip(chosen, matched):
+            yield native_path, by_spelling[key].popleft()
 
     try:
         data = await request.json()
@@ -1066,7 +1105,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                 raw_group = existing_motions.get(group_name)
                 records = raw_group if isinstance(raw_group, list) else []
                 items = []
-                for path, record in match_records(files, records):
+                for path, record in match_records(files, records, prev_motions_map.get(group_name)):
                     item = dict(record) if record is not None else {}
                     item['File'] = path
                     items.append(item)
@@ -1228,7 +1267,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
             }
             pending_expressions: list[tuple[str, str, dict | None]] = []
             for emotion, files in expressions_input.items():
-                for path, record in match_records(files, existing_by_group.get(emotion, [])):
+                for path, record in match_records(files, existing_by_group.get(emotion, []), prev_expressions_map.get(emotion)):
                     if record is not None:
                         record = dict(record, File=path)
                         name = record.get('Name')
