@@ -29,6 +29,7 @@ COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 
 # Repo paths outside the frontend projects that the builds below read:
+#  - static/app/app-react-chat-window/{yarn-ball,minimized-yarn-ball}.js: page scripts imported by react-neko-chat tests, which `tsc -b` checks
 #  - static/assets/tutorial: PNGs imported by plugin-manager's yui-guide-runtime.ts
 #  - static/assets/ui: UI textures (refract-day.webp) resolved by plugin-manager's vite.config.ts
 #  - static/avatar/avatar-ui-icons.js: shared line icons imported by react-neko-chat's dev entry (src/main.tsx)
@@ -38,6 +39,8 @@ COPY frontend/react-neko-chat /src/frontend/react-neko-chat
 #  - static/icons: no build-time import today (only runtime /static/icons/ URLs)
 # tests/unit/test_docker_frontend_builder_context.py fails when a frontend
 # imports a repo path that is not copied here.
+COPY static/app/app-react-chat-window/yarn-ball.js /src/static/app/app-react-chat-window/yarn-ball.js
+COPY static/app/app-react-chat-window/minimized-yarn-ball.js /src/static/app/app-react-chat-window/minimized-yarn-ball.js
 COPY static/assets/tutorial /src/static/assets/tutorial
 COPY static/assets/ui /src/static/assets/ui
 COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
