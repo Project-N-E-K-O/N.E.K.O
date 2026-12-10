@@ -9,7 +9,7 @@ are synthetic and live under ``tmp_path``.
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -105,6 +105,25 @@ def test_live2d_models_keep_valid_entries_next_to_non_utf8_ones(live2d_client, m
     simple = client.get("/api/live2d/models", params={"simple": True}).json()
     assert simple["success"] is True
     assert sorted(simple["models"]) == ["Good #1", "Shop"]
+
+
+def test_live2d_lists_isolate_invalid_workshop_path_before_quoting(live2d_client, monkeypatch):
+    client, _, _ = live2d_client
+
+    def discovered():
+        return [{"name": name, "path": f"/workshop/123/{folder}/Avatar.model3.json", "source": "workshop"}
+                for name, folder in (("space", "A B"), ("percent", "A%20B"), ("invalid", BAD_NAME))]
+
+    monkeypatch.setattr(live2d_router, "find_models", discovered)
+    monkeypatch.setattr(live2d_router, "get_subscribed_workshop_items", AsyncMock(return_value={"items": []}))
+    warning = Mock()
+    monkeypatch.setattr(live2d_router.logger, "warning", warning)
+    assert {row["name"]: row["path"] for row in client.get("/api/live2d/models").json()} == {
+        "space": "/workshop/123/A%20B/Avatar.model3.json", "percent": "/workshop/123/A%2520B/Avatar.model3.json",
+    }
+    simple = client.get("/api/live2d/models", params={"simple": True}).json()
+    assert simple["success"] and set(simple["models"]) == {"space", "percent"}
+    assert [call.args for call in warning.call_args_list].count(("跳过 1 个文件名不是合法 UTF-8 的 Live2D 模型",)) == 2
 
 
 def test_live2d_user_models_skip_non_utf8_entries(live2d_client):

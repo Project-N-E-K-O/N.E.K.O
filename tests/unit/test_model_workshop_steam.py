@@ -45,6 +45,8 @@ async def test_subscription_through_real_character_save(application, owner, inst
     folder = installed(format)
     if kind == "vrm":
         (folder / "测试 model/Avatar.vrm").rename(folder / "测试 model/100%20 Avatar..v2.vrm")
+    elif format == "pmx":
+        (folder / "测试 model/Models/Avatar.pmx").rename(folder / "测试 model/Models/Avatar#1.pmx")
     elif format == "pmd":
         (folder / "测试 model/Models/Avatar.pmd").rename(folder / "测试 model/Models/100%20 Avatar..v2.pmd")
     monkeypatch.setattr(config, "workshop_dir", folder.parent)
@@ -86,7 +88,7 @@ async def test_subscription_through_real_character_save(application, owner, inst
             assert stored == f"/workshop/{ITEM}/测试 model/100%20 Avatar..v2.vrm"
             assert _resolve_vrm_path(stored, config, NAME) == row.result["url"]
         elif format == "pmx":
-            assert avatar[kind]["model_path"] == f"/workshop/{ITEM}/测试 model/Models/Avatar.pmx"
+            assert avatar[kind]["model_path"] == f"/workshop/{ITEM}/测试 model/Models/Avatar#1.pmx"
         else:
             assert avatar[kind]["model_path"] == row.result["url"]
         async def reselect():
@@ -228,14 +230,15 @@ def test_live2d_steam_dependencies_use_url_spelling(installed, filename, referen
     assert steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)[0].entry == entry.relative_to(folder).as_posix()
 
 
-def test_live2d_parent_references_stay_inside_item(installed):
+@pytest.mark.parametrize("shared_ref", ["../face.png", "textures/%2E%2E/../face.png"])
+def test_live2d_parent_references_stay_inside_item(installed, shared_ref):
     folder = installed("live2d")
     entry = folder / "测试 model/Avatar.model3.json"
     texture = folder / "face.png"
     (entry.parent / "textures/face.png").rename(texture)
     data = json.loads(entry.read_bytes())
     refs = data["FileReferences"]
-    refs["Textures"] = ["../face.png"]
+    refs["Textures"] = [shared_ref]
     entry.write_text(json.dumps(data))
     config = SimpleNamespace(workshop_dir=folder.parent)
     assert steam.resolve_install(config, ITEM, 12, folder)[0].entry == "测试 model/Avatar.model3.json"

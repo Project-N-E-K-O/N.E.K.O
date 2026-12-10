@@ -7397,8 +7397,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 5. Load preferences
             const preferences = await window.live2dManager.loadUserPreferences();
-            const storedModelPreferences = preferences.find(p => p && p.model_path === modelInfo.path) || null;
-            const preferenceOverride = options.preferencesOverride && typeof options.preferencesOverride === 'object'
+            const preferencePath = live2DPreferencePath(modelInfo, modelJsonUrl);
+            const storedModelPreferences = preferences.find(p => p && p.model_path === preferencePath) || null;
+            const preferenceOverride = options.preferencesOverride?.model_path === preferencePath
                 ? options.preferencesOverride
                 : null;
             const modelPreferences = preferenceOverride
@@ -7507,6 +7508,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    // A Steam card can preview a different file from its catalog row. Its transform belongs to the preview.
+    function live2DPreferencePath(info, entry = window.live2dManager?._lastLoadedModelPath) {
+        return entry?.startsWith('/workshop/') ? entry : info.path;
+    }
+
     function createLive2DModelRuntimePreferenceOverride(currentModel) {
         if (!currentModel || currentModel.destroyed || !currentModelInfo || !currentModelInfo.path) return null;
 
@@ -7520,7 +7526,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const viewportWidth = Number(rendererScreen?.width) || window.innerWidth || document.documentElement.clientWidth || 0;
         const viewportHeight = Number(rendererScreen?.height) || window.innerHeight || document.documentElement.clientHeight || 0;
         const preferenceOverride = {
-            model_path: currentModelInfo.path,
+            model_path: live2DPreferencePath(currentModelInfo),
             position: { x: posX, y: posY },
             scale: { x: scaleX, y: scaleY }
         };
@@ -8010,7 +8016,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // 保存位置和缩放
                 positionSuccess = await window.live2dManager.saveUserPreferences(
-                    currentModelInfo.path,
+                    live2DPreferencePath(currentModelInfo),
                     { x: live2dModel.x, y: live2dModel.y },
                     { x: live2dModel.scale.x, y: live2dModel.scale.y }
                 );

@@ -158,20 +158,25 @@ class _Resources:
         )
         # EmotionMapping's existing resolver treats 'static/' as a shared URL.
         _require(not (manager and ref.startswith("static/")), reference, "external_model_reference")
-        target = posixpath.normpath(posixpath.join(base, ref))
-        _require(target != ".." and not target.startswith("../"), reference, "external_model_reference")
+        if url_spelling:
+            # Browsers collapse dot segments before the mount decodes filenames.
+            _require("?" not in ref and "#" not in ref, reference, "external_model_reference")
+            ref = re.sub("%2e", ".", ref, flags=re.IGNORECASE)
         try:
-            url = urlsplit(urljoin("https://model.invalid/__root__/" + quote(base, safe="/") + ("/" if base else ""), ref))
+            encoded_base = quote(base, safe="/")
+            if url_spelling:
+                # Starting from an item-relative directory preserves any ascent above its root.
+                relative = posixpath.normpath(posixpath.join(encoded_base, ref))
+                target = posixpath.normpath(unquote(relative, errors="strict"))
+            else:
+                target = posixpath.normpath(posixpath.join(base, ref))
+            url = urlsplit(urljoin("https://model.invalid/__root__/" + encoded_base + ("/" if base else ""), ref))
             decoded = unquote(url.path, encoding="utf-8", errors="strict")
         except (ValueError, UnicodeError) as exc:
             raise ModelFormatError("invalid_model_reference", reference) from exc
         runtime_path = posixpath.normpath(decoded)
-        if url_spelling:
-            # Installed Cubism files refer to URL paths. Use the name the static mount serves,
-            # including literal percent sequences encoded as %25 in the declaration.
-            _require(runtime_path.startswith("/__root__/") and "?" not in ref and "#" not in ref,
-                     reference, "external_model_reference")
-            target = runtime_path.removeprefix("/__root__/")
+        _require(not posixpath.isabs(target) and target != ".." and not target.startswith("../"),
+                 reference, "external_model_reference")
         compatible = (url.scheme == "https" and url.netloc == "model.invalid" and not url.query and not url.fragment
                       and runtime_path == "/__root__/" + target)
         if optional:

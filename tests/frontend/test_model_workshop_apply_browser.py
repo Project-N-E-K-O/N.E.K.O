@@ -412,6 +412,62 @@ def test_manager_save_keeps_previewed_workshop_entry(full_manager_app, tmp_path,
             browser.close()
 
 
+def test_manager_positions_belong_to_the_rendered_workshop_entry(full_manager_app, tmp_path, monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from utils import frontend_utils, preferences
+
+    url, cfg, _ = full_manager_app
+    item = tmp_path / '4099310/200'
+    entry = 'B/mao_pro.model3.json'
+    shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
+    (item / 'A.model3.json').write_text('{}')
+    (item / 'role.chara.json').write_text(json.dumps({'live2d': entry}))
+    monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(item.parent))
+    monkeypatch.setattr(cfg, 'workshop_dir', item.parent)
+    # Separate preferences for the catalog row and the model actually selected by the card.
+    catalog_path = '/workshop/200/A.model3.json'
+    preview_path = '/workshop/200/' + entry
+    prefs = tmp_path / 'user_preferences.json'
+    monkeypatch.setattr(preferences, 'PREFERENCES_FILE', str(prefs))
+    monkeypatch.setattr(preferences, '_get_preferences_read_path', lambda: str(prefs))
+    monkeypatch.setattr(preferences, '_get_preferences_write_path', lambda: str(prefs))
+    prefs.write_text(json.dumps([
+        {'model_path': path, 'position': {'x': x, 'y': 350}, 'scale': {'x': scale, 'y': scale}}
+        for path, x, scale in [(catalog_path, 400, 0.2), (preview_path, 600, 0.3)]
+    ]))
+    selected = {'kind': 'live2d', 'url': preview_path}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chromium')
+        try:
+            page = browser.new_page(viewport={'width': 1280, 'height': 900})
+            page.goto(url + '/model_manager?lanlan_name=' + quote(NAME))
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/static/mao_pro/mao_pro.model3.json'})
+            skip = page.locator('#neko-page-tutorial-skip-btn')
+            if skip.is_visible():
+                skip.click()
+            value = page.locator('#model-select option[data-item-id="200"]').first.get_attribute('value')
+            page.locator('#model-select').select_option(value, force=True)
+            page.wait_for_function(MODEL_READY, arg=selected)
+            transform = '() => {const m = live2dManager.getCurrentModel(); return [m.x, m.y, m.scale.x]}'
+            assert page.evaluate(transform) == pytest.approx([600, 350, 0.3])
+            page.evaluate('''() => {const m = live2dManager.getCurrentModel(); m.position.set(650, 375); m.scale.set(0.4)}''')
+            assert page.evaluate('window.reloadCurrentLive2DModelInModelManager()')
+            assert page.evaluate(transform) == pytest.approx([650, 375, 0.4])
+            with page.expect_response(lambda r: r.request.method == 'PUT' and '/catgirl/l2d/' in r.url) as saved:
+                page.locator('#save-position-btn').click()
+            assert saved.value.ok and saved.value.json()['success']
+            rows = {row['model_path']: row for row in json.loads(prefs.read_text())}
+            assert rows[catalog_path]['position'] == {'x': 400, 'y': 350}
+            assert rows[catalog_path]['scale'] == {'x': 0.2, 'y': 0.2}
+            assert rows[preview_path]['position'] == {'x': 650, 'y': 375}
+            assert rows[preview_path]['scale'] == {'x': 0.4, 'y': 0.4}
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg=selected)
+            assert page.evaluate(transform) == pytest.approx([650, 375, 0.4])
+        finally:
+            browser.close()
+
+
 def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_manager_app, tmp_path, monkeypatch):
     from playwright.sync_api import sync_playwright
     from utils import frontend_utils

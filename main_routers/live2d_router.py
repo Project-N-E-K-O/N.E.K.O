@@ -676,11 +676,6 @@ async def get_live2d_models(simple: bool = False):
     try:
         # Fetch local models first.
         models = find_models()
-        # Discovery returns filesystem spellings. Encode Steam entries before catalog deduplication
-        # so a literal "%20" and a space remain distinct selections in the emotion editor.
-        for model in models:
-            if model.get('source') == 'workshop' and model.get('path', '').startswith('/workshop/'):
-                model['path'] = quote(model['path'], safe='/')
         skipped = 0
         
         # Then Steam Workshop models.
@@ -742,6 +737,10 @@ async def get_live2d_models(simple: bool = False):
         skipped += dropped
         if skipped:
             logger.warning(f"跳过 {skipped} 个文件名不是合法 UTF-8 的 Live2D 模型")
+        # Quote valid discovery paths before deduplication so a literal "%20" stays distinct from a space.
+        for model in models:
+            if model.get('source') == 'workshop' and model.get('path', '').startswith('/workshop/'):
+                model['path'] = quote(model['path'], safe='/')
         models = _dedupe_live2d_models_for_display(models)
         
         if simple:
