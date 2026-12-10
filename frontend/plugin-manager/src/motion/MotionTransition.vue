@@ -11,8 +11,8 @@
 </template>
 
 <script setup lang="ts">
-import { cancelMotion, pinInScrollport, playMotion, releasePin } from './runtime'
-import type { MotionPreset } from './policy'
+import { cancelMotion, pinInScrollport, playFrames, playMotion, releasePin } from './runtime'
+import { sideSwapMotion, type MotionPreset } from './policy'
 
 /** In `default` mode the next view enters while the previous one crossfades
  * out above its original box, so navigation never waits on an exit. The
@@ -22,12 +22,21 @@ import type { MotionPreset } from './policy'
 const props = withDefaults(defineProps<{
   mode?: 'in-out' | 'out-in' | 'default'
   preset?: MotionPreset
+  /** Set for one tab's page giving way to another (-1 the new tab is to the left, 1 to the right):
+   * a side swap instead of the preset (policy.ts `SIDE_SWAP`). */
+  side?: number | null
 }>(), {
   mode: 'default',
   preset: 'page',
+  side: null,
 })
 
 function enter(element: Element, done: () => void) {
+  if (props.side !== null) {
+    const { frames, timing } = sideSwapMotion(false, props.side)
+    playFrames(element as HTMLElement, frames, timing, done)
+    return
+  }
   playMotion(element as HTMLElement, { preset: props.preset, done })
 }
 
@@ -35,6 +44,11 @@ function leave(element: Element, done: () => void) {
   const node = element as HTMLElement
   if (props.mode === 'default') pinInScrollport(node)
   node.inert = true
+  if (props.side !== null) {
+    const { frames, timing } = sideSwapMotion(true, props.side)
+    playFrames(node, frames, timing, done)
+    return
+  }
   playMotion(node, { preset: props.preset, leaving: true, done })
 }
 

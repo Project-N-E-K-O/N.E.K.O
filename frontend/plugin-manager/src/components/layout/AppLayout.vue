@@ -93,7 +93,7 @@
           <router-view v-slot="{ Component, route: currentRoute }">
             <PageSwap>
               <ConsolePage :key="pageKeyOf(currentRoute)" :route="currentRoute">
-                <MotionTransition preset="page" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
+                <MotionTransition preset="page" :side="tabSide" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
                   <component :is="Component" :key="currentRoute.path" />
                 </MotionTransition>
               </ConsolePage>
@@ -113,12 +113,13 @@ import Header from './Header.vue'
 import TitlebarPower from './TitlebarPower.vue'
 import ConsolePage from './ConsolePage.vue'
 import PageSwap from './PageSwap.vue'
-import { pageKeyOf } from './consoleNav'
+import { pageKeyOf, placeOf, sectionById } from './consoleNav'
 import { pendingPluginUpdates } from './pluginUpdateSignal'
 import { backToTopKeepingFrame, rememberFrame } from './tabScroll'
 import { useReconnectRefresh } from '@/composables/useReconnectRefresh'
 import { usePluginDisplayDialog } from '@/composables/usePluginDisplayDialog'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useConnectionStore } from '@/stores/connection'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
@@ -127,6 +128,19 @@ import { ElMessage } from 'element-plus'
 
 const { t } = useI18n()
 const connectionStore = useConnectionStore()
+
+// Which way one tab's page gives way to another under its entry's head: the new page comes in
+// from the side its tab is on (the head and the row of tabs stay; the line under the tabs slides).
+const route = useRoute()
+const tabSide = ref(0)
+let lastPlace = placeOf(route)
+watch(() => placeOf(route), (place) => {
+  const before = lastPlace
+  lastPlace = place
+  if (!place.section || place.section !== before.section || !place.tab || !before.tab) return
+  const tabs = sectionById(place.section).tabs
+  tabSide.value = Math.sign(tabs.findIndex((tab) => tab.id === place.tab) - tabs.findIndex((tab) => tab.id === before.tab))
+}, { flush: 'sync' })
 useReconnectRefresh()
 const { focused: workspaceFocused } = useWorkspaceFocus()
 const sidebarCollapsed = ref(false)
