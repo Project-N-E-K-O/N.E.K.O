@@ -2319,3 +2319,21 @@ async def test_postcard_nickname_edit_after_recovery_survives_sync_and_second_re
     saved["Notes"] = "Blue umbrella"
     restore_native(saved, "zh-CN")
     assert get_character_nickname(saved) == "Rain"
+
+def test_custom_postcard_export_uses_a_verified_nickname_alias_only_when_canonical_is_absent():
+    from config.character_defaults import get_character_nickname
+    from services.chat_sync.builtin_yui import restore_native
+    from utils.config_manager import delete_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["昵称"] = "Mint"
+    restore_native(card, "en")
+    # The card editor's textareas serialize existing list values when saving a new field.
+    card.update({key: ",".join(value) for key, value in card.items() if isinstance(value, list)})
+    card["Notes"] = "Keep the blue umbrella postcard."
+    profile = export_profile("Postcard", card)
+    assert profile["schemaVersion"] == 1 and profile["nickname"] == get_character_nickname(card) == "Mint"
+    assert {"key": "Notes", "value": card["Notes"]} in profile["fields"] and "昵称" not in card
+    for explicit in ("", "Moss"):
+        assert export_profile("Postcard", {**card, "昵称": explicit})["nickname"] == explicit
+    delete_reserved(card, "builtin_yui_identity")
+    assert export_profile("Separate postcard", card)["nickname"] == ""

@@ -142,6 +142,15 @@ def apply_native_nickname(raw, profile):
     return {key: nickname}
 
 
+def wire_nickname(raw):
+    """Keep explicit wire values; restored native slots may have only a localized nickname."""
+    if "昵称" in raw:
+        return raw["昵称"]
+    if get_reserved(raw, "builtin_yui_identity") is True or get_reserved(raw, "synced_yui_template"):
+        return get_character_nickname(raw)
+    return ""
+
+
 def project(name, raw, prompt, persona):
     """Preserve an accepted legacy head until the local default version actually changes."""
     fields = native_fields(raw)
@@ -151,8 +160,7 @@ def project(name, raw, prompt, persona):
     if version not in ("v1", "v2"):
         return None
     saved = get_reserved(raw, "synced_yui_template")
-    nickname = get_character_nickname(raw) if get_reserved(raw, "builtin_yui_identity") else raw.get("昵称", "")
-    profile = {"schemaVersion": 1, "name": name, "nickname": nickname, "systemPrompt": "",
+    profile = {"schemaVersion": 1, "name": name, "nickname": wire_nickname(raw), "systemPrompt": "",
                "fields": fields, "persona": persona}
     if isinstance(saved, dict) and saved.get("version") in ("v1", "v2") and isinstance(saved.get("profile"), dict):
         from services.chat_sync.profile_protocol import encode_character_profile

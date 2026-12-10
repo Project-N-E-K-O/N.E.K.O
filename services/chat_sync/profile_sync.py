@@ -92,7 +92,7 @@ def _project_local_preset_guidance(override: dict, raw: dict) -> str:
 
 
 def export_profile(name: str, raw: dict) -> dict:
-    """Project only portable raw fields; never infer aliases or copy reserved state."""
+    """Project saved portable fields, using a verified native slot for localized nickname lookup."""
     from utils.config_manager import get_reserved
 
     def fields(payload, order=()):
@@ -138,7 +138,7 @@ def export_profile(name: str, raw: dict) -> dict:
     typed = builtin_yui.project(name, raw, raw_system_prompt, persona)
     if typed is not None:
         return decode_character_profile(encode_character_profile(typed))
-    profile = {"schemaVersion": 1, "name": name, "nickname": raw.get("昵称", ""),
+    profile = {"schemaVersion": 1, "name": name, "nickname": builtin_yui.wire_nickname(raw),
                "systemPrompt": exported_system_prompt,
                "fields": fields(ordinary, order if isinstance(order, list) else ()), "persona": persona}
     # Validation is shared byte-for-byte with the independent service codec.
