@@ -936,6 +936,30 @@ body.has-loaded-model .l2d-stage-star {
   }
 }
 
+@media (max-width: 720px) and (max-height: 500px) {
+  #sidebar.l2d-dock {
+    top: max(calc(var(--l2d-header-h) + var(--nk-s-2)), calc(32vh - var(--nk-s-2)));
+    bottom: var(--nk-s-2);
+  }
+
+  .l2d-dock-top {
+    padding: var(--nk-s-2) var(--nk-s-3);
+  }
+
+  #status[data-tone="warn"] #status-text,
+  #status[data-tone="danger"] #status-text {
+    max-height: 48px;
+  }
+
+  .l2d-dock-footer {
+    padding: var(--nk-s-2) var(--nk-s-3);
+  }
+
+  .l2d-stage-backdrop {
+    bottom: 70vh;
+  }
+}
+
 @media (max-width: 520px) {
   .l2d-page-header .neko-window-actions {
     width: auto;

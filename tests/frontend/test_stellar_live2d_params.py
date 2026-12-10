@@ -1169,12 +1169,30 @@ def test_live2d_parameter_editor_narrow_zero_layout_shift_idle_to_editing(page: 
 
 @pytest.mark.frontend
 def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: Page) -> None:
-    """Editable number inputs must preserve applied precision on blur without rounding past max."""
-    saved_file_requests = _mount_editor(page, theme="light", load_first_model=True)
+    """Editable number inputs must preserve applied precision on blur without rounding past real model max."""
+    saved_file_requests = _mount_editor(page, theme="light", load_first_model=False)
+
+    # Set a real high-precision model max (0.123456) and lower initial value (0.05) on ParamEyeROpen
+    # BEFORE rendering the parameter controls so displayParameters captures maxValue = 0.123456.
+    page.evaluate(
+        """() => {
+            const coreModel = window.live2dManager.getCurrentModel().internalModel.coreModel;
+            const idx = coreModel.getParameterIndex('ParamEyeROpen');
+            coreModel.parameters.maximumValues[idx] = 0.123456;
+            coreModel.parameters.defaultValues[idx] = 0.05;
+            coreModel.setParameterValueByIndex(idx, 0.05);
+        }"""
+    )
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
 
     result = page.evaluate(
         """() => {
-            const firstItem = document.querySelector('.parameter-group:not([hidden]) .parameter-item');
+            const items = Array.from(document.querySelectorAll('.parameter-group:not([hidden]) .parameter-item'));
+            const firstItem = items.find((el) => el.dataset.paramId === 'ParamEyeLOpen');
             const input = firstItem.querySelector('.parameter-input');
             const slider = firstItem.querySelector('.parameter-slider');
             const paramIndex = Number(slider.dataset.paramIndex);
@@ -1202,33 +1220,56 @@ def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: 
     assert result["preciseAfterBlur"] == "0.123456"
     assert result["coreVal"] == pytest.approx(0.123456)
 
-    # Also verify exact max boundary 0.123456 never rounds up past max on blur.
+    # Verify real fixture max boundary 0.123456: exact max stays 0.123456, above-max clamps to 0.123456.
     max_boundary = page.evaluate(
         """() => {
-            const firstItem = document.querySelector('.parameter-group:not([hidden]) .parameter-item');
-            const input = firstItem.querySelector('.parameter-input');
-            const origMax = input.max;
-            input.max = '0.123456';
+            const items = Array.from(document.querySelectorAll('.parameter-group:not([hidden]) .parameter-item'));
+            const tightItem = items.find((el) => el.dataset.paramId === 'ParamEyeROpen');
+            const input = tightItem.querySelector('.parameter-input');
+            const paramIndex = Number(input.dataset.paramIndex);
+            const renderedMax = input.max;
+            const renderedInitial = input.value;
+
             input.focus();
             input.value = '0.123456';
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.blur();
-            const out = {
-                value: input.value,
-                max: input.max,
-                withinMax: Number(input.value) <= Number(input.max),
+            const atMaxValue = input.value;
+            const atMaxCore = window.__stellarMockCoreValues[paramIndex];
+
+            input.focus();
+            input.value = '0.2';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.blur();
+            const overMaxValue = input.value;
+            const overMaxCore = window.__stellarMockCoreValues[paramIndex];
+
+            return {
+                renderedMax,
+                renderedInitial,
+                atMaxValue,
+                atMaxCore,
+                overMaxValue,
+                overMaxCore,
+                withinMax: Number(atMaxValue) <= Number(renderedMax) && Number(overMaxValue) <= Number(renderedMax),
             };
-            input.max = origMax;
-            return out;
         }"""
     )
-    assert max_boundary == {"value": "0.123456", "max": "0.123456", "withinMax": True}
+    assert max_boundary["renderedMax"] == "0.123456"
+    assert max_boundary["renderedInitial"] == "0.05"
+    assert max_boundary["atMaxValue"] == "0.123456"
+    assert max_boundary["atMaxCore"] == pytest.approx(0.123456)
+    assert max_boundary["overMaxValue"] == "0.123456"
+    assert max_boundary["overMaxCore"] == pytest.approx(0.123456)
+    assert max_boundary["withinMax"] is True
 
     page.locator("#save-btn").click()
     page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
     assert saved_file_requests[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.123456)
+    assert saved_file_requests[0]["parameters"]["ParamEyeROpen"] == pytest.approx(0.123456)
     saved_prefs = page.evaluate("() => window.__stellarSavedPrefs")
     assert saved_prefs[0]["parameters"]["ParamEyeLOpen"] == pytest.approx(0.123456)
+    assert saved_prefs[0]["parameters"]["ParamEyeROpen"] == pytest.approx(0.123456)
 
 
 @pytest.mark.frontend
@@ -1819,5 +1860,555 @@ def test_live2d_parameter_editor_skips_empty_groups_and_preserves_selection_acro
     )
     assert zh_all_state["allSelected"] == "true", zh_all_state
     assert "嘴巴" in zh_all_state["expandedGroups"], zh_all_state
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_narrow_landscape_keeps_save_visible_with_long_error(page: Page) -> None:
+    """At 568x320 with a max-height long danger status, #save-btn must stay inside the viewport and clickable."""
+    saved_file_requests = _mount_editor(page, theme="light", viewport=(568, 320), load_first_model=True)
+    long_error = "E_NARROW_LANDSCAPE_" + ("verbose_failure_detail_" * 14) + "END"
+
+    page.evaluate(
+        """(errText) => {
+            const origLoad = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.live2dManager.loadModel = async (cfg, opts) => {
+                if (cfg && cfg.url && cfg.url.includes('yui_stellar')) {
+                    throw new Error(errText);
+                }
+                return origLoad(cfg, opts);
+            };
+        }""",
+        long_error,
+    )
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+
+    metrics = page.evaluate(
+        """() => {
+            const dock = document.getElementById('sidebar').getBoundingClientRect();
+            const save = document.getElementById('save-btn').getBoundingClientRect();
+            const statusText = document.getElementById('status-text').getBoundingClientRect();
+            return {
+                viewportH: window.innerHeight,
+                dockBottom: dock.bottom,
+                saveTop: save.top,
+                saveBottom: save.bottom,
+                saveHeight: save.height,
+                statusTextHeight: statusText.height,
+            };
+        }"""
+    )
+    assert metrics["statusTextHeight"] > 24, metrics
+    assert metrics["saveHeight"] >= 32, metrics
+    assert metrics["saveTop"] >= 0, metrics
+    assert metrics["saveBottom"] <= metrics["viewportH"], metrics
+    assert metrics["saveBottom"] <= metrics["dockBottom"] + 1, metrics
+
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => window.__stellarSavedPrefs.length === 1", timeout=5000)
+    assert len(saved_file_requests) == 1
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_retranslates_persistent_error_and_post_load_locale_change(page: Page) -> None:
+    """Switching locale must re-translate persistent danger status without changing tone/timers, and re-render retained A after failed B."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-status-i18n")
+    params_with_other = {
+        "success": True,
+        "parameters": [
+            {"id": "ParamEyeLOpen", "name": "Eye L_Open", "groupId": "ParamGroupEye"},
+            {"id": "ParamBlush", "name": "Blush", "groupId": "Other"},
+        ],
+        "parameter_groups": {
+            "ParamGroupEye": {"id": "ParamGroupEye", "name": "Eye"},
+        },
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = MOCK_MODELS
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = params_with_other
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["mao_pro.model3.json"]}
+        elif path == "/api/config/steam_language":
+            payload = {"success": True, "steam_language": "english", "i18n_language": "en"}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'en');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => window.i18next && window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function("() => document.querySelectorAll('#model-select option').length >= 2", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    page.evaluate(
+        """() => {
+            const origLoad = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.__rejectB = null;
+            window.__bStarted = false;
+            window.live2dManager.loadModel = async (cfg, opts) => {
+                if (cfg && cfg.url && cfg.url.includes('yui_stellar')) {
+                    window.__bStarted = true;
+                    return new Promise((_, reject) => { window.__rejectB = reject; });
+                }
+                return origLoad(cfg, opts);
+            };
+        }"""
+    )
+
+    # Load model A in English and select 'Other' category.
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+    page.locator("#parameter-category-tabs .l2d-category-chip", has_text="Other").click()
+
+    # Start loading model B, switch en -> ja mid-load, then fail B while keeping A on stage.
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => window.__bStarted === true", timeout=5000)
+
+    page.evaluate(
+        """async () => {
+            await window.i18next.changeLanguage('ja');
+            document.documentElement.lang = 'ja';
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'ja' } }));
+        }"""
+    )
+    page.evaluate("() => window.__rejectB(new Error('RAW_BOOM_42'))")
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+
+    ja_locale = json.loads((ROOT / "static/locales/ja.json").read_text(encoding="utf-8"))["live2d"]["parameterEditor"]
+    zh_locale = json.loads((ROOT / "static/locales/zh-CN.json").read_text(encoding="utf-8"))["live2d"]["parameterEditor"]
+    after_fail = page.evaluate(
+        """() => {
+            const sel = document.querySelector('#parameter-category-tabs .l2d-category-chip[aria-selected="true"]');
+            const st = document.getElementById('status-text');
+            return {
+                selectedChip: sel ? sel.textContent.trim() : null,
+                statusText: st.textContent,
+                statusTitle: st.title,
+                tone: document.getElementById('status').dataset.tone,
+            };
+        }"""
+    )
+    assert after_fail["selectedChip"] == ja_locale["other"], after_fail
+    assert after_fail["tone"] == "danger"
+    assert after_fail["statusText"] == ja_locale["modelLoadFailed"].replace("{{error}}", "RAW_BOOM_42")
+    assert after_fail["statusTitle"] == after_fail["statusText"]
+
+    # Now switch ja -> zh-CN while persistent danger error is shown; status text & title must re-translate without tone/timer changes.
+    page.evaluate(
+        """async () => {
+            const origSetTimeout = window.setTimeout.bind(window);
+            window.__timersOnLocale = [];
+            window.setTimeout = (fn, delay, ...args) => {
+                if (typeof delay === 'number' && delay >= 500) {
+                    window.__timersOnLocale.push(delay);
+                }
+                return origSetTimeout(fn, delay, ...args);
+            };
+            try {
+                await window.i18next.changeLanguage('zh-CN');
+                document.documentElement.lang = 'zh-CN';
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'zh-CN' } }));
+            } finally {
+                window.setTimeout = origSetTimeout;
+            }
+        }"""
+    )
+    after_retranslate = page.evaluate(
+        """() => {
+            const st = document.getElementById('status-text');
+            return {
+                statusText: st.textContent,
+                statusTitle: st.title,
+                tone: document.getElementById('status').dataset.tone,
+                timers: window.__timersOnLocale,
+            };
+        }"""
+    )
+    assert after_retranslate["tone"] == "danger"
+    assert after_retranslate["timers"] == []
+    assert after_retranslate["statusText"] == zh_locale["modelLoadFailed"].replace("{{error}}", "RAW_BOOM_42")
+    assert after_retranslate["statusTitle"] == after_retranslate["statusText"]
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_queues_rapid_model_switches_without_stage_desync(page: Page) -> None:
+    """Selecting C while B holds live2dManager's load lock must queue C after B and never desync stage vs editor."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-queue")
+    three_models = {
+        "success": True,
+        "models": [
+            {"name": "model_a", "display_name": "Model A", "path": "/static/model_a/a.model3.json"},
+            {"name": "model_b", "display_name": "Model B", "path": "/static/model_b/b.model3.json"},
+            {"name": "model_c", "display_name": "Model C", "path": "/static/model_c/c.model3.json"},
+        ],
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = three_models
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = MOCK_PARAMETERS
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["model.model3.json"]}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.querySelectorAll('#model-select option').length >= 3", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    page.evaluate(
+        """() => {
+            const baseModel = window.live2dManager.getCurrentModel();
+            const mkModel = (url) => ({
+                x: baseModel.x,
+                y: baseModel.y,
+                scale: { ...baseModel.scale },
+                internalModel: {
+                    coreModel: baseModel.internalModel.coreModel,
+                    settings: { url },
+                },
+            });
+            window.__lockCollisions = 0;
+            window.__loadOrder = [];
+            window.__releaseB = null;
+            window.__failC = false;
+            window.live2dManager._isLoadingModel = false;
+            window.live2dManager._currentModel = null;
+            window.live2dManager._lastLoadedModelPath = '';
+            window.live2dManager.getCurrentModel = function () { return this._currentModel; };
+            window.live2dManager.loadModel = async function (cfg) {
+                if (this._isLoadingModel) {
+                    window.__lockCollisions += 1;
+                    throw new Error('Model is already loading.');
+                }
+                this._isLoadingModel = true;
+                window.__loadOrder.push(cfg.url);
+                try {
+                    if (cfg.url.includes('/model_b/')) {
+                        await new Promise((resolve) => { window.__releaseB = resolve; });
+                    }
+                    if (cfg.url.includes('/model_c/') && window.__failC) {
+                        throw new Error('C_FAILED_BEFORE_SWAP');
+                    }
+                    const nextModel = mkModel(cfg.url);
+                    this._currentModel = nextModel;
+                    this._lastLoadedModelPath = cfg.url;
+                    return nextModel;
+                } finally {
+                    this._isLoadingModel = false;
+                }
+            };
+        }"""
+    )
+
+    # 1. Load Model A.
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_function("() => window.live2dManager._lastLoadedModelPath.includes('/model_a/')", timeout=5000)
+
+    # 2. Pick B (stalls inside live2dManager.loadModel), then while B is in flight pick C (which will fail before swap).
+    page.evaluate("() => { window.__failC = true; }")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => typeof window.__releaseB === 'function'", timeout=5000)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(2).click()
+
+    # Release B -> B commits to stage, then queued C runs and fails preserving B -> editor must stay synced to B!
+    page.evaluate("() => window.__releaseB()")
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'danger'", timeout=5000)
+
+    after_c_fail = page.evaluate(
+        """() => ({
+            lockCollisions: window.__lockCollisions,
+            loadOrder: window.__loadOrder.slice(),
+            stagePath: window.live2dManager._lastLoadedModelPath,
+            selectValue: document.getElementById('model-select').value,
+        })"""
+    )
+    assert after_c_fail["lockCollisions"] == 0, after_c_fail
+    assert after_c_fail["loadOrder"] == [
+        "/static/model_a/a.model3.json",
+        "/static/model_b/b.model3.json",
+        "/static/model_c/c.model3.json",
+    ], after_c_fail
+    assert after_c_fail["stagePath"] == "/static/model_b/b.model3.json", after_c_fail
+    assert after_c_fail["selectValue"] == "model_b", after_c_fail
+
+    # 3. Now let C succeed while queued behind B -> final stage and editor both land cleanly on C.
+    page.evaluate("() => { window.__failC = false; window.__releaseB = null; }")
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(0).click()
+    page.wait_for_function("() => window.live2dManager._lastLoadedModelPath.includes('/model_a/')", timeout=5000)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => typeof window.__releaseB === 'function'", timeout=5000)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(2).click()
+    page.evaluate("() => window.__releaseB()")
+
+    page.wait_for_function(
+        "() => window.live2dManager._lastLoadedModelPath.includes('/model_c/') && document.getElementById('status').dataset.tone === 'ok'",
+        timeout=5000,
+    )
+    assert page.evaluate("() => window.__lockCollisions") == 0
+    assert page.evaluate("() => document.getElementById('model-select').value") == "model_c"
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_save_uses_captured_model_info_when_switch_clears_state(page: Page) -> None:
+    """Completing a save after a concurrent failed switch cleared currentModelInfo must still broadcast A and succeed."""
+    _mount_editor(page, theme="light", load_first_model=True)
+
+    page.evaluate(
+        """() => {
+            window.__capturedBroadcasts = [];
+            window.addEventListener('storage', (ev) => {
+                if (ev.key === 'nekopage_message' && ev.newValue) {
+                    try { window.__capturedBroadcasts.push(JSON.parse(ev.newValue)); } catch (_) {}
+                }
+            });
+            window.__resolveSavePref = null;
+            const origSavePref = window.live2dManager.saveUserPreferences.bind(window.live2dManager);
+            window.live2dManager.saveUserPreferences = async (...args) => {
+                await new Promise((resolve) => { window.__resolveSavePref = resolve; });
+                return origSavePref(...args);
+            };
+            window.live2dManager.loadModel = async () => {
+                window.live2dManager._currentModel = null;
+                throw new Error('SWITCH_DESTROYED_STAGE');
+            };
+            window.live2dManager.getCurrentModel = () => window.live2dManager._currentModel;
+        }"""
+    )
+
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => typeof window.__resolveSavePref === 'function'", timeout=5000)
+
+    # Trigger a model switch that removes stage model A and fails -> runs clearLoadedModelState().
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").nth(1).click()
+    page.wait_for_function("() => document.getElementById('save-btn').disabled === true", timeout=5000)
+
+    # Now let A's in-flight save finish: must NOT throw reading null currentModelInfo, must broadcast A!
+    page.evaluate("() => window.__resolveSavePref()")
+    page.wait_for_function(
+        "() => window.__capturedBroadcasts.some((m) => m.action === 'reload_model_parameters')",
+        timeout=5000,
+    )
+
+    result = page.evaluate(
+        """() => ({
+            tone: document.getElementById('status').dataset.tone,
+            broadcasts: window.__capturedBroadcasts.filter((m) => m.action === 'reload_model_parameters'),
+        })"""
+    )
+    assert result["tone"] == "ok", result
+    assert len(result["broadcasts"]) == 1, result
+    assert result["broadcasts"][0]["model_name"] == "mao_pro"
+    assert result["broadcasts"][0]["model_path"] == "/static/mao_pro/mao_pro.model3.json"
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_preserves_distinct_cdi_group_ids_across_merged_zh_roundtrip(page: Page) -> None:
+    """Selecting 'Eyes' (distinct from 'Eye') across en -> zh-CN (merged) -> en must restore 'Eyes', not 'Eye'."""
+    html = TEMPLATES.get_template("live2d_parameter_editor.html").render(static_asset_version="stellar-cdi-roundtrip")
+    dual_eye_params = {
+        "success": True,
+        "parameters": [
+            {"id": "ParamEyeLOpen", "name": "Eye L_Open", "groupId": "ParamGroupEye"},
+            {"id": "ParamEyeROpen", "name": "Eye R_Open", "groupId": "ParamGroupEyes"},
+            {"id": "ParamMouthForm", "name": "Mouth_Form", "groupId": "ParamGroupMouth"},
+        ],
+        "parameter_groups": {
+            "ParamGroupEye": {"id": "ParamGroupEye", "name": "Eye"},
+            "ParamGroupEyes": {"id": "ParamGroupEyes", "name": "Eyes"},
+            "ParamGroupMouth": {"id": "ParamGroupMouth", "name": "Mouth"},
+        },
+    }
+
+    def route_handler(route):
+        path = urlparse(route.request.url).path
+        if path == "/live2d_parameter_editor":
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            if path.endswith(".model3.json"):
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(MOCK_MODEL_CONFIG))
+                return
+            if path in (
+                "/static/libs/live2dcubismcore.min.js",
+                "/static/libs/live2d.min.js",
+                "/static/libs/pixi.min.js",
+                "/static/libs/index.min.js",
+                "/static/live2d/live2d-init.js",
+            ):
+                route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=b"/* mocked */")
+                return
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in ("application/javascript", "application/json", "image/svg+xml"):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+        if path == "/api/live2d/models":
+            payload = MOCK_MODELS
+        elif path.startswith("/api/live2d/model_parameters/"):
+            payload = dual_eye_params
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = {"success": True, "files": ["mao_pro.model3.json"]}
+        elif path == "/api/config/steam_language":
+            payload = {"success": True, "steam_language": "english", "i18n_language": "en"}
+        else:
+            payload = {"success": True, "ok": True}
+        route.fulfill(status=200, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'en');
+        localStorage.setItem('neko_tutorial_parameter_editor', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto("http://neko.test/live2d_parameter_editor", wait_until="domcontentloaded")
+    page.wait_for_function("() => window.i18next && window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function("() => document.querySelectorAll('#model-select option').length >= 2", timeout=10000)
+    page.evaluate(MOCK_LIVE2D_MANAGER_PATCH)
+
+    page.locator("#model-select-btn").click()
+    page.wait_for_selector(".nk-select__menu .nk-select__option")
+    page.locator(".nk-select__menu .nk-select__option").first.click()
+    page.wait_for_selector("#parameter-category-bar:not([hidden]) .l2d-category-chip[aria-selected='true']")
+
+    # Select 'Eyes' (NOT 'Eye'), roundtrip en -> zh-CN -> en, and verify 'Eyes' is preserved.
+    page.locator("#parameter-category-tabs .l2d-category-chip", has_text=re.compile(r"^Eyes$")).click()
+    for lang in ("zh-CN", "en"):
+        page.evaluate(
+            """async (targetLang) => {
+                await window.i18next.changeLanguage(targetLang);
+                document.documentElement.lang = targetLang;
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: targetLang } }));
+            }""",
+            lang,
+        )
+    roundtrip_group = page.evaluate(
+        "() => document.querySelector('#parameter-category-tabs .l2d-category-chip[aria-selected=\"true\"]')?.textContent.trim()"
+    )
+    assert roundtrip_group == "Eyes", roundtrip_group
+
+    # Also verify 'All' mode expanded state preserves only 'Eyes' (not 'Eye') across en -> zh-CN -> en.
+    page.locator("#parameter-category-all").click()
+    page.locator(".parameter-group[data-group-name='Eye'] .group-header").click()
+    page.locator(".parameter-group[data-group-name='Eyes'] .group-header").click()
+    for lang in ("zh-CN", "en"):
+        page.evaluate(
+            """async (targetLang) => {
+                await window.i18next.changeLanguage(targetLang);
+                document.documentElement.lang = targetLang;
+                window.dispatchEvent(new CustomEvent('localechange', { detail: { language: targetLang } }));
+            }""",
+            lang,
+        )
+    expanded_after = page.evaluate(
+        "() => Array.from(document.querySelectorAll('.parameter-group.expanded:not(.parameter-group-empty)')).map((g) => g.dataset.groupName)"
+    )
+    assert expanded_after == ["Eyes"], expanded_after
+
 
 
