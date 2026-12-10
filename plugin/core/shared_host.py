@@ -682,6 +682,7 @@ class SharedPluginHost(PluginHostBase):
             return None
 
         self.logger.info("Shutting down shared plugin {}", self.plugin_id)
+        self._unreported_exit_handling = True
         self._startup_aborted = True
         self.comm_manager.reject_startup_results()
         self._revoke_model_gateway_access()
@@ -711,6 +712,9 @@ class SharedPluginHost(PluginHostBase):
             name=f"shared-host-shutdown:{self.plugin_id}",
         )
         self._shutdown_task = task
+        if pool is not None:
+            pool._background_tasks.add(task)
+            task.add_done_callback(pool._background_tasks.discard)
         return await asyncio.shield(task)
 
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
@@ -759,69 +763,70 @@ class SharedPluginHost(PluginHostBase):
                 target_loop = running_loop
 
             if target_loop is not None:
+                def _start_outer_unload_on_target() -> asyncio.Task[Any]:
+                    existing = self._active_shutdown_task()
+                    if existing is not None:
+                        return existing
+                    self._unreported_exit_handling = True
+                    self._draining_shutdown_rpc = True
+                    self._stopped = True
+                    pool._mark_unload_started()
+                    pool._mark_unload_op_started()
+
+                    async def _run_sync_unload() -> dict[str, Any] | None:
+                        try:
+                            return await self._shutdown_with_result(timeout=timeout)
+                        except Exception:
+                            self.logger.exception(
+                                "Failed scheduled sync unload for shared tenant '{}'",
+                                self.plugin_id,
+                            )
+                            return None
+                        finally:
+                            if self._unreported_exit_unload_task is asyncio.current_task():
+                                self._unreported_exit_unload_task = None
+                            pool._mark_unload_finished()
+                            pool._mark_unload_op_finished()
+                            pool._schedule_idle_worker_cleanup()
+
+                    task = pool._spawn_background_task(
+                        _run_sync_unload(),
+                        name=f"shared-sync-unload:{pool.pool_id}:{self.plugin_id}",
+                    )
+                    self._unreported_exit_unload_task = task
+                    return task
+
                 if running_loop is target_loop:
-                    # Cannot block synchronously on the pool's own loop: revoke liveness,
-                    # hold unload fences synchronously, and schedule remote UNLOAD_PLUGIN.
+                    # On target_loop: revoke liveness, hold fences synchronously, and
+                    # register/spawn the outer unload+teardown task on pool._background_tasks.
                     if not has_in_flight:
-                        self._draining_shutdown_rpc = True
-                        self._stopped = True
-                        pool._mark_unload_started()
-                        pool._mark_unload_op_started()
-
-                        async def _run_sync_unload() -> dict[str, Any] | None:
-                            try:
-                                return await self._shutdown_with_result(timeout=timeout)
-                            except Exception:
-                                self.logger.exception(
-                                    "Failed scheduled sync unload for shared tenant '{}'",
-                                    self.plugin_id,
-                                )
-                                return None
-                            finally:
-                                if self._unreported_exit_unload_task is asyncio.current_task():
-                                    self._unreported_exit_unload_task = None
-                                pool._mark_unload_finished()
-                                pool._mark_unload_op_finished()
-                                pool._schedule_idle_worker_cleanup()
-
-                        self._unreported_exit_unload_task = pool._spawn_background_task(
-                            _run_sync_unload(),
-                            name=f"shared-sync-unload:{pool.pool_id}:{self.plugin_id}",
-                        )
+                        _start_outer_unload_on_target()
                     return
 
-                # Called from another thread while target_loop is running: run full remote
-                # UNLOAD_PLUGIN + host teardown on target_loop and wait boundedly without
-                # disturbing roommates.
+                # Called from another thread (or a different active event loop Y):
+                # claim exit handling so a concurrent TENANT_EXITED cannot replace this unload,
+                # and register/spawn the SAME outer task on target_loop.
+                self._unreported_exit_handling = True
                 self._draining_shutdown_rpc = True
                 self._stopped = True
 
-                async def _run_remote_unload_on_owner() -> dict[str, Any] | None:
-                    cur_task = asyncio.current_task()
-                    owned_slot = False
-                    if (
-                        self._unreported_exit_unload_task is None
-                        or self._unreported_exit_unload_task.done()
-                    ):
-                        self._unreported_exit_unload_task = cur_task
-                        owned_slot = True
-                    pool._mark_unload_started()
-                    pool._mark_unload_op_started()
-                    try:
-                        return await self._shutdown_with_result(timeout=timeout)
-                    finally:
-                        if owned_slot and self._unreported_exit_unload_task is cur_task:
-                            self._unreported_exit_unload_task = None
-                        pool._mark_unload_finished()
-                        pool._mark_unload_op_finished()
-                        pool._schedule_idle_worker_cleanup()
+                async def _dispatch_and_await_on_target() -> dict[str, Any] | None:
+                    task = _start_outer_unload_on_target()
+                    return await asyncio.shield(task)
 
-                coro = _run_remote_unload_on_owner()
+                coro = _dispatch_and_await_on_target()
                 try:
                     cf = asyncio.run_coroutine_threadsafe(coro, target_loop)
                 except RuntimeError:
                     coro.close()
                 else:
+                    if running_loop is not None:
+                        # Never block a different running event loop Y (which may host CH_COMM
+                        # consumers needed by lifecycle.shutdown); fire-and-observe on target_loop.
+                        cf.add_done_callback(
+                            lambda fut: fut.exception() if not fut.cancelled() else None
+                        )
+                        return
                     wait_timeout = max(0.5, float(timeout) + 1.5)
                     try:
                         cf.result(timeout=wait_timeout)
@@ -1737,7 +1742,15 @@ class SharedWorkerPool:
                 return
             if expected_host_id is not None and host._host_instance_id != expected_host_id:
                 return
-            if host._unreported_exit_handling:
+            if (
+                host._unreported_exit_handling
+                or host._shutdown_completed
+                or (host._shutdown_task is not None and not host._shutdown_task.done())
+                or (
+                    host._unreported_exit_unload_task is not None
+                    and not host._unreported_exit_unload_task.done()
+                )
+            ):
                 return
             host._unreported_exit_handling = True
 
@@ -3220,15 +3233,36 @@ class SharedWorkerPool:
             for host in hosts_to_stop:
                 host._mark_locally_stopped()
             exited = await self._stop_worker_locked(timeout=timeout)
-            if exited and retire:
-                self._retired = True
+        bg_settled = True
         if self._background_tasks:
+            cur_task = asyncio.current_task()
+            pending_bg = {
+                task for task in list(self._background_tasks)
+                if task is not cur_task and not task.done()
+            }
+            if pending_bg:
+                grace = min(max(0.2, float(timeout)), 2.0)
+                _done, still_pending = await asyncio.wait(pending_bg, timeout=grace)
+                if still_pending:
+                    for task in still_pending:
+                        if not task.done():
+                            task.cancel()
+                    cancel_grace = min(max(0.2, float(timeout)), 1.0)
+                    _done2, remaining = await asyncio.wait(still_pending, timeout=cancel_grace)
+                    if remaining:
+                        bg_settled = False
             for task in list(self._background_tasks):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*list(self._background_tasks), return_exceptions=True)
-            self._background_tasks.clear()
-        return exited
+                if task.done():
+                    self._background_tasks.discard(task)
+                    if not task.cancelled():
+                        try:
+                            task.exception()
+                        except Exception:
+                            pass
+        settled = bool(exited and bg_settled)
+        if settled and retire:
+            self._retired = True
+        return settled
 
     async def _stop_worker_locked(self, *, timeout: float) -> bool:
         self._stopping_worker = True
