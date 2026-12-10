@@ -13354,11 +13354,11 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   letter-spacing: var(--nk-track);
 }
 
-/* 串门访客 / 工具气泡：暖粉微染纸面，压过 index.css 的 #react-chat-window-root .message-bubble-tool */
+/* 串门访客 / 工具气泡：次级柔面与清晰描边区分，压过 index.css 的 #react-chat-window-root .message-bubble-tool */
 :root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool {
   --chat-theme-markdown-text: var(--nts-tool-bubble-text);
-  border-color: color-mix(in srgb, var(--nk-pink) 42%, var(--nk-line));
-  background: var(--nts-tool-bubble-bg, color-mix(in srgb, var(--nk-pink) 14%, var(--nk-surface-solid)));
+  border-color: var(--nk-line-strong);
+  background: var(--nts-tool-bubble-bg, var(--nk-surface-2));
   color: var(--nts-tool-bubble-text, var(--nk-ink));
   box-shadow: var(--nk-shadow-1);
 }
@@ -13843,8 +13843,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 :root .chat-window.chat-surface-mode-full .topic-hint-chip {
   padding: 6px var(--nk-s-4);
   border-radius: var(--nk-r-pill);
-  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-pink) 42%, var(--nk-line));
-  background: color-mix(in srgb, var(--nk-pink) 14%, var(--nk-surface-solid));
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-2);
   color: var(--nk-ink-2);
   font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font-voice-hand);
   font-style: normal;
@@ -13972,7 +13972,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   box-shadow: none;
 }
 
-/* 悬浮提示条（保留圆角 10px 与 blur(16px) 合同） */
+/* 悬浮提示条：实底纸面，透明桌面窗内禁用 backdrop-filter 避免合成器伪影 */
 :root:root .neko-chat-tooltip {
   border-radius: var(--nk-r-row);
   border: var(--nk-stroke) solid var(--nk-line-strong);
@@ -13981,8 +13981,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
   box-shadow: var(--nk-shadow-2);
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 :root:root .neko-chat-tooltip::after {
@@ -14049,8 +14049,8 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 :root:root .compact-export-history-message.is-visit-peer .compact-export-history-bubble {
-  border-color: color-mix(in srgb, var(--nk-pink) 42%, var(--nk-line));
-  background: color-mix(in srgb, var(--nk-pink) 14%, var(--nk-surface-solid));
+  border-color: var(--nk-line-strong);
+  background: var(--nk-surface-2);
   color: var(--nk-ink);
 }
 
@@ -14372,7 +14372,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 :root:root .compact-export-preview-message.is-visit-peer .compact-export-preview-bubble {
-  background: color-mix(in srgb, var(--nk-pink) 14%, var(--nk-surface-solid));
+  background: var(--nk-surface-2);
   color: var(--nk-ink);
 }
 
@@ -14924,7 +14924,7 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 
 :root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected {
   box-shadow: 0 0 0 2px var(--nk-primary-soft);
-  animation: stellar-mini-game-invite-pick 120ms var(--nk-ease);
+  animation: stellar-mini-game-invite-pick var(--nk-t-fast) var(--nk-ease);
 }
 
 :root:root .mini-game-invite[data-invite-selected] .mini-game-invite-action.is-selected:not([data-invite-choice="accept"]) {
@@ -15175,9 +15175,10 @@ body.avatar-tool-editor-page .avatar-tool-workspace-settings {
 }
 
 :root:root .task-outcome-level.is-leveled {
-  background: color-mix(in srgb, var(--nk-pink) 22%, transparent);
-  border: 1px solid color-mix(in srgb, var(--nk-pink) 50%, transparent);
-  color: var(--nk-ink);
+  background: var(--nk-lit);
+  border: 0;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow);
 }
 
 :root:root .task-outcome-status {

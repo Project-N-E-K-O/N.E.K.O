@@ -73,6 +73,16 @@ def test_stellar_chat_surface_css_static_guards():
     assert "var(--neko-chat-opacity-factor" in block
     assert "@media (prefers-reduced-motion: reduce)" in block
     assert "@media (max-width: 768px)" in block
+    # Section 2.1 Rule 6: --nk-pink is reserved for paw marks, corner stars, and lit endpoints only.
+    pink_refs = re.findall(r"--nk-pink\b", block)
+    assert len(pink_refs) == 1, f"Unexpected --nk-pink usage outside paw mark: {len(pink_refs)}"
+    assert "color-mix" not in "\n".join(line for line in block.splitlines() if "--nk-pink" in line)
+    # Section 3.2: motion durations must use --nk-t-* tokens instead of hardcoded ms literals.
+    raw_ms = re.findall(r"\b\d+ms\b", block)
+    assert not raw_ms, f"Hardcoded ms duration found in Stellar block: {raw_ms}"
+    # Section 2.4: solid tooltip inside transparent desktop chat window disables backdrop-filter.
+    assert "backdrop-filter: blur(" not in block
+    assert "backdrop-filter: none;" in block
 
 
 def _route_local_assets(page: Page) -> None:
@@ -562,12 +572,12 @@ def _mount_compact_export_surface(
             "blocks": [{"type": "text", "text": "好呀～点一下气泡就能打上小猫爪，挑好以后就能生成纪念图或 Markdown 啦！"}],
         },
         {
-            "id": "exp-user-2",
-            "role": "user",
-            "author": "你",
+            "id": "exp-visit-1",
+            "role": "tool",
+            "author": "隔壁橘猫",
             "time": "20:11",
             "status": "sent",
-            "blocks": [{"type": "text", "text": "这个星辉主题的配色看着好舒服。"}],
+            "blocks": [{"type": "text", "text": "串门路过，我也来一起看看星辉配色下的聊天纪念册～"}],
         },
         {
             "id": "exp-assistant-2",
