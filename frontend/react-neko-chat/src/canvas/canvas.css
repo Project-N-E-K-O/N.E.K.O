@@ -1,0 +1,57 @@
+.nk-canvas-root, .nk-canvas-viewport { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; background: transparent; }
+.nk-canvas-root { z-index: 15; }
+.nk-canvas-viewport[hidden] { display: none; }
+.nk-canvas-viewport .react-flow, .nk-canvas-viewport .react-flow__renderer,
+.nk-canvas-viewport .react-flow__pane, .nk-canvas-viewport .react-flow__viewport,
+.nk-canvas-viewport .react-flow__nodes, .nk-canvas-viewport .react-flow__node { pointer-events: none; background: transparent; }
+.nk-canvas-viewport .react-flow__node { pointer-events: none !important; }
+.nk-canvas-material { width: 100%; height: 100%; position: relative; display: flex; flex-direction: column; pointer-events: auto;
+  color: #242938; background: #fff; border: 1px solid #ccd1db; border-radius: 8px; box-shadow: 0 3px 14px #18233824; overflow: visible; }
+.nk-canvas-drag-handle { height: var(--nk-canvas-header-height, 36px); min-height: var(--nk-canvas-header-height, 36px); padding: 0 9px; display: flex; align-items: center; gap: 10px;
+  color: var(--neko-popup-text, #242938); background: var(--neko-hud-header-bg, #f5f6fa); border-radius: 8px 8px 0 0; cursor: grab; touch-action: none; user-select: none; }
+.nk-canvas-drag-handle > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.4 system-ui, sans-serif; }
+.nk-canvas-drag-handle button, .nk-canvas-tools button { font: 12px/1.4 system-ui, sans-serif; color: inherit; border: 1px solid var(--neko-popup-border-color, #cbd0dc); background: var(--neko-popup-bg, #fff); padding: 5px 9px; border-radius: 6px; cursor: pointer; }
+.nk-canvas-drag-handle button:focus-visible, .nk-canvas-tools button:focus-visible { outline: 2px solid #5278d4; outline-offset: 2px; }
+.nk-canvas-content { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; border-radius: 0 0 8px 8px; }
+.nk-canvas-editor-retry { position: absolute; left: 8px; top: 8px; z-index: 4; pointer-events: auto; }
+.nk-canvas-text, .nk-canvas-text neko-inline-code, .nk-canvas-text .cm-editor { display: block; width: 100%; height: 100%; }
+.nk-canvas-text .cm-editor { font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.nk-canvas-text .cm-scroller { overflow: auto; scrollbar-width: none; }
+.nk-canvas-text .cm-scroller::-webkit-scrollbar { width: 0; height: 0; }
+.nk-canvas-text .cm-content { padding: 10px 0; }
+.nk-canvas-text .cm-gutters { border: none; background: #f8f9fb; color: #7a8190; }
+.nk-canvas-image { display: block; width: 100%; height: 100%; object-fit: contain; cursor: grab; touch-action: none; user-select: none; }
+.nk-canvas-material.is-image { background: transparent; border: 0; box-shadow: none; }
+.nk-canvas-material.is-image .nk-canvas-drag-handle { padding: 0; gap: 2px; }
+.nk-canvas-material.is-image .nk-canvas-drag-handle button { width: 22px; max-width: 100%; min-width: 0; height: 26px; padding: 3px; flex-shrink: 1; }
+.nk-canvas-material.is-image .nk-canvas-drag-handle button svg { display: block; width: 100%; height: 100%; }
+.nk-canvas-material.is-image .nk-canvas-content { border-radius: 0; }
+.nk-canvas-material.is-word { pointer-events: none; background: transparent; border: 0; box-shadow: none; }
+.nk-canvas-material.is-word .nk-canvas-drag-handle { pointer-events: auto; }
+.nk-canvas-word { position: relative; z-index: 1; display: block; border: 0; width: 100%; height: 100%; background: transparent; pointer-events: auto; }
+.nk-canvas-word-region { position: absolute; z-index: 0; background: transparent; opacity: 1; pointer-events: auto; }
+.nk-canvas-unavailable { margin: 20px; font: 13px/1.6 system-ui, sans-serif; }
+.nk-canvas-tools { position: absolute; left: 20px; bottom: 20px; display: flex; align-items: center; gap: 7px; max-width: calc(100% - 40px);
+  padding: 7px; border: 1px solid var(--neko-popup-border-color, #cbd0dc); border-radius: 12px; background: var(--neko-popup-bg, #f5f6faf2); box-shadow: 0 2px 12px #18233820; color: var(--neko-popup-text, #242938); pointer-events: auto; }
+.nk-canvas-tools button:disabled { opacity: .5; cursor: default; }
+.nk-canvas-tools [role="status"] { font: 12px/1.5 system-ui, sans-serif; max-width: 360px; overflow-wrap: anywhere; }
+.nk-canvas-tools [role="status"]:empty { display: none; }
+.nk-canvas-edit-gate { position: absolute; inset: 0; z-index: 4; pointer-events: auto; background: transparent; }
+.nk-canvas-word-region { pointer-events: none; }
+.nk-canvas-tools { padding: 0; background: transparent; border: 0; box-shadow: none; }
+.nk-canvas-tools .nk-canvas-add { width: 44px; height: 44px; padding: 10px; border-radius: 50%;
+  background: var(--neko-popup-bg, #f5f6faf2); box-shadow: 0 2px 12px #18233820; }
+.nk-canvas-add svg { display: block; width: 100%; height: 100%; }
+.nk-canvas-tools.is-drag-over .nk-canvas-add { outline: 2px solid #5278d4; outline-offset: 3px; }
+.nk-canvas-tools [role="status"]:not(:empty) { padding: 7px 10px; border-radius: 8px; background: var(--neko-popup-bg, #f5f6faf2); }
+.nk-canvas-resize { position: absolute; pointer-events: auto; touch-action: none; z-index: 5; }
+.nk-canvas-resize-n, .nk-canvas-resize-s { left: 12px; right: 12px; height: 8px; cursor: ns-resize; }
+.nk-canvas-resize-n { top: -4px; } .nk-canvas-resize-s { bottom: -4px; }
+.nk-canvas-material.is-image .nk-canvas-resize-n, .nk-canvas-material.is-image .nk-canvas-resize-s { left: min(12px, 25%); right: min(12px, 25%); }
+.nk-canvas-resize-e, .nk-canvas-resize-w { top: 12px; bottom: 12px; width: 8px; cursor: ew-resize; }
+.nk-canvas-resize-e { right: -4px; } .nk-canvas-resize-w { left: -4px; }
+.nk-canvas-resize-ne, .nk-canvas-resize-se, .nk-canvas-resize-sw, .nk-canvas-resize-nw { width: 12px; height: 12px; }
+.nk-canvas-resize-ne { right: -5px; top: -5px; cursor: nesw-resize; }
+.nk-canvas-resize-se { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.nk-canvas-resize-sw { left: -5px; bottom: -5px; cursor: nesw-resize; }
+.nk-canvas-resize-nw { left: -5px; top: -5px; cursor: nwse-resize; }

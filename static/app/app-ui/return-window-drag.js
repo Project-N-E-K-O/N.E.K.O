@@ -66,6 +66,7 @@
             handleWindowBlur: null,
             handlePageHide: null,
             handleVisibilityChange: null,
+            handleCanvasStateChange: null,
         };
 
         function getTouchScreenPoint(touch) {
@@ -449,6 +450,8 @@
         }
 
         function beginDrag(screenX, screenY, event) {
+            // The upgraded transparent host stays fixed while its objects move.
+            if (window.__nekoCanvasActive === true) return;
             // 猫形态串门中的两只猫共用同一个 Pet 页面。原生返回猫拖拽会把
             // BrowserWindow 缩成单猫大小并隐藏其余 body 子节点，因此此时必须
             // 让已有 DOM 拖拽只移动本方猫；退出串门后自动恢复原生跨屏拖拽。
@@ -821,6 +824,7 @@
         }
 
         state.handleMouseDown = (event) => {
+            if (window.__nekoCanvasActive === true) return;
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (event.button !== 0) {
                 event.preventDefault();
@@ -831,6 +835,7 @@
             beginDrag(event.screenX, event.screenY, event);
         };
         state.handlePointerDown = (event) => {
+            if (window.__nekoCanvasActive === true) return;
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
                 ? container : (container.querySelector && container.querySelector('.neko-idle-return-btn'));
@@ -859,6 +864,7 @@
             cancelActiveDrag('pointercancel');
         };
         state.handleTouchStart = (event) => {
+            if (window.__nekoCanvasActive === true) return;
             if (isVisitCatSceneActiveForReturnBallDrag()) return;
             if (isThoughtBubbleEventTarget(event)) return;
             const edgeButton = (container.classList && container.classList.contains('neko-idle-return-btn'))
@@ -906,6 +912,7 @@
                 cancelActiveDrag('visibility-hidden');
             }
         };
+        state.handleCanvasStateChange = () => cancelActiveDrag('canvas-mode-change');
         state.handleClick = (event) => {
             const isSuppressed = container.getAttribute('data-neko-return-click-suppressed') === 'true';
             const isNativeDragActive = container.getAttribute('data-dragging') === 'true' ||
@@ -933,6 +940,7 @@
         window.addEventListener('blur', state.handleWindowBlur);
         window.addEventListener('pagehide', state.handlePageHide);
         document.addEventListener('visibilitychange', state.handleVisibilityChange);
+        window.addEventListener('neko:canvas-state-changed', state.handleCanvasStateChange);
 
         I.multiWindowReturnBallDragState = state;
     }

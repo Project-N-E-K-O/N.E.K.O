@@ -1,4 +1,21 @@
 {
+    "canvas": {
+        "saveUnavailable": "请使用「导出副本」保存当前内容；这里暂不支持写回原件或另存。",
+        "export": "导出副本…",
+        "working": "正在处理…",
+        "cancelled": "已取消",
+        "saved": "已保存：{{name}}",
+        "openFailed": "文件未能打开。",
+        "saveFailed": "保存失败，修改仍保留。",
+        "editorFailed": "编辑器未能打开，原文件仍保留。",
+        "noPreview": "暂时无法预览，仍可保存原文件。",
+        "waitForEditor": "请等待编辑器打开完成。",
+        "hostFailed": "画布状态未能切换。",
+        "add": "添加材料",
+        "addHint": "添加材料，或将文件拖到这里",
+        "retainFailed": "当前稿未能保留，请重试。",
+        "retry": "重试"
+    },
     "themePackages": {
         "intro": "自定义聊天界面，或从本地导入新的主题包。",
         "active": "正在使用",

@@ -1,4 +1,21 @@
 {
+    "canvas": {
+        "saveUnavailable": "Use Export copy to save the current content. Saving back or Save As is not available here yet.",
+        "export": "Export copy…",
+        "working": "Working…",
+        "cancelled": "Cancelled",
+        "saved": "Saved: {{name}}",
+        "openFailed": "The file could not be opened.",
+        "saveFailed": "Saving failed. Your changes are retained.",
+        "editorFailed": "The editor could not be opened. The original file is retained.",
+        "noPreview": "Preview unavailable. The original file can still be saved.",
+        "waitForEditor": "Wait for the editor to finish opening.",
+        "hostFailed": "Canvas could not change state.",
+        "add": "Add material",
+        "addHint": "Add material or drop files here",
+        "retainFailed": "Your draft could not be retained. Please retry.",
+        "retry": "Retry"
+    },
     "themePackages": {
         "intro": "Apply a theme to the chat interface or import a new package.",
         "active": "In use",

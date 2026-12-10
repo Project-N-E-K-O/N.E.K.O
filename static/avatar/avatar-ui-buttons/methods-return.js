@@ -8,6 +8,36 @@ function _getNekoIdleReturnDragGrabOffset(point, rect, coordinateSpace = 'virtua
     };
 }
 
+// The existing DOM drag owns movement. Canvas only hands its real release
+// point to the existing display switch, then saves through the normal bridge.
+async function _settleNekoCanvasReturnBallDisplay(container, screenPoint, grabOffset, isCurrent, afterMove) {
+    if (window.__nekoCanvasActive !== true || !isCurrent() || !screenPoint ||
+        ![screenPoint.x, screenPoint.y, grabOffset.x, grabOffset.y].every(Number.isFinite) ||
+        typeof window.electronScreen?.moveWindowToDisplay !== 'function') return null;
+    const width = container.offsetWidth || 64;
+    const height = container.offsetHeight || 64;
+    let result;
+    try {
+        result = await window.electronScreen.moveWindowToDisplay(screenPoint.x, screenPoint.y);
+    } catch (_) { return null; }
+    if (!isCurrent() || !container.isConnected || !result?.success || result.sameDisplay) return null;
+    const bounds = result.windowBounds;
+    if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) ||
+        bounds.width <= 0 || bounds.height <= 0) return null;
+    const left = Math.max(0, Math.min(screenPoint.x - grabOffset.x - bounds.x, Math.max(0, bounds.width - width)));
+    const top = Math.max(0, Math.min(screenPoint.y - grabOffset.y - bounds.y, Math.max(0, bounds.height - height)));
+    container.style.left = `${left}px`;
+    container.style.top = `${top}px`;
+    container.style.right = '';
+    container.style.bottom = '';
+    container.style.transform = 'none';
+    if (afterMove) afterMove(bounds);
+    const rect = container.getBoundingClientRect();
+    const screenLeft = Math.round(bounds.x + rect.left), screenTop = Math.round(bounds.y + rect.top);
+    return { screenRect: { left: screenLeft, top: screenTop, width: Math.round(rect.width), height: Math.round(rect.height),
+        right: screenLeft + Math.round(rect.width), bottom: screenTop + Math.round(rect.height) } };
+}
+
 function _getNekoIdleReturnDragGlobalScreenPoint(screenPoint, cropState = null) {
     if (!screenPoint || typeof screenPoint !== 'object') return null;
     const readFinite = (value) => (
@@ -465,6 +495,8 @@ Object.assign(AvatarButtonMixin.methods, {
             let dragReleaseTimer = 0;
             let dragUsesGlobalCursor = false;
             let dragContinuousVirtualPoint = null;
+            let dragReleaseScreenPoint = null;
+            let canvasDisplaySettlementPending = false;
             const ACTIVE_DRAG_STALE_MS = 30000;
 
             const getDragCropState = () => {
@@ -805,7 +837,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 };
             };
 
-            const finishDragState = (moved, safetyToken, suppressClick = moved) => {
+            const finishDragState = async (moved, safetyToken, suppressClick = moved) => {
                 if (safetyToken !== dragSafetyToken) return;
                 dragUsesGlobalCursor = false;
                 clearDragReleasePending();
@@ -816,10 +848,14 @@ Object.assign(AvatarButtonMixin.methods, {
                     setReturnClickSuppressed(false);
                     return;
                 }
-                if (moved) {
+                const beforeDisplayLeft = parseFloat(container.style.left), beforeDisplayTop = parseFloat(container.style.top);
+                const movedDistanceBeforeDisplay = Math.hypot(
+                    (Number.isFinite(beforeDisplayLeft) ? beforeDisplayLeft : containerStartX) - containerStartX,
+                    (Number.isFinite(beforeDisplayTop) ? beforeDisplayTop : containerStartY) - containerStartY
+                );
+                const applyEdgePeek = (virtualViewport) => {
                     const finalLeft = parseFloat(container.style.left);
                     const finalTop = parseFloat(container.style.top);
-                    const virtualViewport = _getNekoDesktopVirtualViewportSize();
                     _applyNekoIdleCat1EdgePeekAfterDrag(
                         container,
                         Number.isFinite(finalLeft) ? finalLeft : containerStartX,
@@ -827,7 +863,17 @@ Object.assign(AvatarButtonMixin.methods, {
                         virtualViewport.width,
                         virtualViewport.height
                     );
+                };
+                let canvasSettlement = null;
+                if (moved && dragReleaseScreenPoint && window.__nekoCanvasActive === true) {
+                    canvasDisplaySettlementPending = true;
+                    try {
+                        canvasSettlement = await _settleNekoCanvasReturnBallDisplay(container, dragReleaseScreenPoint,
+                            { x: dragGrabOffsetX, y: dragGrabOffsetY }, () => safetyToken === dragSafetyToken, applyEdgePeek);
+                    } finally { canvasDisplaySettlementPending = false; }
+                    if (safetyToken !== dragSafetyToken) return;
                 }
+                if (moved && !canvasSettlement) applyEdgePeek(_getNekoDesktopVirtualViewportSize());
                 container.setAttribute('data-dragging', 'false');
                 if (moved) {
                     const dispatchLeft = parseFloat(container.style.left);
@@ -835,11 +881,12 @@ Object.assign(AvatarButtonMixin.methods, {
                     _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-end', {
                         dragSessionId: safetyToken,
                         releasedAt: Number.isFinite(dragActivity.releasedAt) ? dragActivity.releasedAt : Date.now(),
-                        movedDistancePx: Math.hypot(
+                        movedDistancePx: canvasSettlement ? movedDistanceBeforeDisplay : Math.hypot(
                             (Number.isFinite(dispatchLeft) ? dispatchLeft : containerStartX) - containerStartX,
                             (Number.isFinite(dispatchTop) ? dispatchTop : containerStartY) - containerStartY
                         ),
-                        ...dragActivityFacts
+                        ...dragActivityFacts,
+                        ...(canvasSettlement || {})
                     });
                 } else {
                     _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-cancel', {
@@ -888,6 +935,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 dragActiveDispatched = false;
                 dragPointerType = '';
                 dragUsesGlobalCursor = false;
+                dragReleaseScreenPoint = null;
                 clearDragReleasePending();
                 clearDragCropHoldPending();
                 container.style.cursor = 'grab';
@@ -909,6 +957,8 @@ Object.assign(AvatarButtonMixin.methods, {
                 dragUsesGlobalCursor = false;
                 dragContinuousVirtualPoint = null;
                 dragActivity = null;
+                dragReleaseScreenPoint = null;
+                canvasDisplaySettlementPending = false;
                 container.setAttribute('data-dragging', 'false');
                 setReturnClickSuppressed(false);
                 container.style.cursor = 'grab';
@@ -950,7 +1000,10 @@ Object.assign(AvatarButtonMixin.methods, {
                 );
                 const movedPastThreshold = _isNekoIdleReturnCatDragMovement(deltaX, deltaY);
                 if (!movedPastThreshold) return;
-                const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);
+                const screenPoint = getDragScreenPointFromVirtualPoint(
+                    window.__nekoCanvasActive === true ? point.virtualX : nextVirtualLeft + w / 2,
+                    window.__nekoCanvasActive === true ? point.virtualY : nextVirtualTop + h / 2,
+                    sourceEvent, clientX, clientY);
                 container.setAttribute('data-dragging', 'true');
                 if (!dragActiveDispatched) {
                     dragActiveDispatched = true;
@@ -1049,7 +1102,7 @@ Object.assign(AvatarButtonMixin.methods, {
             };
 
             const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {
-                if (isDragging) return;
+                if (isDragging || canvasDisplaySettlementPending) return;
                 const button = _getNekoIdleReturnButtonFromContainer(container);
                 if (_isNekoIdleCat1PlaygroundEntryOrDropActive(button)) return;
                 if (isEdgePeekLockedForDrag(button)) return;
@@ -1075,6 +1128,7 @@ Object.assign(AvatarButtonMixin.methods, {
                 // Publish the new token before any helper/event can
                 // synchronously cancel this drag session.
                 dragSafetyToken = safetyToken;
+                dragReleaseScreenPoint = null;
                 startDragActivity(safetyToken, rect.left, rect.top);
                 _restoreNekoIdleCat1EdgePeekBeforeDrag(container);
                 const dragScreenPoint = getDragScreenPointFromVirtualPoint(
@@ -1120,10 +1174,17 @@ Object.assign(AvatarButtonMixin.methods, {
                 startDragCursorPolling();
             };
 
-            const handleEnd = () => {
+            const handleEnd = (sourceEvent = null) => {
                 clearDragSafetyTimer();
                 stopDragCursorPolling();
                 if (!isDragging || dragReleasePending) return;
+                const release = sourceEvent?.changedTouches?.[0] || sourceEvent;
+                if (release && Number.isFinite(release.screenX) && Number.isFinite(release.screenY)) {
+                    dragReleaseScreenPoint = { x: release.screenX, y: release.screenY };
+                } else if (release && Number.isFinite(release.clientX) && Number.isFinite(release.clientY)) {
+                    dragReleaseScreenPoint = { x: release.clientX + (Number(window.screenX) || 0),
+                        y: release.clientY + (Number(window.screenY) || 0) };
+                }
                 const safetyToken = dragSafetyToken;
                 if (dragActivity) dragActivity.releasedAt = Date.now();
                 const movedPastThreshold = container.getAttribute('data-dragging') === 'true';
@@ -1233,7 +1294,7 @@ Object.assign(AvatarButtonMixin.methods, {
                     if (dragPointerType === 'mouse' &&
                         e.buttons === 0 &&
                         !shouldIgnoreMissingMouseButtons()) {
-                        handleEnd();
+                        handleEnd(e);
                         return;
                     }
                     const rawPoint = getDragPoint(e, e.clientX, e.clientY);

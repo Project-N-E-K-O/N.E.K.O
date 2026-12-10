@@ -1,4 +1,21 @@
 {
+    "canvas": {
+        "saveUnavailable": "Usa Exportar copia para guardar el contenido actual. Aquí aún no se admite guardar en el original ni Guardar como.",
+        "export": "Exportar copia…",
+        "working": "Procesando…",
+        "cancelled": "Cancelado",
+        "saved": "Guardado: {{name}}",
+        "openFailed": "No se pudo abrir el archivo.",
+        "saveFailed": "No se pudo guardar. Los cambios se conservan.",
+        "editorFailed": "No se pudo abrir el editor. El archivo original se conserva.",
+        "noPreview": "Vista previa no disponible. Se puede guardar el archivo original.",
+        "waitForEditor": "Espera a que termine de abrirse el editor.",
+        "hostFailed": "No se pudo cambiar el estado del lienzo.",
+        "add": "Añadir material",
+        "addHint": "Añade material o suelta archivos aquí",
+        "retainFailed": "No se pudo conservar el borrador. Inténtalo de nuevo.",
+        "retry": "Reintentar"
+    },
     "themePackages": {
         "intro": "Aplica un tema al chat o importa un paquete nuevo.",
         "active": "En uso",

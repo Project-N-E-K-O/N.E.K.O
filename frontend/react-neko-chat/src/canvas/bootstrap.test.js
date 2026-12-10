@@ -1,0 +1,55 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../static/app/app-canvas-host.js'), 'utf8');
+
+afterEach(() => {
+  window.dispatchEvent(new Event('pagehide'));
+  delete window.nekoCanvasHost;
+  delete window.NekoChatWindow;
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+it('reports resident host errors without invoking the retired activation entry', async () => {
+  document.body.innerHTML = '';
+  const toast = vi.fn();
+  vi.stubGlobal('showStatusToast', toast);
+  vi.stubGlobal('t', key => key === 'canvas.hostFailed' ? '画布状态未能切换。' : key);
+  window.NekoChatWindow = { mountCanvasSurface: vi.fn(), unmountCanvasSurface: vi.fn() };
+  const setActive = vi.fn();
+  window.nekoCanvasHost = { getState: async () => ({ context: 'pet', active: false, error: 'native_transition_failed' }), subscribe: () => () => {}, setActive };
+  new Function(source)();
+  if (document.readyState === 'loading') document.dispatchEvent(new Event('DOMContentLoaded'));
+  window.dispatchEvent(new Event('neko:canvas-enter'));
+  await waitFor(() => expect(toast).toHaveBeenCalledWith('画布状态未能切换。', 4000));
+  expect(window.NekoChatWindow.mountCanvasSurface).not.toHaveBeenCalled();
+  expect(setActive).not.toHaveBeenCalled();
+});
+
+it('acknowledges an inactive viewport only after its shared React mount is ready and keeps it mounted while hidden', async () => {
+  document.body.innerHTML = '<div id="neko-canvas-root"></div>';
+  let update;
+  let onReady;
+  const ready = vi.fn(async () => {});
+  const mount = vi.fn((_root, _state, callback) => { onReady = callback; });
+  const unmount = vi.fn();
+  window.NekoChatWindow = { mountCanvasSurface: mount, unmountCanvasSurface: unmount };
+  window.nekoCanvasHost = { getState: async () => ({ context: 'viewport', active: false, documentEpoch: 5 }),
+    subscribe: callback => { update = callback; return () => {}; }, setActive: async () => ({ active: true }), ready };
+  new Function(source)();
+  if (document.readyState === 'loading') document.dispatchEvent(new Event('DOMContentLoaded'));
+  await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+  expect(ready).not.toHaveBeenCalled();
+  onReady(); onReady();
+  await waitFor(() => expect(ready).toHaveBeenCalledExactlyOnceWith({ ready: true, documentEpoch: 5 }));
+  update({ context: 'viewport', active: true });
+  update({ context: 'viewport', active: false });
+  expect(mount).toHaveBeenCalledTimes(3);
+  expect(unmount).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event('pagehide'));
+  expect(unmount).toHaveBeenCalledTimes(1);
+});
