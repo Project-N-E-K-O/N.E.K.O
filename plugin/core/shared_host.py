@@ -585,21 +585,27 @@ class SharedPluginHost(PluginHostBase):
                 host_instance_id=self._host_instance_id,
             )
             self._clear_host_bus_subscriptions()
+            comm_cleaned = False
             try:
                 await self.comm_manager.shutdown(timeout=timeout)
+                comm_cleaned = True
             except Exception:
                 # Best-effort comm manager teardown during failed-startup rollback.
                 pass
+            transport_closed = self._transport_closed
             try:
-                if not self._transport_closed:
+                if not transport_closed:
                     self.transport.close()
+                transport_closed = True
             except Exception:
                 # Best-effort transport close during failed-startup rollback.
                 pass
             with self._state_lock:
-                self._comm_cleaned = True
-                self._transport_closed = True
-                self._local_resources_cleaned = True
+                if comm_cleaned:
+                    self._comm_cleaned = True
+                if transport_closed:
+                    self._transport_closed = True
+                self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
                 self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
                 if self._shutdown_task is cur_task:
                     self._shutdown_task = None
@@ -776,10 +782,13 @@ class SharedPluginHost(PluginHostBase):
                 pool.detach_tenant(self.plugin_id)
         finally:
             self._draining_shutdown_rpc = False
+            comm_cleaned = False
             try:
                 await self.comm_manager.shutdown(timeout=timeout)
+                comm_cleaned = True
             finally:
                 host_table_cleaned = False
+                transport_closed = self._transport_closed
                 try:
                     with state.acquire_plugin_hosts_write_lock():
                         if state.plugin_hosts.get(self.plugin_id) is self:
@@ -798,12 +807,17 @@ class SharedPluginHost(PluginHostBase):
                             host_instance_id=self._host_instance_id,
                         )
                     self._clear_host_bus_subscriptions()
-                    if not self._transport_closed:
+                    if not transport_closed:
                         self.transport.close()
+                        transport_closed = True
                     with self._state_lock:
-                        self._comm_cleaned = True
-                        self._transport_closed = True
-                        self._local_resources_cleaned = True
+                        if comm_cleaned:
+                            self._comm_cleaned = True
+                        if transport_closed:
+                            self._transport_closed = True
+                        self._local_resources_cleaned = (
+                            self._comm_cleaned and self._transport_closed
+                        )
                         if host_table_cleaned:
                             self._host_table_cleaned = True
                         self._shutdown_completed = (
@@ -2690,13 +2704,6 @@ class SharedWorkerPool:
                     return "startup_aborted"
                 if time.monotonic() >= deadline:
                     return "startup_timeout"
-                if (
-                    self._retired
-                    or self._retiring
-                    or self._shutdown_in_progress > 0
-                    or self._manager.get_pool(self.pool_id) is not self
-                ):
-                    return "pool_retired"
                 if not eff_enabled:
                     return "shared_host_disabled"
                 if override is not None:
@@ -2725,6 +2732,7 @@ class SharedWorkerPool:
                         no_tenants = (
                             not self._tenants
                             and not self._pending_admissions
+                            and not self._retiring
                             and self._shutdown_in_progress == 0
                         )
                     with self._background_tasks_lock:
@@ -2746,7 +2754,12 @@ class SharedWorkerPool:
                 ):
                     return "pool_generation_changed"
                 with self._tenants_lock:
-                    if self._retired or self._retiring or self._shutdown_in_progress > 0:
+                    if (
+                        self._retired
+                        or self._retiring
+                        or self._shutdown_in_progress > 0
+                        or self._manager.get_pool(self.pool_id) is not self
+                    ):
                         return "pool_retired"
                     occupied = set(self._tenants.keys()) | set(self._pending_admissions.keys())
                     if host.plugin_id not in occupied and len(occupied) >= policy.max_plugins:
@@ -3678,14 +3691,49 @@ class SharedWorkerPool:
             bg_settled = True
             running_loop = asyncio.get_running_loop()
             cur_task = asyncio.current_task()
-            with self._background_tasks_lock:
-                bg_snapshot = list(self._background_tasks)
-                teardown_snapshot = set(self._host_teardown_tasks)
-            pending_bg = [
-                task for task in bg_snapshot
-                if task is not cur_task and not task.done()
-            ]
-            if pending_bg:
+            bg_deadline = running_loop.time() + min(max(0.2, float(timeout)), 2.0)
+            while True:
+                with self._background_tasks_lock:
+                    bg_snapshot = list(self._background_tasks)
+                    teardown_snapshot = set(self._host_teardown_tasks)
+                pending_bg = [
+                    task for task in bg_snapshot
+                    if task is not cur_task and not task.done()
+                ]
+                if not pending_bg:
+                    break
+                remaining_grace = bg_deadline - running_loop.time()
+                if remaining_grace <= 0:
+                    cancellable_late = [t for t in pending_bg if t not in teardown_snapshot]
+                    if len(pending_bg) > len(cancellable_late):
+                        bg_settled = False
+                    if cancellable_late:
+                        late_waiters: list[asyncio.Future[Any]] = []
+                        late_detaches: list[Callable[[], None]] = []
+                        try:
+                            for task in cancellable_late:
+                                if not task.done():
+                                    task_loop = task.get_loop()
+                                    if task_loop is running_loop:
+                                        task.cancel()
+                                        late_waiters.append(task)
+                                    elif not task_loop.is_closed():
+                                        bridge, detach = self._observe_foreign_task_done(task, running_loop)
+                                        late_waiters.append(bridge)
+                                        late_detaches.append(detach)
+                                        try:
+                                            task_loop.call_soon_threadsafe(task.cancel)
+                                        except RuntimeError:
+                                            pass
+                            if late_waiters:
+                                cancel_grace = min(max(0.2, float(timeout)), 1.0)
+                                await asyncio.wait(late_waiters, timeout=cancel_grace)
+                        finally:
+                            for detach in late_detaches:
+                                detach()
+                        if any(not task.done() for task in cancellable_late):
+                            bg_settled = False
+                    break
                 waiter_to_task: dict[asyncio.Future[Any], asyncio.Task[Any]] = {}
                 foreign_detaches: list[Callable[[], None]] = []
                 try:
@@ -3696,10 +3744,9 @@ class SharedWorkerPool:
                             bridge, detach = self._observe_foreign_task_done(task, running_loop)
                             waiter_to_task[bridge] = task
                             foreign_detaches.append(detach)
-                    grace = min(max(0.2, float(timeout)), 2.0)
                     _done, still_pending_waiters = await asyncio.wait(
                         list(waiter_to_task.keys()),
-                        timeout=grace,
+                        timeout=remaining_grace,
                     )
                     still_pending_pairs: list[tuple[asyncio.Future[Any], asyncio.Task[Any]]] = [
                         (w, waiter_to_task[w])
@@ -3737,6 +3784,7 @@ class SharedWorkerPool:
                                 await asyncio.wait(cancel_waiters, timeout=cancel_grace)
                             if any(not task.done() for _, task in cancellable_pairs):
                                 bg_settled = False
+                        break
                 finally:
                     for detach in foreign_detaches:
                         detach()
@@ -3745,6 +3793,8 @@ class SharedWorkerPool:
                 for task in done_tasks:
                     self._background_tasks.discard(task)
                     self._host_teardown_tasks.discard(task)
+                if any(task is not cur_task and not task.done() for task in self._background_tasks):
+                    bg_settled = False
             for task in done_tasks:
                 if not task.cancelled():
                     try:

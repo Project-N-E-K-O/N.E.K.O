@@ -79,6 +79,7 @@ import re
 import sys
 import threading
 import time
+import types
 import weakref
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -1145,13 +1146,17 @@ class MultiPluginSystemAuditor:
         while target is not None:
             if isinstance(target, functools.partial):
                 subclass_call = inspect.getattr_static(type(target), "__call__", None)
-                call_code = getattr(subclass_call, "__code__", None)
-                if call_code is None:
-                    call_func = getattr(subclass_call, "__func__", None)
-                    call_code = getattr(call_func, "__code__", None) if call_func is not None else None
-                if call_code is None and subclass_call is not None:
+                call_code = None
+                if isinstance(subclass_call, (types.FunctionType, types.MethodType)):
+                    call_code = subclass_call.__code__
+                elif isinstance(subclass_call, (staticmethod, classmethod)):
+                    inner_call = subclass_call.__func__
+                    if isinstance(inner_call, (types.FunctionType, types.MethodType)):
+                        call_code = inner_call.__code__
+                elif subclass_call is not None:
                     desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
-                    call_code = getattr(desc_get, "__code__", None)
+                    if isinstance(desc_get, (types.FunctionType, types.MethodType)):
+                        call_code = desc_get.__code__
                 owner = self._match_code_owner(call_code)
                 if owner is not None:
                     return owner

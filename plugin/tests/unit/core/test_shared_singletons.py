@@ -6284,9 +6284,11 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
     from plugin.server.messaging.request_router import PluginRouter
 
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
     cfg = tmp_path / "plugin.toml"
     cfg.write_text('[plugin]\nid = "r14"\nname = "r14"\nentry = "x:Y"\n', encoding="utf-8")
     store = TenantPolicyStore(path=tmp_path / "r14_policy.json")
+    store.set_shared_host_enabled(True)
     store.create_pool(pool_id="r14_pool_a", max_plugins=4)
     store.create_pool(pool_id="r14_pool_b", max_plugins=4)
     mgr = SharedHostManager(policy_store=store)
@@ -6923,10 +6925,21 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         def __get__(self, inst: Any, owner: Any = None) -> Any:
             if inst is None:
                 raise RuntimeError("instance only")
-            return lambda *a, **kw: "host_desc"
+            return lambda *a, **kw: inst.func(*inst.args, *a, **kw)
 
     class _HostPartialDescCall(functools.partial):
         __call__ = _HostInstanceOnlyDesc()
+
+    class _HostThrowingCodePropDesc:
+        @property
+        def __code__(self) -> Any:
+            raise RuntimeError("descriptor __code__ getter must not be invoked")
+
+        def __get__(self, inst: Any, owner: Any = None) -> Any:
+            return lambda *a, **kw: "ok"
+
+    class _HostPartialThrowingCodeProp(functools.partial):
+        __call__ = _HostThrowingCodePropDesc()
 
     @functools.wraps(plug_mod.plain_plugin_fn)
     def _host_wrapping_plugin() -> Any:
@@ -6963,9 +6976,11 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         )
         # Review 6286830174 (4878018180): partial subclass overriding __call__ in plugin code.
         assert aud_call.match_plugin_callable(plug_mod.PartialSubclassOverride(time.sleep, 0)) == "plug_call_owner"
-        # Review 6287269555 (4878377133): instance-only __call__ descriptor must NOT raise on class lookup.
+        # Review 6287269555 (4878377133) + 6287688158 (4878730847): instance-only __call__
+        # descriptor and throwing __code__ property on raw descriptor must NOT raise on audit.
         assert aud_call.match_plugin_callable(_HostPartialDescCall(time.sleep, 0)) is None
         assert aud_call.match_plugin_callable(_HostPartialDescCall(plug_mod.plain_plugin_fn)) == "plug_call_owner"
+        assert aud_call.match_plugin_callable(_HostPartialThrowingCodeProp(time.sleep, 0)) is None
         assert aud_call.match_plugin_callable(plug_mod.PartialPluginDescCall(time.sleep, 0)) == "plug_call_owner"
         # Review 6286830174 (4878018213): 8 layers of host @functools.wraps still check final target.
         assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 8)) == "plug_call_owner"
@@ -7123,7 +7138,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     #     window (after _loaded=False, before _shutdown_task is set) cannot close comm prematurely.
     pre_publish_reached = threading.Event()
     pre_publish_release = threading.Event()
-    second_entering = threading.Event()
+    second_contending = threading.Event()
     xloop_release = threading.Event()
     xloop_unload_calls = 0
     xloop_comm_calls = 0
@@ -7134,6 +7149,28 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     host_xconc._pool = pool_sync
     host_xconc._loaded = True
     host_xconc._stopped = False
+
+    class _SpyStateLock:
+        def __init__(self) -> None:
+            self._inner = threading.Lock()
+            self._enter_count = 0
+            self._count_lock = threading.Lock()
+
+        def __enter__(self) -> "_SpyStateLock":
+            with self._count_lock:
+                self._enter_count += 1
+                attempt = self._enter_count
+            if attempt == 2:
+                # Signal right before blocking on the inner lock so the test proves thread 2
+                # attempted to claim _state_lock while thread 1 still holds the pre-publish window.
+                second_contending.set()
+            self._inner.acquire()
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            self._inner.release()
+
+    host_xconc._state_lock = _SpyStateLock()  # type: ignore[assignment]
 
     async def _xloop_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
         nonlocal xloop_unload_calls
@@ -7162,8 +7199,8 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         if not paused_once and "_run_shutdown_body" in qualname:
             paused_once = True
             # At this exact point _loaded has already been cleared to False, while
-            # _shutdown_task has NOT been published yet. Hold until the racing loop tries
-            # to enter _shutdown_with_result().
+            # _shutdown_task has NOT been published yet. Hold until thread 2 attempts
+            # to acquire _state_lock in _shutdown_with_result().
             assert host_xconc._loaded is False
             assert host_xconc._shutdown_task is None
             pre_publish_reached.set()
@@ -7184,7 +7221,6 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     def _run_second_loop_shutdown() -> None:
         try:
             async def _go2() -> Any:
-                second_entering.set()
                 return await host_xconc._shutdown_with_result(timeout=2.0)
 
             second_sd_result["value"] = loop_second_sd.run_until_complete(_go2())
@@ -7201,9 +7237,9 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 t_other_sd.start()
                 assert await asyncio.to_thread(pre_publish_reached.wait, 2.0)
                 t_second_sd.start()
-                assert await asyncio.to_thread(second_entering.wait, 2.0)
-                # Give loop_second_sd time to race while loop_other_sd holds the pre-publish window.
-                await asyncio.sleep(0.08)
+                # Wait deterministically until thread 2 actually contends on _state_lock
+                # while thread 1 still holds the pre-publish window.
+                assert await asyncio.to_thread(second_contending.wait, 2.0)
                 assert xloop_comm_calls == 0
                 assert host_xconc._draining_shutdown_rpc is True
                 pre_publish_release.set()
@@ -7271,7 +7307,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 nonlocal foreign_cancelled, foreign_done
                 foreign_ready.set()
                 try:
-                    await asyncio.to_thread(foreign_release.wait, 2.0)
+                    await asyncio.to_thread(foreign_release.wait)
                     foreign_done = True
                 except asyncio.CancelledError:
                     foreign_cancelled = True
@@ -7489,3 +7525,113 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         if not rr_td_task.done():
             await asyncio.wait_for(rr_td_task, timeout=2.0)
         host_rr_in.transport.close()
+
+    # 8. Review 6287688158 (4878730784 + 4878730811 + 4878730830):
+    # 8a. If comm_manager.shutdown() raises on first shutdown, _comm_cleaned stays False so
+    #     retrying host.shutdown() re-executes comm_manager.shutdown() without repeating unload.
+    host_cf = SharedPluginHost("comm_fail_retry_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr)
+    host_cf._pool = pool_sync
+    host_cf._loaded = True
+    host_cf._stopped = False
+    cf_unload_calls = 0
+    cf_comm_calls = 0
+
+    async def _cf_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal cf_unload_calls
+        cf_unload_calls += 1
+        return {"success": True, "data": {"clean": True}}
+
+    async def _cf_flaky_comm(timeout: float = 5.0) -> None:
+        nonlocal cf_comm_calls
+        cf_comm_calls += 1
+        if cf_comm_calls == 1:
+            raise TimeoutError("simulated cross-loop comm_manager.shutdown timeout")
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_sync, "unload_tenant", _cf_unload)
+            mp.setattr(host_cf.comm_manager, "shutdown", _cf_flaky_comm)
+            with pytest.raises(TimeoutError, match="comm_manager.shutdown timeout"):
+                await host_cf.shutdown(timeout=2.0)
+            assert cf_unload_calls == 1
+            assert cf_comm_calls == 1
+            assert host_cf._comm_cleaned is False
+            assert host_cf._transport_closed is True
+            assert host_cf._local_resources_cleaned is False
+            assert host_cf._shutdown_completed is False
+            await host_cf.shutdown(timeout=2.0)
+            assert cf_unload_calls == 1
+            assert cf_comm_calls == 2
+            assert host_cf._comm_cleaned is True
+            assert host_cf._local_resources_cleaned is True
+            assert host_cf._shutdown_completed is True
+    finally:
+        host_cf.transport.close()
+
+    # 8b. Retiring pool still returns replannable assignment_override_cleared when a host planned
+    #     with user_override_shared had its explicit override revoked before admission.
+    store.create_pool(pool_id="r14_replan_retire_pool", max_plugins=4)
+    pool_replan = mgr.get_or_create_pool("r14_replan_retire_pool")
+    pool_replan._owner_loop = asyncio.get_running_loop()
+    pool_replan._retiring = True
+    host_replan = SharedPluginHost(
+        "plug_override_cleared",
+        "x:Y",
+        cfg,
+        pool_id="r14_replan_retire_pool",
+        pool_manager=mgr,
+        planned_reason_code="user_override_shared",
+    )
+    try:
+        with pytest.raises(PoolUnavailableError) as exc_rep:
+            await pool_replan.load_tenant(host_replan, {"plugin_id": "plug_override_cleared"}, timeout=2.0)
+        assert exc_rep.value.unavailable_reason == "assignment_override_cleared"
+    finally:
+        host_replan.transport.close()
+        await mgr.shutdown_pool("r14_replan_retire_pool", timeout=1.0)
+
+    # 8c. Late host teardown task registered while _shutdown_on_owner_loop() is waiting on an
+    #     earlier teardown task is still observed before settling/retiring the pool.
+    store.create_pool(pool_id="r14_late_td_pool", max_plugins=4)
+    pool_late = mgr.get_or_create_pool("r14_late_td_pool")
+    pool_late._owner_loop = asyncio.get_running_loop()
+    td1_release = asyncio.Event()
+    td2_release = asyncio.Event()
+    td2_task_holder: dict[str, asyncio.Task[Any]] = {}
+
+    async def _td1_body() -> None:
+        await td1_release.wait()
+        # Register a second teardown task just before td1 finishes (simulating a late rollback).
+        td2 = asyncio.create_task(td2_release.wait(), name="shared-startup-abort:late_plug")
+        td2_task_holder["task"] = td2
+        pool_late._register_host_teardown_task(td2)
+
+    td1 = asyncio.create_task(_td1_body(), name="shared-host-shutdown:first_plug")
+    pool_late._register_host_teardown_task(td1)
+    sd_late_1: asyncio.Task[bool] | None = None
+    try:
+        sd_late_1 = asyncio.create_task(mgr.shutdown_pool("r14_late_td_pool", timeout=0.25))
+        await asyncio.sleep(0.03)
+        td1_release.set()
+        done_l1, _ = await asyncio.wait({sd_late_1}, timeout=2.0)
+        assert sd_late_1 in done_l1
+        assert sd_late_1.result() is False
+        assert "task" in td2_task_holder and not td2_task_holder["task"].done()
+        assert pool_late._retired is False
+        assert mgr.get_pool("r14_late_td_pool") is pool_late
+        td2_release.set()
+        await asyncio.wait_for(td2_task_holder["task"], timeout=2.0)
+        assert await mgr.shutdown_pool("r14_late_td_pool", timeout=1.0) is True
+        assert pool_late._retired is True
+        assert mgr.get_pool("r14_late_td_pool") is None
+    finally:
+        td1_release.set()
+        td2_release.set()
+        if sd_late_1 is not None and not sd_late_1.done():
+            try:
+                await asyncio.wait_for(sd_late_1, timeout=2.0)
+            except Exception:
+                pass
+        for t_left in (td1, td2_task_holder.get("task")):
+            if t_left is not None and not t_left.done():
+                await asyncio.wait_for(t_left, timeout=2.0)

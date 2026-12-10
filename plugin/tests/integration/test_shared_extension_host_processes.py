@@ -273,8 +273,11 @@ async def test_shared_worker_colocates_tenants_preserves_host_ssot_and_deduplica
 @pytest.mark.asyncio
 async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("NEKO_PLUGIN_SHARED_HOST_ENABLED", raising=False)
     store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=0.0)
+    store.set_shared_host_enabled(True)
     store.create_pool(pool_id="wd_pool", max_plugins=4, watchdog_sensitivity="strict")
     manager = SharedHostManager(policy_store=store)
 
