@@ -338,6 +338,7 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   const reactAttachments = [];
   const sentPayloads = [];
   const toasts = [];
+  const composerHiddenCalls = [];
   const hostCallbacks = {};
 
   // Only keep the non-legacy hidden #sidebar controls (never part of #chat-container).
@@ -398,8 +399,17 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
     appUtils: { isMobile: () => false },
     reactChatWindowHost,
     lanlan_config: { lanlan_name: 'Lan' },
+    t: (key) => key,
     showStatusToast: (msg) => { toasts.push(msg); },
+    showVoicePreparingToast() {},
     hideVoicePreparingToast() {},
+    syncVoiceChatComposerHidden: (hidden) => { composerHiddenCalls.push(hidden); },
+    syncFloatingMicButtonState() {},
+    syncFloatingScreenButtonState() {},
+    stopRecording() {},
+    waitForVoiceConfigSwitchReady: () => Promise.resolve({ timedOut: true }),
+    sessionStartIsCurrent: () => false,
+    sessionStartSuperseded: () => false,
     hasAnyChatModeEnabled: () => false,
     resetProactiveChatBackoff() {},
     startScreenSharing() {},
@@ -516,4 +526,15 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   );
   assert.equal(S.dom.screenshotsList.children.length, 0, 'pending screenshot list should clear after send');
   assert.deepEqual(reactAttachments[reactAttachments.length - 1], []);
+
+  // 4) Voice start failure (e.g. voice config switch timeout) cleanly restores React composer
+  //    and shows error toast even when legacy #text-input-area is absent.
+  S.isTextSessionActive = false;
+  const micClickListeners = elements.get('micButton').listeners.get('click') || [];
+  assert.equal(micClickListeners.length, 1);
+  const toastsBeforeVoiceFail = toasts.length;
+  await micClickListeners[0]();
+  assert.deepEqual(composerHiddenCalls, [true, false], 'React composer should hide on start and unhide on catch');
+  assert.equal(elements.get('micButton').disabled, false, 'micButton should be re-enabled after failure');
+  assert.ok(toasts.length > toastsBeforeVoiceFail, 'error toast should still be shown after catch recovery');
 });

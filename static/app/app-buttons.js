@@ -3201,10 +3201,12 @@
                 stopButton.disabled = true;
                 resetSessionButton.disabled = preserveGoodbyeUi ? true : false;
                 returnSessionButton.disabled = preserveGoodbyeUi ? false : returnSessionButton.disabled;
-                if (preserveGoodbyeUi) {
-                    textInputArea.classList.add('hidden');
-                } else {
-                    textInputArea.classList.remove('hidden');
+                if (textInputArea) {
+                    if (preserveGoodbyeUi) {
+                        textInputArea.classList.add('hidden');
+                    } else {
+                        textInputArea.classList.remove('hidden');
+                    }
                 }
                 if (typeof window.syncVoiceChatComposerHidden === 'function') {
                     window.syncVoiceChatComposerHidden(preserveGoodbyeUi);
