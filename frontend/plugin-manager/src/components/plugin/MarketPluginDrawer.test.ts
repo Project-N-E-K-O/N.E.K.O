@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   fetchMarketPluginVersions: vi.fn(),
 }))
 const readMarketComments = vi.hoisted(() => vi.fn())
+// The app's language, set apart from the browser's on purpose.
+const appLocale = vi.hoisted(() => ({ value: 'zh-CN' }))
 
 vi.mock('@/api/market', () => apiMocks)
 vi.mock('@/api/marketConversations', async (importOriginal) => ({
@@ -18,7 +20,7 @@ vi.mock('@/api/marketConversations', async (importOriginal) => ({
   readMarketComments,
 }))
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, te: () => false }),
+  useI18n: () => ({ t: (key: string) => key, te: () => false, locale: appLocale }),
 }))
 vi.mock('dompurify', () => ({ default: { sanitize: (value: string) => value } }))
 vi.mock('marked', () => ({ marked: { parse: (value: string) => value } }))
@@ -123,6 +125,8 @@ describe('a market plugin’s drawer', () => {
     const panel = drawer.container.querySelector('[data-section]')!
     expect(panel.getAttribute('data-section')).toBe('versions')
     expect(panel.querySelectorAll('.market-plugin-detail__version')).toHaveLength(1)
+    // Dates follow the app's language, whatever the browser's is.
+    expect(panel.querySelector('.market-plugin-detail__version time')?.textContent).toBe('2026年1月1日')
     expect(drawer.container.textContent).not.toContain('Hello readme')
     drawer.unmount()
   })

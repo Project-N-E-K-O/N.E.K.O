@@ -137,7 +137,9 @@ function formatCount(count: number): string {
 .market-tile__tags { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 .market-tile__tag { overflow: hidden; text-overflow: ellipsis; }
 .market-tile__tag + .market-tile__tag::before { content: "·"; margin-inline-end: 6px; color: var(--nk-ink-3); }
-.market-tile__end { display: inline-flex; align-items: center; margin-inline-start: auto; flex: none; }
+/* As tall as the small button whether it holds one or a word ("installed"), so a card's foot does
+   not change height with it and its tags stay in line with the other cards of the row. */
+.market-tile__end { display: inline-flex; align-items: center; min-height: var(--el-component-size-small, 24px); margin-inline-start: auto; flex: none; }
 .market-tile__done { display: inline-flex; align-items: center; gap: 4px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
 .market-tile__check { font-size: 14px; }
 

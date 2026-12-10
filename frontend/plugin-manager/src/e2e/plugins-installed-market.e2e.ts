@@ -238,6 +238,32 @@ appearanceTest('the head’s "more" keeps checking for updates, importing, the m
   await expect(page.locator('.package-manager')).toBeVisible()
 })
 
+appearanceTest('a market card says "installed" in a foot as tall as the others’ with a button', async ({ page }) => {
+  await installedFixture(page)
+  const items = await installMarketCatalogFixture(page)
+  const installed = items[1]!
+  await page.route('**/market/installed*', (route) => route.fulfill({ json: { installed: [{
+    plugin_id: 'tea', effective_source: 'market', effective_version: '1.0.0', market_installed: true,
+    latest_install_source: { plugin_market_id: String(installed.id), channel: 'stable', version: '1.0.0', package_url: 'https://example.test/tea.zip' },
+  }] } }))
+  // What it has to offer an installed plugin is read from its versions.
+  await page.route(`**/market/catalog/api/v1/plugins/${installed.id}/versions?*`, (route) => route.fulfill({ json: [
+    { id: 1, plugin_id: installed.id, version: '1.0.0', channel: 'stable', changelog: '', is_latest: true, yanked_at: null, yanked_reason: null, created_at: '2026-12-01T00:00:00Z' },
+  ] }))
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  const withWord = page.locator(`.market-tile[data-market-id="${installed.id}"]`)
+  const withButton = page.locator(`.market-tile[data-market-id="${items[0]!.id}"]`)
+  await expect(withWord.getByTestId('market-tile-action')).toHaveText(/Installed/)
+  await expect(withButton.locator('button[data-testid="market-tile-action"]')).toBeVisible()
+  const foot = async (tile: typeof withWord) => tile.locator('.console-card__foot').evaluate((node) => {
+    const tags = node.querySelector('.market-tile__tags')!.getBoundingClientRect()
+    return { height: node.getBoundingClientRect().height, tagsFromBottom: node.getBoundingClientRect().bottom - tags.top }
+  })
+  // Same row, so the feet share a bottom line: the same height puts the tags at the same height too.
+  expect(await foot(withWord)).toEqual(await foot(withButton))
+})
+
 appearanceTest('old links to the plugins land where their things are now', async ({ page }) => {
   await installedFixture(page)
   await installMarketCatalogFixture(page)

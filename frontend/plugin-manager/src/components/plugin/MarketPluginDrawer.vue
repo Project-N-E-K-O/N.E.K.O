@@ -174,7 +174,7 @@ const emit = defineEmits<{
   upgrade: [plugin: MarketWorkbenchItem]
   'feedback-changed': []
 }>()
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const { w } = usePluginConsoleWords()
 const loading = ref(false)
 const loadFailed = ref(false)
@@ -333,10 +333,12 @@ function formatRating(value: number): string {
   return Number.isFinite(value) ? value.toFixed(1) : '-'
 }
 
+// In the app's language, not the browser's.
 function formatDate(value?: string): string {
   if (!value) return '-'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString()
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium' }).format(date)
 }
 
 function handleReadmeClick(event: MouseEvent) {
