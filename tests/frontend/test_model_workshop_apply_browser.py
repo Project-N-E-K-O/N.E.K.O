@@ -481,10 +481,20 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     (item / 'Shared').mkdir()
     motion = '../Shared/idle.motion3.json'
     smile = '../Shared/smile.exp3.json'
+    saved_motion = '%2e%2e/Shared/idle.motion3.json'
+    saved_smile = '.%2E/Shared/smile%2520wide.exp3.json'
     for ref in [motion, smile]:
         (entry.parent / ref).write_text('{}')
-    entry.write_text(json.dumps({'FileReferences': {'Motions': {'Idle': [{'File': motion}]}},
-                                 'EmotionMapping': {'expressions': {'常驻': [smile]}}}))
+    (item / 'Shared/smile%20wide.exp3.json').write_text('{}')
+    (item / 'Shared/smile wide.exp3.json').write_text('{}')
+    motion_record = {'File': saved_motion, 'FadeInTime': 0.8}
+    smile_record = {'File': saved_smile, 'Name': 'sad_original', 'FadeInTime': 0.4}
+    entry.write_text(json.dumps({
+        'FileReferences': {'Motions': {'sad': [motion_record]}, 'Expressions': [smile_record]},
+        'EmotionMapping': {'motions': {'sad': [saved_motion]}, 'expressions': {
+            'sad': [saved_smile], '常驻': [smile, '../Shared/smile%20wide.exp3.json'],
+        }},
+    }))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
     monkeypatch.setattr(live2d_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
         'success': True, 'items': [{'installedFolder': str(item), 'publishedFileId': '200'}],
@@ -498,13 +508,21 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
             page.locator('.singleselect-item[data-info*="Selected%2520.model3.json"]').first.click()
             group = page.locator('.emotion-motion-select[data-emotion="happy"]')
             group.locator('.multiselect-header').click(timeout=6000)
+            assert page.locator('.emotion-motion-select[data-emotion="sad"] input:checked').count() == 1
+            selected = page.locator('.emotion-expression-select[data-emotion="sad"] input:checked')
+            assert selected.count() == 1 and selected.get_attribute('aria-label') == 'smile%2520wide'
             group.locator(f'input[value="{motion}"]').check(timeout=6000)
             with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
                 page.locator('#save-btn').click()
             assert saved.value.ok and saved.value.json()['success'], saved.value.text()
-            mapping = json.loads(entry.read_text())['EmotionMapping']
+            model = json.loads(entry.read_text())
+            mapping = model['EmotionMapping']
             assert mapping['motions']['happy'] == [motion]
-            assert mapping['expressions']['常驻'] == [smile]
+            assert mapping['motions']['sad'] == [saved_motion]
+            assert mapping['expressions']['sad'] == [saved_smile]
+            assert mapping['expressions']['常驻'] == [smile, '../Shared/smile%20wide.exp3.json']
+            assert model['FileReferences']['Motions']['sad'] == [motion_record]
+            assert smile_record in model['FileReferences']['Expressions']
             assert (item / 'Other.model3.json').read_text() == '{}'
         finally:
             browser.close()
@@ -521,6 +539,10 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
     shutil.copytree(ROOT / 'static/mao_pro', (item / entry).parent)
     # Give A a distinct emotion mapping so the regression catches it being filtered against B.
     model = json.loads((item / entry).read_text())
+    # PIXI resolves literal parents before Chromium receives the remaining URL.
+    texture = model['FileReferences']['Textures'][0]
+    texture_dir, filename = texture.rsplit('/', 1)
+    model['FileReferences']['Textures'] = [f'{texture_dir}/%2E%2E/../{filename}']
     (item / 'Shared').mkdir()
     shared_expression = '../Shared/happy.exp3.json'
     shutil.copyfile((item / entry).parent / 'expressions/exp_01.exp3.json', item / 'Shared/happy.exp3.json')
@@ -548,7 +570,9 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
         browser = pw.chromium.launch(channel='chromium')
         try:
             page = browser.new_page(viewport={'width': 800, 'height': 600})
-            page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
+            texture_url = url + '/workshop/200/' + quote(str(Path(entry).parent / texture))
+            with page.expect_response(lambda r: r.url == texture_url and r.ok):
+                page.goto(url + '/workshop-host?lanlan_name=' + quote(NAME))
             page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
             refs = page.evaluate('window.live2dManager.fileReferences')
             assert 'expressions/exp_01.exp3.json' in [exp['File'] for exp in refs['Expressions']]

@@ -159,9 +159,10 @@ class _Resources:
         # EmotionMapping's existing resolver treats 'static/' as a shared URL.
         _require(not (manager and ref.startswith("static/")), reference, "external_model_reference")
         if url_spelling:
-            # Browsers collapse dot segments before the mount decodes filenames.
             _require("?" not in ref and "#" not in ref, reference, "external_model_reference")
-            ref = re.sub("%2e", ".", ref, flags=re.IGNORECASE)
+            if "%2e" in ref.lower():
+                # PIXI resolves literal parents first. Only the surviving encoded dots reach the browser.
+                ref = re.sub("%2e", ".", posixpath.normpath(ref), flags=re.IGNORECASE)
         try:
             encoded_base = quote(base, safe="/")
             if url_spelling:

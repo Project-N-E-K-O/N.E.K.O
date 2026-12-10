@@ -230,7 +230,7 @@ def test_live2d_steam_dependencies_use_url_spelling(installed, filename, referen
     assert steam.resolve_install(SimpleNamespace(workshop_dir=folder.parent), ITEM, 12, folder)[0].entry == entry.relative_to(folder).as_posix()
 
 
-@pytest.mark.parametrize("shared_ref", ["../face.png", "textures/%2E%2E/../face.png"])
+@pytest.mark.parametrize("shared_ref", ["../face.png", "%2e%2e/face.png"])
 def test_live2d_parent_references_stay_inside_item(installed, shared_ref):
     folder = installed("live2d")
     entry = folder / "测试 model/Avatar.model3.json"
@@ -245,6 +245,20 @@ def test_live2d_parent_references_stay_inside_item(installed, shared_ref):
     texture.rename(folder.parent / "face.png")
     refs["Textures"] = ["../../face.png"]
     entry.write_text(json.dumps(data))
+    with pytest.raises(WorkshopError, match="invalid_model"):
+        steam.resolve_install(config, ITEM, 12, folder)
+
+
+def test_live2d_checks_the_texture_requested_by_pixi(installed):
+    folder = installed("live2d")
+    entry = folder / "测试 model/Avatar.model3.json"
+    model = json.loads(entry.read_bytes())
+    model["FileReferences"]["Textures"] = ["textures/%2E%2E/../face.png"]
+    entry.write_text(json.dumps(model))
+    config = SimpleNamespace(workshop_dir=folder.parent)
+    assert steam.resolve_install(config, ITEM, 12, folder)[0].entry == entry.relative_to(folder).as_posix()
+    # A valid PNG with the same name elsewhere in the item cannot replace the requested texture.
+    (entry.parent / "textures/face.png").rename(folder / "face.png")
     with pytest.raises(WorkshopError, match="invalid_model"):
         steam.resolve_install(config, ITEM, 12, folder)
 
