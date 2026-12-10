@@ -326,7 +326,7 @@ def test_main_frontend_audited_keys_and_templates_are_localized():
             'data-i18n-aria="emoteMaker.newGroupHelpAria"',
         ],
         "templates/card_maker.html": [
-            'id="sticker-lock-ratio" class="lock-ratio-btn active" data-i18n-title="cardExport.lockRatio"',
+            'id="sticker-lock-ratio" class="lock-ratio-btn nk-btn nk-btn--tonal nk-btn--sm active" aria-pressed="true" data-i18n-title="cardExport.lockRatio"',
         ],
         "templates/voice_clone.html": [
             'data-i18n-aria="voice.voiceSource"',
