@@ -2680,12 +2680,20 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
             card = chars["猫娘"][name]
+            from config.prompts.prompts_chara import get_lanlan_prompt
+            from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+
+            authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
             card["背景"] = "Clara runs an antique bookshop."
+            card.setdefault("_reserved", {})["system_prompt"] = authored
             config_manager.save_characters(chars)
             for version in ("v2", "v1"):
                 selected = await router_module.update_character_persona_prompt_version(name, _DummyRequest({"prompt_version": version}))
                 assert selected["selection"]["prompt_version"] == version
-                assert config_manager.load_characters()["猫娘"][name]["背景"] == "Clara runs an antique bookshop."
+                saved = config_manager.load_characters()["猫娘"][name]
+                assert saved["背景"] == "Clara runs an antique bookshop."
+                resolved = _resolve_effective_character_prompt(saved)
+                assert resolved == (get_lanlan_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.

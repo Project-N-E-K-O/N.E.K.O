@@ -1873,12 +1873,12 @@ async def test_version_only_roundtrip_on_a_custom_role_keeps_profile_and_active_
 
 
 @pytest.mark.asyncio
-async def test_mobile_role_setting_reaches_both_desktop_prompt_versions(tmp_path, config, monkeypatch):
+@pytest.mark.parametrize("setting", ["I restore silver postcards at a lighthouse.", "你是古书店老板 Clara，从不使用猫娘口癖。"])
+async def test_authored_card_recovers_its_own_prompt_after_remote_v1(tmp_path, config, monkeypatch, setting):
     from utils.config_manager.persona_payload import _resolve_effective_character_prompt
     from config.prompts.prompts_chara import get_lanlan_prompt
 
-    # A regular mobile editor saves its background in systemPrompt, without separate fields.
-    setting = "I restore silver postcards at a lighthouse."
+    # Both a mobile biography and a hand-written desktop instruction use the same static field.
     profile = {**PROFILE, "name": "Clara", "systemPrompt": setting, "fields": []}
     config.data["猫娘"].pop("Synthetic")
     adapter = DesktopProfileAdapter(config)
@@ -1892,7 +1892,7 @@ async def test_mobile_role_setting_reaches_both_desktop_prompt_versions(tmp_path
     for version in ("v2", "v1"):
         await adapter.sync_default_version(UID, "grant", store, AsyncMock(return_value={"defaultPromptVersion": version}), commit)
         prompt = _resolve_effective_character_prompt(config.data["猫娘"]["Clara"])
-        assert prompt == get_lanlan_prompt(version=version) + "\n\n" + setting
+        assert prompt == (get_lanlan_prompt(version=version) + "\n\n" + setting if version == "v2" else setting)
         assert await adapter.read(UID) == profile
 
 
