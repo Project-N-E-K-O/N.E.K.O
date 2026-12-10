@@ -3857,8 +3857,10 @@ def _withdrawal_packet(*messages, score=1):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('pending_vote,scoped', [(False, True), (True, True), (False, False)])
-async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdrawal(owner, pending_vote, scoped):
+@pytest.mark.parametrize('pending_vote,scoped,independent', [
+    (False, True, False), (True, True, False), (True, True, True), (False, False, False),
+])
+async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdrawal(owner, pending_vote, scoped, independent):
     from memory.evidence import fact_vote_covered, recorded_fact_votes
     a = 'sync:' + 'a' * 32
     if scoped:
@@ -3874,7 +3876,8 @@ async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdr
                 'completedAt': packet['completedAt'], 'document': packet}
         assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(owner.runtime.writer.epoch()),
                                                     'sessionFingerprint': fingerprint, 'head': head})
-    receive(1, _withdrawal_packet(a))
+    b = 'sync:' + 'b' * 32
+    receive(1, _withdrawal_packet(*([a, b] if independent else [a])))
     native = read_views(owner.directory)['reflections'][0]
     assert '_local_fact_votes' not in native
     if not scoped:
@@ -3882,11 +3885,15 @@ async def test_normal_receive_acknowledges_and_publishes_the_actual_scope_withdr
         assert not local_state(owner)['republish']
         assert not owner.native._capture('Neko', False)
         return
-    assert not fact_vote_covered(recorded_fact_votes(native), 'master', 'f', [a])
+    recorded = recorded_fact_votes(native)
+    assert not fact_vote_covered(recorded, 'master', 'another-fact', [a])
+    assert fact_vote_covered(recorded, 'master', 'another-fact', [b]) == independent
+    assert fact_vote_covered(recorded, 'master', 'f', [a]) == independent
     assert local_state(owner)['republish'] is True
     assert owner.native._capture('Neko', False)
     outgoing = local_state(owner)['pending']['document']
-    assert len(outgoing['entries']) == 1 and outgoing['entries'][0]['metadata']['signalVotes'] == []
+    expected = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}] if independent else []
+    assert len(outgoing['entries']) == 1 and outgoing['entries'][0]['metadata']['signalVotes'] == expected
     receive(2, outgoing)
     assert not owner.native._capture('Neko', False)
     assert local_state(owner)['pending'] is None

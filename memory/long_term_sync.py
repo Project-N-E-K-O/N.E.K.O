@@ -355,7 +355,7 @@ def _project_fact_chats(native, metadata, source_evidence):
         else: metadata.pop('sourceCreatedAt', None)
 
 
-def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_base=False, withdrawals=None):
+def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=None, published=None, base=None, verified_peer=False, withdrawals=None):
     scoped = {}
     for group in (views['facts'], views['archive'], (views.get('coldStubs') or {}).get('fact', [])):
         for fact in group:
@@ -405,9 +405,9 @@ def _filter_scoped_vote_sources(views, rows, visible, grants, *, binding_key=Non
                                                    vote['subject'], vote['factId']), set())
             spellings = peer.get(token, ())
             if published is None or vote['factId'] in legacy_ids:
-                spellings = prior_grant or (previous.get(token, ()) if verified_base and own else ())
+                spellings = prior_grant or (previous.get(token, ()) if own else ())
             public_sources = vote_message_ids(spellings)
-            if not prior_grant and verified_base and not own.isdisjoint(public_sources):
+            if not prior_grant and verified_peer and not own.isdisjoint(public_sources):
                 allowed.update(public_sources)
             before = vote_message_ids(previous.get(token, ()))
             current = vote_message_ids(vote['sourceMessageIds'])
@@ -719,7 +719,7 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
     binding_base = base_document if base_document and base_document.get('lineage', 0) == state.get('lineage', 0) else {}
     _filter_scoped_vote_sources(views, rows.values(), rows.keys() | cold_keys, state.get('scopedVoteSources', {}),
                                 binding_key=binding_key, published=binding_base,
-                                verified_base=binding_key is None or binding_key == state.get('scopedVoteBinding'))
+                                verified_peer=binding_key is None or binding_key == state.get('scopedVoteBinding'))
     if len(rows) > MAX_ENTRIES:
         raise LongTermMemoryCapacityExceeded()
     progress = state.get('progress') or {}
@@ -1327,7 +1327,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
         verified_base = binding_key is None or binding_key == previous_state.get('scopedVoteBinding')
         updated = _filter_scoped_vote_sources(result, incoming['entries'], visible, grants, binding_key=binding_key,
                                               published=peer, base=prior if verified_base else None,
-                                              verified_base=verified_base, withdrawals=scoped_withdrawals)
+                                              verified_peer=peer is not None, withdrawals=scoped_withdrawals)
         if updated:
             result['sync']['scopedVoteSources'] = updated
     pending = set()
