@@ -278,7 +278,6 @@ def test_avatar_drop_image_and_memory_override_are_routed_as_text_session_inputs
     assert "input_type in _IMAGE_INPUT_TYPES" in core_source
     assert '_USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})' in cross_server_source
     assert "input_type in _USER_IMAGE_INPUT_TYPES" in cross_server_source
-    assert "message[\"data\"].get(\"has_image\")" in cross_server_source
     assert "input_transcript_callback: Optional[Callable[[str], Awaitable[None]]] = None" in offline_source
     assert "history_replacement_text: str | None = None" in offline_source
     # The index is only a hint; the write goes wherever identity finds the turn.

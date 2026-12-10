@@ -1890,8 +1890,8 @@
     // Delivery contract, corrected: an earlier version of
     // this comment claimed a per-window broadcast that does
     // not exist. send_status targets the CURRENT socket,
-    // and sync_message_queue feeds the monitor process over a
-    // separate port that no app window connects to. Mic
+    // and sync_message_queue feeds cross_server (memory
+    // ingest and turn checks), not app windows. Mic
     // control-plane codes are therefore additionally pushed to
     // the socket holding the voice lease (notify.py
     // _send_to_voice_owner), which is how a recorder

@@ -3079,3 +3079,87 @@ def test_ingress_interception_layers_hold_on_the_real_tree(contract_checker) -> 
         if violation.code == "VOICE_INPUT_LAYERING"
     ]
     assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+def test_realtime_layering_holds_on_the_real_tree(contract_checker) -> None:
+    violations = contract_checker.check_realtime_layering(
+        PROJECT_ROOT / "main_logic" / "core",
+    )
+    assert violations == [], "\n".join(v.render(PROJECT_ROOT) for v in violations)
+
+
+@pytest.mark.unit
+def test_run_wires_realtime_layering_on_core_package(contract_checker, tmp_path) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "lifecycle.py"
+    probe.write_text(
+        "class LifecycleMixin:\n"
+        "    def f(self, sess):\n"
+        "        return getattr(sess, '_is_gemini', False)\n",
+        encoding="utf-8",
+    )
+    violations = [
+        violation for violation in contract_checker.run(tmp_path)
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(sess):\n    return sess._is_gemini\n",
+        "def f(sess):\n    return getattr(sess, '_is_gemini', False)\n",
+        "def f(sess):\n    return hasattr(sess, '_realtime_dialect')\n",
+        "def f(sess):\n    return getattr(sess, '_supports_native_image', False)\n",
+        "def f(sess):\n    return getattr(sess, '_visual_delivery_mode', 'native')\n",
+        "def f(sess):\n    return getattr(sess, '_response_arbiter', None)\n",
+        "def f(sess):\n    return sess._is_free_proxy\n",
+        "def f(sess):\n    return sess._is_free_provider\n",
+    ],
+)
+def test_realtime_layering_rejects_private_session_attr_access(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "realtime_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_realtime_layering(
+            tmp_path / "main_logic" / "core"
+        )
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations, f"Expected REALTIME_LAYERING violation for:\n{snippet}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(sess):\n    return sess.supports_separate_passive_swap_prime()\n",
+        "def f(sess):\n    return getattr(sess, 'uses_websocket_native_image_delivery', None)\n",
+        "def f(sess, probe):\n    return sess.bind_external_turn_pause_guard(probe)\n",
+    ],
+)
+def test_realtime_layering_allows_neutral_capabilities(
+    contract_checker,
+    tmp_path,
+    snippet: str,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    probe = tmp_path / "main_logic" / "core" / "realtime_probe.py"
+    probe.write_text(snippet, encoding="utf-8")
+    violations = [
+        violation
+        for violation in contract_checker.check_realtime_layering(
+            tmp_path / "main_logic" / "core"
+        )
+        if violation.path == probe and violation.code == "REALTIME_LAYERING"
+    ]
+    assert violations == []

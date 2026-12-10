@@ -50,6 +50,8 @@ const PAGE_CSS = [
   'static/css/emote_maker.css',
   'static/css/model_manager.css',
   'static/css/model-profiler.css',
+  'static/css/subtitle.css',
+  'static/css/toast_window.css',
   'static/css/emotion_manager_shared.css',
   'static/css/live2d_emotion_manager.css',
   'static/css/vrm_emotion_manager.css',

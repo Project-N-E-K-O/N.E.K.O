@@ -810,7 +810,6 @@
         "cardServerUnavailable": "Plugin service is unavailable.",
         "title": "Chat",
         "topicHint": "{{author}} seems to have something they'd like to chat about…",
-        "viewerTitle": "Chat (Viewer Mode)",
         "tooltip": "Chat Area",
         "textInputPlaceholder": "Press Enter to send, Shift+Enter for new line",
         "send": "Send",
@@ -4966,9 +4965,6 @@
             "unlockPosition": "Unlock position",
             "closePanel": "Close translation panel"
         }
-    },
-    "viewer": {
-        "title": "Viewer - Project N.E.K.O."
     },
     "agent": {
         "status": {

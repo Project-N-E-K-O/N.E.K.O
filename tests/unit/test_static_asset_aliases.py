@@ -113,7 +113,7 @@ def test_main_server_static_root_keeps_cache_policy_for_aliased_urls():
 
 @pytest.mark.parametrize(
     ("relative_path", "class_name"),
-    [("app/main_server/web_app.py", "StaticRootFiles"), ("app/monitor.py", "_StaticRootFiles")],
+    [("app/main_server/web_app.py", "StaticRootFiles")],
 )
 def test_static_root_mounts_use_the_alias_mixin(relative_path, class_name):
     source = (REPO_ROOT / relative_path).read_text(encoding="utf-8")

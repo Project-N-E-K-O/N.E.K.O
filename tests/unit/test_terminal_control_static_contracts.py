@@ -426,7 +426,6 @@ def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
 _CHAT_SOCKET_URL_RE = re.compile(r"/ws/(?:['\"`]|\$\{)")
 _CHAT_SOCKET_OPENERS = {
     "static/app/app-websocket.js": "the main page's socket",
-    "templates/viewer.html": "the Monitor server's own page; that server serves it and its socket",
 }
 _CHAT_SOCKET_PAGES = {"index.html", "chat.html"}
 _CHAT_WINDOW_PATH_JS = r"/^\/chat(?:_full)?(?:\/|$)/"
