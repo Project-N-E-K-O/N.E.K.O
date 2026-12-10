@@ -8,8 +8,8 @@
  * (`merge`), so what another window sent for other groups stays. What was not taken is sent again
  * on the next tick or once the network is back; what was changed here and not yet taken wins
  * over what the host answers meanwhile. It is kept in this browser as well until it is taken, so
- * a reload before then (offline, say) sends it again: each page in a record of its own, which the
- * next page to load takes over.
+ * a reload before then (offline, say) sends it again: in one record all pages share, as the colony
+ * kept it before (a change merged in key by key; a key taken out once the host took that value).
  */
 import { ref, shallowRef } from 'vue'
 import { getColonyLayout, saveColonyLayout } from '@/api/console'
@@ -36,72 +36,46 @@ let confirmedDuringRead: Map<string, Pt | null> | null = null
 let forgetOnRead = false
 /** Whether what was left waiting in this browser (by an earlier page) was taken up. */
 let tookUpWaiting = false
-/** Records taken over but left in place (this page's own could not be written then), and the groups they held. */
-let leftOver: { read: Map<string, string | null>; keys: string[] } | null = null
 const WAITING_KEY = 'nk.colony.places.waiting'
-/** This page's own record of what waits to be taken: written by this page alone, so no other page's write is lost. */
-const ownRecord = () => `${WAITING_KEY}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-let ownKey = ownRecord()
 
-/** Keep what waits to be taken in this browser too (this page's own record; nothing, once all was taken). Whether it was. */
-function keepWaiting() {
+/** What this browser keeps waiting to be taken (nothing where it cannot be read). */
+function readWaiting(): Record<string, unknown> {
   try {
-    if (pending.size) localStorage.setItem(ownKey, JSON.stringify(Object.fromEntries(pending)))
-    else localStorage.removeItem(ownKey)
-    return true
+    const raw: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? 'null')
+    return raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
   } catch {
-    // Not kept: sent again only for as long as this page stays open.
-    return false
+    return {}
   }
 }
 
 /**
- * What other pages left waiting to be taken (closed or reloaded before it was): this page takes it over and
- * sends it, unless changed here since, and their records go (this page's own keeps it from now on).
+ * Keep what waits to be taken in this browser too, key by key: only what was changed here just now (`changed`) is
+ * written, so what another tab wrote since for a key stays; what was taken here (`taken`) is taken out where it is
+ * still what was sent.
  */
+function keepWaiting(changed: Record<string, Pt | null> = {}, taken: Array<[string, Pt | null]> = []) {
+  try {
+    const kept = readWaiting()
+    for (const [key, value] of taken) {
+      if (!pending.has(key) && JSON.stringify(kept[key] ?? null) === JSON.stringify(value)) delete kept[key]
+    }
+    Object.assign(kept, changed)
+    if (Object.keys(kept).length) localStorage.setItem(WAITING_KEY, JSON.stringify(kept))
+    else localStorage.removeItem(WAITING_KEY)
+  } catch {
+    // Not kept: sent again only for as long as this page stays open.
+  }
+}
+
+/** What an earlier page left waiting to be taken: sent again, unless changed here since. */
 function takeUpWaiting(onError?: (failure: unknown) => void) {
   if (tookUpWaiting) return
   tookUpWaiting = true
-  const left: Record<string, unknown> = {}
-  const records: string[] = []
-  try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i)
-      if (key && key !== ownKey && (key === WAITING_KEY || key.startsWith(`${WAITING_KEY}:`))) records.push(key)
-    }
-  } catch {
-    return
-  }
-  /** What each record said as it was read: one its page wrote again since is not this page's to take out. */
-  const read = new Map<string, string | null>()
-  for (const key of records) {
-    // Each record on its own: one that cannot be read keeps none of the others from being taken over.
-    try {
-      const text = localStorage.getItem(key)
-      read.set(key, text)
-      const raw: unknown = JSON.parse(text ?? 'null')
-      if (raw && typeof raw === 'object') Object.assign(left, raw)
-    } catch {
-      // Not readable: nothing in it to send.
-    }
-  }
+  const left = readWaiting()
   const changes: Record<string, Pt | null> = placesOf(left)
   for (const [key, value] of Object.entries(left)) if (isPlaceKey(key) && value === null) changes[key] = null
   for (const key of Object.keys(changes)) if (pending.has(key)) delete changes[key]
   putPlaces(changes, onError)
-  // Their records go once this page's own holds what was in them (or there was nothing to hold); where it could not
-  // be written, once the host took what was in them (or what was changed here since), or they would send it again.
-  if (!Object.keys(changes).length || keepWaiting()) takeOut(read)
-  else leftOver = { read, keys: Object.keys(changes) }
-}
-
-/** Take out records of other pages as they were read; one written again by its page since is left, for next time. */
-function takeOut(read: Map<string, string | null>) {
-  for (const [key, text] of read) {
-    try {
-      if (localStorage.getItem(key) === text) localStorage.removeItem(key)
-    } catch { /* left: taken over again next time */ }
-  }
 }
 
 function overlay(base: Record<string, Pt>): Record<string, Pt> {
@@ -164,12 +138,7 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
         if (pending.get(key) === value) pending.delete(key)
         confirmedDuringRead?.set(key, value)
       }
-      keepWaiting()
-      // What records left in place held is taken (none of it waits any more): they would only send it again.
-      if (leftOver && leftOver.keys.every(key => !pending.has(key))) {
-        takeOut(leftOver.read)
-        leftOver = null
-      }
+      keepWaiting({}, sending)
       dirty.value = pending.size > 0
       if (res?.positions && typeof res.positions === 'object') known.value = overlay(placesOf(res.positions))
     } catch (failure) {
@@ -184,8 +153,12 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
 export function putPlaces(changes: Record<string, Pt | null>, onError?: (failure: unknown) => void) {
   const keys = Object.keys(changes)
   if (!keys.length) return
-  for (const key of keys) pending.set(key, changes[key] ?? null)
-  keepWaiting()
+  const changed: Record<string, Pt | null> = {}
+  for (const key of keys) {
+    changed[key] = changes[key] ?? null
+    pending.set(key, changed[key]!)
+  }
+  keepWaiting(changed)
   known.value = overlay(known.value)
   dirty.value = true
   if (timer) clearTimeout(timer)
@@ -222,7 +195,4 @@ export function resetColonyPlaces() {
   confirmedDuringRead = null
   forgetOnRead = false
   tookUpWaiting = false
-  leftOver = null
-  // A page loaded anew (tests): a record of its own.
-  ownKey = ownRecord()
 }
