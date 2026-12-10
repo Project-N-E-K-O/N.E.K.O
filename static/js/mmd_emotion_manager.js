@@ -26,6 +26,21 @@
     let currentSelectionId = 0;
     let _statusHideTimer = null;
     let _previewTimer = null;
+    let _activePreviewMorph = null;
+
+    function resetActivePreviewMorph() {
+        if (_previewTimer) {
+            clearTimeout(_previewTimer);
+            _previewTimer = null;
+        }
+        if (_activePreviewMorph !== null) {
+            const prevMorph = _activePreviewMorph;
+            _activePreviewMorph = null;
+            if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
+                window.opener.mmdManager.expression.setMorphWeight(prevMorph, 0);
+            }
+        }
+    }
 
     // 下拉菜单位置计算辅助函数
     function computeDropdownPlacement(header, options, maxHeight = 250) {
@@ -394,6 +409,7 @@
 
     // 填充预览按钮
     function populatePreviewButtons() {
+        resetActivePreviewMorph();
         previewButtons.innerHTML = '';
 
         // 过滤掉眨眼和口型相关的 morph
@@ -433,12 +449,16 @@
                     window.NekoUI.flash(btn);
                 }
 
+                // 先重置上一个仍在预览的自定义 morph 再取消其计时器，避免未绑定到 moodMap 的 morph 卡在 1.0
+                resetActivePreviewMorph();
+
                 // 发送 morph 预览到父窗口
                 if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
                     // 先清除所有情感 morph
                     window.opener.mmdManager.expression._clearEmotionMorphs();
                     // 设置预览的 morph
                     window.opener.mmdManager.expression.setMorphWeight(morphName, 1.0);
+                    _activePreviewMorph = morphName;
                 } else {
                     window.opener?.postMessage({
                         type: 'mmd-preview-morph',
@@ -447,13 +467,15 @@
                 }
 
                 // 3秒后取消 playing 状态并清除 morph
-                clearTimeout(_previewTimer);
                 _previewTimer = setTimeout(() => {
                     _previewTimer = null;
                     btn.classList.remove('playing');
                     btn.setAttribute('aria-pressed', 'false');
                     if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
                         window.NekoUI.cancelFlash(btn);
+                    }
+                    if (_activePreviewMorph === morphName) {
+                        _activePreviewMorph = null;
                     }
                     if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
                         window.opener.mmdManager.expression.setMorphWeight(morphName, 0);

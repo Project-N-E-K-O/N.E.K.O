@@ -1268,3 +1268,117 @@ def test_emotion_mgrs_all_8_locales_have_zero_overflow_in_narrow_workbench(
             ctx.close()
 
 
+@pytest.mark.frontend
+def test_mmd_preview_resets_previous_custom_morph_before_canceling_timer(page: Page) -> None:
+    """Rapidly previewing two unbound custom MMD morphs must reset the first morph to 0 before canceling its timer."""
+    _mount_emotion_page(page, "mmd", theme="light", viewport=(760, 520), select_first_model=False, settle_ms=80)
+
+    page.evaluate(
+        """() => {
+            const weights = { custom_alpha: 0, custom_beta: 0, smile: 0 };
+            const morphCalls = [];
+            const mockExpression = {
+                _clearEmotionMorphs() {
+                    // Only clears mapped emotion morphs (moodMap), NOT unbound custom morphs.
+                    weights.smile = 0;
+                },
+                setMorphWeight(name, val) {
+                    weights[name] = val;
+                    morphCalls.push([name, val]);
+                },
+                getMorphNames() {
+                    return ['smile', 'custom_alpha', 'custom_beta'];
+                },
+            };
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    mmdManager: {
+                        currentModel: { configName: '花火 3.0' },
+                        expression: mockExpression,
+                    },
+                },
+            });
+            window.__testMorphWeights = weights;
+            window.__testMorphCalls = morphCalls;
+            const origSetTimeout = window.setTimeout.bind(window);
+            window.__previewCallbacks = [];
+            window.setTimeout = (fn, delay, ...args) => {
+                if (delay === 3000) {
+                    const id = origSetTimeout(() => {}, 60000);
+                    window.__previewCallbacks.push({ id, fn });
+                    return id;
+                }
+                return origSetTimeout(fn, delay, ...args);
+            };
+        }"""
+    )
+
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="花火 3.0"]').click()
+    page.wait_for_selector('.preview-btn[data-morph="custom_alpha"]', timeout=10000)
+
+    page.locator('.preview-btn[data-morph="custom_alpha"]').click()
+    after_first = page.evaluate("() => ({ ...window.__testMorphWeights })")
+    assert after_first["custom_alpha"] == 1.0
+    assert after_first["custom_beta"] == 0
+
+    page.locator('.preview-btn[data-morph="custom_beta"]').click()
+    after_second = page.evaluate("() => ({ ...window.__testMorphWeights })")
+    assert after_second["custom_alpha"] == 0, after_second
+    assert after_second["custom_beta"] == 1.0, after_second
+
+    # Fire the latest preview timer callback and verify custom_beta also resets to 0.
+    page.evaluate("() => { const last = window.__previewCallbacks.at(-1); if (last) last.fn(); }")
+    after_timeout = page.evaluate("() => ({ ...window.__testMorphWeights })")
+    assert after_timeout["custom_alpha"] == 0, after_timeout
+    assert after_timeout["custom_beta"] == 0, after_timeout
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["vrm", "mmd"])
+@pytest.mark.parametrize("lang,viewport", [("zh-CN", (420, 760)), ("ru", (420, 760)), ("ru", (650, 760))])
+def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
+    page: Page,
+    page_key: str,
+    lang: str,
+    viewport: tuple[int, int],
+) -> None:
+    """Opening the toolbar help popover on narrow VRM/MMD windows must keep the bubble inside the viewport with zero horizontal overflow."""
+    ctx = page.context.browser.new_context(viewport={"width": viewport[0], "height": viewport[1]})
+    p = ctx.new_page()
+    try:
+        _mount_emotion_page(
+            p,
+            page_key,
+            theme="light",
+            viewport=viewport,
+            locale=lang,
+            select_first_model=False,
+            settle_ms=100,
+        )
+        p.locator(".emotion-tip-trigger").click()
+        p.wait_for_selector(".emotion-tip-popover[open] .emotion-tip-bubble", state="visible", timeout=5000)
+        metrics = p.evaluate(
+            """() => {
+                const bubble = document.querySelector('.emotion-tip-bubble');
+                const rect = bubble.getBoundingClientRect();
+                return {
+                    viewportW: window.innerWidth,
+                    scrollW: document.documentElement.scrollWidth,
+                    left: rect.left,
+                    right: rect.right,
+                    width: rect.width,
+                };
+            }"""
+        )
+        assert metrics["width"] >= 160, metrics
+        assert metrics["left"] >= 0, metrics
+        assert metrics["right"] <= metrics["viewportW"] + 1, metrics
+        assert metrics["scrollW"] <= metrics["viewportW"] + 1, metrics
+    finally:
+        ctx.close()
+
+
+
