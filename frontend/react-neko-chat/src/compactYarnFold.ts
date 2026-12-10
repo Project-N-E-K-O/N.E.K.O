@@ -140,7 +140,8 @@ export class CompactYarnFold {
   private contentHidden = false;
   private unfoldPaintPending = false;
   private travel: Point = [0, 0];   // 小球被拖开以后再展开：球先从那里滚回条里
-  private travelStart: Point = [0, 0];
+  // 球滚回条里这一段：从 from 出发，m 从 m0 走到 m1 时滚到条里那颗的位置（travel 归零）
+  private travelSeg: { from: Point; m0: number; m1: number } | null = null;
   private sq = spring(520, 15);
   private lean = spring(240, 8);
   private ang = spring(150, 8, -4);
@@ -182,7 +183,7 @@ export class CompactYarnFold {
     this.ensureSnapshot(true);
     this.m = 1;
     this.travel = [0, 0];
-    this.travelStart = [0, 0];
+    this.travelSeg = null;
     // 网页的小球线头是垂着的（钉在原地的那颗也是）：第一帧就从垂着的样子开始，放线时再被拉直。
     // 桌面端小球窗口那边线头收着（endLen 0），不用管
     if (this.snap && this.snap.endLen > 0) {
@@ -198,9 +199,11 @@ export class CompactYarnFold {
       const cy = r.top + r.height / 2;
       const dx = from[0] - cx;
       const dy = from[1] - cy;
-      if (Math.hypot(dx, dy) > 2) this.travelStart = [dx, dy];
+      if (Math.hypot(dx, dy) > 2) {
+        this.travel = [dx, dy];
+        this.travelSeg = { from: [dx, dy], m0: 1, m1: 0.7 };
+      }
     }
-    this.travel = [...this.travelStart] as Point;
     // 刚挂上来的条：字和把手直接藏着，不从「看得见」淡下去（不然放线的头一下能看到一层淡淡的字）
     els?.shell.setAttribute('data-compact-yarn-from-ball', '');
     this.setContentHidden(true);
@@ -229,7 +232,7 @@ export class CompactYarnFold {
     this.dir = 0;
     this.snap = null;
     this.travel = [0, 0];
-    this.travelStart = [0, 0];
+    this.travelSeg = null;
     this.unfoldPaintPending = false;
     this.hoverT = -1;
     this.pressed = false;
@@ -268,6 +271,11 @@ export class CompactYarnFold {
     if (!this.snap || (!this.dir && this.m === 0)) this.ensureSnapshot(false);
     if (target === 1) this.setContentHidden(true);
     else if (this.m >= 1) this.sq.v -= 3.2;            // 展开前球先轻轻弹一下
+    // 球还在滚回条里的路上就掉头：从眼下的位置接着连续地滚回条里那颗的位置。往小球收就在收到头时到，
+    // 宿主按条里那颗球摆小球，交接时不跳；往条放就按原来的节奏，再放三成到
+    if (this.travelSeg && this.dir && (target ? 1 : -1) !== this.dir) {
+      this.travelSeg = { from: [...this.travel] as Point, m0: this.m, m1: target ? 1 : Math.max(0, this.m - 0.3) };
+    }
     this.dir = target ? 1 : -1;
     this.opts.getElements()?.shell.setAttribute('data-compact-yarn-rolling', '');
     if (reducedMotion()) {
@@ -380,11 +388,12 @@ export class CompactYarnFold {
       if (this.dir > 0 && this.m >= 1) this.done(1);
       else if (this.dir < 0 && this.m <= 0) this.done(0);
     }
-    // 小球被拖开过：前一段里球滚回条里那颗的位置。滚回来的途中再点掉头，球顺着原路滚回去，不瞬移
-    if (sn && (this.travelStart[0] || this.travelStart[1])) {
-      const k = smooth(seg(this.m, 1, 0.7));
-      this.travel = [this.travelStart[0] * (1 - k), this.travelStart[1] * (1 - k)];
-      if (k >= 1 && this.dir <= 0) this.travelStart = [0, 0];
+    // 小球被拖开过：前一段里球滚回条里那颗的位置（中途掉头见 run）
+    if (sn && this.travelSeg) {
+      const seg0 = this.travelSeg;
+      const k = seg0.m1 === seg0.m0 ? 1 : smooth(seg(this.m, seg0.m0, seg0.m1));
+      this.travel = [seg0.from[0] * (1 - k), seg0.from[1] * (1 - k)];
+      if (k >= 1) this.travelSeg = null;
     }
     // 拖动整条：球朝拖的方向倾（条停着、没有收放快照时也算）
     let vx = 0;
@@ -423,7 +432,7 @@ export class CompactYarnFold {
       this.clear();
       this.snap = null;
       this.travel = [0, 0];
-      this.travelStart = [0, 0];
+      this.travelSeg = null;
       this.setContentHidden(false);
     }
   }
@@ -585,7 +594,7 @@ export class CompactYarnFold {
     const offX = sn.endOff[0] * dk + this.travel[0];
     const offY = sn.endOff[1] * dk + this.travel[1];
     // 滚回来那一段：按走过的路程多转几圈
-    const travelSpin = this.travelStart[0] || this.travelStart[1] ? -Math.hypot(this.travel[0], this.travel[1]) / (box / 2) * 57.3 : 0;
+    const travelSpin = -Math.hypot(this.travel[0], this.travel[1]) / (box / 2) * 57.3;
     els.icon.style.transform = `translate(${offX.toFixed(2)}px, ${(offY + (1 - sy) * box / 2).toFixed(2)}px) skewX(${(-this.lean.x).toFixed(2)}deg) scale(${(scaleBody * sx).toFixed(4)}, ${(scaleBody * sy).toFixed(4)}) rotate(${(spin + travelSpin).toFixed(2)}deg)`;
     if (!Y) return;
     // ---- 线头 ----

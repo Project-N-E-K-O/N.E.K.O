@@ -1892,12 +1892,16 @@
                 I.dispatchHostEvent('nekopower-ask-waiting-change', state);
             }
         }
-        var previewSig = JSON.stringify(state.tasks_preview);
-        if (previewSig !== lastNotifiedPreviewSignature) {
-            lastNotifiedPreviewSignature = previewSig;
-            if (typeof I.syncMinimizedChatMessage === 'function') {
-                I.syncMinimizedChatMessage();
-            }
+        syncPreviewIfItsTasksChanged();
+    }
+
+    // 气泡里的使魔动态变了就让预览跟着刷新（比的是气泡实际看到的条目，含只有「喵能力在等你回话」时补的那条）
+    function syncPreviewIfItsTasksChanged() {
+        var previewSig = JSON.stringify(I.getBallTasksPreview());
+        if (previewSig === lastNotifiedPreviewSignature) return;
+        lastNotifiedPreviewSignature = previewSig;
+        if (typeof I.syncMinimizedChatMessage === 'function') {
+            I.syncMinimizedChatMessage();
         }
     }
 
@@ -1961,6 +1965,7 @@
         I.ballBadgeState = state;
         applyBallBadgeDom(state);
         if (!changed) return;
+        syncPreviewIfItsTasksChanged();
         var signature = JSON.stringify(state);
         if (signature !== lastDispatchedBallBadgeSignature) {
             lastDispatchedBallBadgeSignature = signature;

@@ -285,3 +285,18 @@ test('the web bubble says what the lone question mark means, since the mark itse
     h.parts.handleNekoPowerAskWaitingChange(false);
     assert.deepEqual(JSON.parse(JSON.stringify(h.parts.getBallTasksPreview())), []);
 });
+
+test('an open web bubble drops the waiting line as soon as the question is answered', () => {
+    const h = createHarness();
+    let synced = 0;
+    h.parts.syncMinimizedChatMessage = () => { synced += 1; };
+    h.parts.handleNekoPowerAskWaitingChange(true);
+    // 补出来的那条「等你回话」出现：让预览刷新
+    assert.equal(synced, 1);
+    h.parts.handleNekoPowerAskWaitingChange(true);
+    assert.equal(synced, 1);
+    // 答完了：那条要从已经打开的气泡里拿掉，同样要刷新
+    h.parts.handleNekoPowerAskWaitingChange(false);
+    assert.equal(synced, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.parts.getBallTasksPreview())), []);
+});

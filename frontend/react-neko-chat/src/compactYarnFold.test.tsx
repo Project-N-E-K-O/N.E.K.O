@@ -212,23 +212,29 @@ describe('compact yarn fold', () => {
     }
   });
 
-  it('rolls the dragged-away ball back the way it came when turned around on its way back', async () => {
+  it('keeps the dragged-away ball rolling without a jump when turned around on its way back, and lands it where the host puts the ball', async () => {
     const { els, fold, done } = loneFold();
     try {
       // 条很高（多行）时收放时长长，球从被拖开的地方滚回来那一段才来得及掉头：这里把时长拉长来复现
       els.shell.style.setProperty('--nk-t-shell', '4000ms');
       vi.spyOn(els.ball, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 100, width: 38, height: 38, right: 138, bottom: 138, x: 100, y: 100, toJSON() {} } as DOMRect);
-      fold.beginUnfold([319, 119]);
       const shiftX = () => Number(/translate\((-?[\d.]+)px/.exec(els.icon.style.transform)?.[1] ?? NaN);
+      // 没被拖开时收到头的位置：宿主就按条里那颗球摆小球
+      fold.beginUnfold(null);
+      const home = shiftX();
+      fold.reset();
+      await advance(400);
+      fold.beginUnfold([319, 119]);
       await advance(400);
       const before = shiftX();
-      expect(before).toBeGreaterThan(20);
+      expect(before - home).toBeGreaterThan(20);
       fold.toggle();
       await advance(32);
-      // 掉头以后球从原地往回滚，不是一帧跳回条里
+      // 掉头以后从眼下的位置接着滚，不是一帧跳回条里
       expect(Math.abs(shiftX() - before)).toBeLessThan(20);
-      await advance(1500);
-      expect(shiftX()).toBeGreaterThan(before);
+      await advance(3000);
+      // 收到头落在宿主摆小球的地方，交接时不跳
+      expect(Math.abs(shiftX() - home)).toBeLessThan(0.5);
     } finally {
       done();
     }
