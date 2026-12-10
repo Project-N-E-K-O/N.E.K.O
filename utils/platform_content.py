@@ -23,7 +23,7 @@ def platform_content_fingerprint(content):
     """Hash immutable transport content, excluding service-owned ASR writeback."""
     import hashlib
     import json
-    raw = {key: value for key, value in content.items() if key != "host_audio_transcripts"}
+    raw = {key: value for key, value in content.items() if key not in {"host_audio_transcripts", "host_media_complete"}}
     return hashlib.sha256(json.dumps(raw, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 

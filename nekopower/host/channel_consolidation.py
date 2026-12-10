@@ -637,11 +637,14 @@ class ChannelConsolidator:
                 content = restore_content(row.get("content_json", ""))
                 if (native_platform and is_verified_owner_dm and row.get("direction") == "in"
                         and row.get("is_owner") == 1 and row.get("trust_tier") == "T1"
-                        and row.get("status", "done") != "done"
+                        and (row.get("status", "done") != "done"
+                             or content.get("host_media_complete") is not True)
                         and any(a.get("type") == "audio" and not a.get("transcript")
-                                for a in content.get("attachments", []))):
-                    # Dispatch may still be transcribing. Never advance beyond
-                    # a voice message before its durable ASR outcome is settled.
+                                and not content.get("host_audio_transcripts", {}).get(str(index))
+                                for index, a in enumerate(content.get("attachments", [])))):
+                    # A terminal reply can mean an ambiguous HTTP delivery while
+                    # shielded ASR is still running. Only durable speech or an
+                    # authenticated media outcome permits cursor advancement.
                     break
                 row_text = str(row.get("text") or "").strip()
                 if not row_text:

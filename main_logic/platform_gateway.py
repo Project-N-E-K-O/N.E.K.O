@@ -31,12 +31,13 @@ def outcome(reason="", *, text="", started=False):
 
 
 class OwnerDialogueGateway:
-    def __init__(self, managers, authorize, *, resolve_media=None, persist_speech=None):
+    def __init__(self, managers, authorize, *, resolve_media=None, persist_speech=None, set_media_complete=None):
         self.managers = managers
         self.authorize = authorize
         self.entries = {}
         self.resolve_media = resolve_media
         self.persist_speech = persist_speech
+        self.set_media_complete = set_media_complete
 
     async def submit(self, request: OwnerDialogueRequest):
         # Recheck even a cached response: an unbound owner cannot collect it.
@@ -141,6 +142,9 @@ class OwnerDialogueGateway:
                     if self.resolve_media is None:
                         return outcome("media_unavailable")
                     contents = request.contents
+                    track_media = self.set_media_complete is not None and any(
+                        a.get("type") == "audio" and not a.get("transcript")
+                        for content in contents for a in content.get("attachments", []))
                     if any(request.stored_transcriptions):
                         # The Host must confirm the immutable row fingerprint, audio
                         # indices and stored values before Main can reuse this hint.
@@ -162,6 +166,13 @@ class OwnerDialogueGateway:
                     memory_text = canonical_platform_words(contents)
                     if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
                         return outcome("invalid_core_input")
+                    if track_media:
+                        try:
+                            settled = await self.set_media_complete(request, False)
+                        except Exception:
+                            return outcome("session_busy")
+                        if settled is not True:
+                            return outcome("session_busy")
                     try:
                         media_options = ({"verified_transcriptions": request.stored_transcriptions}
                                          if any(request.stored_transcriptions) else {})
@@ -181,6 +192,15 @@ class OwnerDialogueGateway:
                             except Exception:
                                 return outcome("session_busy")
                             if persisted is not True:
+                                return outcome("session_busy")
+                        # Resolver completion (including no-speech outcomes) is
+                        # durable separately from the Host reply delivery status.
+                        if track_media:
+                            try:
+                                settled = await self.set_media_complete(request, True)
+                            except Exception:
+                                return outcome("session_busy")
+                            if settled is not True:
                                 return outcome("session_busy")
                         from utils.tokenize import truncate_to_tokens
                         if len(media["transcripts"]) != len(request.contents):

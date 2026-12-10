@@ -181,7 +181,8 @@ async def test_rejected_content_does_not_persist(ingress):
     assert await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_messages").fetchone()[0]) == 0
 
 
-async def test_quote_of_delivered_bot_reply_uses_scoped_delivery_id(ingress):
+@pytest.mark.parametrize("delivery_id", ["bot-wire-id", "q" * 252, "q" * 1024])
+async def test_quote_of_delivered_bot_reply_uses_scoped_delivery_id(ingress, delivery_id):
     host, bridge, source, scheduled, send = ingress
     await send(text="hello")
     inbound = (await _latest_item(host, bridge))
@@ -194,17 +195,17 @@ async def test_quote_of_delivered_bot_reply_uses_scoped_delivery_id(ingress):
     pulled = await bridge.pull_outbound(source.binding_id, {"limit": 1})
     out = pulled["items"][0]
     # Neither an unsent outbox item nor its internal semantic key is a quote.
-    await send(external_message_id="before-ack", quoted_message_id="bot-wire-id")
+    await send(external_message_id="before-ack", quoted_message_id=delivery_id)
     assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
     ack = await bridge.ack_outbound(source.binding_id, {
         "outbox_id": out["outbox_id"], "attempt_token": out["attempt_token"],
-        "status": "delivered", "external_msg_id": "bot-wire-id",
+        "status": "delivered", "external_msg_id": delivery_id,
     })
     assert ack["ok"]
-    await send(external_message_id="after-ack", quoted_message_id="bot-wire-id")
+    await send(external_message_id="after-ack", quoted_message_id=delivery_id)
     quote = (await _latest_item(host, bridge))["content"]["reference"]
     assert quote["text"] == "bot reply" and quote["direction"] == "out"
-    await send(external_chat_id="other", quoted_message_id="bot-wire-id")
+    await send(external_chat_id="other", quoted_message_id=delivery_id)
     assert (await _latest_item(host, bridge))["content"]["reference"]["status"] == "unavailable"
 
 

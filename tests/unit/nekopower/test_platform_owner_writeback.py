@@ -557,7 +557,7 @@ async def test_host_asr_enters_owner_facts_once_with_original_provenance(tmp_pat
         assert len(s.memory.extract_calls) == 1
 
 
-@pytest.mark.parametrize("status", ["pending", "running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["pending", "running", "awaiting_approval", "done"])
 async def test_owner_asr_pending_holds_fact_cursor_before_later_messages(tmp_path, status):
     from nekopower.host.platform_input import render_content
     async with setup(tmp_path) as s:

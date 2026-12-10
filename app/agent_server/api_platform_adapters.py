@@ -49,7 +49,8 @@ class PlatformSpeechBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message_id: int = Field(gt=0, strict=True)
     content_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-    transcripts: dict[str, str] = Field(min_length=1, max_length=settings.PLATFORM_INPUT_MAX_ATTACHMENTS)
+    transcripts: dict[str, str] = Field(max_length=settings.PLATFORM_INPUT_MAX_ATTACHMENTS)
+    media_complete: bool | None = Field(default=None, strict=True)
 
     @field_validator("transcripts")
     @classmethod

@@ -161,7 +161,8 @@ async def test_full_owner_media_http_hop_uses_shared_resolver(monkeypatch):
     assert received[0]["source"] == "platform_owner"
 
 
-async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch):
+@pytest.mark.parametrize("complete", [False, True])
+async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch, complete):
     post = AsyncMock(return_value=httpx.Response(200,
         json={"ok": True, "started": True, "text": "reply", "reason": ""},
         request=httpx.Request("POST", "http://test/internal/platform/dialogue")))
@@ -172,6 +173,7 @@ async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch
     assert (await bridge.run_owner_core_turn(**args)).ok
     first = post.call_args.kwargs["json"]
     content["host_audio_transcripts"] = {"0": "I prefer coffee."}
+    content["host_media_complete"] = complete
     assert (await bridge.run_owner_core_turn(**args)).ok
     second = post.call_args.kwargs["json"]
     assert first.pop("stored_transcriptions") == [{}]
@@ -179,6 +181,7 @@ async def test_host_asr_writeback_does_not_change_core_retry_payload(monkeypatch
     assert second == first
     assert first["message_ids"] == [1]
     assert "host_audio_transcripts" not in first["contents"][0]
+    assert "host_media_complete" not in first["contents"][0]
 
 
 async def test_scoped_media_carries_canonical_speech_ahead_of_optional_evidence(monkeypatch):
