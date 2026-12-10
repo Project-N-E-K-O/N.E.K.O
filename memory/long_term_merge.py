@@ -379,6 +379,7 @@ def complete_fact_source_time(selected, left, left_time, right, right_time, pref
         return right_time
     if mine and theirs and kept == mine | theirs and left_time is not None and right_time is not None:
         return max(left_time, right_time)
+    # After trimming, the newest timestamp may belong to a chat that was left out.
     return None
 
 

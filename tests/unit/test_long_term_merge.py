@@ -438,11 +438,12 @@ def test_concurrent_receipts_for_one_fact_retain_only_explicit_vote_sources(tmp_
 def test_source_cap_keeps_the_latest_spelling_and_treats_a_bare_id_separately():
     suffix = 'a' * 32
     earlier = [f'chat-{i}' for i in range(199)]
-    def packet(ids):
+    def packet(ids, clock):
         return _document(entries=[{'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Shared',
-                                   'metadata': {'sourceMessageIds': ids}}])
-    merged = merge_documents(None, packet(['sync:' + suffix, suffix]), packet(['recent:' + suffix, *earlier]), 100)
+                                   'metadata': {'sourceMessageIds': ids, 'sourceCreatedAt': clock}}])
+    merged = merge_documents(None, packet(['sync:' + suffix, suffix], 1000), packet(['recent:' + suffix, *earlier], 2000), 100)
     assert merged['entries'][0]['metadata']['sourceMessageIds'] == [*earlier[1:], 'sync:' + suffix, suffix]
+    assert 'sourceCreatedAt' not in merged['entries'][0]['metadata']
 
 
 @pytest.mark.parametrize('independent', [198, 199, 200])
