@@ -1,6 +1,6 @@
 <template>
   <div class="commissions">
-    <header class="page-heading">
+    <header v-if="!embedded" class="page-heading">
       <h1>{{ t('power.commissions.title') }}</h1>
       <p>{{ t('power.commissions.subtitle') }}</p>
     </header>
@@ -122,6 +122,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { useRouter } from 'vue-router'
 import {
   askEphemeralCommission, getCommissionUsage, listCommissions, listProjects, redirectCommission, stopCommission,
@@ -142,6 +143,8 @@ const OVER = new Set(['done', 'failed', 'cancelled'])
 const LOOSE = 'loose'
 const POLL_MS = 5000
 const { t, te } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const router = useRouter()
 const items = ref<CommissionRow[]>([])
 const more = ref(false)

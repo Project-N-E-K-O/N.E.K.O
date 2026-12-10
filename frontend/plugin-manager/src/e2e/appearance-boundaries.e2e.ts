@@ -9,6 +9,12 @@ import {
 } from './plugin-manager-test-helpers'
 
 // The titlebar offers a single day/night toggle between 晴窗 (light) and 星辉 (dark).
+/** The overview, runs, logs and the rest are reached through the developer center (no sidebar entries of their own). */
+async function openFromDeveloperCenter(page: Page, row: string) {
+  await page.getByRole('button', { name: 'Developer center', exact: true }).click()
+  await page.locator(`.dev-center [data-row="${row}"]`).click()
+}
+
 async function chooseTheme(page: Page, mode: 'light' | 'dark') {
   const html = page.locator('html')
   const isDarkNow = (await html.getAttribute('data-theme')) === 'dark'
@@ -50,7 +56,13 @@ appearanceTest('keeps narrow rules in view and does not interrupt typing when ho
   const input = page.getByPlaceholder('Filter plugins')
   await page.keyboard.press('Tab')
   await expect(input).toBeFocused()
-  await page.mouse.move(319, 899)
+  // Well away from the rules (the trigger and the panel with a 40px margin): above them, or below
+  // when they reach the top. In a window this narrow the panel is as wide as the page.
+  const triggerBox = (await trigger.boundingBox())!
+  const panelBox = (await page.locator('.wb-filter-rules-dropdown').boundingBox())!
+  const above = Math.min(triggerBox.y, panelBox.y) - 60
+  const below = Math.max(triggerBox.y + triggerBox.height, panelBox.y + panelBox.height) + 60
+  await page.mouse.move(160, above > 0 ? above : Math.min(899, below))
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await expect(input).toBeFocused()
   await page.keyboard.type('still typing')
@@ -81,7 +93,7 @@ appearanceTest('honors reduced motion in rule choices and package import without
 })
 
 appearanceTest(
-  'keeps language, theme, refresh and the original package toolbar usable after collapse',
+  'keeps language, theme, the NekoPower switch and the original package toolbar usable after collapse',
   async ({ page }) => {
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
     const titlebar = page.locator('.window-titlebar')
@@ -97,6 +109,11 @@ appearanceTest(
     await expect.poll(() => page.locator('.app-main').evaluate((element) => {
       const main = element.getBoundingClientRect()
       const workbench = element.querySelector('.plugin-workbench')!.getBoundingClientRect()
+      // The plugins' tab sits on the stage under its entry's head and tabs, bound to the window's height.
+      const stageElement = element.querySelector('.console-page--staged')!
+      const stage = stageElement.getBoundingClientRect()
+      const stageStyle = getComputedStyle(stageElement)
+      const tabs = element.querySelector('.console-tabs')!.getBoundingClientRect()
       const sidebarElement = document.querySelector('.app-sidebar')!
       const sidebar = sidebarElement.getBoundingClientRect()
       const bodyElement = document.querySelector('.app-body')!
@@ -111,9 +128,9 @@ appearanceTest(
         main.top - body.top,
         main.right - body.right,
         main.bottom - body.bottom,
-        workbench.left - main.left,
-        workbench.top - main.top,
-        main.right - workbench.right,
+        workbench.left - (stage.left + parseFloat(stageStyle.paddingLeft)),
+        stage.right - parseFloat(stageStyle.paddingRight) - workbench.right,
+        workbench.top >= tabs.bottom ? 0 : workbench.top - tabs.bottom,
         main.bottom - workbench.bottom,
         Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
       ].map(Math.round)
@@ -121,9 +138,7 @@ appearanceTest(
 
     await header.getByTestId('language-switcher').click()
     await page.getByRole('menuitem', { name: /简体中文/ }).click()
-    await expect(page.locator('[data-yui-guide-id="sidebar-plugins"]')).toHaveAccessibleName(
-      '插件管理'
-    )
+    await expect(page.locator('[data-yui-guide-id="sidebar-plugins"]')).toHaveAccessibleName('插件')
     await chooseTheme(page, 'dark')
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await expect(header.getByTestId('theme-switcher')).toHaveAccessibleName('切换到晴窗')
@@ -134,12 +149,9 @@ appearanceTest(
       'Switch to Sunlit Window'
     )
 
-    const statusResponse = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === '/plugin/status'
-    )
-    await header.getByRole('button', { name: 'Refresh', exact: true }).click()
-    await statusResponse
-    await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+    // Refreshing the plugins moved into the plugin list's "More" menu; the titlebar has NekoPower's switch.
+    await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0)
+    await expect(titlebar.getByRole('switch', { name: 'NekoPower', exact: true })).toBeVisible()
 
     const moreActions = page.getByTestId('plugin-list-more-actions')
     const filter = page.getByPlaceholder('Filter plugins')
@@ -164,11 +176,11 @@ appearanceTest(
       'aria-hidden',
       'true'
     )
-    await page.getByRole('button', { name: 'Overview', exact: true }).click()
+    await openFromDeveloperCenter(page, 'overview')
     await expect(page.locator('.dashboard')).toBeVisible()
     await expect(header.getByTestId('language-switcher')).toBeVisible()
     await expect(header.getByTestId('theme-switcher')).toBeVisible()
-    await expect(header.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
+    await expect(titlebar.getByRole('switch', { name: 'NekoPower', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Expand sidebar', exact: true })).toHaveAttribute(
       'aria-expanded',
       'false'
@@ -177,48 +189,42 @@ appearanceTest(
 )
 
 appearanceTest(
-  'keeps navigation names and encoded adapter routes available with keyboard group disclosure',
+  'keeps the four entries and the developer center named, keyboard-reachable, and the adapters’ routes encoded',
   async ({ page }) => {
     await page.goto(`${PREVIEW_ORIGIN}/ui/`)
     const sidebar = page.locator('.sidebar')
-    for (const name of [
-      'Home',
-      'Familiar space',
-      'Familiar runtime',
-      'Plugins',
-      // Keep main's expanded navigation and the unified knowledge entry's label.
-      'Knowledge base',
-      'Plugin API',
-      'Runs',
-      'Server Logs',
-    ]) {
+    for (const name of ['Familiars', 'Plugins', 'Knowledge base', 'Settings', 'Developer center']) {
       await expect(sidebar.getByRole('button', { name, exact: true })).toBeVisible()
     }
-    // Option B: expandable parent groups reveal their submenus via keyboard toggle without hiding entries.
-    const pluginsSubmenuToggle = sidebar.locator('[data-submenu-toggle="/plugins"]')
-    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'false')
-    await pluginsSubmenuToggle.focus()
+    // No custom navigation and no "More" group with four entries.
+    await expect(page.getByTestId('sidebar-customize-toggle')).toHaveCount(0)
+    await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
+    await expect(sidebar.getByRole('button', { name: 'Familiars', exact: true })).toHaveAttribute('aria-current', 'page')
+    // The settings' first tab reads the browser settings; how it shows them is not what this checks.
+    await page.route('**/console/browser', (route) => route.fulfill({ status: 503, json: { detail: 'not in this fixture' } }))
+    const settings = sidebar.getByRole('button', { name: 'Settings', exact: true })
+    await settings.focus()
     await page.keyboard.press('Enter')
-    await expect(pluginsSubmenuToggle).toHaveAttribute('aria-expanded', 'true')
-    for (const childName of ['Overview', 'Privacy', 'Plugin forge']) {
-      await expect(sidebar.getByRole('button', { name: childName, exact: true })).toBeVisible()
-    }
-    const group = sidebar.getByRole('button', { name: 'Adapters', exact: true })
-    await group.focus()
-    await page.keyboard.press('Enter')
-    await expect(group).toHaveAttribute('aria-expanded', 'false')
-    await expect(sidebar.getByRole('button', { name: ADAPTER_NAME, exact: true })).toHaveCount(0)
-    await expect(group).toBeFocused()
-    await page.keyboard.press('Enter')
-    await expect(group).toHaveAttribute('aria-expanded', 'true')
+    await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/familiars/runtime?tab=builtin`)
+    await expect(settings).toHaveAttribute('aria-current', 'page')
+    // The page shown (the one fading out after the click is aria-hidden until it is gone).
+    const live = page.locator('.console-page:not([aria-hidden="true"])')
+    await expect(live.locator('.console-head__title')).toHaveText('Settings')
+    await expect(live.locator('.console-tabs [aria-current="page"]')).toHaveText('Built-in abilities')
+
+    await sidebar.getByRole('button', { name: 'Developer center', exact: true }).click()
+    await expect(live.locator('.console-head__title')).toHaveText('Developer center')
+    const adapterRow = page.locator('.dev-center .dev-row', { hasText: ADAPTER_NAME })
+    await expect(adapterRow).toHaveAttribute('href', `/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`)
     await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click()
-    const adapterLink = sidebar.getByRole('button', { name: ADAPTER_NAME, exact: true })
-    await expect(adapterLink).toHaveAttribute('title', ADAPTER_NAME)
-    await adapterLink.click()
+    await expect(sidebar.getByRole('button', { name: 'Developer center', exact: true })).toHaveAttribute('title', 'Developer center')
+    await adapterRow.click()
     await expect(page).toHaveURL(
       `${PREVIEW_ORIGIN}/ui/adapter/${encodeURIComponent(ADAPTER_ID)}/ui`
     )
     await expect(page.locator('.adapter-ui')).toContainText(ADAPTER_NAME)
+    // Still lit as the developer center's page: it leads back to the developer center.
+    await expect(sidebar.getByRole('button', { name: 'Developer center', exact: true })).toHaveAttribute('aria-current', 'page')
   }
 )
 
@@ -237,9 +243,7 @@ appearanceTest(
     await expect(page.getByRole('button', { name: /^(Collapse|Expand) sidebar$/ })).toHaveCount(0)
     await expect(page.getByTestId('language-switcher')).toBeInViewport()
     await expect(page.getByTestId('theme-switcher')).toBeInViewport()
-    await expect(
-      page.locator('.header__actions').getByRole('button', { name: 'Refresh', exact: true })
-    ).toBeInViewport()
+    await expect(page.getByRole('switch', { name: 'NekoPower', exact: true })).toBeInViewport()
     await page.getByRole('button', { name: 'Plugins', exact: true }).click()
     await expect(page.locator('.plugin-workbench')).toBeVisible()
     await page.setViewportSize({ width: 1280, height: 800 })
@@ -268,7 +272,8 @@ appearanceTest(
     const titlebar = page.locator('.window-titlebar')
     await expect(titlebar.getByTestId('language-switcher')).toBeInViewport({ ratio: 1 })
     await expect(titlebar.getByTestId('theme-switcher')).toBeInViewport({ ratio: 1 })
-    for (const name of ['Refresh', 'Pin window', 'Minimize', 'Maximize', 'Close']) {
+    await expect(titlebar.getByRole('switch', { name: 'NekoPower', exact: true })).toBeInViewport({ ratio: 1 })
+    for (const name of ['Pin window', 'Minimize', 'Maximize', 'Close']) {
       await expect(titlebar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
     }
   }
@@ -280,8 +285,7 @@ test.describe('sidebar zh-CN label rendering', () => {
     // CJK labels have a taller line box than the 20px icon, which used to set the row height.
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-    // The adapter link arrives with the plugin list; sample only once every row is in place.
-    await expect(page.locator('.sidebar').getByRole('button', { name: ADAPTER_NAME, exact: true })).toBeVisible()
+    await expect(page.locator('.sidebar .nav-item__icon')).toHaveCount(4)
     const sampleIconTops = (toggleLabel: RegExp) =>
       page.evaluate(async (label) => {
         const tops = () =>
@@ -717,7 +721,7 @@ appearanceTest('dark surfaces and accent controls remain legible and restore the
   await page.keyboard.press('Escape')
   await expect(contextMenu).not.toBeVisible()
 
-  await page.getByRole('button', { name: 'Overview', exact: true }).click()
+  await openFromDeveloperCenter(page, 'overview')
   const primary = page.locator('.dashboard-hero__guide')
   await expect(primary).toBeVisible()
   await readable(['.dashboard-hero__guide'])
@@ -1252,7 +1256,7 @@ appearanceTest(
         await page.evaluate(() => document.getElementById('nk-hover-probe')?.remove())
       }
 
-      await page.getByRole('button', { name: 'Overview', exact: true }).click()
+      await openFromDeveloperCenter(page, 'overview')
       await expect(page.locator('.dashboard')).toBeVisible()
       const dashboardTitleTrackPx = await page.locator('.dashboard-hero__title').evaluate((el) => {
         const ls = parseFloat(getComputedStyle(el).letterSpacing)
@@ -1483,7 +1487,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
       await expect(page.locator('.plugin-card')).toHaveCount(8)
 
-      // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 6 top-right buttons
+      // Top titlebar: concise brand without N.E.K.O. prefix, zero truncation, and all 5 top-right buttons
       // conform to the repo-wide ghost `.nk-winbtn` spec (30x30 circles, transparent/borderless at rest, 6px gap).
       const titlebarAudit = await page.evaluate(() => {
         const titlebar = document.querySelector('.window-titlebar') as HTMLElement | null
@@ -1525,7 +1529,7 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
         brandTruncated: false,
         headerGap: '6px',
         controlsGap: '6px',
-        buttonCount: 6,
+        buttonCount: 5,
         allGhostWinbtn: true,
       })
 
@@ -1536,41 +1540,17 @@ test.describe('round-2 polish anti-mutation contracts (zh-CN)', () => {
       await page.mouse.move(100, 420)
       await expect(edgeToggle).toHaveCSS('opacity', '1')
 
-      // 当前在插件管理，插件子菜单展开；非当前父组（使魔空间）默认收起且可点击小箭头原地展开
-      await expect(page.locator('[data-submenu-for="/plugins"]')).toBeVisible()
-      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
-      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
-      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toBeVisible()
-      await page.locator('[data-submenu-toggle="/familiars/space"]').click()
-      await expect(page.locator('[data-submenu-for="/familiars/space"]')).toHaveCount(0)
-
-      await page.getByTestId('sidebar-customize-toggle').click()
-      await expect(page.locator('.nav-editor')).toBeVisible()
-      await expect(page.locator('.nav-edit-group')).toHaveCount(8)
-      // 键盘连续两次 ↑ 上移「运行记录」卡片，确保 Chromium 下 insertBefore 不会丢焦点
-      const runsCard = page.locator('[data-group-id="/runs"]')
-      await runsCard.focus()
-      await page.keyboard.press('ArrowUp')
-      await expect(runsCard).toBeFocused()
-      await page.keyboard.press('ArrowUp')
-      await expect(runsCard).toBeFocused()
-      expect(await page.locator('.nav-edit-group').nth(4).getAttribute('data-group-id')).toBe('/runs')
-      await page.locator('[data-group-id="/logs/_server"] .nav-edit-btn--tuck').click()
-      await expect(page.locator('[data-more-group-id="/logs/_server"]')).toBeVisible()
-      await page.getByTestId('sidebar-customize-done').click()
-
-      // 「更多」折叠分组在侧栏直接可展开访问，无需再次进入编辑模式
-      const moreToggle = page.getByTestId('sidebar-more-toggle')
-      await expect(moreToggle).toBeVisible()
-      await moreToggle.click()
-      await expect(page.locator('[data-yui-guide-id="sidebar-server-logs"]')).toBeVisible()
-
-      // 恢复默认，避免污染后续路由导航断言
-      await page.getByTestId('sidebar-customize-toggle').click()
-      await expect(page.locator('.nav-editor')).toBeVisible()
-      await page.getByTestId('sidebar-customize-reset').click()
-      await page.getByTestId('sidebar-customize-done').click()
-      await expect(page.getByTestId('sidebar-more-toggle')).toHaveCount(0)
+      // 四项加开发者中心：没有二级菜单、「更多」和自定义导航；当前项点亮带星角，开发者中心压在栏底。
+      await expect(page.locator('.sidebar-nav .nav-item')).toHaveCount(4)
+      await expect(page.locator('[data-submenu-toggle], [data-testid="sidebar-customize-toggle"], [data-testid="sidebar-more-toggle"]')).toHaveCount(0)
+      await expect(page.locator('.nav-item--active.nk-starcorner')).toHaveAttribute('data-section', 'plugins')
+      const footBelowEntries = await page.evaluate(() => {
+        const entries = document.querySelector('.sidebar-nav')!.getBoundingClientRect()
+        const foot = document.querySelector('.sidebar-foot')!.getBoundingClientRect()
+        const sidebar = document.querySelector('.app-sidebar')!.getBoundingClientRect()
+        return foot.top >= entries.bottom - 1 && Math.abs(foot.bottom - sidebar.bottom) <= 1
+      })
+      expect(footBelowEntries).toBe(true)
 
       // #1 & R3: 单行内联筛选条合并、WorkbenchGroupFilter 文字与 (count) 基线对齐（误差 <= 1.5px），
       // 且仅存在单一可见分组时不再紧贴页签下方重复渲染同名 GridSection 标题。
