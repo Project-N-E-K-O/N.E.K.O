@@ -615,6 +615,64 @@ describe('the colony canvas', () => {
     }, { timeout: 3000 })
   })
 
+  /** The host is read again (the network is back) while the Blog group is dragged by its pad; then it is put down or called off. */
+  async function readWhileDragged(end: 'pointerup' | 'pointercancel') {
+    sized()
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const loose = territory([member({ id: 'odd', name: 'Odd', avatar: 'general', leader: false, look: 'idle' })], { key: 'loose', name: 'Loose', loose: true })
+    await mount(ColonyCanvas, canvas([pair(), loose]).props)
+    await engineThere()
+    const middle = () => {
+      const blog = (colonyEngine()!.debug().cats as Array<{ ax: number; group: string }>).filter(each => each.group === 'project:Blog')
+      return blog.reduce((sum, each) => sum + each.ax, 0) / blog.length
+    }
+    const before = middle()
+    const pad = document.querySelector('path[data-pad="project:Blog"]')
+    pointer(pad, 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 310, 300)
+    pointer(window, 'pointermove', 360, 300)
+    window.dispatchEvent(new Event('online'))
+    // Far from where Blog is dragged to (so it is not put against it): only where each is kept matters here.
+    answer({ positions: { 'colony.group:project:Blog': { x: 85, y: 85 }, 'colony.group:loose': { x: 8, y: 95 } } })
+    await flush()
+    const laidOut = () => (colonyEngine()!.debug().pos as Record<string, { x: number }>)['project:Blog']!.x
+    const held = laidOut()
+    pointer(window, end, 360, 300)
+    // Where it is laid out to stand the moment it is let go (before anything else lays the canvas out again).
+    const atRelease = laidOut() - held
+    await flush()
+    await frames()
+    return { before, middle, atRelease }
+  }
+
+  it('keeps a group dragged while the host is read where the user puts it, and the others where the host kept them', async () => {
+    const { before, middle } = await readWhileDragged('pointerup')
+    await vi.waitFor(() => {
+      const d = colonyEngine()!.debug()
+      // Where the drag took it (right of where it was; put against the loose ones, as a drop near them is),
+      // not to where the host kept it (far right, far down).
+      expect(middle()).toBeGreaterThan(before)
+      expect(middle() / d.W).toBeLessThan(0.72)
+      expect((d.pads as Record<string, { cy: number }>)['project:Blog']!.cy / d.H).toBeLessThan(0.75)
+      // The loose ones, not in hand, where the host kept them.
+      const odd = (d.cats as Array<{ id: string; ax: number; ay: number }>).find(each => each.id === 'odd')!
+      expect(odd.ax / d.W).toBeLessThan(0.2)
+      expect(odd.ay / d.H).toBeGreaterThan(0.8)
+    }, { timeout: 3000 })
+    await vi.waitFor(() => expect(api.saveColonyLayout).toHaveBeenCalled(), { timeout: 3000 })
+    const sent = api.saveColonyLayout.mock.calls.at(-1)![0] as Record<string, { x: number } | null>
+    expect(sent['colony.group:project:Blog']!.x).toBeLessThan(70)
+  })
+
+  it('lets a group dragged while the host is read take the host’s place once the drag is called off', async () => {
+    const { atRelease, middle } = await readWhileDragged('pointercancel')
+    // Not moved by the user: as soon as it is let go, where the host kept it (well to the right), and it walks there.
+    expect(atRelease).toBeGreaterThan(0.5)
+    await vi.waitFor(() => expect(middle() / colonyEngine()!.debug().W).toBeGreaterThan(0.62), { timeout: 3000 })
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+  })
+
   it('leaves the arrow keys to the page until the frame loop is there', async () => {
     sized()
     const { props } = canvas([pair()])

@@ -61,6 +61,8 @@ export interface EngineHost {
   moved(key: string): void
   /** One that left has walked off; it may be taken off the page. */
   gone(id: string): void
+  /** A drag ended (put down, or called off): what was held back for the group in hand may follow now. */
+  released?(): void
 }
 
 interface Tween { fx: number; fy: number; fz: number; tx: number; ty: number; tz: number; t0: number; dur: number; ease: ((p: number) => number) | null; hop?: boolean }
@@ -282,6 +284,15 @@ export class ColonyEngine {
   }
 
   /** While what happened is replayed: nobody strolls, and nobody is picked up. */
+  /** The groups in the user's hand: dragged by the pad or by one of their familiars, or waiting to gather after that. */
+  inHand(): Set<string> {
+    const keys = new Set(this.regroupAt.keys())
+    if (this.padDrag) keys.add(this.padDrag.key)
+    const held = this.heldId ? this.cats.get(this.heldId) : undefined
+    if (held) keys.add(held.group)
+    return keys
+  }
+
   /** Moving the groups (drags, arrow keys) is allowed, or held back. Pressing a familiar still opens it. */
   setEditable(on: boolean) { this.editable = on }
   /** Whether a group can be moved now. */
@@ -357,6 +368,8 @@ export class ColonyEngine {
     return {
       cats, pads, running: this.running, manual: !!this.host.memory.manual, pending: [...this.regroupAt.keys()], frozen: this.frozen,
       s: L?.s ?? 0, W: L?.W ?? 0, H: L?.H ?? 0, settled: JSON.parse(JSON.stringify(this.settled)) as typeof this.settled, lastSnap: this.lastSnap,
+      // Where each group is laid out to stand (bodies), as the layout has it now.
+      pos: JSON.parse(JSON.stringify(this.host.memory.pos)) as Record<string, { x: number; y: number }>,
     }
   }
 
@@ -964,9 +977,11 @@ export class ColonyEngine {
       this.padDrag = null
       this.host.world.classList.remove('is-moving-pad')
       const o0 = this.host.memory.pos[key] ?? L?.clusters.find(c => c.key === key)?.o
-      if (!o0 || !L) return
-      if (!commit) { for (const r of this.cats.values()) if (r.group === key && r.body) r.body.armed = true; this.kick(); return }
-      this.commit(key, { x: o0.x + d.dx / L.s, y: o0.y + d.dy / L.s })
+      if (o0 && L) {
+        if (!commit) { for (const r of this.cats.values()) if (r.group === key && r.body) r.body.armed = true; this.kick() }
+        else this.commit(key, { x: o0.x + d.dx / L.s, y: o0.y + d.dy / L.s })
+      }
+      this.host.released?.()
     }
     const up = (ev: PointerEvent) => { if (ev.pointerId === pointer) finish(true) }
     const cancel = (ev: PointerEvent) => { if (ev.pointerId === pointer) finish(false) }
@@ -1038,6 +1053,7 @@ export class ColonyEngine {
       setTimeout(() => rec.el?.classList.remove('is-released'), 500)
       if (parted) this.host.parted(id)
       this.kick()
+      this.host.released?.()
     }
     const up = (ev: PointerEvent) => finish('drop', ev)
     const cancel = (ev: PointerEvent) => finish('cancel', ev)

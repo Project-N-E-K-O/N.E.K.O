@@ -326,21 +326,29 @@ function workedOut(groups: Group[], W: number, ask: ArrangeInput['ask']): Layout
 /** Where the user put the groups before, from the host: taken once the colony is laid out the worked-out way first. */
 function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
   if (!placesLoaded.value) return
+  // A group in the user's hand when the host is read keeps where it is (a drag adds to that); it takes the host's
+  // place once let go, unless the user moved it (`keepPlaces`).
+  const inHand = engine?.inHand() ?? new Set<string>()
   if (memory.manual) {
     // Read only after the user moved a group here: the others stand where the host kept them
-    // (the scale and the height stay as they are now).
-    if (!movedEarly.size) return
+    // (the scale and the height stay as they are now). And those held back while in hand.
+    if (!movedEarly.size && !adoptLater.size) return
     const L = scene?.layout
     const m = memory.manual
     // The height it is drawn at now (as below): the window may have grown since the user moved a group.
     const H = Math.max(roomHeight, m.h ?? roomHeight)
+    const wanted = new Set([...(movedEarly.size ? groups.map(g => g.key).filter(key => !movedEarly.has(key)) : []), ...adoptLater])
     if (L) {
-      for (const g of groups) {
-        const at = places.value[placeKey(g.key)]
-        const c = L.clusters.find(each => each.key === g.key)
-        if (!at || !c || movedEarly.has(g.key)) continue
+      for (const key of wanted) {
+        if (inHand.has(key)) { adoptLater.add(key); continue }
+        adoptLater.delete(key)
+        // Just put down by the user (laid out before it is sent): where it is now is theirs.
+        if (key === memory.hot) continue
+        const at = places.value[placeKey(key)]
+        const c = L.clusters.find(each => each.key === key)
+        if (!at || !c) continue
         const w = toWorld({ s: m.s, mx: m.mx, my: m.my, W, H }, fromPercent(at, W, H))
-        memory.pos[g.key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
+        memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
       }
     }
     movedEarly.clear()
@@ -351,6 +359,7 @@ function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
   const L0 = workedOut(groups, W, ask)
   memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: L0.H }
   for (const [group, at] of saved) {
+    if (inHand.has(group.key)) { adoptLater.add(group.key); continue }
     const c = L0.clusters.find(each => each.key === group.key)
     if (!c || !at) continue
     const w = toWorld(L0, fromPercent(at, W, L0.H))
@@ -453,6 +462,8 @@ const host: EngineHost = {
     if (land && !land.loose) emit('part', land.name)
   },
   moved: key => keepPlaces(key),
+  // A drag ended: a group held back while in hand takes the host's place now, unless it was moved.
+  released: () => { if (adoptLater.size) relayout() },
   gone(id) { leavingCats.delete(id) },
 }
 
@@ -477,6 +488,8 @@ function keepPlaces(movedKey: string) {
   const L = scene?.layout
   if (!L) return
   arranged.value = true
+  // Moved by the user: where it is now is theirs, not what the host kept when it was in hand.
+  adoptLater.delete(movedKey)
   const changes: Record<string, { x: number; y: number }> = {}
   for (const c of L.clusters) {
     // Before the host was read, only the group the user moved: the others' places there are not known yet,
@@ -659,10 +672,13 @@ import { newMemory as freshMemory } from './canvas/arrange'
 const colonyMemory = freshMemory()
 /** Groups the user moved before the host was read: where they stand is the user's, not what the host kept. */
 const movedEarly = new Set<string>()
+/** Groups in the user's hand when the host was read: they take the host's place once let go (unless moved). */
+const adoptLater = new Set<string>()
 /** Forget every move (tidying up; tests). */
 export function resetColonyMemory() {
   Object.assign(colonyMemory, freshMemory())
   movedEarly.clear()
+  adoptLater.clear()
 }
 </script>
 
