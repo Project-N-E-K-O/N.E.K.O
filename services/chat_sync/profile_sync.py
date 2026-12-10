@@ -19,6 +19,7 @@ from services.chat_sync.profile_protocol import (
     RESERVED_PROFILE_FIELD_KEYS, decode_character_profile, encode_character_profile,
 )
 from utils.config_manager.reserved_schema import get_character_uid
+from utils.config_manager.persona_payload import _is_default_yui_character
 
 
 def _canonical(value):
@@ -91,6 +92,8 @@ def export_profile(name: str, raw: dict) -> dict:
     """Project only portable raw fields; never infer aliases or copy reserved state."""
     from utils.config_manager import get_reserved
 
+    builtin = _is_default_yui_character(name, raw)
+
     def fields(payload, order=()):
         """Preserve saved order and exact strings instead of normalizing prompt text."""
         if not isinstance(payload, dict) or any(not isinstance(key, str) for key in [*order, *payload]):
@@ -100,7 +103,11 @@ def export_profile(name: str, raw: dict) -> dict:
         for key in keys:
             if key not in payload or key.startswith("_") or key in RESERVED_PROFILE_FIELD_KEYS or key == "档案名":
                 continue
-            result.append({"key": key, "value": _field_text(payload[key])})
+            value = payload[key]
+            # Built-in cards ship some display fields as lists of lines.
+            if builtin and payload is ordinary and isinstance(value, list) and all(isinstance(line, str) for line in value):
+                value = "\n".join(value)
+            result.append({"key": key, "value": _field_text(value)})
         return result
 
     ordinary = {key: value for key, value in raw.items() if key != "昵称"}
@@ -188,6 +195,7 @@ class ProfileStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS pending_default_version (binding TEXT PRIMARY KEY, version TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS profile_state (
                     domain TEXT PRIMARY KEY, local BLOB NOT NULL, local_hash TEXT NOT NULL,
                     base_revision INTEGER NOT NULL DEFAULT 0, base_hash TEXT,
@@ -211,6 +219,19 @@ class ProfileStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=FULL")
         return conn
+
+    def queue_default_version(self, binding, version):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO pending_default_version VALUES (?, ?)", (binding, version))
+
+    def pending_default_version(self, binding):
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT version FROM pending_default_version WHERE binding=?", (binding,)).fetchone()
+            return row[0] if row else None
+
+    def acknowledge_default_version(self, binding, version):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM pending_default_version WHERE binding=? AND version=?", (binding, version))
 
     def observe(self, domain: str, profile: dict):
         """A declined upload still becomes dirty, protecting it from remote replacement."""
@@ -382,6 +403,36 @@ class DesktopProfileAdapter:
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
                 return export_profile(name, raw)
         raise ValueError("chat_sync_character_not_found")
+
+    async def sync_default_version(self, uid, binding_id, store, request, commit):
+        """Update only the base selector. An active preset or call keeps its own prompt."""
+        from utils.character_memory import character_config_mutation_lock
+        from utils.config_manager import get_reserved, set_reserved
+
+        def find_card(characters):
+            for name, raw in characters.get("猫娘", {}).items():
+                if isinstance(raw, dict) and get_character_uid(raw) == uid:
+                    return raw
+            return None
+
+        path = f"/prototype/chat-sync/characters/{uid}/default-prompt-version"
+        pending = await asyncio.to_thread(store.pending_default_version, binding_id)
+        reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
+        if not isinstance(reply, dict) or "defaultPromptVersion" not in reply or reply["defaultPromptVersion"] not in (None, "v1", "v2"):
+            raise ValueError("invalid_character_profile_response")
+        version = reply["defaultPromptVersion"]
+        if pending:
+            if version != pending:
+                raise ValueError("invalid_character_profile_response")
+            await commit(store.acknowledge_default_version, binding_id, pending)
+        elif version is not None:
+            async with character_config_mutation_lock:
+                characters = await self.config.aload_characters()
+                raw = find_card(characters)
+                if raw is not None and get_reserved(raw, "default_prompt_version", default=None) != version:
+                    if await asyncio.to_thread(store.pending_default_version, binding_id) is None:
+                        set_reserved(raw, "default_prompt_version", version)
+                        await commit(self.config.save_characters, characters)
 
     def busy(self, name):
         """An active/starting conversation keeps its current prompt until it is idle."""
@@ -720,32 +771,35 @@ class DesktopProfileSync:
             binding = await asyncio.to_thread(self.runtime.state.binding, uid)
             if not binding or not binding["enabled"] or not binding["binding_id"]:
                 raise ValueError("chat_sync_not_enabled")
+            from services.chat_sync.ledger import ChatDomain
+            domain = ChatDomain(binding["owner_id"], uid).key()
             if initial_upload_only:
                 # Initial publication completes already approved bytes after a role switch.
                 # Recheck under the profile lock; this never observes/approves a newer draft.
-                from services.chat_sync.ledger import ChatDomain
-                state = await asyncio.to_thread(self.store.status, ChatDomain(binding["owner_id"], uid).key())
+                state = await asyncio.to_thread(self.store.status, domain)
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"]) if state else None
                 if (not state or state["base_revision"] != 0 or state["head_revision"] != 0
                         or not operation or operation["base_revision"] != 0):
                     return state
-            else:
-                state = await self.local(uid)
             authenticated = await self.runtime._session() if presence is None else None
             presence = presence or authenticated[1]
             scheduler = self.runtime.scheduler
-            if not await asyncio.to_thread(scheduler.claim, state["domain"], "profile", binding["generation"], presence, manual=manual):
+            if not await asyncio.to_thread(scheduler.claim, domain, "profile", binding["generation"], presence, manual=manual):
                 if choose_remote:
                     # The UI must retain its reviewed candidates when service
                     # backpressure prevents an explicit resolution right now.
                     raise ValueError("chat_sync_retry_later")
-                return state
+                return state if initial_upload_only else await self.local(uid)
             try:
                 authenticated = authenticated or await self.runtime._session()
                 if authenticated[1] != presence:
                     raise ValueError("chat_sync_session_changed")
                 _, request, commit = await self.runtime._bound_transport(uid, authenticated=authenticated, expected_binding=binding,
                     automatic_only=not manual and not initial_upload_only)
+                if not initial_upload_only:
+                    # The selector works even when an unrelated card field cannot be exported.
+                    await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit)
+                    state = await self.local(uid)
                 path = f"/prototype/chat-sync/characters/{uid}/profile"
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"])
                 if operation is not None and not choose_remote:
@@ -801,7 +855,7 @@ class DesktopProfileSync:
                 await asyncio.to_thread(scheduler.success, state["domain"], "profile")
                 return await asyncio.to_thread(self.store.status, state["domain"])
             except (ValueError, OSError) as exc:
-                await asyncio.to_thread(scheduler.failure, state["domain"], "profile", binding["generation"], presence, exc)
+                await asyncio.to_thread(scheduler.failure, domain, "profile", binding["generation"], presence, exc)
                 raise
             finally:
                 if self.runtime.recent_memory is not None:

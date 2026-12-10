@@ -1908,6 +1908,19 @@ async def close_desktop_chat_sync_runtimes() -> None:
         await runtime.close()
 
 
+async def queue_default_prompt_version(config_manager, uid, version):
+    """Only the role's enabled device grant may publish this explicit choice."""
+    if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+        return
+    runtime = await get_desktop_chat_sync_runtime(config_manager)
+    binding = await asyncio.to_thread(runtime.state.binding, uid)
+    if binding and binding["enabled"] and binding["binding_id"]:
+        await asyncio.to_thread(runtime.profiles.store.queue_default_version, binding["binding_id"], version)
+        domain = ChatDomain(binding["owner_id"], uid).key()
+        await asyncio.to_thread(runtime.scheduler.request_check, domain, "profile")
+        runtime.wake_scheduler()
+
+
 def wake_desktop_chat_sync_scheduler(config_manager) -> None:
     """A local character switch wakes an existing host without starting sync or doing I/O."""
     runtime = _runtimes.get(Path(config_manager.app_docs_dir) / 'chat_sync')

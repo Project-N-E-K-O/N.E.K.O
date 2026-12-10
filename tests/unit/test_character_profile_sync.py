@@ -1842,3 +1842,29 @@ async def test_default_base_prompt_version_survives_profile_sync_apply_and_impor
         }
     }
     assert _resolve_effective_character_prompt(custom_with_tag) == "Custom antique bookshop prompt."
+
+
+@pytest.mark.asyncio
+async def test_version_only_roundtrip_on_a_custom_role_keeps_profile_and_active_preset(tmp_path, config):
+    from utils.config_manager.persona_payload import _resolve_character_prompt_version
+    runtime, service, _ = await bound(tmp_path, config)
+    adapter, store = runtime.profiles.adapter, runtime.profiles.store
+    binding = runtime.state.binding(UID)
+    _, request, commit = await runtime._bound_transport(UID)
+    original = await adapter.read(UID)
+    key = binding["binding_id"]
+    store.queue_default_version(key, "v2")
+    await adapter.sync_default_version(UID, key, store, request, commit)
+    assert store.pending_default_version(key) is None
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    assert service.versions[path] == "v2"
+    raw = config.data["猫娘"]["Synthetic"]
+    raw["_reserved"]["persona_override"] = {"preset_id": "classic_genki", "prompt_version": "v2"}
+    service.versions[path] = "v1"
+    await adapter.sync_default_version(UID, key, store, request, commit)
+    saved = config.data["猫娘"]["Synthetic"]
+    assert _resolve_character_prompt_version(saved) == "v2"
+    del saved["_reserved"]["persona_override"]
+    assert _resolve_character_prompt_version(saved) == "v1"
+    assert await adapter.read(UID) == original
+    assert config.data["猫娘"]["Other"]["_reserved"] == {"character_uid": "b" * 32}

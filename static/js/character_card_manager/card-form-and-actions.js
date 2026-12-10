@@ -949,7 +949,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
         const shouldShowVersionToggle = !isNew
             && currentPersonality.hasVersionMeta
-            && !currentPersonality.hasCustomSystemPrompt
             && Boolean(currentPersonality.supportsV1Fallback);
         promptVersionRow.hidden = !shouldShowVersionToggle;
         const isV2 = currentPersonality.promptVersion !== 'v1';
@@ -1041,7 +1040,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 ? '已切换至新版 v2 人设'
                 : '已切回原版 v1 人设';
             showMessage(window.t ? window.t(toastKey) : toastFallback, 'success');
-            if (window.nekoCharacterProfileSync) {
+            // The base switch already queued its value. Only preset edits change the shared card.
+            if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync) {
                 try {
                     await window.nekoCharacterProfileSync.afterSave(name);
                 } catch (syncError) {
