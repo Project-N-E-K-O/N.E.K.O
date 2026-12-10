@@ -22,6 +22,7 @@ export class WorkdeskClient {
   private api?: CanvasDesk;
   private report: (error: unknown) => void;
   private generation = 0;
+  private inputGeneration = 0;
   private activations = new Map<string, { pending: number; tail: Promise<void> }>();
   initialized = false;
   error?: unknown;
@@ -75,7 +76,7 @@ export class WorkdeskClient {
     return !!writer.claimId && !writer.claiming && (!material?.editingOwner || material.editingOwner === this.state.clientId);
   }
   pending(id: string) { const writer = this.writers.get(id); return !!writer && writer.changed > writer.committed; }
-  async claim(id: string, focus = false): Promise<CanvasMaterial> {
+  async claim(id: string, focus = false, canFocus = () => true): Promise<CanvasMaterial> {
     const writer = this.writer(id);
     if (writer.claiming) return writer.claiming;
     const api = this.api;
@@ -103,7 +104,7 @@ export class WorkdeskClient {
       if (!this.pending(id) && (!current || current.lastContentWriter !== this.state.clientId
         || current.contentRevision !== merged.contentRevision)) {
         const editor = this.editors.get(id);
-        if (focus) await editor?.apply(merged, true); else await editor?.apply(merged);
+        if (focus && canFocus()) await editor?.apply(merged, true); else await editor?.apply(merged);
       }
       this.notify(); return merged;
     })();
@@ -215,20 +216,22 @@ export class WorkdeskClient {
     return { name: content.name, mime: content.mime, bytes: content.bytes.slice() };
   }
   activating(id: string) { return (this.activations.get(id)?.pending || 0) > 0; }
+  cancelInput() { this.inputGeneration++; }
   /** Serialize view activation; native input transport belongs to the caller. */
-  activate(id: string, action: (api: CanvasDesk) => Promise<void>, focus = true): Promise<void> {
-    const api = this.api, generation = this.generation;
+  activate(id: string, action: (api: CanvasDesk, check: () => void) => Promise<void>, focus = true): Promise<void> {
+    const api = this.api, generation = this.generation, inputGeneration = this.inputGeneration;
     if (!api) return Promise.reject(Error('client-stopped'));
     let activation = this.activations.get(id);
     if (!activation) { activation = { pending: 0, tail: Promise.resolve() }; this.activations.set(id, activation); }
     activation.pending++; this.notify();
     const current = () => {
       if (this.api !== api || this.generation !== generation) throw Error('stale_claim');
+      if (this.inputGeneration !== inputGeneration) throw Error('input_cancelled');
     };
     const task = activation.tail.then(async () => {
-      current(); await this.claim(id, focus);
+      current(); await this.claim(id, focus, () => this.inputGeneration === inputGeneration);
       current(); if (!this.owns(id)) throw Error('stale_claim');
-      await action(api); current();
+      await action(api, current); current();
     }).finally(() => { activation.pending--; this.notify(); });
     activation.tail = task.catch(() => {}); return task;
   }

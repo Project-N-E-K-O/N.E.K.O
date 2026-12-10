@@ -4,6 +4,25 @@ import { WorkdeskClient } from './workdesk-client';
 import { fakeNativeDesk, sampleMaterial, textBytes } from './workdesk.test-support';
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+it('cancels late activation input and focus while retaining the current draft and allowing a new gesture', async () => {
+  const native = fakeNativeDesk(), api = native.api('a'), client = new WorkdeskClient(vi.fn());
+  const delayed = deferred<Awaited<ReturnType<typeof api.claim>>>(), claim = api.claim.bind(api);
+  api.claim = vi.fn(() => delayed.promise);
+  await client.start(api);
+  const apply = vi.fn(async (_record: unknown, _focus?: boolean) => {});
+  client.register('one-material', { apply, snapshot: async () => ({ name: 'note.txt', mime: 'text/plain', bytes: new Uint8Array(textBytes('draft remains')) }) });
+  const pending = replayMaterialGesture(client, 'one-material', [{ x: 110, y: 140 }]);
+  const rejected = expect(pending).rejects.toThrow('input_cancelled');
+  await vi.waitFor(() => expect(api.claim).toHaveBeenCalledOnce());
+  client.cancelInput(); delayed.resolve(await claim('one-material')); await rejected;
+  expect(apply.mock.calls.some(call => call.length > 1 && call[1] === true)).toBe(false);
+  expect(api.replayGesture).not.toHaveBeenCalled();
+  client.changed('one-material'); await client.flushAll();
+  expect(new TextDecoder().decode(client.material('one-material')!.bytes)).toBe('draft remains');
+  api.claim = claim;
+  await replayMaterialGesture(client, 'one-material', [{ x: 115, y: 145 }]);
+  expect(api.replayGesture).toHaveBeenCalledOnce(); client.stop();
+});
 it('hands off the latest pending draft between two clients before enabling the new owner', async () => {
   const native = fakeNativeDesk(), a = new WorkdeskClient(vi.fn()), b = new WorkdeskClient(vi.fn());
   await a.start(native.api('a')); await b.start(native.api('b'));

@@ -5,8 +5,9 @@ import type { WorkdeskClient } from './workdesk-client';
 const t = (key: string, fallback: string) => i18n('canvas.' + key, fallback);
 export function replayMaterialGesture(client: WorkdeskClient, id: string, points: Array<{ x: number; y: number }>,
   modifiers: string[] = [], frame = false, clickCount = 1) {
-  return client.activate(id, async api => {
+  return client.activate(id, async (api, check) => {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    check();
     if (!api.replayGesture) throw Error('gesture-unavailable');
     const result = await api.replayGesture(id, { points, button: 'left', modifiers,
       ...(frame ? { frame: true } : {}), clickCount }) as { status?: string; error?: string };
@@ -15,8 +16,9 @@ export function replayMaterialGesture(client: WorkdeskClient, id: string, points
 }
 export function replayMaterialWheel(client: WorkdeskClient, id: string,
   wheel: { x: number; y: number; deltaX: number; deltaY: number; modifiers: string[]; frame?: boolean }) {
-  return client.activate(id, async api => {
+  return client.activate(id, async (api, check) => {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    check();
     if (!api.replayWheel) throw Error('gesture-unavailable');
     const result = await api.replayWheel(id, wheel) as { status?: string; error?: string };
     if (result?.status === 'failed') throw Error(result.error || 'gesture-failed');
@@ -28,6 +30,10 @@ export function isReleasedMouseCapture(event: Pick<PointerEvent, 'pointerType' |
 export function dispatchCanvasGesture(active: boolean): void {
   window.dispatchEvent(new CustomEvent('neko:canvas-gesture', { detail: { active } }));
 }
+function reportInputFailure(error: unknown, data: MaterialContentData) {
+  if (error instanceof Error && error.message === 'input_cancelled') return;
+  data.report(t('retainFailed', 'Your draft could not be retained. Please retry.'));
+}
 /** Finish the user's first gesture only after the previous view has retained its latest draft. */
 export function EditGate({ data, style, surface = false }: { data: MaterialContentData; style?: React.CSSProperties; surface?: boolean }) {
   const held = useRef<{ pointerId: number; points: Array<{ x: number; y: number }>; modifiers: string[]; clickCount: number; target: Element } | null>(null);
@@ -37,8 +43,9 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
       if (gesture?.target.hasPointerCapture?.(gesture.pointerId)) gesture.target.releasePointerCapture(gesture.pointerId);
     };
     window.addEventListener('blur', cancel);
+    window.addEventListener('neko:canvas-input-cancelled', cancel);
     if (!data.active) cancel();
-    return () => { window.removeEventListener('blur', cancel); cancel(); };
+    return () => { window.removeEventListener('blur', cancel); window.removeEventListener('neko:canvas-input-cancelled', cancel); cancel(); };
   }, [data.active]);
   const finish = (event: React.PointerEvent, cancelled = false) => {
     const gesture = held.current;
@@ -47,7 +54,7 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (cancelled) return;
     gesture.points.push({ x: event.clientX, y: event.clientY });
-    void replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount).catch(() => data.report(t('retainFailed', 'Your draft could not be retained. Please retry.')));
+    void replayMaterialGesture(data.client, data.material.id, gesture.points, gesture.modifiers, surface, gesture.clickCount).catch(error => reportInputFailure(error, data));
   };
   return <div className="nk-canvas-edit-gate nodrag nowheel" style={style} data-neko-canvas-surface={surface ? '' : undefined}
     onPointerDown={event => {
@@ -69,6 +76,6 @@ export function EditGate({ data, style, surface = false }: { data: MaterialConte
       const modifiers = [['shiftKey', 'shift'], ['ctrlKey', 'control'], ['altKey', 'alt'], ['metaKey', 'meta']]
         .filter(([key]) => event[key as 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey']).map(([, name]) => name);
       void replayMaterialWheel(data.client, data.material.id, { x: event.clientX, y: event.clientY, deltaX: -event.deltaX, deltaY: -event.deltaY, modifiers, ...(surface ? { frame: true } : {}) })
-        .catch(() => data.report(t('retainFailed', 'Your draft could not be retained. Please retry.')));
+        .catch(error => reportInputFailure(error, data));
     }} />;
 }

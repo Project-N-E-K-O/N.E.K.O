@@ -62,6 +62,7 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
       y: start.y + (start.edge.includes('n') ? start.height - height : 0) }, width, height });
   }, [client]);
   const release = useCallback((event?: Event) => {
+    if (event?.type === 'neko:canvas-input-cancelled') client.cancelInput();
     const resize = resizeState.current;
     if (resize && event && 'pointerId' in event && (event as PointerEvent).pointerId !== resize.pointerId) return;
     if (resize && event?.type === 'pointerup') {
@@ -79,8 +80,8 @@ export default function CanvasSurface({ state, onReady }: { state: CanvasHostSta
     void client.flushAll().catch(() => report(t('retainFailed', 'Your draft could not be retained. Please retry.')));
   }, [client, report, updateResize]);
   useEffect(() => {
-    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) window.addEventListener(event, release);
-    return () => { for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) window.removeEventListener(event, release); };
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.addEventListener(event, release);
+    return () => { for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur', 'neko:canvas-input-cancelled']) window.removeEventListener(event, release); };
   }, [release]);
   useEffect(() => { if (!state.active) release(); }, [state.active, release]);
   useEffect(() => {
