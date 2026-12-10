@@ -1,12 +1,12 @@
 <template>
   <div class="privacy-page perm-palette">
     <section class="privacy-card privacy-overview" data-test="overview">
-      <header class="privacy-head">
+      <header v-if="!embedded" class="privacy-head">
         <h1>
           <span class="nk-capbox">{{ t('pluginConsent.privacy.title') }}</span>
         </h1>
       </header>
-      <p class="privacy-subtitle">{{ t('pluginConsent.privacy.subtitle') }}</p>
+      <p v-if="!embedded" class="privacy-subtitle">{{ t('pluginConsent.privacy.subtitle') }}</p>
 
       <div v-if="loading && !overview" class="privacy-state">{{ t('pluginConsent.privacy.loading') }}</div>
       <div v-else-if="!overview" class="privacy-state" data-test="overview-failed">
@@ -180,6 +180,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import { nkFlash, nkFlashOff } from '@/motion/nkFlash'
@@ -227,6 +228,8 @@ import {
 } from '@/utils/privacyPage'
 
 const { t } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const pluginStore = usePluginStore()
 
 const overview = ref<PrivacyOverview | null>(null)

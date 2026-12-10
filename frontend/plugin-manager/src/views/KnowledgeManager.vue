@@ -1,7 +1,7 @@
 <template>
   <div class="knowledge-manager">
     <header class="page-heading">
-      <div class="page-heading__main">
+      <div v-if="!embedded" class="page-heading__main">
         <h1>
           <span class="nk-capbox">{{ t('knowledge.title') }}</span>
         </h1>
@@ -53,6 +53,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import {
   createMarketPairing,
   isKnownKnowledgeReason,
@@ -89,6 +90,8 @@ import { useKnowledgeDiagnostics } from '@/composables/useKnowledgeDiagnostics'
 const QUIET_LOAD_REASONS = new Set(['knowledge_starting', 'knowledge_unavailable'])
 
 const { t } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 
 const activeTab = ref('overview')
 const loading = ref(false)
@@ -650,6 +653,9 @@ onUnmounted(() => {
   gap: var(--nk-s-3) var(--nk-s-4);
   padding: var(--nk-s-1) var(--nk-s-1) 0;
 }
+
+/* Stays on the right when the heading is left out under the knowledge base's head. */
+.page-heading__refresh { margin-inline-start: auto; }
 
 .page-heading__main {
   display: flex;

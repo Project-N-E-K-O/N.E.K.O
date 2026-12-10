@@ -72,10 +72,15 @@ test('preserves the global message offset and overlay z-index', async ({ page })
   await page.addInitScript(() => {
     window.localStorage.setItem('neko-dark-mode', 'true')
   })
-  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  await page.locator('.header__actions .header-btn').last().click()
+  // A message: refreshing the plugin list while the status read fails warns of a partial refresh.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.locator('.plugin-workbench')).toBeVisible()
+  await page.route('**/plugin/status*', (route) => route.fulfill({ status: 500, json: { detail: 'unavailable' } }))
+  await page.getByTestId('plugin-list-more-actions').click()
+  await page.locator('[data-yui-guide-id="plugin-list-refresh"]').click()
 
-  const message = page.locator('.el-message')
+  // The failed read and the partial refresh each say so: the first message is the one at the top.
+  const message = page.locator('.el-message').first()
   await expect(message).toBeVisible()
   await expect(message).toHaveCSS('top', '54px')
   expect(
@@ -184,6 +189,8 @@ test('renders every top-level route without unresolved Element Plus components',
     { path: '/logs/_server', selector: '.logs-page' },
     { path: '/market', selector: '.market-workbench' },
     { path: '/adapter/demo/ui', selector: '.adapter-ui' },
+    { path: '/dev', selector: '.dev-center' },
+    { path: '/familiars/runtime?tab=permissions', selector: '.familiar-runtime' },
   ]
 
   for (const route of routes) {
