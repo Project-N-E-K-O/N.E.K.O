@@ -796,7 +796,7 @@
     if (!state.open || !state.loggedIn || !state.account) state.presenceMenuOpen = false;
     if (state.presenceMenuOpen) {
       var account = state.account;
-      var menu = el('div', 'neko-social-hub-presence-menu');
+      var menu = el('div', 'neko-social-hub-presence-menu nk-scrollbar');
       menu.id = 'neko-social-hub-presence-menu';
       menu.setAttribute('role', 'menu');
       menu.setAttribute('aria-labelledby', 'neko-social-hub-presence-toggle');
@@ -1458,7 +1458,7 @@
     // 账号区和推荐区固定在顶部，只让好友分组独立滚动。
     // 这样滚动条不会穿过“你可能感兴趣的人”，也不会挡住关注按钮。
     renderRecommendations(panel);
-    var friendScroller = el('div', 'neko-social-hub-friend-scroller');
+    var friendScroller = el('div', 'neko-social-hub-friend-scroller nk-scrollbar');
     panel.appendChild(friendScroller);
     var orphanInvitations = orphanInvitationFriends();
     if (state.loading || state.loadFailed || !state.loggedIn || (!state.friends.length && !orphanInvitations.length)) renderEmpty(friendScroller);

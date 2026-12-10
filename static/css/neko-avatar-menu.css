@@ -777,15 +777,7 @@
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 滚动条日夜要一样宽。夜间主题（dark-mode.css）给所有元素设了标准的 scrollbar-color，浏览器一旦看到标准属性就不再理会
-   ::-webkit-scrollbar 那一套，结果夜间是系统默认的 15px 宽滚动条、日间是 6px，内容区右边距差了 9px。
-   这里日夜都用标准属性定成细滚动条；下面 ::-webkit-scrollbar 的规则留给不认标准属性的旧内核。 */
-:root .nk-set__pane, :root .nk-set__nav, :root .nk.nk-quick {
-  scrollbar-width: thin !important; scrollbar-color: var(--nk-line-strong) transparent !important;
-}
-:root .nk-set__pane::-webkit-scrollbar, :root .nk-set__nav::-webkit-scrollbar, :root .nk.nk-quick::-webkit-scrollbar { width: 6px; }
-:root .nk-set__pane::-webkit-scrollbar-track, :root .nk-set__nav::-webkit-scrollbar-track { background: transparent; }
-:root .nk-set__pane::-webkit-scrollbar-thumb, :root .nk-set__nav::-webkit-scrollbar-thumb { background: var(--nk-line-strong); border-radius: 3px; }
+/* 内容区、导航、快捷面板的滚动条：脚本建它们时加了 .nk-scrollbar，样子在样式库（neko-ui.css「滚动条」那一节），日夜一样宽 */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */

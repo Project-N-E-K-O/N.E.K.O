@@ -1120,6 +1120,48 @@ BUILD_QUICK_PANEL = """() => {
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("dark", [False, True])
+def test_scrollers_get_one_slim_capsule_scrollbar_in_both_themes(page: Page, dark: bool) -> None:
+    # The night stylesheet sets a standard scrollbar-color on every element and an 8px grey
+    # ::-webkit-scrollbar, both !important. A standard property on the element makes Chromium
+    # ignore ::-webkit-scrollbar, which once made the night scrollbar 9px wider than the day one.
+    page.set_content("<main id='host'></main>")
+    if dark:
+        page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
+    page.add_style_tag(path=str(ROOT / "static" / "css" / "dark-mode.css"))
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_script_tag(path=str(NEKO_UI))
+    result = page.evaluate(
+        """() => {
+            const host = document.getElementById('host');
+            const box = document.createElement('div');
+            box.className = 'nk-scrollbar';
+            box.style.cssText = 'width:200px;height:120px;overflow:auto';
+            box.innerHTML = '<div style="height:600px"></div>';
+            host.appendChild(box);
+            const area = NekoUI.createTextArea({ value: 'x' }).element;
+            host.appendChild(area);
+            const read = (el) => {
+                const own = getComputedStyle(el);
+                const bar = getComputedStyle(el, '::-webkit-scrollbar');
+                const thumb = getComputedStyle(el, '::-webkit-scrollbar-thumb');
+                const track = getComputedStyle(el, '::-webkit-scrollbar-track');
+                return { standard: [own.scrollbarWidth, own.scrollbarColor], width: bar.width,
+                         radius: thumb.borderTopLeftRadius, inset: thumb.borderTopWidth, clip: thumb.backgroundClip,
+                         track: track.backgroundColor };
+            };
+            return { box: read(box), textarea: read(area) };
+        }"""
+    )
+    # Standard properties back to auto so the ::-webkit-scrollbar look applies: a 10px gutter (what
+    # `scrollbar-width: thin` used to take, so content keeps its width), a round thumb 3px off the
+    # edges, an empty track.
+    expected = {"standard": ["auto", "auto"], "width": "10px", "radius": "999px", "inset": "3px",
+                "clip": "padding-box", "track": "rgba(0, 0, 0, 0)"}
+    assert result == {"box": expected, "textarea": expected}
+
+
+@pytest.mark.frontend
 def test_scroll_settle_keeps_the_scrollbar_away_while_children_enter(page: Page) -> None:
     _install(page)
     held = page.evaluate(WATCH_SCROLLBAR, BUILD_SETTLE_BOX % "'nk-scroll-settle'")
