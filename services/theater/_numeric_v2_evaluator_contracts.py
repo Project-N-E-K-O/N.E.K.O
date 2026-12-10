@@ -968,9 +968,9 @@ async def _verify_contract_boundaries(
                     # Only the literal prefix precedes the cited effect in this block.
                     prefix = candidate["text"].partition(quote)[0]
                     if not prefix.strip():
-                        if index >= author_rule_count:
+                        if index >= author_rule_count and index != handoff_rule_index:
                             continue
-                        # Direct author prohibitions do not require a predecessor.
+                        # Direct author prohibitions and blocked-handoff rules do not require a predecessor.
                         # A redundant self-reference supplies none; confirmation still checks the full draft.
                         prior_ref, prior = "", None
                     else:

@@ -2000,9 +2000,15 @@ async def _execute_numeric_v2_turn_impl(
                 or bool((source["story_beat"].get("acting_contract") or {}).get("forbidden_behaviors")))
             and bool(_wf.performance_content_blocks(candidate))
         )
-        if (module_options.get("review_contract") and not module_options.get("review")
-                and (requires_contract_check or author_boundaries_only
-                     or _wf.optimized_turn_enabled() and bool(_wf.performance_content_blocks(candidate)))):
+        handoff_contract_audit_for_review = bool(
+            module_options.get("review") and module_options.get("review_contract") and blocked_handoffs
+        )
+        if (
+            (module_options.get("review_contract") and not module_options.get("review")
+             and (requires_contract_check or author_boundaries_only
+                  or _wf.optimized_turn_enabled() and bool(_wf.performance_content_blocks(candidate))))
+            or handoff_contract_audit_for_review
+        ):
             started = _wf.time.monotonic()
             diagnostics["contract_check_calls"] = diagnostics.get("contract_check_calls", 0) + 1
             cast = NumericV2CastProjection.from_story(runtime.engine.story,
@@ -2046,7 +2052,7 @@ async def _execute_numeric_v2_turn_impl(
                 # Retain this turn's uncommitted claim scope when a repair drops its metadata.
                 scene_task = {**(scene_task or {}), "claimed_results": list(claimed_completion_results.values())}
             try:
-                problems.extend(await verify_contract_boundaries(
+                raw_problems = await verify_contract_boundaries(
                     node={**source, "story_beat": cast.value(source["story_beat"])},
                     actor_performance=candidate, player_input=turn.message,
                     cast_scope={"player": list(dict.fromkeys(name for name in (cast.source_player_name, cast.player_name) if name)),
@@ -2061,15 +2067,30 @@ async def _execute_numeric_v2_turn_impl(
                        if (blocked_route is not None or unconfirmed_stage_claim) and departure_attempt_observed else {}),
                     **({"current_scene_task": scene_task} if scene_task else {}),
                     **({"accepted_arrangement": accepted_arrangement} if accepted_arrangement else {}),
-                    author_boundaries_only=author_boundaries_only,
+                    author_boundaries_only=(
+                        True if handoff_contract_audit_for_review else author_boundaries_only
+                    ),
                     diagnostics=check_diagnostics,
                     **({"reviewed_player_absence": reviewed_transition_player_absence}
                        if changed and reviewed_transition_player_absence else {}),
                     **({"player_fact_evidence": player_fact_evidence} if player_fact_evidence else {}),
                     **({"proposed_offer": proposed} if proposed is not None else {}),
-                    **({"blocked_player_handoffs": blocked_handoffs} if blocked_handoffs else {})))
+                    **({"blocked_player_handoffs": blocked_handoffs} if blocked_handoffs else {}))
                 if check_diagnostics.get("player_handoff_unverified") is True:
                     contract_handoff_violations.add(key)
+                if handoff_contract_audit_for_review:
+                    if check_diagnostics.get("player_handoff_unverified") is True:
+                        handoff_findings = [
+                            finding for finding in check_diagnostics.get("findings", ())
+                            if "受保护物品" in str(finding.get("rule") or "")
+                        ]
+                        if handoff_findings:
+                            problems.extend(dict.fromkeys(str(finding["rule"]) for finding in handoff_findings))
+                            check_diagnostics["findings"] = handoff_findings
+                        else:
+                            problems.extend(raw_problems)
+                else:
+                    problems.extend(raw_problems)
                 if offer_key is not None:
                     offer_verdicts[offer_key] = (check_diagnostics.get("offer_actionable") is True
                                                  and not _wf.is_pressure_only_offer(offer_text))
@@ -2609,6 +2630,13 @@ async def _execute_numeric_v2_turn_impl(
     ):
         _wf.trace_event("review.fixed_content_rejected", phase="ordinary")
         raise _wf.NumericV2ActorOutputError("numeric_v2_transition_review_failed")
+    if (module_options.get("review") and module_options.get("review_contract")
+            and blocked_handoffs and contract_key(performance) not in contract_verdicts):
+        # Full Review may rewrite the draft for another reason; re-audit the
+        # resulting draft against the dedicated blocked-handoff guard before commit.
+        handoff_problems = await delivery_contract_problems(performance)
+        if handoff_problems and contract_key(performance) in contract_handoff_violations:
+            raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
     # Without full Review, a new completion still needs independent causal approval before its body can enter history.
     # No initial candidate means no extra call. A semantic veto permits one bounded, independently reviewed repair; no narrative extraction.
     approved_completion_candidates: tuple[dict[str, Any], ...] = ()

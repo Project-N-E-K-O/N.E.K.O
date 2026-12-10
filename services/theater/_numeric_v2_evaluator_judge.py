@@ -1913,11 +1913,17 @@ def _parse_output(
                 and transition_reply_target in {"pending_transition", "unclear"}
             ):
                 public_destination_quote = _ev._entry_invitation_quote(engine, session, message)
-    departure_attempt_quote = payload.get("departure_attempt_quote")
-    departure_attempt_quote = (departure_attempt_quote.strip()
-        if isinstance(departure_attempt_quote, str) and departure_attempt_quote.strip()
-        and departure_attempt_quote.strip() in message else "")
-    player_departure_state = normalize_player_departure_state(payload.get("player_departure_state"))
+    raw_departure_quote = payload.get("departure_attempt_quote")
+    raw_departure_quote_str = raw_departure_quote.strip() if isinstance(raw_departure_quote, str) else ""
+    fabricated_departure_quote = bool(raw_departure_quote_str and raw_departure_quote_str not in message)
+    departure_attempt_quote = (
+        raw_departure_quote_str if (raw_departure_quote_str and not fabricated_departure_quote) else ""
+    )
+    player_departure_state = (
+        "none"
+        if fabricated_departure_quote
+        else normalize_player_departure_state(payload.get("player_departure_state"))
+    )
     departure_attempt_observed = (
         transition_intent == "initiate"
         or bool(departure_attempt_quote)

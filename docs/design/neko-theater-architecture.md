@@ -236,7 +236,7 @@ character_state可含temporal_context={anchor, relation_to_previous}作者入幕
 | `numeric_v2_narrative_proposer.py` | 独立 `NumericV2NarrativeProposer`：完整审核启用的同步路径在正文 Review 前提案；HTTP 后台提案与独立复核当前关闭，保留实现不改稿、不提交。 |
 | `numeric_v2_actor_output.py`、`numeric_v2_json.py` | 解析 Actor JSON（只解包完整单个围栏）、校验正文/推荐/三段、保护玩家行动归属；不调用模型。 |
 | `numeric_v2_context.py` | Actor/Evaluator/Guard 共用的历史、场景、作者边界（`project_contract_boundaries`）、实际开场与目标幕事实泄露检查。 |
-| `numeric_v2_action_projection.py` | 零正则结构化投影：仅由 Evaluator 离场判定（`player_departure_state`）与 Runtime 确定性转场/事实生成当轮投影，保留历史已提交投影的无损规范化；当前模型请求使用副本撤下本轮拟写事实的确认行，不修改持久化投影。 |
+| `numeric_v2_action_projection.py` | 零正则结构化投影：仅由独立 Evaluator 或合并回合评估提供离场判定（`player_departure_state`），并与 Runtime 确定性转场/事实共同生成当轮投影，保留历史已提交投影的无损规范化；当前模型请求使用副本撤下本轮拟写事实的确认行，不修改持久化投影。 |
 | `numeric_v2_budget.py` | 固定输入预算；`economy / balanced / quality` 只是同预算别名。 |
 | `numeric_v2_history.py` | 证据不足时让模型选择已提交原文编号，再由代码核验还原；不生成摘要事实。 |
 | `numeric_v2_narrative.py` | 核验叙事事件形状、逐阶段原文与末稿绑定；按序重放派生当前状态和记录缺口，过滤角色不可知信息；不调用模型或选路。 |
@@ -457,7 +457,7 @@ D-117复用当前未满足完成目标为主Evaluator只读completion_fact_targe
 - `fact_candidates` 默认引用本轮玩家输入（`player_input`）和已提交 Runtime 场景事实（`runtime_fact`）。当前幕完成合同仍有从未入账的键时，可额外引用本次请求实际保留的当前访问演出（`actor_performance`）：普通回合、初始开场、唯一 `target_opening` 的实际入幕；较早结果不因经过普通回合而失去补记资格。`committed_fact_evidence.content_refs` 指向最终保留的 `scene_context[i].content` 或当前访问的完整 `history_evidence[i].text`，不重复附加正文。裁剪、去重、容量试装均重建引用并计入原预算；Parser使用本次最终来源快照，不在响应后重新扫描完整Session。每条引文须命中一个完整来源，禁止跨记录拼接；旧输入、来源幕回应、桥段、旧访问、作者模板、候选稿、索引和非完成键均不获授权。旧缺少唯一目标段的入幕保留展示兼容，但不成为完成证据；已有true/false等值均不靠历史补记覆盖。检索可用未登记合同描述辅助排名，描述本身不是证据；未装下或未检到的原文仍拒绝，不强留全文或扩大额度。完整Review同样绑定实际保留原文；缺少该候选历史引文时，只撤销对应批准编号，其他独立判断保留。D-111实现此来源收口，但模型仍须提出且正确理解候选，程序不自动补true，也不据此认证90%演绎质量。输入按需裁剪：事实合同只投影当前幕与全局可写键并单独给出已提交值；无数值定义或无可追溯邀请时不发送对应子协议；`history_lookup`关闭时不请求`history_query`。
 - 默认完整Review关闭时，Evaluator新提议的“当前尚未满足完成合同目标值”先走已有completion-only独立审批，再送入prepare_turn。逐批使用原Session、空Actor稿与原evaluator_fact_claims，最多一次8秒；只按本次获准原索引保留操作，缺审计、否决或核验故障的目标不入账、不写false。非完成事实保持原路，全量Review仍按原流程延后审批。Actor若又产生另一新完成结果，继续原有正文窄核对；两者共享20秒复核及60秒整轮预算，无新目标或Evaluator关闭时零新增调用。
 - 前置候选按项严格校验；一项格式或证据不合法，不丢弃其他键的合格事实。同一键重复出现时整组拒绝，不按顺序挑选；超过 16 项仍整批拒绝。字段／出处校验本身不追加调用；新完成目标另按D-114审批，不放宽 Runtime 最终提交的校验。
-- 前置判定的输出上限为 `360 + 128 × min(本幕及全局可写事实键数, 16) + 64 × len(pending_player_handoffs)` Token：不含待交接项时无可写事实为 360、两键为 616、上限 2408；仅当本幕存在受 `player_handoff_item` 保护的待交接项时每项额外增加 64 Token，普通幕零增量。只给既有事实与交接协议留出空间，不要求模型额外填写事实；调用次数、12 秒超时和截断尾部拒收规则不变。
+- 前置判定的输出上限为 `360 + 128 × min(本幕及全局可写事实键数, 16) + 64 × len(pending_player_handoffs)` Token：不含待交接项时无可写事实为 360、两键为 616、上限 2408；仅当本幕存在受 `player_handoff_item` 保护的待交接项时每项额外增加 64 Token，普通幕零增量。只给既有事实与交接协议留出空间，不要求模型额外填写事实；12 秒超时和截断尾部拒收规则不变。调用次数方面：普通无受保护待交接项的回合保持不变；但在未完成的非终局场景中，若原本符合合并回合条件且存在受 `player_handoff_item` 保护的待完成演出事实，守卫会阻止合并并改为先串行调用一次独立 Evaluator 再生成 Actor 正文（相对合并路径多一次串行 Evaluator 调用）。
 - Evaluator 故障或关闭：数值不变、意图 `unclear`；玩家逐字点击当前公开邀请的接受按钮时仍走零调用接受路径。只解包完整单个 JSON/无语言围栏，不修补截断输出；唯一例外是供应商明确返回 `finish_reason=length`、核心字段完整且只有末尾 `fact_candidates` 数组被截断时，保留核心判定、候选置空并记录 `truncated_optional_tail`，不接纳任何残缺事实。
 - 纯确认按钮：Evaluator 开启、历史查找关闭时，先核验作者显式声明、当前 revision、当前访问最新程序回执、原展示文本和按钮、已满足的完成合同，以及邀请时与当前的同一路线。再按本轮复核开关用原 Runtime 无变化预演；只有它确实允许进入该普通目标幕，才省去 Evaluator，返回无数值/事实变化的 `accept`。不把 `scene_complete` 或结局就绪设为真，不更改模块开关；Actor、正文复核、固定原文、身份栅栏和原子提交照常执行。自由输入、额外文字、旧或撤回按钮、改路、未满足门槛、静默出口、自然结局及启用历史查找时保持原链路。诊断记录 `evaluator_skip_reason=authored_confirmation_only`。
 
@@ -566,7 +566,7 @@ Runtime 已选路线时，Actor 同一回合完成三段并按固定顺序存储
 - 关系阶段由 `relationship_effect != none` 的 metric bands 与当前幕 `relationship_ceiling` 取更严格者，得到 `effective_stage`，作为亲密行为硬上限；正文与推荐服从同一上限。当回合关系姿态使用结算前 metrics，非关系 `capability_state` 使用结算后候选值；换场分别计算来源与目标上限。
 - 关系语义不用关键词伪装成硬校验；结构和字段硬校验，自由文本由模型生成与复核，需要真实样本验证。
 
-- 自然接戏的产品边界：既定送交任务里，玩家携物到场、NPC 正常接过可顺势完成，不要求另发递交口令、补写放手等微动作或重复确认。实际接收须在连续演出中成立；重要选择、额外义务、实质风险、明确拒绝和条件仍受保护。按结果是否改变这些重要事项判断，不能只按是否写出每一步判代做。此为用户确认的验收尺度，原运行协议未扩展；两种未通过原门槛的完成复核候选已撤回，当前没有 `completion_checks`。
+- 自然接戏的产品边界：既定送交任务里的普通物品，玩家携物到场、NPC 正常接过可顺势完成，不要求另发递交口令、补写放手等微动作或重复确认。例外：声明了 `player_handoff_item` 的受保护物品仍要求本次场景访问内存在有效的玩家递交授权，否则 Runtime 与契约审计阻止交接。实际接收须在连续演出中成立；重要选择、额外义务、实质风险、明确拒绝和条件仍受保护。按结果是否改变这些重要事项判断，不能只按是否写出每一步判代做。此为用户确认的验收尺度，原运行协议未扩展；两种未通过原门槛的完成复核候选已撤回，当前没有 `completion_checks`。
 
 ### 4.6 回合状态、事实账本与结构化投影
 

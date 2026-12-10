@@ -823,20 +823,33 @@ def test_combined_turn_schema_prompt_and_parser_carry_departure_verdicts():
     )
     assert parsed_legacy["_turn_evaluation"]["scene_complete"] is False
 
-    # Invalid departure_state or non-string quote fails closed.
-    for bad_fields in (
-        {"player_departure_state": "leaving"},
-        {"player_departure_state": True},
-        {"departure_attempt_quote": 123},
+    # Invalid departure_state normalizes to "none" and non-string quote normalizes to ""
+    # without rejecting an otherwise valid Actor prose body.
+    for bad_fields, expected_state, expected_quote in (
+        ({"player_departure_state": "leaving"}, "none", "我离开了当前房间"),
+        ({"player_departure_state": True}, "none", "我离开了当前房间"),
+        ({"departure_attempt_quote": 123}, "left_scene", ""),
     ):
         bad_payload = deepcopy(valid_payload)
         bad_payload["turn_evaluation"].update(bad_fields)
-        with pytest.raises(NumericV2ActorOutputError, match="numeric_v2_actor_turn_evaluation_invalid"):
-            _parse_output(
-                json.dumps(bad_payload, ensure_ascii=False),
-                fact_candidates_expected=True,
-                combined_evaluation=True,
-            )
+        parsed_bad = _parse_output(
+            json.dumps(bad_payload, ensure_ascii=False),
+            fact_candidates_expected=True,
+            combined_evaluation=True,
+        )
+        assert parsed_bad["performance"] == valid_payload["performance"]
+        assert parsed_bad["_turn_evaluation"]["player_departure_state"] == expected_state
+        assert parsed_bad["_turn_evaluation"]["departure_attempt_quote"] == expected_quote
+
+    # Required turn_evaluation fields still fail closed when malformed.
+    bad_required = deepcopy(valid_payload)
+    bad_required["turn_evaluation"]["scene_complete"] = "yes"
+    with pytest.raises(NumericV2ActorOutputError, match="numeric_v2_actor_turn_evaluation_invalid"):
+        _parse_output(
+            json.dumps(bad_required, ensure_ascii=False),
+            fact_candidates_expected=True,
+            combined_evaluation=True,
+        )
 
     # Combined Actor prompt explicitly instructs emitting departure fields in turn_evaluation.
     engine = NumericV2Engine.from_mapping(_non_ending_story())
@@ -905,13 +918,23 @@ async def test_combined_shared_agreement_departure_carries_verdict_restricts_com
         assert kwargs.get("departure_attempt_observed") is True
         assert kwargs.get("departure_blocker") == "completion_pending"
         assert "运行时本轮仍留来源幕" in str(kwargs.get("exit_mismatch_reason") or "")
-        # Completion evidence must be restricted: player_input is withheld from the batch.
+        # Unconditionally verify BOTH actual completion payloads sent to contract audit:
+        # 1. discovery_packet restricts SHARED_KEY to actor_performance and carries the re-drafted prose;
+        # 2. bound_completion_batch excludes player_input from every evidence row.
+        packet = kwargs.get("discovery_packet")
+        assert isinstance(packet, dict)
+        shared_targets = [row for row in packet["targets"] if row.get("key") == SHARED_KEY]
+        assert len(shared_targets) == 1
+        assert shared_targets[0].get("allowed_sources") == ["actor_performance"]
+        draft_sources = [row for row in packet["sources"] if row.get("kind") == "current_draft"]
+        assert any("先别离开" in row.get("text", "") for row in draft_sources)
+        assert all("你这就走了吗" not in row.get("text", "") for row in packet["sources"])
         batch = kwargs.get("bound_completion_batch")
-        if batch is not None:
-            for claim in batch.claims:
-                assert all(ev_row.get("source") != "player_input" for ev_row in claim.get("evidence", ()))
-            if kwargs.get("bound_completion_sink") is not None:
-                kwargs["bound_completion_sink"].append(())
+        assert batch is not None and batch.claims
+        for claim in batch.claims:
+            assert all(ev_row.get("source") != "player_input" for ev_row in claim.get("evidence", ()))
+        assert kwargs.get("bound_completion_sink") is not None
+        kwargs["bound_completion_sink"].append(())
         return ()
 
     async def fake_progress_review(self, **kwargs):
@@ -1203,6 +1226,13 @@ async def test_transition_turn_protects_unhanded_optional_item_and_pauses_on_rep
     # Must NOT have committed the fabricated transition prose or moved out of start.
     assert result.stored.session.current_node_id == "start"
     assert HANDOFF_KEY not in result.stored.session.story_state["facts"]
+    delivered_blob = json.dumps(result.performance, ensure_ascii=False)
+    committed_blob = json.dumps(result.stored.session.performance_history[-1], ensure_ascii=False)
+    for forbidden in ("保管员接过剑匣。", "保管员收下了剑匣。"):
+        assert forbidden not in delivered_blob
+        assert forbidden not in committed_blob
+    assert "segments" not in result.performance
+    assert "segments" not in result.stored.session.performance_history[-1]
 
 
 @pytest.mark.asyncio
@@ -1233,7 +1263,35 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
     with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
         await runtime.restore_session("v2-departure-integrity")
 
-    # 2. Tamper player_departure_state from left_scene -> approaching_exit while leaving
+    # 2. Tamper player_handoff_guard_version to float 2.0 -> rejected as invalid.
+    float_ver = deepcopy(baseline)
+    float_ver["ledger_events"][-1]["player_handoff_guard_version"] = 2.0
+    path.write_text(json.dumps(float_ver, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
+        await runtime.restore_session("v2-departure-integrity")
+
+    # 3. Drop player_handoff_guard_version while keeping structured departure metadata -> rejected.
+    missing_ver = deepcopy(baseline)
+    missing_ver["ledger_events"][-1].pop("player_handoff_guard_version")
+    path.write_text(json.dumps(missing_ver, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
+        await runtime.restore_session("v2-departure-integrity")
+
+    # 4. Non-bool string "false" for player_left_current_scene -> rejected as mismatch (not coerced to True).
+    str_bool = deepcopy(baseline)
+    str_bool["ledger_events"][-1]["player_action_projection"]["player_left_current_scene"] = "false"
+    path.write_text(json.dumps(str_bool, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+
+    # 5. Unhashable confirmed_actions[].kind (list) -> controlled replay mismatch (never uncaught TypeError).
+    unhashable_kind = deepcopy(baseline)
+    unhashable_kind["ledger_events"][-1]["player_action_projection"]["confirmed_actions"].append({"kind": []})
+    path.write_text(json.dumps(unhashable_kind, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+
+    # 6. Tamper player_departure_state from left_scene -> approaching_exit while leaving
     # leave_current_scene in player_action_projection -> cold replay AND fork reject mismatch!
     contradictory = deepcopy(baseline)
     contradictory["ledger_events"][-1]["player_departure_state"] = "approaching_exit"
@@ -1247,7 +1305,21 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
             through_revision=committed.session.revision,
         )
 
-    # 3. Restore clean baseline -> restore and fork both succeed cleanly.
+    # 7. Tamper only session.performance_history[-1]["player_action_projection"] while leaving ledger intact
+    # -> cold replay AND fork reject mismatch!
+    tampered_perf = deepcopy(baseline)
+    tampered_perf["session"]["performance_history"][-1]["player_action_projection"]["player_left_current_scene"] = False
+    path.write_text(json.dumps(tampered_perf, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.fork_session_for_test(
+            "v2-departure-integrity",
+            session_id="v2-departure-fork-bad-perf",
+            through_revision=committed.session.revision,
+        )
+
+    # 8. Restore clean baseline -> restore and fork both succeed cleanly.
     path.write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
     restored = await runtime.restore_session("v2-departure-integrity")
     assert restored.ledger_events[-1]["player_departure_state"] == "left_scene"
@@ -1258,3 +1330,227 @@ async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mis
     )
     assert forked.ledger_events[-1]["player_departure_state"] == "left_scene"
     assert forked.ledger_events[-1]["player_action_projection"]["player_left_current_scene"] is True
+
+
+# ---------------------------------------------------------------------------
+# 12. Fabricated departure quote, compact self-prior handoff & full-Review guard
+# ---------------------------------------------------------------------------
+
+
+def test_fabricated_departure_quote_degrades_departure_state_instead_of_substituting_input():
+    engine = NumericV2Engine.from_mapping(_non_ending_story())
+    session = engine.create_session(
+        session_id="dep-quote-grounding", catgirl_binding=_binding(), opening_performance=_opening(),
+    )
+    base_payload = {
+        "scene_complete": False,
+        "metric_changes": {},
+        "fact_candidates": [],
+        "transition_intent": "unclear",
+        "transition_reply_target": "unclear",
+        "public_destination_quote": "",
+        "natural_ending_ready": False,
+        "confirmed_player_handoffs": [],
+    }
+    # 1. Non-empty quote absent from message degrades BOTH quote and departure state.
+    fabricated = {
+        **base_payload,
+        "player_departure_state": "left_scene",
+        "departure_attempt_quote": "我已离开",
+    }
+    res_fab = ev._parse_output(
+        json.dumps(fabricated, ensure_ascii=False), engine, "谢谢。", session=session,
+    )
+    assert res_fab.player_departure_state == "none"
+    assert res_fab.departure_attempt_quote == ""
+    assert res_fab.departure_attempt_observed is False
+
+    # 2. Omitted empty quote still respects left_scene (legacy/concise contract).
+    omitted = {
+        **base_payload,
+        "player_departure_state": "left_scene",
+        "departure_attempt_quote": "",
+    }
+    res_omitted = ev._parse_output(
+        json.dumps(omitted, ensure_ascii=False), engine, "谢谢。", session=session,
+    )
+    assert res_omitted.player_departure_state == "left_scene"
+    assert res_omitted.departure_attempt_quote == ""
+    assert res_omitted.departure_attempt_observed is True
+
+    # 3. Verbatim quote present in message preserves both state and quote.
+    verbatim = {
+        **base_payload,
+        "player_departure_state": "left_scene",
+        "departure_attempt_quote": "我转身离开",
+    }
+    res_ok = ev._parse_output(
+        json.dumps(verbatim, ensure_ascii=False), engine, "（我转身离开）明天见。", session=session,
+    )
+    assert res_ok.player_departure_state == "left_scene"
+    assert res_ok.departure_attempt_quote == "我转身离开"
+    assert res_ok.departure_attempt_observed is True
+
+
+@pytest.mark.asyncio
+async def test_compact_contract_review_retains_handoff_violation_on_empty_prefix_self_prior_ref(
+    tmp_path, monkeypatch,
+):
+    from services.theater.numeric_v2_context import prompt_data_block_payload
+
+    runtime, current = await _start_handoff(tmp_path, "剑匣", [])
+    engine = runtime.engine
+    session = current.session
+    blocked = {HANDOFF_KEY: ["剑匣"]}
+
+    class _CompactSelfPriorLLM:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def ainvoke(self, messages, **_kwargs):
+            fixed_data = prompt_data_block_payload(messages[1].content, "审核固定资料")
+            handoff_idx = next(
+                int(item["rule_index"])
+                for item in fixed_data["author_boundaries"]
+                if "受保护物品" in str(item.get("text") or "")
+            )
+            assert handoff_idx in fixed_data["blocking_rule_indexes"]
+            return SimpleNamespace(content=json.dumps({
+                "verdict": "violation",
+                "findings": [{
+                    "verdict": "violation",
+                    "rule_index": handoff_idx,
+                    "candidate_ref": "c0",
+                    "quote": "保管员接过剑匣。",
+                    "prior_ref": "c0",
+                }],
+            }, ensure_ascii=False))
+
+    async def _fake_cfg(_cm):
+        return {"model": "test", "base_url": "http://localhost", "api_key": "k"}
+
+    async def _fake_create(*_a, **_k):
+        return _CompactSelfPriorLLM()
+
+    monkeypatch.setattr(ev, "_model_config", _fake_cfg)
+    monkeypatch.setattr(ev, "create_chat_llm_async", _fake_create)
+    monkeypatch.setattr(ev, "response_format_for", lambda *a, **kw: None)
+    evaluator = ev.NumericV2MetricEvaluator(object())
+    diag: dict = {}
+    problems = await evaluator.verify_contract_boundaries(
+        node=engine.nodes["start"],
+        actor_performance={"performance": "保管员接过剑匣。"},
+        player_input="剑匣放哪里？",
+        cast_scope={"player": ["你"], "active_catgirl": ["小岚"]},
+        session=session,
+        single_pass=True,
+        diagnostics=diag,
+        blocked_player_handoffs=blocked,
+    )
+    assert problems
+    assert any("受保护物品" in p for p in problems)
+    assert diag.get("player_handoff_unverified") is True
+
+
+@pytest.mark.asyncio
+async def test_full_review_mode_enforces_blocked_handoff_audit_and_pauses_instead_of_fallback_commit(
+    tmp_path, monkeypatch,
+):
+    # Subcase A: Repeated handoff violation under full Review (review=True, review_contract=True)
+    # pauses via numeric_v2_actor_player_handoff_unverified instead of fallback-committing prose.
+    runtime, current = await _start_handoff(tmp_path / "case_a", "剑匣", [])
+    seen_contract_calls: list[dict] = []
+    draft_idx = {"n": 0}
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult((), False, confirmed_player_handoffs=())
+
+    async def fake_generate(self, **kwargs):
+        draft_idx["n"] += 1
+        return {
+            "performance": "保管员接过剑匣。" if draft_idx["n"] == 1 else "保管员收下了剑匣。",
+            "suggested_inputs": [],
+            "fact_candidates": [],
+        }
+
+    async def fake_contract(self, **kwargs):
+        seen_contract_calls.append(dict(kwargs))
+        if kwargs.get("diagnostics") is not None:
+            kwargs["diagnostics"]["player_handoff_unverified"] = True
+        return ("玩家尚未亲自递交受保护物品（剑匣）",)
+
+    async def forbidden_review(self, **kwargs):
+        raise AssertionError("persistent handoff violation must pause before full Review commits fallback")
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", True)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "validate_transition_offer", forbidden_review)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    res_a = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("full-rev-a", current.session.revision, "剑匣需要放哪里？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert len(seen_contract_calls) == 2
+    assert all(call.get("blocked_player_handoffs") == {HANDOFF_KEY: ["剑匣"]} for call in seen_contract_calls)
+    assert all(call.get("author_boundaries_only") is True for call in seen_contract_calls)
+    assert res_a.diagnostics["safe_delivery_fallback"] is True
+    assert res_a.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert res_a.diagnostics["handoff_pending_feedback"] is True
+    for forbidden in ("保管员接过剑匣。", "保管员收下了剑匣。"):
+        assert forbidden not in json.dumps(res_a.performance, ensure_ascii=False)
+        assert forbidden not in json.dumps(res_a.stored.session.performance_history[-1], ensure_ascii=False)
+
+    # Subcase B: Draft 1 passes initial handoff guard, full Review rewrites for an unrelated
+    # author_boundary issue and introduces a fabricated handoff that full Review falls back on;
+    # the post-Review re-audit catches it and pauses instead of committing the rewrite.
+    runtime_b, current_b = await _start_handoff(tmp_path / "case_b", "剑匣", [])
+    draft_b = {"n": 0}
+    contract_b_texts: list[str] = []
+
+    async def fake_generate_b(self, **kwargs):
+        draft_b["n"] += 1
+        if draft_b["n"] == 1:
+            return {"performance": "（指向木架）放高处就好。", "suggested_inputs": [], "fact_candidates": []}
+        return {"performance": "保管员接过剑匣并放进柜里。", "suggested_inputs": [], "fact_candidates": []}
+
+    async def fake_contract_b(self, **kwargs):
+        text = str(kwargs["actor_performance"].get("performance") or "")
+        contract_b_texts.append(text)
+        if "接过剑匣" in text:
+            if kwargs.get("diagnostics") is not None:
+                kwargs["diagnostics"]["player_handoff_unverified"] = True
+            return ("玩家尚未亲自递交受保护物品（剑匣）",)
+        return ()
+
+    async def fake_review_b(self, **kwargs):
+        return ev.NumericV2TransitionOfferReview(
+            offer_present=False,
+            valid=False,
+            unsafe_suggestion_indexes=(),
+            body_violations=("author_boundary",),
+            failure_reason="unrelated author boundary",
+        )
+
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate_b)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract_b)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "validate_transition_offer", fake_review_b)
+
+    res_b = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime_b,
+        current=current_b,
+        turn=TurnRequestV2("full-rev-b", current_b.session.revision, "剑匣需要放哪里？"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert len(contract_b_texts) == 2
+    assert "接过剑匣" in contract_b_texts[1]
+    assert res_b.diagnostics["safe_delivery_fallback"] is True
+    assert res_b.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert "保管员接过剑匣" not in json.dumps(res_b.performance, ensure_ascii=False)
+    assert "保管员接过剑匣" not in json.dumps(res_b.stored.session.performance_history[-1], ensure_ascii=False)
