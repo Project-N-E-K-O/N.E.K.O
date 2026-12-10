@@ -1,0 +1,665 @@
+/* =====================================================================
+   独立 Toast / 强提醒窗口（/toast）—— 晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   依赖 static/css/neko-ui.css（--nk-* 变量、.nk-glass--sky、.nk-btn）。
+   桌面透明常驻窗：
+   - html, body 保持透明与点击穿透（pointer-events: none），仅可见气泡与强提醒弹窗接管指针；
+   - 玻璃材质用不透明渐变 + 折光图画出来，不使用 backdrop-filter（规范 2.4）；
+   - 星辉/黑金暗色玻璃浮在浅色桌面上不做透明度淡入淡出，改用 clip-path 裁切显隐；
+   - Theme Studio 主题包变量（--nts-*）优先，回退到 --nk-*。
+   ===================================================================== */
+
+:root {
+  --toast-cut: 0;
+  --toast-radius: var(--nts-modal-radius, var(--nk-r-card));
+  --toast-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
+  --toast-glass-bg: var(--nts-modal-bg, var(--nk-glass-sky));
+  --toast-glass-border: var(--nts-modal-border, var(--nk-line-strong));
+  --toast-glass-ink: var(--nts-modal-text, var(--nk-ink-sky));
+  --toast-dialog-bg: var(--nts-modal-bg, var(--nk-surface-solid));
+  --toast-dialog-ink: var(--nts-modal-text, var(--nk-ink));
+  --toast-dialog-body-ink: var(--nts-modal-text, var(--nk-ink-2));
+  --toast-dialog-radius: var(--nts-modal-radius, var(--nk-r-panel));
+  --toast-overlay-bg: var(--nts-overlay-bg, var(--nk-scrim));
+  --toast-symbol-ink: var(--nts-accent, var(--nk-primary-ink));
+  --toast-symbol-ring-stroke: color-mix(in srgb, var(--nts-accent, var(--nk-primary)) 58%, var(--nk-line-strong));
+  --toast-symbol-ring-bg: color-mix(in srgb, var(--nts-accent, var(--nk-primary)) 14%, transparent);
+}
+
+[data-theme="dark"] {
+  --toast-cut: 1;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--nk-font);
+  color: var(--nk-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* =====================================================================
+   1. 右上角状态提示胶囊（#status-toast）
+   ===================================================================== */
+
+#status-toast {
+  position: fixed;
+  --neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
+  top: calc(20px + var(--neko-status-toast-crop-safe-area-top));
+  right: 20px;
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+  max-width: min(460px, calc(100vw - 40px));
+  padding: 13px 42px 13px 46px;
+  box-sizing: border-box;
+  border-radius: var(--toast-radius);
+  border: var(--nk-stroke) solid var(--toast-glass-border);
+  background: var(--toast-glass-bg);
+  color: var(--toast-glass-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  --nk-refract-opacity: var(--toast-refract);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -1));
+  pointer-events: none;
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear var(--nk-t-base);
+}
+
+/* 左侧粉色肉垫记号：肉垫在所有主题都用 --nk-pink，平时静止不空转 */
+#status-toast::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  transform: translateY(-50%);
+  background: var(--nk-pink);
+  -webkit-mask: var(--nk-paw-mask) center / contain no-repeat;
+  mask: var(--nk-paw-mask) center / contain no-repeat;
+  pointer-events: none;
+  z-index: 1;
+}
+
+#status-toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition:
+    opacity var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear 0s;
+}
+
+#status-toast.hide {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(var(--nk-rise-shift, 14px) * -1));
+  pointer-events: none;
+}
+
+/* 夜间暗色玻璃浮在透明桌面上不做透明度淡入淡出，改由右侧裁切显隐（保留阴影留白） */
+[data-theme="dark"] #status-toast {
+  opacity: 1;
+  transform: none;
+  visibility: hidden;
+  clip-path: inset(-40px -40px -40px 100%);
+  transition:
+    clip-path var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear var(--nk-t-base);
+}
+
+[data-theme="dark"] #status-toast.show {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  clip-path: inset(-40px -40px -40px -40px);
+  transition:
+    clip-path var(--nk-t-base) var(--nk-ease),
+    visibility 0s linear 0s;
+}
+
+[data-theme="dark"] #status-toast.hide {
+  opacity: 1;
+  transform: none;
+  visibility: hidden;
+  clip-path: inset(-40px -40px -40px 100%);
+}
+
+#status-toast-text {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: copy;
+  user-select: text;
+  -webkit-user-select: text;
+  border-radius: var(--nk-r-mark);
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+#status-toast-text:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+#status-toast-text.status-toast-copy-success {
+  color: var(--nk-ok);
+  animation: toast-copy-pulse var(--nk-t-base) var(--nk-ease);
+}
+
+@keyframes toast-copy-pulse {
+  0%, 100% {
+    background-color: transparent;
+  }
+  40% {
+    background-color: var(--nk-ok-soft);
+  }
+}
+
+#status-toast-close {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  border: 1px solid transparent;
+  border-radius: 50%;
+  padding: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+#status-toast.show #status-toast-close {
+  pointer-events: auto;
+}
+
+#status-toast-close::before,
+#status-toast-close::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 1.5px;
+  border-radius: var(--nk-r-pill);
+  background: currentColor;
+  pointer-events: none;
+}
+
+#status-toast-close::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+#status-toast-close::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+#status-toast-close:hover {
+  background: var(--nk-glass-raise);
+  border-color: var(--nk-line);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-hover-ring);
+}
+
+#status-toast-close:active {
+  transform: translateY(-50%) scale(var(--nk-press-sm));
+}
+
+#status-toast-close:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+/* =====================================================================
+   2. 底部语音准备 / 就绪状态条（#voice-preparing-toast / #voice-ready-toast）
+   ===================================================================== */
+
+#voice-preparing-toast,
+#voice-ready-toast {
+  position: fixed;
+  bottom: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 240px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 14px 24px;
+  box-sizing: border-box;
+  border-radius: var(--toast-radius);
+  border: var(--nk-stroke) solid var(--toast-glass-border);
+  background: var(--toast-glass-bg);
+  color: var(--toast-glass-ink);
+  box-shadow: var(--nk-shadow-2);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  --nk-refract-opacity: var(--toast-refract);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  pointer-events: none;
+  animation: toast-voice-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+#voice-preparing-toast.is-leaving,
+#voice-ready-toast.is-leaving {
+  animation: toast-voice-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+#voice-preparing-toast.is-hidden,
+#voice-ready-toast.is-hidden {
+  display: none;
+}
+
+#voice-ready-toast {
+  border-color: color-mix(in srgb, var(--nk-ok) 55%, var(--toast-glass-border));
+}
+
+[data-theme="dark"] #voice-preparing-toast,
+[data-theme="dark"] #voice-ready-toast {
+  animation: toast-voice-clip-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+[data-theme="dark"] #voice-preparing-toast.is-leaving,
+[data-theme="dark"] #voice-ready-toast.is-leaving {
+  animation: toast-voice-clip-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+.voice-status-spinner {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--nk-groove);
+  border-top-color: var(--nk-primary);
+  animation: toast-spin 0.9s linear infinite;
+}
+
+.voice-status-badge {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-status-badge::before {
+  content: "";
+  width: 10px;
+  height: 6px;
+  border-left: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+.voice-status-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@keyframes toast-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes toast-voice-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+@keyframes toast-voice-out {
+  from {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-50%) translateY(var(--nk-rise-shift, 14px));
+  }
+}
+
+@keyframes toast-voice-clip-in {
+  from {
+    clip-path: inset(-40px 50% -40px 50%);
+  }
+  to {
+    clip-path: inset(-40px -40px -40px -40px);
+  }
+}
+
+@keyframes toast-voice-clip-out {
+  from {
+    clip-path: inset(-40px -40px -40px -40px);
+  }
+  to {
+    clip-path: inset(-40px 50% -40px 50%);
+  }
+}
+
+/* =====================================================================
+   3. 强提醒居中弹窗（#prominent-notice-overlay）
+   ===================================================================== */
+
+#prominent-notice-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: var(--toast-overlay-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  pointer-events: auto;
+  animation: toast-overlay-in var(--nk-t-fast) var(--nk-ease) both;
+}
+
+#prominent-notice-overlay.is-leaving {
+  pointer-events: none;
+  animation: toast-overlay-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+[data-theme="dark"] #prominent-notice-overlay {
+  animation: none;
+}
+
+[data-theme="dark"] #prominent-notice-overlay.is-leaving {
+  background: transparent;
+  animation: none;
+}
+
+.prominent-notice-dialog {
+  position: relative;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(82vh, 680px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--toast-dialog-radius);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: var(--toast-dialog-bg);
+  color: var(--toast-dialog-ink);
+  box-shadow: var(--nk-shadow-2);
+  font-family: var(--nk-font);
+  pointer-events: auto;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 弹窗容器仅作程序性焦点锚点（tabindex=-1），不画外置焦点框；Tab 到确认钮仍保留标准焦点环 */
+:root .prominent-notice-dialog:focus,
+:root .prominent-notice-dialog:focus-visible,
+:root[data-theme="dark"] .prominent-notice-dialog:focus,
+:root[data-theme="dark"] .prominent-notice-dialog:focus-visible {
+  outline: none;
+  box-shadow: var(--nk-shadow-2);
+}
+
+[data-theme="dark"] .prominent-notice-dialog {
+  animation: toast-dialog-clip-in var(--nk-t-base) var(--nk-ease) both;
+}
+
+[data-theme="dark"] #prominent-notice-overlay.is-leaving .prominent-notice-dialog {
+  animation: toast-dialog-clip-out var(--nk-t-fast) var(--nk-ease) forwards;
+}
+
+.prominent-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+  flex-shrink: 0;
+}
+
+.prominent-notice-symbol {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--toast-symbol-ink);
+  user-select: none;
+  pointer-events: none;
+}
+
+.prominent-notice-symbol__svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+  overflow: visible;
+}
+
+.prominent-notice-symbol__ring {
+  fill: var(--toast-symbol-ring-bg);
+  stroke: var(--toast-symbol-ring-stroke);
+  stroke-width: 1.5;
+}
+
+.prominent-notice-symbol__stem {
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+}
+
+.prominent-notice-symbol__dot {
+  fill: currentColor;
+}
+
+.prominent-notice-title {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--toast-dialog-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  overflow-wrap: anywhere;
+}
+
+.prominent-notice-body {
+  padding: var(--nk-s-5) var(--nk-s-6);
+  color: var(--toast-dialog-body-ink);
+  font: var(--nk-fw-text) var(--nk-fs-md)/1.65 var(--nk-font);
+  letter-spacing: var(--nk-track);
+  text-align: left;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+  max-height: min(54vh, 420px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+.prominent-notice-body strong {
+  font-weight: 500;
+  color: var(--toast-dialog-ink);
+}
+
+.prominent-notice-body li {
+  margin-left: 18px;
+  list-style: disc;
+  text-align: left;
+}
+
+.prominent-notice-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.prominent-notice-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prominent-notice-body::-webkit-scrollbar-thumb {
+  background: var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.prominent-notice-body::-webkit-scrollbar-thumb:hover {
+  background: var(--nk-line-strong);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.prominent-notice-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-5);
+  border-top: 1px solid var(--nk-line);
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.prominent-notice-confirm-btn {
+  min-width: 112px;
+  pointer-events: auto;
+}
+
+@keyframes toast-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes toast-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes toast-dialog-clip-in {
+  from {
+    clip-path: inset(-40px -40px 100% -40px);
+  }
+  to {
+    clip-path: inset(-40px -40px -40px -40px);
+  }
+}
+
+@keyframes toast-dialog-clip-out {
+  from {
+    clip-path: inset(-40px -40px -40px -40px);
+  }
+  to {
+    clip-path: inset(-40px -40px 100% -40px);
+  }
+}
+
+/* =====================================================================
+   4. 窄屏适配、减少动效、强制配色
+   ===================================================================== */
+
+@media (max-width: 600px) {
+  #status-toast {
+    top: calc(10px + var(--neko-status-toast-crop-safe-area-top));
+    right: 10px;
+    left: 10px;
+    min-width: 0;
+    max-width: none;
+    padding: 12px 38px 12px 42px;
+  }
+
+  #status-toast::after {
+    left: 13px;
+    width: 18px;
+    height: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #status-toast,
+  #status-toast-text,
+  #status-toast-close,
+  #voice-preparing-toast,
+  #voice-ready-toast,
+  #prominent-notice-overlay,
+  .prominent-notice-dialog,
+  .voice-status-spinner {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  #status-toast,
+  #voice-preparing-toast,
+  #voice-ready-toast,
+  .prominent-notice-dialog {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  #status-toast-close {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+}
