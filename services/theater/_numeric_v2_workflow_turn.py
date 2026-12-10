@@ -11,6 +11,7 @@ from typing import Mapping
 from .numeric_v2_actor import _allows_local_suggestions_before_ending
 from .numeric_v2_actor_output import _without_standalone_transition_offer
 from .numeric_v2_action_projection import normalize_player_action_projection
+from ._numeric_v2_evaluator_contracts import PLAYER_HANDOFF_BLOCKED_RULE_PREFIX
 from .numeric_v2_cast import NumericV2CastProjection
 from .numeric_v2_context import (
     contract_boundary_items,
@@ -1892,13 +1893,14 @@ async def _execute_numeric_v2_turn_impl(
     contract_findings: dict[tuple[str, str, str | None, str | None], list[dict[str, Any]]] = {}
     departure_repairs: set[tuple[str, str, str | None, str | None]] = set()
     contract_handoff_violations: set[tuple[str, str, str | None, str | None]] = set()
+    contract_handoff_problems: dict[tuple[str, str, str | None, str | None], tuple[str, ...]] = {}
     offer_verdicts: dict[tuple[str, str, str, str], bool] = {}
     contract_unsafe_suggestions: dict[tuple[str, str, str | None, str | None], set[str]] = {}
     contract_player_absence: dict[tuple[str, str, str | None, str | None], tuple[Mapping[str, Any], ...]] = {}
     claimed_completion_results: dict[str, dict[str, Any]] = {}
     player_fact_evidence = public_player_fact_evidence(current.session, runtime.engine.fact_contract)
 
-    async def regenerate_blocked_departure():
+    async def regenerate_blocked_departure(*, handoff_hint: str = ""):
         nonlocal progress_direction, current_scene_task, departure_direction_reviewed
         if module_options.get("evaluator") and not departure_direction_reviewed:
             if _wf.optimized_turn_enabled() and not module_options.get("review"):
@@ -1911,7 +1913,8 @@ async def _execute_numeric_v2_turn_impl(
             departure_direction_reviewed = True
             _wf.trace_event("story_evidence.blocked_departure_direction", direction=progress_direction)
         return await generate_actor_turn(outcome, departure_repair=True, retry_hint=(
-            "从最近已提交的本幕状态和玩家本轮原话重新写。开头用本幕仍在场的对象或感官细节确定落点，"
+            handoff_hint
+            + "从最近已提交的本幕状态和玩家本轮原话重新写。开头用本幕仍在场的对象或感官细节确定落点，"
             "承接原话中已经实施的合法幕内动作，别用玩家声称的离场结果开场。"
             "直接当前角色能交付的一项本幕新变化；需要玩家行动或决定时把下一步交给玩家。"
         ))
@@ -2033,6 +2036,9 @@ async def _execute_numeric_v2_turn_impl(
                   or _wf.optimized_turn_enabled() and bool(_wf.performance_content_blocks(candidate))))
             or handoff_contract_audit_for_review
         ):
+            remaining_audit = model_deadline - _wf.time.monotonic() - 0.5
+            if handoff_contract_audit_for_review and remaining_audit <= 0.05:
+                raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
             started = _wf.time.monotonic()
             diagnostics["contract_check_calls"] = diagnostics.get("contract_check_calls", 0) + 1
             cast = NumericV2CastProjection.from_story(runtime.engine.story,
@@ -2076,7 +2082,7 @@ async def _execute_numeric_v2_turn_impl(
                 # Retain this turn's uncommitted claim scope when a repair drops its metadata.
                 scene_task = {**(scene_task or {}), "claimed_results": list(claimed_completion_results.values())}
             try:
-                raw_problems = await verify_contract_boundaries(
+                audit_call = verify_contract_boundaries(
                     node={**source, "story_beat": cast.value(source["story_beat"])},
                     actor_performance=candidate, player_input=turn.message,
                     cast_scope={"player": list(dict.fromkeys(name for name in (cast.source_player_name, cast.player_name) if name)),
@@ -2100,21 +2106,44 @@ async def _execute_numeric_v2_turn_impl(
                     **({"player_fact_evidence": player_fact_evidence} if player_fact_evidence else {}),
                     **({"proposed_offer": proposed} if proposed is not None else {}),
                     **({"blocked_player_handoffs": active_blocked} if active_blocked else {}))
+                if handoff_contract_audit_for_review:
+                    try:
+                        raw_problems = await asyncio.wait_for(
+                            audit_call,
+                            timeout=min(_wf.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS, remaining_audit),
+                        )
+                    except asyncio.TimeoutError as exc:
+                        raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified") from exc
+                else:
+                    raw_problems = await audit_call
                 if check_diagnostics.get("player_handoff_unverified") is True:
                     contract_handoff_violations.add(key)
                 if handoff_contract_audit_for_review:
                     if check_diagnostics.get("player_handoff_unverified") is True:
                         handoff_findings = [
                             finding for finding in check_diagnostics.get("findings", ())
-                            if "受保护物品" in str(finding.get("rule") or "")
+                            if str(finding.get("rule") or "").startswith(PLAYER_HANDOFF_BLOCKED_RULE_PREFIX)
                         ]
                         if handoff_findings:
                             problems.extend(dict.fromkeys(str(finding["rule"]) for finding in handoff_findings))
                             check_diagnostics["findings"] = handoff_findings
                         else:
-                            problems.extend(raw_problems)
+                            handoff_raw = [
+                                str(item) for item in raw_problems
+                                if str(item).startswith(PLAYER_HANDOFF_BLOCKED_RULE_PREFIX)
+                            ]
+                            if handoff_raw:
+                                problems.extend(dict.fromkeys(handoff_raw))
+                            else:
+                                problems.append(f"{PLAYER_HANDOFF_BLOCKED_RULE_PREFIX}未授权递交）")
                 else:
                     problems.extend(raw_problems)
+                if check_diagnostics.get("player_handoff_unverified") is True and problems:
+                    handoff_only = tuple(
+                        str(item) for item in problems
+                        if str(item).startswith(PLAYER_HANDOFF_BLOCKED_RULE_PREFIX)
+                    )
+                    contract_handoff_problems[key] = handoff_only or tuple(str(item) for item in problems)
                 if offer_key is not None:
                     offer_verdicts[offer_key] = (check_diagnostics.get("offer_actionable") is True
                                                  and not _wf.is_pressure_only_offer(offer_text))
@@ -2199,7 +2228,18 @@ async def _execute_numeric_v2_turn_impl(
         diagnostics["semantic_rewrite_attempts"] += 1
         key = contract_key(performance)
         if key in departure_repairs:
-            performance = await regenerate_blocked_departure()
+            departure_handoff_hint = ""
+            if key in contract_handoff_violations:
+                handoff_prefix = _wf._output_retry_hint(
+                    last_error_code="numeric_v2_actor_player_handoff_unverified",
+                    retry_number=1,
+                    route_changed=route_changed,
+                )
+                handoff_items = contract_handoff_problems.get(key) or tuple(str(item) for item in problems)
+                departure_handoff_hint = (
+                    f"{handoff_prefix}\n本轮正文合同核对失败：{'；'.join(handoff_items)}。\n"
+                )
+            performance = await regenerate_blocked_departure(handoff_hint=departure_handoff_hint)
         else:
             findings = contract_findings.get(key, [])
             repair_context = {

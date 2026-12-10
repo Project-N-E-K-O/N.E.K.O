@@ -335,8 +335,8 @@ def _turn_messages(
             system_prompt += (
                 "\n以下物品尚未得到玩家亲自递交授权："
                 + "、".join(item_labels)
-                + "。本轮禁止把玩家写成已递给、交给、推给或交出给对方，或放弃对该物品的控制权，"
-                "也禁止写角色或NPC已接过、拿走、收下或接稳该物品；"
+                + "。本轮禁止在旁白或角色对白中把玩家写成已递给、交给、推给或交出给对方，或放弃对该物品的控制权，"
+                "也禁止写角色或NPC已接过、拿走、收下或接稳该物品（台词里也不得声称“谢谢你递给我”“我已经收好了”等伪造接收）；"
                 "若玩家明确将该物品留在自己掌控范围内（如放在自己身旁或脚边且未交出），可如实承接该动作，但保持原持有者不变，等待玩家亲自递交。"
             )
     current_player_input = str(player_input or "")
@@ -408,9 +408,10 @@ def _turn_messages(
             + ("确实需要回忆既往事实且已给原文不足时，另填 history_query:string，写清待查的对象和问题。"
                "当前稿只回应能证实的部分，不补造旧事；无需补查时省略 history_query 或填空字符串。"
                if combined_history_lookup else "")
-            + "departure_attempt_quote与player_departure_state：仅当玩家本轮明确宣称已离开当前场景时，"
-            "摘player_input原词并填left_scene；正走向或停在出口时摘原词填approaching_exit；"
-            "只是提议推进、打算、否认、疑问、条件或留在原处一律填none（尝试离场仍可摘原词，否则填\"\"）。"
+            + "departure_attempt_quote与player_departure_state（先摘原句再判状态，引文为空或拿不准一律填none）："
+            "仅当玩家本轮明确宣称已离开/抵达时逐字摘player_input原词并填left_scene（如“我推门离开”/“I walk out”）；"
+            "正走向或停在出口未离开时摘原词填approaching_exit（如“走到门口”）；"
+            "提议推进、打算、否认、疑问、条件或留在原处一律填none（如“我们去下一处吧”“等会儿再走”；仅尝试离场可摘原词，否则填\"\"）。"
             "scene_complete 仅表示当前互动已有自然收束点，不授权换幕或结局；"
             "没有已展示结果支持时为false，不把打算、推荐、后续目标当成完成。"
             "下列作者准则只用于 turn_evaluation 的 metric_changes；不进入演出、旁白或推荐，也不证明未来选项已经公开。"
