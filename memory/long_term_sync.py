@@ -731,15 +731,16 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
         if key not in rows:
             continue
         meta = rows[key]['metadata']
-        from memory.long_term_merge import merge_signal_votes
+        from memory.long_term_merge import _bounded_chat_sources, merge_signal_votes
         judged, proofs = [], []
         for vote in target['_local_fact_votes'].values():
             fact = rows.get(('fact', vote.get('subject') or key[1], vote['id']))
             if fact and fact['metadata'].get('source') != 'ai_disclosure':
                 judged.append(vote['id'])
                 # Older native journals can attest the vote without identifying its original chat.
+                sources = list(dict.fromkeys(vote.get('sourceMessageIds', ())))
                 proofs.append({'subject': fact['subject'], 'factId': vote['id'],
-                               'sourceMessageIds': list(dict.fromkeys(vote.get('sourceMessageIds', ())))[-200:]})
+                               'sourceMessageIds': _bounded_chat_sources(sources)})
         if proofs:
             meta['signalVotes'] = merge_signal_votes(proofs, meta.get('signalVotes', []))
         if judged:

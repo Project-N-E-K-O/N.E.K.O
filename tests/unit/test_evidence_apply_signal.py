@@ -935,6 +935,47 @@ async def test_edit_at_last_supported_millisecond_preserves_new_wording(tmp_path
     assert row['text'] == 'Black tea' and row['updated_at'] == last
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('other_chats', [198, 199, 200])
+async def test_native_vote_source_cap_survives_handoff_and_rejudgment(tmp_path, other_chats):
+    from memory.long_term_sync import export_document, import_document, read_views, view_files
+    from utils.file_utils import atomic_write_json
+
+    _, _, _, engine, _ = _install(str(tmp_path))
+    await engine.asave_reflections('Local', [{'id': 'r', 'entity': 'master', 'text': 'Tea', 'status': 'pending'}])
+    chats = [f'chat-{index}' for index in range(other_chats)]
+    original = 'a' * 32
+    recent = 'recent:' + original
+    restored = 'chat-sync-' + 'b' * 32 + '-' + 'c' * 32 + '-' + original
+    frozen = [*chats, recent, restored]
+    local, peer = tmp_path / 'Local', tmp_path / 'Peer'
+    peer.mkdir()
+    atomic_write_json(local / 'facts.json', [{'id': 'f', 'entity': 'master', 'text': 'Original fact',
+                                             'source_message_ids': frozen}])
+    delta = {'source_fact_subject': 'master', 'reinforcement': 0.5}
+    assert await engine.aapply_signal('Local', 'r', {**delta, 'source_fact_id': 'f'}, source='user_fact')
+    written = read_views(local)
+    assert written['reflections'][0]['_local_fact_votes']['master:f']['sourceMessageIds'] == frozen
+    packet = export_document(written, 100)
+    imported = import_document(packet, read_views(peer))
+    for filename, views in view_files(imported).items():
+        atomic_write_json(peer / filename, views)
+    resent = export_document(read_views(peer), 200)
+    expected = frozen if len(frozen) <= 200 else [*chats, restored][-200:]
+    for message in (expected[0], 'sync:' + original):
+        assert await engine.aapply_signal('Peer', 'r', {**delta, 'source_fact_id': 'another',
+                                          'source_message_ids': [message]}, source='user_fact')
+        target = read_views(peer)['reflections'][0]
+        assert (target['user_fact_reinforce_count'], target['reinforcement']) == (1, 0.5)
+    for doc in (packet, resent):
+        assert _find_by_id(doc['entries'], 'r')['metadata']['signalVotes'][0]['sourceMessageIds'] == expected
+    fresh = chats[0] if other_chats == 200 else 'independent'
+    assert await engine.aapply_signal('Peer', 'r', {**delta, 'source_fact_id': 'new',
+                                      'source_message_ids': [fresh]}, source='user_fact')
+    target = read_views(peer)['reflections'][0]
+    assert (target['user_fact_reinforce_count'], target['reinforcement']) == (2, 1)
+
+
 def test_export_freezes_legacy_vote_before_native_evidence_grows_again():
     from memory.long_term_sync import export_document
     views = {'facts': [{'id': 'old', 'text': 'Tea', 'entity': 'master',
