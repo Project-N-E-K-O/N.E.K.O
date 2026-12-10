@@ -490,18 +490,27 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
     (entry.parent / 'motions').mkdir()
     for name in ['wave hi', 'wave%20hi']:
         (entry.parent / 'motions' / (name + '.motion3.json')).write_text('{}')
+    (entry.parent / 'expressions').mkdir()
+    new_expressions = ['开心', 'smile wide', 'smile%20wide']
+    for name in new_expressions:
+        (entry.parent / 'expressions' / (name + '.exp3.json')).write_text('{}')
     local_motion = 'motions/wave%20hi.motion3.json'
     motion_record = {'File': saved_motion, 'FadeInTime': 0.8}
-    local_record = {'File': local_motion, 'FadeInTime': 0.2}
+    local_record = {'File': './motions//wave hi.motion3.json', 'FadeInTime': 0.2}
     alternate_record = {'File': '../Shared/spare//../../../idle.motion3.json', 'FadeInTime': 0.5}
     motion_records = [motion_record, local_record, alternate_record]
     smile_record = {'File': saved_smile, 'Name': 'sad_original', 'FadeInTime': 0.4}
     smile_records = [smile_record, {'File': '../Shared/smile%2520wide.exp3.json', 'Name': 'sad_quick', 'FadeInTime': 0.1}]
+    mapped_motions = [saved_motion, local_motion, alternate_record['File']]
+    # Reserve the exact second choice before matching the first choice by resource.
+    mapped_smiles = ['../Shared/./smile%2520wide.exp3.json', saved_smile]
     entry.write_text(json.dumps({
         'FileReferences': {'Motions': {'sad': motion_records}, 'Expressions': smile_records},
-        'EmotionMapping': {'motions': {'sad': [r['File'] for r in motion_records]}, 'expressions': {
-            'sad': [r['File'] for r in smile_records], '常驻': [smile, '../Shared/smile%20wide.exp3.json'],
-        }},
+        'EmotionMapping': {
+            'sad': {'motion': motion, 'expression': smile_records[1]['File']},
+            'motions': {'sad': mapped_motions},
+            'expressions': {'sad': mapped_smiles, '常驻': [smile, '../Shared/smile%20wide.exp3.json']},
+        },
     }))
     monkeypatch.setattr(frontend_utils, '_resolve_workshop_search_dir', lambda: str(root))
     monkeypatch.setattr(live2d_router, 'get_subscribed_workshop_items', AsyncMock(return_value={
@@ -522,17 +531,25 @@ def test_standalone_editor_preserves_shared_expression_when_saving_motion(full_m
             assert selected.count() == 1 and selected.get_attribute('aria-label') == 'smile%2520wide'
             group.locator(f'input[value="{motion}"]').check(timeout=6000)
             group.get_by_role('checkbox', name='wave%20hi', exact=True).check()
+            group.locator('.multiselect-header').click()
+            happy_expressions = page.locator('.emotion-expression-select[data-emotion="happy"]')
+            happy_expressions.locator('.multiselect-header').click()
+            for name in new_expressions:
+                happy_expressions.locator(f'input[value="expressions/{quote(name)}.exp3.json"]').check(timeout=6000)
+            happy_expressions.locator('.multiselect-header').click()
             with page.expect_response(lambda r: r.request.method == 'POST' and '/emotion_mapping/' in r.url) as saved:
                 page.locator('#save-btn').click()
             assert saved.value.ok and saved.value.json()['success'], saved.value.text()
             model = json.loads(entry.read_text())
             mapping = model['EmotionMapping']
+            generated = {r['File']: r['Name'] for r in model['FileReferences']['Expressions'] if r['Name'].startswith('happy_')}
+            assert generated == {f'expressions/{quote(name)}.exp3.json': f'happy_{name}' for name in new_expressions}
             assert sorted(mapping['motions']['happy']) == [motion, 'motions/wave%2520hi.motion3.json']
-            assert mapping['motions']['sad'] == [r['File'] for r in motion_records]
-            assert mapping['expressions']['sad'] == [r['File'] for r in smile_records]
+            assert mapping['motions']['sad'] == mapped_motions
+            assert mapping['expressions']['sad'] == mapped_smiles
             assert mapping['expressions']['常驻'] == [smile, '../Shared/smile%20wide.exp3.json']
             assert model['FileReferences']['Motions']['sad'] == motion_records
-            assert [r for r in model['FileReferences']['Expressions'] if r['Name'].startswith('sad_')] == smile_records
+            assert [r for r in model['FileReferences']['Expressions'] if r['Name'].startswith('sad_')] == list(reversed(smile_records))
             assert (item / 'Other.model3.json').read_text() == '{}'
             sad = page.locator('.emotion-motion-select[data-emotion="sad"]')
             sad.locator('.multiselect-header').click()
@@ -605,6 +622,22 @@ def test_home_restores_workshop_model_with_its_own_expressions(full_manager_app,
                 const index = manager.definitions.PreviewAll.findIndex(motion => motion.File === ref);
                 return Boolean(manager.motionGroups.PreviewAll?.[index]);
             }''', shared_motion)
+            # Saving keeps the editor spelling and points both native loaders at the same shared files.
+            declared_motion = 'unused/%2e%2e/../Shared/wave.motion3.json'
+            mapping_url = url + '/api/live2d/emotion_mapping/200'
+            mapping = page.request.get(mapping_url, params={'entry': entry}).json()['config']
+            mapping.setdefault('motions', {})['wave'] = [declared_motion]
+            saved = page.request.post(mapping_url, params={'entry': entry}, data=mapping)
+            assert saved.ok and saved.json()['success']
+            assert json.loads((item / entry).read_text())['EmotionMapping']['motions']['wave'] == [declared_motion]
+            page.reload()
+            page.wait_for_function(MODEL_READY, arg={'kind': 'live2d', 'url': '/workshop/200/' + quote(entry)}, timeout=60000)
+            assert page.evaluate("""async () => Boolean(await window.live2dManager.getCurrentModel()
+                .internalModel.motionManager.loadMotion('wave', 0))""")
+            assert page.evaluate("""async () => {
+                const manager = window.live2dManager.getCurrentModel().internalModel.motionManager.expressionManager;
+                return Boolean(await manager.loadExpression(manager.getExpressionIndex('happy_happy')));
+            }""")
         finally:
             browser.close()
 

@@ -1362,6 +1362,7 @@
 
         function restoreEmotionFiles(control, files, legacyFiles, workshopModelUrl) {
             if (!control) return;
+            const resourceKey = file => workshopModelUrl ? workshopResourceKey(file, workshopModelUrl) : file;
             const options = new Map();
             control.restoredEmotionFiles = [];
             for (const input of control.querySelectorAll('input')) {
@@ -1370,14 +1371,14 @@
                 if (workshopModelUrl && !input.value.startsWith('../')) {
                     input.value = input.value.split('/').map(encodeURIComponent).join('/');
                 }
-                const key = workshopModelUrl ? workshopResourceKey(input.value, workshopModelUrl) : input.value;
+                const key = resourceKey(input.value);
                 if (key !== null) options.set(key, input);
             }
             const stored = normalizePreservedFileList(files);
-            const modernFiles = new Set(stored);
-            const legacy = normalizePreservedFileList(legacyFiles).filter(file => !modernFiles.has(file));
+            const modernFiles = new Set(stored.map(resourceKey));
+            const legacy = normalizePreservedFileList(legacyFiles).filter(file => !modernFiles.has(resourceKey(file)));
             for (const file of [...stored, ...legacy]) {
-                const key = workshopModelUrl ? workshopResourceKey(file, workshopModelUrl) : file;
+                const key = resourceKey(file);
                 const input = options.get(key);
                 if (input) {
                     input.checked = true;

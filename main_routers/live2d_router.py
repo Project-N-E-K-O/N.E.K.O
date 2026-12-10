@@ -60,7 +60,7 @@ from utils.frontend_utils import (
 )
 from utils.live2d_model_refs import is_unsafe_model_ref as _is_unsafe_model_ref
 from utils.live2d_model_refs import sanitize_emotion_mapping as _sanitize_emotion_mapping
-from utils.live2d_model_refs import valid_emotion_ref, workshop_ref_is_file, workshop_relative_ref
+from utils.live2d_model_refs import valid_emotion_ref, workshop_ref_is_file, workshop_relative_ref, workshop_resource_key
 from services.model_workshop.catalog import find_models, find_model_directory
 from services.model_workshop.formats import FormatLimits, ModelFormatError, _json_object
 from services.model_workshop.runtime import snapshot_for_mutation as workshop_snapshot
@@ -974,6 +974,39 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
         # Steam files contain URL references. Removing an empty segment can change the target of '..'.
         return path if entry is not None else str(pathlib.PurePosixPath(path))
 
+    def file_key(ref: str) -> str:
+        if entry is None:
+            return normalize_file_ref(ref)
+        return workshop_resource_key(ref) or ''
+
+    def match_records(files: list[str], records: list):
+        """Reserve exact spellings first, then reuse other records for the same file in order."""
+        paths = [normalize_file_ref(path) for path in files]
+        slots: dict[str, deque[int]] = {}
+        for i, path in enumerate(paths):
+            slots.setdefault(path, deque()).append(i)
+        matched: list[dict | None] = [None] * len(paths)
+        remaining: dict[str, deque[dict]] = {}
+        for record in records:
+            if not isinstance(record, dict) or not isinstance(record.get('File'), str) or not record['File'].strip():
+                continue
+            exact = slots.get(normalize_file_ref(record['File']))
+            if exact:
+                matched[exact.popleft()] = record
+            else:
+                remaining.setdefault(file_key(record['File']), deque()).append(record)
+        for path, record in zip(paths, matched):
+            if record is None:
+                alternatives = remaining.get(file_key(path))
+                record = alternatives.popleft() if alternatives else None
+            native_path = record['File'] if entry is not None and record is not None else path
+            # Only encoded dot segments can give PIXI and a direct fetch different targets.
+            if entry is not None and '%2e' in native_path.lower():
+                direct = workshop_relative_ref(native_path)
+                if direct != workshop_relative_ref(native_path, pixi=True):
+                    native_path = './' + direct if direct.startswith(' ') else direct
+            yield native_path, record
+
     try:
         data = await request.json()
         
@@ -1030,30 +1063,13 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                 if group_name == '常驻':
                     logger.info("忽略常驻组中的motion配置（只允许expression）")
                     continue
-                existing_by_file: dict[str, deque[dict]] = {}
-                raw_group_items = existing_motions.get(group_name)
-                if isinstance(raw_group_items, list):
-                    for item in raw_group_items:
-                        if not isinstance(item, dict):
-                            continue
-                        raw_file = item.get('File')
-                        if isinstance(raw_file, str) and raw_file.strip():
-                            norm_file = normalize_file_ref(raw_file)
-                            existing_by_file.setdefault(norm_file, deque()).append(item)
-
-                files_iter = [files] if isinstance(files, str) else (files or [])
+                raw_group = existing_motions.get(group_name)
+                records = raw_group if isinstance(raw_group, list) else []
                 items = []
-                for file_path in files_iter:
-                    if not isinstance(file_path, str):
-                        continue
-                    normalized = normalize_file_ref(file_path)
-                    bucket = existing_by_file.get(normalized)
-                    if bucket:
-                        reused = deepcopy(bucket.popleft())
-                        reused['File'] = normalized
-                        items.append(reused)
-                    else:
-                        items.append({"File": normalized})
+                for path, record in match_records(files, records):
+                    item = dict(record) if record is not None else {}
+                    item['File'] = path
+                    items.append(item)
                 motions_output[group_name] = items
 
             if previous_had_emotion_mapping:
@@ -1107,7 +1123,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                         continue
                     files_iter = [files] if isinstance(files, str) else (files if isinstance(files, list) else [])
                     counts = Counter(
-                        normalize_file_ref(file_path)
+                        file_key(file_path)
                         for file_path in files_iter
                         if isinstance(file_path, str) and file_path.strip()
                     )
@@ -1134,7 +1150,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = normalize_file_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = file_key(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
                 if not norm_file:
                     continue
                 matching_prev = [
@@ -1176,14 +1192,14 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                     prev_group_file_remaining[chosen][norm_file] -= 1
 
             preserved_expressions = []
-            existing_by_group_file: dict[tuple[str, str], deque[dict]] = {}
+            existing_by_group: dict[str, list[dict]] = {}
             for idx, item in enumerate(existing_expressions):
                 if not isinstance(item, dict):
                     preserved_expressions.append(item)
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = normalize_file_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = file_key(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
 
                 matched_group = assigned_prev_group.get(idx)
                 if matched_group is None:
@@ -1203,7 +1219,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                     preserved_expressions.append(item)
                     continue
                 if norm_file:
-                    existing_by_group_file.setdefault((matched_group, norm_file), deque()).append(item)
+                    existing_by_group.setdefault(matched_group, []).append(item)
 
             used_expression_names: set[str] = {
                 item['Name']
@@ -1212,21 +1228,13 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
             }
             pending_expressions: list[tuple[str, str, dict | None]] = []
             for emotion, files in expressions_input.items():
-                files_iter = [files] if isinstance(files, str) else (files or [])
-                for file_path in files_iter:
-                    if not isinstance(file_path, str):
-                        continue
-                    normalized = normalize_file_ref(file_path)
-                    bucket = existing_by_group_file.get((emotion, normalized))
-                    if bucket:
-                        reused = deepcopy(bucket.popleft())
-                        reused['File'] = normalized
-                        reused_name = reused.get('Name')
-                        if isinstance(reused_name, str) and reused_name:
-                            used_expression_names.add(reused_name)
-                        pending_expressions.append((emotion, normalized, reused))
-                    else:
-                        pending_expressions.append((emotion, normalized, None))
+                for path, record in match_records(files, existing_by_group.get(emotion, [])):
+                    if record is not None:
+                        record = dict(record, File=path)
+                        name = record.get('Name')
+                        if isinstance(name, str) and name:
+                            used_expression_names.add(name)
+                    pending_expressions.append((emotion, path, record))
 
             def _conflicts_with_longer_group(cand: str, group: str) -> bool:
                 return any(
@@ -1239,7 +1247,7 @@ async def update_emotion_mapping(model_name: str, request: Request, entry: str |
                 if reused is not None:
                     new_expressions.append(reused)
                 else:
-                    base = os.path.basename(normalized)
+                    base = os.path.basename(file_key(normalized))
                     base_no_ext = base.replace('.exp3.json', '')
                     base_name = f"{emotion}_{base_no_ext}"
                     candidate_name = base_name

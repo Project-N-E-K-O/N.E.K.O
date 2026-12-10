@@ -54,13 +54,19 @@ def _relative_model_ref_spellings(ref: str) -> set[pathlib.PurePosixPath]:
     return paths
 
 
-def workshop_ref_is_file(ref: str, config_dir: str, item_root: str) -> bool:
-    """Check the file served by the Workshop mount, using one URL decode."""
+def workshop_resource_key(ref: str) -> str | None:
+    """Return the mount lookup path relative to the model config, or None for invalid URL syntax."""
     if not _relative_model_ref_spellings(ref):
-        return False
-    # Resolve URL segments first: an empty segment can be the directory removed by "..".
+        return None
+    # An empty segment counts for ".." before the mount decodes the path exactly once.
     served_path = unquote(workshop_relative_ref(ref)).replace('\\', '/')
-    if posixpath.isabs(served_path):
+    return None if posixpath.isabs(served_path) else posixpath.normpath(served_path)
+
+
+def workshop_ref_is_file(ref: str, config_dir: str, item_root: str) -> bool:
+    """Check that the resolved reference names an existing file in this Workshop item."""
+    served_path = workshop_resource_key(ref)
+    if served_path is None:
         return False
     target = os.path.normpath(os.path.join(config_dir, served_path))
     return _is_strictly_within(item_root, target) and os.path.isfile(target)
