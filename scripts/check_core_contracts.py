@@ -2468,31 +2468,62 @@ def _is_forbidden_tts_facade_symbol(sym: str) -> bool:
     )
 
 
-def _all_module_alias_paths(tree: ast.Module, pkg: str) -> dict[str, str]:
-    """Collect module alias bindings at both module and function scope."""
-    out = dict(module_alias_paths(tree, pkg))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
+def _collect_direct_scope_aliases(
+    stmts: list[ast.stmt],
+    pkg: str,
+) -> dict[str, set[str]]:
+    """Collect import alias bindings belonging directly to one lexical scope.
+
+    Descends into control-flow blocks (``if``/``try``/``with``/loops) in the
+    same scope without crossing into nested function or class scopes.
+    """
+    out: dict[str, set[str]] = {}
+
+    def _visit_stmt(stmt: ast.stmt) -> None:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
                 if alias.asname:
-                    out[alias.asname] = alias.name
+                    out.setdefault(alias.asname, set()).add(alias.name)
                 else:
                     root = alias.name.split(".")[0]
-                    out.setdefault(root, root)
-                    out[alias.name] = alias.name
-        elif isinstance(node, ast.ImportFrom):
+                    out.setdefault(root, set()).add(root)
+                    out.setdefault(alias.name, set()).add(alias.name)
+        elif isinstance(stmt, ast.ImportFrom):
             base = (
-                node.module
-                if node.level == 0
-                else _resolve_relative(pkg, node.level, node.module)
+                stmt.module
+                if stmt.level == 0
+                else _resolve_relative(pkg, stmt.level, stmt.module)
             )
             if base is None:
-                continue
-            for alias in node.names:
+                return
+            for alias in stmt.names:
                 if alias.name == "*":
                     continue
-                out[alias.asname or alias.name] = f"{base}.{alias.name}"
+                out.setdefault(alias.asname or alias.name, set()).add(
+                    f"{base}.{alias.name}"
+                )
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        else:
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    _visit_stmt(child)
+
+    for stmt in stmts:
+        _visit_stmt(stmt)
     return out
+
+
+def _resolves_to_tts_client(chain: str, scoped_aliases: dict[str, set[str]]) -> bool:
+    if "main_logic.tts_client" in scoped_aliases.get(chain, ()):
+        return True
+    parts = chain.split(".")
+    rest = parts[1:]
+    for base in scoped_aliases.get(parts[0], ()):
+        resolved = ".".join([base, *rest]) if rest else base
+        if resolved == "main_logic.tts_client":
+            return True
+    return False
 
 
 def _is_tts_provider_selector_expr(node: ast.AST) -> bool:
@@ -2528,8 +2559,9 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
     for path in sorted(core_dir.glob("*.py")):
         tree = parse(path)
         pkg = ".".join(path.resolve().relative_to(root.resolve()).parts[:-1])
-        alias_paths = {**_all_module_alias_paths(tree, pkg), **_importlib_alias_paths(tree)}
-        for node in ast.walk(tree):
+        dynamic_alias_paths = {**module_alias_paths(tree, pkg), **_importlib_alias_paths(tree)}
+
+        def _check_node(node: ast.AST, scoped_aliases: dict[str, set[str]]) -> None:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for imported in _imported_paths(node, pkg):
                     matched = next(
@@ -2573,7 +2605,7 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                 owner_chain = dotted_node_path(node.value)
                 if (
                     owner_chain is not None
-                    and resolve_chain(owner_chain, alias_paths) == "main_logic.tts_client"
+                    and _resolves_to_tts_client(owner_chain, scoped_aliases)
                     and _is_forbidden_tts_facade_symbol(node.attr)
                 ):
                     violations.append(
@@ -2597,7 +2629,7 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                     owner_chain = dotted_node_path(node.args[0])
                     if (
                         owner_chain is not None
-                        and resolve_chain(owner_chain, alias_paths) == "main_logic.tts_client"
+                        and _resolves_to_tts_client(owner_chain, scoped_aliases)
                     ):
                         violations.append(
                             Violation(
@@ -2608,7 +2640,7 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                                 f"main_logic/core must not access provider-specific TTS symbol '{node.args[1].value}' on main_logic.tts_client",
                             )
                         )
-                targets, dynamic = _dynamic_import_target(node, alias_paths)
+                targets, dynamic = _dynamic_import_target(node, dynamic_alias_paths)
                 if dynamic and targets:
                     matched = next(
                         (
@@ -2650,6 +2682,37 @@ def check_tts_layering(root: Path, core_dir: Path) -> list[Violation]:
                                 "main_logic/core must not branch on TTS provider_key or provider selector literals — delegate to main_logic.tts_client",
                             )
                         )
+
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # Decorators, bases, defaults, and annotations evaluate in the enclosing scope.
+                body_ids = {id(stmt) for stmt in node.body}
+                for child in ast.iter_child_nodes(node):
+                    if id(child) not in body_ids:
+                        _check_node(child, scoped_aliases)
+                child_aliases = {k: set(v) for k, v in scoped_aliases.items()}
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for arg in (
+                        *node.args.posonlyargs,
+                        *node.args.args,
+                        *node.args.kwonlyargs,
+                    ):
+                        child_aliases.pop(arg.arg, None)
+                    if node.args.vararg is not None:
+                        child_aliases.pop(node.args.vararg.arg, None)
+                    if node.args.kwarg is not None:
+                        child_aliases.pop(node.args.kwarg.arg, None)
+                for k, v in _collect_direct_scope_aliases(node.body, pkg).items():
+                    child_aliases[k] = set(v)
+                for stmt in node.body:
+                    _check_node(stmt, child_aliases)
+                return
+
+            for child in ast.iter_child_nodes(node):
+                _check_node(child, scoped_aliases)
+
+        module_aliases = _collect_direct_scope_aliases(tree.body, pkg)
+        for stmt in tree.body:
+            _check_node(stmt, module_aliases)
     return violations
 
 
