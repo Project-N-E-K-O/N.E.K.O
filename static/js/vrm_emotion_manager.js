@@ -17,6 +17,7 @@
     const statusMessage = document.getElementById('status-message');
     const previewButtons = document.getElementById('preview-buttons');
     const previewSection = previewButtons ? previewButtons.closest('.preview-section') : null;
+    const emptyHint = document.querySelector('.emotion-empty-hint');
     const loadStatePanel = document.getElementById('emotion-load-state');
     const loadMessage = document.getElementById('emotion-load-message');
     const retryBtn = document.getElementById('retry-load-btn');
@@ -25,6 +26,7 @@
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised'];
     let currentModelInfo = null;
+    let modelListState = 'loading';
     let availableExpressions = [];
     let currentSelectionId = 0;
     let phase = 'idle';
@@ -112,7 +114,7 @@
         const optionsHeight = Math.min(options.scrollHeight, maxHeight);
         const gap = 8;
         const pageHeader = document.querySelector('.nk-page-header');
-        const topBound = pageHeader ? pageHeader.getBoundingClientRect().bottom : 0;
+        const topBound = pageHeader ? Math.max(0, pageHeader.getBoundingClientRect().bottom) : 0;
         const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
         const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
         
@@ -213,11 +215,22 @@
             : '';
     }
 
+    function getModelPlaceholderText() {
+        return modelListState === 'empty'
+            ? t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型')
+            : t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+    }
+
     function refreshLocalizedLabels() {
-        if (!currentModelInfo && modelSelect.options.length > 0 && !modelSelect.value) {
-            const placeholder = t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+        const placeholder = getModelPlaceholderText();
+        if (currentModelInfo) {
+            modelSingleselectText.textContent = currentModelInfo.name;
+        } else if (modelSelect.options.length > 0 && !modelSelect.value) {
             modelSelect.options[0].textContent = placeholder;
             modelSingleselectText.textContent = placeholder;
+        }
+        if (emptyHint) {
+            emptyHint.textContent = placeholder;
         }
         previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
             const raw = btn.dataset.expression;
@@ -281,6 +294,7 @@
             if (disposed || controller.signal.aborted) return;
 
             if (data.success && Array.isArray(data.models) && data.models.length > 0) {
+                modelListState = 'ready';
                 modelSelect.innerHTML = `<option value="">${t('vrmEmotionManager.pleaseSelectModel', '请选择模型')}</option>`;
                 modelSingleselectOptions.innerHTML = '';
 
@@ -315,11 +329,16 @@
                     modelSingleselectOptions.appendChild(item);
                 });
 
-                modelSingleselectText.textContent = t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+                const placeholder = getModelPlaceholderText();
+                modelSingleselectText.textContent = placeholder;
+                if (emptyHint) emptyHint.textContent = placeholder;
             } else {
-                modelSelect.innerHTML = `<option value="">${t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型')}</option>`;
+                modelListState = 'empty';
+                const emptyText = getModelPlaceholderText();
+                modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                 modelSingleselectOptions.innerHTML = '';
-                modelSingleselectText.textContent = t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型');
+                modelSingleselectText.textContent = emptyText;
+                if (emptyHint) emptyHint.textContent = emptyText;
                 showStatus(t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型，请先上传模型'), 'warning');
             }
         } catch (error) {
@@ -600,29 +619,28 @@
                     item.appendChild(pawmark);
                     item.appendChild(span);
 
+                    const syncCheckboxFeedback = () => {
+                        if (window.NekoUI) {
+                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
+                        }
+                        updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                    };
+
                     checkbox.addEventListener('change', () => {
                         if (!canOperate()) {
                             checkbox.checked = !checkbox.checked;
                             return;
                         }
-                        if (window.NekoUI) {
-                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
-                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
-                        }
-                        updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                        syncCheckboxFeedback();
                     });
 
                     item.addEventListener('click', (e) => {
-                        if (!canOperate()) return;
-                        if (e.target.tagName !== 'INPUT') {
-                            checkbox.checked = !checkbox.checked;
-                        }
-                        if (window.NekoUI) {
-                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
-                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
-                        }
-                        updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
                         e.stopPropagation();
+                        if (!canOperate()) return;
+                        if (e.target.tagName === 'INPUT') return;
+                        checkbox.checked = !checkbox.checked;
+                        syncCheckboxFeedback();
                     });
                     expressionContainer.appendChild(item);
                 });

@@ -1345,17 +1345,17 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
     lang: str,
     viewport: tuple[int, int],
 ) -> None:
-    """Opening the toolbar help popover on narrow VRM/MMD windows must keep the bubble inside the viewport with zero horizontal overflow."""
+    """Opening the toolbar help popover on narrow VRM/MMD windows must keep the bubble inside the viewport without blocking save."""
     ctx = page.context.browser.new_context(viewport={"width": viewport[0], "height": viewport[1]})
     p = ctx.new_page()
     try:
-        _mount_emotion_page(
+        posts = _mount_emotion_page(
             p,
             page_key,
             theme="light",
             viewport=viewport,
             locale=lang,
-            select_first_model=False,
+            select_first_model=True,
             settle_ms=100,
         )
         p.locator(".emotion-tip-trigger").click()
@@ -1363,13 +1363,18 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
         metrics = p.evaluate(
             """() => {
                 const bubble = document.querySelector('.emotion-tip-bubble');
+                const saveBtn = document.getElementById('save-btn');
                 const rect = bubble.getBoundingClientRect();
+                const saveRect = saveBtn.getBoundingClientRect();
+                const hit = document.elementFromPoint(saveRect.left + saveRect.width / 2, saveRect.top + saveRect.height / 2);
                 return {
                     viewportW: window.innerWidth,
                     scrollW: document.documentElement.scrollWidth,
                     left: rect.left,
                     right: rect.right,
                     width: rect.width,
+                    bubbleAboveSave: rect.bottom <= saveRect.top + 1,
+                    saveHittable: Boolean(hit && saveBtn.contains(hit)),
                 };
             }"""
         )
@@ -1377,8 +1382,236 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
         assert metrics["left"] >= 0, metrics
         assert metrics["right"] <= metrics["viewportW"] + 1, metrics
         assert metrics["scrollW"] <= metrics["viewportW"] + 1, metrics
+        assert metrics["bubbleAboveSave"] is True, metrics
+        assert metrics["saveHittable"] is True, metrics
+
+        p.evaluate("() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }")
+        p.locator("#save-btn").click()
+        p.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+        assert len(posts) == 1
     finally:
         ctx.close()
+
+
+@pytest.mark.frontend
+def test_mmd_preview_card_stretches_flush_with_tall_fear_card(page: Page) -> None:
+    """When the 7th MMD Fear card grows taller with many selected tags, the adjacent preview card must stretch flush to its bottom."""
+    _mount_emotion_page(page, "mmd", theme="light", viewport=(760, 520), select_first_model=True, settle_ms=80)
+    # Check every available morph on the Fear card so tags wrap across multiple rows (> 112px tall).
+    page.evaluate(
+        """() => {
+            const fearMs = document.querySelector('.emotion-morph-select[data-emotion="fear"]');
+            const items = Array.from(fearMs.querySelectorAll('.multiselect-item'));
+            for (const item of items) {
+                const cb = item.querySelector('input[type="checkbox"]');
+                if (!cb.checked) item.click();
+            }
+        }"""
+    )
+    metrics = page.evaluate(
+        """() => {
+            const cards = Array.from(document.querySelectorAll('.emotion-section'));
+            const fearRect = cards[cards.length - 1].getBoundingClientRect();
+            const previewRect = document.querySelector('.preview-section').getBoundingClientRect();
+            return {
+                fearHeight: Math.round(fearRect.height),
+                previewHeight: Math.round(previewRect.height),
+                topDiff: Math.abs(previewRect.top - fearRect.top),
+                bottomDiff: Math.abs(previewRect.bottom - fearRect.bottom),
+            };
+        }"""
+    )
+    assert metrics["fearHeight"] > 112, metrics
+    assert metrics["topDiff"] <= 2, metrics
+    assert metrics["bottomDiff"] <= 2, metrics
+
+
+@pytest.mark.frontend
+def test_vrm_preview_buttons_fit_wrapped_long_label_without_clipping(page: Page) -> None:
+    """In the 760x520 VRM companion window, a wrapped two-line preview button must render unclipped inside .preview-buttons."""
+    _mount_emotion_page(page, "vrm", theme="light", viewport=(760, 520), select_first_model=True, settle_ms=80)
+    metrics = page.evaluate(
+        """() => {
+            const box = document.querySelector('.preview-buttons');
+            const btn = box.querySelector('.preview-btn');
+            btn.textContent = 'Custom Expression';
+            btn.style.maxWidth = '100px';
+            const boxRect = box.getBoundingClientRect();
+            const btnRect = btn.getBoundingClientRect();
+            return {
+                btnHeight: Math.round(btnRect.height),
+                boxClientH: box.clientHeight,
+                fitsTop: btnRect.top >= boxRect.top - 1,
+                fitsBottom: btnRect.bottom <= boxRect.bottom + 1,
+            };
+        }"""
+    )
+    assert 36 <= metrics["btnHeight"] <= 46, metrics
+    assert metrics["fitsTop"] is True, metrics
+    assert metrics["fitsBottom"] is True, metrics
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["vrm", "mmd"])
+def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key: str) -> None:
+    """Refreshing locale when the model list is empty must keep localized noModelsFound instead of reverting to pleaseSelectModel."""
+    spec = PAGE_SPECS[page_key]
+    i18n_section = "vrmEmotionManager" if page_key == "vrm" else "mmdEmotionManager"
+    empty_api = "/api/model/vrm/models" if page_key == "vrm" else "/api/model/mmd/models"
+    rendered_html = TEMPLATES.get_template(spec["template"]).render(static_asset_version="test")
+
+    def route_handler(route) -> None:
+        url = route.request.url
+        parsed = urlparse(url)
+        path = parsed.path
+        if path == spec["path"]:
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=rendered_html)
+            return
+        if path == empty_api:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True, "models": []}))
+            return
+        if path.startswith("/static/"):
+            file_path = ROOT / path.lstrip("/")
+            if file_path.is_file():
+                ctype, _ = mimetypes.guess_type(str(file_path))
+                route.fulfill(status=200, content_type=ctype or "application/octet-stream", body=file_path.read_bytes())
+                return
+            route.fulfill(status=404, body="not found")
+            return
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True}))
+
+    page.add_init_script(
+        """
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_emotion_manager', 'true');
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
+    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+
+    zh_locale = json.loads((ROOT / "static" / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    expected_zh_no_models = zh_locale[i18n_section]["noModelsFound"]
+    expected_no_models = en_locale[i18n_section]["noModelsFound"]
+    forbidden_select = en_locale[i18n_section]["pleaseSelectModel"]
+
+    page.wait_for_function(
+        "(expected) => document.querySelector('#model-singleselect .selected-text')?.textContent === expected",
+        arg=expected_zh_no_models,
+        timeout=10000,
+    )
+
+    page.evaluate(
+        """async () => {
+            if (window.i18next && typeof window.i18next.changeLanguage === 'function') {
+                await window.i18next.changeLanguage('en');
+            }
+            if (typeof window.updatePageTranslations === 'function') {
+                window.updatePageTranslations();
+            }
+            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'en' } }));
+        }"""
+    )
+    texts = page.evaluate(
+        """() => ({
+            selectOpt: document.querySelector('#model-select option')?.textContent || '',
+            singleselect: document.querySelector('#model-singleselect .selected-text')?.textContent || '',
+            emptyHint: document.querySelector('.emotion-empty-hint')?.textContent || '',
+        })"""
+    )
+    assert texts["selectOpt"] == expected_no_models, texts
+    assert texts["singleselect"] == expected_no_models, texts
+    assert texts["emptyHint"] == expected_no_models, texts
+    assert texts["singleselect"] != forbidden_select
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_dropdown_clamps_top_bound_when_scrolled_in_short_viewport(page: Page, page_key: str) -> None:
+    """When the page header scrolls above y=0 in a short viewport, dropdown placement must clamp topBound to 0 instead of opening off-screen above."""
+    _mount_emotion_page(page, page_key, theme="light", viewport=(760, 240), select_first_model=True, settle_ms=80)
+    # Allow document scrolling so the page header scrolls well above y=0 while the last card trigger sits near y=25px.
+    last_trigger = page.locator(".emotion-section").last.locator(".multiselect-header").last
+    scroll_info = page.evaluate(
+        """() => {
+            document.documentElement.style.overflow = 'auto';
+            document.body.style.overflow = 'auto';
+            document.body.style.height = 'auto';
+            const container = document.querySelector('.container');
+            container.style.overflow = 'visible';
+            container.style.height = 'auto';
+            const content = document.querySelector('.container-content');
+            content.style.overflow = 'visible';
+            content.style.paddingBottom = '260px';
+            const header = document.querySelector('.nk-page-header');
+            const sections = document.querySelectorAll('.emotion-section');
+            const lastMsList = sections[sections.length - 1].querySelectorAll('.custom-multiselect');
+            const trigger = lastMsList[lastMsList.length - 1].querySelector('.multiselect-header');
+            const scrollTarget = Math.max(0, window.scrollY + trigger.getBoundingClientRect().top - 25);
+            window.scrollTo(0, scrollTarget);
+            const hRect = header.getBoundingClientRect();
+            const tRect = trigger.getBoundingClientRect();
+            return {
+                headerBottom: Math.round(hRect.bottom),
+                triggerTop: Math.round(tRect.top),
+                triggerBottom: Math.round(tRect.bottom),
+            };
+        }"""
+    )
+    assert scroll_info["headerBottom"] < 0, scroll_info
+    assert 0 <= scroll_info["triggerTop"] <= 80, scroll_info
+    last_trigger.click()
+    placement = page.evaluate(
+        """() => {
+            const active = document.querySelector('.custom-multiselect.active');
+            const menu = active.querySelector('.multiselect-options');
+            const header = document.querySelector('.nk-page-header');
+            const menuRect = menu.getBoundingClientRect();
+            return {
+                headerBottom: Math.round(header.getBoundingClientRect().bottom),
+                isOpenDown: active.classList.contains('open-down'),
+                menuTop: Math.round(menuRect.top),
+                menuBottom: Math.round(menuRect.bottom),
+            };
+        }"""
+    )
+    assert placement["headerBottom"] < 0, placement
+    assert placement["isOpenDown"] is True, placement
+    assert placement["menuTop"] >= 0, placement
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_keyboard_space_on_checkbox_fires_feedback_once(page: Page, page_key: str) -> None:
+    """Pressing Space on a multiselect checkbox must trigger NekoUI flash/flashOff exactly once (no double fire from click + change)."""
+    spec = PAGE_SPECS[page_key]
+    _mount_emotion_page(page, page_key, theme="light", viewport=(1280, 820), select_first_model=True, settle_ms=80)
+    ms_sel = spec["first_multiselect_selector"]
+    page.locator(f"{ms_sel} .multiselect-header").click()
+    page.evaluate(
+        """() => {
+            window.__flashCalls = 0;
+            const origFlash = window.NekoUI.flash.bind(window.NekoUI);
+            const origFlashOff = window.NekoUI.flashOff.bind(window.NekoUI);
+            window.NekoUI.flash = (el) => { window.__flashCalls += 1; return origFlash(el); };
+            window.NekoUI.flashOff = (el) => { window.__flashCalls += 1; return origFlashOff(el); };
+        }"""
+    )
+    cb = page.locator(f"{ms_sel} .multiselect-item input[type='checkbox']").first
+    was_checked = cb.is_checked()
+    cb.focus()
+    page.keyboard.press("Space")
+    assert cb.is_checked() is (not was_checked)
+    assert page.evaluate("() => window.__flashCalls") == 1
+
+    # Clicking the row text (outside the checkbox) also toggles once and fires feedback once.
+    page.evaluate("() => { window.__flashCalls = 0; }")
+    page.locator(f"{ms_sel} .multiselect-item span").first.click()
+    assert cb.is_checked() is was_checked
+    assert page.evaluate("() => window.__flashCalls") == 1
+
 
 
 

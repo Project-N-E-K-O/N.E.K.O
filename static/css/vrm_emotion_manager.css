@@ -7,26 +7,51 @@
    不可配置绑定提示条（#unavailable-bindings）。
    ===================================================================== */
 
+.emotion-manager-page--vrm .emotion-grid {
+  gap: 8px 10px;
+}
+
 .emotion-manager-page--vrm .emotion-section {
   min-height: 120px;
 }
 
 .emotion-manager-page--vrm .preview-section {
-  margin-top: 9px;
-  padding: 11px 13px;
+  margin-top: 8px;
+  padding: 6px 11px 7px;
+  gap: 3px;
+  min-height: 88px;
+}
+
+.emotion-manager-page--vrm .preview-header {
+  padding-bottom: 3px;
 }
 
 .emotion-manager-page--vrm .preview-buttons {
-  max-height: 44px;
+  max-height: 60px;
+  padding: 12px 10px 4px;
+  margin: -9px -10px -6px;
 }
 
 @media (min-width: 960px) {
+  .emotion-manager-page--vrm .emotion-grid {
+    gap: 14px;
+  }
+
   .emotion-manager-page--vrm .preview-section {
     margin-top: 14px;
+    padding: 14px 16px;
+    gap: 5px;
+    min-height: 0;
+  }
+
+  .emotion-manager-page--vrm .preview-header {
+    padding-bottom: 5px;
   }
 
   .emotion-manager-page--vrm .preview-buttons {
     max-height: 120px;
+    padding: 12px 10px 6px;
+    margin: -7px -10px -6px;
   }
 }
 

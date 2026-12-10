@@ -866,9 +866,23 @@
 }
 
 @media (max-width: 720px) {
+  .emotion-tip-popover {
+    position: static;
+  }
+
+  .emotion-tip-popover[open] {
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
   .emotion-tip-bubble {
+    position: static;
+    top: auto;
     left: auto;
-    right: 0;
+    right: auto;
+    width: 100%;
+    max-width: 100%;
+    margin-top: 8px;
   }
 }
 
@@ -883,20 +897,7 @@
   }
 
   .emotion-toolbar__model {
-    position: relative;
     width: 100%;
-  }
-
-  .emotion-tip-popover {
-    position: static;
-  }
-
-  .emotion-tip-bubble {
-    top: calc(100% + 8px);
-    left: 0;
-    right: 0;
-    width: auto;
-    max-width: 100%;
   }
 
   .emotion-model-control {

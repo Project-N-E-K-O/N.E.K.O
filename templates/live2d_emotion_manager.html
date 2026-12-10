@@ -266,7 +266,7 @@
             const optionsHeight = Math.min(options.scrollHeight, maxHeight);
             const gap = 8;
             const pageHeader = document.querySelector('.nk-page-header');
-            const topBound = pageHeader ? pageHeader.getBoundingClientRect().bottom : 0;
+            const topBound = pageHeader ? Math.max(0, pageHeader.getBoundingClientRect().bottom) : 0;
             const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
             const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
             
@@ -672,24 +672,21 @@
                         item.appendChild(pawmark);
                         item.appendChild(span);
 
-                        checkbox.addEventListener('change', () => {
+                        const syncCheckboxFeedback = () => {
                             if (window.NekoUI) {
                                 if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
                                 else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                             }
                             updateMultiselectHeader(motionContainer.closest('.custom-multiselect'));
-                        });
+                        };
+
+                        checkbox.addEventListener('change', syncCheckboxFeedback);
 
                         item.addEventListener('click', (e) => {
-                            if (e.target.tagName !== 'INPUT') {
-                                checkbox.checked = !checkbox.checked;
-                            }
-                            if (window.NekoUI) {
-                                if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
-                                else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
-                            }
-                            updateMultiselectHeader(motionContainer.closest('.custom-multiselect'));
                             e.stopPropagation(); // 再次确保不冒泡
+                            if (e.target.tagName === 'INPUT') return;
+                            checkbox.checked = !checkbox.checked;
+                            syncCheckboxFeedback();
                         });
                         motionContainer.appendChild(item);
                     });
@@ -734,24 +731,21 @@
                         item.appendChild(pawmark);
                         item.appendChild(span);
 
-                        checkbox.addEventListener('change', () => {
+                        const syncCheckboxFeedback = () => {
                             if (window.NekoUI) {
                                 if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
                                 else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                             }
                             updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
-                        });
+                        };
+
+                        checkbox.addEventListener('change', syncCheckboxFeedback);
 
                         item.addEventListener('click', (e) => {
-                            if (e.target.tagName !== 'INPUT') {
-                                checkbox.checked = !checkbox.checked;
-                            }
-                            if (window.NekoUI) {
-                                if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
-                                else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
-                            }
-                            updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
                             e.stopPropagation(); // 再次确保不冒泡
+                            if (e.target.tagName === 'INPUT') return;
+                            checkbox.checked = !checkbox.checked;
+                            syncCheckboxFeedback();
                         });
                         expressionContainer.appendChild(item);
                     });

@@ -18,10 +18,12 @@
     const statusMessage = document.getElementById('status-message');
     const previewButtons = document.getElementById('preview-buttons');
     const previewSection = previewButtons ? previewButtons.closest('.preview-section') : null;
+    const emptyHint = document.querySelector('.emotion-empty-hint');
 
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised', 'fear'];
     let currentModelInfo = null;
+    let modelListState = 'loading';
     let availableMorphs = [];
     let currentSelectionId = 0;
     let _statusHideTimer = null;
@@ -49,7 +51,7 @@
         const optionsHeight = Math.min(options.scrollHeight, maxHeight);
         const gap = 8;
         const pageHeader = document.querySelector('.nk-page-header');
-        const topBound = pageHeader ? pageHeader.getBoundingClientRect().bottom : 0;
+        const topBound = pageHeader ? Math.max(0, pageHeader.getBoundingClientRect().bottom) : 0;
         const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
         const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
 
@@ -152,11 +154,22 @@
         return rawName;
     }
 
+    function getModelPlaceholderText() {
+        return modelListState === 'empty'
+            ? t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型')
+            : t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
+    }
+
     function refreshLocalizedLabels() {
-        if (!currentModelInfo && modelSelect.options.length > 0 && !modelSelect.value) {
-            const placeholder = t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
+        const placeholder = getModelPlaceholderText();
+        if (currentModelInfo) {
+            modelSingleselectText.textContent = currentModelInfo.name;
+        } else if (modelSelect.options.length > 0 && !modelSelect.value) {
             modelSelect.options[0].textContent = placeholder;
             modelSingleselectText.textContent = placeholder;
+        }
+        if (emptyHint) {
+            emptyHint.textContent = placeholder;
         }
         previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
             const raw = btn.dataset.morph;
@@ -216,6 +229,7 @@
             const data = await response.json();
 
             if (data.success && Array.isArray(data.models) && data.models.length > 0) {
+                modelListState = 'ready';
                 modelSelect.innerHTML = `<option value="">${t('mmdEmotionManager.pleaseSelectModel', '请选择模型')}</option>`;
                 modelSingleselectOptions.innerHTML = '';
 
@@ -246,12 +260,17 @@
                     modelSingleselectOptions.appendChild(item);
                 });
 
-                modelSingleselectText.textContent = t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
+                const placeholder = getModelPlaceholderText();
+                modelSingleselectText.textContent = placeholder;
+                if (emptyHint) emptyHint.textContent = placeholder;
             } else {
-                modelSelect.innerHTML = `<option value="">${t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型')}</option>`;
+                modelListState = 'empty';
+                const emptyText = getModelPlaceholderText();
+                modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                 modelSingleselectOptions.innerHTML = '';
-                modelSingleselectText.textContent = t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型');
-                showStatus(t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型'), 'warning');
+                modelSingleselectText.textContent = emptyText;
+                if (emptyHint) emptyHint.textContent = emptyText;
+                showStatus(emptyText, 'warning');
             }
         } catch (error) {
             console.error('加载模型列表失败:', error);
@@ -581,24 +600,21 @@
                     item.appendChild(pawmark);
                     item.appendChild(span);
 
-                    checkbox.addEventListener('change', () => {
+                    const syncCheckboxFeedback = () => {
                         if (window.NekoUI) {
                             if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
                             else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
-                    });
+                    };
+
+                    checkbox.addEventListener('change', syncCheckboxFeedback);
 
                     item.addEventListener('click', (e) => {
-                        if (e.target.tagName !== 'INPUT') {
-                            checkbox.checked = !checkbox.checked;
-                        }
-                        if (window.NekoUI) {
-                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
-                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
-                        }
-                        updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
                         e.stopPropagation();
+                        if (e.target.tagName === 'INPUT') return;
+                        checkbox.checked = !checkbox.checked;
+                        syncCheckboxFeedback();
                     });
                     morphContainer.appendChild(item);
                 });

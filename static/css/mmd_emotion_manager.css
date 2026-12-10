@@ -21,11 +21,10 @@
   grid-column: span 2;
   padding: 8px 11px;
   min-height: 112px;
-  max-height: 112px;
 }
 
 .emotion-manager-page--mmd .preview-buttons {
-  max-height: 82px;
+  max-height: 76px;
   padding: 12px 10px 4px;
   margin: -9px -10px -6px;
 }
@@ -39,10 +38,6 @@
     min-height: 120px;
   }
 
-  .emotion-manager-page--mmd .preview-section {
-    max-height: 146px;
-  }
-
   .emotion-manager-page--mmd .preview-buttons {
     max-height: 98px;
   }
@@ -51,7 +46,6 @@
 @media (max-width: 640px) {
   .emotion-manager-page--mmd .preview-section {
     grid-column: auto;
-    max-height: none;
   }
 
   .emotion-manager-page--mmd .preview-buttons {
