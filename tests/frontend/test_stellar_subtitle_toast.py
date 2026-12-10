@@ -451,9 +451,11 @@ def test_subtitle_window_nts_override_and_core_interactions(page: Page):
         """() => {
             const display = document.getElementById('subtitle-display');
             const textEl = document.getElementById('subtitle-text');
+            const cs = getComputedStyle(display);
             return {
-                bg: getComputedStyle(display).backgroundColor,
-                border: getComputedStyle(display).borderTopColor,
+                bgColor: cs.backgroundColor,
+                bgImage: cs.backgroundImage,
+                border: cs.borderTopColor,
                 color: getComputedStyle(textEl).color,
             };
         }"""
@@ -463,9 +465,23 @@ def test_subtitle_window_nts_override_and_core_interactions(page: Page):
         "0.784" in overridden["border"] and "0.862" in overridden["border"]
     )
     assert overridden["color"] == "rgb(250, 240, 255)"
-    assert ("120" in overridden["bg"] and "160" in overridden["bg"]) or (
-        "0.470" in overridden["bg"] and "0.627" in overridden["bg"]
+    # Single-layer opacity: background-color stays transparent while background-image carries the themed gradient.
+    assert overridden["bgColor"] == "rgba(0, 0, 0, 0)", overridden
+    assert ("120" in overridden["bgImage"] and "160" in overridden["bgImage"]) or (
+        "0.470" in overridden["bgImage"] and "0.627" in overridden["bgImage"]
+    ), overridden
+
+    # Hidden class must outrank :root body #subtitle-display (1,1,1) so visible:false hides the panel.
+    hidden_display = page.evaluate(
+        """() => {
+            const display = document.getElementById('subtitle-display');
+            display.classList.add('hidden');
+            const d = getComputedStyle(display).display;
+            display.classList.remove('hidden');
+            return d;
+        }"""
     )
+    assert hidden_display == "none"
 
     # Lock toggle & settings button interactions
     page.evaluate("() => { document.getElementById('subtitle-display').dataset.subtitlePanelState = 'controls'; }")
@@ -529,6 +545,7 @@ def test_web_embedded_subtitle_beats_legacy_dark_mode_css(page: Page):
             const textEl = document.getElementById('subtitle-text');
             return {
                 displayBg: getComputedStyle(display).backgroundColor,
+                displayBgImage: getComputedStyle(display).backgroundImage,
                 textColor: getComputedStyle(textEl).color,
                 hasVoice: textEl.classList.contains('nk-voice'),
                 panelHasSkyGlass: panel.classList.contains('nk-glass--sky'),
@@ -538,7 +555,8 @@ def test_web_embedded_subtitle_beats_legacy_dark_mode_css(page: Page):
         }"""
     )
     # Must NOT fall back to legacy dark-mode.css #181a1d (rgb(24, 26, 29)) or #f2f4f8
-    assert result["displayBg"] != "rgb(24, 26, 29)"
+    assert result["displayBg"] == "rgba(0, 0, 0, 0)"
+    assert "linear-gradient" in result["displayBgImage"]
     assert result["textColor"] == "rgb(238, 234, 250)"  # Xinghui --nk-ink
     assert result["hasVoice"] is True
     assert result["panelHasSkyGlass"] is True

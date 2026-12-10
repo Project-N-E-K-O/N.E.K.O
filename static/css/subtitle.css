@@ -54,7 +54,9 @@ body.subtitle-settings-window-host {
     --subtitle-panel-padding-left: clamp(12px, calc(var(--subtitle-panel-width, 600px) * 0.04), 24px);
     padding: var(--subtitle-panel-padding-block) var(--subtitle-panel-padding-right) var(--subtitle-panel-padding-block) var(--subtitle-panel-padding-left);
     /* width, height, font-size are controlled by the shared subtitle bounds. */
-    background-color: color-mix(in srgb, var(--subtitle-panel-surface-top) calc(var(--subtitle-panel-alpha) * 100%), transparent);
+    /* 透明底 + 单层渐变承载 --subtitle-panel-alpha，避免双层叠色放大实际不透明度；
+       同时以 (1,1,1) 覆盖旧 dark-mode.css 的 background-color。 */
+    background-color: transparent;
     background-image: linear-gradient(
         180deg,
         color-mix(in srgb, var(--subtitle-panel-surface-top) calc(var(--subtitle-panel-alpha) * 100%), transparent) 0%,
@@ -300,7 +302,7 @@ body.subtitle-window-host.subtitle-linux-host #subtitle-display {
     opacity: 0.88;
 }
 
-#subtitle-display.hidden {
+:root body #subtitle-display.hidden {
     display: none;
 }
 
