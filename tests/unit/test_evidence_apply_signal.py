@@ -1096,6 +1096,14 @@ async def test_vote_prices_on_capped_and_uncapped_reflections(tmp_path, prior_sc
 @pytest.mark.parametrize('prior_score,prior_count,local_actions,peer_actions,expected', [
     (3, 2, ('support', 'ignore'), ('support',), 2.8),
     (8, 2, ('support', 'ignore'), ('support',), 2.8),
+    (2.8, 2, ('support',), ('legacy_support',), 3),
+    (2.8, 2, ('support', 'ignore'), ('legacy_support',), 2.8),
+    (2.8, 2, ('support',), ('legacy_support', 'legacy_ignore'), 2.8),
+    (2.8, 2, ('support', 'ignore'), ('legacy_support', 'legacy_ignore'), 2.6),
+    (2.8, 2, ('ignore', 'support'), ('legacy_support',), 3),
+    (2.8, 2, ('ignore',), ('legacy_support',), 2.8),
+    (2.8, 2, (), ('legacy_support',), 3.8),
+    (3, 2, ('support',), ('legacy_support',), 3),
     (8, 2, ('ignore', 'support'), ('legacy_support',), 9),
     (8, 2, ('support', 'ignore'), ('legacy_support',), 8.8),
     (2.5, 2, ('support',), ('ignore',), 2.8),
@@ -1124,9 +1132,15 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
     for device, actions in [('Local', local_actions), ('Peer', peer_actions)]:
         facts = [{'id': device + action, 'entity': 'master', 'text': action, 'source': 'user_observation',
                   'source_message_ids': ['shared-turn' if action == 'overlap' else device + '-turn'], 'signal_processed': True}
-                 for action in actions if action != 'ignore']
+                 for action in actions if action not in ('ignore', 'legacy_ignore')]
         (tmp_path / device / 'facts.json').write_text(json.dumps(facts))
         for action in actions:
+            if action == 'legacy_ignore':
+                # The old writer debited the stored 3.8 directly, without switching to the capped scale.
+                [row] = await engine.aload_reflections(device)
+                row['reinforcement'] += IGNORED_REINFORCEMENT_DELTA
+                await engine.asave_reflections(device, [row])
+                continue
             if action == 'ignore':
                 delta, source = {'reinforcement': IGNORED_REINFORCEMENT_DELTA}, EVIDENCE_SOURCE_USER_IGNORE
             else:
@@ -1148,6 +1162,12 @@ async def test_capped_vote_keeps_earned_points_without_using_later_debits(
         local = export_document(native, 101)
         repriced = {}
         merged = merge_documents(base, reconcile_fact_votes(local, native, base, remote, repriced=repriced), remote, 102)
+        if prior_score <= 3 and 'legacy_support' in peer_actions and local_actions:
+            wire = merge_documents(base, local, remote, 102)
+            assert _find_by_id(wire['entries'], 'r')['metadata']['reinforcement'] == pytest.approx(expected)
+            # A debit on the peer does not reopen headroom for a vote which had already crossed the cap.
+            expected_price = 3 - prior_score if mine == 'Peer' and local_actions == ('ignore',) else 0
+            assert all(amount == pytest.approx(expected_price) for amount in repriced.values())
         saved = import_document(merged, native, merged=True, published=remote, base_document=start)
         acknowledge_fact_votes(saved, remote, repriced, base_document=start)
         directory = tmp_path / (mine + '-received')

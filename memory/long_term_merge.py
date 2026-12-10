@@ -284,6 +284,31 @@ def _shared_seed_adjustment(key, base, versions):
     return min(increases), {'ids': seed['ids'], 'points': final_seed}
 
 
+def crossing_fact_vote_settlement(base_local, local, base_remote, remote):
+    """Settle a legacy writer crossing the cap against a concurrent change on the capped scale."""
+    from config import EVIDENCE_REINFORCEMENT_CAP as cap, USER_FACT_REINFORCE_DELTA
+    from memory.evidence import fact_combo_bonus
+
+    scores = [row.get('reinforcement', 0) for row in (base_local, local, base_remote, remote)]
+    start, mine, published, theirs = scores
+    if start != published or start > cap or (mine > cap) == (theirs > cap):
+        return None
+    count = base_local.get('userFactReinforceCount', 0)
+    if count != base_remote.get('userFactReinforceCount', 0):
+        return None
+    expected = []
+    for row, score in ((local, mine), (remote, theirs)):
+        added = row.get('userFactReinforceCount', 0) - count
+        if added < 0 or (not added and (score == start or score > cap)):
+            return None
+        before_debits = start + added * USER_FACT_REINFORCE_DELTA + fact_combo_bonus(count, added)
+        expected.append(before_debits if score > cap else min(cap, before_debits))
+
+    # Only points still missing from each writer's own no-debit result survive as a debit.
+    score = cap + min(0, mine - expected[0]) + min(0, theirs - expected[1])
+    return score, max(0, cap - expected[1])
+
+
 def _merge_entry(base_local, local, base_remote, remote, shared_seed=0):
     """Both sides hold the entry and at least one field differs on each."""
     has_base = base_local is not None or base_remote is not None
@@ -294,6 +319,10 @@ def _merge_entry(base_local, local, base_remote, remote, shared_seed=0):
     def resolve(name, local_wins):
         ours, yours = mine.get(name, _ABSENT), theirs.get(name, _ABSENT)
         before_ours, before_yours = old_local.get(name, _ABSENT), old_remote.get(name, _ABSENT)
+        if name == 'reinforcement' and base_local and base_remote:
+            crossing = crossing_fact_vote_settlement(old_local, mine, old_remote, theirs)
+            if crossing is not None:
+                return crossing[0]
         if has_base and ours == before_ours:
             return yours
         if has_base and yours == before_yours:

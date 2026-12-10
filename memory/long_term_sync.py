@@ -16,7 +16,7 @@ from memory._reflection.schema import incomplete_synthesis_topics, matches_synth
 from memory import cold_store
 from memory.evidence import count_fact_sources, reinforcement_change, vote_message_ids
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
-from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
+from memory.long_term_merge import COLD_MAX, coldened, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
@@ -869,6 +869,9 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                     peer_score = min(EVIDENCE_REINFORCEMENT_CAP, peer_meta.get(field, 0))
                     room = (math.inf if min(previous, current_score) > EVIDENCE_REINFORCEMENT_CAP
                             else max(0, EVIDENCE_REINFORCEMENT_CAP - peer_score - other_delta))
+                    crossing = None if removed else crossing_fact_vote_settlement(old, meta, prior_target, peer_meta)
+                    if crossing is not None:
+                        room = crossing[1]
                     count = peer_meta.get('userFactReinforceCount', 0)
                     has_debit = other_delta < 0 or reinforcement_change(prior_target.get(field, 0), peer_meta.get(field, 0)) < 0
                     total = 0
@@ -884,7 +887,8 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None):
                         if repriced is not None:
                             repriced[key, fid] = amount
                     delta = total - prior_points
-                    if delta:
+                    # The merge settles a crossing from both original end scores, including any later debits.
+                    if delta and crossing is None:
                         meta[field] = meta.get(field, 0) + delta
             if not removed:
                 continue
