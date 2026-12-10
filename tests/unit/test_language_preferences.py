@@ -129,7 +129,7 @@ def run_connector(monkeypatch):
             cross_server.run_sync_connector(
                 queue,
                 "Mimi",
-                config={"monitor": False, "bullet": False},
+                config={"bullet": False},
                 user_language_provider=explicit_provider,
                 render_language_provider=render_provider,
             )

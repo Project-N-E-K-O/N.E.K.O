@@ -293,7 +293,7 @@ def test_card_save_choice_is_local_authorized_and_rejects_extra_fields(local_cli
     assert runtime.save_character_sync_choice.await_count == 1
 
 
-@pytest.mark.parametrize("origin", ["https://untrusted.invalid", "https://sync.nekotech.cn.untrusted.invalid", "http://sync.nekotech.cn"])
+@pytest.mark.parametrize("origin", ["https://untrusted.invalid", "https://sync.project-neko.cn.untrusted.invalid", "http://sync.project-neko.cn"])
 def test_browser_cannot_choose_the_oauth_destination(local_client, origin):
     """A supplied origin never reaches the runtime; recovery always uses its built-in service."""
     from unittest.mock import AsyncMock

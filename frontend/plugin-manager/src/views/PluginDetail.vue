@@ -21,7 +21,9 @@
         <div class="card-header" data-yui-guide-id="plugin-detail-header">
           <div class="header-left" data-yui-guide-id="plugin-detail-title">
             <el-button :icon="ArrowLeft" data-yui-guide-id="plugin-detail-back" @click="goBack">{{ $t('common.back') }}</el-button>
-            <h2 :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</h2>
+            <div class="header-title">
+              <h2 class="nk-capbox" :title="pluginDisplayText.name">{{ pluginDisplayText.name }}</h2>
+            </div>
           </div>
           <div class="header-status">
             <div v-if="surfacesLoading" class="surfaces-loading" role="status" data-testid="surfaces-loading">
@@ -46,9 +48,9 @@
         >{{ $t('plugins.ui.exitFocus') }}</el-button>
       </div>
 
-      <div v-if="!surfacesLoading && surfaceLoadError" role="alert" data-testid="surfaces-error">
-        {{ surfaceLoadError }}
-        <el-button data-testid="surfaces-retry" @click="retrySurfaces">{{ $t('market.retry') }}</el-button>
+      <div v-if="!surfacesLoading && surfaceLoadError" class="surfaces-error nk-accent-card nk-accent-card--warn" role="alert" data-testid="surfaces-error">
+        <span>{{ surfaceLoadError }}</span>
+        <el-button size="small" data-testid="surfaces-retry" @click="retrySurfaces">{{ $t('market.retry') }}</el-button>
       </div>
       <!-- 专注入口挂在主 tab 行右端：它只作用于面板，和 tab 放一起比挤进页头操作区更贴切 -->
       <button
@@ -61,7 +63,7 @@
         @click="focusRequested = true"
       >
         <el-icon aria-hidden="true"><FullScreen /></el-icon>
-        <span>{{ $t('plugins.ui.focus') }}</span>
+        <span class="nk-capbox">{{ $t('plugins.ui.focus') }}</span>
       </button>
       <el-tabs :model-value="activeTab" @update:model-value="selectTab" data-yui-guide-id="plugin-detail-tabs">
         <el-tab-pane v-if="displayedPanelSurfaces.length > 0" :label="$t('plugins.ui.panel')" name="panel">
@@ -167,8 +169,8 @@
         <el-tab-pane :label="$t('plugins.basicInfo')" name="info">
           <div class="info-section" data-yui-guide-id="plugin-detail-info">
             <el-descriptions :column="2" border>
-              <el-descriptions-item :label="$t('plugins.id')">{{ plugin.id }}</el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.version')">{{ plugin.version }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('plugins.id')"><span class="nk-mono">{{ plugin.id }}</span></el-descriptions-item>
+              <el-descriptions-item :label="$t('plugins.version')"><span class="nk-mono">{{ plugin.version }}</span></el-descriptions-item>
               <el-descriptions-item :label="$t('market.filterLabels.author')" :span="2">
                 {{ authorDisplay || $t('common.noData') }}
               </el-descriptions-item>
@@ -178,7 +180,7 @@
                   {{ $t(pluginTypeText) }}
                 </el-tag>
               </el-descriptions-item>
-              <el-descriptions-item :label="$t('plugins.sdkVersion')">{{ plugin.sdk_version || $t('common.nA') }}</el-descriptions-item>
+              <el-descriptions-item :label="$t('plugins.sdkVersion')"><span class="nk-mono">{{ plugin.sdk_version || $t('common.nA') }}</span></el-descriptions-item>
               <el-descriptions-item :label="$t('plugins.autoStart')">
                 <PluginAutoStartSwitch :plugin-id="pluginId" />
               </el-descriptions-item>
@@ -696,7 +698,8 @@ watch(
 
 <style scoped>
 .plugin-detail {
-  padding: 0;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 
 /* Element Plus transitions every card property, including flex-grow. The
@@ -792,21 +795,25 @@ watch(
    rail to this configuration view; keep its link labels accessible. */
 @media (max-width: 760px) {
   :global(.app-shell:has(.config-layout-active) > .app-sidebar) {
-    width: 56px;
+    width: var(--sidebar-collapsed-width);
   }
-  :global(.app-shell:has(.config-layout-active) .sidebar) {
-    padding: 10px 4px;
+  :global(.app-shell:has(.config-layout-active) .sidebar-edge-toggle) {
+    display: none;
   }
-  :global(.app-shell:has(.config-layout-active) .sidebar-brand) {
-    padding: 8px 10px 16px;
+  :global(.app-shell:has(.config-layout-active) .sidebar-nav) {
+    padding: 22px 10px 12px;
   }
-  :global(.app-shell:has(.config-layout-active) .nav-item) {
-    padding: 10px 14px;
+  :global(.app-shell:has(.config-layout-active) .sidebar-foot) {
+    margin-inline: 10px;
+  }
+  :global(.app-shell:has(.config-layout-active) :is(.nav-item, .nav-dev)) {
+    justify-content: center;
+    padding-inline: 0;
     gap: 0;
+    --nk-starcorner-size: 7px;
   }
   :global(.app-shell:has(.config-layout-active) .nav-item__label),
-  :global(.app-shell:has(.config-layout-active) .sidebar-brand__text),
-  :global(.app-shell:has(.config-layout-active) .nav-group-label) {
+  :global(.app-shell:has(.config-layout-active) .nav-dev__label) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -821,6 +828,10 @@ watch(
    藏侧边栏、去外壳内边距；这里藏卡片页头、主 tab 和卡片内边距，只留一个浮动胶囊
    用于退出，平时半透明，悬停或键盘聚焦时才完全显示，尽量不挡游戏。Esc 也能退出。
    全部是样式切换，iframe 不重新挂载，游戏状态不丢。 */
+.plugin-detail.plugin-detail--focus {
+  padding: 0;
+}
+
 .plugin-detail--focus > :deep(.el-card > .el-card__header) {
   display: none;
 }
@@ -854,6 +865,34 @@ watch(
   padding-right: 88px;
 }
 
+.surfaces-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  margin-bottom: var(--nk-s-3);
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+}
+
+.surfaces-error > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.surfaces-error > span::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
 .focus-toggle {
   position: absolute;
   top: calc(var(--el-card-padding) + 6px);
@@ -864,27 +903,36 @@ watch(
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-chip);
-  background: transparent;
-  color: var(--el-text-color-secondary);
-  font: inherit;
-  font-size: 13px;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-sm) / 1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
   cursor: pointer;
   transition:
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    border-color var(--motion-duration-normal) var(--motion-ease-standard);
+    color var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) var(--nk-ease),
+    border-color var(--nk-t-base) var(--nk-ease),
+    filter var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .focus-toggle:hover {
-  color: var(--el-color-primary);
-  background: var(--surface-inset);
-  border-color: var(--surface-border);
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-secondary-hover-bg);
+  border-color: var(--nk-edge);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+.focus-toggle:active {
+  transform: scale(var(--nk-press));
 }
 
 .focus-toggle:focus-visible {
-  outline: 2px solid var(--el-color-primary);
+  outline: 2px solid var(--nk-primary-ink);
   outline-offset: 2px;
 }
 
@@ -894,21 +942,20 @@ watch(
 
 .focus-bar {
   position: absolute;
-  top: 8px;
+  top: var(--nk-s-2);
   left: 50%;
   transform: translateX(-50%);
-  z-index: 902;
+  z-index: var(--nk-z-sheet);
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 12px 6px 16px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-card) 94%, transparent);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
-  backdrop-filter: blur(12px);
+  gap: var(--nk-s-3);
+  padding: 6px var(--nk-s-3) 6px var(--nk-s-4);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-2);
   opacity: 0.35;
-  transition: opacity var(--motion-duration-normal) var(--motion-ease-standard);
+  transition: opacity var(--nk-t-base) var(--nk-ease);
 }
 
 .focus-bar:hover,
@@ -921,9 +968,9 @@ watch(
 }
 
 .focus-bar__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  color: var(--nk-ink);
   max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -986,12 +1033,12 @@ watch(
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  gap: 12px;
-  color: var(--el-text-color-secondary);
+  gap: var(--nk-s-3);
+  color: var(--nk-ink-2);
 }
 
 .loading-container .el-icon {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
 }
 
 /* /surfaces 加载提示放在标题和操作按钮之间的空隙里。占位盒的基准宽度为 0、可收缩到 0，
@@ -1008,11 +1055,15 @@ watch(
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 12px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  margin: 0 var(--nk-s-3);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
   line-height: 20px;
-  animation: surfaces-loading-in var(--motion-duration-normal) var(--motion-ease-standard) 300ms both;
+  animation: surfaces-loading-in var(--nk-t-base) var(--nk-ease) 300ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surfaces-loading { animation: none; }
 }
 
 .surfaces-loading .el-icon {
@@ -1037,16 +1088,23 @@ watch(
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  row-gap: 12px;
+  row-gap: var(--nk-s-3);
 }
 
 .header-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--nk-s-3);
   flex: 1000 1 0;
   min-width: 220px;
   max-width: max-content;
+}
+
+.header-title {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  min-width: 0;
 }
 
 /* 不随标题伸缩；窄屏下最多占满一行，按钮组在这个宽度内自行换行，不伸出卡片。 */
@@ -1054,6 +1112,17 @@ watch(
   flex: none;
   max-width: 100%;
   margin-left: auto;
+}
+
+.header-actions :deep(.el-button) {
+  max-width: 100%;
+}
+
+.header-actions :deep(.el-button > span) {
+  min-width: 0;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
 }
 
 .is-disabled {
@@ -1064,22 +1133,25 @@ watch(
 .header-left h2 {
   margin: 0;
   min-width: 0;
-  font-size: 20px;
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
+  overflow-y: visible;
   text-overflow: ellipsis;
 }
 
 .info-section {
-  padding: 20px 0;
+  padding: var(--nk-s-5) 0;
 }
 
 .surface-section {
-  padding: 16px 0;
+  padding: var(--nk-s-4) 0;
 }
 
 .surface-warning {
-  margin-bottom: 14px;
+  margin-bottom: var(--nk-s-3);
 }
 
 .surface-warning__list {
@@ -1092,8 +1164,20 @@ watch(
 }
 
 .surface-warning__list code {
-  margin-right: 8px;
-  color: var(--el-color-warning);
+  margin-right: var(--nk-s-2);
+  color: var(--nk-warn);
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+@media (max-width: 640px) {
+  .plugin-detail:not(.plugin-detail--focus) {
+    padding: var(--content-padding-compact);
+  }
+
+  .plugin-detail:not(.plugin-detail--focus) > :deep(.el-card) {
+    --el-card-padding: var(--nk-s-4);
+  }
 }
 
 </style>

@@ -1,59 +1,118 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, inject, nextTick, provide, reactive, ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { ElMessage } from 'element-plus'
 import PluginList from './PluginList.vue'
+import InstalledHeadActions from '@/components/plugin/console/InstalledHeadActions.vue'
+import { installedView, resetInstalledView } from '@/components/plugin/console/installedView'
 import { usePluginStore } from '@/stores/plugin'
-import { getPluginStatus, getPluginSummaries, refreshPluginsRegistry } from '@/api/plugins'
-import { usePluginWorkbench } from '@/composables/usePluginWorkbench'
+import { deletePlugin, getPluginStatus, getPluginSummaries, refreshPluginsRegistry } from '@/api/plugins'
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: ref('en-US') }) }))
+/**
+ * The Installed tab as it is used: its head buttons (InstalledHeadActions) and the page
+ * (PluginList) side by side, with the real plugin store and search.
+ */
+
+const push = vi.fn()
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, values?: unknown) => (values && typeof values === 'object' ? `${key} ${JSON.stringify(values)}` : key), locale: ref('en-US'), te: () => false }) }))
 vi.mock('@/i18n', () => ({ getLocale: () => 'en-US', i18n: { global: { t: (key: string) => key } } }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/plugins', query: {} }), useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/plugins', query: {} }),
+  useRouter: () => ({ replace: vi.fn(), push, resolve: (to: unknown) => ({ href: typeof to === 'string' ? to : JSON.stringify(to) }) }),
+}))
 vi.mock('@/api/plugins', () => ({ getPlugin: vi.fn(), getPlugins: vi.fn(), getPluginSummaries: vi.fn(), getPluginStatus: vi.fn(), refreshPluginsRegistry: vi.fn(), startPlugin: vi.fn(), stopPlugin: vi.fn(), reloadPlugin: vi.fn(), reloadAllPlugins: vi.fn(), setPluginAutoStart: vi.fn(), deletePlugin: vi.fn() }))
-vi.mock('@/api/market', () => ({ getMarketUrl: async () => '' }))
-vi.mock('@/stores/metrics', () => ({ useMetricsStore: () => ({ fetchAllMetrics: vi.fn() }) }))
-vi.mock('@/stores/marketVersions', () => ({ useMarketVersionsStore: () => ({ ensureFresh: async () => {} }) }))
-vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => ({ checking: false, candidates: [], openFromButton: vi.fn() }) }))
-vi.mock('@/composables/useMarketAuth', () => ({ useMarketAuth: () => ({ marketAuth: ref({ authenticated: false, auth_state: 'anonymous' }), marketAuthDisplayName: ref(''), loadMarketAuthStatus: async () => {} }) }))
-vi.mock('@/composables/usePluginListContextActions', () => ({ usePluginListContextActions: () => ({ buildActions: vi.fn(), executeAction: vi.fn(), shouldUseHoldConfirm: vi.fn() }) }))
-vi.mock('@/components/plugin/PluginGridSection.vue', () => ({ default: defineComponent({ props: ['items'], setup: props => () => h('div', { 'data-testid': 'visible-plugins' }, props.items.map((item: { name: string }) => item.name).join(',')) }) }))
+const updates = reactive({ checking: false, busy: false, candidates: [] as Array<{ pluginId: string }>, openFromButton: vi.fn() })
+vi.mock('@/stores/pluginUpdates', () => ({ usePluginUpdatesStore: () => updates }))
+vi.mock('@/composables/usePluginStartGate', () => ({ usePluginStartGate: () => ({ startWithReview: vi.fn(async () => true) }) }))
 vi.mock('@/components/plugin/PluginImportDialog.vue', () => ({ default: defineComponent({
-  emits: ['installed'],
-  setup: (_, { emit }) => () => h('button', { 'data-testid': 'installation-completed', onClick: () => emit('installed') }),
+  props: ['visible'],
+  emits: ['installed', 'busy-change', 'update:visible'],
+  setup: (props, { emit }) => () => h('div', { 'data-testid': 'import-dialog', 'data-visible': String(Boolean(props.visible)) }, [
+    h('button', { 'data-testid': 'installation-completed', onClick: () => emit('installed') }),
+    h('button', { 'data-testid': 'import-busy-start', onClick: () => emit('busy-change', true) }),
+    h('button', { 'data-testid': 'import-busy-end', onClick: () => emit('busy-change', false) }),
+  ]),
 }) }))
-vi.mock('@/components/plugin/PluginContextMenu.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/plugin/PluginDangerConfirmDialog.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchFilterBar.vue', () => ({ default: defineComponent({ props: ['filterText'], emits: ['update:filterText'], setup: (props, { emit }) => () => h('input', { 'data-testid': 'filter', value: props.filterText, onInput: (event: Event) => emit('update:filterText', (event.target as HTMLInputElement).value) }) }) }))
-vi.mock('@/components/common/WorkbenchGroupFilter.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchLayoutSwitcher.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/plugin/PluginDangerConfirmDialog.vue', () => ({ default: defineComponent({
+  props: ['visible'],
+  emits: ['confirm', 'close'],
+  setup: (props, { emit }) => () => h('div', { 'data-testid': 'danger-dialog', 'data-visible': String(Boolean(props.visible)) }, [
+    h('button', { 'data-testid': 'danger-confirm', onClick: () => emit('confirm') }),
+  ]),
+}) }))
+const openExternalUrl = vi.fn()
+vi.mock('@/utils/openExternal', async (original) => ({ ...await original<typeof import('@/utils/openExternal')>(), openExternalUrl: (url: string) => openExternalUrl(url) }))
+vi.mock('@/components/console/ConsoleEmpty.vue', () => ({ default: defineComponent({
+  props: ['text', 'hint'],
+  setup: (props, { slots, attrs }) => () => h('div', attrs, [props.text, slots.default?.()]),
+}) }))
 
 let cleanup = () => {}
-const demo = { id: 'demo', name: 'Demo', version: '1.0.0', type: 'plugin', status: 'running' }
+const demo = { id: 'demo', name: 'Demo', version: '1.0.0', type: 'plugin', status: 'running', short_description: 'Does a demo' }
+const broken = { id: 'broken', name: 'Broken', version: '1.0.0', type: 'plugin', status: 'crashed' }
+const helper = { id: 'helper', name: 'Helper', version: '1.0.0', type: 'adapter', status: 'stopped' }
 async function flush() { for (let i = 0; i < 40; i++) { await Promise.resolve(); await nextTick() } }
+
+const DROPDOWN = Symbol('dropdown')
+function stubs(app: ReturnType<typeof createApp>) {
+  const pass = defineComponent({ inheritAttrs: false, setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.prefix?.(), slots.default?.()]) })
+  for (const name of ['ElIcon', 'ElTag', 'ElDropdownMenu', 'ElDrawer']) app.component(name, pass)
+  app.component('ElDropdown', defineComponent({
+    emits: ['command', 'visible-change'],
+    setup: (_, { slots, attrs, emit, expose }) => {
+      provide(DROPDOWN, (cmd: unknown) => emit('command', cmd))
+      expose({ handleOpen: () => emit('visible-change', true), handleClose: () => emit('visible-change', false) })
+      return () => h('div', attrs, [slots.default?.(), slots.dropdown?.()])
+    },
+  }))
+  app.component('ElDropdownItem', defineComponent({
+    props: { command: String, disabled: Boolean, divided: Boolean },
+    setup: (props, { slots, attrs }) => {
+      const dispatch = inject<(cmd: unknown) => void>(DROPDOWN)
+      return () => h('button', { ...attrs, 'data-command': props.command, disabled: props.disabled, onClick: () => { if (!props.disabled) dispatch?.(props.command) } }, slots.default?.())
+    },
+  }))
+  app.component('ElButton', defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, slots.default?.()) }))
+  app.component('ElSwitch', defineComponent({
+    props: { modelValue: Boolean, loading: Boolean, disabled: Boolean },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit }) => () => h('button', { ...attrs, role: 'switch', 'aria-checked': String(props.modelValue), disabled: props.disabled, onClick: () => emit('update:modelValue', !props.modelValue) }),
+  }))
+  app.component('ElInput', defineComponent({
+    props: { modelValue: String },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit }) => () => h('input', { ...attrs, value: props.modelValue, onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value) }),
+  }))
+  app.component('ElSelect', defineComponent({
+    props: { modelValue: String },
+    emits: ['update:modelValue'],
+    setup: (props, { attrs, emit, slots }) => () => h('select', { ...attrs, value: props.modelValue, onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value) }, slots.default?.()),
+  }))
+  app.component('ElOption', defineComponent({ props: { value: String, label: String }, setup: props => () => h('option', { value: props.value }, props.label) }))
+  app.component('RouterLink', defineComponent({ props: ['to'], setup: (props, { slots, attrs }) => () => h('a', { ...attrs, href: typeof props.to === 'string' ? props.to : JSON.stringify(props.to) }, slots.default?.()) }))
+}
+
 async function mount() {
   const root = document.createElement('div')
   document.body.append(root)
-  const app = createApp(PluginList)
+  const app = createApp({ render: () => h('div', [h('header', [h(InstalledHeadActions)]), h(PluginList)]) })
   app.use(createPinia())
-  app.config.globalProperties.$t = (key: string) => key
-  app.directive('loading', () => {})
-  const pass = defineComponent({ setup: (_, { slots, attrs }) => () => h('div', attrs, [slots.header?.(), slots.default?.()]) })
-  for (const name of ['ElCard', 'ElIcon', 'ElTag']) app.component(name, pass)
-  app.component('ElButton', defineComponent({ setup: (_, { slots, attrs }) => () => h('button', attrs, slots.default?.()) }))
-  app.component('ElEmpty', defineComponent({ props: ['description'], setup: (props, { slots }) => () => h('div', [props.description, slots.default?.()]) }))
-  app.component('ElAlert', defineComponent({ props: ['description'], setup: props => () => h('div', { role: 'alert' }, props.description) }))
+  stubs(app)
   app.mount(root)
   cleanup = () => { app.unmount(); root.remove() }
   await flush()
   return { root, store: usePluginStore() }
 }
+
+const menuItem = (root: HTMLElement, id: string) => root.querySelector(`[data-testid="installed-head-actions"] [data-command="${id}"]`) as HTMLButtonElement
+const cards = (root: HTMLElement) => [...root.querySelectorAll('[data-plugin-id]')].map((card) => card.getAttribute('data-plugin-id'))
+
 beforeEach(() => {
   vi.clearAllMocks()
   setActivePinia(createPinia())
-  const workbench = usePluginWorkbench(ref([]), { scope: 'plugin-workbench' })
-  workbench.filterText.value = ''; workbench.selectedTypes.value = ['plugin', 'adapter']
+  resetInstalledView()
+  updates.candidates = []
   vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
   vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' } } } as never)
   vi.mocked(refreshPluginsRegistry).mockResolvedValue({ success: true, failed: [] } as never)
@@ -62,16 +121,13 @@ beforeEach(() => {
 })
 afterEach(async () => {
   cleanup(); cleanup = () => {}; vi.restoreAllMocks()
-  // A refresh with a failed part raises an ElMessage toast on document.body, outside
-  // the app, with a 3s auto-close timer. Close it while happy-dom is still up and wait
-  // until it is removed (which clears the timer); otherwise the timer can run the leave
-  // transition after teardown and fail the run with an unhandled
-  // `requestAnimationFrame is not defined`.
+  // A refresh with a failed part raises an ElMessage toast on document.body, outside the app, with
+  // a 3s auto-close timer: close it while happy-dom is still up (see the old list's test).
   ElMessage.closeAll()
   await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
 })
 
-describe('plugin list states through its real store and filter', () => {
+describe('the Installed tab through its real store and search', () => {
   it('suppresses an older refresh warning after the newest refresh succeeds', async () => {
     const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => ({ close: vi.fn() }))
     const { root } = await mount()
@@ -79,8 +135,7 @@ describe('plugin list states through its real store and filter', () => {
     vi.mocked(refreshPluginsRegistry)
       .mockReturnValueOnce(new Promise(resolve => { release = resolve }))
       .mockResolvedValueOnce({ success: true, failed: [] } as never)
-    const refresh = root.querySelector('[data-yui-guide-id="plugin-list-refresh"]') as HTMLButtonElement
-    refresh.click()
+    menuItem(root, 'refresh').click()
     await flush()
     ;(root.querySelector('[data-testid="installation-completed"]') as HTMLButtonElement).click()
     await flush()
@@ -89,61 +144,205 @@ describe('plugin list states through its real store and filter', () => {
     await flush()
     expect(warning).not.toHaveBeenCalled()
   })
+
   it('shows a retryable load error instead of claiming there are no plugins', async () => {
     vi.mocked(getPluginSummaries).mockRejectedValue(new Error('offline'))
     const { root } = await mount()
     expect(root.textContent).toContain('plugins.listLoadFailed')
-    expect(root.textContent).not.toContain('plugins.noPlugins')
+    expect(root.textContent).not.toContain('installed.empty')
     vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo], message: '' } as never)
     ;([...root.querySelectorAll('button')].find(button => button.textContent === 'market.retry')!).click()
     await flush()
-    expect(root.textContent).toContain('Demo')
+    expect(cards(root)).toEqual(['demo'])
     expect(root.textContent).not.toContain('plugins.listLoadFailed')
   })
-  it('preserves loaded data and exposes an update error with retry', async () => {
+
+  it('preserves loaded data and says a refresh did not finish, with a retry', async () => {
     const { root, store } = await mount()
     vi.mocked(getPluginSummaries).mockRejectedValue(new Error('offline'))
-    ;(root.querySelector('[data-yui-guide-id="plugin-list-refresh"]') as HTMLButtonElement).click()
+    menuItem(root, 'refresh').click()
     await flush()
     expect(store.pluginSummaries).toHaveLength(1)
-    expect(root.textContent).toContain('Demo')
-    expect(root.textContent).toContain('messages.refreshPartialFailure')
+    expect(cards(root)).toEqual(['demo'])
+    expect(root.querySelector('[data-testid="plugin-list-feedback"]')?.textContent).toContain('messages.refreshPartialFailure')
   })
-  it('distinguishes a successful empty registry from an active filter with zero matches', async () => {
+
+  it('tells a successful empty registry from a search with no match', async () => {
     const { root } = await mount()
-    const filter = root.querySelector('[data-testid="filter"]') as HTMLInputElement
-    filter.value = 'no-such-plugin'
-    filter.dispatchEvent(new Event('input', { bubbles: true }))
+    const search = root.querySelector('[data-testid="installed-search"]') as HTMLInputElement
+    search.value = 'no-such-plugin'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
     await flush()
-    expect(root.textContent).toContain('plugins.noMatches')
-    ;([...root.querySelectorAll('button')].find(button => button.textContent === 'plugins.clearFilters')!).click()
+    expect(root.querySelector('[data-testid="installed-no-match"]')).not.toBeNull()
+    expect(root.textContent).not.toContain('installed.empty')
+    ;([...root.querySelectorAll('button')].find(button => button.textContent === 'installed.clear')!).click()
     await flush()
-    expect(root.textContent).toContain('Demo')
-    expect(filter.value).toBe('')
+    expect(cards(root)).toEqual(['demo'])
+    expect(installedView.query).toBe('')
   })
-  it('only reports no plugins after a successful empty snapshot', async () => {
+
+  it('only says there are no plugins after a successful empty snapshot', async () => {
     vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [], message: '' })
     const { root } = await mount()
-    expect(root.textContent).toContain('plugins.noPlugins')
+    expect(root.querySelector('[data-testid="installed-empty"]')).not.toBeNull()
     expect(root.textContent).not.toContain('plugins.listLoadFailed')
   })
+
   it('renders loading rather than empty while the first list request is pending', async () => {
     let finish!: (value: never) => void
     vi.mocked(getPluginSummaries).mockReturnValue(new Promise(resolve => { finish = resolve }))
     const { root } = await mount()
     expect(root.textContent).toContain('common.loading')
-    expect(root.textContent).not.toContain('plugins.noPlugins')
+    expect(root.querySelector('[data-testid="installed-empty"]')).toBeNull()
     finish({ plugins: [], message: '' } as never)
     await flush()
-    expect(root.textContent).toContain('plugins.noPlugins')
+    expect(root.querySelector('[data-testid="installed-empty"]')).not.toBeNull()
   })
+
   it('keeps a successful summary visible when its accompanying status refresh fails', async () => {
     const { root } = await mount()
     vi.mocked(getPluginStatus).mockRejectedValue(new Error('status offline'))
-    ;(root.querySelector('[data-yui-guide-id="plugin-list-refresh"]') as HTMLButtonElement).click()
+    menuItem(root, 'refresh').click()
     await flush()
-    expect(root.textContent).toContain('Demo')
+    expect(cards(root)).toEqual(['demo'])
     expect(root.textContent).toContain('messages.refreshPartialFailure')
     expect(root.textContent).not.toContain('plugins.listLoadFailed')
   })
+
+  it('puts importing in the head’s "more" menu and disables it while an import runs', async () => {
+    const { root } = await mount()
+    expect([...root.querySelectorAll('[data-testid="installed-head-actions"] [data-command]')].map((item) => item.getAttribute('data-command')))
+      .toEqual(['checkUpdates', 'import', 'refresh', 'reloadAll', 'mirror', 'packages'])
+    const importItem = menuItem(root, 'import')
+    expect(importItem.disabled).toBe(false)
+    const importDialog = root.querySelector('[data-testid="import-dialog"]')!
+    expect(importDialog.getAttribute('data-visible')).toBe('false')
+    importItem.click()
+    await flush()
+    expect(importDialog.getAttribute('data-visible')).toBe('true')
+
+    ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()
+    await flush()
+    expect(menuItem(root, 'import').disabled).toBe(true)
+    expect(menuItem(root, 'import').textContent).toContain('installed.menu.importing')
+    ;(root.querySelector('[data-testid="import-busy-end"]') as HTMLButtonElement).click()
+    await flush()
+    expect(menuItem(root, 'import').disabled).toBe(false)
+  })
+
+  it('opens the list of updates from "check for updates", and packaging leads to its own page', async () => {
+    const { root } = await mount()
+    menuItem(root, 'checkUpdates').click()
+    expect(updates.openFromButton).toHaveBeenCalledTimes(1)
+    menuItem(root, 'packages').click()
+    await flush()
+    expect(push).toHaveBeenCalledWith('/packages')
+    expect(installedView.drawer).toBeNull()
+  })
+
+  it('filters by state, and says what needs a look in one line', async () => {
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [demo, broken, helper], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: {} } as never)
+    updates.candidates = [{ pluginId: 'demo' }]
+    const { root } = await mount()
+    expect(cards(root)).toEqual(['demo', 'broken', 'helper'])
+    const line = root.querySelector('[data-testid="installed-attention"]')!
+    expect(line.textContent).toContain('installed.attention.updates')
+    expect(line.textContent).toContain('installed.attention.errors')
+
+    ;(root.querySelector('[data-testid="installed-attention-errors"]') as HTMLButtonElement).click()
+    await flush()
+    expect(installedView.filter).toBe('error')
+    expect(cards(root)).toEqual(['broken'])
+
+    const filter = root.querySelector('[data-testid="installed-filter"]') as HTMLSelectElement
+    for (const [value, expected] of [['running', ['demo']], ['stopped', ['helper']], ['update', ['demo']], ['all', ['demo', 'broken', 'helper']]] as const) {
+      filter.value = value
+      filter.dispatchEvent(new Event('change', { bubbles: true }))
+      await flush()
+      expect(cards(root)).toEqual(expected)
+    }
+
+    ;(root.querySelector('[data-testid="installed-attention-updates"]') as HTMLButtonElement).click()
+    expect(updates.openFromButton).toHaveBeenCalledTimes(1)
+  })
+
+  it('says nothing needs a look when nothing does', async () => {
+    const { root } = await mount()
+    expect(root.querySelector('[data-testid="installed-attention"]')).toBeNull()
+  })
+
+  it('opens a plugin’s own page from its card menu, in its details when the action has no address', async () => {
+    const withUi = { ...demo, list_actions: [
+      { id: 'open_ui', kind: 'ui', open_in: 'same_tab' },
+    ] }
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [withUi], message: '' } as never)
+    const { root } = await mount()
+    const item = root.querySelector('[data-plugin-id="demo"] [data-action="open_ui"]') as HTMLButtonElement
+    expect(item).not.toBeNull()
+    item.click()
+    await flush()
+    expect(push).toHaveBeenCalledWith({ path: '/plugins/demo', query: { tab: 'ui' } })
+
+    push.mockClear()
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [{ ...demo, list_actions: [{ id: 'open_ui', kind: 'ui' }] }], message: '' } as never)
+    menuItem(root, 'refresh').click()
+    await flush()
+    ;(root.querySelector('[data-plugin-id="demo"] [data-action="open_ui"]') as HTMLButtonElement).click()
+    await flush()
+    expect(push).not.toHaveBeenCalled()
+    expect(openExternalUrl).toHaveBeenCalledWith(JSON.stringify({ path: '/plugins/demo', query: { tab: 'ui' } }))
+  })
+
+  it('removes a plugin only after the hold-to-confirm dialog', async () => {
+    vi.mocked(deletePlugin).mockResolvedValue({ success: true } as never)
+    const { root } = await mount()
+    const dialog = root.querySelector('[data-testid="danger-dialog"]')!
+    expect(dialog.getAttribute('data-visible')).toBe('false')
+    ;(root.querySelector('[data-plugin-id="demo"] [data-action="delete"]') as HTMLButtonElement).click()
+    await flush()
+    expect(dialog.getAttribute('data-visible')).toBe('true')
+    expect(deletePlugin).not.toHaveBeenCalled()
+    ;(root.querySelector('[data-testid="danger-confirm"]') as HTMLButtonElement).click()
+    await flush()
+    expect(deletePlugin).toHaveBeenCalledWith('demo')
+  })
+
+  it('offers the old right-click menu’s actions on each card, removing last', async () => {
+    const { root } = await mount()
+    const items = [...root.querySelectorAll('[data-plugin-id="demo"] [data-action]')].map((item) => item.getAttribute('data-action'))
+    expect(items).toEqual(['open_detail', 'open_config', 'open_logs', 'stop', 'reload', 'build', 'delete'])
+  })
+
+  it('says in the source drawer whether the plugin starts by itself, as its switch shows it', async () => {
+    const market = { source: 'market' }
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [
+      { ...demo, install_source: market, runtime_auto_start: true },
+      { ...helper, type: 'plugin', install_source: market, runtime_auto_start: true, autostart_pending: true },
+      { ...broken, id: 'off', name: 'Off', status: 'stopped', install_source: market, runtime_auto_start: true, runtime_enabled: false },
+    ], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, helper: { status: 'stopped' }, off: { status: 'stopped' } } } as never)
+    const { root } = await mount()
+    const startsBy = async (id: string) => {
+      ;(root.querySelector(`[data-plugin-id="${id}"] [data-action="__source"]`) as HTMLButtonElement).click()
+      await flush()
+      return root.querySelector('[data-testid="installed-source"]')?.textContent ?? ''
+    }
+    expect(await startsBy('demo')).toContain('plugins.autoStart')
+    // Set to start, but held back (approval awaited, turned off): it does not start by itself.
+    expect(await startsBy('helper')).toContain('plugins.manualStart')
+    expect(await startsBy('off')).toContain('plugins.manualStart')
+  })
+
+  it('does not keep importing refused after the page went away mid-upload', async () => {
+    const { root } = await mount()
+    ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()
+    await flush()
+    expect(installedView.importing).toBe(true)
+    cleanup(); cleanup = () => {}
+    expect(installedView.importing).toBe(false)
+    const again = await mount()
+    expect(menuItem(again.root, 'import').disabled).toBe(false)
+  })
 })
+

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { i18n } from './i18n';
+import { NekoIcon } from './NekoIcon';
 import {
   AUDIO_MAX_SAMPLES, AUDIO_SAMPLE_RATE, recordAudio, recordingBase64, recordingWav,
   type AudioMessagePayload, type Recording,
@@ -201,6 +202,8 @@ export default function AudioMessageComposer({ composer }: { composer: ReturnTyp
       aria-label={recordLabel} title={recordLabel}
       disabled={disabled} onClick={() => { void start(); }}>
       <span className="audio-message-mic-glyph" aria-hidden="true" />
+      {/* 线描话筒（和样式库同一套）。默认藏着，换成晴窗 / 星辉样子的形态里显出来、把上面 CSS 画的那颗藏掉 */}
+      <NekoIcon name="mic" className="audio-message-mic-icon" />
     </button> : <div className="audio-message-strip" data-recording={phase === 'recording' || undefined}>
       {phase === 'recording' ? (
         <>

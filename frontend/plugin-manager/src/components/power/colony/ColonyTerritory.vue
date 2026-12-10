@@ -25,8 +25,23 @@
       :data-team="team.id"
       aria-hidden="true"
     >
-      <span :style="TEAM_NAME">{{ t('power.colony.team') }}</span>
+      <span v-if="!team.leader" :style="TEAM_NAME">{{ t('power.colony.team') }}</span>
     </div>
+    <!-- The name of a team with its leader there opens the list the leader shares with it: a secondary button on the frame's
+         line, on the paper of the page so the dashes do not run through it. -->
+    <el-button
+      v-for="team in teams.filter(each => each.leader)"
+      :key="`list:${team.id}`"
+      size="small"
+      :style="{ ...TEAM_TAG, background: openedTeam === team.id ? TEAM_TAG_OPEN : TEAM_TAG.background, left: `calc(${team.left * 100}% + 12px)`, top: `calc(${team.top * 100}% - 11px)` }"
+      :data-team-list="team.id"
+      :aria-label="t('power.colony.teamTasksOpen')"
+      :aria-expanded="openedTeam === team.id"
+      @pointerdown.stop
+      @click.stop="emit('team', team.id, team.leader!)"
+    >
+      {{ t('power.colony.team') }} · {{ t('power.colony.teamTasks') }}
+    </el-button>
     <button
       v-for="member in shown"
       :key="member.id"
@@ -48,7 +63,7 @@
       <span v-if="bubble(member)" class="bubble" :class="{ 'bubble--loud': member.look === 'waiting_user' }">{{ bubble(member) }}</span>
       <!-- Each real state keeps its own artwork; one not there yet is drawn as a ghost. -->
       <FamiliarAvatar
-        :avatar="member.avatar" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean"
+        :avatar="member.avatar" :profession="member.profession" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean" :success-cue="member.successCue" :success-enabled="successEnabled !== false"
       />
       <span class="tag" :style="member.look === 'unborn' ? UNBORN_TAG : undefined">{{ member.name }}</span>
     </button>
@@ -99,6 +114,10 @@ export interface ColonyMember {
   id: string
   name: string
   avatar: string
+  /** The original profession of a shadow, used only for its costume. */
+  profession?: string
+  /** A newly observed successful delivery; never inferred from returning to idle. */
+  successCue?: string
   leader: boolean
   parent: string | null
   look: CatLook
@@ -120,12 +139,14 @@ export interface Territory {
   members: ColonyMember[]
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   territory: Territory
   /** Whom each familiar has to do with besides the one that started it: whom it waits for, who waits for it. */
   links?: Record<string, string[]>
   /** Whether a familiar that is dropped at `[data-colony-gate]` is sent away. */
   canDismiss?: boolean
+  /** Disable live success feedback while replaying history, including animations already playing. */
+  successEnabled?: boolean
   /** Set when the familiars are to be put back where they stand by default. */
   tidy?: number
   /** By the commission that asks: with which button its question is being answered, and why an answer was not taken. */
@@ -134,9 +155,13 @@ const props = defineProps<{
   /** Optional host-persisted spot coordinates (0..1) keyed by familiar id. */
   hostPositions?: Record<string, Spot>
   openedAsk?: string
-}>()
+  /** The team whose list is shown below the colony, if any. */
+  openedTeam?: string | null
+}>(), { successEnabled: true })
 const emit = defineEmits<{
   open: [id: string]; dismiss: []; holding: [held: boolean]
+  /** The list a team shares is asked for: the team, and its leader. */
+  team: [team: string, leader: string]
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
   openAsk: [id: string]
@@ -205,9 +230,12 @@ const TEAM_BOX = {
   position: 'absolute', border: '1.5px dashed var(--el-color-primary-light-5)', borderRadius: '16px',
   background: 'var(--el-color-primary-light-9)', pointerEvents: 'none',
 } as const
+const TEAM_TAG = { position: 'absolute', zIndex: 1, height: '22px', margin: 0, padding: '0 10px', fontSize: '12px', background: 'var(--nk-surface-solid)' } as const
+// While its list is open: the soft wash of the primary over the same paper.
+const TEAM_TAG_OPEN = 'linear-gradient(var(--nk-primary-soft) 0 0), var(--nk-surface-solid)'
 const TEAM_NAME = {
-  position: 'absolute', top: '-9px', left: '12px', padding: '0 6px', fontSize: '11px', lineHeight: '16px',
-  color: 'var(--el-color-primary)', background: 'var(--el-bg-color)', borderRadius: '8px', whiteSpace: 'nowrap',
+  position: 'absolute', top: '-9px', left: '12px', padding: '0 6px', fontSize: '12px', lineHeight: '16px',
+  color: 'var(--nk-primary-ink)', background: 'var(--nk-surface-solid)', borderRadius: '8px', whiteSpace: 'nowrap',
 } as const
 // Waiting states share the warning border while keeping their distinct artwork.
 const WAITS = new Set<CatLook>(['waiting_user', 'held', 'unlanded', 'unborn'])
@@ -219,17 +247,20 @@ const ASK_SPOT = { position: 'absolute', width: '0', height: '0', zIndex: 3 } as
 // As wide as `AskBubble` draws itself.
 const CARD_WIDTH = 216
 const ASK_LABEL = {
-  position: 'absolute', left: '50%', transform: 'translateX(-50%)', padding: '0 8px', font: 'inherit', fontSize: '11px', fontWeight: '600',
-  lineHeight: '1.6', whiteSpace: 'nowrap', cursor: 'pointer', color: '#fff', border: '1px solid var(--el-color-warning)',
-  borderRadius: '9px', background: 'var(--el-color-warning)',
+  position: 'absolute', left: '50%', transform: 'translateX(-50%)', padding: '0 8px', font: 'inherit', fontSize: '12px', fontWeight: '500',
+  lineHeight: '1.6', whiteSpace: 'nowrap', cursor: 'pointer', color: 'var(--nk-warn)', border: '1px solid var(--nk-warn)',
+  borderRadius: '999px', background: 'var(--nk-warn-soft)',
 } as const
 const UNBORN = { cursor: 'pointer' } as const
 const UNBORN_TAG = { borderStyle: 'dashed' } as const
-/** The teams of two or more that are there now, each with the box that holds those in it. */
+/** The teams of two or more that are there now, each with the box that holds those in it, and its leader if that is there. */
 const teams = computed(() => {
   const by = new Map<string, Spot[]>()
+  const leaders = new Map<string, string>()
   for (const member of shown.value) {
-    if (member.team) by.set(member.team, [...(by.get(member.team) ?? []), home(member.id)])
+    if (!member.team) continue
+    by.set(member.team, [...(by.get(member.team) ?? []), home(member.id)])
+    if (member.leader) leaders.set(member.team, member.id)
   }
   return [...by.entries()]
     .filter(([, spots]) => spots.length > 1)
@@ -238,7 +269,7 @@ const teams = computed(() => {
       const top = Math.max(0, Math.min(...spots.map(spot => spot.y)) - TEAM_PAD_Y)
       const right = Math.min(1, Math.max(...spots.map(spot => spot.x)) + TEAM_PAD_X)
       const bottom = Math.min(1, Math.max(...spots.map(spot => spot.y)) + TEAM_PAD_Y)
-      return { id, left, top, width: right - left, height: bottom - top }
+      return { id, left, top, width: right - left, height: bottom - top, leader: leaders.get(id) ?? null }
     })
 })
 
@@ -680,22 +711,25 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.land { position: relative; flex: none; max-width: 100%; border-radius: 50%; border: 1.5px dashed var(--el-border-color); background: var(--el-fill-color-lighter); touch-action: none; user-select: none; }
+.land { position: relative; flex: none; max-width: 100%; border-radius: 50%; border: 1.5px dashed var(--nk-line); background: var(--nk-surface-2); touch-action: none; user-select: none; }
 .land--loose { border-style: dotted; }
 .land--ask-overflow { margin-bottom: 56px; }
 .ask-overflow { position: absolute; top: calc(100% + 6px); left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; max-height: 48px; overflow: auto; }
-.ask-overflow button { max-width: 100%; padding: 1px 7px; border: 1px solid var(--el-color-warning); border-radius: 9px; background: var(--el-color-warning-light-9); color: var(--el-text-color-primary); font: inherit; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
-.ask-overflow button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
-.land-name { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); margin: 0; padding: 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; max-width: 70%; overflow: hidden; text-overflow: ellipsis; color: var(--el-text-color-secondary); background: var(--el-bg-color); border-radius: 10px; }
+.ask-overflow button { max-width: 100%; padding: 1px 7px; font: inherit; font-size: var(--nk-fs-xs); border: 1px solid var(--nk-warn); border-radius: var(--nk-r-pill); cursor: pointer; overflow-wrap: anywhere; }
+.ask-overflow button:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: -2px; }
+.land-name, .tag, .bubble { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--nk-surface-solid); }
+.land-name { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); margin: 0; padding: 0 10px; font-size: var(--nk-fs-sm); font-weight: 500; max-width: 70%; color: var(--nk-ink-2); border-radius: var(--nk-r-row); }
 .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.lines line { stroke: var(--el-color-primary); stroke-width: 2; stroke-dasharray: 5 5; }
-.cat { position: absolute; transform: translate(-50%, -50%); width: 92px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: center; cursor: grab; transition: left 2.4s ease-in-out, top 2.4s ease-in-out; }
+.lines line { stroke: var(--nk-primary); stroke-width: 2; stroke-dasharray: 5 5; }
+.cat { position: absolute; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; width: 92px; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: center; cursor: grab; transition: left 2.4s ease-in-out, top 2.4s ease-in-out; }
 .cat--grabbed { cursor: grabbing; transition: none; z-index: 2; }
-.cat:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; border-radius: 10px; }
-.tag { display: inline-block; max-width: 100%; padding: 0 7px; font-size: 11px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--el-border-color-lighter); border-radius: 9px; background: var(--el-bg-color); }
-.cat--working .tag { border-color: var(--el-color-success); color: var(--el-color-success); }
-.cat--waits .tag { border-color: var(--el-color-warning); color: var(--el-color-warning); }
-.bubble { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); max-width: 180px; padding: 0 7px; font-size: 11px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--el-border-color-lighter); border-radius: 9px; background: var(--el-bg-color); }
-.bubble--loud { color: #fff; font-weight: 600; border-color: var(--el-color-warning); background: var(--el-color-warning); }
+.cat:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 2px; border-radius: var(--nk-r-row); }
+.tag, .bubble { padding: 0 7px; font-size: var(--nk-fs-xs); line-height: 1.6; border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-pill); }
+.tag { display: inline-block; max-width: 100%; }
+.cat--working .tag { border-color: var(--nk-ok); color: var(--nk-ok); }
+.cat--waits .tag { border-color: var(--nk-warn); color: var(--nk-warn); }
+.bubble { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); max-width: 180px; }
+.ask-overflow button, .bubble--loud { border-color: var(--nk-warn); background: var(--nk-warn-soft); color: var(--nk-warn); }
+.bubble--loud { font-weight: 500; }
 @media (prefers-reduced-motion: reduce) { .cat { transition: none; } }
 </style>

@@ -1,4 +1,8 @@
 import '@testing-library/jest-dom/vitest';
+import { treatDispatchedEventsAsUserInput } from '../compactPointerGuard';
+
+// jsdom 里 dispatchEvent / fireEvent 派发的事件都是 isTrusted: false：防误触只管用户真按出来的，测试里把派发的当成用户按的
+treatDispatchedEventsAsUserInput(true);
 
 if (
   typeof window.localStorage === 'undefined'

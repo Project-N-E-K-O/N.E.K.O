@@ -44,9 +44,8 @@ from main_logic.proactive_delivery import (
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
     resolve_callback_delivery_ack,
 )
-from utils.gptsovits_config import is_gsv_disabled_voice_id
 from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_prompt_locale
-from utils.config_manager import _as_bool, ensure_default_yui_voice_for_free_api
+from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.game_route_state import get_active_game_route_generation_identity
 from queue import Empty
@@ -1568,17 +1567,11 @@ class LifecycleMixin:
         # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
         if not self.voice_id:
             # core_config is immutable during one start_session (changes use save_core_api -> end_session); reuse the initial snapshot.
-            tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-            # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-            if (
-                tts_voice_id
-                and not is_gsv_disabled_voice_id(tts_voice_id)
-                and (
-                    _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                    or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                )
-            ):
-                self.voice_id = tts_voice_id
+            fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                core_config_snapshot
+            )
+            if fallback_voice_id:
+                self.voice_id = fallback_voice_id
                 logger.info(f"🔄 使用自定义TTS回退音色: '{self.voice_id}'")
                 self._is_free_preset_voice = False
 
@@ -1823,6 +1816,9 @@ class LifecycleMixin:
             user_language_provider=lambda: self.user_language,
             on_tool_call=None,
             tool_definitions=tool_definitions,
+            # Other replies keep the default 3 rounds. One that captured the
+            # screen: recall, overview, selected window, crop, verification.
+            screen_tool_iterations=6,
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
@@ -2824,17 +2820,11 @@ class LifecycleMixin:
             # Without character voice_id, try custom API's TTS_VOICE_ID fallback.
             if not self.voice_id:
                 # Reuse this hot-swap preparation's initial snapshot; save_core_api ends the session before modifying core_config.
-                tts_voice_id = core_config_snapshot.get('TTS_VOICE_ID', '')
-                # Filter GPT-SoVITS-disabled placeholders (format: __gptsovits_disabled__|...).
-                if (
-                    tts_voice_id
-                    and not is_gsv_disabled_voice_id(tts_voice_id)
-                    and (
-                        _as_bool(core_config_snapshot.get('ENABLE_CUSTOM_API'), False)
-                        or core_config_snapshot.get('GPTSOVITS_ENABLED')
-                    )
-                ):
-                    self.voice_id = tts_voice_id
+                fallback_voice_id = _core_facade.resolve_fallback_custom_tts_voice_id(
+                    core_config_snapshot
+                )
+                if fallback_voice_id:
+                    self.voice_id = fallback_voice_id
                     logger.info(f"🔄 热切换准备: 使用自定义TTS回退音色: '{self.voice_id}'")
                     self._is_free_preset_voice = False
             
@@ -3390,6 +3380,8 @@ class LifecycleMixin:
                 AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                 lanlan_name=getattr(self, "lanlan_name", "") or "",
                 master_name=getattr(self, "master_name", "") or "",
+                # The announcement and passive context are separate provider writes.
+                plugin_guidance_split_at=len(_extras),
             )
             selected = selected_all[len(_extras):]
             if not selected:
@@ -3837,14 +3829,23 @@ class LifecycleMixin:
                     _lang, input_mode=self.input_mode,
                 ).format(name=self.lanlan_name, master=self.master_name)
                 # Passive read piggyback: this branch has no proactive extras,
-                # so passive content gets the whole budget. Non-Gemini uses unified
-                # skipped=True injection after if/else; Gemini merges it here into the branch's only
-                # skipped=True prime. Gemini has no instructions channel and every
-                # prime is a turn; two turns in one swap would be discarded in the wrong order by the global
-                # skip flag (Codex P1), so require one turn: skip-guard discards its response
-                # while content remains in context, preserving read semantics.
-                if (isinstance(self.pending_session, OmniRealtimeClient)
-                        and getattr(self.pending_session, "_is_gemini", False)):
+                # so passive content gets the whole budget. Sessions that support
+                # separate instructions-channel priming use the unified skipped=True
+                # injection after if/else; sessions where every prime opens a turn
+                # merge passive content into this branch's single skipped=True prime
+                # so the skip-guard discards its response while preserving context.
+                supports_separate_passive = getattr(
+                    self.pending_session, "supports_separate_passive_swap_prime", None
+                )
+                can_separate_passive = (
+                    bool(supports_separate_passive())
+                    if callable(supports_separate_passive)
+                    else True
+                )
+                if (
+                    isinstance(self.pending_session, OmniRealtimeClient)
+                    and not can_separate_passive
+                ):
                     _passive_sel, _ = (
                         self._select_passive_callbacks_for_swap_prime(
                             require_media_ready=False,
@@ -3893,23 +3894,33 @@ class LifecycleMixin:
                     await self._reset_preparation_state(clear_main_cache=True)
                     self.is_hot_swap_imminent = False
                     return
-                # Gemini merged piggyback succeeded: prime already contains the passive block; account for it now.
-                # The unified injection point skips _is_gemini, preventing duplicate delivery.
+                # Merged piggyback succeeded: prime already contains the passive block; account for it now.
+                # The unified injection point runs only for sessions supporting separate instructions priming.
                 if _passive_swap_text:
                     _prime_selected_passive_cbs = _passive_sel
 
-            # Unified passive-read piggyback injection point for non-Gemini; Gemini merges a single turn in the
-            # no-extras branch and never piggybacks with extras.
+            # Unified passive-read piggyback injection point for sessions supporting separate
+            # instructions-channel priming; turn-based prime sessions merge a single turn in the
+            # no-extras branch and never piggyback with extras.
             # Select after awaiting main prime: updated same-key cues enqueued during prime
             # retract old queued entries, so selecting now avoids injecting an expired
             # snapshot into the new session (Codex P2). Only this injection's own await
-            # remains, matching extras' accepted residual window. Non-Gemini skipped=True
-            # uses session instructions (Qwen too), creating no
-            # turn and staying physically separate from announcement prime. Once provider invocation begins, errors cannot
-            # prove whether remote writes occurred; abandon and close this pending session,
-            # never promote while retaining cues for future retry and duplicate delivery.
-            if (isinstance(self.pending_session, OmniRealtimeClient)
-                    and not getattr(self.pending_session, "_is_gemini", False)):
+            # remains, matching extras' accepted residual window. Instructions-channel skipped=True
+            # creates no turn and stays physically separate from announcement prime. Once provider
+            # invocation begins, errors cannot prove whether remote writes occurred; abandon and
+            # close this pending session, never promote while retaining cues for future retry.
+            supports_separate_passive = getattr(
+                self.pending_session, "supports_separate_passive_swap_prime", None
+            )
+            can_separate_passive = (
+                bool(supports_separate_passive())
+                if callable(supports_separate_passive)
+                else True
+            )
+            if (
+                isinstance(self.pending_session, OmniRealtimeClient)
+                and can_separate_passive
+            ):
                 _passive_sel, _ = (
                     self._select_passive_callbacks_for_swap_prime(
                         extras_selected=_extras_for_budget,

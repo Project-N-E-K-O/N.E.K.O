@@ -10,9 +10,9 @@
     <template v-if="status?.state === 'awaiting_confirmation'">
       <p>{{ t('pythonDependencies.introduction', { name: request.name }) }}</p>
       <el-table :data="packages" size="small" max-height="320" class="dependency-table">
-        <el-table-column prop="name" :label="t('pythonDependencies.columns.name')" min-width="180" />
-        <el-table-column prop="version" :label="t('pythonDependencies.columns.version')" min-width="110" />
-        <el-table-column :label="t('pythonDependencies.columns.size')" min-width="100" align="right">
+        <el-table-column prop="name" :label="t('pythonDependencies.columns.name')" min-width="180" class-name="dependency-col--mono" />
+        <el-table-column prop="version" :label="t('pythonDependencies.columns.version')" min-width="120" class-name="dependency-col--mono" />
+        <el-table-column :label="t('pythonDependencies.columns.size')" min-width="110" align="right" class-name="dependency-col--num">
           <template #default="{ row }">{{ formatSize(row.size) }}</template>
         </el-table-column>
       </el-table>
@@ -44,13 +44,13 @@
     </div>
     <template #footer>
       <template v-if="status?.state === 'awaiting_confirmation'">
-        <el-button @click="close">{{ t('common.cancel') }}</el-button>
+        <el-button text @click="close">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="submitting" @click="install">{{
           t('pythonDependencies.installAndStart')
         }}</el-button>
       </template>
       <template v-else-if="status?.state === 'failed'">
-        <el-button @click="close">{{ t('common.close') }}</el-button>
+        <el-button text @click="close">{{ t('common.close') }}</el-button>
         <el-button type="primary" :loading="submitting" @click="retry">{{ t('common.retry') }}</el-button>
       </template>
       <el-button v-else @click="close">{{ t('common.close') }}</el-button>
@@ -221,31 +221,46 @@ defineExpose({ formatSize })
 .dependency-table {
   width: 100%;
 }
+.dependency-table :deep(td.dependency-col--mono .cell) {
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: 0;
+}
+.dependency-table :deep(td.dependency-col--num .cell) {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
 .dependency-total {
-  margin-top: 8px;
-  color: var(--el-text-color-secondary);
+  margin-top: var(--nk-s-2);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-size: var(--nk-fs-sm);
+  font-variant-numeric: tabular-nums;
   text-align: right;
 }
 .dependency-progress {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink);
 }
 .dependency-hint {
   flex-basis: 100%;
-  margin: 4px 0 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  margin: var(--nk-s-1) 0 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
 }
 .dependency-detail {
-  margin-top: 12px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
+  margin-top: var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  color: var(--nk-ink-2);
 }
 .dependency-detail code {
   display: block;
-  margin-top: 4px;
+  margin-top: var(--nk-s-1);
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-all;
 }

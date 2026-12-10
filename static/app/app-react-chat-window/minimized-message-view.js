@@ -3,10 +3,10 @@
 
     function createView({ onGesture, onAction }) {
         const frame = document.createElement('section');
-        frame.className = 'message-bubble-assistant neko-minimized-message-frame';
+        frame.className = 'neko-minimized-message-frame';
         frame.inert = true;
         frame.innerHTML = `
-            <button class="icon-button neko-minimized-message-close" type="button"></button>
+            <button class="nk-winbtn neko-minimized-message-close" type="button"></button>
             <div class="neko-minimized-tasks" hidden></div>
             <div class="neko-minimized-message-copy" tabindex="0"><div class="message-block-text"></div></div>`;
         const tasksWrap = frame.querySelector('.neko-minimized-tasks');
@@ -141,6 +141,15 @@
             });
         }
 
+        // A long message scrolls inside the bubble; fade its bottom edge until the end is reached
+        // so a cut-off line reads as "there is more" instead of a clipped bubble.
+        function syncCopyOverflow() {
+            const hidden = copy.hidden ? 0 : copy.scrollHeight - copy.clientHeight;
+            frame.toggleAttribute('data-copy-overflow', hidden > 1);
+            frame.toggleAttribute('data-copy-at-end', hidden <= 1 || copy.scrollTop >= hidden - 1);
+        }
+        copy.addEventListener('scroll', syncCopyOverflow, { passive: true });
+
         function isOpen() {
             return frame.hasAttribute('data-preview-open');
         }
@@ -177,9 +186,34 @@
             frame,
             isOpen,
             setOpen,
+            // tailOffset: where the tail should point, from the bubble's left outer edge.
+            // Call it after the bubble has its final width: the far edge's distance is taken from it.
             setPlacement(side, tailOffset) {
                 frame.dataset.previewSide = side;
                 frame.style.setProperty('--message-tail-offset', tailOffset + 'px');
+                frame.style.setProperty('--message-tail-offset-end', (frame.offsetWidth - tailOffset) + 'px');
+            },
+            // Shrink the bubble to its widest line. CSS alone keeps a wrapped (and balanced)
+            // paragraph as wide as the max width, leaving a gap beside every line.
+            fitWidth() {
+                frame.style.removeProperty('--message-fit-inline-size');
+                if (copy.hidden || !tasksWrap.hidden || typeof document.createRange !== 'function') return;
+                const range = document.createRange();
+                range.selectNodeContents(textBlock);
+                // The open animation scales the frame; layout sizes are unscaled.
+                const scale = frame.offsetWidth ? frame.getBoundingClientRect().width / frame.offsetWidth : 0;
+                if (!(scale > 0)) return;
+                let left = Infinity;
+                let right = -Infinity;
+                const lineTops = new Set();
+                for (const rect of range.getClientRects()) {
+                    if (!rect.width) continue;
+                    left = Math.min(left, rect.left);
+                    right = Math.max(right, rect.right);
+                    lineTops.add(Math.round(rect.top / scale));
+                }
+                if (lineTops.size < 2) return;
+                frame.style.setProperty('--message-fit-inline-size', Math.ceil((right - left) / scale) + 'px');
             },
             preferredHeight() {
                 const style = getComputedStyle(frame);
@@ -187,8 +221,16 @@
                     + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
                 const tasksHeight = tasksWrap.hidden ? 0 : tasksWrap.offsetHeight;
                 const copyHeight = copy.hidden ? 0 : textBlock.offsetHeight;
-                return Math.min(parseFloat(style.maxHeight), Math.ceil(edgeHeight + tasksHeight + copyHeight));
+                const rowGap = tasksHeight && copyHeight ? parseFloat(style.rowGap) || 0 : 0;
+                const closeStyle = getComputedStyle(close);
+                const closeHeight = close.offsetHeight + parseFloat(closeStyle.marginTop) + parseFloat(closeStyle.marginBottom);
+                const contentHeight = Math.max(tasksHeight + rowGap + copyHeight, closeHeight || 0);
+                // The desktop window caps the bubble at 100% of itself, which would cap the height
+                // reported to the shell at the current window height; the shared cap lives in a variable.
+                const maxHeight = parseFloat(style.getPropertyValue?.('--message-max-block-size')) || parseFloat(style.maxHeight);
+                return Math.min(maxHeight, Math.ceil(edgeHeight + contentHeight));
             },
+            syncCopyOverflow,
             observeLayout(onLayout) {
                 const observer = new ResizeObserver(onLayout);
                 observer.observe(tasksWrap);
@@ -226,8 +268,24 @@
         let hasMessage = false;
         let lastHeight = 0;
         let pendingOpenId = 0;
+        let previewSide = 'above';
+        let tailOffset = 0;
+        // The shell gives the window a fixed width; the bubble sits inside it at its own width,
+        // shifted so the tail lands on the ball (tailOffset is measured from the content edge).
+        function placeInWindow() {
+            const body = document.body;
+            const bodyStyle = getComputedStyle(body);
+            const available = body.clientWidth - parseFloat(bodyStyle.paddingLeft) - parseFloat(bodyStyle.paddingRight);
+            const width = view.frame.offsetWidth;
+            const left = Math.max(0, Math.min(tailOffset - width / 2, available - width));
+            view.frame.style.marginInlineStart = left + 'px';
+            view.setPlacement(previewSide, tailOffset - left);
+        }
         function reportLayout() {
             if (!hasMessage) return;
+            view.fitWidth();
+            placeInWindow();
+            view.syncCopyOverflow();
             const height = view.preferredHeight();
             if (height === lastHeight) return;
             lastHeight = height;
@@ -247,7 +305,9 @@
             if (Number.isFinite(message.shadowInset)) {
                 document.body.style.setProperty('--message-preview-shadow-inset', message.shadowInset + 'px');
             }
-            view.setPlacement(message.previewSide, message.tailOffset);
+            previewSide = message.previewSide;
+            tailOffset = Number.isFinite(message.tailOffset) ? message.tailOffset : 0;
+            view.setPlacement(previewSide, tailOffset);
             view.update(message);
             hasMessage = true;
             reportLayout();
@@ -265,6 +325,8 @@
                 });
             }
         });
+        // The shell resizes the window to the reported height; the visible part of a long message changes with it.
+        window.addEventListener('resize', () => view.syncCopyOverflow());
         window.addEventListener('keydown', event => { if (event.key === 'Escape') view.escape(); });
         window.addEventListener('blur', () => {
             if (!document.hasFocus()) desktop.gesture('blur');

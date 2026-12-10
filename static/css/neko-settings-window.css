@@ -3,7 +3,9 @@
  *
  * 同一套设置界面在她身边是页内浮出来的一个窗口（带一层盖住整屏的遮罩、外框居中、顶上伸出猫耳）；
  * 在独立窗口里整页铺满：遮罩不要底色和模糊，外框撑满窗口，猫耳收起（窗口顶边外面没有地方给它），
- * 圆角和投影去掉（窗口自己就是边）。窗口没有系统标题栏，标题栏那一条用来拖动窗口。
+ * 去掉外投影与大圆角，但保留一圈 --nk-stroke 细描边与贴合窗口内缘的外壳入场光效
+ * （晴窗为横穿玻璃的斜光 nk-sheen，星辉/黑金为向内晕开的金边点燃 nk-edge-ignite-inset，全靠 --nk-shell-inset-fx 切换）。
+ * 窗口没有系统标题栏，标题栏那一条用来拖动窗口。
  * 只管「怎么装」，不改任何控件的样子；只在 body 带 nk-settings-window 这个类时生效。
  */
 
@@ -33,10 +35,52 @@ body.nk-settings-window .nk-set__frame > .nk-ears {
   display: none;
 }
 
+/* 贴合无框独立窗口四边，用内收外壳光效承接双主题入场（不向窗外溢出被系统裁切，也不残留大圆角内切） */
+body.nk-settings-window .nk-set__frame::after {
+  border-radius: 0;
+  animation-name: var(--nk-shell-inset-fx, var(--nk-shell-fx, nk-sheen));
+}
+
 body.nk-settings-window .nk-set {
-  border: 0;
+  box-sizing: border-box;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
   border-radius: 0;
   box-shadow: none;
+  /* 铺满独立窗口不做整窗 nk-rise 位移（否则顶边会裂出一条空缝）；
+     晴窗为 none 保持稳态由外壳斜光承接，星辉保留原位暗处显影 nk-ignite，用 backwards 避免结束后残留层叠上下文 */
+  animation-name: var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-glow, 900ms);
+  animation-timing-function: ease-out;
+  animation-delay: var(--nk-rise-delay, 0ms);
+  animation-fill-mode: backwards;
+  animation-play-state: running;
+}
+
+/* 窗口在隐藏态（show:false）建 DOM 时把各段入场动画暂停在起始帧，等真正上屏再恢复播放：
+   - 夜间 .nk-set 停在 nk-ignite 起始暗态，避免先全亮绘制一帧再骤暗到 30% 亮度的闪烁；
+   - 外壳金边/斜光、标题流光与首屏分区卡片同步停在 0%，上屏同一帧齐步起播。 */
+body.nk-settings-window.nk-settings-window--arming .nk-set__frame::after,
+body.nk-settings-window.nk-settings-window--arming .nk-set,
+body.nk-settings-window.nk-settings-window--arming .nk-set .nk-titlebar::after,
+body.nk-settings-window.nk-settings-window--arming .nk-set__section,
+body.nk-settings-window.nk-settings-window--arming .nk-set__cards > * {
+  animation-play-state: paused;
+}
+
+/* 首次入场播完落定后关闭窗口级入场动画，避免用户在已打开的独立窗口内切换日夜主题时整窗再次变暗或重闪 */
+body.nk-settings-window.nk-settings-window--settled .nk-set__frame::after,
+body.nk-settings-window.nk-settings-window--settled .nk-set,
+body.nk-settings-window.nk-settings-window--settled .nk-set .nk-titlebar::after {
+  animation: none;
+}
+
+/* 若走超时兜底提前播完后窗口才首次真正上屏获焦，仅补播一次外壳金边/斜光与标题流光，不再把已亮起的面板重新压暗 */
+body.nk-settings-window.nk-settings-window--reigniting .nk-set {
+  animation: none;
+}
+
+body.nk-settings-window.nk-settings-window--reigniting-reset .nk-set__frame::after,
+body.nk-settings-window.nk-settings-window--reigniting-reset .nk-set .nk-titlebar::after {
   animation: none;
 }
 
@@ -53,4 +97,12 @@ body.nk-settings-window .nk-set .nk-titlebar {
 
 body.nk-settings-window .nk-set .nk-titlebar :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
   -webkit-app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.nk-settings-window .nk-set__frame::after,
+  body.nk-settings-window .nk-set,
+  body.nk-settings-window .nk-set .nk-titlebar::after {
+    animation: none !important;
+  }
 }

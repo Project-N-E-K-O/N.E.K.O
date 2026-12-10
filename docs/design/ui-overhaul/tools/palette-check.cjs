@@ -15,7 +15,9 @@
 //
 // 量的是变量本身：折光图叠在玻璃上会让底色再暗一点点，这里不算（晴窗里它只会让深色的字对比度略降，幅度在 0.2 以内）。
 const path = require('path');
-const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const playwrightPath = process.env.NEKO_TEST_PLAYWRIGHT_MODULE
+  || path.join(__dirname, '..', '..', '..', '..', 'frontend', 'plugin-manager', 'node_modules', 'playwright');
+const { chromium } = require(playwrightPath);
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const STYLE = path.join(ROOT, 'static/css/neko-ui.css');
@@ -127,7 +129,20 @@ function measure({ required }) {
   // 晴空上的浅底按钮：主色的浅底（--nk-primary-soft）叠在晴空上；字按底取 --nk-tonal-ink
   const soft = resolve(sky, 'var(--nk-primary-soft)');
   if (soft) grounds.skyTonal = [['上端', over(skyA, soft)], ['下端', over(skyB, soft)]];
-  const hosts = { sky, ice, card, lit: bare, skyButton: sky, skyTonal: sky };
+  // 内容区、卡片上的浅底按钮：同一层浅底叠在冰晶、卡片上；字取 --nk-tonal-ink（这两处是主色的字）
+  const iceSoft = resolve(ice, 'var(--nk-primary-soft)');
+  if (iceSoft) grounds.iceTonal = grounds.ice.map(([spot, fill]) => [spot, over(fill, iceSoft)]);
+  const cardSoft = resolve(card, 'var(--nk-primary-soft)');
+  if (cardSoft) grounds.cardTonal = grounds.card.map(([spot, fill]) => [spot, over(fill, cardSoft)]);
+  // 危险按钮：危险的浅底（--nk-danger-soft）叠在晴空、冰晶、卡片上；字是 --nk-danger
+  [['sky', sky], ['ice', ice], ['card', card]].forEach(([where, host]) => {
+    const dangerSoft = resolve(host, 'var(--nk-danger-soft)');
+    if (dangerSoft) grounds[`${where}Danger`] = grounds[where].map(([spot, fill]) => [spot, over(fill, dangerSoft)]);
+  });
+  const hosts = {
+    sky, ice, card, lit: bare, skyButton: sky, skyTonal: sky,
+    iceTonal: ice, cardTonal: card, skyDanger: sky, iceDanger: ice, cardDanger: card,
+  };
 
   const rows = [];
   const add = (label, where, name, min, kind) => {
@@ -146,6 +161,9 @@ function measure({ required }) {
   add('晴空上控件的边', 'sky', '--nk-edge', 3, 'mark');
   add('晴空上次要按钮的字', 'skyButton', '--nk-primary-ink-base', 4.5, 'text');
   add('晴空上浅底按钮的字', 'skyTonal', '--nk-tonal-ink', 4.5, 'text');
+  add('晴空上危险按钮的字', 'skyDanger', '--nk-danger', 4.5, 'text');
+  add('内容区上浅底按钮的字', 'iceTonal', '--nk-tonal-ink', 4.5, 'text');
+  add('内容区上危险按钮的字', 'iceDanger', '--nk-danger', 4.5, 'text');
   add('内容区上的字', 'ice', '--nk-ink', 4.5, 'text');
   add('内容区上的说明', 'ice', '--nk-ink-2', 4.5, 'text');
   add('内容区上最淡的字', 'ice', '--nk-ink-3', 4.5, 'text');
@@ -154,6 +172,8 @@ function measure({ required }) {
   add('卡片上最淡的字', 'card', '--nk-ink-3', 4.5, 'text');
   add('卡片上主色的字', 'card', '--nk-primary-ink', 4.5, 'text');
   add('卡片上控件的边', 'card', '--nk-edge', 3, 'mark');
+  add('卡片上浅底按钮的字', 'cardTonal', '--nk-tonal-ink', 4.5, 'text');
+  add('卡片上危险按钮的字', 'cardDanger', '--nk-danger', 4.5, 'text');
   add('点亮上的字', 'lit', '--nk-on-lit', 4.5, 'onlit');
   add('勾选格里的记号', 'lit', '--nk-on-lit-mark', 3, 'onlit-mark');
 
@@ -163,8 +183,21 @@ function measure({ required }) {
   return { missing, notColor, problems, rows, signature };
 }
 
+async function launchBrowser() {
+  const requestedChannel = process.env.NEKO_TEST_BROWSER_CHANNEL;
+  if (requestedChannel) {
+    return chromium.launch({ channel: requestedChannel, headless: true });
+  }
+  if (!process.env.CI) {
+    try {
+      return await chromium.launch({ channel: 'chrome', headless: true });
+    } catch (_) {}
+  }
+  return chromium.launch({ headless: true });
+}
+
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));

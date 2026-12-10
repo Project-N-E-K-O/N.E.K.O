@@ -809,7 +809,7 @@ def test_the_ready_flag_falls_while_the_loop_awaits_a_config_handler():
 
     from plugin.core import host as host_mod
 
-    src = inspect.getsource(host_mod)
+    src = inspect.getsource(host_mod._plugin_process_runner)
     block = src[src.index('if msg_type == "CONFIG_UPDATE":'):]
     block = block[: block.index('if msg_type == "TRIGGER_CUSTOM":')]
 

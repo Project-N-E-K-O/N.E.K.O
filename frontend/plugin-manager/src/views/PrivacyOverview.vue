@@ -1,10 +1,12 @@
 <template>
   <div class="privacy-page perm-palette">
     <section class="privacy-card privacy-overview" data-test="overview">
-      <header class="privacy-head">
-        <h1>{{ t('pluginConsent.privacy.title') }}</h1>
+      <header v-if="!embedded" class="privacy-head">
+        <h1>
+          <span class="nk-capbox">{{ t('pluginConsent.privacy.title') }}</span>
+        </h1>
       </header>
-      <p class="privacy-subtitle">{{ t('pluginConsent.privacy.subtitle') }}</p>
+      <p v-if="!embedded" class="privacy-subtitle">{{ t('pluginConsent.privacy.subtitle') }}</p>
 
       <div v-if="loading && !overview" class="privacy-state">{{ t('pluginConsent.privacy.loading') }}</div>
       <div v-else-if="!overview" class="privacy-state" data-test="overview-failed">
@@ -143,9 +145,15 @@
         <div class="privacy-recent" data-test="recent">
           <div class="privacy-recent__head">
             <h3>{{ t('pluginConsent.privacy.recent.title') }}</h3>
-            <label class="privacy-recent__filter">
-              <input v-model="onlyWouldBlock" type="checkbox" data-test="only-would-block" />
-              {{ t('pluginConsent.privacy.recent.onlyWouldBlock') }}
+            <label class="privacy-recent__filter nk-check">
+              <input
+                v-model="onlyWouldBlock"
+                type="checkbox"
+                data-test="only-would-block"
+                @change="handleFilterCheckboxChange"
+              />
+              <i class="nk-pawmark" aria-hidden="true" />
+              <span class="nk-capbox">{{ t('pluginConsent.privacy.recent.onlyWouldBlock') }}</span>
             </label>
           </div>
           <p v-if="!recent.length" class="privacy-empty" data-test="recent-empty">{{ recentEmptyText }}</p>
@@ -172,8 +180,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
+import { nkFlash, nkFlashOff } from '@/motion/nkFlash'
 import '@/assets/styles/permissionPalette.css'
 import {
   clearPermission,
@@ -218,6 +228,8 @@ import {
 } from '@/utils/privacyPage'
 
 const { t } = useI18n()
+// Under its entry's head in the console (a tab of it), the page's own heading is left out.
+const embedded = useConsoleEmbedded()
 const pluginStore = usePluginStore()
 
 const overview = ref<PrivacyOverview | null>(null)
@@ -294,6 +306,14 @@ async function loadDetail(group: string) {
 function clearDetail() {
   detail.value = null
   onlyWouldBlock.value = false
+}
+
+function handleFilterCheckboxChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const paw = input?.parentElement?.querySelector('.nk-pawmark')
+  if (!input || !paw) return
+  if (input.checked) nkFlash(paw)
+  else nkFlashOff(paw)
 }
 
 function select(group: string) {
@@ -409,25 +429,33 @@ onMounted(() => {
 .privacy-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--nk-s-5);
   align-items: start;
+  padding: var(--content-padding);
+  box-sizing: border-box;
 }
 @media (max-width: 1100px) {
   .privacy-page {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@media (max-width: 640px) {
+  .privacy-page {
+    padding: var(--content-padding-compact);
+  }
+}
 .privacy-card {
   display: grid;
-  gap: 12px;
+  gap: var(--nk-s-3);
   min-width: 0;
-  padding: 24px 0 20px;
-  border-radius: var(--radius-card);
-  background: var(--surface-card);
-  box-shadow: var(--surface-shadow);
+  padding: var(--nk-s-6) 0 var(--nk-s-5);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  color: var(--nk-ink);
 }
 .privacy-card > * {
-  margin: 0 24px;
+  margin: 0 var(--nk-s-6);
 }
 .privacy-card > .privacy-section,
 .privacy-card > .privacy-plugin,
@@ -436,70 +464,108 @@ onMounted(() => {
 }
 .privacy-head {
   display: flex;
-  gap: 8px;
+  gap: var(--nk-s-2);
   align-items: center;
+  flex-wrap: wrap;
 }
 .privacy-overview > .privacy-head {
   margin: 0;
-  padding: 0 24px 10px;
-  border-bottom: 1px solid var(--perm-line);
+  padding: 0 var(--nk-s-6) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
 }
-.privacy-head h1,
+.privacy-head h1 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+  font: var(--nk-type-page-title);
+  letter-spacing: var(--nk-type-page-title-track);
+  color: var(--nk-ink);
+}
 .privacy-head h2 {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+  color: var(--nk-ink);
 }
 .privacy-subtitle {
   margin-top: 0;
   margin-bottom: 0;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 .privacy-state,
 .privacy-empty {
   display: flex;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-notice {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: baseline;
+  gap: var(--nk-s-2);
   margin-top: 0;
   margin-bottom: 0;
-  padding: 10px 14px;
-  border-left: 3px solid var(--perm-medium);
-  border-radius: 6px;
-  background: var(--perm-medium-bg);
-  font-size: 13px;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
+  --notice-accent: var(--nk-warn);
+}
+.privacy-notice::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--notice-accent);
+  pointer-events: none;
+}
+.privacy-notice::after {
+  content: "";
+  order: -1;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--notice-accent);
+  align-self: center;
 }
 .privacy-notice--alert {
-  border-left-color: var(--perm-high);
-  background: var(--perm-high-bg);
+  --notice-accent: var(--nk-danger);
 }
 .privacy-pending {
   display: flex;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: baseline;
   justify-content: space-between;
-  padding: 14px 18px;
-  border: 1px solid var(--surface-border);
-  border-radius: 10px;
-  background: var(--surface-inset);
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
   line-height: 1.6;
 }
 .privacy-link {
-  color: var(--el-color-primary);
+  color: var(--nk-primary-ink);
   white-space: nowrap;
   text-decoration: none;
+}
+.privacy-link:hover {
+  text-decoration: underline;
 }
 .privacy-tier {
   display: flex;
   gap: 6px;
   align-items: center;
-  padding: 10px 24px 6px;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  padding: var(--nk-s-3) var(--nk-s-6) 6px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-tier--toggle {
   width: 100%;
@@ -507,32 +573,41 @@ onMounted(() => {
   background: none;
   cursor: pointer;
   text-align: left;
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+.privacy-tier--toggle:hover {
+  color: var(--nk-ink);
 }
 .privacy-tier__dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--perm-tier-color);
+  flex-shrink: 0;
 }
 .privacy-row {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.5fr) 16px;
-  gap: 12px;
+  gap: var(--nk-s-3);
   align-items: center;
   width: 100%;
-  padding: 14px 24px;
+  padding: var(--nk-s-3) var(--nk-s-6);
   border: 0;
-  border-top: 1px solid var(--perm-line);
+  border-top: 1px solid var(--nk-line);
   border-left: 3px solid var(--perm-tier-color);
   background: none;
-  color: var(--el-text-color-primary);
+  color: var(--nk-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+.privacy-row:hover {
+  background: var(--nk-primary-soft);
 }
 .privacy-row.is-selected {
-  outline: 2px solid var(--el-color-primary);
-  outline-offset: -2px;
+  background: var(--nk-primary-soft);
+  box-shadow: inset -3px 0 0 var(--nk-primary);
 }
 .privacy-row__name {
   display: flex;
@@ -542,31 +617,31 @@ onMounted(() => {
 }
 .privacy-row__count,
 .privacy-row__latest {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-row__latest {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-3);
 }
 .privacy-row__chevron {
-  color: var(--el-text-color-placeholder);
+  color: var(--nk-ink-3);
 }
 .privacy-combo {
-  margin-top: 4px;
+  margin-top: var(--nk-s-1);
   margin-bottom: 0;
-  padding: 10px 14px;
-  border-radius: 6px;
-  background: var(--el-fill-color-lighter);
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  padding: var(--nk-s-3) var(--nk-s-4);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-plugin {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) 48px;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) 64px;
+  gap: var(--nk-s-3);
   align-items: center;
-  padding: 14px 24px;
-  border-bottom: 1px solid var(--perm-line);
+  padding: var(--nk-s-3) var(--nk-s-6);
+  border-bottom: 1px solid var(--nk-line);
 }
 .privacy-plugin__name {
   display: grid;
@@ -577,8 +652,8 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-plugin__switch {
   display: flex;
@@ -587,70 +662,79 @@ onMounted(() => {
 .privacy-recent {
   display: grid;
   gap: 0;
-  padding-top: 8px;
+  padding-top: var(--nk-s-2);
 }
 .privacy-recent__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 24px;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-6);
 }
 .privacy-recent__head h3 {
   margin: 0;
-  font-size: 16px;
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink);
 }
 .privacy-recent__filter {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  cursor: pointer;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-recent > .privacy-empty {
-  padding: 8px 24px;
+  padding: var(--nk-s-2) var(--nk-s-6);
   margin: 0;
 }
 .privacy-use {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr);
-  gap: 12px;
-  padding: 10px 24px;
-  border-bottom: 1px dashed var(--perm-line);
-  font-size: 14px;
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3) var(--nk-s-6);
+  border-bottom: 1px dashed var(--nk-line);
+  font-size: var(--nk-fs-sm);
 }
 .privacy-use__time {
-  color: var(--el-text-color-secondary);
+  color: var(--nk-ink-2);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 .privacy-use__text .perm-tag {
   margin-left: 6px;
 }
 .privacy-footer {
-  margin: 24px 24px 0;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  margin: var(--nk-s-6) var(--nk-s-6) 0;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   text-align: right;
 }
 .perm-tag {
   display: inline-block;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--el-fill-color);
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  padding: 0 var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
   line-height: 20px;
-  font-weight: normal;
+  font-weight: 500;
 }
 .perm-tag--tier {
-  background: var(--perm-tier-tag, var(--el-fill-color));
-  color: var(--perm-tier-color, var(--el-text-color-secondary));
+  background: var(--perm-tier-tag, var(--nk-surface-sunken));
+  color: var(--perm-tier-color, var(--nk-ink-2));
 }
 .privacy-suggest {
-  background: var(--perm-medium-tag);
-  color: var(--perm-suggest-color);
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
 }
 .perm-muted {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+  color: var(--nk-ink-2);
+  font-size: var(--nk-fs-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .privacy-tier--toggle,
+  .privacy-row {
+    transition: none;
+  }
 }
 </style>

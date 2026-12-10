@@ -506,13 +506,27 @@ def test_dev_health_recheck_keeps_a_clean_migration_handoff(work, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["build", "dev"])
-def test_embedded_static_sdk_change_rebuilds_even_with_existing_dist(work, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize(
+    ("asset_path", "should_rebuild"),
+    [
+        pytest.param("static/plugin-ui-sdk/display.js", True, id="sdk"),
+        pytest.param("static/assets/tutorial/highlight/cat-paw.png", True, id="guide-highlight"),
+        pytest.param("static/assets/tutorial/ghost-cursor/default-ghost-cursor.png", True, id="guide-cursor"),
+        pytest.param("static/assets/tutorial/guide-audio/step-1.mp3", False, id="runtime-audio"),
+    ],
+)
+def test_static_asset_changes_only_rebuild_packaged_inputs(work, tmp_path, monkeypatch, mode, asset_path, should_rebuild):
     state_path = tmp_path / "launcher-state.json"
+    project = work / "frontend/plugin-manager"
+    project.mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    asset = work / asset_path
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"old")
+    _commit_all(work, "add project and static asset")
     base = gitops.current_head(work)
-    sdk = work / "static/plugin-ui-sdk/display.js"
-    sdk.parent.mkdir(parents=True)
-    sdk.write_text("// a new SDK", encoding="utf-8")
-    _commit_all(work, "change embedded SDK")
+    asset.write_bytes(b"new")
+    _commit_all(work, "update only the static asset")
     LaunchState(pending_update_base=base).save(state_path)
     config = _config(work, state_path=state_path, frontend=FrontendConfig(mode=mode), update=UpdateConfig(enabled=False))
     builds = []
@@ -521,7 +535,7 @@ def test_embedded_static_sdk_change_rebuilds_even_with_existing_dist(work, tmp_p
     result = Pipeline(config, LogBus()).run()
 
     assert result.ok
-    assert builds == [True]
+    assert builds == ([True] if should_rebuild else [])
     assert not frontend.frontend_files_changed(["static/plugin-ui-sdk/README.md", "static/app/app.js"])
 
 

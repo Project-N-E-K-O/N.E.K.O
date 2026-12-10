@@ -72,10 +72,15 @@ test('preserves the global message offset and overlay z-index', async ({ page })
   await page.addInitScript(() => {
     window.localStorage.setItem('neko-dark-mode', 'true')
   })
-  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  await page.locator('.header__actions .header-btn').last().click()
+  // A message: refreshing the plugin list while the status read fails warns of a partial refresh.
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
+  await expect(page.locator('.installed')).toBeVisible()
+  await page.route('**/plugin/status*', (route) => route.fulfill({ status: 500, json: { detail: 'unavailable' } }))
+  await page.getByTestId('plugin-list-more-actions').click()
+  await page.locator('.action-menu__popper:visible [data-action="refresh"]').click()
 
-  const message = page.locator('.el-message')
+  // The failed read and the partial refresh each say so: the first message is the one at the top.
+  const message = page.locator('.el-message').first()
   await expect(message).toBeVisible()
   await expect(message).toHaveCSS('top', '54px')
   expect(
@@ -84,7 +89,7 @@ test('preserves the global message offset and overlay z-index', async ({ page })
   await expect(page.locator('html')).toHaveClass(/dark/)
 })
 
-test('resolves routed components and the loading directive on the plugin list', async ({
+test('resolves routed components and the loading directive in the market head', async ({
   page,
 }) => {
   let finishAccountSummary: (() => void) | undefined
@@ -103,11 +108,12 @@ test('resolves routed components and the loading directive on the plugin list', 
     })
   })
 
-  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await expect(page.locator('.plugin-workbench')).toBeVisible()
-  await page.locator('.market-auth-trigger--connected').click()
+  // The market account sits in the Market tab's head now (it was on the plugin list's toolbar).
+  await page.goto(`${PREVIEW_ORIGIN}/ui/market`)
+  await expect(page.locator('.market-panel')).toBeVisible()
+  await page.locator('[data-testid="market-account"][data-account="connected"]').click()
 
-  const accountCard = page.locator('.market-account-card')
+  const accountCard = page.locator('.market-account')
   await expect(accountCard).toBeVisible()
   await expect(accountCard.locator('.el-loading-mask')).toBeVisible()
 
@@ -178,12 +184,14 @@ test('renders every top-level route without unresolved Element Plus components',
     { path: '/familiars/space', selector: '.familiar-space' },
     { path: '/familiars/runtime', selector: '.familiar-runtime' },
     { path: '/plugins/_overview', selector: '.dashboard' },
-    { path: '/plugins', selector: '.plugin-workbench' },
+    { path: '/plugins', selector: '.installed' },
     { path: '/runs', selector: '.runs-page' },
     { path: '/packages', selector: '.package-manager' },
     { path: '/logs/_server', selector: '.logs-page' },
-    { path: '/market', selector: '.market-workbench' },
+    { path: '/market', selector: '.market-panel' },
     { path: '/adapter/demo/ui', selector: '.adapter-ui' },
+    { path: '/dev', selector: '.dev-center' },
+    { path: '/familiars/runtime?tab=permissions', selector: '.familiar-runtime' },
   ]
 
   for (const route of routes) {

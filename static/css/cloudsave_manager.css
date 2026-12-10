@@ -1,792 +1,824 @@
-@import url('base.css');
-
-:root {
-    --cloudsave-blue: #40c5f1;
-    --cloudsave-blue-deep: #1a8ba8;
-    --cloudsave-blue-soft: #b3e5fc;
-    --cloudsave-panel: #ffffff;
-    --cloudsave-panel-soft: #f8fdff;
-    --cloudsave-panel-warm: #fff9ed;
-    --cloudsave-warm-border: #f5d38b;
-    --cloudsave-text: #333333;
-    --cloudsave-muted: #607d8b;
-    --cloudsave-shadow: 0 8px 24px rgba(64, 197, 241, 0.08);
-}
-
-html,
-body {
-    height: 100%;
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--cloudsave-text);
-    font-family: 'Segoe UI', Arial, sans-serif;
-    position: relative;
-    overflow: auto;
-}
+/* =====================================================================
+   云存档管理页（/cloudsave_manager）：晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   直接复用 static/css/neko-ui.css（.nk-groupcard / .nk-card / .nk-btn /
+   .nk-chip / .nk-kv / .nk-status-dot）与 neko-page.css：
+   - 无导航独立整页：整窗冰晶 / 暗玻璃，页头晴空 / 夜空；
+   - 角色分组直接采用 .nk-groupcard + 细线分隔可展开行（对齐设置窗 .nk-disclosure），
+     彻底告别四层圆角碎盒套娃；
+   - 详情区采用全局 .nk-kv 细线键值双栏表；
+   - 所有按钮由 neko-ui.css .nk-btn 与 neko-ui.js 统一驱动悬停/按下/点击动效。
+   ===================================================================== */
 
 .container {
-    max-width: 100%;
-    margin: 0;
-    background: #e3f4ff;
-    border-radius: 0;
-    box-shadow: none;
-    padding: 0;
-    padding-bottom: 24px;
-    overflow: visible;
-    position: relative;
-    min-height: 100vh;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  position: relative;
 }
 
-body .container-header {
-    background: linear-gradient(to right, #4bd4fd, #17a7ff);
-    padding: 18px 24px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 16px;
-    border-radius: 0;
-    position: sticky;
-    top: 0;
-    z-index: 100;
-    -webkit-app-region: drag;
-}
-
-.container-header h2 {
-    margin: 0;
-    font-size: 1.5rem;
-    font-weight: 600;
-    position: relative;
-    font-family: 'Comic Neue', 'Source Han Sans CN', 'Noto Sans SC', sans-serif;
-    letter-spacing: 1px;
-    color: transparent;
-    --button-text-stroke-color: #22b3ff;
-}
-
-.container-header h2::before {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: -1;
-    color: var(--button-text-stroke-color);
-    -webkit-text-stroke: 1px var(--button-text-stroke-color);
-    text-shadow:
-        2px 0 0 var(--button-text-stroke-color),
-        0 2px 0 var(--button-text-stroke-color),
-        -2px 0 0 var(--button-text-stroke-color),
-        0 -2px 0 var(--button-text-stroke-color),
-        1.4px 1.4px 0 var(--button-text-stroke-color),
-        -1.4px 1.4px 0 var(--button-text-stroke-color),
-        1.4px -1.4px 0 var(--button-text-stroke-color),
-        -1.4px -1.4px 0 var(--button-text-stroke-color),
-        1.8px 0.8px 0 var(--button-text-stroke-color),
-        -1.8px 0.8px 0 var(--button-text-stroke-color),
-        1.8px -0.8px 0 var(--button-text-stroke-color),
-        -1.8px -0.8px 0 var(--button-text-stroke-color),
-        0.8px 1.8px 0 var(--button-text-stroke-color),
-        -0.8px 1.8px 0 var(--button-text-stroke-color),
-        0.8px -1.8px 0 var(--button-text-stroke-color),
-        -0.8px -1.8px 0 var(--button-text-stroke-color),
-        1px 0 0 var(--button-text-stroke-color),
-        -1px 0 0 var(--button-text-stroke-color),
-        0 1px 0 var(--button-text-stroke-color),
-        0 -1px 0 var(--button-text-stroke-color);
-    white-space: nowrap;
-}
-
-.container-header h2::after {
-    content: attr(data-text);
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 10;
-    background: linear-gradient(to bottom, #96e8ff, #e3f4ff, #ffffff);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    text-shadow: none;
-    white-space: nowrap;
+/* 长角色列表滚动时固定顶栏，确保刷新与窗口控制始终可见 */
+body.nk-standalone-page .nk-page-header {
+  position: sticky;
+  top: 0;
 }
 
 .header-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    -webkit-app-region: no-drag;
-}
-
-.container-header .close-page-btn {
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    cursor: pointer;
-    line-height: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: background 0.2s, transform 0.1s ease, opacity 0.2s ease;
-    -webkit-app-region: no-drag;
-}
-
-.container-header .close-page-btn img {
-    width: 32px;
-    height: 32px;
-    display: block;
-}
-
-.container-header .close-page-btn:hover {
-    background: rgba(255, 255, 255, 0.2);
-    transform: translateY(-1px);
-}
-
-.container-header .close-page-btn:active {
-    background: rgba(255, 255, 255, 0.3);
-    transform: translateY(1px) scale(0.95);
-    opacity: 0.9;
-}
-
-.container-header .close-page-btn:focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.85);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  flex-wrap: wrap;
 }
 
 .container-content {
-    padding: 24px 32px;
-    background: #e3f4ff;
-    border-radius: 0 0 20px 20px;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-8);
+  background: transparent;
+}
+
+.container-content > * {
+  max-width: 820px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.cloudsave-overview {
+  display: grid;
+  gap: 10px;
+  margin-bottom: var(--nk-s-5);
 }
 
 .page-subtitle {
-    margin: 0 0 12px;
-    color: var(--cloudsave-blue-deep);
-    font-size: 0.96rem;
-    line-height: 1.65;
-    font-weight: 500;
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .page-meta-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 18px;
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: min(100%, 50%);
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin-top: 0;
 }
 
-.btn {
-    padding: 10px 20px;
-    border-radius: 999px;
-    border: none;
-    background: var(--cloudsave-blue);
-    color: #fff;
-    font-size: 0.95rem;
-    cursor: pointer;
-    transition: all 0.2s, transform 0.1s ease, box-shadow 0.1s ease;
-    font-weight: 500;
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-}
-
-.btn:hover:not(:disabled) {
-    background: #3ab8e0;
-    transform: translateY(-1px);
-    box-shadow: 0 2px 8px rgba(64, 197, 241, 0.3);
-}
-
-.btn:active:not(:disabled) {
-    background: #2fa8d0;
-    transform: translateY(1px) scale(0.98);
-    box-shadow: 0 1px 3px rgba(64, 197, 241, 0.2);
-    opacity: 0.95;
-}
-
-.btn.secondary {
-    background: #ffffff;
-    color: var(--cloudsave-blue);
-    border: 1px solid var(--cloudsave-blue-soft);
-}
-
-.btn.secondary:hover:not(:disabled) {
-    background: #f6fcff;
-    box-shadow: 0 2px 8px rgba(64, 197, 241, 0.2);
-}
-
-.btn.secondary:active:not(:disabled) {
-    background: #eef9ff;
-}
-
-.btn.danger {
-    background: #ff5252;
-}
-
-.btn.danger:hover:not(:disabled) {
-    background: #ff4444;
-    box-shadow: 0 2px 8px rgba(255, 82, 82, 0.3);
-}
-
-.btn.danger:active:not(:disabled) {
-    background: #e53935;
-    box-shadow: 0 1px 3px rgba(255, 82, 82, 0.2);
-}
-
-.btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-    transform: none;
-    box-shadow: none;
-}
-
-.btn.sm {
-    padding: 0 18px;
-    border-radius: 999px;
-    min-width: 92px;
-    height: 36px;
-    line-height: 1;
-    font-size: 0.92rem;
-    font-weight: 600;
-    width: auto;
-}
-
-.cloudsave-status-card,
-.cloudsave-name-note,
-.cloudsave-group,
-.cloudsave-item,
-.cloudsave-empty {
-    background: var(--cloudsave-panel);
-    border-radius: 20px;
-    box-shadow: var(--cloudsave-shadow);
-}
-
-.cloudsave-status-card,
-.cloudsave-group,
-.cloudsave-item,
-.cloudsave-empty {
-    border: 1px solid var(--cloudsave-blue-soft);
-}
-
+/* ---------- 顶部状态摘要条与条件重名提醒（共用 14px 圆角、44px 行高与圆点对齐基线） ---------- */
 .cloudsave-status-card {
-    padding: 20px 24px;
-    margin-bottom: 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: var(--nk-r-ctl);
+  overflow: hidden;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.cloudsave-status-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 10px;
+  padding: 10px 16px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-status-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloudsave-status-summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+.cloudsave-status-summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: auto;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+}
+
+.cloudsave-status-summary:hover::after {
+  background: var(--nk-primary-ink-base);
+}
+
+.cloudsave-status-card[open] > .cloudsave-status-summary::after {
+  transform: rotate(180deg);
+}
+
+body.nk-standalone-page .cloudsave-status-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
+}
+
+.cloudsave-status-indicator {
+  width: 8px;
+  height: 8px;
 }
 
 #cloudsave-provider-status {
-    color: var(--cloudsave-blue-deep);
-    font-size: 0.95rem;
-    line-height: 1.65;
+  flex: 1 1 0%;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cloudsave-status-card[open] #cloudsave-provider-status {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  color: var(--nk-ink);
+}
+
+.cloudsave-status-details {
+  display: grid;
+  gap: 8px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
 }
 
 #cloudsave-provider-scope {
-    color: var(--cloudsave-blue);
-    font-size: 0.88rem;
-    line-height: 1.6;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 #cloudsave-current-character {
-    display: inline-flex;
-    align-items: center;
-    max-width: 100%;
-    min-height: 38px;
-    padding: 0 14px;
-    border-radius: 999px;
-    background: #f4fbff;
-    border: 1px solid var(--cloudsave-blue-soft);
-    color: var(--cloudsave-blue);
-    font-size: 0.95rem;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  display: inline-block;
+  max-width: 100%;
+  height: 24px;
+  line-height: 24px;
+  padding: 0 10px;
+  color: var(--nk-primary-ink-base);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
+/* 条件重名提醒：仅检测到冲突风险时显示，状态色只做左细线与标题记号，不铺大面积底色 */
 .cloudsave-name-note {
-    margin-bottom: 20px;
-    padding: 18px 20px;
-    background: var(--cloudsave-panel-warm);
-    border: 1px solid var(--cloudsave-warm-border);
-    box-shadow: 0 8px 24px rgba(232, 169, 66, 0.08);
+  display: block;
+  block-size: auto;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line);
+  border-inline-start: 3px solid var(--nk-warn);
+  opacity: 1;
+  overflow: hidden;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+@starting-style {
+  .cloudsave-name-note:not([hidden]) {
+    block-size: 0;
+    border-width: 0;
+    opacity: 0;
+  }
+}
+
+.cloudsave-name-note[hidden] {
+  display: none;
+  block-size: 0;
+  border-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    border-width var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease),
+    display var(--nk-t-base) allow-discrete;
+}
+
+.cloudsave-name-note-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 10px;
+  padding: 10px 16px 10px 14px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-name-note-summary:hover {
+  background: var(--nk-surface-2);
+}
+
+.cloudsave-name-note-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloudsave-name-note-summary::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
+.cloudsave-name-note-summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline-start: auto;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+}
+
+.cloudsave-name-note-summary:hover::after {
+  background: var(--nk-primary-ink-base);
+}
+
+.cloudsave-name-note[open] > .cloudsave-name-note-summary::after {
+  transform: rotate(180deg);
+}
+
+body.nk-standalone-page .cloudsave-name-note-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
 }
 
 .cloudsave-name-note-title {
-    margin-bottom: 8px;
-    font-size: 0.96rem;
-    font-weight: 700;
-    color: #8b5a00;
+  flex: none;
+  margin: 0;
+  color: var(--nk-warn);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
+}
+
+.cloudsave-name-note-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cloudsave-name-note[open] .cloudsave-name-note-preview {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  color: var(--nk-ink);
+}
+
+.cloudsave-name-note-content {
+  padding: 0 16px 14px 32px;
 }
 
 .cloudsave-name-note-body {
-    margin: 0;
-    color: #7a5a1f;
-    font-size: 0.9rem;
-    line-height: 1.65;
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .cloudsave-name-note-body + .cloudsave-name-note-body {
-    margin-top: 6px;
+  margin-top: 6px;
 }
 
+/* ---------- 分组卡（复用 .nk-groupcard，卡内仅用细线分隔各角色行，不再套盒） ---------- */
 .cloudsave-list {
-    display: grid;
-    gap: 16px;
+  display: grid;
+  gap: var(--nk-s-4);
 }
 
 .cloudsave-group {
-    display: grid;
-    gap: 14px;
-    padding: 18px 20px 20px;
-    background: var(--cloudsave-panel-soft);
-}
-
-.cloudsave-group.workshop {
-    background: #f4fbff;
-}
-
-.cloudsave-group.other {
-    background: #ffffff;
+  display: grid;
+  gap: 0;
+  padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-3);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 80ms backwards;
 }
 
 .cloudsave-group-header {
-    display: grid;
-    gap: 8px;
+  display: grid;
+  gap: 6px;
+  padding-bottom: var(--nk-s-4);
+  border-bottom: 1px solid var(--nk-line);
 }
 
 .cloudsave-group-title-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .cloudsave-group-title {
-    margin: 0;
-    font-size: 1.05rem;
-    color: var(--cloudsave-blue);
+  margin: 0;
 }
 
 .cloudsave-group-count {
-    display: inline-flex;
-    align-items: center;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: #eaf8fd;
-    color: var(--cloudsave-blue-deep);
-    font-size: 0.82rem;
-    font-weight: 600;
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
 }
 
 .cloudsave-group-subtitle {
-    margin: 0;
-    color: var(--cloudsave-muted);
-    font-size: 0.9rem;
-    line-height: 1.55;
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .cloudsave-group-list {
-    display: grid;
-    gap: 16px;
+  display: grid;
+  gap: 0;
 }
 
+/* ---------- 角色折叠行（对齐设置窗 .nk-disclosure，行头整体居中对齐且整行可点） ---------- */
 .cloudsave-item {
-    padding: 18px 20px;
+  border-top: 1px solid var(--nk-line);
+  transition: background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease;
+}
+
+.cloudsave-item:first-child {
+  border-top: 0;
+}
+
+.cloudsave-item.is-open {
+  margin: 4px -10px;
+  padding: 2px 10px 14px;
+  border-top: 0;
+  border-radius: var(--nk-r-ctl);
+  background: color-mix(in srgb, var(--nk-primary-soft) 22%, var(--nk-surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nk-line-strong) 55%, transparent);
+}
+
+.cloudsave-item.is-open + .cloudsave-item {
+  border-top-color: transparent;
 }
 
 .cloudsave-item-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  min-height: 62px;
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: var(--nk-r-row);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-item:not(.is-open) > .cloudsave-item-header:hover {
+  background: var(--nk-primary-soft);
+}
+
+.cloudsave-item-header:hover .cloudsave-item-title {
+  color: var(--nk-primary-ink-base);
+}
+
+.cloudsave-item-header:hover .cloudsave-item-expand {
+  color: var(--nk-primary-ink-base);
+  background: color-mix(in srgb, var(--nk-primary-soft) 65%, transparent);
 }
 
 .cloudsave-item-main {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    min-width: 0;
-    flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
-.cloudsave-item-expand {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 1px solid var(--cloudsave-blue-soft);
-    border-radius: 999px;
-    background: #f4fbff;
-    cursor: pointer;
-    flex-shrink: 0;
-}
-
-.cloudsave-item-expand:hover {
-    background: #eaf8fd;
-}
-
-.cloudsave-item-expand-icon {
-    width: 24px;
-    height: 24px;
-    user-select: none;
-    transition: transform 0.2s ease;
-    transform: rotate(-90deg);
-}
-
-.cloudsave-item-expand.open .cloudsave-item-expand-icon {
-    transform: rotate(0deg);
+.cloudsave-item-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .cloudsave-item-title {
-    margin: 0;
-    font-size: 1.12rem;
-    color: var(--cloudsave-blue);
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  transition: color var(--nk-t-base) ease;
+  overflow-wrap: anywhere;
 }
 
 .cloudsave-item-subtitle {
-    margin: 4px 0 0;
-    color: var(--cloudsave-muted);
-    font-size: 0.92rem;
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.cloudsave-item-right {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 展开箭钮：对齐 .nk-disclosure__arrow / .nk-winbtn，无粗硬圆框、与文字严格中线对齐 */
+.cloudsave-item-expand {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.cloudsave-item-expand::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transform: rotate(0deg);
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.cloudsave-item-expand.open::before {
+  transform: rotate(180deg);
+}
+
+.cloudsave-item-expand:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.cloudsave-item-expand-icon {
+  display: none;
 }
 
 .cloudsave-badges,
-.cloudsave-item-actions,
-.cloudsave-warning-list,
-.cloudsave-meta-grid,
-.cloudsave-guidance-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-
 .cloudsave-item-actions {
-    justify-content: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
-.cloudsave-item-details {
-    margin-top: 14px;
-    padding-top: 14px;
-    border-top: 1px solid #d9f1fb;
+.cloudsave-badges {
+  justify-content: flex-end;
 }
 
 .cloudsave-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 0.82rem;
-    font-weight: 600;
-    background: #eaf8fd;
-    color: #0f6e89;
+  color: var(--nk-ink-2);
 }
 
+.cloudsave-item-actions {
+  justify-content: flex-end;
+  gap: var(--nk-s-2);
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+}
+
+.cloudsave-item-details {
+  display: block;
+  block-size: auto;
+  opacity: 1;
+  overflow: visible;
+  padding-top: var(--nk-s-3);
+  border-top: 1px solid var(--nk-line);
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow 0s var(--nk-t-base) allow-discrete,
+    display var(--nk-t-base) allow-discrete;
+}
+
+@starting-style {
+  .cloudsave-item-details:not([hidden]) {
+    block-size: 0;
+    opacity: 0;
+    padding-top: 0;
+    border-top-color: transparent;
+    overflow: clip;
+  }
+}
+
+.cloudsave-item-details[hidden] {
+  display: none;
+  block-size: 0;
+  opacity: 0;
+  padding-top: 0;
+  border-top-color: transparent;
+  overflow: clip;
+  pointer-events: none;
+  transition: block-size var(--nk-t-base) var(--nk-ease),
+    opacity var(--nk-t-base) var(--nk-ease),
+    padding-top var(--nk-t-base) var(--nk-ease),
+    border-top-color var(--nk-t-base) var(--nk-ease),
+    overflow 0s allow-discrete,
+    display var(--nk-t-base) allow-discrete;
+}
+
+/* ---------- 展开详情双栏本地 / 云端状态：单一整合面板 + .nk-kv 细线键值行 ---------- */
 .cloudsave-meta-sections {
-    margin: 14px 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 12px;
+  margin: 0 0 var(--nk-s-3);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  overflow: hidden;
 }
 
 .cloudsave-meta-section {
-    padding: 12px;
-    border-radius: 16px;
-    border: 1px solid #dceff8;
+  padding: 14px 18px;
+  min-width: 0;
 }
 
-.cloudsave-meta-section.local {
-    background: #f4fbff;
+.cloudsave-meta-section + .cloudsave-meta-section {
+  border-inline-start: 1px solid var(--nk-line);
 }
 
 .cloudsave-meta-section.cloud {
-    background: #fffaf1;
-    border-color: #f0dfb5;
+  background: color-mix(in srgb, var(--nk-primary-soft) 26%, var(--nk-surface-solid));
 }
 
 .cloudsave-meta-section-title {
-    margin-bottom: 10px;
-    font-size: 0.86rem;
-    font-weight: 700;
-    color: var(--cloudsave-blue-deep);
+  margin-bottom: 8px;
+  color: var(--nk-primary-ink-base);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
 }
 
-.cloudsave-meta-grid {
-    margin: 0;
-    display: grid;
-    gap: 8px;
-}
-
-.cloudsave-meta {
-    padding: 10px 12px;
-    border-radius: 14px;
-    background: #ffffff;
-}
-
-.cloudsave-meta-label {
-    display: block;
-    font-size: 0.78rem;
-    color: var(--cloudsave-muted);
-    margin-bottom: 4px;
-}
-
-.cloudsave-meta-value {
-    font-size: 0.92rem;
-    overflow-wrap: break-word;
-}
-
+/* ---------- 告警与资源恢复说明（状态色只做记号，不铺大面积黄/红底） ---------- */
 .cloudsave-warning-list {
-    margin-top: 10px;
+  display: grid;
+  gap: 8px;
+  margin-bottom: var(--nk-s-3);
 }
 
+/* 卡片内缺失警告：与页顶 .cloudsave-name-note 同构（左细线 + 琥珀圆点 + 警示微标题 + 单行说明） */
 .cloudsave-warning {
-    padding: 8px 10px;
-    border-radius: 12px;
-    background: #fff4dd;
-    color: #8b5a00;
-    font-size: 0.88rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 16px 9px 14px;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line);
+  border-inline-start: 3px solid var(--nk-warn);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.cloudsave-warning::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-warn);
+}
+
+.cloudsave-warning-title {
+  flex: none;
+  margin: 0;
+  color: var(--nk-warn);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
+}
+
+.cloudsave-warning-body {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.cloudsave-guidance-panel {
+  margin: 0 0 var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-2);
+  overflow: hidden;
+}
+
+.cloudsave-guidance-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  padding: 8px 16px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) ease;
+}
+
+.cloudsave-guidance-summary::-webkit-details-marker {
+  display: none;
+}
+
+.cloudsave-guidance-summary:hover {
+  background: var(--nk-primary-soft);
+}
+
+.cloudsave-guidance-summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) ease;
+}
+
+.cloudsave-guidance-summary:hover::after {
+  background: var(--nk-primary-ink-base);
+}
+
+.cloudsave-guidance-panel[open] > .cloudsave-guidance-summary::after {
+  transform: rotate(180deg);
+}
+
+body.nk-standalone-page .cloudsave-guidance-summary:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--nk-r-ctl);
 }
 
 .cloudsave-section-title {
-    margin-top: 14px;
-    margin-bottom: 8px;
-    font-size: 0.9rem;
-    font-weight: 700;
-    color: var(--cloudsave-blue-deep);
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
 }
 
 .cloudsave-guidance-list {
-    margin-bottom: 14px;
+  display: grid;
+  gap: 0;
+  border-top: 1px solid var(--nk-line);
 }
 
 .cloudsave-guidance {
-    flex: 1 1 240px;
-    min-width: 220px;
-    padding: 12px 14px;
-    border-radius: 14px;
-    border: 1px solid transparent;
+  padding: 10px 16px;
+  border-top: 1px solid var(--nk-line);
+  background: transparent;
 }
 
-.cloudsave-guidance.info {
-    background: #edf8ff;
-    border-color: rgba(64, 197, 241, 0.22);
-    color: #0f6e89;
-}
-
-.cloudsave-guidance.caution {
-    background: #fff6e6;
-    border-color: rgba(232, 169, 66, 0.26);
-    color: #8b5a00;
-}
-
-.cloudsave-guidance.strong {
-    background: #fff1ef;
-    border-color: rgba(234, 91, 91, 0.22);
-    color: #9d2f2f;
+.cloudsave-guidance:first-child {
+  border-top: 0;
 }
 
 .cloudsave-guidance-title {
-    font-size: 0.9rem;
-    font-weight: 700;
-    margin-bottom: 6px;
+  margin-bottom: 2px;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.45 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .cloudsave-guidance-body {
-    font-size: 0.88rem;
-    line-height: 1.55;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .cloudsave-empty {
-    padding: 28px;
-    text-align: center;
-    color: var(--cloudsave-muted);
+  padding: var(--nk-s-8) var(--nk-s-6);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-card);
+  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
+  text-align: center;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
-:root[data-theme="dark"] {
-    --cloudsave-panel: #18222c;
-    --cloudsave-panel-soft: #1f2a36;
-    --cloudsave-panel-warm: rgba(79, 58, 19, 0.4);
-    --cloudsave-text: #e6edf3;
-    --cloudsave-muted: #b0bec5;
-    --cloudsave-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
-}
-
-html[data-theme="dark"],
-body[data-theme="dark"],
-:root[data-theme="dark"] body {
-    background: #121820;
-    color: #e6edf3;
-}
-
-[data-theme="dark"] .container,
-[data-theme="dark"] .container-content {
-    background: #121820;
-    color: #e6edf3;
-}
-
-[data-theme="dark"] body .container-header {
-    background: linear-gradient(to right, #164b63, #0d3c68);
-    box-shadow: 0 1px 0 rgba(125, 211, 252, 0.16);
-}
-
-[data-theme="dark"] .page-subtitle {
-    color: #b0bec5;
-}
-
-[data-theme="dark"] .header-actions .btn.secondary {
-    background: #2d2d2d;
-    color: #8dd7ff;
-    border-color: #444;
-}
-
-[data-theme="dark"] .cloudsave-status-card,
-[data-theme="dark"] .cloudsave-group,
-[data-theme="dark"] .cloudsave-item,
-[data-theme="dark"] .cloudsave-empty {
-    background: #1e1e1e;
-    border-color: #333;
-    color: #e0e0e0;
-}
-
-[data-theme="dark"] .cloudsave-group.workshop {
-    background: #1b242b;
-}
-
-[data-theme="dark"] .cloudsave-name-note {
-    background: rgba(79, 58, 19, 0.4);
-    border-color: rgba(232, 169, 66, 0.24);
-}
-
-[data-theme="dark"] #cloudsave-current-character,
-[data-theme="dark"] .cloudsave-group-title,
-[data-theme="dark"] .cloudsave-item-title,
-[data-theme="dark"] .cloudsave-section-title,
-[data-theme="dark"] .cloudsave-meta-section-title {
-    color: #4aa3df;
-}
-
-[data-theme="dark"] #cloudsave-current-character,
-[data-theme="dark"] .cloudsave-item-expand,
-[data-theme="dark"] .cloudsave-badge,
-[data-theme="dark"] .cloudsave-meta,
-[data-theme="dark"] .cloudsave-meta-section.local {
-    background: #2d2d2d;
-    border-color: #444;
-}
-
-[data-theme="dark"] .cloudsave-meta-section.cloud {
-    background: rgba(79, 58, 19, 0.28);
-    border-color: rgba(232, 169, 66, 0.2);
-}
-
-[data-theme="dark"] .cloudsave-item-details {
-    border-top-color: #333;
-}
-
-[data-theme="dark"] .cloudsave-group-subtitle,
-[data-theme="dark"] .cloudsave-item-subtitle,
-[data-theme="dark"] .cloudsave-meta-label,
-[data-theme="dark"] #cloudsave-provider-status,
-[data-theme="dark"] #cloudsave-provider-scope,
-[data-theme="dark"] .cloudsave-empty {
-    color: #b0bec5;
-}
-
-[data-theme="dark"] .cloudsave-group.other,
-[data-theme="dark"] .cloudsave-meta-section,
-[data-theme="dark"] .cloudsave-guidance.info,
-[data-theme="dark"] .cloudsave-guidance.caution,
-[data-theme="dark"] .cloudsave-guidance.strong {
-    background: #1f2a36;
-    border-color: rgba(125, 211, 252, 0.18);
-    color: #dbeafe;
-}
-
-[data-theme="dark"] .cloudsave-meta-value,
-[data-theme="dark"] .cloudsave-name-note-title,
-[data-theme="dark"] .cloudsave-name-note-body,
-[data-theme="dark"] .cloudsave-guidance-title,
-[data-theme="dark"] .cloudsave-guidance-body,
-[data-theme="dark"] .cloudsave-warning {
-    color: #e6edf3;
-}
-
-[data-theme="dark"] .cloudsave-warning {
-    background: rgba(113, 63, 18, 0.38);
-    border: 1px solid rgba(251, 191, 36, 0.26);
-}
-
+/* ---------- 响应式 ---------- */
 @media (max-width: 768px) {
-    .container-header {
-        align-items: flex-start;
-        flex-direction: column;
-    }
+  body.nk-standalone-page .container-header.nk-page-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 
-    .container-content {
-        padding: 18px 16px 24px;
-    }
+  .cloudsave-status-summary {
+    flex-wrap: wrap;
+  }
 
-    .header-actions {
-        width: 100%;
-    }
+  .page-meta-row {
+    max-width: calc(100% - 20px);
+  }
 
-    .cloudsave-group,
-    .cloudsave-item,
-    .cloudsave-name-note,
-    .cloudsave-empty {
-        border-radius: 18px;
-    }
+  #cloudsave-provider-status {
+    flex: 1 1 180px;
+  }
 
-    .cloudsave-group {
-        padding: 16px;
-    }
+  .container-content {
+    padding: var(--nk-s-4) var(--nk-s-4) var(--nk-s-6);
+  }
 
-    .cloudsave-item-header {
-        flex-direction: column;
-    }
+  .header-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
 
-    .cloudsave-item-main,
-    .cloudsave-item-actions {
-        width: 100%;
-    }
+  .cloudsave-group {
+    padding: var(--nk-s-4);
+  }
 
-    .cloudsave-group-title-row {
-        align-items: flex-start;
-    }
+  .cloudsave-item-header {
+    flex-wrap: wrap;
+  }
 
-    .cloudsave-meta-sections {
-        grid-template-columns: 1fr;
-    }
+  .cloudsave-item-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .cloudsave-badges {
+    justify-content: flex-start;
+  }
+
+  .cloudsave-meta-sections {
+    grid-template-columns: 1fr;
+  }
+
+  .cloudsave-meta-section + .cloudsave-meta-section {
+    border-inline-start: 0;
+    border-top: 1px solid var(--nk-line);
+  }
 }
 
 @media (max-width: 520px) {
-    .header-actions,
-    .cloudsave-item-actions {
-        flex-direction: column;
-        align-items: stretch;
-    }
+  .header-actions,
+  .cloudsave-item-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
 
-    .header-actions .btn,
-    .cloudsave-item-actions .btn {
-        width: 100%;
-    }
+  .header-actions .nk-btn,
+  .cloudsave-item-actions .nk-btn {
+    width: 100%;
+  }
 
-    .page-meta-row {
-        margin-bottom: 16px;
-    }
+  #cloudsave-current-character {
+    width: 100%;
+    text-align: center;
+  }
 
-    #cloudsave-current-character {
-        width: 100%;
-        justify-content: center;
-    }
+  .cloudsave-warning-title {
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloudsave-status-card,
+  .cloudsave-name-note,
+  .cloudsave-group,
+  .cloudsave-item-details:not([hidden]) {
+    animation: none !important;
+  }
+
+  .cloudsave-item-details,
+  .cloudsave-item-details[hidden],
+  .cloudsave-name-note,
+  .cloudsave-name-note[hidden] {
+    transition: none !important;
+  }
 }

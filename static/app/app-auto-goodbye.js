@@ -435,6 +435,12 @@
         if (hasActiveDragInteraction()) {
             reasons.push('dragging');
         }
+        // A read-only terminal cannot be interacted with, so its own idle clock
+        // never resets: it would turn the character into a cat while the
+        // controller is still talking to her.
+        if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
+            reasons.push('readonly-terminal');
+        }
         return reasons;
     }
 

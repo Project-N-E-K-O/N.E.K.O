@@ -573,15 +573,17 @@ def test_screen_row_summary_follows_selected_source_label(page: Page) -> None:
             window.__screenLabel = '';
             window.dispatchEvent(new CustomEvent('neko:screen-source-changed'));
             const cleared = snapshot();
-            // Sharing starts: the toggle reports it and the line says what is being shared.
-            window.__screenActive = true;
-            test.screenToggle().dispatchEvent(new CustomEvent('neko-share-active-change'));
+            // Sharing starts (#screenButton turns active) and the line says
+            // what is being shared. The panel watches the class; no polling.
+            const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+            document.getElementById('screenButton').classList.add('active');
+            await settle();
             const sharingUnnamed = snapshot();
             window.__screenLabel = 'Editor';
             window.dispatchEvent(new CustomEvent('neko:screen-source-changed'));
             const sharingNamed = snapshot();
-            window.__screenActive = false;
-            test.screenToggle().dispatchEvent(new CustomEvent('neko-share-active-change'));
+            document.getElementById('screenButton').classList.remove('active');
+            await settle();
             return {
                 initial,
                 changed,
@@ -2497,7 +2499,9 @@ def test_stale_screen_open_cannot_relabel_a_new_voice_subwindow(
 
 
 @pytest.mark.frontend
-def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -> None:
+def test_action_rows_hold_only_their_trigger_and_check_cells_stand_alone(
+    page: Page,
+) -> None:
     install_voice_popover_harness(page, deferred_permission=False)
     page.evaluate(
         """async () => {
@@ -2510,27 +2514,19 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
     structure = page.evaluate(
         """() => {
             const test = window.__voicePopoverTest;
-            const screenAction = test.action('screen');
-            const screenToggle = test.screenToggle();
-            const screenRow = test.actionRow('screen');
-            const deviceRow = test.actionRow('device');
-            const speakerRow = test.actionRow('speaker-device');
+            const rowChildren = (key) => Array.from(
+                test.actionRow(key)?.children || []
+            ).map((node) => node.dataset.nekoMicMainAction || node.tagName);
             const spatialInput = document.querySelector(
                 '.neko-voice-check-block .neko-voice-setting-toggle-input'
             );
             return {
-                screenRowTag: screenRow?.tagName,
-                screenToggleTag: screenToggle?.tagName,
-                screenSiblings: screenAction?.parentElement === screenRow
-                    && screenToggle?.parentElement === screenRow,
-                screenNested: screenAction?.contains(screenToggle),
-                // Rows without a control of their own hold just the action.
-                deviceRowChildren: Array.from(deviceRow?.children || []).map(
-                    (node) => node.dataset.nekoMicMainAction || node.tagName
-                ),
-                speakerRowChildren: Array.from(speakerRow?.children || []).map(
-                    (node) => node.dataset.nekoMicMainAction || node.tagName
-                ),
+                screenRowTag: test.actionRow('screen')?.tagName,
+                // All three entry rows hold just their trigger: the screen row
+                // only picks a source, it has no share switch of its own.
+                screenRowChildren: rowChildren('screen'),
+                deviceRowChildren: rowChildren('device'),
+                speakerRowChildren: rowChildren('speaker-device'),
                 inputsInsideActionButtons: document.querySelectorAll(
                     '[data-neko-mic-main-action] input'
                 ).length,
@@ -2545,38 +2541,13 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
     )
     assert structure == {
         "screenRowTag": "DIV",
-        "screenToggleTag": "BUTTON",
-        "screenSiblings": True,
-        "screenNested": False,
+        "screenRowChildren": ["screen"],
         "deviceRowChildren": ["device"],
         "speakerRowChildren": ["speaker-device"],
         "inputsInsideActionButtons": 0,
         "spatialInRow": False,
         "spatialInButton": False,
     }
-
-    screen_toggle = page.locator(
-        '[data-neko-mic-main-action-row="screen"] '
-        '[data-neko-screen-share-action="toggle"]'
-    )
-    screen_toggle.focus()
-    page.keyboard.press("Space")
-    assert page.evaluate("window.__screenToggleCalls") == 1
-    assert page.evaluate("window.__voicePopoverTest.panels()") == 0
-
-    # Hovering the sibling control does not open the row's subwindow.
-    screen_toggle.hover()
-    page.wait_for_timeout(50)
-    assert page.evaluate("window.__voicePopoverTest.panels()") == 0
-
-    screen_toggle.click()
-    page.wait_for_timeout(50)
-    assert page.evaluate(
-        """() => ({
-            panels: window.__voicePopoverTest.panels(),
-            toggleCalls: window.__screenToggleCalls,
-        })"""
-    ) == {"panels": 0, "toggleCalls": 2}
 
     # A check cell in the panel toggles its own setting and opens nothing.
     spatial_input = page.locator(
@@ -2590,7 +2561,7 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
             spatial: window.__voicePopoverTest.state.spatialAudioEnabled,
             toggleCalls: window.__screenToggleCalls,
         })"""
-    ) == {"panels": 0, "spatial": False, "toggleCalls": 2}
+    ) == {"panels": 0, "spatial": False, "toggleCalls": 0}
     spatial_input.focus()
     page.keyboard.press("Space")
     assert page.evaluate(
@@ -2600,24 +2571,20 @@ def test_action_row_controls_are_siblings_and_do_not_cross_trigger(page: Page) -
         })"""
     ) == {"panels": 0, "spatial": True}
 
-    # Open the row's subwindow from the keyboard, then rest on the sibling
-    # toggle: the row owns the whole hover surface, so the subwindow stays and
-    # the toggle is not triggered.
-    screen_toggle.hover()
+    # Open the screen row's subwindow from the keyboard: it is a source picker,
+    # nothing starts sharing.
+    page.locator("#outside-target").hover()
     screen_action = page.locator('[data-neko-mic-main-action="screen"]')
     screen_action.focus()
     page.keyboard.press("Enter")
     page.wait_for_function("window.__voicePopoverTest.panels() === 1")
-    screen_toggle.hover()
-    page.wait_for_timeout(320)
     assert page.evaluate(
         """() => ({
-            panels: window.__voicePopoverTest.panels(),
             actionKey: window.__voicePopoverTest.ownedPanels()[0]
                 ?.getAttribute('data-neko-mic-action-key'),
             toggleCalls: window.__screenToggleCalls,
         })"""
-    ) == {"panels": 1, "actionKey": "screen", "toggleCalls": 2}
+    ) == {"actionKey": "screen", "toggleCalls": 0}
     # The screen subwindow ignores plain leaves; it closes once the pointer has
     # been in it and then returns to the menu's non-action area.
     page.locator('.neko-mic-subwindow[data-neko-mic-action-key="screen"]').hover()

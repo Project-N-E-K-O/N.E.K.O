@@ -60,7 +60,6 @@ def _is_reserved_host_port(port: int) -> bool:
     from config import (
         MAIN_SERVER_PORT,
         MEMORY_SERVER_PORT,
-        MONITOR_SERVER_PORT,
         TOOL_SERVER_PORT,
         USER_PLUGIN_SERVER_PORT,
     )
@@ -69,7 +68,6 @@ def _is_reserved_host_port(port: int) -> bool:
     reserved: set[int] = {
         int(MAIN_SERVER_PORT),
         int(MEMORY_SERVER_PORT),
-        int(MONITOR_SERVER_PORT),
         int(TOOL_SERVER_PORT),
         int(USER_PLUGIN_SERVER_PORT),
     }

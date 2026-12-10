@@ -24,7 +24,7 @@ helpers that live higher up (language detection, tokenize-aware truncation).
 ``config._runtime`` exposes a ``register_X(fn)`` registry; this module wires
 the concrete impls from ``utils.language_utils`` / ``utils.tokenize`` at app
 startup. Called from ``app/__init__.py`` so every server entrypoint
-(main_server / memory_server / agent_server / monitor) — whether spawned as
+(main_server / memory_server / agent_server) — whether spawned as
 separate processes or merged in launcher — gets the bindings before any
 prompt builder actually runs.
 

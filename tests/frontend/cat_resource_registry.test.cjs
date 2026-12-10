@@ -21,7 +21,6 @@ const RESOURCE_GROUPS = ['dev_neko', 'yui_neko'];
 const REGISTRY_TEMPLATES = [
   'templates/index.html',
   'templates/chat.html',
-  'templates/viewer.html',
   'templates/card_maker.html',
   'templates/character_card_manager.html',
   'templates/drawing_guess.html',

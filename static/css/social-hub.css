@@ -117,16 +117,8 @@ body.neko-social-hub-standalone {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--hub-line-strong) transparent;
-}
-
-.neko-social-hub-friend-scroller::-webkit-scrollbar { width: 5px; }
-.neko-social-hub-friend-scroller::-webkit-scrollbar-track { background: transparent; }
-.neko-social-hub-friend-scroller::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--hub-line-strong);
+  /* 滚动条是样式库的浮动滚动条，不占宽度；原来给它留的 10px 槽改成右内边距，好友卡的位置不变，滑块浮在这条留白里 */
+  padding-right: 10px;
 }
 
 .neko-social-hub-header,
@@ -366,7 +358,7 @@ body.neko-social-hub-standalone {
   transition: color var(--nk-t-base) var(--nk-ease);
 }
 .neko-social-hub-presence-toggle:hover:not(:disabled),
-.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--hub-accent-strong); }
+.neko-social-hub-presence-toggle[aria-expanded="true"] { color: var(--nk-hover-ink, var(--hub-accent-strong)); }
 
 .neko-social-hub-presence-toggle:disabled { cursor: wait; opacity: .68; }
 .neko-social-hub-presence-label {

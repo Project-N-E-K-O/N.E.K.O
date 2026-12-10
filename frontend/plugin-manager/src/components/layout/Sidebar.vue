@@ -1,156 +1,144 @@
 <template>
-  <nav ref="sidebar" class="sidebar" :class="{ 'sidebar--collapsed': collapsed }">
-    <div class="sidebar-brand">
-      <img src="@/assets/neko-logo.png" alt="N.E.K.O" class="sidebar-brand__logo" draggable="false" />
-      <span class="sidebar-brand__text">N.E.K.O</span>
-    </div>
+  <nav
+    ref="sidebar"
+    class="sidebar"
+    :class="{ 'sidebar--collapsed': effectiveCollapsed }"
+    :aria-label="t('app.brand')"
+  >
+    <!-- Middle seam tactile collapse/expand handle: hidden at rest, revealed when hovering the sidebar or focused -->
     <button
       v-if="!narrow"
       ref="sidebarToggle"
-      class="sidebar-toggle"
+      class="sidebar-edge-toggle"
       type="button"
-      :aria-label="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :title="t(collapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
-      :aria-expanded="!collapsed"
+      :aria-label="t(effectiveCollapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+      :title="t(effectiveCollapsed ? 'nav.expandSidebar' : 'nav.collapseSidebar')"
+      :aria-expanded="!effectiveCollapsed"
       aria-controls="sidebar-navigation"
       @click="toggleCollapsed"
     >
-      <el-icon aria-hidden="true"><DArrowRight v-if="collapsed" /><DArrowLeft v-else /></el-icon>
-    </button>
-    <div id="sidebar-navigation" class="sidebar-nav">
-      <router-link
-        v-for="item in navItems"
-        :key="item.path"
-        :to="item.path"
-        custom
-        v-slot="{ isExactActive, navigate }"
+      <svg
+        class="sidebar-edge-toggle__icon"
+        :class="{ 'is-collapsed': effectiveCollapsed }"
+        viewBox="0 0 14 14"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        focusable="false"
       >
-        <button
-          class="nav-item"
-          :class="{ 'nav-item--active': isExactActive || isRouteActive(item.path), 'nav-item--sub': item.sub }"
-          :aria-label="item.label"
-          :title="collapsed ? item.label : undefined"
-          :aria-current="isExactActive || isRouteActive(item.path) ? 'page' : undefined"
-          :data-yui-guide-id="item.guideId || null"
-          @click="navigate"
-        >
-          <el-icon class="nav-item__icon"><component :is="item.icon" /></el-icon>
-          <span class="nav-item__label">{{ item.label }}</span>
-        </button>
-      </router-link>
+        <path d="M8.75 3.25L5 7l3.75 3.75" />
+      </svg>
+    </button>
 
-      <!-- Adapters group -->
-      <template v-if="adapters.length > 0">
-        <div class="nav-divider" />
-        <button
-          ref="adapterToggle"
-          class="nav-group-toggle"
-          :class="{ 'nav-group-toggle--active': !adaptersExpanded && route.path.startsWith('/adapter/') }"
-          type="button"
-          :aria-label="t('nav.adapters')"
-          :title="collapsed ? t('nav.adapters') : undefined"
-          :aria-expanded="adaptersExpanded"
-          aria-controls="sidebar-adapters"
-          @click="toggleAdapters"
-        >
-          <span class="nav-group-label">{{ t('nav.adapters') }}</span>
-          <el-icon class="nav-group-chevron" :class="{ 'is-open': adaptersExpanded }" aria-hidden="true"><ArrowDown /></el-icon>
-        </button>
-        <MotionTransition preset="quiet" mode="out-in">
-          <div v-show="adaptersExpanded" id="sidebar-adapters" ref="adapterLinks" class="adapter-links" :inert="!adaptersExpanded" :aria-hidden="!adaptersExpanded">
-            <!-- id 要编码：插件 id 不保证 URL 安全，`#` / `?` / `/` 会让下面这条路由匹配不上
-                 或被拆成 hash/query，点进去就是空白页。-->
-            <router-link
-              v-for="adapter in adapters"
-              :key="adapter.id"
-              :to="`/adapter/${encodeURIComponent(adapter.id)}/ui`"
-              custom
-              v-slot="{ isActive, navigate }"
-            >
-              <button
-                class="nav-item nav-item--sub"
-                :class="{ 'nav-item--active': isActive }"
-                :aria-label="adapter.name"
-                :title="collapsed ? adapter.name : undefined"
-                :aria-current="isActive ? 'page' : undefined"
-                @click="navigate"
-              >
-                <el-icon class="nav-item__icon"><Link /></el-icon>
-                <span class="nav-item__label">{{ adapter.name }}</span>
-              </button>
-            </router-link>
-          </div>
-        </MotionTransition>
-      </template>
+    <div id="sidebar-navigation" class="sidebar-nav">
+      <button
+        v-for="section in MAIN"
+        :key="section.id"
+        type="button"
+        class="nav-item"
+        :class="{ 'nav-item--active nk-starcorner': current === section.id }"
+        :aria-label="labelOf(section)"
+        :title="effectiveCollapsed ? labelOf(section) : undefined"
+        :aria-current="current === section.id ? 'page' : undefined"
+        :data-section="section.id"
+        :data-yui-guide-id="section.guideId || null"
+        @click="open(section, $event)"
+      >
+        <NavIcon class="nav-item__icon" :name="section.icon" />
+        <span class="nav-item__label">{{ t(section.label) }}</span>
+        <!-- Updates wait: a small dot instead of a list popping up by itself. -->
+        <span v-if="dotted(section)" class="nav-item__dot" data-testid="nav-updates-dot" aria-hidden="true" />
+      </button>
+    </div>
+
+    <!-- The developer center: below the four, quieter than they are. -->
+    <div class="sidebar-foot">
+      <button
+        type="button"
+        class="nav-dev"
+        :class="{ 'nav-dev--active': current === DEVELOPER.id }"
+        :aria-label="t(DEVELOPER.label)"
+        :title="effectiveCollapsed ? t(DEVELOPER.label) : undefined"
+        :aria-current="current === DEVELOPER.id ? 'page' : undefined"
+        :data-section="DEVELOPER.id"
+        @click="open(DEVELOPER, $event)"
+      >
+        <NavIcon class="nav-dev__icon" :name="DEVELOPER.icon" />
+        <span class="nav-dev__label">{{ t(DEVELOPER.label) }}</span>
+      </button>
     </div>
   </nav>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { Component } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { usePluginStore } from '@/stores/plugin'
-import MotionTransition from '@/motion/MotionTransition.vue'
+import { nkFlash } from '@/motion/nkFlash'
 import { useSidebarState } from '@/composables/useSidebarState'
-import { Odometer, Box, VideoPlay, Monitor, Link, Collection, Connection, Tools, Setting, FolderOpened, HomeFilled, Lock, Tickets, DArrowLeft, DArrowRight, ArrowDown } from '@element-plus/icons-vue'
+import { sidebarGuideRevealActive } from '@/composables/useSidebarRuntimeState'
+import NavIcon from './NavIcon.vue'
+import { SECTIONS, placeOf, type ConsoleSection } from './consoleNav'
+import { pendingPluginUpdates } from './pluginUpdateSignal'
 
 const emit = defineEmits<{ 'collapse-change': [collapsed: boolean] }>()
 const sidebar = ref<HTMLElement | null>(null)
 const sidebarToggle = ref<HTMLButtonElement | null>(null)
 const { collapsed, narrow, toggleCollapsed } = useSidebarState()
+const route = useRoute()
+const router = useRouter()
+const { t } = useI18n()
+const pluginStore = usePluginStore()
+
+const MAIN = SECTIONS.filter((section) => section.id !== 'developer')
+const DEVELOPER = SECTIONS.find((section) => section.id === 'developer')!
+
+// The handle goes away in a narrow window: focus on it moves to the first entry instead of being lost.
 watch(narrow, (value) => {
   if (value && document.activeElement === sidebarToggle.value) {
     sidebar.value?.querySelector<HTMLButtonElement>('.nav-item')?.focus()
   }
 }, { flush: 'sync' })
-watch(collapsed, (value) => emit('collapse-change', value), { immediate: true })
-const adaptersExpanded = ref(true)
-const adapterToggle = ref<HTMLButtonElement | null>(null)
-const adapterLinks = ref<HTMLElement | null>(null)
-function toggleAdapters() {
-  if (adaptersExpanded.value && adapterLinks.value?.contains(document.activeElement)) {
-    adapterToggle.value?.focus()
+// A guide pointing at the entries shows their names even where the user keeps the sidebar narrow.
+const effectiveCollapsed = computed(() => narrow.value || (collapsed.value && !sidebarGuideRevealActive.value))
+watch(effectiveCollapsed, (value) => {
+  emit('collapse-change', value)
+}, { immediate: true })
+
+const current = computed(() => placeOf(route).section)
+const dotted = (section: ConsoleSection) => section.id === 'plugins' && pendingPluginUpdates.value > 0
+const labelOf = (section: ConsoleSection) => (
+  dotted(section) ? `${t(section.label)} · ${t('console.pluginsHaveUpdates')}` : t(section.label)
+)
+
+let openSeq = 0
+/**
+ * To the entry's first tab. On one of its tabs already, nothing happens; from a page opened
+ * inside it (a plugin's own page, a task), back to the entry.
+ */
+async function open(section: ConsoleSection, event: MouseEvent) {
+  const place = placeOf(route)
+  if (place.section === section.id && place.tab) return
+  const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const switching = place.section !== section.id
+  const seq = ++openSeq
+  try {
+    const failure = await router.push(section.to)
+    // Lit (总纲 3.4 / 3.5) only when the entry became the current one by this click, not by a later one.
+    if (!failure && switching && target?.isConnected && seq === openSeq && placeOf(route).section === section.id) {
+      nkFlash(target)
+    }
+  } catch {
+    // A navigation that was turned down keeps the page where it is.
   }
-  adaptersExpanded.value = !adaptersExpanded.value
-}
-const route = useRoute()
-const { t } = useI18n()
-const pluginStore = usePluginStore()
-
-const adapters = computed(() => pluginStore.pluginSummariesWithStatus.filter((p) => p.type === 'adapter'))
-
-type NavItem = { path: string; icon: Component; label: string; guideId?: string; sub?: boolean }
-// `sub`: what belongs to the entry above it, shown indented below it.
-const navItems = computed<NavItem[]>(() => [
-  { path: '/', icon: HomeFilled, label: t('power.nav.home') },
-  { path: '/familiars/space', icon: FolderOpened, label: t('power.nav.space') },
-  { path: '/familiars/commissions', icon: Tickets, label: t('power.nav.commissions'), sub: true },
-  { path: '/familiars/runtime', icon: Setting, label: t('power.nav.runtime') },
-  { path: '/familiars/mcp', icon: Link, label: t('power.nav.mcp'), sub: true },
-  { path: '/plugins', icon: Box, label: t('nav.plugins'), guideId: 'sidebar-plugins' },
-  { path: '/plugins/_overview', icon: Odometer, label: t('power.nav.overview'), guideId: 'sidebar-dashboard', sub: true },
-  { path: '/plugins/_privacy', icon: Lock, label: t('nav.privacy'), sub: true },
-  { path: '/plugins/_forge', icon: Tools, label: t('authoring.title'), sub: true },
-  { path: '/knowledge', icon: Collection, label: t('nav.knowledge') },
-  { path: '/model-api', icon: Connection, label: t('modelApi.title') },
-  { path: '/runs', icon: VideoPlay, label: t('nav.runs'), guideId: 'sidebar-runs' },
-  { path: '/logs/_server', icon: Monitor, label: t('nav.serverLogs'), guideId: 'sidebar-server-logs' },
-])
-
-function isRouteActive(path: string): boolean {
-  if (path === '/') return route.path === '/'
-  // The plugins' own entry is not the current page while one of the entries below it is.
-  // Only those: a plugin's own id may begin with an underscore.
-  if (path === '/plugins') {
-    const below = ['/plugins/_overview', '/plugins/_privacy', '/plugins/_forge'].some(own => route.path === own || route.path.startsWith(`${own}/`))
-    return route.path === path || (route.path.startsWith('/plugins/') && !below)
-  }
-  return route.path === path || route.path.startsWith(`${path}/`)
 }
 
 onMounted(() => {
+  // The developer center lists the adapters, and the plugins' head counts them: read once at start.
   if (pluginStore.pluginSummariesWithStatus.length === 0) {
     void pluginStore.fetchPluginSummaries().catch(error => {
       console.warn('Sidebar plugin refresh failed:', error)
@@ -160,193 +148,99 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.sidebar {
-  position: relative;
-  min-height: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  padding: 14px 10px;
-  gap: 6px;
-  background: var(--surface-workspace);
-  border-radius: var(--radius-card);
-}
+.sidebar { position: relative; min-height: 0; height: 100%; display: flex; flex-direction: column; padding: 0; }
+.sidebar-nav { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow: hidden auto; padding: 22px 16px 12px; }
 
-.sidebar-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px 18px;
-}
-
-.sidebar-brand__logo {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-chip);
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.sidebar-brand__text {
-  font-size: 17px;
-  font-weight: 800;
-  color: var(--el-text-color-primary);
-  letter-spacing: 0.5px;
-}
-
-.sidebar-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 2px;
-  scrollbar-width: thin;
-}
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 14px;
-  border: none;
-  border-radius: var(--radius-panel);
-  background: transparent;
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-  position: relative;
-  transition:
-    background-color var(--motion-duration-normal) var(--motion-ease-standard),
-    color var(--motion-duration-normal) var(--motion-ease-standard),
-    transform var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-normal) var(--motion-ease-standard);
-}
-
-.nav-item:hover {
-  background: color-mix(in srgb, var(--el-color-primary) 6%, transparent);
-  color: var(--el-color-primary);
-  transform: translateX(2px);
-}
-
-.nav-item--active {
-  background: color-mix(in srgb, var(--el-color-primary) 12%, transparent);
-  color: var(--el-color-primary);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--el-color-primary);
-}
-
-.nav-item--active:hover {
-  transform: none;
-}
-
-.nav-item--sub {
-  padding-left: 22px;
-  font-size: 13px;
-}
-
-/* 行高只由 20px 的图标盒和同高的文字行决定：收起时文字隐藏，行高不变，图标只做水平移动。 */
-.nav-item__icon {
-  font-size: 17px;
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: inherit;
-}
-
-.nav-item__label {
-  line-height: 20px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav-divider {
-  height: 1px;
-  margin: 8px 12px;
-  background: var(--surface-border);
-}
-
-.nav-group-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--el-text-color-secondary);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  /* 展开动画的首帧侧栏仍是收起宽度，换行会把下方适配器整体推低一帧。 */
-  white-space: nowrap;
-}
-
-.adapter-links { position: relative; display: flex; flex-direction: column; gap: 2px; }
-.nav-group-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 32px;
-  padding: 4px 14px;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--el-text-color-secondary);
-  background: transparent;
-  cursor: pointer;
-}
-.nav-group-toggle:hover,
-.nav-group-toggle--active { color: var(--el-color-primary); background: var(--surface-inset); }
-.nav-group-toggle:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-.nav-group-chevron { transition: transform var(--motion-duration-normal) var(--motion-ease-standard); }
-.nav-group-chevron:not(.is-open) { transform: rotate(-90deg); }
-.sidebar--collapsed .nav-group-toggle { justify-content: center; padding-inline: 0; }
-.sidebar--collapsed .nav-group-label { display: none; }
-
-.sidebar--collapsed { padding-inline: 6px; }
-.sidebar--collapsed .sidebar-brand { justify-content: center; padding-inline: 0; }
-.sidebar--collapsed .sidebar-brand__text,
-.sidebar--collapsed .nav-item__label { display: none; }
-.sidebar--collapsed .nav-item,
-.sidebar--collapsed .nav-item--sub { justify-content: center; padding-inline: 10px; }
-.sidebar--collapsed .nav-divider { margin-inline: 8px; }
-
-.sidebar-toggle {
+/* Middle seam tactile collapse/expand handle */
+.sidebar-edge-toggle {
   position: absolute;
-  top: 24px;
+  top: 50%;
   right: -13px;
-  width: 26px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--surface-border);
-  border-radius: 50%;
-  background: var(--surface-workspace);
-  color: var(--el-text-color-regular);
-  box-shadow: var(--surface-shadow);
+  z-index: 30;
+  width: 20px;
+  height: 48px;
+  padding: 0;
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  background: linear-gradient(180deg, var(--nk-surface-solid), var(--nk-surface-2));
+  color: var(--nk-primary-ink-base);
+  box-shadow: var(--nk-shadow-1);
+  display: grid;
+  place-items: center;
   cursor: pointer;
-  z-index: 1;
-  transition: color var(--motion-duration-fast) var(--motion-ease-standard),
-    box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
+  opacity: 0;
+  transform: translateY(-50%) translateX(-3px) scale(0.94);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-base),
+    background-color var(--nk-t-base),
+    box-shadow var(--nk-t-base),
+    filter var(--nk-t-base);
 }
-.sidebar-toggle:hover { color: var(--el-color-primary); box-shadow: var(--surface-shadow-hover); }
-.sidebar-toggle:focus-visible,
-.nav-item:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+.sidebar:hover .sidebar-edge-toggle,
+.sidebar-edge-toggle:hover,
+.sidebar-edge-toggle:focus-visible {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0) scale(1);
+}
+.sidebar-edge-toggle:hover {
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-2);
+  filter: var(--nk-hover);
+}
+.sidebar-edge-toggle:active { transform: translateY(-50%) scale(var(--nk-press-sm)); }
+.sidebar-edge-toggle__icon { display: block; width: 14px; height: 14px; transition: transform var(--nk-t-base) var(--nk-ease); }
+.sidebar-edge-toggle__icon.is-collapsed { transform: rotate(180deg); }
 
-@media (max-width: 640px) {
-  .sidebar { padding-inline: 6px; }
-  .sidebar-brand { justify-content: center; padding-inline: 0; }
-  .sidebar-brand__text, .nav-item__label, .nav-group-label { display: none; }
-  .nav-item, .nav-item--sub { justify-content: center; padding-inline: 10px; }
-  .nav-divider { margin-inline: 8px; }
+/* The four entries: large, the current one lit with its star corner. */
+.nav-item {
+  position: relative; display: flex; align-items: center; gap: 14px; flex: none; width: 100%; height: 48px;
+  padding: 0 16px; border: var(--nk-stroke) solid transparent; border-radius: var(--nk-r-ctl);
+  background: transparent; color: var(--nk-ink-sky-2); font: var(--nk-fw-text) var(--nk-fs-lg) / 1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .2em); cursor: pointer; text-align: left; white-space: nowrap;
+  transition: background-color var(--nk-t-base), color var(--nk-t-base), box-shadow var(--nk-t-fast), filter var(--nk-t-base), transform var(--nk-t-fast) var(--nk-ease);
 }
+.nav-item:hover { background: var(--nk-primary-soft); color: var(--nk-ink); box-shadow: var(--nk-hover-ring); }
+.nav-item:active { transform: scale(var(--nk-press)); }
+.nav-item--active {
+  color: var(--nk-on-lit); background: var(--nk-lit) border-box; border-color: transparent;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+  --nk-starcorner-inset: var(--nk-stroke); --nk-starcorner-size: 10.5px; --nk-starcorner-color: var(--nk-star-corner);
+}
+.nav-item--active:hover { color: var(--nk-on-lit); background: var(--nk-lit) border-box; filter: var(--nk-hover); box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow); }
+.nav-item__icon { width: 22px; height: 22px; color: var(--nk-icon); transition: color var(--nk-t-base); }
+.nav-item:not(.nav-item--active):hover .nav-item__icon { color: var(--nk-ink); }
+.nav-item--active .nav-item__icon { color: var(--nk-on-lit); }
+.nav-item__dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--nk-primary); box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+.nav-item--active .nav-item__dot { background: var(--nk-on-lit); box-shadow: none; }
+.sidebar--collapsed .nav-item__dot { position: absolute; top: 9px; right: 9px; }
+.nav-item__label { min-width: 0; flex: 1; line-height: 1.4; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
+
+/* The developer center: a small, quieter way in at the foot of the sidebar. */
+.sidebar-foot { flex: none; margin: 0 16px; padding: 12px 0 16px; border-top: 1px solid var(--nk-line); }
+.nav-dev {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 16px;
+  border: 0; border-radius: var(--nk-r-row); background: transparent; color: var(--nk-ink-3); opacity: .85;
+  font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); cursor: pointer; text-align: left; white-space: nowrap;
+  transition: background-color var(--nk-t-base), color var(--nk-t-base), opacity var(--nk-t-base), box-shadow var(--nk-t-fast);
+}
+.nav-dev:hover { opacity: 1; color: var(--nk-ink); background: var(--nk-primary-soft); box-shadow: var(--nk-hover-ring); }
+.nav-dev--active { opacity: 1; color: var(--nk-ink); background: var(--nk-primary-soft); }
+.nav-dev__icon { width: 16px; height: 16px; }
+.nav-dev__label { min-width: 0; flex: 1; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }
+
+.sidebar--collapsed .sidebar-nav { padding: 22px 10px 12px; }
+.sidebar--collapsed .sidebar-foot { margin: 0 10px; }
+.sidebar--collapsed :is(.nav-item__label, .nav-dev__label) { display: none; }
+.sidebar--collapsed :is(.nav-item, .nav-dev) { justify-content: center; padding-inline: 0; --nk-starcorner-size: 7px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .nav-item, .nav-group-chevron, .sidebar-toggle { transition: none; }
-  .nav-item:hover { transform: none; }
+  .nav-item, .nav-item__icon, .nav-dev,
+  .sidebar-edge-toggle, .sidebar-edge-toggle__icon { transition: none; }
 }
 </style>

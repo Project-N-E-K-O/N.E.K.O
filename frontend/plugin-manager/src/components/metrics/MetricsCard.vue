@@ -2,29 +2,29 @@
   <el-card class="metrics-card">
     <template #header>
       <div class="card-header">
-        <span>{{ pluginId }}</span>
+        <span class="metrics-card__title nk-mono">{{ pluginId }}</span>
       </div>
     </template>
 
     <div v-if="metrics" class="metrics-content">
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item :label="t('metrics.cpu')">
-          {{ metrics.cpu_percent }}%
+          <span class="metrics-card__value nk-num">{{ metrics.cpu_percent }}%</span>
         </el-descriptions-item>
         <el-descriptions-item :label="t('metrics.memoryMb')">
-          {{ metrics.memory_mb.toFixed(2) }} MB
+          <span class="metrics-card__value nk-num">{{ metrics.memory_mb.toFixed(2) }} MB</span>
         </el-descriptions-item>
         <el-descriptions-item :label="t('metrics.memoryPercent')">
-          {{ metrics.memory_percent.toFixed(2) }}%
+          <span class="metrics-card__value nk-num">{{ metrics.memory_percent.toFixed(2) }}%</span>
         </el-descriptions-item>
         <el-descriptions-item :label="t('metrics.threads')">
-          {{ metrics.num_threads }}
+          <span class="metrics-card__value nk-num">{{ metrics.num_threads }}</span>
         </el-descriptions-item>
         <el-descriptions-item :label="t('metrics.pendingRequests')">
-          {{ metrics.pending_requests || 0 }}
+          <span class="metrics-card__value nk-num">{{ metrics.pending_requests || 0 }}</span>
         </el-descriptions-item>
         <el-descriptions-item :label="t('metrics.updatedAt')">
-          {{ formatTime(metrics.timestamp) }}
+          <span class="metrics-card__value nk-num">{{ formatTime(metrics.timestamp) }}</span>
         </el-descriptions-item>
       </el-descriptions>
     </div>
@@ -71,11 +71,24 @@ onMounted(async () => {
 }
 
 .card-header {
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--nk-ink);
+}
+
+.metrics-card__title {
+  font-family: var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+.metrics-card__value {
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--nk-ink);
 }
 
 .metrics-content {
-  padding: 10px 0;
+  padding: var(--nk-s-3) 0;
 }
 </style>
 

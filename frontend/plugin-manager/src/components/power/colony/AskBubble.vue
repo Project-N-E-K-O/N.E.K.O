@@ -138,26 +138,27 @@ onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
 </script>
 
 <style scoped>
-.ask-bubble { position: absolute; left: 50%; bottom: 0; transform: translateX(calc(-50% + var(--shift, 0px))); width: 216px; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; line-height: 1.45; text-align: left; cursor: default; user-select: text; border: 1.5px solid var(--el-color-warning); border-radius: 10px; background: var(--el-bg-color); box-shadow: 0 4px 12px rgb(0 0 0 / 12%); }
-.ask-bubble::after { content: ''; position: absolute; left: calc(50% - var(--shift, 0px)); bottom: -6px; width: 9px; height: 9px; transform: translateX(-50%) rotate(45deg); background: var(--el-bg-color); border-right: 1.5px solid var(--el-color-warning); border-bottom: 1.5px solid var(--el-color-warning); }
+.ask-bubble { position: absolute; left: 50%; bottom: 0; transform: translateX(calc(-50% + var(--shift, 0px))); width: 216px; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px; font-size: var(--nk-fs-xs); line-height: 1.45; text-align: left; cursor: default; user-select: text; border: var(--nk-stroke) solid var(--nk-line-strong); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2); box-sizing: border-box; }
+.ask-bubble::after { content: ''; position: absolute; left: var(--tail, calc(50% - var(--shift, 0px))); bottom: -6px; width: 9px; height: 9px; transform: translateX(-50%) rotate(45deg); background: var(--nk-surface-solid); border-right: var(--nk-stroke) solid var(--nk-line-strong); border-bottom: var(--nk-stroke) solid var(--nk-line-strong); }
 .ask-bubble.below { bottom: auto; top: 0; }
-.ask-bubble.below::after { bottom: auto; top: -6px; border: 0; border-left: 1.5px solid var(--el-color-warning); border-top: 1.5px solid var(--el-color-warning); }
+.ask-bubble.below::after { bottom: auto; top: -6px; border: 0; border-left: var(--nk-stroke) solid var(--nk-line-strong); border-top: var(--nk-stroke) solid var(--nk-line-strong); }
 .line { margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.cwd { margin: 0; font-size: 11px; opacity: 0.85; overflow-wrap: anywhere; }
+.cwd { margin: 0; font-family: var(--nk-font-mono); letter-spacing: 0; font-size: var(--nk-fs-xs); opacity: 0.85; overflow-wrap: anywhere; }
 .picks { display: flex; flex-wrap: wrap; gap: 4px; }
-.pick { max-width: 100%; padding: 2px 8px; font: inherit; font-size: 11px; line-height: 1.6; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-color-primary); border: 1px solid var(--el-color-primary); border-radius: 6px; background: var(--el-bg-color); }
-.pick:hover:not(:disabled) { background: var(--el-color-primary-light-9); }
-.pick:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 1px; }
+.pick { max-width: 100%; padding: 2px 6px; font: inherit; font-size: var(--nk-fs-xs); line-height: 1.47; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-primary-ink-base); border: 1px solid var(--nk-edge); border-radius: var(--nk-r-pill); background: var(--nk-surface-2); }
+.pick:hover:not(:disabled) { background: var(--nk-secondary-hover-bg); border-color: var(--nk-edge); filter: var(--nk-hover); box-shadow: var(--nk-hover-ring); }
+.pick:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: 1px; }
 .pick:disabled { cursor: default; opacity: 0.55; }
-.pick.deny { color: var(--el-color-danger); border-color: var(--el-color-danger); }
-.pick.plain { color: var(--el-text-color-secondary); border-color: var(--el-border-color); }
+.pick.deny { color: var(--nk-danger); border-color: transparent; background: var(--nk-danger-soft); }
+.pick.deny:hover:not(:disabled) { background: var(--nk-danger-hover-bg); color: var(--nk-danger-hover-ink, var(--nk-danger)); filter: var(--nk-danger-hover-filter, var(--nk-hover)); border-color: transparent; }
+.pick.deny:active:not(:disabled) { background: var(--nk-danger-active-bg); color: var(--nk-danger-active-ink, var(--nk-danger)); filter: var(--nk-danger-active-filter, var(--nk-hover)); }
+.pick.plain { color: var(--nk-ink-2); border-color: var(--nk-line); }
 .say { display: flex; gap: 4px; }
-.say input { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; font-size: 12px; color: inherit; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-bg-color); }
-.say input:focus-visible { border-color: var(--el-color-primary); outline: none; }
-.error { margin: 0; color: var(--el-color-danger); }
-.ask-bubble { box-sizing: border-box; }
+.say input { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; font-size: var(--nk-fs-xs); color: inherit; border: 1px solid var(--nk-edge); border-radius: var(--nk-r-row); background: var(--nk-surface-solid); }
+.say input:focus-visible { border-color: var(--nk-primary); outline: none; }
+.error { margin: 0; color: var(--nk-danger); }
 .ask-bubble:has(.close) .line { padding-right: 18px; }
-.ask-bubble::after { left: var(--tail, calc(50% - var(--shift, 0px))); }
-.close { position: absolute; top: 3px; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--el-text-color-secondary); font-size: 17px; line-height: 20px; cursor: pointer; }
-.close:focus-visible { outline: 2px solid var(--el-color-primary); border-radius: 4px; }
+.close { position: absolute; top: 3px; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--nk-ink-3); font-size: var(--nk-fs-lg); line-height: 20px; cursor: pointer; }
+.close:hover { color: var(--nk-ink); }
+.close:focus-visible { outline: 2px solid var(--nk-primary); border-radius: var(--nk-r-mark); }
 </style>

@@ -35,7 +35,7 @@ def test_ws_screenshot_is_downscaled_to_720p():
     big_b64 = _png_b64(2560, 1440)  # Simulate a native 1440p image captured directly by Electron's main process.
 
     async def _run() -> str:
-        fake = SimpleNamespace(_screenshot_future=None, lanlan_name="桃奈")
+        fake = SimpleNamespace(lanlan_name="桃奈")
 
         async def _send_json(payload):
             # send_json is awaited after create_future and before wait_for;
@@ -66,7 +66,7 @@ def test_ws_screenshot_already_small_stays_under_limit():
     small_b64 = _png_b64(1280, 720)
 
     async def _run() -> str:
-        fake = SimpleNamespace(_screenshot_future=None, lanlan_name="桃奈")
+        fake = SimpleNamespace(lanlan_name="桃奈")
 
         async def _send_json(payload):
             LLMSessionManager.resolve_screenshot_request(fake, small_b64)
@@ -110,7 +110,7 @@ def test_declines_and_window_bounds_preserve_only_legal_fallback(
     monkeypatch.setattr(proactive, 'capture_desktop_screenshot', capture)
 
     async def run():
-        fake = SimpleNamespace(_screenshot_future=None, lanlan_name='Repro')
+        fake = SimpleNamespace(lanlan_name='Repro')
 
         async def send(_payload):
             if reply_kind != 'timeout':
@@ -128,7 +128,7 @@ def test_declines_and_window_bounds_preserve_only_legal_fallback(
         result = await LLMSessionManager.request_fresh_screenshot(
             fake, timeout=0.01, allow_backend_fallback=allow_fallback,
         )
-        assert fake._screenshot_future is None
+        assert fake._screenshot_requests == {}
         return result
 
     fresh = asyncio.run(run())
@@ -170,7 +170,7 @@ def test_privacy_changes_and_read_errors_do_not_return_images(monkeypatch, when)
     sent = []
 
     async def run():
-        fake = SimpleNamespace(_screenshot_future=None, lanlan_name='Repro')
+        fake = SimpleNamespace(lanlan_name='Repro')
 
         async def send(payload):
             nonlocal allowed
@@ -222,7 +222,7 @@ def test_live_revocation_blocks_capture_and_return_before_settings_persist(monke
     from main_logic import core as core_facade
     from main_logic.core import proactive
 
-    manager = SimpleNamespace(_screenshot_future=None, lanlan_name='Live',
+    manager = SimpleNamespace(lanlan_name='Live',
                               _proactive_vision_enabled=True, _proactive_vision_revocation_epoch=0)
     monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
                         AsyncMock(return_value={'proactiveVisionEnabled': True}))
@@ -254,7 +254,7 @@ def test_live_revocation_blocks_capture_and_return_before_settings_persist(monke
 @pytest.mark.unit
 @pytest.mark.parametrize('declined', [True, False])
 def test_late_reply_records_only_explicit_declines_after_future_is_gone(declined):
-    manager = SimpleNamespace(_screenshot_future=None, _proactive_vision_enabled=None,
+    manager = SimpleNamespace(_proactive_vision_enabled=None,
                               _proactive_screenshot_request_id='current',
                               _proactive_vision_revocation_epoch=0)
     LLMSessionManager.resolve_screenshot_request(
@@ -270,13 +270,16 @@ def test_late_reply_records_only_explicit_declines_after_future_is_gone(declined
 @pytest.mark.parametrize('waiting', [True, False])
 def test_screenshot_reply_correlation_precedes_all_side_effects(reply_id, declined, waiting):
     async def run():
+        from main_logic.core._shared import _PendingScreenshot
+
         future = asyncio.get_running_loop().create_future() if waiting else None
         original_position = {'x': 1}
         position = {'x': 2}
+        record = _PendingScreenshot(future=future, avatar_position=original_position) if waiting else None
         manager = SimpleNamespace(
-            _screenshot_future=future, _proactive_screenshot_request_id='current',
+            _screenshot_requests={'current': record} if waiting else {},
+            _proactive_screenshot_request_id='current',
             _proactive_vision_revocation_epoch=0, _avatar_position=original_position,
-            _pending_screenshot_avatar_position=original_position,
         )
         LLMSessionManager.resolve_screenshot_request(
             manager, 'image', position, declined=declined, request_id=reply_id,
@@ -284,10 +287,8 @@ def test_screenshot_reply_correlation_precedes_all_side_effects(reply_id, declin
         accepted = reply_id in ('current', None)
         assert manager._proactive_vision_revocation_epoch == int(accepted and declined)
         assert manager._avatar_position == (position if accepted and waiting else original_position)
-        assert manager._pending_screenshot_avatar_position == (
-            position if accepted and waiting else original_position
-        )
         if waiting:
+            assert record.avatar_position == (position if accepted else original_position)
             assert future.done() is accepted
             if accepted:
                 assert future.result().b64 == ('' if declined else 'image')
@@ -302,7 +303,7 @@ def test_screenshot_reply_correlation_precedes_all_side_effects(reply_id, declin
 @pytest.mark.parametrize('reply_id', ['finished', None])
 def test_finished_round_replies_do_not_revoke_or_replace_positions(reply_id):
     manager = SimpleNamespace(
-        _screenshot_future=None, _proactive_screenshot_request_id=None,
+        _proactive_screenshot_request_id=None,
         _proactive_vision_revocation_epoch=0, _avatar_position={'x': 1},
     )
     LLMSessionManager.resolve_screenshot_request(
@@ -322,7 +323,7 @@ def test_screenshot_timeout_preserves_id_for_current_round_late_decline(monkeypa
 
     async def run():
         manager = SimpleNamespace(
-            _screenshot_future=None, _proactive_screenshot_request_id='current',
+            _proactive_screenshot_request_id='current',
             _proactive_vision_revocation_epoch=0, lanlan_name='Repro',
             websocket=SimpleNamespace(send_json=AsyncMock()),
         )
@@ -330,7 +331,7 @@ def test_screenshot_timeout_preserves_id_for_current_round_late_decline(monkeypa
             manager, timeout=0.001, allow_backend_fallback=False, request_id='current',
         )
         assert not result.declined and not result.b64
-        assert manager._screenshot_future is None
+        assert manager._screenshot_requests == {}
         assert manager._proactive_screenshot_request_id == 'current'
         LLMSessionManager.resolve_screenshot_request(
             manager, '', declined=True, request_id='current',
@@ -375,9 +376,12 @@ def test_retired_screenshot_request_cannot_borrow_replacement_id(monkeypatch, wh
     from main_logic.core import proactive
 
     async def run():
+        from main_logic.core._shared import _PendingScreenshot
+
         waiting = asyncio.get_running_loop().create_future()
         manager = SimpleNamespace(
-            _screenshot_future=waiting, _proactive_screenshot_request_id='old',
+            _screenshot_requests={'new': _PendingScreenshot(future=waiting)},
+            _proactive_screenshot_request_id='old',
             state=SimpleNamespace(proactive_round_id='old'), lanlan_name='Repro',
             websocket=SimpleNamespace(send_json=AsyncMock()),
         )
@@ -399,7 +403,7 @@ def test_retired_screenshot_request_cannot_borrow_replacement_id(monkeypatch, wh
         result = await LLMSessionManager.request_fresh_screenshot(manager, request_id='old')
         assert result.declined and not result.b64
         assert manager._proactive_screenshot_request_id == 'new'
-        assert manager._screenshot_future is waiting and not waiting.done()
+        assert manager._screenshot_requests['new'].future is waiting and not waiting.done()
         assert read_mock.await_count == int(when == 'privacy_read')
         manager.websocket.send_json.assert_not_awaited()
         capture.assert_not_called()
@@ -424,7 +428,7 @@ def test_old_screenshot_cleanup_cannot_clear_new_future_or_trigger_fallback(monk
     async def run():
         started, release = asyncio.Event(), asyncio.Event()
         manager = SimpleNamespace(
-            _screenshot_future=None, _proactive_screenshot_request_id='old',
+            _proactive_screenshot_request_id='old',
             _proactive_vision_revocation_epoch=0, lanlan_name='Repro',
             state=SimpleNamespace(proactive_round_id='old'),
         )
@@ -440,13 +444,15 @@ def test_old_screenshot_cleanup_cannot_clear_new_future_or_trigger_fallback(monk
         task = asyncio.create_task(LLMSessionManager.request_fresh_screenshot(
             manager, request_id='old', timeout=0.005,
         ))
+        from main_logic.core._shared import _PendingScreenshot
+
         await started.wait()
-        old_future = manager._screenshot_future
+        old_future = manager._screenshot_requests['old'].future
         new_future = asyncio.get_running_loop().create_future()
         manager._proactive_screenshot_request_id = 'new'
         manager.state.proactive_round_id = 'new'
-        manager._screenshot_future = new_future
-        manager._pending_screenshot_avatar_position = {'x': 2}
+        new_record = _PendingScreenshot(future=new_future, avatar_position={'x': 2})
+        manager._screenshot_requests['new'] = new_record
         if outcome == 'reply':
             old_future.set_result(FreshScreenshot(b64='queued old frame'))
         if outcome == 'cancel':
@@ -457,8 +463,8 @@ def test_old_screenshot_cleanup_cannot_clear_new_future_or_trigger_fallback(monk
             release.set()
             result = await task
             assert result.declined and not result.b64
-        assert manager._screenshot_future is new_future and not new_future.done()
-        assert manager._pending_screenshot_avatar_position == {'x': 2}
+        assert manager._screenshot_requests == {'new': new_record}
+        assert not new_future.done() and new_record.avatar_position == {'x': 2}
         assert manager._proactive_vision_revocation_epoch == 0
         capture.assert_not_called()
         LLMSessionManager.resolve_screenshot_request(manager, '', declined=True, request_id='new')
@@ -535,7 +541,7 @@ def _run_fallback(monkeypatch, host, headers=None):
     monkeypatch.setattr(proactive, 'capture_desktop_screenshot', capture)
 
     async def run():
-        fake = SimpleNamespace(_screenshot_future=None, lanlan_name='Repro')
+        fake = SimpleNamespace(lanlan_name='Repro')
 
         async def send(_payload):
             # Frontend never answers, so the request times out into the fallback branch.
@@ -564,7 +570,7 @@ def test_revoke_then_regrant_during_capture_declines_the_image(monkeypatch, when
     # Live and persisted consent both read as granted again when checked.
     monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
                         AsyncMock(return_value={'proactiveVisionEnabled': True}))
-    fake = SimpleNamespace(_screenshot_future=None, lanlan_name='Repro',
+    fake = SimpleNamespace(lanlan_name='Repro',
                            _proactive_vision_enabled=True, _proactive_vision_revocation_epoch=0)
 
     def revoke_and_regrant():
@@ -594,3 +600,213 @@ def test_revoke_then_regrant_during_capture_declines_the_image(monkeypatch, when
     assert fresh.declined is True
     assert not fresh.b64
     assert capture.call_count == int(when == 'backend_capture')
+
+
+@pytest.mark.unit
+def test_concurrent_requests_each_keep_their_own_reply(monkeypatch):
+    """A standalone capture and a proactive round wait side by side.
+
+    Each request owns its record: replies arriving in reverse order resolve
+    their own futures and positions, and the standalone request never takes
+    the proactive round's ID.
+    """
+    from unittest.mock import AsyncMock
+    from main_logic import core as core_facade
+
+    monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
+                        AsyncMock(return_value={'proactiveVisionEnabled': True}))
+    round_shot, chat_shot = _png_b64(320, 180), _png_b64(640, 360)
+
+    async def run():
+        both_sent = asyncio.Event()
+        sent = []
+        manager = SimpleNamespace(
+            _proactive_screenshot_request_id='round', _proactive_vision_revocation_epoch=0,
+            state=SimpleNamespace(proactive_round_id='round'), lanlan_name='Repro',
+        )
+
+        async def send(payload):
+            sent.append(payload['request_id'])
+            if len(sent) == 2:
+                both_sent.set()
+
+        manager.websocket = SimpleNamespace(send_json=send)
+        proactive_task = asyncio.create_task(LLMSessionManager.request_fresh_screenshot(
+            manager, request_id='round', allow_backend_fallback=False,
+        ))
+        chat_task = asyncio.create_task(LLMSessionManager.request_fresh_screenshot(
+            manager, allow_backend_fallback=False,
+        ))
+        await asyncio.wait_for(both_sent.wait(), 2)
+        chat_id = next(request_id for request_id in sent if request_id != 'round')
+        assert set(manager._screenshot_requests) == {'round', chat_id}
+        assert manager._proactive_screenshot_request_id == 'round'
+        LLMSessionManager.resolve_screenshot_request(
+            manager, chat_shot, {'x': 'chat'}, request_id=chat_id,
+        )
+        LLMSessionManager.resolve_screenshot_request(
+            manager, round_shot, {'x': 'round'}, request_id='round',
+        )
+        proactive, chat = await asyncio.gather(proactive_task, chat_task)
+        assert manager._screenshot_requests == {}
+        assert manager._proactive_screenshot_request_id == 'round'
+        return proactive, chat
+
+    proactive, chat = asyncio.run(run())
+    assert proactive.avatar_position == {'x': 'round'}
+    assert chat.avatar_position == {'x': 'chat'}
+    assert Image.open(BytesIO(base64.b64decode(proactive.b64))).size == (320, 180)
+    assert Image.open(BytesIO(base64.b64decode(chat.b64))).size == (640, 360)
+
+
+@pytest.mark.unit
+def test_standalone_request_leaves_the_proactive_round_owned(monkeypatch):
+    from unittest.mock import AsyncMock
+    from main_logic import core as core_facade
+
+    monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
+                        AsyncMock(return_value={'proactiveVisionEnabled': True}))
+
+    async def run():
+        manager = SimpleNamespace(
+            _proactive_screenshot_request_id='round', _proactive_vision_revocation_epoch=0,
+            state=SimpleNamespace(proactive_round_id='round'), lanlan_name='Repro',
+        )
+
+        async def send(payload):
+            LLMSessionManager.resolve_screenshot_request(
+                manager, _png_b64(320, 180), request_id=payload['request_id'],
+            )
+
+        manager.websocket = SimpleNamespace(send_json=send)
+        fresh = await LLMSessionManager.request_fresh_screenshot(manager)
+        assert fresh.b64 and fresh.source == 'websocket'
+        assert LLMSessionManager._proactive_round_owned(manager, 'round')
+
+    asyncio.run(run())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('with_round', [False, True])
+def test_legacy_reply_without_id_needs_a_single_candidate(with_round):
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        lone = _PendingScreenshot(future=loop.create_future())
+        requests = {'chat': lone}
+        if with_round:
+            round_record = _PendingScreenshot(future=loop.create_future())
+            requests['round'] = round_record
+        manager = SimpleNamespace(
+            _screenshot_requests=requests, _proactive_vision_revocation_epoch=0,
+            _proactive_screenshot_request_id='round' if with_round else None,
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, 'image')
+        if with_round:
+            # Round and standalone request both waiting: unattributable.
+            assert not round_record.future.done()
+            assert not lone.future.done()
+            round_record.future.cancel()
+            lone.future.cancel()
+        else:
+            assert lone.future.result().b64 == 'image'
+
+    asyncio.run(run())
+
+
+@pytest.mark.unit
+def test_legacy_reply_without_id_reaches_a_lone_round():
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        round_record = _PendingScreenshot(future=loop.create_future())
+        manager = SimpleNamespace(
+            _screenshot_requests={'round': round_record}, _proactive_vision_revocation_epoch=0,
+            _proactive_screenshot_request_id='round',
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, 'image')
+        assert round_record.future.result().b64 == 'image'
+
+    asyncio.run(run())
+
+
+@pytest.mark.unit
+def test_legacy_reply_without_id_is_dropped_when_ambiguous():
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        first = _PendingScreenshot(future=loop.create_future())
+        second = _PendingScreenshot(future=loop.create_future())
+        manager = SimpleNamespace(
+            _screenshot_requests={'a': first, 'b': second},
+            _proactive_screenshot_request_id=None, _proactive_vision_revocation_epoch=0,
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, '', declined=True)
+        assert not first.future.done() and not second.future.done()
+        assert manager._proactive_vision_revocation_epoch == 0
+        first.future.cancel()
+        second.future.cancel()
+
+    asyncio.run(run())
+
+
+@pytest.mark.unit
+def test_late_decline_for_standalone_request_vetoes_backend_fallback(monkeypatch):
+    """A decline arriving after the WebSocket timeout still stops the fallback capture."""
+    from unittest.mock import AsyncMock
+    from main_logic import core as core_facade
+    from main_logic.core import proactive
+
+    monkeypatch.setattr(core_facade, 'aload_global_conversation_settings',
+                        AsyncMock(return_value={'proactiveVisionEnabled': True}))
+    sent = []
+
+    async def run():
+        manager = SimpleNamespace(_proactive_screenshot_request_id=None,
+                                  _proactive_vision_revocation_epoch=0, lanlan_name='Repro')
+
+        def capture():
+            # The frontend's refusal lands while the backend fallback captures.
+            LLMSessionManager.resolve_screenshot_request(
+                manager, '', declined=True, request_id=sent[0],
+            )
+            return Image.new('RGB', (320, 180), (20, 80, 180))
+
+        monkeypatch.setattr(proactive, 'capture_desktop_screenshot', capture)
+
+        async def send(payload):
+            sent.append(payload['request_id'])
+
+        manager.websocket = SimpleNamespace(send_json=send, client=SimpleNamespace(host='127.0.0.1'))
+        result = await LLMSessionManager.request_fresh_screenshot(manager, timeout=0.01)
+        assert manager._screenshot_requests == {}
+        assert manager._proactive_vision_revocation_epoch == 1
+        return result
+
+    result = asyncio.run(run())
+    assert result.declined is True and not result.b64
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('request_id', [['new'], {'id': 'new'}, 7])
+def test_malformed_request_id_is_ignored(request_id):
+    """A non-string ID (a JSON array, say) matches no request and raises nothing."""
+    from types import SimpleNamespace
+
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        future = asyncio.get_running_loop().create_future()
+        manager = SimpleNamespace(
+            _screenshot_requests={'new': _PendingScreenshot(future=future, avatar_position=None)},
+            _proactive_screenshot_request_id='new',
+            _proactive_vision_revocation_epoch=0,
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, 'b64', declined=True, request_id=request_id)
+        assert not future.done()
+        assert manager._proactive_vision_revocation_epoch == 0
+
+    asyncio.run(run())

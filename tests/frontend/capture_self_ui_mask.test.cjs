@@ -1429,9 +1429,12 @@ test('manual screen share: mask queries use the source the stream actually captu
     env.w.startScreenVideoStreaming(stream, 'screen');
     for (let i = 0; i < 10 && env.intervals.length === 0; i++) await new Promise((r) => setImmediate(r));
     await env.intervals[0]();
-    assert.equal(env.sent.length, 1);
+    // Clearing the stale selection also told the backend (invalidate notice).
+    const frames = env.sent.filter((m) => m.action !== 'proactive_vision_invalidate');
+    assert.equal(frames.length, 1);
+    assert.equal(env.sent.length - frames.length, 1);
     assert.deepEqual(shell.calls.map((c) => c.sourceId), ['screen:1:0', 'screen:1:0']);
-    assert.deepEqual(fillsOf(env.sent[0].data), [[500, 400, 250, 200]]);
+    assert.deepEqual(fillsOf(frames[0].data), [[500, 400, 250, 200]]);
 });
 
 test('reporter: scrolling (no DOM mutation) and text changes trigger a report', async () => {

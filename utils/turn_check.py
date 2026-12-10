@@ -42,7 +42,8 @@ TURN_CHECK_NONE_WEIGHT = 0.75
 # Valid canonical scopes for non-"none" verdicts.
 _SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|builtin|both)(?:\s*[(（:：-][^|/]*)?$")
 
-_EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}")
+_JSON_DECODER = json.JSONDecoder()
+_MAX_EMBEDDED_TRAILING_COMMA_RETRIES = 32
 _OPENING_FENCE_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n?")
 _CLOSING_FENCE_RE = re.compile(r"\r?\n?[ \t]*```\Z")
 
@@ -119,6 +120,37 @@ def _loads(text: str) -> Any:
         return json.loads(_drop_trailing_commas(text))
 
 
+def _extract_embedded_json_object(text: str) -> dict[str, Any] | None:
+    """Scan ``text`` for the first valid JSON object using stdlib ``raw_decode``.
+
+    Tries strict ``raw_decode`` at each ``{`` first so nested objects and braces
+    inside strings are parsed accurately; only if strict decoding fails on a
+    candidate containing commas does it retry after stripping trailing commas.
+    """
+    search_from = 0
+    trailing_comma_retries = 0
+    while True:
+        start = text.find("{", search_from)
+        if start < 0:
+            return None
+        try:
+            value, _end = _JSON_DECODER.raw_decode(text, start)
+        except ValueError:
+            value = None
+            if (
+                trailing_comma_retries < _MAX_EMBEDDED_TRAILING_COMMA_RETRIES
+                and "," in text[start:]
+            ):
+                trailing_comma_retries += 1
+                try:
+                    value, _end = _JSON_DECODER.raw_decode(_drop_trailing_commas(text[start:]))
+                except ValueError:
+                    value = None
+        if isinstance(value, dict):
+            return value
+        search_from = start + 1
+
+
 def parse_json_object(raw: str) -> dict[str, Any] | None:
     """Return the JSON object in a model answer, tolerating fences and trailing commas.
 
@@ -132,13 +164,7 @@ def parse_json_object(raw: str) -> dict[str, Any] | None:
     try:
         value = _loads(text)
     except ValueError:
-        match = _EMBEDDED_OBJECT_RE.search(text)
-        if match is None:
-            return None
-        try:
-            value = _loads(match.group(0))
-        except ValueError:
-            return None
+        return _extract_embedded_json_object(text)
     return value if isinstance(value, dict) else None
 
 
