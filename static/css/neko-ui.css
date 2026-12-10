@@ -464,6 +464,7 @@
   --nk-primary: #f0c062;
   --nk-primary-ink: #f5d488;
   --nk-primary-ink-base: #f5d488;
+  --nk-hover-ink: var(--nk-primary-ink-base);   /* 引用了主色的字，跟着重写 */
   --nk-icon: #d6c8a6;                      /* 香槟色：晴空那一种玻璃上的图标 */
   --nk-primary-soft: rgb(240 192 98 / .16);
   --nk-tonal-hover-bg: rgb(240 192 98 / .22);
