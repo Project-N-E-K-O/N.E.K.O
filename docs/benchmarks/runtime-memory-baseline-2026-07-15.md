@@ -206,6 +206,10 @@ Electron can be added with `--electron-command '<absolute-path-to-exe>'` and
 `--electron-cwd '<distribution-directory>'`. The synthetic first-chat probe is
 enabled with `--synthetic-chat --chat-character '<character>'`; it invokes the
 configured provider and may persist data, so verify storage isolation first.
+With both flags, Electron connects first and holds input, so the probe's
+connection starts read-only and takes control (`take_now`) before its session;
+the handover adds a short wait, so numbers from this combination are not
+directly comparable with runs made before multi-terminal input control.
 
 Run each comparison at least three times on the same host, use checkpoint
 medians, and preserve both RSS and USS. Do not commit the generated JSON or

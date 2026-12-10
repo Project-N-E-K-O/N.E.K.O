@@ -10,7 +10,7 @@
 //     星辉里悬停变成金色的字亮度比平时近白的字低一点，对比度会小一点，可金色明明更显眼；
 //   - 悬停后的色差比平时小 2 以上，或者平时够 4.5、悬停后对比度不到 4.5，就报出来，退出码 1；
 //     悬停时身后垫了一层底的（按钮）显眼靠的是那层底，只查 4.5 的底线；
-//   - 晴窗有两种已知例外，只打印数：点亮上的白字（规范 5.2），冰晶和卡片上从正文深蓝换成主色的字（见下面的说明）。
+//   - 晴窗有两种已知例外，只打印数：点亮上的白字（规范 5.2），晴空玻璃以外的底上从正文深蓝换成主色的字（见下面的说明）。
 // 只看字（自己带文字的元素），图标不看。
 //
 // 用法：node hover-ink.cjs [light|dark] [-v]     一次一两分钟；-v 把每一处量到的数都打出来
@@ -30,8 +30,12 @@ const DROP = 2;   // 色差小到人眼分不出的那一截不算
 
 // 晴窗里悬停的字在哪块底上都是主色的字（--nk-hover-ink = --nk-primary-ink-base，#215f97，负责人 12-10 定的）。
 // 冰晶和卡片上平时的名字是正文的深海军蓝（--nk-ink），比主色的字还深，悬停以后色差会小一截（对比度 11 左右变成 6 左右）：
-// 这是定过的，记成已知例外，只打印数。只认三样都对上的：晴窗、平时是所在底的正文字色、悬停正好是 --nk-hover-ink；
-// 只有「比平时更不显眼」这一条，4.5 的底线照常判
+// 这是定过的，记成已知例外，只打印数。只认这几样都对上的：晴窗；平时是晴空玻璃以外的底上的正文字色（所在底的 --nk-ink
+// 就是 --nk-ink-ice：冰晶、卡片，还有没套玻璃的地方，它们的正文都是这一色；晴空玻璃把 --nk-ink 换成了 --nk-ink-sky，
+// 不算）；悬停正好是 --nk-hover-ink，而且它就是定下来的
+// 主色字 --nk-primary-ink-base，颜色也正是负责人看过实测定的 #215f97（以后谁把悬停色、或者主色字本身改成别的颜色，
+// 这里不再放过，要重新看图再定）。只豁免「比平时更不显眼」这一条，4.5 的底线照常判
+const BRAND_APPROVED = '#215f97';
 
 // ── 颜色 ───────────────────────────────────────────────────
 function decodePng(buf) {
@@ -151,7 +155,7 @@ async function collect(page, label, rootSelector) {
         texts += 1;
       });
       if (texts) el.setAttribute('data-hover-ink-id', id);
-      if (texts) found.push({ id, key, classes: typeof el.className === 'string' ? el.className : '', texts, text: (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 14) });
+      if (texts) found.push({ id, key, texts, text: (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 14) });
     });
     return found;
   }, [rootSelector, label]);
@@ -175,7 +179,7 @@ async function background(page, textId) {
   return averageOf(shot);
 }
 
-// 这处字所在那一块底上的几种字色：点亮渐变的两头、点亮上的字色、正文的字色、悬停的字色（按它自己那块底解析变量）。
+// 这处字所在那一块底上的几种字色：点亮渐变的两头、点亮上的字色、正文的字色（所在底的、冰晶上的）、悬停的字色、主色的字（按它自己那块底解析变量）。
 // 变量没设时给一个认得出的占位色：探针放在字里面，不给的话会继承字自己的颜色，看着像对上了
 const VAR_UNSET = 'rgb(1, 2, 3)';
 const inkVars = (page, textId) => page.evaluate(([t, unset]) => {
@@ -184,7 +188,10 @@ const inkVars = (page, textId) => page.evaluate(([t, unset]) => {
   probe.style.display = 'none';
   node.appendChild(probe);
   const read = (name) => { probe.style.color = `var(${name}, ${unset})`; return getComputedStyle(probe).color; };
-  const out = { a: read('--nk-lit-a'), b: read('--nk-lit-b'), on: read('--nk-on-lit'), body: read('--nk-ink'), hover: read('--nk-hover-ink') };
+  const out = {
+    a: read('--nk-lit-a'), b: read('--nk-lit-b'), on: read('--nk-on-lit'),
+    body: read('--nk-ink'), ice: read('--nk-ink-ice'), hover: read('--nk-hover-ink'), brand: read('--nk-primary-ink-base'),
+  };
   probe.remove();
   return out;
 }, [textId, VAR_UNSET]);
@@ -192,6 +199,11 @@ const sameColor = (x, y) => {
   const p = parseColor(x);
   const q = parseColor(y);
   return !!(p && q && hex(p.rgb) === hex(q.rgb) && Math.abs(p.a - q.a) < 0.01);
+};
+// 算出来的颜色（rgb() 写法）是不是这个不透明的 #rrggbb
+const isHex = (colorText, want) => {
+  const p = parseColor(colorText);
+  return !!(p && p.a >= 0.99 && hex(p.rgb) === want.toLowerCase());
 };
 // 底色落在点亮渐变（a 到 b 那一条线）上：沿线取点，最近的一点色差在 12 以内
 function onLitGradient(bg, lit) {
@@ -250,13 +262,15 @@ async function auditHover(page, label, rootSelector, restInside) {
       // 晴窗的两种已知例外，都只打印不算不及格：
       // lit   悬停时整颗点亮（蓝到粉的渐变上白字）：规范 5.2 登记过的，palette-check.cjs 也只打印。
       //       只认真的点亮：字是点亮上的字色，身后的底也确实在点亮渐变上；别处的白字照常判
-      // brand 平时是正文深蓝、悬停换成主色的字，只差在色差小了一截（见开头的说明）
+      // brand 晴空玻璃以外的底上平时是正文深蓝、悬停换成定下来的主色字，只差在色差小了一截（见开头的说明）
       let known = '';
       if (problems.length && theme === 'light') {
         const inks = await inkVars(page, textId);
         const on = parseColor(inks.on);
+        const restIsIceBody = sameColor(rest[i], inks.body) && sameColor(inks.body, inks.ice);
+        const hoverIsBrand = sameColor(hover[i], inks.hover) && sameColor(inks.hover, inks.brand) && isHex(inks.brand, BRAND_APPROVED);
         if (on && hex(on.rgb) === b.ink && onLitGradient(hoverBg, inks)) known = 'lit';
-        else if (problems.length === 1 && problems[0] === '比平时更不显眼' && sameColor(rest[i], inks.body) && sameColor(hover[i], inks.hover)) known = 'brand';
+        else if (problems.length === 1 && problems[0] === '比平时更不显眼' && restIsIceBody && hoverIsBrand) known = 'brand';
       }
       results.push({ where: label, key: target.key, text: target.text, rest: a, hover: b, problems, known });
       await page.mouse.move(box.x + Math.min(box.w / 2, 60), box.y + box.h / 2, { steps: 3 });
