@@ -259,7 +259,8 @@ const status = computed(() => {
   const live = cards.value.map(card => ({ card, look: familiarLook(card) }))
   const waits = [
     ...live.filter(({ look }) => moodOf(look) === 'waiting').map(({ card }) => nameOfCard(card)),
-    ...besides.value.map(item => (item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }))),
+    // Whether another is to be opened (or a leader given): the project waits for that word.
+    ...besides.value.map(item => item.project),
   ]
   const only = live.length === 1 && !besides.value.length ? live[0]! : null
   return narrate({

@@ -14,7 +14,7 @@
     <p v-if="cwd" class="cwd" data-testid="bubble-cwd">{{ t('power.ask.facts.cwd') }} {{ cwd }}</p>
     <div class="actions">
       <button v-if="quick" type="button" class="link" data-testid="bubble-more" @click="emit('more')">{{ t('power.colony.more') }}</button>
-      <template v-if="shape === 'permission' && quick">
+      <template v-if="shape === 'permission'">
         <el-button
           v-for="option in quickChoices" :key="option" size="small" :type="option === 'deny' ? 'default' : 'primary'"
           :disabled="held" :data-choice="option" @click="give({ choice: option })"
@@ -24,7 +24,8 @@
         <el-button size="small" :disabled="held" data-confirm="no" @click="give(confirmation(false, ''))">{{ t('power.ask.confirm.no') }}</el-button>
         <el-button size="small" type="primary" :disabled="held" data-confirm="yes" @click="give(confirmation(true, ''))">{{ t('power.ask.confirm.yes') }}</el-button>
       </template>
-      <el-button v-else size="small" type="primary" data-testid="bubble-answer" @click="emit('more')">{{ t('power.colony.answer') }}</el-button>
+      <!-- Not approved from here (or not a yes or no): read and answered in full. Saying no to an approval stays here. -->
+      <el-button v-if="!quick" size="small" type="primary" data-testid="bubble-answer" @click="emit('more')">{{ t('power.colony.answer') }}</el-button>
     </div>
     <p v-if="error" class="error" role="alert" data-testid="bubble-error">{{ error }}</p>
     <i class="tail" :class="`tail--${side ?? 'right'}`" aria-hidden="true" />
@@ -32,7 +33,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import {
@@ -57,13 +58,11 @@ const planApproval = computed(() => isPlanApprovalAsk(props.ask) || (typeof prop
 // warnings, a plan) is never approved from here; saying no is.
 const quickChoices = computed(() => {
   const offered = askOptions(props.ask)
-  const blocked = blocksBubbleQuickApprove(props.ask)
+  const blocked = blocksBubbleQuickApprove(props.ask) || planApproval.value
   return QUICK_CHOICES.filter(option => offered.includes(option) && !(blocked && option !== 'deny'))
 })
 /** Whether it is answered here: an approval that may be given for this once, or a plain yes or no. */
-const quick = computed(() => !planApproval.value && (
-  (shape.value === 'permission' && quickChoices.value.includes('once')) || shape.value === 'confirmation'
-))
+const quick = computed(() => (shape.value === 'permission' && quickChoices.value.includes('once')) || (shape.value === 'confirmation' && !planApproval.value))
 const line = computed(() => askSummary(props.ask, t, te, 120))
 const whole = computed(() => askWhole(props.ask)?.text ?? askLines(props.ask, t, te).join('\n'))
 const cwd = computed(() => (shape.value === 'permission' && typeof props.ask.detail?.cwd === 'string' ? props.ask.detail.cwd.trim() : ''))
@@ -73,11 +72,16 @@ const cwd = computed(() => (shape.value === 'permission' && typeof props.ask.det
 const tookPlace = useTookPlace()
 const settling = ref(false)
 let settled: ReturnType<typeof setTimeout> | null = null
-const wait = tookPlace(props.place, props.ask.id)
-if (wait > 0) {
-  settling.value = true
-  settled = setTimeout(() => { settling.value = false }, wait)
+function holdBack(ms: number) {
+  if (settled) clearTimeout(settled)
+  settled = null
+  settling.value = ms > 0
+  if (ms > 0) settled = setTimeout(() => { settling.value = false }, ms)
 }
+holdBack(tookPlace(props.place, props.ask.id))
+// The same bubble shows another question (the user picked another that waits, or this one asks
+// something else): held back as one that changed where it stood.
+watch(() => `${props.place ?? ''}|${props.ask.id ?? ''}`, () => holdBack(tookPlace(props.place, props.ask.id, true)))
 onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
 const held = computed(() => props.busy !== '' || settling.value)
 

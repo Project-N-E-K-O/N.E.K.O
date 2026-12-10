@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { Teleport, createApp, defineComponent, h, nextTick, onBeforeUnmount, ref } from 'vue'
 import type { Ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import router from '@/router'
 import { usePluginStore } from '@/stores/plugin'
 import { powerEnabled } from '@/composables/usePowerState'
 import ConsolePage from './ConsolePage.vue'
-import { useConsoleEmbedded } from './consoleNav'
+import { useConsoleEmbedded, useConsoleHead } from './consoleNav'
 
 /**
  * Under the titlebar: an entry's head and tabs above its old pages (their own heading left out),
@@ -33,14 +33,32 @@ const OldPage = defineComponent({
   },
 })
 
-async function mount(path: string, prepare?: () => void) {
+/** A page that says where things stand in the head, and puts a button of its own there. */
+const pageStatus = ref<string | null>('3 busy, 1 waiting for you')
+const SayingPage = defineComponent({
+  setup() {
+    const head = useConsoleHead()
+    const sync = () => { if (head) head.status.value = pageStatus.value }
+    sync()
+    onBeforeUnmount(() => { if (head) head.status.value = null })
+    return () => {
+      sync()
+      return h('div', { class: 'saying-page' }, [
+        h(Teleport, { to: head?.actions.value ?? 'body', disabled: !head?.actions.value }, [h('button', { 'data-testid': 'page-button' }, 'Summon')]),
+        'body',
+      ])
+    }
+  },
+})
+
+async function mount(path: string, prepare?: () => void, page = OldPage) {
   const root = document.createElement('div')
   document.body.append(root)
   const pinia = createPinia()
   setActivePinia(pinia)
   prepare?.()
   const route = router.resolve(path)
-  const app = createApp({ render: () => h(ConsolePage, { route }, { default: () => h(OldPage) }) })
+  const app = createApp({ render: () => h(ConsolePage, { route }, { default: () => h(page) }) })
   app.use(pinia)
   app.component('RouterLink', defineComponent({
     props: { to: { type: String, required: true }, custom: Boolean },
@@ -48,6 +66,7 @@ async function mount(path: string, prepare?: () => void) {
   }))
   app.mount(root)
   cleanup = () => { app.unmount(); root.remove() }
+  await nextTick()
   await nextTick()
   return root
 }
@@ -66,6 +85,27 @@ describe('the console page', () => {
     expect(root.querySelector('.old-page h1')).toBeNull()
     expect(root.querySelector('.console-page--staged')).not.toBeNull()
     expect(root.querySelector('.console-page--wide')).toBeNull()
+  })
+
+  it('says what the home page says of where things stand, and the entry’s own line on its other tabs', async () => {
+    let root = await mount('/', undefined, SayingPage)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('3 busy, 1 waiting for you')
+    // The page’s button is in the head, beside that line.
+    expect(root.querySelector('.console-head__actions [data-testid="page-button"]')).not.toBeNull()
+    // Nothing said yet (the board not read): the entry’s own line.
+    pageStatus.value = null
+    cleanup()
+    root = await mount('/', undefined, SayingPage)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.familiarsStatus')
+    pageStatus.value = '3 busy, 1 waiting for you'
+    cleanup()
+    // On another tab of the entry, what a page says there is not the home page’s line.
+    root = await mount('/familiars/commissions', undefined, SayingPage)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.familiarsStatus')
+    cleanup()
+    // NekoPower off: they sleep, whatever the page says.
+    root = await mount('/', () => { powerEnabled.value = false }, SayingPage)
+    expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.familiarsStatusOff')
   })
 
   it('says the familiars sleep while NekoPower is off', async () => {

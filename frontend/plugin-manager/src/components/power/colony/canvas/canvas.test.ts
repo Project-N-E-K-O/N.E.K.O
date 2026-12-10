@@ -258,9 +258,24 @@ describe('a group let go near another', () => {
     expect(gapBetween(a, b).gap).toBeCloseTo(0, 3)
   })
 
+  it('moves up against one near it though it stands against another already', () => {
+    const groups = [group('a', [body('a1')], true), group('b', [body('b1')], true), group('c', [body('c1')], true)]
+    const placed = new Map(groups.map(g => [g.key, placeMembers(g, null, {})] as const))
+    const [a, b, c] = buildClusters(groups, placed, 100, null).map(cl => ({ ...cl, pts: cl.pts.slice(0, 1) }))
+    a!.o = { x: 0, y: 0 }
+    // b touches a on its left; c is 1 body off on its right.
+    b!.o = { x: -2 * MEMBER_R, y: 0 }
+    c!.o = { x: 2 * MEMBER_R + 1, y: 0 }
+    const shift = snapShift(a!, [b!, c!])
+    expect(shift?.to).toBe('c')
+    expect(shift!.dx).toBeCloseTo(1, 3)
+  })
+
   it('stays where it was let go further away, or where it overlaps one already', () => {
-    expect(snapShift(...(([a, b]) => [a, [b]] as const)(pair(FEEL.SNAP + 0.3)))).toBeNull()
-    expect(snapShift(...(([a, b]) => [a, [b]] as const)(pair(-0.2)))).toBeNull()
+    const [far, farOther] = pair(FEEL.SNAP + 0.3)
+    expect(snapShift(far, [farOther])).toBeNull()
+    const [over, overOther] = pair(-0.2)
+    expect(snapShift(over, [overOther])).toBeNull()
   })
 })
 

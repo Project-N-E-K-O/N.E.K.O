@@ -71,11 +71,14 @@ export function gapBetween(a: Cluster, b: Cluster): { gap: number; nx: number; n
   return { gap, nx, ny }
 }
 
+/** Within this of each other (bodies), two groups stand against each other already. */
+const TOUCH = 0.02
+
 /**
  * Whether a group let go near another moves up against it: the nearest other group with a gap of
- * more than nothing and at most `range` bodies. Returns how far the group moves (bodies) and which
- * group it now stands against; null where none is that near, or where it overlaps one already
- * (the others then make room, which leaves them against each other as well).
+ * more than nothing and at most `range` bodies (one it stands against already does not count).
+ * Returns how far the group moves (bodies) and which group it now stands against; null where none
+ * is that near, or where it overlaps one (the others then make room, which leaves them against it).
  */
 export function snapShift(hot: Cluster, others: Cluster[], range = FEEL.SNAP): { dx: number; dy: number; to: string } | null {
   let target: Cluster | null = null
@@ -83,7 +86,8 @@ export function snapShift(hot: Cluster, others: Cluster[], range = FEEL.SNAP): {
   for (const o of others) {
     if (o === hot) continue
     const { gap } = gapBetween(hot, o)
-    if (gap <= 1e-3) return null
+    if (gap < -TOUCH) return null
+    if (gap <= TOUCH) continue
     if (gap < best) { best = gap; target = o }
   }
   if (!target || best > range) return null

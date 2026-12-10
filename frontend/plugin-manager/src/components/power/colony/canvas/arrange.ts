@@ -344,16 +344,19 @@ export function relax(clusters: Cluster[], aspect: number, memory: Memory) {
  * One caught between an edge and another group then walks to the nearest free place; only where
  * the canvas is too full for that do all give way, the one moved last a little as well.
  */
-export function settleManual(clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory) {
+/** Bring a group back inside the canvas (all of it: familiars, pad, tag), where it reaches out. */
+export function keepInside(c: Cluster, W: number, H: number, s: number, mx: number, my: number) {
   const hw = W / 2 / s
   const hh = H / 2 / s
-  const fitIn = (c: Cluster) => {
-    const b = clusterBox(c, false)
-    const lo = { x: mx - hw + 0.04 - b.x0, y: my - hh + 0.04 - b.y0 }
-    const hi = { x: mx + hw - 0.04 - b.x1, y: my + hh - 0.04 - b.y1 }
-    c.o.x = lo.x > hi.x ? (lo.x + hi.x) / 2 : clamp(c.o.x, lo.x, hi.x)
-    c.o.y = lo.y > hi.y ? (lo.y + hi.y) / 2 : clamp(c.o.y, lo.y, hi.y)
-  }
+  const b = clusterBox(c, false)
+  const lo = { x: mx - hw + 0.04 - b.x0, y: my - hh + 0.04 - b.y0 }
+  const hi = { x: mx + hw - 0.04 - b.x1, y: my + hh - 0.04 - b.y1 }
+  c.o.x = lo.x > hi.x ? (lo.x + hi.x) / 2 : clamp(c.o.x, lo.x, hi.x)
+  c.o.y = lo.y > hi.y ? (lo.y + hi.y) / 2 : clamp(c.o.y, lo.y, hi.y)
+}
+
+export function settleManual(clusters: Cluster[], W: number, H: number, s: number, mx: number, my: number, memory: Memory) {
+  const fitIn = (c: Cluster) => keepInside(c, W, H, s, mx, my)
   const placed: Cluster[] = []
   const fresh: Cluster[] = []
   for (const c of clusters) {

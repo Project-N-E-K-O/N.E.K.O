@@ -6,6 +6,7 @@ import words from '@/i18n/power/en-US'
 import PowerHome from '@/views/PowerHome.vue'
 
 // What the home page shows is tested where each part is; here only which of the two views it is.
+// The colony draws what it is given for the end of its line below it (the switch between the views).
 const stub = vi.hoisted(() => (name: string) => async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -13,7 +14,7 @@ const stub = vi.hoisted(() => (name: string) => async () => {
     __esModule: true,
     default: defineComponent({
       name,
-      setup: (_, { expose }) => { expose({ load: () => {} }); return () => h('div', { 'data-stub': name }) },
+      setup: (_, { expose, slots }) => { expose({ load: () => {} }); return () => h('div', { 'data-stub': name }, slots.trail?.()) },
     }),
   }
 })
@@ -40,6 +41,8 @@ async function mount() {
 }
 const shown = () => [...document.querySelectorAll('[data-stub]')].map(element => element.getAttribute('data-stub'))
 const view = (name: string) => document.querySelector(`[data-view="${name}"]`) as HTMLElement
+/** Where the switch between the views is: at the end of the colony's last line, or below the list. */
+const switchIn = () => view('colony')?.closest('[data-stub], .trail')?.getAttribute('data-stub') ?? 'trail'
 
 beforeEach(() => localStorage.clear())
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = '' })
@@ -47,27 +50,38 @@ afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ''
 describe('the two views of the familiars on the home page', () => {
   it('is the colony until the user chooses the list, and the choice is kept', async () => {
     await mount()
-    expect(shown()).toEqual(['bar', 'colony'])
+    // What NekoPower takes of the machine is said last, below whichever view.
+    expect(shown()).toEqual(['colony', 'bar'])
+    expect(switchIn()).toBe('colony')
     expect(view('colony').getAttribute('aria-pressed')).toBe('true')
     view('list').click()
     await flush()
-    expect(shown()).toEqual(['bar', 'list'])
+    expect(shown()).toEqual(['list', 'bar'])
+    expect(switchIn()).toBe('trail')
     expect(view('list').getAttribute('aria-pressed')).toBe('true')
 
     // Opened again, it is the list; and the colony again once that is chosen.
     cleanup?.()
     await mount()
-    expect(shown()).toEqual(['bar', 'list'])
+    expect(shown()).toEqual(['list', 'bar'])
     view('colony').click()
     await flush()
     cleanup?.()
     await mount()
-    expect(shown()).toEqual(['bar', 'colony'])
+    expect(shown()).toEqual(['colony', 'bar'])
   })
 
   it('is the colony when what was kept is nothing it knows', async () => {
     localStorage.setItem('neko-power-home-view', 'grid')
     await mount()
-    expect(shown()).toEqual(['bar', 'colony'])
+    expect(shown()).toEqual(['colony', 'bar'])
+  })
+
+  it('keeps the button that summons a familiar where it is when there is no head to put it in', async () => {
+    await mount()
+    const create = document.querySelector('[data-testid="familiar-create"]')
+    expect(create?.closest('.power-home')).toBeTruthy()
+    // Lit: nothing is asked on the canvas (Element Plus is not installed here, so the type is what is passed on).
+    expect(create?.getAttribute('type')).toBe('primary')
   })
 })

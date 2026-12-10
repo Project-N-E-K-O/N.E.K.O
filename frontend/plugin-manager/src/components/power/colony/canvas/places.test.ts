@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({ getColonyLayout: vi.fn(), saveColonyLayout: vi.fn() }))
+vi.mock('@/api/console', () => api)
+
+import { flushPlaces, loadPlaces, putPlaces, resetColonyPlaces, useColonyPlaces } from './places'
+
+/**
+ * Where the user moved the groups, as the host keeps it: read once, sent a moment after a move
+ * (only what changed, merged into what the host keeps), sent again when it was not taken.
+ */
+const settle = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve() }
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  resetColonyPlaces()
+  vi.useFakeTimers()
+})
+afterEach(() => {
+  vi.useRealTimers()
+  resetColonyPlaces()
+})
+
+describe('the places of the groups, kept by the host', () => {
+  it('reads what the host keeps once, and only the groups’ own keys of it', async () => {
+    api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:project:Blog': { x: 30, y: 40 }, 'old-familiar-id': { x: 5, y: 5 } } })
+    const { places, loaded } = useColonyPlaces()
+    await loadPlaces()
+    await loadPlaces()
+    expect(api.getColonyLayout).toHaveBeenCalledTimes(1)
+    expect(loaded.value).toBe(true)
+    expect(places.value).toEqual({ 'colony.group:project:Blog': { x: 30, y: 40 } })
+  })
+
+  it('reads again after a read that failed, and is not taken for read meanwhile', async () => {
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ positions: {} })
+    const { loaded } = useColonyPlaces()
+    await loadPlaces()
+    expect(loaded.value).toBe(false)
+    await loadPlaces()
+    expect(api.getColonyLayout).toHaveBeenCalledTimes(2)
+    expect(loaded.value).toBe(true)
+  })
+
+  it('sends a move a moment later, several as one, only what changed, merged into what the host keeps', async () => {
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    putPlaces({ 'colony.group:loose': { x: 70, y: 60 } })
+    await vi.advanceTimersByTimeAsync(399)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await settle()
+    expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+    expect(api.saveColonyLayout).toHaveBeenCalledWith(
+      { 'colony.group:project:Blog': { x: 20, y: 30 }, 'colony.group:loose': { x: 70, y: 60 } }, { merge: true },
+    )
+    // Taken: nothing is sent again.
+    await flushPlaces()
+    expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+  })
+
+  it('forgets a group’s place by sending nothing for it', async () => {
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    const { places } = useColonyPlaces()
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    putPlaces({ 'colony.group:project:Blog': null })
+    expect(places.value['colony.group:project:Blog']).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(api.saveColonyLayout).toHaveBeenCalledWith({ 'colony.group:project:Blog': null }, { merge: true })
+  })
+
+  it('sends again what was not taken, and says so to whoever asked to be told', async () => {
+    api.saveColonyLayout.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ positions: {} })
+    const told: unknown[] = []
+    const { dirty } = useColonyPlaces()
+    putPlaces({ 'colony.group:loose': { x: 10, y: 10 } }, failure => told.push(failure))
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(told).toHaveLength(1)
+    expect(dirty.value).toBe(true)
+    await flushPlaces()
+    await settle()
+    expect(api.saveColonyLayout).toHaveBeenCalledTimes(2)
+    expect(api.saveColonyLayout.mock.calls[1]![0]).toEqual({ 'colony.group:loose': { x: 10, y: 10 } })
+    expect(dirty.value).toBe(false)
+  })
+
+  it('keeps what was changed here over what the host answers meanwhile', async () => {
+    let answer!: (value: unknown) => void
+    api.getColonyLayout.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    api.saveColonyLayout.mockRejectedValue(new Error('offline'))
+    const { places } = useColonyPlaces()
+    const reading = loadPlaces()
+    putPlaces({ 'colony.group:project:Blog': { x: 55, y: 45 }, 'colony.group:loose': null })
+    answer({ positions: { 'colony.group:project:Blog': { x: 10, y: 10 }, 'colony.group:loose': { x: 90, y: 90 }, 'colony.group:channels': { x: 50, y: 20 } } })
+    await reading
+    expect(places.value).toEqual({ 'colony.group:project:Blog': { x: 55, y: 45 }, 'colony.group:channels': { x: 50, y: 20 } })
+  })
+
+  it('sends one request after the other, a later change of a key in a later one', async () => {
+    const answers: Array<(value: unknown) => void> = []
+    api.saveColonyLayout.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(answers).toHaveLength(1)
+    // Moved again while the first request is on its way: waits for it, then sends the latest only.
+    putPlaces({ 'colony.group:project:Blog': { x: 25, y: 35 } })
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(answers).toHaveLength(1)
+    answers[0]!({ positions: {} })
+    await settle()
+    expect(answers).toHaveLength(2)
+    expect(api.saveColonyLayout.mock.calls[1]![0]).toEqual({ 'colony.group:project:Blog': { x: 25, y: 35 } })
+    answers[1]!({ positions: {} })
+    await settle()
+  })
+
+  it('starts from nothing again once reset', async () => {
+    api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:loose': { x: 1, y: 2 } } })
+    const { places, loaded } = useColonyPlaces()
+    await loadPlaces()
+    putPlaces({ 'colony.group:project:Blog': { x: 3, y: 4 } })
+    resetColonyPlaces()
+    expect(places.value).toEqual({})
+    expect(loaded.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+  })
+})

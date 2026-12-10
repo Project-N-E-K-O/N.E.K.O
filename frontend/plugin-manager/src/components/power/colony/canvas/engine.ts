@@ -10,9 +10,9 @@
  * something. Every number of how it feels is in `feel.ts`.
  */
 import { FEEL, type BodyKind } from './feel'
-import { PAD_R, clamp, dist, seeded, toWorld, type Layout, type Memory, type Mood, type Pt } from './arrange'
+import { PAD_R, clamp, dist, keepInside, seeded, toWorld, type Layout, type Memory, type Mood, type Pt } from './arrange'
 import { ANG, COS, PAD_N, SIN, integrate, padShape, padTarget, ringPath, topIn } from './pad'
-import { gatherAt, sayWeights, snapShift } from './drag'
+import { gapBetween, gatherAt, sayWeights, snapShift } from './drag'
 import { catTransform, hangTransform, padCircles, padRest, r1, tagTransform } from './paint'
 
 /** What the engine is told of each familiar. */
@@ -177,6 +177,8 @@ export class ColonyEngine {
   private lifePaused = false
   /** Where each group last gathered, and each one's say in it (for measurements). */
   private settled: Record<string, { x: number; y: number; say: Record<string, number> }> = {}
+  /** The last group let go: its gaps to the others then, and which one it moved up against (for measurements). */
+  private lastSnap: { key: string; gaps: Record<string, number>; to: string | null } | null = null
 
   constructor(host: EngineHost) {
     this.host = host
@@ -316,6 +318,12 @@ export class ColonyEngine {
     const sorted = a.slice().sort((x, y) => x - y)
     return { n: a.length, avg: a.reduce((x, y) => x + y, 0) / a.length, p95: sorted[Math.floor(a.length * 0.95)]!, max: sorted[a.length - 1]! }
   }
+  /** The narrowest gap between two groups as laid out now, in bodies, counting their tags (for measurements). */
+  gapOf(a: string, b: string) {
+    const L = this.scene?.layout
+    const ca = L?.clusters.find(c => c.key === a), cb = L?.clusters.find(c => c.key === b)
+    return ca && cb ? gapBetween(ca, cb).gap : null
+  }
   /** Whether a frame is asked for. */
   get running() { return this.raf !== 0 }
   /** Where each familiar is now, for tests and measurements. */
@@ -329,7 +337,7 @@ export class ColonyEngine {
     const L = this.scene?.layout
     return {
       cats, pads, running: this.running, manual: !!this.host.memory.manual, pending: [...this.regroupAt.keys()], frozen: this.frozen,
-      s: L?.s ?? 0, W: L?.W ?? 0, H: L?.H ?? 0, settled: JSON.parse(JSON.stringify(this.settled)) as typeof this.settled,
+      s: L?.s ?? 0, W: L?.W ?? 0, H: L?.H ?? 0, settled: JSON.parse(JSON.stringify(this.settled)) as typeof this.settled, lastSnap: this.lastSnap,
     }
   }
 
@@ -864,12 +872,16 @@ export class ColonyEngine {
     const L = this.scene!.layout
     const memory = this.host.memory
     if (!memory.manual) memory.manual = { s: L.s, mx: L.mx, my: L.my }
-    // Let go near another group: it moves up against it.
+    // Let go near another group (where it comes to stand, inside the canvas): it moves up against it.
     const hot = L.clusters.find(c => c.key === key)
     if (hot) {
       const others = L.clusters.filter(c => c !== hot).map(c => ({ ...c, o: memory.pos[c.key] ?? c.o }))
+      const m = memory.manual!
       const probe = { ...hot, o: { x: o.x, y: o.y } }
+      keepInside(probe, L.W, L.H, m.s, m.mx, m.my)
+      o = { x: probe.o.x, y: probe.o.y }
       const snap = snapShift(probe, others)
+      this.lastSnap = { key, gaps: Object.fromEntries(others.map(c => [c.key, +gapBetween(probe, c).gap.toFixed(3)])), to: snap?.to ?? null }
       if (snap) { o = { x: o.x + snap.dx, y: o.y + snap.dy } }
     }
     memory.pos[key] = o

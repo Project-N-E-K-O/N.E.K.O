@@ -452,10 +452,10 @@ function label(cat: CatView) {
 }
 
 // ── Keeping up ──────────────────────────────────────────────────
-/** What the layout depends on: who is in which group, how they stand, the names, the open question. */
+/** What the layout depends on: who is in which group, how they stand, the names, the open question, whom each has to do with. */
 const askFailed = computed(() => (asker.value ? props.failed?.[asker.value.commission ?? ''] ?? '' : ''))
 const signature = computed(() => [
-  props.askId ?? '', askFailed.value,
+  props.askId ?? '', askFailed.value, JSON.stringify(props.links ?? {}),
   ...groupsNow.value.map(g => `${g.key}|${g.name}|${g.note}|${g.teams.map(team => team.id).join(',')}|${
     counted(props.lands.find(land => land.key === g.key)!).map(m => `${m.id}:${moodOf(m.look)}:${m.leader ? 1 : 0}:${m.parent ?? ''}`).join(',')}`),
 ].join(';'))
