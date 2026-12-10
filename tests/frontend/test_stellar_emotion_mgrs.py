@@ -1,0 +1,1270 @@
+"""Stellar Window (Qingchuang & Xinghui) contract tests for the three symmetric emotion managers.
+
+Covers the three standalone emotion mapping manager pages migrated onto
+static/css/neko-ui.css + static/css/neko-page.css + static/css/emotion_manager_shared.css:
+  - /live2d_emotion_manager (templates/live2d_emotion_manager.html)
+  - /vrm_emotion_manager (templates/vrm_emotion_manager.html)
+  - /mmd_emotion_manager (templates/mmd_emotion_manager.html)
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from pathlib import Path
+from urllib.parse import urlparse
+
+import jinja2
+import pytest
+from playwright.sync_api import Browser, Page
+
+ROOT = Path(__file__).resolve().parents[2]
+TEMPLATES = jinja2.Environment(
+    loader=jinja2.FileSystemLoader(str(ROOT / "templates")),
+    autoescape=jinja2.select_autoescape(["html"]),
+)
+
+LIVE2D_MODELS = [
+    {"name": "桃子猫", "source": "builtin"},
+    {"name": "晴空少女", "source": "user_mods"},
+]
+LIVE2D_MODEL_FILES = {
+    "success": True,
+    "motion_files": [
+        "motions/开心挥手.motion3.json",
+        "motions/欢呼跳跃.motion3.json",
+        "motions/委屈低头.motion3.json",
+        "motions/叉腰生气.motion3.json",
+        "motions/惊讶后仰.motion3.json",
+        "motions/自然待机.motion3.json",
+    ],
+    "expression_files": [
+        "expressions/弯眼微笑.exp3.json",
+        "expressions/星星眼.exp3.json",
+        "expressions/泪眼委屈.exp3.json",
+        "expressions/鼓腮生气.exp3.json",
+        "expressions/平静神态.exp3.json",
+        "expressions/惊喜睁眼.exp3.json",
+    ],
+}
+LIVE2D_MAPPING = {
+    "success": True,
+    "config": {
+        "motions": {
+            "happy": ["motions/开心挥手.motion3.json", "motions/欢呼跳跃.motion3.json"],
+            "sad": ["motions/委屈低头.motion3.json"],
+            "angry": ["motions/叉腰生气.motion3.json"],
+            "surprised": ["motions/惊讶后仰.motion3.json"],
+            "Idle": ["motions/自然待机.motion3.json"],
+        },
+        "expressions": {
+            "happy": ["expressions/弯眼微笑.exp3.json", "expressions/星星眼.exp3.json"],
+            "sad": ["expressions/泪眼委屈.exp3.json"],
+            "angry": ["expressions/鼓腮生气.exp3.json"],
+            "neutral": ["expressions/平静神态.exp3.json"],
+            "surprised": ["expressions/惊喜睁眼.exp3.json"],
+        },
+    },
+}
+
+VRM_MODELS = {
+    "success": True,
+    "models": [
+        {"name": "星辉小猫", "url": "/static/vrm/stellar_neko.vrm"},
+        {"name": "晴窗少女", "url": "/static/vrm/sunny_girl.vrm"},
+    ],
+}
+VRM_EXPRESSIONS = ["happy", "joy", "relaxed", "sad", "angry", "surprised", "blink", "fun"]
+VRM_MAPPING = {
+    "success": True,
+    "config": {
+        "neutral": ["neutral"],
+        "happy": ["happy", "joy"],
+        "relaxed": ["relaxed", "fun"],
+        "sad": ["sad"],
+        "angry": ["angry"],
+        "surprised": ["surprised"],
+    },
+}
+
+MMD_MODELS = {
+    "success": True,
+    "models": [
+        {"name": "花火 3.0", "url": "/static/mmd/hanabi_3.0.pmx"},
+        {"name": "星光歌姬", "url": "/static/mmd/starlight.pmx"},
+    ],
+}
+MMD_MORPHS = [
+    "default",
+    "笑い",
+    "にこり",
+    "微笑み",
+    "穏やか",
+    "悲しい",
+    "泣き",
+    "怒り",
+    "むっ",
+    "驚き",
+    "びっくり",
+    "恐怖",
+]
+MMD_MAPPING = {
+    "success": True,
+    "mapping": {
+        "neutral": ["default"],
+        "happy": ["笑い", "にこり"],
+        "relaxed": ["穏やか", "微笑み"],
+        "sad": ["悲しい", "泣き"],
+        "angry": ["怒り", "むっ"],
+        "surprised": ["驚き", "びっくり"],
+        "fear": ["恐怖"],
+    },
+}
+
+PAGE_SPECS = {
+    "live2d": {
+        "template": "live2d_emotion_manager.html",
+        "path": "/live2d_emotion_manager",
+        "page_css": "live2d_emotion_manager.css",
+        "first_model": "桃子猫",
+        "emotion_count": 6,
+        "has_tip": False,
+        "has_preview": False,
+        "first_multiselect_selector": '.emotion-motion-select[data-emotion="happy"]',
+    },
+    "vrm": {
+        "template": "vrm_emotion_manager.html",
+        "path": "/vrm_emotion_manager",
+        "page_css": "vrm_emotion_manager.css",
+        "first_model": "星辉小猫",
+        "emotion_count": 6,
+        "has_tip": True,
+        "has_preview": True,
+        "first_multiselect_selector": '.emotion-expression-select[data-emotion="neutral"]',
+    },
+    "mmd": {
+        "template": "mmd_emotion_manager.html",
+        "path": "/mmd_emotion_manager",
+        "page_css": "mmd_emotion_manager.css",
+        "first_model": "花火 3.0",
+        "emotion_count": 7,
+        "has_tip": True,
+        "has_preview": True,
+        "first_multiselect_selector": '.emotion-morph-select[data-emotion="neutral"]',
+    },
+}
+
+
+def _mount_emotion_page(
+    page: Page,
+    page_key: str,
+    *,
+    theme: str = "light",
+    palette: str | None = None,
+    locale: str = "zh-CN",
+    viewport: tuple[int, int] = (1280, 820),
+    select_first_model: bool = True,
+    vrm_source_state: str = "ready",
+    vrm_mapping_override: dict | None = None,
+    settle_ms: int = 180,
+) -> list[dict]:
+    spec = PAGE_SPECS[page_key]
+    html = TEMPLATES.get_template(spec["template"]).render(static_asset_version="stellar-test")
+    post_requests: list[dict] = []
+
+    def route_handler(route):
+        url = urlparse(route.request.url)
+        path = url.path
+        if path == spec["path"]:
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path.startswith("/static/"):
+            asset = ROOT / path.lstrip("/")
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                if mime.startswith("text/") or mime in (
+                    "application/javascript",
+                    "application/json",
+                    "image/svg+xml",
+                ):
+                    mime = f"{mime}; charset=utf-8"
+                route.fulfill(status=200, content_type=mime, body=asset.read_bytes())
+                return
+            route.fulfill(status=404, body=b"")
+            return
+
+        if route.request.method == "POST":
+            try:
+                body = route.request.post_data_json
+            except Exception:
+                body = None
+            post_requests.append({"path": path, "body": body})
+            route.fulfill(
+                status=200,
+                content_type="application/json; charset=utf-8",
+                body=json.dumps({"success": True}),
+            )
+            return
+
+        if path == "/api/live2d/models":
+            payload = LIVE2D_MODELS
+        elif path.startswith("/api/live2d/model_files/"):
+            payload = LIVE2D_MODEL_FILES
+        elif path.startswith("/api/live2d/emotion_mapping/"):
+            payload = LIVE2D_MAPPING
+        elif path == "/api/model/vrm/models":
+            payload = VRM_MODELS
+        elif path.startswith("/api/model/vrm/emotion_mapping/"):
+            payload = vrm_mapping_override if vrm_mapping_override is not None else VRM_MAPPING
+        elif path == "/api/model/mmd/models":
+            payload = MMD_MODELS
+        elif path == "/api/model/mmd/emotion_mapping":
+            payload = MMD_MAPPING
+        elif path == "/api/config/steam_language":
+            payload = {
+                "success": True,
+                "steam_language": "schinese",
+                "i18n_language": locale,
+                "ip_country": "CN",
+                "is_mainland_china": True,
+            }
+        else:
+            payload = {"success": True, "ok": True}
+
+        route.fulfill(
+            status=200,
+            content_type="application/json; charset=utf-8",
+            body=json.dumps(payload, ensure_ascii=False),
+        )
+
+    page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+
+    opener_script = ""
+    if page_key == "vrm":
+        opener_script = f"""
+        const vrmState = {json.dumps(vrm_source_state)};
+        const vrmExprs = {json.dumps(VRM_EXPRESSIONS)};
+        window.__vrmPreviewCalls = [];
+        const vrmSource = {{
+            request(info) {{
+                if (vrmState === 'failed') {{
+                    return {{ state: 'failed', error: '模型加载失败，请点击重试加载' }};
+                }}
+                return {{
+                    state: vrmState,
+                    modelUrl: info.url,
+                    loadToken: 1,
+                    expressions: vrmExprs,
+                }};
+            }},
+            isCurrent(cap) {{
+                return vrmState === 'ready' && Boolean(cap && cap.loadToken === 1);
+            }},
+            preview(cap, exprName) {{
+                if (!this.isCurrent(cap)) return false;
+                window.__vrmPreviewCalls.push(exprName);
+                return true;
+            }},
+        }};
+        Object.defineProperty(window, 'opener', {{
+            configurable: true,
+            get() {{
+                return {{ closed: false, VRMEmotionSource: vrmSource }};
+            }},
+        }});
+        """
+    elif page_key == "mmd":
+        opener_script = f"""
+        window.__mmdPreviewCalls = [];
+        const mmdMorphs = {json.dumps(MMD_MORPHS, ensure_ascii=False)};
+        Object.defineProperty(window, 'opener', {{
+            configurable: true,
+            get() {{
+                return {{
+                    closed: false,
+                    mmdManager: {{
+                        expression: {{
+                            getMorphNames() {{ return mmdMorphs; }},
+                            _clearEmotionMorphs() {{}},
+                            setMorphWeight(name, weight) {{
+                                window.__mmdPreviewCalls.push({{ name, weight }});
+                            }},
+                        }},
+                    }},
+                    postMessage() {{}},
+                }};
+            }},
+        }});
+        """
+
+    page.add_init_script(
+        f"""
+        localStorage.setItem('neko-dark-mode', {json.dumps('true' if theme == 'dark' else 'false')});
+        localStorage.setItem('i18nextLng', {json.dumps(locale)});
+        localStorage.setItem('neko_tutorial_emotion_manager', 'true');
+        {opener_script}
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
+    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+    page.wait_for_selector(f'.singleselect-item[data-value="{spec["first_model"]}"]', state="attached", timeout=10000)
+
+    if select_first_model:
+        page.locator("#model-singleselect .singleselect-header").click()
+        page.locator(f'.singleselect-item[data-value="{spec["first_model"]}"]').click()
+        if page_key == "vrm" and vrm_source_state != "ready":
+            page.wait_for_selector("#emotion-load-state:not([hidden])", timeout=10000)
+        else:
+            page.wait_for_function(
+                "() => getComputedStyle(document.getElementById('emotion-config')).display !== 'none'",
+                timeout=10000,
+            )
+
+    if palette:
+        page.evaluate(
+            "(id) => window.nekoTheme && window.nekoTheme.palettes && window.nekoTheme.palettes.set(id)",
+            palette,
+        )
+    elif theme == "dark":
+        page.evaluate("() => document.documentElement.setAttribute('data-theme', 'dark')")
+    else:
+        page.evaluate("() => document.documentElement.removeAttribute('data-theme')")
+
+    if settle_ms > 0:
+        page.wait_for_timeout(settle_ms)
+    return post_requests
+
+
+def _audit_typography_and_theme(page: Page, *, theme: str) -> dict:
+    return page.evaluate(
+        """([isDark]) => {
+            const root = getComputedStyle(document.documentElement);
+            const first = (v) => String(v).split(',')[0].trim().replace(/["']/g, '');
+            const allowedFonts = [
+                '--nk-font',
+                '--nk-font-display',
+                '--nk-font-num',
+                '--nk-font-mono',
+                '--nk-font-voice-hand',
+                '--nk-font-voice-round',
+            ].map((name) => first(root.getPropertyValue(name))).filter(Boolean);
+            const allowedSizes = [12, 13, 15, 17, 22, 30, 42];
+            const parseColors = (text) => {
+                const str = String(text);
+                const out = [];
+                for (const raw of (str.match(/rgba?\\([^)]*\\)/g) || [])) {
+                    const p = raw.replace(/rgba?\\(|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
+                    out.push({ r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1, raw });
+                }
+                for (const raw of (str.match(/color\\(\\s*srgb\\s+[^)]*\\)/g) || [])) {
+                    const p = raw.replace(/color\\(\\s*srgb\\s+|\\)/g, '').replace(/\\//g, ' ').split(/[\\s,]+/).filter(Boolean).map(Number);
+                    out.push({ r: p[0] * 255, g: p[1] * 255, b: p[2] * 255, a: p.length > 3 ? p[3] : 1, raw });
+                }
+                return out;
+            };
+            const isOffTheme = (c) => {
+                if (!(c.a >= 0.15)) return false;
+                const r = c.r / 255, g = c.g / 255, b = c.b / 255;
+                const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+                if (d < 0.08) return false;
+                const s = d / (1 - Math.abs(2 * l - 1));
+                let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+                h = (h * 60 + 360) % 360;
+                if (!isDark) return h >= 30 && h <= 58 && s >= 0.45 && l >= 0.35 && l <= 0.92;
+                return h >= 183 && h <= 215 && s >= 0.4 && l >= 0.3 && l <= 0.92;
+            };
+            const dayGoldExempt = (key) => [
+                'warn', 'danger', 'status', 'unavailable-bindings', 'star',
+            ].some((word) => key.includes(word));
+
+            const bodyFont = first(getComputedStyle(document.body).fontFamily);
+            const titleNode = document.querySelector('.nk-page-header__title');
+            const titleFont = titleNode ? first(getComputedStyle(titleNode).fontFamily) : null;
+            const fontIssues = [];
+            const colorIssues = [];
+            let maxWeight = 0;
+
+            for (const node of [document.body, ...Array.from(document.body.querySelectorAll('*'))]) {
+                if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE' || node.tagName === 'LINK' || node.tagName === 'IMG' || node.tagName === 'CANVAS') continue;
+                const rect = node.getBoundingClientRect();
+                if (rect.width < 1 || rect.height < 1) continue;
+                const cs = getComputedStyle(node);
+                if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+
+                const ownText = Array.from(node.childNodes)
+                    .filter((n) => n.nodeType === 3)
+                    .map((n) => n.textContent)
+                    .join('')
+                    .trim();
+                if (ownText && !/^[^\\p{L}\\p{N}]+$/u.test(ownText) && !(node instanceof SVGElement)) {
+                    const family = first(cs.fontFamily);
+                    const size = Math.round(parseFloat(cs.fontSize) * 10) / 10;
+                    const weight = Number(cs.fontWeight);
+                    if (weight > maxWeight) maxWeight = weight;
+                    const issues = [];
+                    if (!allowedFonts.includes(family)) issues.push(`font=${family}`);
+                    if (!allowedSizes.includes(size)) issues.push(`size=${size}px`);
+                    if (weight > 500) issues.push(`weight=${weight}`);
+                    if (issues.length) {
+                        fontIssues.push(`${node.tagName.toLowerCase()}.${String(node.className || '').trim()}: ${issues.join(', ')} (${ownText.slice(0, 12)})`);
+                    }
+                }
+
+                for (const pseudo of ['', '::before', '::after']) {
+                    const pcs = getComputedStyle(node, pseudo || null);
+                    if (pcs.display === 'none' || pcs.visibility === 'hidden' || Number(pcs.opacity) === 0) continue;
+                    if (pseudo && (pcs.content === 'none' || pcs.content === 'normal')) continue;
+                    const cls = (typeof node.className === 'string' ? node.className : (node.className && node.className.baseVal) || '')
+                        .split(/\\s+/).filter(Boolean).slice(0, 2).join('.');
+                    const key = `${node.tagName.toLowerCase()}${node.id ? '#' + node.id : ''}${cls ? '.' + cls : ''}${pseudo}`;
+                    const check = (prop, value) => {
+                        for (const c of parseColors(value)) {
+                            if (!isOffTheme(c)) continue;
+                            if (!isDark && dayGoldExempt(key)) continue;
+                            colorIssues.push(`${key} ${prop}=${c.raw}`);
+                        }
+                    };
+                    check('bg', pcs.backgroundColor);
+                    check('bgImg', pcs.backgroundImage);
+                    check('shadow', pcs.boxShadow);
+                    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+                        if (parseFloat(pcs['border' + side + 'Width']) > 0 && pcs['border' + side + 'Style'] !== 'none') {
+                            check('border' + side, pcs['border' + side + 'Color']);
+                        }
+                    }
+                    if (pcs.outlineStyle !== 'none' && parseFloat(pcs.outlineWidth) > 0) {
+                        check('outline', pcs.outlineColor);
+                    }
+                    if (ownText || (pseudo && pcs.content && pcs.content !== '""')) {
+                        check('color', pcs.color);
+                    }
+                }
+            }
+
+            return {
+                bodyFontMatches: bodyFont === first(root.getPropertyValue('--nk-font')),
+                titleFontMatches: titleFont === first(root.getPropertyValue('--nk-font-display')),
+                maxWeight,
+                fontIssues,
+                colorIssues,
+            };
+        }""",
+        [theme == "dark"],
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_emotion_mgrs_follow_stellar_typography_and_theme_tokens(
+    page: Page,
+    page_key: str,
+    theme: str,
+) -> None:
+    _mount_emotion_page(page, page_key, theme=theme)
+    shell = page.evaluate(
+        """(expectedCss) => {
+            const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]')).map((l) => l.getAttribute('href') || '');
+            return {
+                hasDarkModeCss: links.some((h) => h.includes('dark-mode.css')),
+                hasNekoUiCss: links.some((h) => h.includes('neko-ui.css')),
+                hasNekoPageCss: links.some((h) => h.includes('neko-page.css')),
+                hasSharedCss: links.some((h) => h.includes('emotion_manager_shared.css')),
+                hasPageCss: links.some((h) => h.includes(expectedCss)),
+                hasStandaloneBody: document.body.classList.contains('nk')
+                    && document.body.classList.contains('nk-standalone-page'),
+                hasNekoUiApi: Boolean(window.NekoUI && typeof window.NekoUI.flash === 'function'),
+            };
+        }""",
+        PAGE_SPECS[page_key]["page_css"],
+    )
+    assert shell == {
+        "hasDarkModeCss": False,
+        "hasNekoUiCss": True,
+        "hasNekoPageCss": True,
+        "hasSharedCss": True,
+        "hasPageCss": True,
+        "hasStandaloneBody": True,
+        "hasNekoUiApi": True,
+    }
+
+    audit = _audit_typography_and_theme(page, theme=theme)
+    assert audit["bodyFontMatches"] is True
+    assert audit["titleFontMatches"] is True
+    assert audit["maxWeight"] <= 500
+    assert audit["fontIssues"] == []
+    assert audit["colorIssues"] == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_respond_to_blackgold_palette_override(page: Page, page_key: str) -> None:
+    _mount_emotion_page(page, page_key, theme="dark")
+    xinghui = page.evaluate(
+        """() => {
+            const root = getComputedStyle(document.documentElement);
+            return {
+                litA: root.getPropertyValue('--nk-lit-a').trim(),
+                skyA: root.getPropertyValue('--nk-sky-a').trim(),
+                surfaceSolid: root.getPropertyValue('--nk-surface-solid').trim(),
+            };
+        }"""
+    )
+    page.evaluate("() => window.nekoTheme.palettes.set('blackgold')")
+    page.wait_for_timeout(80)
+    blackgold = page.evaluate(
+        """() => {
+            const root = getComputedStyle(document.documentElement);
+            return {
+                litA: root.getPropertyValue('--nk-lit-a').trim(),
+                skyA: root.getPropertyValue('--nk-sky-a').trim(),
+                surfaceSolid: root.getPropertyValue('--nk-surface-solid').trim(),
+                theme: document.documentElement.getAttribute('data-theme'),
+                palette: document.documentElement.getAttribute('data-nk-palette'),
+            };
+        }"""
+    )
+    assert blackgold["theme"] == "dark"
+    assert blackgold["palette"] == "blackgold"
+    assert blackgold["skyA"] != xinghui["skyA"]
+    assert blackgold["litA"] != xinghui["litA"]
+    assert blackgold["surfaceSolid"] != xinghui["surfaceSolid"]
+
+    audit = _audit_typography_and_theme(page, theme="dark")
+    assert audit["maxWeight"] <= 500
+    assert audit["fontIssues"] == []
+    assert audit["colorIssues"] == []
+
+
+@pytest.mark.frontend
+def test_emotion_mgrs_anti_flat_geometry_and_strict_symmetry(page: Page) -> None:
+    snapshots: dict[str, dict] = {}
+    for page_key, spec in PAGE_SPECS.items():
+        _mount_emotion_page(page, page_key, theme="light", viewport=(1280, 820))
+        metrics = page.evaluate(
+            """() => {
+                const header = document.querySelector('.nk-page-header');
+                const title = document.querySelector('.nk-page-header__title');
+                const titleCs = getComputedStyle(title);
+                const stage = document.querySelector('.emotion-stage');
+                const toolbar = document.querySelector('.emotion-toolbar');
+                const grid = document.querySelector('.emotion-grid');
+                const cards = Array.from(document.querySelectorAll('.emotion-section'));
+                const saveBtn = document.getElementById('save-btn');
+                const resetBtn = document.getElementById('reset-btn');
+                const tipTrigger = document.querySelector('.emotion-tip-trigger');
+                const firstTrigger = document.querySelector('.multiselect-header');
+                const firstTriggerCs = getComputedStyle(firstTrigger);
+                const headerRect = header.getBoundingClientRect();
+                const stageRect = stage.getBoundingClientRect();
+                const tbRect = toolbar.getBoundingClientRect();
+                const gridRect = grid.getBoundingClientRect();
+                const c0 = cards[0].getBoundingClientRect();
+                const c1 = cards[1].getBoundingClientRect();
+                const c2 = cards[2].getBoundingClientRect();
+                const lastCard = cards[cards.length - 1].getBoundingClientRect();
+                const saveRect = saveBtn.getBoundingClientRect();
+                const resetRect = resetBtn.getBoundingClientRect();
+                const firstTriggerRect = firstTrigger.getBoundingClientRect();
+                const previewButtons = document.querySelector('.preview-buttons');
+                const previewPadTop = previewButtons ? parseFloat(getComputedStyle(previewButtons).paddingTop) : null;
+                const litPrimaryButtons = document.querySelectorAll('.nk-btn--primary').length;
+                const hasPinBtn = Boolean(document.querySelector('[data-neko-window-control="pin"]'));
+                return {
+                    headerHeight: Math.round(headerRect.height),
+                    titleFontSize: parseFloat(titleCs.fontSize),
+                    titleLetterSpacing: parseFloat(titleCs.letterSpacing),
+                    stageWidth: Math.round(stageRect.width),
+                    toolbarTop: Math.round(tbRect.top),
+                    toolbarHeight: Math.round(tbRect.height),
+                    gridTop: Math.round(gridRect.top),
+                    gridBelowToolbar: gridRect.top >= tbRect.bottom + 8,
+                    cardCount: cards.length,
+                    threeColumnMatrix: (
+                        c1.left > c0.right
+                        && c2.left > c1.right
+                        && Math.abs(c1.top - c0.top) < 4
+                        && Math.abs(c2.top - c0.top) < 4
+                    ),
+                    cardWidth: Math.round(c0.width),
+                    allCardsAboveFold: lastCard.bottom <= window.innerHeight + 1,
+                    firstTriggerBorderWidth: parseFloat(firstTriggerCs.borderTopWidth) || 0,
+                    firstTriggerCompact: firstTriggerRect.width <= c0.width,
+                    litPrimaryButtons,
+                    saveHeight: Math.round(saveRect.height),
+                    resetHeight: Math.round(resetRect.height),
+                    saveAboveFold: saveRect.top >= headerRect.bottom && saveRect.bottom <= window.innerHeight + 1,
+                    actionsInToolbar: (
+                        saveRect.left >= tbRect.left
+                        && resetRect.right <= tbRect.right + 1
+                        && Math.abs(resetRect.top - saveRect.top) < 2
+                        && (resetRect.left - saveRect.right) >= 12
+                        && (resetRect.left - saveRect.right) <= 40
+                    ),
+                    previewPadTop,
+                    hasPinBtn,
+                    tipPresent: Boolean(tipTrigger),
+                    noHorizontalOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+                };
+            }"""
+        )
+        assert metrics["cardCount"] == spec["emotion_count"]
+        assert 780 <= metrics["stageWidth"] <= 880
+        assert 42 <= metrics["toolbarHeight"] <= 64
+        assert metrics["gridBelowToolbar"] is True
+        assert metrics["titleFontSize"] == 22.0
+        assert metrics["titleLetterSpacing"] <= 2.2
+        assert metrics["threeColumnMatrix"] is True
+        assert 240 <= metrics["cardWidth"] <= 290
+        assert metrics["allCardsAboveFold"] is True
+        assert metrics["firstTriggerBorderWidth"] == 0
+        assert metrics["firstTriggerCompact"] is True
+        assert metrics["litPrimaryButtons"] == 1
+        assert metrics["saveHeight"] == 32
+        assert metrics["resetHeight"] == 32
+        assert metrics["saveAboveFold"] is True
+        assert metrics["actionsInToolbar"] is True
+        if spec["has_preview"]:
+            assert metrics["previewPadTop"] is not None and metrics["previewPadTop"] >= 12
+        assert metrics["hasPinBtn"] is False
+        assert metrics["noHorizontalOverflow"] is True
+        assert metrics["gridTop"] < 180
+        if spec["has_tip"]:
+            assert metrics["tipPresent"] is True
+            page.locator(".emotion-tip-trigger").click()
+            assert page.locator(".emotion-tip-bubble").is_visible()
+            page.locator(".emotion-tip-trigger").click()
+        snapshots[page_key] = metrics
+
+    # Strict cross-page symmetry: identical header, stage, toolbar, card width, and top alignment.
+    assert snapshots["live2d"]["headerHeight"] == snapshots["vrm"]["headerHeight"] == snapshots["mmd"]["headerHeight"]
+    assert snapshots["live2d"]["stageWidth"] == snapshots["vrm"]["stageWidth"] == snapshots["mmd"]["stageWidth"]
+    assert snapshots["live2d"]["toolbarHeight"] == snapshots["vrm"]["toolbarHeight"] == snapshots["mmd"]["toolbarHeight"]
+    assert abs(snapshots["live2d"]["cardWidth"] - snapshots["vrm"]["cardWidth"]) <= 2
+    assert abs(snapshots["vrm"]["cardWidth"] - snapshots["mmd"]["cardWidth"]) <= 2
+    assert snapshots["live2d"]["toolbarTop"] == snapshots["vrm"]["toolbarTop"] == snapshots["mmd"]["toolbarTop"]
+    assert snapshots["live2d"]["gridTop"] == snapshots["vrm"]["gridTop"] == snapshots["mmd"]["gridTop"]
+
+
+@pytest.mark.frontend
+def test_emotion_mgrs_companion_760x520_geometry_zero_void_and_open_up(page: Page) -> None:
+    snapshots: dict[str, dict] = {}
+    for page_key, spec in PAGE_SPECS.items():
+        _mount_emotion_page(page, page_key, theme="light", viewport=(760, 520))
+        metrics = page.evaluate(
+            """async () => {
+                const st = document.getElementById('status-message');
+                if (st) st.style.display = 'none';
+                await Promise.allSettled(
+                    document.getAnimations({ subtree: true })
+                        .filter((a) => Number.isFinite(a.effect?.getComputedTiming?.()?.endTime))
+                        .map((a) => a.finished)
+                );
+                const header = document.querySelector('.nk-page-header');
+                const pageBody = document.querySelector('.nk-page-body');
+                const stage = document.querySelector('.emotion-stage');
+                const toolbar = document.querySelector('.emotion-toolbar');
+                const grid = document.querySelector('.emotion-grid');
+                const cards = Array.from(document.querySelectorAll('.emotion-section'));
+                const saveBtn = document.getElementById('save-btn');
+                const resetBtn = document.getElementById('reset-btn');
+                const preview = document.querySelector('.preview-section');
+                const previewButtons = document.querySelector('.preview-buttons');
+                const headerRect = header.getBoundingClientRect();
+                const stageRect = stage.getBoundingClientRect();
+                const tbRect = toolbar.getBoundingClientRect();
+                const gridRect = grid.getBoundingClientRect();
+                const c0 = cards[0].getBoundingClientRect();
+                const c1 = cards[1].getBoundingClientRect();
+                const c2 = cards[2].getBoundingClientRect();
+                const lastCard = cards[cards.length - 1].getBoundingClientRect();
+                const previewRect = preview && !preview.hidden ? preview.getBoundingClientRect() : null;
+                const saveRect = saveBtn.getBoundingClientRect();
+                const resetRect = resetBtn.getBoundingClientRect();
+                const contentBottom = Math.max(
+                    ...cards.map((c) => c.getBoundingClientRect().bottom),
+                    previewRect ? previewRect.bottom : 0
+                );
+                const previewPadTop = previewButtons ? parseFloat(getComputedStyle(previewButtons).paddingTop) : null;
+                const previewNoScroll = previewButtons
+                    ? (previewButtons.scrollHeight <= previewButtons.clientHeight + 2)
+                    : true;
+                return {
+                    headerHeight: Math.round(headerRect.height),
+                    stageWidth: Math.round(stageRect.width),
+                    toolbarTop: Math.round(tbRect.top),
+                    toolbarHeight: Math.round(tbRect.height),
+                    gridTop: Math.round(gridRect.top),
+                    cardCount: cards.length,
+                    threeColumnMatrix: (
+                        c1.left > c0.right
+                        && c2.left > c1.right
+                        && Math.abs(c1.top - c0.top) < 4
+                        && Math.abs(c2.top - c0.top) < 4
+                    ),
+                    cardWidth: Math.round(c0.width),
+                    contentBottom: Math.round(contentBottom),
+                    fillRatio: contentBottom / window.innerHeight,
+                    bottomMargin: Math.round(window.innerHeight - contentBottom),
+                    actionsSameRowInToolbar: (
+                        saveRect.left >= tbRect.left
+                        && resetRect.right <= tbRect.right + 1
+                        && Math.abs(resetRect.top - saveRect.top) < 2
+                        && (resetRect.left - saveRect.right) >= 12
+                    ),
+                    previewFullWidth: previewRect
+                        ? Math.abs(previewRect.width - gridRect.width) <= 2 && previewRect.top >= lastCard.bottom
+                        : null,
+                    previewSpansTwoColsFlushWithLastCard: previewRect
+                        ? (
+                            previewRect.left > lastCard.right
+                            && Math.abs(previewRect.top - lastCard.top) <= 2
+                            && Math.abs(previewRect.bottom - lastCard.bottom) <= 2
+                            && Math.abs(previewRect.right - gridRect.right) <= 2
+                        )
+                        : null,
+                    previewPadTop,
+                    previewNoScroll,
+                    noDocOverflow: (
+                        document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1
+                        && document.documentElement.scrollHeight <= document.documentElement.clientHeight + 1
+                    ),
+                    noBodyScroll: (
+                        !pageBody
+                        || (
+                            pageBody.scrollWidth <= pageBody.clientWidth + 1
+                            && pageBody.scrollHeight <= pageBody.clientHeight + 1
+                        )
+                    ),
+                };
+            }"""
+        )
+        assert metrics["cardCount"] == spec["emotion_count"]
+        assert 40 <= metrics["toolbarHeight"] <= 54
+        assert metrics["threeColumnMatrix"] is True
+        assert 224 <= metrics["cardWidth"] <= 244
+        assert metrics["contentBottom"] <= 520
+        assert metrics["fillRatio"] >= 0.86, f"{page_key} fillRatio={metrics['fillRatio']:.3f} leaves excessive bottom void"
+        assert metrics["bottomMargin"] <= 65, f"{page_key} bottomMargin={metrics['bottomMargin']}px > 65px"
+        assert metrics["actionsSameRowInToolbar"] is True
+        if page_key == "vrm":
+            assert metrics["previewFullWidth"] is True
+            assert metrics["previewNoScroll"] is True
+        elif page_key == "mmd":
+            assert metrics["previewSpansTwoColsFlushWithLastCard"] is True
+            assert metrics["previewNoScroll"] is True
+        if spec["has_preview"]:
+            assert metrics["previewPadTop"] is not None and metrics["previewPadTop"] >= 12
+        assert metrics["noDocOverflow"] is True
+        assert metrics["noBodyScroll"] is True
+
+        # Bottom-row emotion card opens upward (open-up) inside the 520px companion window without clipping.
+        last_trigger = page.locator(".emotion-section").last.locator(".multiselect-header").last
+        last_trigger.click()
+        up_state = page.evaluate(
+            """async () => {
+                const active = document.querySelector('.custom-multiselect.active');
+                const menu = active.querySelector('.multiselect-options');
+                const trigger = active.querySelector('.multiselect-header');
+                const header = document.querySelector('.nk-page-header');
+                const anims = menu.getAnimations ? menu.getAnimations({ subtree: true }) : [];
+                await Promise.allSettled(anims.map((a) => a.finished));
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const menuRect = menu.getBoundingClientRect();
+                const triggerRect = trigger.getBoundingClientRect();
+                const headerRect = header.getBoundingClientRect();
+                const firstItem = menu.querySelector('.multiselect-item');
+                const ir = firstItem.getBoundingClientRect();
+                const hit = document.elementFromPoint(ir.left + ir.width / 2, ir.top + ir.height / 2);
+                return {
+                    isOpenUp: active.classList.contains('open-up'),
+                    aboveTrigger: menuRect.bottom <= triggerRect.top + 1,
+                    withinViewport: menuRect.top >= headerRect.bottom - 1 && menuRect.bottom <= window.innerHeight + 1,
+                    rightEdgeSafe: menuRect.left >= 0 && menuRect.right <= window.innerWidth + 1,
+                    hittable: Boolean(hit && firstItem.contains(hit)),
+                };
+            }"""
+        )
+        assert up_state == {
+            "isOpenUp": True,
+            "aboveTrigger": True,
+            "withinViewport": True,
+            "rightEdgeSafe": True,
+            "hittable": True,
+        }
+        snapshots[page_key] = metrics
+
+    assert snapshots["live2d"]["headerHeight"] == snapshots["vrm"]["headerHeight"] == snapshots["mmd"]["headerHeight"]
+    assert snapshots["live2d"]["stageWidth"] == snapshots["vrm"]["stageWidth"] == snapshots["mmd"]["stageWidth"]
+    assert snapshots["live2d"]["toolbarHeight"] == snapshots["vrm"]["toolbarHeight"] == snapshots["mmd"]["toolbarHeight"]
+    assert abs(snapshots["live2d"]["cardWidth"] - snapshots["vrm"]["cardWidth"]) <= 2
+    assert abs(snapshots["vrm"]["cardWidth"] - snapshots["mmd"]["cardWidth"]) <= 2
+    assert snapshots["live2d"]["toolbarTop"] == snapshots["vrm"]["toolbarTop"] == snapshots["mmd"]["toolbarTop"]
+    assert snapshots["live2d"]["gridTop"] == snapshots["vrm"]["gridTop"] == snapshots["mmd"]["gridTop"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_dropdown_direction_stacking_and_pawmark_interaction(
+    page: Page,
+    page_key: str,
+) -> None:
+    spec = PAGE_SPECS[page_key]
+    posts = _mount_emotion_page(page, page_key, theme="light", viewport=(1280, 820))
+
+    # 1. Model single-select opens downward (from negative Y to 0), sits below trigger, and stays hittable above cards.
+    page.locator("#model-singleselect .singleselect-header").click()
+    model_menu = page.evaluate(
+        """async () => {
+            const parseTranslateY = (cs) => {
+                let y = 0;
+                if (cs.translate && cs.translate !== 'none') {
+                    const parts = cs.translate.trim().split(/\\s+/);
+                    if (parts.length >= 2) y += parseFloat(parts[1]) || 0;
+                }
+                if (cs.transform && cs.transform !== 'none') {
+                    const m = new DOMMatrix(cs.transform);
+                    y += m.m42 || 0;
+                }
+                return y;
+            };
+            const trigger = document.querySelector('#model-singleselect .singleselect-header');
+            const menu = document.querySelector('#model-singleselect .singleselect-options');
+            const animName = getComputedStyle(menu).animationName;
+            const dropAnim = (menu.getAnimations ? menu.getAnimations() : []).find(
+                (a) => a.animationName && a.animationName.includes('nk-dropdown-in')
+            );
+            let startY = null;
+            if (dropAnim) {
+                dropAnim.pause();
+                dropAnim.currentTime = 0;
+                startY = parseTranslateY(getComputedStyle(menu));
+                dropAnim.play();
+            }
+            const anims = menu.getAnimations ? menu.getAnimations({ subtree: true }) : [];
+            await Promise.allSettled(anims.map((a) => a.finished));
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const endY = parseTranslateY(getComputedStyle(menu));
+            const selected = menu.querySelector('.singleselect-item.selected');
+            const items = menu.querySelectorAll('.singleselect-item');
+            const last = items[items.length - 1];
+            const triggerRect = trigger.getBoundingClientRect();
+            const menuRect = menu.getBoundingClientRect();
+            const lastRect = last.getBoundingClientRect();
+            const hit = document.elementFromPoint(lastRect.left + lastRect.width / 2, lastRect.top + lastRect.height / 2);
+            const starAfter = selected ? getComputedStyle(selected, '::after') : null;
+            return {
+                animName,
+                animatesDownward: startY !== null && startY < 0 && Math.abs(endY) < 0.5,
+                belowTrigger: menuRect.top >= triggerRect.bottom - 1,
+                hittable: Boolean(hit && last.contains(hit)),
+                selectedHasStarMask: Boolean(
+                    starAfter && ((starAfter.maskImage && starAfter.maskImage !== 'none')
+                        || (starAfter.webkitMaskImage && starAfter.webkitMaskImage !== 'none'))
+                ),
+            };
+        }"""
+    )
+    assert "nk-dropdown-in" in model_menu["animName"]
+    assert model_menu["animatesDownward"] is True
+    assert model_menu["belowTrigger"] is True
+    assert model_menu["hittable"] is True
+    assert model_menu["selectedHasStarMask"] is True
+
+    # Close model dropdown by clicking header again.
+    page.locator("#model-singleselect .singleselect-header").click()
+
+    # 2. First emotion card's multi-select opens downward above row-2 cards and uses .nk-pawmark checkboxes.
+    ms_sel = spec["first_multiselect_selector"]
+    page.locator(f"{ms_sel} .multiselect-header").click()
+    multi_state = page.evaluate(
+        """async (sel) => {
+            const root = document.querySelector(sel);
+            const trigger = root.querySelector('.multiselect-header');
+            const menu = root.querySelector('.multiselect-options');
+            const animName = getComputedStyle(menu).animationName;
+            const anims = menu.getAnimations ? menu.getAnimations({ subtree: true }) : [];
+            await Promise.allSettled(anims.map((a) => a.finished));
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const items = Array.from(menu.querySelectorAll('.multiselect-item'));
+            const last = items[items.length - 1];
+            last.scrollIntoView({ block: 'nearest' });
+            const triggerRect = trigger.getBoundingClientRect();
+            const menuRect = menu.getBoundingClientRect();
+            const lastRect = last.getBoundingClientRect();
+            const hit = document.elementFromPoint(lastRect.left + lastRect.width / 2, lastRect.top + lastRect.height / 2);
+            return {
+                animName,
+                belowTrigger: menuRect.top >= triggerRect.bottom - 1,
+                hittableOverSiblingCards: Boolean(hit && last.contains(hit)),
+                allHavePawmark: items.length > 0 && items.every((el) => Boolean(el.querySelector('i.nk-pawmark'))),
+            };
+        }""",
+        ms_sel,
+    )
+    assert "nk-dropdown-in" in multi_state["animName"]
+    assert multi_state["belowTrigger"] is True
+    assert multi_state["hittableOverSiblingCards"] is True
+    assert multi_state["allHavePawmark"] is True
+
+    # Toggle first checkbox item and confirm header tags update live.
+    first_item = page.locator(f"{ms_sel} .multiselect-item").first
+    was_checked = first_item.locator("input[type='checkbox']").is_checked()
+    first_item.click()
+    assert first_item.locator("input[type='checkbox']").is_checked() is (not was_checked)
+
+    # Close dropdown and test Save + Reset actions.
+    page.locator(".nk-page-header__title").click()
+    # Clear initial config-load status so we await the real save POST completion.
+    page.evaluate(
+        "() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }"
+    )
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+    assert len(posts) == 1
+
+    page.locator("#reset-btn").click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-info')", timeout=5000)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["vrm", "mmd"])
+def test_vrm_and_mmd_preview_buttons_use_tonal_and_lit_states(page: Page, page_key: str) -> None:
+    _mount_emotion_page(page, page_key, theme="dark", viewport=(1280, 820))
+    btn = page.locator(".preview-btn").first
+    classes_before = btn.evaluate("el => Array.from(el.classList)")
+    assert "nk-btn" in classes_before
+    assert "nk-btn--tonal" in classes_before
+    assert "nk-btn--sm" in classes_before
+
+    btn.click()
+    playing = btn.evaluate(
+        """el => ({
+            hasPlaying: el.classList.contains('playing'),
+            ariaPressed: el.getAttribute('aria-pressed'),
+            bgImage: getComputedStyle(el).backgroundImage,
+        })"""
+    )
+    assert playing["hasPlaying"] is True
+    assert playing["ariaPressed"] == "true"
+    assert "linear-gradient" in playing["bgImage"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_vrm_failed_load_and_retained_bindings_follow_stellar_tokens(page: Page, theme: str) -> None:
+    # 1. Failed load state shows #emotion-load-state and #retry-load-btn cleanly styled.
+    _mount_emotion_page(page, "vrm", theme=theme, vrm_source_state="failed")
+    load_state = page.evaluate(
+        """() => {
+            const panel = document.getElementById('emotion-load-state');
+            const retry = document.getElementById('retry-load-btn');
+            return {
+                visible: !panel.hidden,
+                hasErrorClass: panel.classList.contains('status-error'),
+                retryVisible: !retry.hidden,
+                retrySecondary: retry.classList.contains('nk-btn') && retry.classList.contains('nk-btn--secondary'),
+            };
+        }"""
+    )
+    assert load_state == {
+        "visible": True,
+        "hasErrorClass": True,
+        "retryVisible": True,
+        "retrySecondary": True,
+    }
+    audit_failed = _audit_typography_and_theme(page, theme=theme)
+    assert audit_failed["maxWeight"] <= 500
+    assert audit_failed["fontIssues"] == []
+    assert audit_failed["colorIssues"] == []
+
+    # 2. Retained unavailable bindings notice uses neutral surface + warn stripe, zero font/color issues.
+    _mount_emotion_page(
+        page,
+        "vrm",
+        theme=theme,
+        vrm_source_state="ready",
+        vrm_mapping_override={"success": True, "config": {"happy": ["happy", "legacy_missing_expr"]}},
+    )
+    assert page.locator("#unavailable-bindings").is_visible()
+    audit_retained = _audit_typography_and_theme(page, theme=theme)
+    assert audit_retained["maxWeight"] <= 500
+    assert audit_retained["fontIssues"] == []
+    assert audit_retained["colorIssues"] == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_narrow_420px_layout_stays_clean(page: Page, page_key: str) -> None:
+    _mount_emotion_page(page, page_key, theme="light", viewport=(420, 820))
+    narrow = page.evaluate(
+        """() => {
+            const cards = Array.from(document.querySelectorAll('.emotion-section'));
+            const c0 = cards[0].getBoundingClientRect();
+            const c1 = cards[1].getBoundingClientRect();
+            const save = document.getElementById('save-btn').getBoundingClientRect();
+            const reset = document.getElementById('reset-btn').getBoundingClientRect();
+            return {
+                singleColumn: c1.top >= c0.bottom - 1 && Math.abs(c1.left - c0.left) < 2,
+                buttonsStacked: reset.top >= save.bottom - 1,
+                fitsViewport: save.right <= 420.5 && reset.right <= 420.5,
+                noHorizontalOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
+            };
+        }"""
+    )
+    assert narrow == {
+        "singleColumn": True,
+        "buttonsStacked": True,
+        "fitsViewport": True,
+        "noHorizontalOverflow": True,
+    }
+
+
+def test_emotion_mgrs_all_8_locales_ban_morph_jargon_and_parenthetical_english() -> None:
+    locales_dir = ROOT / "static" / "locales"
+    langs = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+    jargon_tokens = ("morph", "モーフ", "모프", "морф", "morfo", "metamorfose", "morfolog")
+    cjk_parenthetical_english = ("(Happy)", "(Sad)", "(Angry)", "(Neutral)", "(Surprised)", "(Idle)", "(Relaxed)", "(Fear)")
+
+    section_key_shapes: dict[str, set[str]] = {}
+    for lang in langs:
+        data = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        for section_name in ("emotionManager", "vrmEmotionManager", "mmdEmotionManager"):
+            sec = data[section_name]
+            flat_keys: set[str] = set()
+            flat_values: list[str] = []
+
+            def _walk(node, prefix: str = "") -> None:
+                for k, v in node.items():
+                    path = f"{prefix}.{k}" if prefix else k
+                    if isinstance(v, dict):
+                        _walk(v, path)
+                    else:
+                        flat_keys.add(path)
+                        flat_values.append(str(v))
+
+            _walk(sec)
+            if section_name not in section_key_shapes:
+                section_key_shapes[section_name] = flat_keys
+            else:
+                assert flat_keys == section_key_shapes[section_name], f"{lang}.{section_name} keys mismatch"
+
+            joined = "\n".join(flat_values)
+            for token in jargon_tokens:
+                assert token not in joined.lower(), f"{lang}.{section_name} still contains jargon {token!r}"
+            if lang in ("zh-CN", "zh-TW", "ja", "ko"):
+                for paren in cjk_parenthetical_english:
+                    assert paren not in joined, f"{lang}.{section_name} still contains {paren!r}"
+            assert "VRM 0.x" not in joined and "VRM 1.0" not in joined, f"{lang}.{section_name} leaks VRM version jargon"
+
+        assert data["vrmEmotionManager"]["close"] != "Cerca"
+        assert data["mmdEmotionManager"]["close"] != "Cerca"
+        assert data["mmdEmotionManager"]["emotions"]["fear"] != "Temer"
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_zh_ui_localizes_labels_and_preserves_raw_backend_keys(page: Page, page_key: str) -> None:
+    posts = _mount_emotion_page(page, page_key, theme="light", locale="zh-CN", viewport=(1280, 820))
+    visible_text = page.evaluate("() => document.body.innerText")
+    for forbidden in ("Morph", "MorphTarget", "(Happy)", "(Neutral)", "(Sad)", "(Angry)", "(Surprised)", "(Idle)", "(Relaxed)", "(Fear)"):
+        assert forbidden not in visible_text, f"{page_key} zh-CN UI still contains {forbidden!r}"
+
+    if page_key == "vrm":
+        preview_labels = page.locator(".preview-btn").all_inner_texts()
+        assert "平静" in preview_labels and "开心" in preview_labels and "喜悦" in preview_labels and "眨眼" in preview_labels
+        for raw_en in ("neutral", "happy", "joy", "relaxed", "sad", "angry", "surprised", "blink", "fun"):
+            assert raw_en not in preview_labels
+        # Clicking localized preview button still dispatches exact raw VRM key.
+        page.locator('.preview-btn[data-expression="happy"]').click()
+        assert page.evaluate("() => window.__vrmPreviewCalls") == ["happy"]
+        # Saving still submits exact raw VRM expression keys.
+        page.evaluate("() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }")
+        page.locator("#save-btn").click()
+        page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+        assert posts[-1]["body"]["happy"] == ["happy", "joy"]
+        assert posts[-1]["body"]["neutral"] == ["neutral"]
+
+    elif page_key == "mmd":
+        preview_labels = page.locator(".preview-btn").all_inner_texts()
+        assert "默认" in preview_labels and "大笑" in preview_labels and "甜甜笑" in preview_labels and "恐惧" in preview_labels
+        assert "default" not in preview_labels
+        # Clicking localized preview button still dispatches exact raw PMX morph key.
+        page.locator('.preview-btn[data-morph="笑い"]').click()
+        assert page.evaluate("() => window.__mmdPreviewCalls") == [{"name": "笑い", "weight": 1}]
+        # Saving still submits exact raw PMX morph keys.
+        page.evaluate("() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }")
+        page.locator("#save-btn").click()
+        page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+        assert posts[-1]["body"]["mapping"]["neutral"] == ["default"]
+        assert posts[-1]["body"]["mapping"]["happy"] == ["笑い", "にこり"]
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_all_8_locales_have_zero_overflow_in_narrow_workbench(
+    browser: Browser,
+    page_key: str,
+) -> None:
+    langs = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+    spec = PAGE_SPECS[page_key]
+    viewport_cases = [((760, 520), lang) for lang in langs] + [
+        ((900, 800), lang) for lang in ("zh-CN", "ru", "es")
+    ]
+    for viewport, lang in viewport_cases:
+        ctx = browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, locale=lang)
+        try:
+            page = ctx.new_page()
+            _mount_emotion_page(page, page_key, theme="light", locale=lang, viewport=viewport)
+            audit = page.evaluate(
+                """async () => {
+                    const st = document.getElementById('status-message');
+                    if (st) st.style.display = 'none';
+                    await Promise.allSettled(
+                        document.getAnimations({ subtree: true })
+                            .filter((a) => Number.isFinite(a.effect?.getComputedTiming?.()?.endTime))
+                            .map((a) => a.finished)
+                    );
+                    const issues = [];
+                    const docHOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+                    const docVOverflow = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+                    const pageBody = document.querySelector('.nk-page-body');
+                    const bodyHOverflow = pageBody ? (pageBody.scrollWidth - pageBody.clientWidth) : 0;
+                    const bodyVOverflow = pageBody ? (pageBody.scrollHeight - pageBody.clientHeight) : 0;
+                    if (docHOverflow > 1) issues.push(`doc_h_overflow=${docHOverflow}`);
+                    if (docVOverflow > 1) issues.push(`doc_v_overflow=${docVOverflow}`);
+                    if (bodyHOverflow > 1) issues.push(`body_h_overflow=${bodyHOverflow}`);
+                    if (bodyVOverflow > 1) issues.push(`body_v_overflow=${bodyVOverflow}`);
+
+                    const toolbar = document.querySelector('.emotion-toolbar');
+                    const grid = document.querySelector('.emotion-grid');
+                    const tbRect = toolbar.getBoundingClientRect();
+                    const gRect = grid.getBoundingClientRect();
+                    if (gRect.top < tbRect.bottom + 6) {
+                        issues.push(`toolbar_overlaps_grid gap=${Math.round(gRect.top - tbRect.bottom)}`);
+                    }
+                    if (toolbar.scrollWidth > toolbar.clientWidth + 1) {
+                        issues.push(`toolbar_overflow=${toolbar.scrollWidth - toolbar.clientWidth}`);
+                    }
+
+                    const checkTextFits = (el, label) => {
+                        const er = el.getBoundingClientRect();
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        const tr = range.getBoundingClientRect();
+                        if (tr.right > er.right + 1 || tr.left < er.left - 1) {
+                            issues.push(`${label}_text_overflow=${Math.round(tr.width)}>${Math.round(er.width)}`);
+                        }
+                    };
+
+                    const saveBtn = document.getElementById('save-btn');
+                    const resetBtn = document.getElementById('reset-btn');
+                    const modelHeader = document.querySelector('#model-singleselect .singleselect-header');
+                    const sRect = saveBtn.getBoundingClientRect();
+                    const rRect = resetBtn.getBoundingClientRect();
+                    const mRect = modelHeader ? modelHeader.getBoundingClientRect() : null;
+                    const sameRow = Math.abs(rRect.top - sRect.top) < 2;
+                    checkTextFits(saveBtn, 'save');
+                    checkTextFits(resetBtn, 'reset');
+                    if (resetBtn.scrollWidth > resetBtn.clientWidth + 1) {
+                        issues.push(`reset_clip=${resetBtn.scrollWidth}>${resetBtn.clientWidth}`);
+                    }
+                    if (sRect.left < tbRect.left - 1 || sRect.right > tbRect.right + 1) {
+                        issues.push('save_outside_toolbar');
+                    }
+                    if (rRect.left < tbRect.left - 1 || rRect.right > tbRect.right + 1) {
+                        issues.push('reset_outside_toolbar');
+                    }
+                    if (sRect.right + 8 > tbRect.right) {
+                        issues.push(`save_star_edge=${Math.round(tbRect.right - sRect.right)}`);
+                    }
+                    if (sameRow && (rRect.left - sRect.right) < 12) {
+                        issues.push(`save_reset_star_crowd=${Math.round(rRect.left - sRect.right)}`);
+                    }
+                    if (mRect && sRect.top >= mRect.bottom - 1 && (sRect.top - mRect.bottom) < 9) {
+                        issues.push(`save_star_top_crowd=${Math.round(sRect.top - mRect.bottom)}`);
+                    }
+
+                    for (const metric of document.querySelectorAll('.emotion-asset-metric')) {
+                        const mr = metric.getBoundingClientRect();
+                        if (metric.scrollWidth > metric.clientWidth + 1 || mr.right > tbRect.right + 1) {
+                            issues.push(`metric_overflow=${metric.innerText.trim()}`);
+                        }
+                        const lbl = metric.querySelector('.emotion-asset-metric__label');
+                        if (lbl && lbl.getBoundingClientRect().height > 28) {
+                            issues.push(`metric_label_wrap=${lbl.innerText.trim()}`);
+                        }
+                    }
+
+                    const preview = document.querySelector('.preview-section');
+                    const previewRect = preview && !preview.hidden ? preview.getBoundingClientRect() : null;
+                    const previewBox = document.querySelector('.preview-buttons');
+                    if (previewBox && previewRect) {
+                        if (previewBox.scrollWidth > previewBox.clientWidth + 1) {
+                            issues.push(`preview_box_overflow=${previewBox.scrollWidth - previewBox.clientWidth}`);
+                        }
+                        for (const btn of previewBox.querySelectorAll('.preview-btn')) {
+                            const br = btn.getBoundingClientRect();
+                            checkTextFits(btn, 'preview');
+                            if (br.right > previewRect.right + 1) {
+                                issues.push(`preview_btn_outside=${btn.innerText.trim()}`);
+                            }
+                        }
+                    }
+
+                    const cards = Array.from(document.querySelectorAll('.emotion-section'));
+                    const c0 = cards[0].getBoundingClientRect();
+                    const c1 = cards[1].getBoundingClientRect();
+                    const c2 = cards[2].getBoundingClientRect();
+                    const contentBottom = Math.max(
+                        ...cards.map((c) => c.getBoundingClientRect().bottom),
+                        previewRect ? previewRect.bottom : 0
+                    );
+                    if (contentBottom > window.innerHeight + 1) {
+                        issues.push(`content_below_fold=${Math.round(contentBottom)}>${window.innerHeight}`);
+                    }
+                    for (const card of cards) {
+                        const cr = card.getBoundingClientRect();
+                        if (card.scrollWidth > card.clientWidth + 1) {
+                            issues.push(`card_overflow=${card.scrollWidth - card.clientWidth}`);
+                        }
+                        for (const ms of card.querySelectorAll('.multiselect-header')) {
+                            const msr = ms.getBoundingClientRect();
+                            if (msr.right > cr.right + 1 || ms.scrollWidth > ms.clientWidth + 1) {
+                                issues.push(`multiselect_overflow=${ms.innerText.trim()}`);
+                            }
+                        }
+                        for (const tag of card.querySelectorAll('.selected-tag')) {
+                            if (tag.getBoundingClientRect().right > cr.right + 1) {
+                                issues.push(`tag_overflow=${tag.innerText.trim()}`);
+                            }
+                        }
+                    }
+
+                    return {
+                        cardCount: cards.length,
+                        cardWidth: Math.round(c0.width),
+                        threeColumnMatrix: (
+                            c1.left > c0.right
+                            && c2.left > c1.right
+                            && Math.abs(c1.top - c0.top) < 4
+                            && Math.abs(c2.top - c0.top) < 4
+                        ),
+                        allContentAboveFold: contentBottom <= window.innerHeight + 1,
+                        issues,
+                    };
+                }"""
+            )
+            assert audit["issues"] == [], f"{page_key}/{lang}@{viewport} overflow issues: {audit['issues']}"
+            assert audit["cardCount"] == spec["emotion_count"]
+            assert audit["threeColumnMatrix"] is True
+            if viewport == (760, 520):
+                assert 224 <= audit["cardWidth"] <= 244
+            else:
+                assert 250 <= audit["cardWidth"] <= 286
+            assert audit["allContentAboveFold"] is True
+        finally:
+            ctx.close()
+
+

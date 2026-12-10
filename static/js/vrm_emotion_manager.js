@@ -16,6 +16,7 @@
     const resetBtn = document.getElementById('reset-btn');
     const statusMessage = document.getElementById('status-message');
     const previewButtons = document.getElementById('preview-buttons');
+    const previewSection = previewButtons ? previewButtons.closest('.preview-section') : null;
     const loadStatePanel = document.getElementById('emotion-load-state');
     const loadMessage = document.getElementById('emotion-load-message');
     const retryBtn = document.getElementById('retry-load-btn');
@@ -48,6 +49,8 @@
         retryBtn.hidden = state !== 'failed';
         retryBtn.disabled = state === 'loading';
         emotionConfig.style.display = ready ? 'block' : 'none';
+        if (previewSection) previewSection.hidden = !ready;
+        if (previewButtons) previewButtons.querySelectorAll('button').forEach(el => { el.disabled = !ready; });
         emotionConfig.toggleAttribute('inert', !ready);
         emotionConfig.setAttribute('aria-disabled', String(!ready));
         emotionConfig.querySelectorAll('input, button').forEach(el => { el.disabled = !ready; });
@@ -108,8 +111,10 @@
         const headerRect = header.getBoundingClientRect();
         const optionsHeight = Math.min(options.scrollHeight, maxHeight);
         const gap = 8;
-        const spaceBelow = viewportHeight - headerRect.bottom - gap;
-        const spaceAbove = headerRect.top - gap;
+        const pageHeader = document.querySelector('.nk-page-header');
+        const topBound = pageHeader ? pageHeader.getBoundingClientRect().bottom : 0;
+        const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
+        const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
         
         let placement, maxHeightValue;
         
@@ -157,6 +162,86 @@
             return paramsOrFallback;
         }
         return fallback || key.split('.').pop();
+    }
+
+    // 标准 VRM 预设表情的本地化显示键映射（底层 value / data-expression / 保存配置保持原始键名）
+    const VRM_EXPRESSION_LABEL_KEYS = {
+        neutral: 'neutral',
+        happy: 'happy',
+        joy: 'joy',
+        relaxed: 'relaxed',
+        sad: 'sad',
+        sorrow: 'sorrow',
+        angry: 'angry',
+        anger: 'anger',
+        surprised: 'surprised',
+        surprise: 'surprise',
+        fun: 'fun',
+        blink: 'blink',
+        blinkleft: 'blinkLeft',
+        blinkright: 'blinkRight',
+        smile: 'smile',
+        calm: 'calm',
+        shock: 'shock',
+        grief: 'grief',
+        content: 'content',
+    };
+
+    function formatExpressionLabel(rawName) {
+        if (typeof rawName !== 'string' || !rawName) return '';
+        const canonicalKey = VRM_EXPRESSION_LABEL_KEYS[rawName.toLowerCase()];
+        if (!canonicalKey) return rawName;
+        const i18nKey = `vrmEmotionManager.expressionLabels.${canonicalKey}`;
+        if (typeof i18next !== 'undefined' && i18next.isInitialized) {
+            const translated = i18next.t(i18nKey, { defaultValue: '' });
+            if (translated && translated !== i18nKey) {
+                return translated;
+            }
+        }
+        return rawName;
+    }
+
+    function updateUnavailableBindingsNotice() {
+        const retained = Object.entries(retainedBindings).map(([emotion, names]) => {
+            const emotionLabel = t(`vrmEmotionManager.emotions.${emotion}`, emotion);
+            const exprLabels = names.map(formatExpressionLabel);
+            return `${emotionLabel}: ${exprLabels.join(', ')}`;
+        });
+        unavailableBindings.hidden = !retained.length;
+        unavailableBindings.textContent = retained.length
+            ? t('vrmEmotionManager.retainedBindings', '以下已有绑定在当前模型中不可配置，保留但不参与预览：') + ' ' + retained.join('; ')
+            : '';
+    }
+
+    function refreshLocalizedLabels() {
+        if (!currentModelInfo && modelSelect.options.length > 0 && !modelSelect.value) {
+            const placeholder = t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+            modelSelect.options[0].textContent = placeholder;
+            modelSingleselectText.textContent = placeholder;
+        }
+        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
+            const raw = btn.dataset.expression;
+            if (!raw) return;
+            const label = formatExpressionLabel(raw);
+            btn.textContent = label;
+            if (label !== raw) btn.title = raw;
+            else btn.removeAttribute('title');
+        });
+        document.querySelectorAll('.custom-multiselect').forEach(ms => {
+            ms.querySelectorAll('.multiselect-item').forEach(item => {
+                const cb = item.querySelector('input[type="checkbox"]');
+                const span = item.querySelector('span');
+                if (!cb || !span) return;
+                const raw = cb.value;
+                const label = formatExpressionLabel(raw);
+                span.textContent = label;
+                cb.setAttribute('aria-label', label);
+                if (label !== raw) item.title = raw;
+                else item.removeAttribute('title');
+            });
+            updateMultiselectHeader(ms);
+        });
+        updateUnavailableBindingsNotice();
     }
 
     // Default mood map (fallback)
@@ -375,27 +460,45 @@
         });
 
         if (filteredExpressions.length === 0) {
-            previewButtons.innerHTML = `<span style="color: var(--color-text-muted);">${t('vrmEmotionManager.noExpressionsFound', '没有可用的表情')}</span>`;
+            previewButtons.innerHTML = `<span class="preview-empty">${t('vrmEmotionManager.noExpressionsFound', '没有可用的表情')}</span>`;
             return;
         }
 
         filteredExpressions.forEach(exprName => {
             const btn = document.createElement('button');
-            btn.className = 'preview-btn';
-            btn.textContent = exprName;
+            const label = formatExpressionLabel(exprName);
+            btn.type = 'button';
+            btn.className = 'preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+            btn.textContent = label;
             btn.dataset.expression = exprName;
+            if (label !== exprName) btn.title = exprName;
+            btn.setAttribute('aria-pressed', 'false');
 
             btn.addEventListener('click', () => {
                 if (!canOperate() || !getSource().preview(capability, exprName)) return;
                 // 移除其他按钮的playing状态
-                document.querySelectorAll('.preview-btn').forEach(b => b.classList.remove('playing'));
+                document.querySelectorAll('.preview-btn').forEach(b => {
+                    b.classList.remove('playing');
+                    b.setAttribute('aria-pressed', 'false');
+                    if (b !== btn && window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                        window.NekoUI.cancelFlash(b);
+                    }
+                });
                 btn.classList.add('playing');
+                btn.setAttribute('aria-pressed', 'true');
+                if (window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(btn);
+                }
 
                 // 3秒后取消playing状态
                 clearTimeout(previewTimer);
                 previewTimer = setTimeout(() => {
                     previewTimer = null;
                     btn.classList.remove('playing');
+                    btn.setAttribute('aria-pressed', 'false');
+                    if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                        window.NekoUI.cancelFlash(btn);
+                    }
                 }, 3000);
             });
 
@@ -459,6 +562,7 @@
                 const tag = document.createElement('span');
                 tag.className = 'selected-tag';
                 tag.textContent = label;
+                if (label !== cb.value) tag.title = cb.value;
                 headerContainer.appendChild(tag);
             });
         }
@@ -475,24 +579,47 @@
 
                 availableExpressions.forEach(expression => {
                     const item = document.createElement('div');
+                    const label = formatExpressionLabel(expression);
                     item.className = 'multiselect-item';
                     item.setAttribute('role', 'option');
+                    if (label !== expression) item.title = expression;
 
                     const checkbox = document.createElement('input');
                     checkbox.type = 'checkbox';
                     checkbox.value = expression;
-                    checkbox.setAttribute('aria-label', expression);
+                    checkbox.setAttribute('aria-label', label);
+
+                    const pawmark = document.createElement('i');
+                    pawmark.className = 'nk-pawmark';
+                    pawmark.setAttribute('aria-hidden', 'true');
 
                     const span = document.createElement('span');
-                    span.textContent = expression;
+                    span.textContent = label;
 
                     item.appendChild(checkbox);
+                    item.appendChild(pawmark);
                     item.appendChild(span);
+
+                    checkbox.addEventListener('change', () => {
+                        if (!canOperate()) {
+                            checkbox.checked = !checkbox.checked;
+                            return;
+                        }
+                        if (window.NekoUI) {
+                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
+                        }
+                        updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
+                    });
 
                     item.addEventListener('click', (e) => {
                         if (!canOperate()) return;
                         if (e.target.tagName !== 'INPUT') {
                             checkbox.checked = !checkbox.checked;
+                        }
+                        if (window.NekoUI) {
+                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(expressionContainer.closest('.custom-multiselect'));
                         e.stopPropagation();
@@ -539,9 +666,7 @@
             if (missing.length) retainedBindings[emotion] = missing;
             updateMultiselectHeader(expressionMS);
         });
-        const retained = Object.entries(retainedBindings).map(([emotion, names]) => `${emotion}: ${names.join(', ')}`);
-        unavailableBindings.hidden = !retained.length;
-        unavailableBindings.textContent = t('vrmEmotionManager.retainedBindings', '以下已有绑定在当前模型中不可配置，保留但不参与预览：') + ' ' + retained.join('; ');
+        updateUnavailableBindingsNotice();
     }
 
     // 应用默认配置
@@ -672,10 +797,12 @@
         availableExpressions = [];
         window.removeEventListener('pagehide', dispose);
         window.removeEventListener('focus', recheckCapability);
+        window.removeEventListener('localechange', refreshLocalizedLabels);
     }
     function recheckCapability() { if (phase === 'ready') canOperate(); }
     window.addEventListener('pagehide', dispose);
     window.addEventListener('focus', recheckCapability);
+    window.addEventListener('localechange', refreshLocalizedLabels);
 
     // 初始化
     loadModelList();

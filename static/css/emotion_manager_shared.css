@@ -1,0 +1,945 @@
+/* =====================================================================
+   情感映射管理器共用样式（Live2D / VRM / MMD 三页严格对偶）
+   ---------------------------------------------------------------------
+   遵循 docs/design/ui-overhaul/00-design-language.md（晴窗与星辉 + 反平铺）：
+   - 无导航独立伴生子窗：整窗冰晶 / 暗玻璃，页头晴空 / 夜空（由 neko-page.css 托管）；
+   - 「顶部紧凑控制条 + 主体 3 列情绪矩阵 + 无缝融入预览区」彻底消灭底部与侧栏死角留白：
+     · 顶部单张紧凑控制条（.emotion-toolbar.nk-card）：模型选择器 + 轻量元信息 / 提示浮层 + 并排主次按钮；
+     · 主体 3 列紧致情绪矩阵（每卡 ~237px）：卡内直接流式展示已选胶囊 + 圆形「+」触发钮，
+       点击弹出猫爪多选浮层（.nk-pawmark），底行自动 open-up 防裁切；
+     · 预览区自然衔接：VRM 紧贴 3×2 卡片下方横向成行，MMD 占第 3 行右 2 格与第 7 卡齐底无空洞；
+   - 全走 --nk-* 变量，零硬编码色值，零 [data-theme="dark"] 覆写。
+   ===================================================================== */
+
+:root {
+  --emotion-plus-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M8 3.2v9.6M3.2 8h9.6'/%3E%3C/svg%3E");
+}
+
+.container {
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  position: relative;
+}
+
+.container-content {
+  padding: 8px 14px 10px;
+  background: transparent;
+  scrollbar-gutter: stable;
+}
+
+/* 居中紧凑伴生工作台：760×510 伴生小窗满盈直览，大窗下居中定宽不拉丝 */
+.emotion-stage {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---------- 1. 顶部紧凑控制条（三页严格对偶，消灭 1000px 长条与侧栏矮洞） ---------- */
+/* 卡片入场仅用 backwards：动画结束后释放 transform，不留低层 stacking context */
+.emotion-toolbar {
+  position: relative;
+  z-index: 3;
+  min-width: 0;
+  padding: 5px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.emotion-toolbar:has(.custom-singleselect.active, .emotion-tip-popover[open]) {
+  z-index: var(--nk-z-popover);
+}
+
+.emotion-toolbar__model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.emotion-model-label {
+  margin: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+  white-space: nowrap;
+}
+
+.emotion-model-control {
+  flex: 0 1 164px;
+  width: 164px;
+  min-width: 122px;
+}
+
+.emotion-model-control > select,
+.field-row select {
+  display: none;
+}
+
+/* VRM / MMD 轻量提示圆钮 + 悬浮说明卡（0 竖向占位，完整保留 8 语种说明文案） */
+.emotion-tip-popover {
+  position: relative;
+  flex: none;
+}
+
+.nk .emotion-tip-popover::details-content,
+.nk .emotion-tip-popover[open]::details-content {
+  block-size: auto;
+  overflow: visible;
+  opacity: 1;
+  transition: none;
+}
+
+.emotion-tip-trigger {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-edge);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--nk-t-base) ease,
+    background-color var(--nk-t-fast) ease,
+    color var(--nk-t-fast) ease,
+    box-shadow var(--nk-t-base) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.emotion-tip-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.emotion-tip-trigger:hover,
+.emotion-tip-popover[open] .emotion-tip-trigger {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+.emotion-tip-trigger:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.emotion-tip-bubble {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 276px;
+  max-width: calc(100vw - 48px);
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+  box-shadow: var(--nk-shadow-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  z-index: var(--nk-z-popover);
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+/* 右侧紧致并排操作栏：唯一点亮主按钮 + 紧邻次要重置钮，留足右上星芒呼吸间距 */
+.emotion-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  flex: 0 0 auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+:root .emotion-action-bar .nk-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: 5px 12px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+:root .emotion-action-bar #reset-btn {
+  padding: 5px 10px;
+}
+
+/* ---------- 2. 单选下拉控件（紧凑模型选择器，四芒星选中标记） ---------- */
+.custom-singleselect {
+  position: relative;
+  width: 100%;
+}
+
+.singleselect-header {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px 4px 12px;
+  background: var(--nk-surface-solid);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--nk-s-2);
+  user-select: none;
+  transition: border-color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease,
+    background-color var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.singleselect-header:hover,
+.custom-singleselect.active .singleselect-header {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+.singleselect-header:active {
+  transform: scale(var(--nk-press));
+}
+
+.singleselect-header[aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+  box-shadow: none;
+  transform: none;
+}
+
+.singleselect-header::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: var(--nk-ink-2);
+  opacity: .75;
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: transform var(--nk-t-base) var(--nk-ease),
+    background-color var(--nk-t-base) ease,
+    opacity var(--nk-t-base) ease;
+}
+
+.singleselect-header:hover::after,
+.custom-singleselect.active .singleselect-header::after {
+  background: var(--nk-primary-ink-base);
+  opacity: 1;
+}
+
+.custom-singleselect.active .singleselect-header::after {
+  transform: rotate(180deg);
+}
+
+.singleselect-header .selected-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nk-ink);
+}
+
+/* ---------- 3. 多选芯片触发器（无空心大长管：流式胶囊 + 紧邻圆形「+」钮） ---------- */
+.custom-multiselect {
+  position: relative;
+  width: 100%;
+}
+
+.multiselect-header {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 1px 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--nk-t-fast) ease,
+    border-color var(--nk-t-base) ease,
+    box-shadow var(--nk-t-base) ease,
+    color var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.multiselect-header:active {
+  transform: scale(var(--nk-press));
+}
+
+.multiselect-header[aria-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+  box-shadow: none;
+  transform: none;
+}
+
+/* 未选任何候选项时：紧凑虚线小芯片（贴合字宽，绝不拉成空心大长条） */
+.multiselect-header:not(:has(.selected-tag)) {
+  padding: 3px 8px 3px 10px;
+  min-height: 26px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  border: 1px dashed var(--nk-edge);
+  color: var(--nk-ink-3);
+}
+
+.multiselect-header:not(:has(.selected-tag)):hover,
+.custom-multiselect.active .multiselect-header:not(:has(.selected-tag)) {
+  border-style: solid;
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+.multiselect-header .selected-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: inherit;
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+}
+
+/* 展开已选胶囊为直接弹性子项，确保长语种折行时「+」紧贴末行胶囊而非孤立掉到第 3 行 */
+.multiselect-header:has(.selected-tag) .selected-text {
+  display: contents;
+}
+
+.selected-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
+  max-width: 156px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 紧贴已选胶囊右侧的精致圆形「+」触发器；打开后旋转 45° 提示可收起 */
+.multiselect-header::after {
+  content: "";
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-edge);
+  box-sizing: border-box;
+  transition: border-color var(--nk-t-base) ease,
+    background-color var(--nk-t-fast) ease,
+    box-shadow var(--nk-t-base) ease,
+    transform var(--nk-t-base) var(--nk-ease);
+}
+
+.multiselect-header:not(:has(.selected-tag))::after {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--emotion-plus-mask) center / 12px 12px no-repeat;
+          mask: var(--emotion-plus-mask) center / 12px 12px no-repeat;
+}
+
+.multiselect-header:has(.selected-tag)::after {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--nk-line-strong);
+  background:
+    linear-gradient(var(--nk-primary-ink-base), var(--nk-primary-ink-base)) center / 9px 1.6px no-repeat,
+    linear-gradient(var(--nk-primary-ink-base), var(--nk-primary-ink-base)) center / 1.6px 9px no-repeat,
+    var(--nk-surface-2);
+}
+
+.multiselect-header:has(.selected-tag):hover::after,
+.custom-multiselect.active .multiselect-header:has(.selected-tag)::after {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+.multiselect-header:not(:has(.selected-tag)):hover::after,
+.custom-multiselect.active .multiselect-header:not(:has(.selected-tag))::after {
+  background: var(--nk-primary-ink-base);
+}
+
+.custom-multiselect.active .multiselect-header::after {
+  transform: rotate(45deg);
+}
+
+/* ---------- 4. 下拉浮层（向下垂落 nk-dropdown-in，空间不足向上弹出 nk-rise） ---------- */
+.singleselect-options,
+.multiselect-options {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max(100%, 190px);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-2);
+  z-index: var(--nk-z-popover);
+  max-height: 248px;
+  overflow-y: auto;
+  display: none;
+  padding: 6px;
+}
+
+.multiselect-options {
+  width: max(100%, 206px);
+  max-width: 240px;
+}
+
+.custom-singleselect.active .singleselect-options,
+.custom-multiselect.active .multiselect-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation-name: nk-dropdown-in, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-glow);
+  animation-timing-function: var(--nk-ease), ease-out;
+  animation-fill-mode: backwards;
+}
+
+.custom-singleselect.active.open-up .singleselect-options,
+.custom-multiselect.active.open-up .multiselect-options {
+  top: auto;
+  bottom: calc(100% + 6px);
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+}
+
+/* 单选项：主色字 + 尾部四芒星（规矩 4.2：单选用星） */
+.singleselect-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--nk-r-row);
+  cursor: pointer;
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  color: var(--nk-ink-2);
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.singleselect-item:hover,
+.singleselect-item:focus-visible {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+.singleselect-item:active {
+  transform: scale(.985);
+}
+
+.singleselect-item.selected {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font-weight: 500;
+}
+
+.singleselect-item.selected::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: var(--nk-primary);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+/* 多选项：复用 .nk-pawmark 猫爪勾选格（规矩 4.2：多选用猫爪） */
+.multiselect-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: var(--nk-r-row);
+  cursor: pointer;
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  color: var(--nk-ink-2);
+  transition: background-color var(--nk-t-fast) ease, color var(--nk-t-fast) ease,
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.multiselect-item:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-ink);
+}
+
+.multiselect-item:hover > .nk-pawmark {
+  border-color: var(--nk-primary);
+}
+
+.multiselect-item:active {
+  transform: scale(.985);
+}
+
+.multiselect-item:has(> input:checked) {
+  color: var(--nk-ink);
+}
+
+.multiselect-item:has(> input:focus-visible) {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
+.multiselect-item input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.multiselect-item span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 5. 主体 3 列情绪映射矩阵 ---------- */
+.emotion-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+  z-index: 1;
+}
+
+/* 卡片内下拉菜单（尤其底行 open-up）展开时，整块主区抬升至浮层层级，绝不被顶栏压住 */
+.emotion-main:has(.custom-multiselect.active) {
+  z-index: var(--nk-z-popover);
+}
+
+#emotion-config {
+  position: relative;
+}
+
+/* 未选模型时的安静引导空态：选完模型后通过 :has 自动收起 */
+.emotion-empty-hint {
+  padding: var(--nk-s-8) var(--nk-s-6);
+  text-align: center;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.emotion-main:has(#emotion-config[style*="display: block"]) .emotion-empty-hint,
+.emotion-main:has(#emotion-load-state:not([hidden])) .emotion-empty-hint {
+  display: none;
+}
+
+.emotion-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px 10px;
+  align-items: stretch;
+}
+
+.emotion-section {
+  position: relative;
+  min-width: 0;
+  padding: 9px 11px;
+  min-height: 102px;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+}
+
+/* 任一卡片内下拉菜单展开时自动抬升至浮层层级，绝不被兄弟卡片遮挡 */
+.emotion-section:has(.custom-multiselect.active) {
+  z-index: var(--nk-z-popover);
+}
+
+/* 最右列卡片的下拉菜单靠右对齐，防止超出右视口边 */
+.emotion-section:nth-child(3n) .multiselect-options {
+  left: auto;
+  right: 0;
+}
+
+.emotion-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--nk-line);
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  overflow-wrap: break-word;
+}
+
+/* 未选任何候选项时呈静默圆点；已选至少一项后亮起主色四芒星 */
+.emotion-header::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-edge);
+  opacity: .75;
+  transition: background-color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
+}
+
+.emotion-section:has(input:checked) .emotion-header::before {
+  width: 12px;
+  height: 12px;
+  border-radius: 0;
+  opacity: 1;
+  background: var(--nk-primary);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.select-group {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.select-group > label {
+  margin: 0;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* ---------- 6. 无缝融入的表情预览卡（VRM 底横卡 / MMD 第 3 行右 2 格齐底卡） ---------- */
+.preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  min-width: 0;
+  min-height: 0;
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) 40ms backwards;
+}
+
+.preview-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--nk-line);
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+}
+
+.preview-header::before {
+  content: "";
+  flex: none;
+  width: 11px;
+  height: 11px;
+  background: var(--nk-primary);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+/* 预留 12px 内边距使夜间点亮态 --nk-lit-glow / 悬停金环不被滚动裁剪 */
+.preview-buttons {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: 6px;
+  overflow-y: auto;
+  padding: 12px 10px 6px;
+  margin: -7px -10px -6px;
+}
+
+.preview-empty {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .preview-btn.nk-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 26px;
+  padding: 3px 10px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+/* 播放中切入标准点亮态 --nk-lit */
+:root .preview-btn.nk-btn.playing {
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  border-color: transparent;
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root .preview-btn.nk-btn.playing:hover {
+  background: var(--nk-lit) border-box;
+  color: var(--nk-on-lit);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+/* ---------- 7. 状态反馈条与异常提示（瞬时状态浮底不挤动卡片，错误面板留流内可点） ---------- */
+.status-message {
+  position: relative;
+  display: none;
+  padding: 9px 14px 9px 28px;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  border: 1px solid var(--nk-line);
+  border-inline-start: 3px solid var(--nk-primary);
+  box-shadow: var(--nk-shadow-2);
+  color: var(--nk-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  animation: nk-panel-reveal var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+#status-message {
+  position: fixed;
+  inset-inline: 16px;
+  bottom: 12px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  z-index: var(--nk-z-popover);
+  pointer-events: none;
+}
+
+.status-message::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+}
+
+.status-info {
+  border-inline-start-color: var(--nk-primary);
+  color: var(--nk-ink);
+}
+
+.status-info::before {
+  background: var(--nk-primary);
+}
+
+.status-success {
+  border-inline-start-color: var(--nk-ok);
+  color: var(--nk-ink);
+}
+
+.status-success::before {
+  background: var(--nk-ok);
+}
+
+.status-warning {
+  border-inline-start-color: var(--nk-warn);
+  color: var(--nk-ink);
+}
+
+.status-warning::before {
+  background: var(--nk-warn);
+}
+
+.status-error {
+  border-inline-start-color: var(--nk-danger);
+  color: var(--nk-danger);
+}
+
+.status-error::before {
+  background: var(--nk-danger);
+}
+
+.loading {
+  display: inline-block;
+  padding: var(--nk-s-1);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.loading::after {
+  content: "...";
+  animation: emotion-dots 1.5s steps(4, end) infinite;
+}
+
+@keyframes emotion-dots {
+  0%, 20% { content: "."; }
+  40% { content: ".."; }
+  60%, 100% { content: "..."; }
+}
+
+/* ---------- 8. 响应式（760×510 伴生小窗满盈 3 列；宽屏 960+ 舒展居中；<=640 窄屏单列） ---------- */
+@media (min-width: 960px) {
+  .container-content {
+    padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-6);
+  }
+
+  .emotion-stage {
+    max-width: 860px;
+    gap: 14px;
+  }
+
+  .emotion-toolbar {
+    padding: 10px 16px;
+  }
+
+  .emotion-grid {
+    gap: 14px;
+  }
+
+  .emotion-section {
+    padding: 14px 16px;
+    min-height: 124px;
+  }
+
+  .preview-section {
+    padding: 14px 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  .container-content {
+    padding: 12px 12px 16px;
+  }
+
+  .emotion-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .emotion-toolbar__model {
+    width: 100%;
+  }
+
+  .emotion-model-control {
+    flex: 1 1 160px;
+    width: auto;
+  }
+
+  .emotion-action-bar {
+    width: 100%;
+  }
+
+  .emotion-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .emotion-section:nth-child(3n) .multiselect-options {
+    left: 0;
+    right: auto;
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 520px) {
+  .emotion-action-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .emotion-action-bar .nk-btn {
+    width: 100%;
+  }
+}
+
+/* ---------- 9. 高对比度与减少动效 ---------- */
+@media (forced-colors: active) {
+  .singleselect-header,
+  .multiselect-header,
+  .singleselect-options,
+  .multiselect-options,
+  .selected-tag,
+  .emotion-tip-trigger,
+  .emotion-tip-bubble,
+  .status-message {
+    border: 1px solid CanvasText;
+  }
+
+  .singleselect-header:focus-visible,
+  .multiselect-header:focus-visible,
+  .emotion-tip-trigger:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emotion-toolbar,
+  .emotion-section,
+  .preview-section,
+  .emotion-tip-bubble,
+  .status-message,
+  .custom-singleselect.active .singleselect-options,
+  .custom-multiselect.active .multiselect-options,
+  .loading::after {
+    animation: none !important;
+  }
+}

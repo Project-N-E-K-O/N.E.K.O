@@ -17,6 +17,7 @@
     const resetBtn = document.getElementById('reset-btn');
     const statusMessage = document.getElementById('status-message');
     const previewButtons = document.getElementById('preview-buttons');
+    const previewSection = previewButtons ? previewButtons.closest('.preview-section') : null;
 
     // 状态变量
     const emotions = ['neutral', 'happy', 'relaxed', 'sad', 'angry', 'surprised', 'fear'];
@@ -24,6 +25,7 @@
     let availableMorphs = [];
     let currentSelectionId = 0;
     let _statusHideTimer = null;
+    let _previewTimer = null;
 
     // 下拉菜单位置计算辅助函数
     function computeDropdownPlacement(header, options, maxHeight = 250) {
@@ -31,8 +33,10 @@
         const headerRect = header.getBoundingClientRect();
         const optionsHeight = Math.min(options.scrollHeight, maxHeight);
         const gap = 8;
-        const spaceBelow = viewportHeight - headerRect.bottom - gap;
-        const spaceAbove = headerRect.top - gap;
+        const pageHeader = document.querySelector('.nk-page-header');
+        const topBound = pageHeader ? pageHeader.getBoundingClientRect().bottom : 0;
+        const spaceBelow = Math.max(0, viewportHeight - headerRect.bottom - gap);
+        const spaceAbove = Math.max(0, headerRect.top - topBound - gap);
 
         let placement, maxHeightValue;
 
@@ -79,6 +83,88 @@
             return paramsOrFallback;
         }
         return fallback || key.split('.').pop();
+    }
+
+    // 常见 MMD 内置表情键的本地化显示映射（底层 value / data-morph / 保存配置保持原始名称）
+    const MMD_EXPRESSION_LABEL_KEYS = {
+        'default': 'default',
+        'neutral': 'neutral',
+        'ニュートラル': 'neutral',
+        '笑い': 'laugh',
+        'にやり': 'grin',
+        'にこり': 'sweetSmile',
+        '微笑み': 'gentleSmile',
+        'smile': 'smile',
+        'happy': 'happy',
+        'joy': 'joy',
+        'ワ': 'cheer',
+        '穏やか': 'gentle',
+        'relaxed': 'relaxed',
+        'calm': 'calm',
+        '悲しい': 'sad',
+        'sad': 'sad',
+        '泣き': 'cry',
+        'sorrow': 'sorrow',
+        'しょんぼり': 'dejected',
+        '怒り': 'angry',
+        'angry': 'angry',
+        'anger': 'anger',
+        'むっ': 'pout',
+        '驚き': 'surprised',
+        'surprised': 'surprised',
+        'びっくり': 'startled',
+        'shock': 'shock',
+        'おっ': 'gasp',
+        '恐怖': 'fear',
+        'fear': 'fear',
+        'scared': 'scared',
+        'おびえ': 'timid',
+        'まばたき': 'blink',
+        'blink': 'blink',
+    };
+
+    function formatExpressionLabel(rawName) {
+        if (typeof rawName !== 'string' || !rawName) return '';
+        const canonicalKey = MMD_EXPRESSION_LABEL_KEYS[rawName] || MMD_EXPRESSION_LABEL_KEYS[rawName.toLowerCase()];
+        if (!canonicalKey) return rawName;
+        const i18nKey = `mmdEmotionManager.expressionLabels.${canonicalKey}`;
+        if (typeof i18next !== 'undefined' && i18next.isInitialized) {
+            const translated = i18next.t(i18nKey, { defaultValue: '' });
+            if (translated && translated !== i18nKey) {
+                return translated;
+            }
+        }
+        return rawName;
+    }
+
+    function refreshLocalizedLabels() {
+        if (!currentModelInfo && modelSelect.options.length > 0 && !modelSelect.value) {
+            const placeholder = t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
+            modelSelect.options[0].textContent = placeholder;
+            modelSingleselectText.textContent = placeholder;
+        }
+        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
+            const raw = btn.dataset.morph;
+            if (!raw) return;
+            const label = formatExpressionLabel(raw);
+            btn.textContent = label;
+            if (label !== raw) btn.title = raw;
+            else btn.removeAttribute('title');
+        });
+        document.querySelectorAll('.custom-multiselect').forEach(ms => {
+            ms.querySelectorAll('.multiselect-item').forEach(item => {
+                const cb = item.querySelector('input[type="checkbox"]');
+                const span = item.querySelector('span');
+                if (!cb || !span) return;
+                const raw = cb.value;
+                const label = formatExpressionLabel(raw);
+                span.textContent = label;
+                cb.setAttribute('aria-label', label);
+                if (label !== raw) item.title = raw;
+                else item.removeAttribute('title');
+            });
+            updateMultiselectHeader(ms);
+        });
     }
 
     // 默认 moodMap（与 mmd-expression.js 保持一致）
@@ -147,10 +233,10 @@
 
                 modelSingleselectText.textContent = t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
             } else {
-                modelSelect.innerHTML = `<option value="">${t('mmdEmotionManager.noModelsFound', '没有找到可用的MMD模型')}</option>`;
+                modelSelect.innerHTML = `<option value="">${t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型')}</option>`;
                 modelSingleselectOptions.innerHTML = '';
-                modelSingleselectText.textContent = t('mmdEmotionManager.noModelsFound', '没有找到可用的MMD模型');
-                showStatus(t('mmdEmotionManager.noModelsFound', '没有找到可用的MMD模型，请先上传模型'), 'warning');
+                modelSingleselectText.textContent = t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型');
+                showStatus(t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型'), 'warning');
             }
         } catch (error) {
             console.error('加载模型列表失败:', error);
@@ -165,6 +251,8 @@
 
         currentModelInfo = modelInfo;
         saveBtn.disabled = true;
+        resetBtn.disabled = true;
+        if (previewSection) previewSection.hidden = true;
         modelSelect.value = modelName;
         modelSingleselectText.textContent = modelName;
         modelSingleselect.classList.remove('active', 'open-up', 'open-down');
@@ -178,6 +266,8 @@
 
         loadModelMorphs(modelName, selectionId).then(async (success) => {
             if (success && selectionId === currentSelectionId) {
+                if (previewSection) previewSection.hidden = false;
+                resetBtn.disabled = false;
                 const loaded = await loadEmotionMapping(modelName, selectionId);
                 if (selectionId === currentSelectionId) saveBtn.disabled = !loaded;
             }
@@ -275,11 +365,11 @@
             populateSelects();
             populatePreviewButtons();
             emotionConfig.style.display = 'block';
-            showStatus(t('mmdEmotionManager.morphsLoadedFromModel', '已从当前模型加载 Morph 列表'), 'success');
+            showStatus(t('mmdEmotionManager.morphsLoadedFromModel', '已从当前模型加载表情列表'), 'success');
             return true;
         }
 
-        // 无法从父窗口获取时，使用默认 Morph 列表（常见 MMD morph 名称）
+        // 无法从父窗口获取时，使用默认表情列表（常见 MMD 表情名称）
         availableMorphs = [
             // 表情
             'default', 'ニュートラル',
@@ -298,7 +388,7 @@
         populateSelects();
         populatePreviewButtons();
         emotionConfig.style.display = 'block';
-        showStatus(t('mmdEmotionManager.useDefaultMorphs', '使用默认 Morph 列表（请先在主页面加载模型以获取精确列表）'), 'info');
+        showStatus(t('mmdEmotionManager.useDefaultMorphs', '使用默认表情列表（请先在主页面加载模型以获取精确列表）'), 'info');
         return true;
     }
 
@@ -314,20 +404,34 @@
         const filteredMorphs = availableMorphs.filter(name => !excludeNames.has(name));
 
         if (filteredMorphs.length === 0) {
-            previewButtons.innerHTML = `<span style="color: var(--color-text-muted);">${t('mmdEmotionManager.noMorphsFound', '没有可用的 Morph')}</span>`;
+            previewButtons.innerHTML = `<span class="preview-empty">${t('mmdEmotionManager.noMorphsFound', '没有可用的表情')}</span>`;
             return;
         }
 
         filteredMorphs.forEach(morphName => {
             const btn = document.createElement('button');
-            btn.className = 'preview-btn';
-            btn.textContent = morphName;
+            const label = formatExpressionLabel(morphName);
+            btn.type = 'button';
+            btn.className = 'preview-btn nk-btn nk-btn--tonal nk-btn--sm';
+            btn.textContent = label;
             btn.dataset.morph = morphName;
+            if (label !== morphName) btn.title = morphName;
+            btn.setAttribute('aria-pressed', 'false');
 
             btn.addEventListener('click', () => {
                 // 移除其他按钮的 playing 状态
-                document.querySelectorAll('.preview-btn').forEach(b => b.classList.remove('playing'));
+                document.querySelectorAll('.preview-btn').forEach(b => {
+                    b.classList.remove('playing');
+                    b.setAttribute('aria-pressed', 'false');
+                    if (b !== btn && window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                        window.NekoUI.cancelFlash(b);
+                    }
+                });
                 btn.classList.add('playing');
+                btn.setAttribute('aria-pressed', 'true');
+                if (window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(btn);
+                }
 
                 // 发送 morph 预览到父窗口
                 if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
@@ -343,8 +447,14 @@
                 }
 
                 // 3秒后取消 playing 状态并清除 morph
-                setTimeout(() => {
+                clearTimeout(_previewTimer);
+                _previewTimer = setTimeout(() => {
+                    _previewTimer = null;
                     btn.classList.remove('playing');
+                    btn.setAttribute('aria-pressed', 'false');
+                    if (window.NekoUI && typeof window.NekoUI.cancelFlash === 'function') {
+                        window.NekoUI.cancelFlash(btn);
+                    }
                     if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
                         window.opener.mmdManager.expression.setMorphWeight(morphName, 0);
                     }
@@ -401,13 +511,14 @@
         headerContainer.innerHTML = '';
 
         if (checkboxes.length === 0) {
-            headerContainer.textContent = t('mmdEmotionManager.selectMorph', '选择 Morph');
+            headerContainer.textContent = t('mmdEmotionManager.selectMorph', '选择表情');
         } else {
             checkboxes.forEach(cb => {
                 const label = cb.closest('.multiselect-item').querySelector('span').textContent;
                 const tag = document.createElement('span');
                 tag.className = 'selected-tag';
                 tag.textContent = label;
+                if (label !== cb.value) tag.title = cb.value;
                 headerContainer.appendChild(tag);
             });
         }
@@ -427,23 +538,42 @@
 
                 candidates.forEach(morph => {
                     const item = document.createElement('div');
+                    const label = formatExpressionLabel(morph);
                     item.className = 'multiselect-item';
                     item.setAttribute('role', 'option');
+                    if (label !== morph) item.title = morph;
 
                     const checkbox = document.createElement('input');
                     checkbox.type = 'checkbox';
                     checkbox.value = morph;
-                    checkbox.setAttribute('aria-label', morph);
+                    checkbox.setAttribute('aria-label', label);
+
+                    const pawmark = document.createElement('i');
+                    pawmark.className = 'nk-pawmark';
+                    pawmark.setAttribute('aria-hidden', 'true');
 
                     const span = document.createElement('span');
-                    span.textContent = morph;
+                    span.textContent = label;
 
                     item.appendChild(checkbox);
+                    item.appendChild(pawmark);
                     item.appendChild(span);
+
+                    checkbox.addEventListener('change', () => {
+                        if (window.NekoUI) {
+                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
+                        }
+                        updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
+                    });
 
                     item.addEventListener('click', (e) => {
                         if (e.target.tagName !== 'INPUT') {
                             checkbox.checked = !checkbox.checked;
+                        }
+                        if (window.NekoUI) {
+                            if (checkbox.checked && typeof window.NekoUI.flash === 'function') window.NekoUI.flash(pawmark);
+                            else if (!checkbox.checked && typeof window.NekoUI.flashOff === 'function') window.NekoUI.flashOff(pawmark);
                         }
                         updateMultiselectHeader(morphContainer.closest('.custom-multiselect'));
                         e.stopPropagation();
@@ -646,6 +776,8 @@
             // 已在 getMorphsFromParentWindow 中处理
         }
     });
+
+    window.addEventListener('localechange', refreshLocalizedLabels);
 
     // 初始化
     loadModelList();

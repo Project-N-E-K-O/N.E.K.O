@@ -1,0 +1,81 @@
+/* =====================================================================
+   Live2D 情感映射管理器专属样式（/live2d_emotion_manager）
+   ---------------------------------------------------------------------
+   与 vrm_emotion_manager.css / mmd_emotion_manager.css 严格对偶，
+   共用 static/css/emotion_manager_shared.css；本文件仅承接 Live2D
+   顶栏轻胶囊统计（动作/表情数）与 3×2 双行情绪卡细线排布。
+   ===================================================================== */
+
+.emotion-manager-page--live2d .emotion-asset-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.emotion-manager-page--live2d .emotion-asset-summary[hidden] {
+  display: none;
+}
+
+.emotion-manager-page--live2d .emotion-asset-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  border: 1px solid var(--nk-line);
+}
+
+.emotion-manager-page--live2d .emotion-asset-metric__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  line-height: 26px;
+}
+
+.emotion-manager-page--live2d .emotion-asset-metric__value {
+  flex: none;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/26px var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+.emotion-manager-page--live2d .emotion-section {
+  min-height: 158px;
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.emotion-manager-page--live2d .emotion-section-fields {
+  display: grid;
+  gap: 6px;
+}
+
+.emotion-manager-page--live2d .emotion-section-fields > .select-group + .select-group {
+  padding-top: 6px;
+  border-top: 1px solid var(--nk-line);
+}
+
+@media (min-width: 960px) {
+  .emotion-manager-page--live2d .emotion-section {
+    min-height: 174px;
+    padding: 14px 16px;
+    gap: 9px;
+  }
+
+  .emotion-manager-page--live2d .emotion-section-fields {
+    gap: 10px;
+  }
+
+  .emotion-manager-page--live2d .emotion-section-fields > .select-group + .select-group {
+    padding-top: 10px;
+  }
+}
