@@ -944,7 +944,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         if (form.inert || form.dataset.submitting === 'true') return;
         restoreYui.disabled = true;
         form.inert = true;
-        let submitted = false;
+        let staleForm = false;
         try {
             // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -952,27 +952,37 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             await Promise.allSettled(form._profileFieldWrites || []);
             if (!form.isConnected) return;
             const base = '/api/characters/character/' + encodeURIComponent(name);
-            const preview = await (await fetch(base + '/persona-prompt-version', {cache: 'no-store'})).json();
+            const previewResponse = await fetch(base + '/persona-prompt-version', {cache: 'no-store'});
+            if (!previewResponse.ok) throw new Error('character_profile_unavailable');
+            const preview = await previewResponse.json();
             const recovery = preview.builtin_recovery;
             if (!form.isConnected) return;
-            if (!recovery) { form._builtinRecoveryAvailable = false; refreshPersonalityDisplay(); return; }
+            if (!recovery) {
+                // Another editor may already have restored this card. Retire its stale inputs.
+                staleForm = true;
+                await refreshCommittedCatgirlPanel(form, name);
+                return;
+            }
             if (!await showConfirmDialog(recovery.text, {title: restoreYui.textContent + ' · ' + recovery.version, danger: true, scrollMessage: true})) return;
             if (!form.isConnected) return;
             // Even a rejected proof can mean another editor already changed these fields.
-            submitted = true;
+            staleForm = true;
             try {
                 const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
                     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
+                if (response.status === 423) throw new Error('character_profile_busy');
                 if (!response.ok) throw new Error('character_profile_changed');
             } finally {
                 await refreshCommittedCatgirlPanel(form, name);
             }
             if (typeof loadCharacterCards === 'function') await loadCharacterCards();
             if (window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
-        } catch (_) {
-            showMessage(window.t('character.personaPromptVersionSaveFailed'), 'error');
+        } catch (error) {
+            const busy = error?.message === 'character_profile_busy';
+            showMessage(window.t ? window.t(busy ? 'character.restoreBuiltinYuiBusy' : 'character.personaPromptVersionSaveFailed')
+                : busy ? 'Wait until the conversation ends, then try again.' : 'Failed to save persona version', 'error');
         } finally {
-            if (!submitted) { form._profileWritesPaused = false; form.inert = false; }
+            if (!staleForm) { form._profileWritesPaused = false; form.inert = false; }
             restoreYui.disabled = false;
         }
     });

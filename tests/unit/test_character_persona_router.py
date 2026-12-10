@@ -2849,6 +2849,10 @@ async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(t
     assert (await router.restore_builtin_yui("YUI", request)).status_code == 409
     saved.assert_not_awaited()
     request.json = AsyncMock(return_value={"proof": recovery_preview("YUI", card)["proof"]})
+    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: True)
+    assert (await router.restore_builtin_yui("YUI", request)).status_code == 423
+    saved.assert_not_awaited()
+    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
     assert (await router.restore_builtin_yui("YUI", request))["success"]
     assert card["_reserved"]["system_prompt"] == "" and card["昵称"] == "Mint"
     clear_recent.assert_not_awaited()

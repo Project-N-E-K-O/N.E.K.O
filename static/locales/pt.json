@@ -3447,7 +3447,7 @@
         "personalityCleared": "A personalidade padrão do cartão de personagem foi restaurada",
         "personalityClearFailed": "Falha ao limpar a configuração de personalidade",
         "personalityModuleUnavailable": "O módulo de seleção de personalidade ainda não foi carregado",
-        "restoreBuiltinYui":"Restaurar a Yui original","personaPromptVersionLabel": "Personalidade atualizada (v2)",
+        "restoreBuiltinYuiBusy":"Aguarde o fim da conversa atual para restaurar a Yui original.","restoreBuiltinYui":"Restaurar a Yui original","personaPromptVersionLabel": "Personalidade atualizada (v2)",
         "personaPromptVersionV2Hint": "Usando v2; desative para voltar à versão clássica v1",
         "personaPromptVersionV1Hint": "Usando v1 clássica; ative para restaurar a v2",
         "personaPromptVersionSavedV2": "Alterado para a versão atualizada v2",

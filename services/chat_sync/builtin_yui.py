@@ -4,6 +4,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+from config.character_defaults import CHARACTER_NICKNAME_FIELD_KEYS
 from config.prompts.prompts_chara import detect_default_prompt_info
 from services.chat_sync.profile_protocol import RESERVED_PROFILE_FIELD_KEYS
 from utils.config_manager import get_reserved
@@ -39,11 +40,20 @@ def native_fields(raw):
     """Structured lists are portable only for the exact release card, which can restore their types."""
     fields = _ordinary(raw)
     for seed in _release_cards():
-        flattened = {key: "\n".join(value) if isinstance(value, list) else value for key, value in seed.items()}
-        # The editor's textarea serializes unchanged lists using JS Array.toString().
-        if fields.keys() == seed.keys() and all(fields[k] in (v, flattened[k], ",".join(v))
-                if isinstance(v, list) else fields[k] == v for k, v in seed.items()):
-            return [{"key": key, "value": value} for key, value in flattened.items()]
+        if fields.keys() != seed.keys():
+            continue
+        result = []
+        for key, released in seed.items():
+            value = fields[key]
+            if key in CHARACTER_NICKNAME_FIELD_KEYS and isinstance(value, str):
+                pass  # The local nickname is editable even when all character traits are factory values.
+            elif isinstance(released, list) and value in (released, "\n".join(released), ",".join(released)):
+                value = "\n".join(released)  # Older textareas saved lists with Array.toString().
+            elif value != released:
+                break
+            result.append({"key": key, "value": value})
+        else:
+            return result
     return None
 
 
@@ -57,7 +67,8 @@ def portable_default(profile):
     if not profile["fields"]:
         return bool(text or profile.get("templateId") == "builtin:yui")
     fields = {field["key"]: field["value"] for field in profile["fields"]}
-    return any(fields == {k: "\n".join(v) if isinstance(v, list) else v for k, v in seed.items()} for seed in _release_cards())
+    normalized = native_fields(fields)
+    return normalized is not None and len(normalized) == len(fields)
 
 
 def native_identity(name, raw):
@@ -77,8 +88,10 @@ def remember_reference(raw, profile, *, separate=False):
     previous = get_reserved(raw, "synced_yui_reference")
     was_imported = isinstance(previous, dict) and previous.get("separate") is True
     recognized = portable_default(profile)
-    reference = {"separate": True} if was_imported or (separate and recognized) else {}
-    if profile.get("schemaVersion") == 2 and recognized:
+    typed = profile.get("schemaVersion") == 2
+    reference = {"separate": True} if was_imported or (separate and (recognized or typed)) else {}
+    # Carry the accepted selector on custom cards only while their authored base is unchanged.
+    if typed:
         reference.update(version=profile["defaultPromptVersion"],
                          base_hash=_base_hash(profile["systemPrompt"], profile["fields"]))
     if reference:
@@ -113,8 +126,13 @@ def project(name, raw, prompt, persona):
         source = saved["profile"]
         encode_character_profile(source)
         profile.update(fields=source["fields"])
-        if persona and source["persona"] == persona and source.get("defaultPromptVersion"):
-            version = source["defaultPromptVersion"]
+        # Keep remote field order; a nickname edited since acceptance must still be exported.
+        for key, old in saved.get("native_nicknames", {}).items():
+            if raw.get(key) != old and isinstance(raw.get(key), str):
+                profile["fields"] = [{**field, "value": raw[key]} if field["key"] in CHARACTER_NICKNAME_FIELD_KEYS
+                                     else field for field in profile["fields"]]
+                if not any(field["key"] in CHARACTER_NICKNAME_FIELD_KEYS for field in profile["fields"]):
+                    profile["nickname"] = raw[key]
         if saved["version"] == version:
             profile["systemPrompt"] = source["systemPrompt"]
             if source["schemaVersion"] == 1:
@@ -148,9 +166,14 @@ def restore_native(raw, language):
     root = Path(__file__).resolve().parents[2] / "config" / "characters"
     locale = language if language in ("zh-CN", "zh-TW", "en", "ja", "ko", "es", "pt", "ru") else "zh-CN"
     seed = json.loads((root / f"{locale}.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    # A language change may rename the nickname field. Carry its value into the release card.
+    nicknames = {k: raw[k] for k in CHARACTER_NICKNAME_FIELD_KEYS if isinstance(raw.get(k), str)}
     for key in _ordinary(raw):
         raw.pop(key)
     raw.update(_ordinary(seed))
+    for key in seed.keys() & set(CHARACTER_NICKNAME_FIELD_KEYS):
+        if nicknames:
+            raw[key] = nicknames.get(key, next((v for v in nicknames.values() if v), ""))
     raw.pop("system_prompt", None)
     set_reserved(raw, "system_prompt", "")
     version = get_reserved(raw, "persona_prompt_version")

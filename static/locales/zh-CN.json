@@ -3447,7 +3447,7 @@
         "personalityCleared": "已恢复角色卡默认人格",
         "personalityClearFailed": "清除人格设定失败",
         "personalityModuleUnavailable": "人格选择模块尚未加载",
-        "restoreBuiltinYui":"恢复内置 Yui","personaPromptVersionLabel": "新版人设（v2）",
+        "restoreBuiltinYuiBusy":"请等当前对话结束后，再恢复内置 Yui。","restoreBuiltinYui":"恢复内置 Yui","personaPromptVersionLabel": "新版人设（v2）",
         "personaPromptVersionV2Hint": "当前使用新版 v2，关闭可切回原版 v1",
         "personaPromptVersionV1Hint": "当前使用原版 v1，开启可恢复新版 v2",
         "personaPromptVersionSavedV2": "已切换至新版 v2 人设",

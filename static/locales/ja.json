@@ -3447,7 +3447,7 @@
         "personalityCleared": "キャラクターカードのデフォルト性格に戻しました",
         "personalityClearFailed": "性格設定のクリアに失敗しました",
         "personalityModuleUnavailable": "性格選択モジュールがまだ読み込まれていません",
-        "restoreBuiltinYui":"標準の Yui に戻す","personaPromptVersionLabel": "新版キャラ設定（v2）",
+        "restoreBuiltinYuiBusy":"現在の会話が終わってから、標準の Yui を復元してください。","restoreBuiltinYui":"標準の Yui に戻す","personaPromptVersionLabel": "新版キャラ設定（v2）",
         "personaPromptVersionV2Hint": "現在は新版 v2 を使用中。オフにすると旧版 v1 に戻せます",
         "personaPromptVersionV1Hint": "現在は旧版 v1 を使用中。オンにすると新版 v2 に戻ります",
         "personaPromptVersionSavedV2": "新版 v2 のキャラ設定に切り替えました",

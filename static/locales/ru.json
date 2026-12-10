@@ -3447,7 +3447,7 @@
         "personalityCleared": "Характер по умолчанию из карточки персонажа восстановлен",
         "personalityClearFailed": "Не удалось очистить настройки характера",
         "personalityModuleUnavailable": "Модуль выбора характера еще не загружен",
-        "restoreBuiltinYui":"Восстановить исходную Юи","personaPromptVersionLabel": "Обновлённый образ (v2)",
+        "restoreBuiltinYuiBusy":"Дождитесь окончания текущего разговора, затем восстановите исходную Юи.","restoreBuiltinYui":"Восстановить исходную Юи","personaPromptVersionLabel": "Обновлённый образ (v2)",
         "personaPromptVersionV2Hint": "Сейчас активна версия v2; выключите, чтобы вернуться к v1",
         "personaPromptVersionV1Hint": "Сейчас активна версия v1; включите, чтобы вернуть v2",
         "personaPromptVersionSavedV2": "Переключено на обновлённую версию v2",

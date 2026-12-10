@@ -121,7 +121,8 @@
                     if (choice === 'remote' && typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                 } catch (error) {
                     // A newer third revision must be reviewed, never force-replaced.
-                    status.textContent = failureText(error, 'profileChanged'); reviewed.clear();
+                    status.textContent = failureText(error, 'profileChanged');
+                    reviewed.delete(uid + ':' + state.local_hash + ':' + state.head_revision + ':' + state.head_hash);
                 } finally { button.disabled = false; resolving = false; }
             });
             actions.appendChild(button);

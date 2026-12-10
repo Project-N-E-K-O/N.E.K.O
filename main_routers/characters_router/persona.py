@@ -1075,8 +1075,10 @@ async def restore_builtin_yui(name: str, request: Request):
         characters = await config.aload_characters()
         card = characters.get("猫娘", {}).get(name)
         preview = recovery_preview(name, card) if isinstance(card, dict) else None
-        if not preview or preview["proof"] != body.get("proof") or _chat_sync_host.conversation_busy((get_session_manager() or {}).get(name)):
+        if not preview or preview["proof"] != body.get("proof"):
             return JSONResponse({"success": False, "error_code": "character_profile_changed"}, status_code=409)
+        if _chat_sync_host.conversation_busy((get_session_manager() or {}).get(name)):
+            return JSONResponse({"success": False, "error_code": "character_profile_busy"}, status_code=423)
         previous = copy.deepcopy(characters)
         restore_native(card, get_global_language_full())
         await config.asave_characters(characters)

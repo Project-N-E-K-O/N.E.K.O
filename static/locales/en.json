@@ -3447,7 +3447,7 @@
         "personalityCleared": "Restored the character card default personality",
         "personalityClearFailed": "Failed to clear personality settings",
         "personalityModuleUnavailable": "The personality selection module is not loaded yet",
-        "restoreBuiltinYui":"Restore built-in Yui","personaPromptVersionLabel": "Upgraded Persona (v2)",
+        "restoreBuiltinYuiBusy":"Wait until the current conversation ends, then restore the built-in Yui.","restoreBuiltinYui":"Restore built-in Yui","personaPromptVersionLabel": "Upgraded Persona (v2)",
         "personaPromptVersionV2Hint": "Using v2; turn off to switch back to classic v1",
         "personaPromptVersionV1Hint": "Using classic v1; turn on to restore upgraded v2",
         "personaPromptVersionSavedV2": "Switched to upgraded v2 persona",

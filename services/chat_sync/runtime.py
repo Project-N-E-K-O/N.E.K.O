@@ -1100,7 +1100,8 @@ class DesktopChatSyncRuntime:
         self._check_local_ca_origin(settings["service_url"])
         client = await self._http_client()
         headers = {"Authorization": f"Bearer {token}", "X-Neko-Cloud-Retention": "1"}
-        if (path.split("?", 1)[0].endswith("/profile") and path.partition("?")[2] != "profileView=1"
+        endpoint = path.split("?", 1)[0]
+        if (endpoint.endswith("/profile") and path.partition("?")[2] != "profileView=1"
                 and self._profile_format_origin == settings["service_url"]):
             headers["X-Neko-Profile-Format"] = "2"
         if body is not None:
@@ -1119,7 +1120,7 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
-                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding"))):
+                    if response.status_code == 410 or (response.status_code == 409 and endpoint.endswith(("/profile", "/model-binding"))):
                         # Bound and discard error bodies; an unrelated 409 must
                         # never authorize replacing a retained profile version.
                         detail = bytearray()

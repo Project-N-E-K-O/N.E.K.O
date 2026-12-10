@@ -266,7 +266,7 @@ test('recovering a long card rebuilds the current form before another save', asy
     const form = {isConnected: true, dataset: {}}, calls = [], longText = 'Draw a small umbrella.\n'.repeat(2000);
     const context = {form, setTimeout, name: 'Postcard', document: {createElement: createFakeElement}, window: {},
         showConfirmDialog: async (message, options) => { assert.equal(message, longText); assert.ok(options.scrollMessage); return true; },
-        fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {json:async()=>({builtin_recovery:{text:longText, proof:'p'}})},
+        fetch: async (url) => url.endsWith('/restore-builtin-yui') ? {ok:true} : {ok:true,json:async()=>({builtin_recovery:{text:longText, proof:'p'}})},
         rebuildSavedCatgirlPanel: async (target, name) => { assert.equal(target.inert, true); calls.push(name); return true; },
         loadCharacterCards: async () => calls.push('refresh'),
     };
@@ -306,7 +306,7 @@ test('recovery waits for an in-flight field save before fetching proof and unloc
         attachCharacterFieldOrderPayload: () => {}, showConfirmDialog: async () => false,
         fetch: async (url, init) => {
             if (init?.method === 'PUT') { calls.push('write'); return write; }
-            calls.push('preview'); return {json:async()=>({builtin_recovery:{text:'Blue',proof:'fresh'}})};
+            calls.push('preview'); return {ok:true,json:async()=>({builtin_recovery:{text:'Blue',proof:'fresh'}})};
         },
     };
     const autosave = vm.runInNewContext(master.slice(master.indexOf('async function panelAutoSaveCatgirlField'), master.indexOf('async function addMasterField')) + '\npanelAutoSaveCatgirlField', context);
@@ -327,7 +327,7 @@ test('a lost response or rejected recovery reloads or closes the old editor', as
         const context = {form, setTimeout, name:'Postcard', document:{createElement:createFakeElement},
             window:{t:key=>key}, showConfirmDialog:async()=>true, showMessage:()=>calls.push('error'),
             fetch:async (_url, options) => {
-                if (options.method !== 'POST') return {json:async()=>({builtin_recovery:{text:'Old postcard', proof:'p'}})};
+                if (options.method !== 'POST') return {ok:true,json:async()=>({builtin_recovery:{text:'Old postcard', proof:'p'}})};
                 if (!status) throw new TypeError('Response lost');
                 return {ok:false, status};
             },
@@ -360,7 +360,7 @@ test('a blocked card maker never leaves the successfully created postcard editab
     }
 });
 
-test('after a recovery conflict the next nickname save includes the postcard text from the other tab', async () => {
+for (const recoveredInOtherTab of [false, true]) test(`an obsolete recovery preview (already restored: ${recoveredInOtherTab}) keeps the other tab’s postcard on nickname save`, async () => {
     const script = file => fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager', file + '.js'), 'utf8');
     const src = script('card-form-and-actions'), master = script('master-profile');
     const action = src.slice(src.indexOf('    const restoreYui ='), src.indexOf('    function refreshPersonalityDisplay()'));
@@ -377,7 +377,7 @@ test('after a recovery conflict the next nickname save includes the postcard tex
         fetch:async (_url, options)=>{
             if (options.method === 'POST') return {ok:false,status:409};
             if (options.method === 'PUT') { saved=JSON.parse(options.body); return {ok:false}; }
-            return {json:async()=>({builtin_recovery:{text:'Old draft',proof:'outdated'}})};
+            return {ok:true,json:async()=>({builtin_recovery: recoveredInOtherTab ? null : {text:'Old draft',proof:'outdated'}})};
         },
     };
     const button = vm.runInNewContext(refresh + action + '\nrestoreYui', context);

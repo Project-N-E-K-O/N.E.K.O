@@ -69,8 +69,13 @@ class ProfileService(SyntheticService):
         self.profile_requests = []
         self.fail_once = False
         self.reject_detail = None
+        self.versioned = False
 
     async def request(self, request):
+        if self.versioned and request.url.path.endswith("/identity"):
+            result = await super().request(request)
+            result.headers["X-Neko-Profile-Format"] = "2"
+            return result
         if request.url.path.endswith("/profile"):
             self.requests.append(request)
             self.profile_requests.append(request)
@@ -399,11 +404,15 @@ async def test_approved_profile_survives_response_loss_without_mixing_new_edit(t
 
 @pytest.mark.parametrize("detail,expected_conflict", [("profile_revision_conflict", True), ("prototype_idempotency_conflict", False)])
 @pytest.mark.asyncio
-async def test_only_exact_profile_cas_error_opens_conflict(tmp_path, config, detail, expected_conflict):
+@pytest.mark.parametrize("classic_retry", [False, True])
+async def test_only_exact_profile_cas_error_opens_conflict(tmp_path, config, detail, expected_conflict, classic_retry):
     runtime, service, _ = await bound(tmp_path, config)
     try:
         local = await runtime.profiles.local(UID)
+        if classic_retry:
+            runtime.profiles.store.record_view(local["domain"], 1)
         await runtime.profiles.approve(UID, local["local_hash"], 0)
+        service.versioned = classic_retry
         cloud = {**copy.deepcopy(PROFILE), "systemPrompt": "third cloud setting"}
         service.head, service.reject_detail = head(cloud), detail
         if expected_conflict:
@@ -413,6 +422,8 @@ async def test_only_exact_profile_cas_error_opens_conflict(tmp_path, config, det
             with pytest.raises(ValueError, match="chat_sync_service_rejected"):
                 await runtime.profiles.step(UID, manual=True)
             assert runtime.profiles.store.next_operation(local["domain"]) is not None
+        if classic_retry:
+            assert any(r.method == "PUT" and r.url.params.get("profileView") == "1" for r in service.profile_requests)
     finally:
         await runtime.close()
 
@@ -1931,7 +1942,9 @@ def test_profile_upgrade_at_same_revision_requires_identical_old_view(tmp_path, 
         store.remote(domain, head({**typed, "name": "Unexpected edit"}, 1))
     store.remote(domain, head(typed, 1))
     state = store.status(domain)
-    assert state["head"] == typed and state["conflict"] is dirty
+    assert state["head"] == typed and not state["conflict"]
+    if dirty:
+        assert store.approve(domain, state["local_hash"], 1)
     assert bool(state["apply_pending"]) is (not dirty)
     with pytest.raises(ValueError, match="invalid_character_profile_response"):
         store.remote(domain, head({**typed, "defaultPromptVersion": "v2"}, 1))
@@ -1984,7 +1997,7 @@ def test_stale_conflict_dialog_cannot_accept_reencoded_head_at_same_revision(tmp
             store.approve(domain, reviewed["local_hash"], 1, resolve=True, head_hash=reviewed["head_hash"])
         else:
             store.choose_remote(domain, reviewed["local_hash"], 1, reviewed["head_hash"])
-    assert store.status(domain)["conflict"] and not store.next_operation(domain)
+    assert not store.status(domain)["conflict"] and not store.next_operation(domain)
 
 
 async def test_profile_poll_fetches_full_upgrade_once_and_keeps_the_received_base(config, tmp_path):
@@ -2064,7 +2077,7 @@ async def test_legacy_pc_frame_and_nickname_editor_preserve_the_actual_native_se
     assert get_reserved(saved, "persona_prompt_version") == version and await adapter.read(UID) == target
     set_reserved(saved, "persona_prompt_version", other)
     assert (await adapter.read(UID))["systemPrompt"] == ""
-    key = builtin_yui.native_fields(saved)[0]["key"]
+    key = next(f["key"] for f in builtin_yui.native_fields(saved) if f["key"] == "Self-Reference")
     saved[key] += "\nDraw a small umbrella on the postcard."
     assert builtin_yui.native_fields(saved) is None
 
@@ -2097,3 +2110,90 @@ def test_equivalent_local_upgrade_keeps_a_busy_roles_pending_cloud_edit(tmp_path
     assert observed["apply_pending"] and not observed["dirty"] and observed["head"] == cloud
     store.applied(domain, observed["local_hash"], 2)
     assert store.status(domain)["local"] == cloud
+
+@pytest.mark.parametrize("authored", [False, True])
+def test_old_editor_card_upgrade_preserves_pending_cloud_postcard(tmp_path, authored):
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    typed = export_profile("YUI", card)
+    assert typed["schemaVersion"] == 2
+    legacy = {k: v for k, v in typed.items() if k not in ("templateId", "defaultPromptVersion")}
+    legacy.update(schemaVersion=1, systemPrompt=get_lanlan_prompt("en", "v2"),
+                  fields=[{"key": f["key"], "value": f["value"].replace("\n", ",")} for f in reversed(typed["fields"])])
+    if authored:
+        legacy["fields"][0]["value"] += " (blue postcard)"
+    store = ProfileStore(tmp_path / "profiles.db")
+    store.observe(UID, legacy)
+    store.remote(UID, head(legacy))
+    store.remote(UID, head({**legacy, "nickname": "Mint"}, 2))
+    observed = store.observe(UID, typed)
+    assert bool(observed["dirty"]) is authored and bool(observed["apply_pending"]) is not authored
+
+
+def test_dirty_classic_v1_frame_can_be_approved_after_a_same_revision_upgrade(tmp_path):
+    from services.chat_sync.profile_sync import _classic_profile
+    typed = {**PROFILE, "schemaVersion": 2, "systemPrompt": "", "templateId": "builtin:yui", "defaultPromptVersion": "v1"}
+    classic = _classic_profile(typed)
+    assert classic["systemPrompt"]
+    store = ProfileStore(tmp_path / "profiles.db")
+    store.observe(UID, classic)
+    store.remote(UID, head(classic, 5))
+    store.observe(UID, {**classic, "nickname": "Mint"})
+    store.remote(UID, head(typed, 5))
+    state = store.status(UID)
+    assert not state["conflict"] and store.approve(UID, state["local_hash"], 5)
+
+
+async def test_default_classic_survives_preset_change_and_localized_nickname_recovery(config):
+    from services.chat_sync import builtin_yui
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    card["Nickname"] = "Mint"
+    set_reserved(card, "character_uid", UID)
+    config.data["猫娘"] = {"YUI": card}
+    adapter = DesktopProfileAdapter(config)
+    initial = await adapter.read(UID)
+    assert initial["schemaVersion"] == 2 and {"key": "Nickname", "value": "Mint"} in initial["fields"]
+    target = {**initial, "defaultPromptVersion": "v1", "persona": {"presetId": "classic_genki", "promptGuidance": "Umbrella", "fields": []}}
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.apply(UID, {"local_hash": head(initial)["profileHash"], "head": target}, commit)
+    saved = config.data["猫娘"]["YUI"]
+    assert get_reserved(saved, "persona_prompt_version") == "v1"
+    set_reserved(saved, "persona_override", {"preset_id": "natural_chat", "prompt_guidance": "Postcard", "source": "chat_sync", "profile": {}})
+    assert (await adapter.read(UID))["defaultPromptVersion"] == "v1"
+    saved["Nickname"] = "Moss"
+    assert {"key": "Nickname", "value": "Moss"} in (await adapter.read(UID))["fields"]
+    saved["Notes"] = "Blue umbrella"
+    builtin_yui.restore_native(saved, "en")
+    assert saved["Nickname"] == "Moss" and "Notes" not in saved
+
+async def test_separately_imported_typed_postcard_keeps_custom_fields_and_selector(config):
+    adapter = DesktopProfileAdapter(config)
+    profile = {**PROFILE, "name": "Yui postcard", "schemaVersion": 2, "templateId": "builtin:yui",
+               "defaultPromptVersion": "v1", "fields": [{"key": "Notes", "value": "Keep the blue umbrella"}]}
+    async def commit(fn, *args):
+        return fn(*args)
+    assert await adapter.import_new("e" * 32, profile, commit) == ("Yui postcard", False)
+    assert await adapter.read("e" * 32) == profile
+    config.data["猫娘"]["Yui postcard"]["Notes"] = "A handwritten replacement"
+    assert (await adapter.read("e" * 32))["schemaVersion"] == 1
+
+async def test_rolled_back_service_preserves_verified_typed_head_and_can_resume(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    try:
+        service.versioned = True
+        legacy = {**PROFILE, "systemPrompt": "", "fields": []}
+        typed = {**legacy, "schemaVersion": 2, "defaultPromptVersion": "v2", "templateId": "builtin:yui"}
+        service.head = head(typed)
+        await runtime.profiles.step(UID, manual=True)
+        service.versioned = False
+        service.head = head(legacy)
+        with pytest.raises(ValueError, match="character_profile_update_required"):
+            await runtime.profiles.step(UID, manual=True)
+        assert (await runtime.profiles.local(UID))["head"] == typed
+        service.head, service.versioned = head(typed), True
+        runtime.test_clock[0] += 600_000
+        assert (await runtime.profiles.step(UID, manual=True))["head"] == typed
+    finally:
+        await runtime.close()

@@ -200,7 +200,26 @@ def _matches_legacy_head(profile, previous_hash):
         return False
     legacy = {key: value for key, value in profile.items() if key not in ("templateId", "defaultPromptVersion")}
     legacy["schemaVersion"] = 1
-    return _digest(encode_character_profile(legacy)) == previous_hash
+    return (_digest(encode_character_profile(legacy)) == previous_hash
+            or _digest(encode_character_profile(_classic_profile(profile))) == previous_hash)
+
+
+def _equivalent_local_upgrade(previous, profile):
+    """Older editors reordered fields, joined lists with commas and saved the complete default frame."""
+    if previous["schemaVersion"] != 1 or profile["schemaVersion"] != 2:
+        return False
+    if previous == _classic_profile(profile):
+        return True
+    from config.prompts.prompts_chara import detect_default_prompt_info
+    from services.chat_sync.builtin_yui import native_fields
+    if any(previous[k] != profile[k] for k in ("name", "nickname", "persona")) or profile["systemPrompt"]:
+        return False
+    detected = detect_default_prompt_info(previous["systemPrompt"])
+    if (detected[0] if detected else "v2") != profile["defaultPromptVersion"] or (previous["systemPrompt"] and not detected):
+        return False
+    old = {f["key"]: f["value"] for f in previous["fields"]}
+    normalized = native_fields(old)
+    return normalized is not None and len(normalized) == len(old) and normalized == profile["fields"]
 
 
 class ProfileStore:
@@ -250,7 +269,7 @@ class ProfileStore:
             prior = conn.execute("SELECT local,local_hash,dirty FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if prior["local_hash"] != digest:
                 # A clean classic snapshot may be observed for the first time by the new binary.
-                upgrade = not prior["dirty"] and profile["schemaVersion"] == 2 and bytes(prior["local"]) == _canonical(_classic_profile(profile))
+                upgrade = not prior["dirty"] and _equivalent_local_upgrade(decode_character_profile(bytes(prior["local"])), profile)
                 # A representation-only upgrade cannot cancel a deferred remote apply.
                 conn.execute("UPDATE profile_state SET local=?,local_hash=?,dirty=?,"
                              "apply_pending=CASE WHEN ? THEN apply_pending ELSE 0 END WHERE domain=?",
@@ -281,9 +300,12 @@ class ProfileStore:
             previous = conn.execute("SELECT * FROM profile_state WHERE domain=?", (domain,)).fetchone()
             if previous is None or head["revision"] < previous["head_revision"]:
                 raise ValueError("invalid_character_profile_response")
-            if (head["revision"] == previous["head_revision"] and head["profileHash"] != previous["head_hash"]
-                    and not _matches_legacy_head(head["profile"], previous["head_hash"])):
-                raise ValueError("invalid_character_profile_response")
+            if head["revision"] == previous["head_revision"] and head["profileHash"] != previous["head_hash"]:
+                if not _matches_legacy_head(head["profile"], previous["head_hash"]):
+                    raise ValueError("invalid_character_profile_response")
+                # Re-encode only the verified common base, never a divergent or older revision.
+                if (previous["base_revision"], previous["base_hash"]) == (head["revision"], previous["head_hash"]):
+                    conn.execute("UPDATE profile_state SET base_hash=? WHERE domain=?", (head["profileHash"], domain))
             if raw is not None:
                 conn.execute("INSERT OR IGNORE INTO profile_versions VALUES (?,?,?)", (domain, head["profileHash"], raw))
             conn.execute("UPDATE profile_state SET head_revision=?,head_hash=?,head=? WHERE domain=?",
@@ -556,7 +578,8 @@ class DesktopProfileAdapter:
             from config.prompts.prompts_chara import detect_default_prompt_version
 
             raw["昵称"] = target["nickname"]
-            set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
+            if not builtin:
+                set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
             raw.pop("system_prompt", None)
             detected_base_version = (target.get("defaultPromptVersion") if builtin_yui.portable_default(target) else None) or detect_default_prompt_version(target["systemPrompt"])
@@ -567,11 +590,20 @@ class DesktopProfileAdapter:
             if builtin:
                 # Keep the PC's typed native card; only the explicit selector belongs in its runtime.
                 version = target.get("defaultPromptVersion") or detected_base_version or get_reserved(previous_raw, "persona_prompt_version") or "v2"
-                if target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
+                if not target.get("defaultPromptVersion") and target["persona"] and get_reserved(previous_raw, "persona_prompt_version") in ("v1", "v2"):
                     version = get_reserved(previous_raw, "persona_prompt_version")
                 set_reserved(raw, "system_prompt", "")
                 set_reserved(raw, "persona_prompt_version", version)
-                set_reserved(raw, "synced_yui_template", {"profile": target, "version": version})
+                from config.character_defaults import CHARACTER_NICKNAME_FIELD_KEYS
+                # The localized nickname is an ordinary wire field on non-Chinese release cards.
+                incoming = next((f["value"] for f in target["fields"] if f["key"] in CHARACTER_NICKNAME_FIELD_KEYS), None)
+                native_nicknames = {}
+                for key in CHARACTER_NICKNAME_FIELD_KEYS:
+                    if key != "昵称" and key in raw:
+                        if incoming is not None:
+                            raw[key] = incoming
+                        native_nicknames[key] = raw[key]
+                set_reserved(raw, "synced_yui_template", {"profile": target, "version": version, "native_nicknames": native_nicknames})
             if target["persona"] is None:
                 delete_reserved(raw, "persona_override")
             else:
@@ -872,6 +904,11 @@ class DesktopProfileSync:
                     return await asyncio.to_thread(self.store.status, state["domain"])
                 state = await asyncio.to_thread(self.store.status, state["domain"])
                 head = await request("GET", path + "?metadataOnly=true", None)
+                # A verified rollback must not replace the richer view or permanently block this lane.
+                if getattr(self.runtime, "_profile_legacy_origin", None) and state["head"] and state["head"]["schemaVersion"] == 2:
+                    old = self._head(uid, binding["owner_id"], head) if "profile" in head else self._version(uid, binding["owner_id"], head)
+                    if old["revision"] == state["head_revision"] and _matches_legacy_head(state["head"], old["profileHash"]):
+                        raise ValueError("character_profile_update_required")
                 if "profile" in head:
                     # A pre-upgrade service ignores the new query and returns its old full response.
                     self._head(uid, binding["owner_id"], head)
