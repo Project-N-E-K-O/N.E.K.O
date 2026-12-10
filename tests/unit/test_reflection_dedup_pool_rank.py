@@ -2256,3 +2256,27 @@ def test_partial_receipt_keeps_200_distinct_chats_with_an_extra_local_alias(tmp_
     assert vote_message_ids(projected['metadata']['sourceMessageIds']) == set(shared)
     assert projected['metadata']['sourceCreatedAt'] == 1001
     assert matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt([fact]))
+
+
+@pytest.mark.parametrize('swapped', [True, False])
+def test_partial_merge_caps_different_originals_before_native_import(tmp_path, swapped):
+    from memory.evidence import vote_message_ids
+    from memory.long_term_merge import merge_documents
+    from memory.long_term_sync import _portable_partial_receipt, export_document, import_document, matches_mobile_partial_synthesis, read_views
+    ids = ['sync:' + f'{i:032x}' for i in range(200)]
+    signed = [*reversed(ids[:-1]), ids[-1].replace('sync:', 'recent:')]
+    def packet(messages):
+        return {'schemaVersion': 3, 'completedAt': 100, 'progress': {'a': [], 'b': []},
+                'evidence': {'confirmations': [], 'retirements': []}, 'entries': [{
+                    'kind': 'fact', 'subject': 'master', 'id': 'f', 'text': 'Known fact',
+                    'metadata': {'importance': 5, 'source': 'user_observation',
+                                 'sourceMessageIds': messages, 'sourceCreatedAt': 1001, 'eventAt': 2002}}]}
+    full, single = packet(signed), packet([ids[-1]])
+    mine, peer = (full, single) if swapped else (single, full)
+    local = import_document(mine, read_views(tmp_path))
+    merged = merge_documents(None, export_document(local, 110), peer, 120)
+    assert vote_message_ids(merged['entries'][0]['metadata']['sourceMessageIds']) == set(ids)
+    native = import_document(merged, local, merged=True, published=peer)
+    assert matches_mobile_partial_synthesis(native['facts'], _portable_partial_receipt(full['entries']))
+    repeated = export_document(native, 130)
+    assert vote_message_ids(repeated['entries'][0]['metadata']['sourceMessageIds']) == set(ids)

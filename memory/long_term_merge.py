@@ -136,9 +136,17 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _merge_ids(base_local, local, base_remote, remote, limit):
+def _merge_ids(name, base_local, local, base_remote, remote):
     removed = (set(base_local or ()) - set(local or ())) | (set(base_remote or ()) - set(remote or ()))
     merged = [item for item in dict.fromkeys([*(remote or ()), *(local or ())]) if item not in removed]
+    limit = ID_LISTS[name]
+    if name == 'sourceMessageIds' and len(merged) > limit:
+        from memory.evidence import vote_message_identity
+        # Keep the last occurrence when two spellings compete for one of the public slots.
+        distinct = {}
+        for source in reversed(merged):
+            distinct.setdefault(vote_message_identity(source), source)
+        merged = list(reversed(distinct.values()))
     return merged[-limit:]
 
 
@@ -236,8 +244,8 @@ def _merge_field(name, base_local, local, base_remote, remote, local_wins, has_b
     if name in ONLY_TURNS_TRUE:
         return bool(local) or bool(remote)
     if name in ID_LISTS and isinstance(local, list) and isinstance(remote, list):
-        return _merge_ids(None if base_local is _ABSENT else base_local, local,
-                          None if base_remote is _ABSENT else base_remote, remote, ID_LISTS[name])
+        return _merge_ids(name, None if base_local is _ABSENT else base_local, local,
+                          None if base_remote is _ABSENT else base_remote, remote)
     if name in COUNTERS and _number(local) and _number(remote):
         if not has_base or (name == 'importance' and base_local is _ABSENT):
             value = max(local, remote)
