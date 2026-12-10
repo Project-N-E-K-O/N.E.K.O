@@ -1422,8 +1422,18 @@
     // 滚动条挂在哪：可滚动元素所在的那一层浮层（离它最近的 position: fixed 的祖先；<dialog>、popover 也是），没有就挂在 body 上。
     // 挂在同一层里，层叠顺序跟着那一层走：盖在它上面的浮层照样盖住滚动条；
     // 桌面壳的透明窗口按浮层判断「这里能点」（.neko-dialog-overlay、*-popup-* 之类），滚动条在浮层里面也就算在里面。
+    // 浏览器顶层里的东西（showModal 打开的 <dialog>、打开着的 popover、全屏的元素）画在所有东西上面，挂在 body 上的滚动条会被它连同遮罩一起盖住：
+    // 可滚动的元素自己就在顶层时（对话框本身会滚），滚动条挂进它里面
+    const FLOATBAR_TOP_LAYER = [':modal', ':popover-open', ':fullscreen'];
+    function floatbarInTopLayer(el) {
+        return FLOATBAR_TOP_LAYER.some((selector) => {
+            try { return el.matches(selector); } catch (_) { return false; }   // 不认这个选择器的旧内核
+        });
+    }
+
     function floatbarHost(target) {
         if (target === floatbarViewport() || target === document.body) return document.body;
+        if (floatbarInTopLayer(target)) return target;
         for (let el = target.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
             if (getComputedStyle(el).position === 'fixed') return el;
         }

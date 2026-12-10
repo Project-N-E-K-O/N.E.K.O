@@ -478,6 +478,32 @@ def test_settings_window_switches_long_and_short_sections_without_moving(visible
 
 
 @pytest.mark.frontend
+def test_a_modal_dialog_that_scrolls_itself_keeps_the_thumb_on_top(spage: Page) -> None:
+    # A dialog opened with showModal() lives in the browser's top layer, above everything in the
+    # page including a thumb mounted on <body>. When the dialog itself is the scroller (voice
+    # identity's resource dialog on a short window), the thumb goes inside it.
+    _install(
+        spage,
+        "<dialog id='dlg' style='width:300px;height:200px;max-height:200px;overflow-y:auto;padding:0;margin:40px'>"
+        "<div style='height:900px'>long</div></dialog>",
+    )
+    spage.evaluate("document.getElementById('dlg').showModal()")
+    box = spage.locator("#dlg").bounding_box()
+    spage.mouse.move(box["x"] + 100, box["y"] + 80)
+    spage.wait_for_timeout(FADE_MS)
+    state = spage.evaluate(
+        """() => {
+            const bar = document.querySelector('.nk-floatbar--y');
+            const thumb = bar.querySelector('.nk-floatbar__thumb').getBoundingClientRect();
+            const hit = document.elementFromPoint(thumb.left + thumb.width / 2, thumb.top + 10);
+            return { on: bar.classList.contains('is-on'), host: bar.parentNode.id,
+                     onTop: !!hit && hit.classList.contains('nk-floatbar__thumb') };
+        }"""
+    )
+    assert state == {"on": True, "host": "dlg", "onTop": True}
+
+
+@pytest.mark.frontend
 def test_the_chat_window_keeps_its_own_scrollbars() -> None:
     # The chat draws its own thumbs (message list, history), and the desktop compact chat window
     # only takes clicks inside the areas the page reports: a floating thumb there could not be
