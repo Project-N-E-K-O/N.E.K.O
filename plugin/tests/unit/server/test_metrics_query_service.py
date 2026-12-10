@@ -444,7 +444,7 @@ async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
         {
             "plugin_id": "alpha",
             "pid": 100,
-            "tenant_id": "builtin_shared",
+            "pool_id": "builtin_shared",
             "isolation_mode": "shared",
             "cpu_percent": 4.5,
             "memory_mb": 80.0,
@@ -456,7 +456,7 @@ async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
         {
             "plugin_id": "beta",
             "pid": 100,
-            "tenant_id": "builtin_shared",
+            "pool_id": "builtin_shared",
             "isolation_mode": "shared",
             "cpu_percent": 4.5,
             "memory_mb": 80.0,
@@ -468,7 +468,7 @@ async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
         {
             "plugin_id": "gamma",
             "pid": 200,
-            "tenant_id": None,
+            "pool_id": None,
             "isolation_mode": "dedicated",
             "cpu_percent": 1.5,
             "memory_mb": 70.0,
@@ -494,7 +494,7 @@ async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
     assert payload["processes"] == [
         {
             "pid": 100,
-            "tenant_id": "builtin_shared",
+            "pool_id": "builtin_shared",
             "isolation_mode": "shared",
             "plugin_ids": ["alpha", "beta"],
             "plugin_count": 2,
@@ -507,7 +507,7 @@ async def test_global_totals_deduplicate_shared_worker_pid_and_report_processes(
         },
         {
             "pid": 200,
-            "tenant_id": None,
+            "pool_id": None,
             "isolation_mode": "dedicated",
             "plugin_ids": ["gamma"],
             "plugin_count": 1,
@@ -585,7 +585,7 @@ def test_metrics_collector_samples_shared_pid_once_per_tick(
         def __init__(self, pid: int, pending: int, startup_ms: float) -> None:
             self.process = _FakeProcess(pid)
             self.comm_manager = _FakeComm(pending)
-            self.tenant_id = "shared_pool"
+            self.pool_id = "shared_pool"
             self.isolation_mode = "shared"
             self.last_startup_ms = startup_ms
 
@@ -635,7 +635,7 @@ def test_metrics_collector_samples_shared_pid_once_per_tick(
     assert by_id["beta"]["cpu_percent"] == 12.5
     assert by_id["alpha"]["pending_requests"] == 2
     assert by_id["beta"]["pending_requests"] == 4
-    assert by_id["alpha"]["tenant_id"] == "shared_pool"
+    assert by_id["alpha"]["pool_id"] == "shared_pool"
     assert by_id["alpha"]["isolation_mode"] == "shared"
     assert by_id["alpha"]["startup_ms"] == 120.5
     assert by_id["beta"]["startup_ms"] == 95.25
@@ -653,8 +653,8 @@ async def test_shared_pid_aggregation_never_mixes_cross_tick_snapshots(
             "plugin_id": "alpha",
             "pid": 100,
             "timestamp": "2026-12-10T04:00:00+00:00",
-            "tenant_id": "shared_pool",
-            "isolation_mode": "shared",
+            "pool_id": "stale_pool",
+            "isolation_mode": "dedicated",
             "cpu_percent": 90.0,
             "memory_mb": 50.0,
             "memory_uss_mb": 40.0,
@@ -666,7 +666,7 @@ async def test_shared_pid_aggregation_never_mixes_cross_tick_snapshots(
             "plugin_id": "beta",
             "pid": 100,
             "timestamp": "2026-12-10T04:00:05+00:00",
-            "tenant_id": "shared_pool",
+            "pool_id": "shared_pool",
             "isolation_mode": "shared",
             "cpu_percent": 10.0,
             "memory_mb": 150.0,
@@ -688,7 +688,7 @@ async def test_shared_pid_aggregation_never_mixes_cross_tick_snapshots(
     assert payload["processes"] == [
         {
             "pid": 100,
-            "tenant_id": "shared_pool",
+            "pool_id": "shared_pool",
             "isolation_mode": "shared",
             "plugin_ids": ["alpha", "beta"],
             "plugin_count": 2,
@@ -700,3 +700,46 @@ async def test_shared_pid_aggregation_never_mixes_cross_tick_snapshots(
             "pending_requests": 3,
         }
     ]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_shared_pid_cohort_pool_id_selection_is_order_independent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sorting the newest cohort by plugin_id makes pool_id selection deterministic."""
+    row_alpha = {
+        "plugin_id": "alpha",
+        "pid": 100,
+        "timestamp": "2026-12-10T04:00:05+00:00",
+        "pool_id": "pool_alpha",
+        "isolation_mode": "shared",
+        "cpu_percent": 10.0,
+        "memory_mb": 100.0,
+        "memory_uss_mb": 80.0,
+        "memory_percent": 1.0,
+        "num_threads": 6,
+        "pending_requests": 1,
+    }
+    row_beta = {
+        "plugin_id": "beta",
+        "pid": 100,
+        "timestamp": "2026-12-10T04:00:05+00:00",
+        "pool_id": "pool_beta",
+        "isolation_mode": "shared",
+        "cpu_percent": 10.0,
+        "memory_mb": 100.0,
+        "memory_uss_mb": 80.0,
+        "memory_percent": 1.0,
+        "num_threads": 6,
+        "pending_requests": 2,
+    }
+
+    monkeypatch.setattr(module.metrics_collector, "get_current_metrics", lambda: [row_beta, row_alpha])
+    reversed_payload = await module.MetricsQueryService().get_all_plugin_metrics()
+
+    monkeypatch.setattr(module.metrics_collector, "get_current_metrics", lambda: [row_alpha, row_beta])
+    forward_payload = await module.MetricsQueryService().get_all_plugin_metrics()
+
+    assert reversed_payload["processes"] == forward_payload["processes"]
+    assert reversed_payload["processes"][0]["pool_id"] == "pool_alpha"

@@ -4,6 +4,7 @@ Plugin performance-monitoring service.
 Collects and queries plugin performance metrics.
 """
 import asyncio
+import inspect
 import threading
 from datetime import datetime, timezone
 from typing import Callable
@@ -102,8 +103,8 @@ class PluginMetrics:
     memory_percent: float = 0.0
     num_threads: int = 0
     
-    # Runtime isolation / tenant metadata.
-    tenant_id: str | None = None
+    # Runtime isolation / shared worker pool metadata.
+    pool_id: str | None = None
     isolation_mode: str = "dedicated"
     startup_ms: float | None = None
 
@@ -145,13 +146,9 @@ class MetricsCollector:
 
         # Reuse psutil.Process per plugin_id, storing (pid, Process),
         # so cpu_percent(interval=None) computes a nonblocking delta from the previous sample.
-        # Co-located tenants sharing a worker PID share the underlying Process instance
-        # and reuse a single per-tick OS sample via _round_pid_samples.
+        # Co-located plugins sharing a worker PID share the underlying Process instance
+        # and reuse a single per-tick OS sample passed as a tick-local round_pid_samples dict.
         self._ps_processes: dict[str, tuple[int, object]] = {}
-        # Per-tick PID sample cache so multiple plugins sharing one worker PID
-        # sample psutil once per tick (preventing back-to-back cpu_percent()
-        # reads from collapsing to 0.0 for the 2nd..Nth tenant).
-        self._round_pid_samples: dict[int, _ProcessSample | None] | None = None
         # Plugins that produced a sample in the latest collection tick, or whose
         # process is still the one behind their last sample and only missed this
         # tick's read. History is kept for stopped plugins, but "current" metrics
@@ -204,44 +201,55 @@ class MetricsCollector:
                     logger.debug(f"Collecting metrics for {len(plugin_hosts)} plugins: {list(plugin_hosts.keys())}")
                 live_plugin_ids: set[str] = set()
                 round_entries: list[tuple[str, PluginMetrics]] = []
-                self._round_pid_samples = {}
-                try:
-                    for plugin_id, host in plugin_hosts.items():
-                        try:
+                # Keep per-tick PID sample dedup strictly local to this tick so an
+                # orphaned to_thread sampler after stop()/start() or a direct caller
+                # can never read or mutate another round's cache.
+                round_pid_samples: dict[int, _ProcessSample | None] = {}
+                collect_fn = self._collect_plugin_metrics_sync
+                pass_round_samples = _accepts_round_pid_samples(collect_fn)
+                for plugin_id, host in plugin_hosts.items():
+                    try:
+                        if pass_round_samples:
                             metrics = await asyncio.to_thread(
-                                self._collect_plugin_metrics_sync,
+                                collect_fn,
+                                plugin_id,
+                                host,
+                                ps_processes,
+                                round_pid_samples=round_pid_samples,
+                            )
+                        else:
+                            metrics = await asyncio.to_thread(
+                                collect_fn,
                                 plugin_id,
                                 host,
                                 ps_processes,
                             )
-                            if metrics:
-                                round_entries.append((plugin_id, metrics))
-                                live_plugin_ids.add(plugin_id)
+                        if metrics:
+                            round_entries.append((plugin_id, metrics))
+                            live_plugin_ids.add(plugin_id)
+                        else:
+                            # Record why metrics were not collected.
+                            process = getattr(host, "process", None)
+                            if not process:
+                                if PLUGIN_LOG_SERVER_DEBUG:
+                                    logger.debug(f"No process object for plugin {plugin_id}")
+                            elif not process.is_alive():
+                                if PLUGIN_LOG_SERVER_DEBUG:
+                                    logger.debug(f"Process for plugin {plugin_id} is not alive (pid: {process.pid if process else 'N/A'})")
                             else:
-                                # Record why metrics were not collected.
-                                process = getattr(host, "process", None)
-                                if not process:
-                                    if PLUGIN_LOG_SERVER_DEBUG:
-                                        logger.debug(f"No process object for plugin {plugin_id}")
-                                elif not process.is_alive():
-                                    if PLUGIN_LOG_SERVER_DEBUG:
-                                        logger.debug(f"Process for plugin {plugin_id} is not alive (pid: {process.pid if process else 'N/A'})")
-                                else:
-                                    if PLUGIN_LOG_SERVER_DEBUG:
-                                        logger.debug(f"Failed to collect metrics for plugin {plugin_id} (process alive but collection returned None)")
-                                    # The process is still there. Keep its previous sample in
-                                    # the current totals instead of treating one failed read
-                                    # as a stop, but only if that sample came from this same
-                                    # process: after a restart the old PID's numbers are stale.
-                                    with self._lock:
-                                        history = self._metrics_history.get(plugin_id)
-                                        same_process = bool(history) and history[-1].pid == process.pid
-                                    if same_process:
-                                        live_plugin_ids.add(plugin_id)
-                        except _RUNTIME_ERRORS as e:
-                            logger.warning(f"Exception while collecting metrics for plugin {plugin_id}: {e}", exc_info=True)
-                finally:
-                    self._round_pid_samples = None
+                                if PLUGIN_LOG_SERVER_DEBUG:
+                                    logger.debug(f"Failed to collect metrics for plugin {plugin_id} (process alive but collection returned None)")
+                                # The process is still there. Keep its previous sample in
+                                # the current totals instead of treating one failed read
+                                # as a stop, but only if that sample came from this same
+                                # process: after a restart the old PID's numbers are stale.
+                                with self._lock:
+                                    history = self._metrics_history.get(plugin_id)
+                                    same_process = bool(history) and history[-1].pid == process.pid
+                                if same_process:
+                                    live_plugin_ids.add(plugin_id)
+                    except _RUNTIME_ERRORS as e:
+                        logger.warning(f"Exception while collecting metrics for plugin {plugin_id}: {e}", exc_info=True)
                 if round_entries:
                     with self._lock:
                         for plugin_id, metrics in round_entries:
@@ -324,11 +332,11 @@ class MetricsCollector:
         plugin_id: str,
         pid: int,
         cache: dict[str, tuple[int, object]],
+        round_pid_samples: dict[int, _ProcessSample | None] | None = None,
     ) -> _ProcessSample | None:
-        """Read OS metrics for ``pid`` once per tick and reuse across co-located tenants."""
-        round_samples = self._round_pid_samples
-        if round_samples is not None and pid in round_samples:
-            sample = round_samples[pid]
+        """Read OS metrics for ``pid`` once per tick and reuse across co-located plugins."""
+        if round_pid_samples is not None and pid in round_pid_samples:
+            sample = round_pid_samples[pid]
             if sample is not None:
                 with self._lock:
                     existing = cache.get(plugin_id)
@@ -370,8 +378,8 @@ class MetricsCollector:
             logger.warning(f"Access denied when collecting metrics for plugin {plugin_id} (pid: {pid})")
             sample = None
 
-        if round_samples is not None:
-            round_samples[pid] = sample
+        if round_pid_samples is not None:
+            round_pid_samples[pid] = sample
         return sample
 
     def _collect_plugin_metrics_sync(
@@ -379,10 +387,14 @@ class MetricsCollector:
         plugin_id: str,
         host: object,
         ps_processes: dict[str, tuple[int, object]] | None = None,
+        *,
+        round_pid_samples: dict[int, _ProcessSample | None] | None = None,
     ) -> PluginMetrics | None:
         """Collect performance metrics for one plugin.
 
-        ps_processes is the caller's sampling-round cache; defaults to the current cache.
+        ``ps_processes`` is the caller's sampling-round process cache;
+        ``round_pid_samples`` is an optional tick-local PID sample cache shared
+        only within a single ``_collect_loop`` tick.
         """
         cache = self._ps_processes if ps_processes is None else ps_processes
         if not PSUTIL_AVAILABLE:
@@ -408,7 +420,12 @@ class MetricsCollector:
             if not isinstance(pid, int) or isinstance(pid, bool):
                 return None
 
-            sample = self._sample_process_sync(plugin_id, pid, cache)
+            sample = self._sample_process_sync(
+                plugin_id,
+                pid,
+                cache,
+                round_pid_samples=round_pid_samples,
+            )
             if sample is None:
                 return None
             
@@ -425,8 +442,8 @@ class MetricsCollector:
                             logger.debug(f"Failed to get pending requests count for {plugin_id}: {e}")
                         pending_requests = 0
 
-            raw_tenant = getattr(host, "tenant_id", None)
-            tenant_id = str(raw_tenant) if isinstance(raw_tenant, str) and raw_tenant.strip() else None
+            raw_pool = getattr(host, "pool_id", None)
+            pool_id = str(raw_pool).strip() if isinstance(raw_pool, str) and raw_pool.strip() else None
             raw_isolation = getattr(host, "isolation_mode", None)
             isolation_mode = (
                 str(raw_isolation)
@@ -449,7 +466,7 @@ class MetricsCollector:
                 memory_uss_mb=sample.memory_uss_mb,
                 memory_percent=sample.memory_percent,
                 num_threads=sample.num_threads,
-                tenant_id=tenant_id,
+                pool_id=pool_id,
                 isolation_mode=isolation_mode,
                 startup_ms=startup_ms,
                 pending_requests=pending_requests,
@@ -585,7 +602,7 @@ class MetricsCollector:
             ),
             "memory_percent": round(metrics.memory_percent, 2),
             "num_threads": metrics.num_threads,
-            "tenant_id": metrics.tenant_id,
+            "pool_id": metrics.pool_id,
             "isolation_mode": metrics.isolation_mode,
             "startup_ms": (
                 round(metrics.startup_ms, 2) if metrics.startup_ms is not None else None
@@ -597,6 +614,20 @@ class MetricsCollector:
             "pending_requests": metrics.pending_requests,
             "queue_size": metrics.queue_size,
         }
+
+
+def _accepts_round_pid_samples(fn: object) -> bool:
+    """Return True when ``fn`` accepts the ``round_pid_samples`` keyword argument."""
+    if getattr(fn, "__func__", None) is MetricsCollector._collect_plugin_metrics_sync:
+        return True
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        param.kind is inspect.Parameter.VAR_KEYWORD or param.name == "round_pid_samples"
+        for param in params
+    )
 
 
 # Global metrics-collector instance.

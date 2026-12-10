@@ -1,15 +1,18 @@
 """Zero-heavy-dependency runtime settings readers for plugin child processes.
 
-Importing ``plugin.settings`` pulls in ``utils.config_manager`` and the host
-configuration packages (``config.*``, ``utils.tts.*``, etc.). Spawned plugin
-subprocesses only need a handful of environment-backed transport/runtime knobs
-and plugin root paths.
+Importing ``plugin.settings`` pulls in ``utils.config_manager`` and heavy host
+packages (``utils.tts.*``, ``config.*`` via config manager bootstrap, etc.).
+Spawned plugin subprocesses only need a handful of environment-backed
+transport/runtime knobs and plugin root paths at import time (note that child
+logging setup in ``_setup_plugin_logger()`` still imports ``utils.logger_config``
+separately at runtime).
 
 Every reader here checks whether ``plugin.settings`` is already loaded in
 ``sys.modules`` first: in host processes and unit tests that monkeypatch
 ``plugin.settings``, patched attributes take immediate effect; in clean spawned
-subprocesses, values are resolved directly from environment variables and
-lightweight storage-root helpers without importing the host config stack.
+subprocess imports, values are resolved directly from environment variables and
+lightweight storage-root helpers without importing ``plugin.settings`` or
+``utils.config_manager``.
 """
 from __future__ import annotations
 

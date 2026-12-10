@@ -94,9 +94,10 @@ def _aggregate_metrics_by_process(
             }
         )
         # Pick one coherent process snapshot from the newest timestamp cohort so
-        # stale and fresh ticks for co-located tenants never mix fields (e.g.
-        # max(old_cpu) with max(new_rss)).  Per-plugin pending_requests still
-        # sums across every tenant on the process.
+        # stale and fresh ticks for co-located plugins never mix fields (e.g.
+        # max(old_cpu) with max(new_rss)).  Sort the cohort by plugin_id so
+        # tie-breaking and pool_id selection never depend on dict iteration order.
+        # Per-plugin pending_requests still sums across every plugin on the PID.
         timestamps = [
             str(row.get("timestamp"))
             for row in group_rows
@@ -106,7 +107,8 @@ def _aggregate_metrics_by_process(
             latest_ts = max(timestamps)
             cohort = [row for row in group_rows if row.get("timestamp") == latest_ts]
         else:
-            cohort = group_rows
+            cohort = list(group_rows)
+        cohort.sort(key=lambda row: str(row.get("plugin_id") or ""))
 
         representative = next(
             (row for row in cohort if row.get("memory_uss_mb") is not None),
@@ -121,27 +123,27 @@ def _aggregate_metrics_by_process(
         raw_uss = representative.get("memory_uss_mb")
         memory_uss_mb = round(_to_float(raw_uss), 2) if raw_uss is not None else None
 
-        tenant_id: str | None = None
-        for row in group_rows:
-            raw_tenant = row.get("tenant_id")
-            if isinstance(raw_tenant, str) and raw_tenant.strip():
-                tenant_id = raw_tenant.strip()
+        pool_id: str | None = None
+        for row in cohort:
+            raw_pool = row.get("pool_id")
+            if isinstance(raw_pool, str) and raw_pool.strip():
+                pool_id = raw_pool.strip()
                 break
 
         explicit_modes = {
             str(row.get("isolation_mode")).strip()
-            for row in group_rows
+            for row in cohort
             if isinstance(row.get("isolation_mode"), str) and str(row.get("isolation_mode")).strip()
         }
         is_shared = len(plugin_ids) > 1 or "shared" in explicit_modes
-        isolation_mode = "shared" if is_shared else (next(iter(explicit_modes)) if explicit_modes else "dedicated")
+        isolation_mode = "shared" if is_shared else (sorted(explicit_modes)[0] if explicit_modes else "dedicated")
         if is_shared:
             shared_process_count += 1
 
         processes.append(
             {
                 "pid": pid,
-                "tenant_id": tenant_id,
+                "pool_id": pool_id,
                 "isolation_mode": isolation_mode,
                 "plugin_ids": plugin_ids,
                 "plugin_count": len(plugin_ids),

@@ -57,7 +57,7 @@ MetricRecord = dict[str, object]
 
 class ProcessMetricsGroup(TypedDict):
     pid: int
-    tenant_id: str | None
+    pool_id: str | None
     isolation_mode: str
     plugin_ids: list[str]
     plugin_count: int

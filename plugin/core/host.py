@@ -528,7 +528,7 @@ class PluginHost:
         self.entry_point = entry_point
         self.config_path = config_path
         self.isolation_mode: str = "dedicated"
-        self.tenant_id: str | None = None
+        self.pool_id: str | None = None
         self.last_startup_ms: float | None = None
         # Set only after the child reports a successful startup handshake and
         # the parent confirms that the process is still alive.  Keeping this

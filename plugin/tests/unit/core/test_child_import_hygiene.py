@@ -271,6 +271,9 @@ print(json.dumps({
     "MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO": child_settings.get_message_plane_push_batcher_reject_ratio(),
     "MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS": child_settings.get_message_plane_push_batcher_enqueue_timeout_seconds(),
     "RPC_ENDPOINT": child_settings.resolve_message_plane_rpc_endpoint(),
+    "BUILTIN_PLUGIN_CONFIG_ROOT": str(child_settings.get_builtin_plugin_config_root()),
+    "USER_PLUGIN_EXEC_ROOT": str(child_settings.get_user_plugin_exec_root()),
+    "PLUGIN_CONFIG_ROOTS": [str(p) for p in child_settings.get_plugin_config_roots()],
 }))
 """
     host_probe = """
@@ -297,6 +300,9 @@ print(json.dumps({
     "MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO": s.MESSAGE_PLANE_PUSH_BATCHER_REJECT_RATIO,
     "MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS": s.MESSAGE_PLANE_PUSH_BATCHER_ENQUEUE_TIMEOUT_SECONDS,
     "RPC_ENDPOINT": s.resolve_message_plane_rpc_endpoint(),
+    "BUILTIN_PLUGIN_CONFIG_ROOT": str(s.BUILTIN_PLUGIN_CONFIG_ROOT),
+    "USER_PLUGIN_EXEC_ROOT": str(s.USER_PLUGIN_EXEC_ROOT),
+    "PLUGIN_CONFIG_ROOTS": [str(p) for p in s.PLUGIN_CONFIG_ROOTS],
 }))
 """
     child_cp = subprocess.run(
