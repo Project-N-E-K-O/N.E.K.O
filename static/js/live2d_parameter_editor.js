@@ -208,6 +208,7 @@ let parameterCatalogByIndex = new Map();
 let isLoadingModel = false;
 let activeLoadTask = null;
 let activeLoadingModelName = null;
+let activePreStageAbortController = null;
 let queuedModelName = null;
 
 // 参数名称中文翻译映射
@@ -588,8 +589,9 @@ function initModelSelectControl() {
 
 initModelSelectControl();
 
-// 状态栏定时器 ID
+// 状态栏定时器 ID 与单调版本号（用于防止慢完成的旧操作覆盖新操作状态）
 let statusTimeoutId = null;
+let statusRevision = 0;
 
 // 是否已选择模型（用于区分初始状态和用户主动选择）
 let hasSelectedModel = false;
@@ -823,7 +825,7 @@ function refreshCurrentStatusTranslation() {
 function showTranslatedStatus(key, fallback, params = {}, duration = 0, tone = 'idle') {
     const i18nSpec = { key, fallback, params };
     const message = translateEditor(key, fallback, resolveI18nParams(params));
-    showStatus(message, duration, tone, i18nSpec);
+    return showStatus(message, duration, tone, i18nSpec);
 }
 
 function showStatus(message, duration = 0, tone = 'idle', i18nSpec = null) {
@@ -832,6 +834,8 @@ function showStatus(message, duration = 0, tone = 'idle', i18nSpec = null) {
         clearTimeout(statusTimeoutId);
         statusTimeoutId = null;
     }
+    statusRevision += 1;
+    const myRevision = statusRevision;
 
     currentStatusI18nSpec = (i18nSpec && typeof i18nSpec.key === 'string')
         ? {
@@ -874,6 +878,7 @@ function showStatus(message, duration = 0, tone = 'idle', i18nSpec = null) {
     if (shouldAutoReset) {
         statusTimeoutId = setTimeout(() => {
             statusTimeoutId = null;
+            if (statusRevision !== myRevision) return;
             const readySpec = { key: 'live2d.parameterEditor.ready', fallback: '就绪', params: {} };
             currentStatusI18nSpec = readySpec;
             const readyText = translateEditor(readySpec.key, readySpec.fallback);
@@ -900,6 +905,7 @@ function showStatus(message, duration = 0, tone = 'idle', i18nSpec = null) {
             }
         }, duration);
     }
+    return myRevision;
 }
 
 // 返回L2D设置界面
@@ -1205,9 +1211,12 @@ function updateModelPlaceholder() {
 }
 
 // 加载模型参数信息（只返回结果，不提前覆盖当前已加载模型的全局状态）
-async function loadParameterInfo(modelName) {
+async function loadParameterInfo(modelName, { signal } = {}) {
     try {
-        const response = await fetch(`/api/live2d/model_parameters/${encodeURIComponent(modelName)}`);
+        const response = await fetch(
+            `/api/live2d/model_parameters/${encodeURIComponent(modelName)}`,
+            signal ? { signal } : undefined
+        );
         const data = await response.json();
         if (data.success) {
             return {
@@ -1218,6 +1227,9 @@ async function loadParameterInfo(modelName) {
         console.warn('无法加载参数信息:', data.error);
         return { parameters: [], parameterGroups: {} };
     } catch (error) {
+        if (signal && signal.aborted) {
+            throw error;
+        }
         console.error('加载参数信息失败:', error);
         return { parameters: [], parameterGroups: {} };
     }
@@ -1231,13 +1243,12 @@ function normalizeModelPathForMatch(modelPath) {
 // 加载模型（串行排队并合并快速连续切换，保证永远不与 live2dManager 加载锁冲突）
 function loadModel(modelName) {
     if (!modelName) return Promise.resolve();
-    if (activeLoadTask && activeLoadingModelName === modelName) {
-        // 正在加载同一模型时取消待切换的其他模型，不再重复排队加载同一模型
-        queuedModelName = null;
-        return activeLoadTask;
-    }
+    // 保留同名排队目标：若当前目标成功提交则消费并跳过重载；若当前加载失败则自动保留重试机会
     queuedModelName = modelName;
     if (activeLoadTask) {
+        if (activeLoadingModelName && activeLoadingModelName !== modelName && activePreStageAbortController) {
+            activePreStageAbortController.abort();
+        }
         return activeLoadTask;
     }
     activeLoadTask = processModelLoadQueue();
@@ -1258,6 +1269,13 @@ async function processModelLoadQueue() {
                 && currentModelInfo.name === targetModelName
                 && live2dModel
             ) {
+                if (!queuedModelName) {
+                    if (modelSelect) {
+                        modelSelect.value = targetModelName;
+                        updateModelSelectButtonText();
+                    }
+                    showTranslatedStatus('live2d.parameterEditor.ready', '就绪', {}, 0, 'ok');
+                }
                 continue;
             }
             activeLoadingModelName = targetModelName;
@@ -1271,6 +1289,7 @@ async function processModelLoadQueue() {
         isLoadingModel = false;
         activeLoadTask = null;
         activeLoadingModelName = null;
+        activePreStageAbortController = null;
         const hasActiveModel = Boolean(live2dModel && currentModelInfo);
         if (resetAllBtn) resetAllBtn.disabled = !hasActiveModel;
         if (saveBtn) saveBtn.disabled = !hasActiveModel;
@@ -1282,7 +1301,13 @@ async function processModelLoadQueue() {
 
 async function executeSingleModelLoad(modelName) {
     const previousModel = live2dModel;
-    const isSupersededBeforeStage = () => Boolean(queuedModelName && queuedModelName !== modelName);
+    const preStageController = typeof AbortController === 'function' ? new AbortController() : null;
+    const preStageSignal = preStageController ? preStageController.signal : null;
+    activePreStageAbortController = preStageController;
+    const isSupersededBeforeStage = () => Boolean(
+        (preStageSignal && preStageSignal.aborted)
+        || (queuedModelName && queuedModelName !== modelName)
+    );
 
     showTranslatedStatus('live2d.parameterEditor.loadingModel', '正在加载模型...');
 
@@ -1294,13 +1319,13 @@ async function executeSingleModelLoad(modelName) {
         if (isSupersededBeforeStage()) return;
 
         // 加载参数信息（加载成功前不写入全局 parameterInfo / parameterGroups）
-        const loadedParamData = await loadParameterInfo(modelName);
+        const loadedParamData = await loadParameterInfo(modelName, { signal: preStageSignal });
         if (isSupersededBeforeStage()) return;
 
         // 获取模型信息（优先使用缓存）
         let models = cachedModelList;
         if (!models) {
-            const modelsResponse = await fetch('/api/live2d/models');
+            const modelsResponse = await fetch('/api/live2d/models', preStageSignal ? { signal: preStageSignal } : undefined);
             const modelsData = await modelsResponse.json();
             if (isSupersededBeforeStage()) return;
 
@@ -1323,7 +1348,10 @@ async function executeSingleModelLoad(modelName) {
         if (isSupersededBeforeStage()) return;
 
         // 获取模型文件
-        const filesResponse = await fetch(`/api/live2d/model_files/${encodeURIComponent(modelName)}`);
+        const filesResponse = await fetch(
+            `/api/live2d/model_files/${encodeURIComponent(modelName)}`,
+            preStageSignal ? { signal: preStageSignal } : undefined
+        );
         const filesData = await filesResponse.json();
         if (isSupersededBeforeStage()) return;
         if (!filesData.success) {
@@ -1332,7 +1360,7 @@ async function executeSingleModelLoad(modelName) {
 
         // 构建模型配置
         let modelJsonUrl = modelInfo.path;
-        const modelConfigRes = await fetch(modelJsonUrl);
+        const modelConfigRes = await fetch(modelJsonUrl, preStageSignal ? { signal: preStageSignal } : undefined);
         if (isSupersededBeforeStage()) return;
         if (!modelConfigRes.ok) {
             throw createLocalizedError('live2d.parameterEditor.cannotGetModelConfig', '无法获取模型配置');
@@ -1353,6 +1381,11 @@ async function executeSingleModelLoad(modelName) {
             console.warn('加载用户偏好设置失败:', e);
         }
         if (isSupersededBeforeStage()) return;
+
+        // 进入舞台加载后不再接受外部中止，确保 live2dManager.loadModel 串行完成后再切下一目标
+        if (activePreStageAbortController === preStageController) {
+            activePreStageAbortController = null;
+        }
 
         // 加载模型（会自动从模型目录加载parameters.json）；保留旧模型直到新模型就绪，防止中途失败触发默认模型回退
         await window.live2dManager.loadModel(modelConfig, {
@@ -1389,6 +1422,11 @@ async function executeSingleModelLoad(modelName) {
 
         document.body.classList.add('has-loaded-model');
 
+        // 若排队目标与刚刚成功提交的模型同名（如 B -> C -> B），消费该请求直接走正常成功分支
+        if (queuedModelName === modelInfo.name) {
+            queuedModelName = null;
+        }
+
         if (!queuedModelName) {
             if (resetAllBtn) resetAllBtn.disabled = false;
             if (saveBtn) saveBtn.disabled = false;
@@ -1400,6 +1438,9 @@ async function executeSingleModelLoad(modelName) {
             showTranslatedStatus('live2d.parameterEditor.modelLoadSuccess', '模型加载成功', {}, 2000, 'ok');
         }
     } catch (error) {
+        if (preStageSignal && preStageSignal.aborted) {
+            return;
+        }
         console.error('加载模型失败:', error);
         const stageModel = window.live2dManager && typeof window.live2dManager.getCurrentModel === 'function'
             ? window.live2dManager.getCurrentModel()
@@ -1419,6 +1460,10 @@ async function executeSingleModelLoad(modelName) {
                 0,
                 'danger'
             );
+        }
+    } finally {
+        if (activePreStageAbortController === preStageController) {
+            activePreStageAbortController = null;
         }
     }
 }
@@ -1625,7 +1670,14 @@ function selectParameterCategory(selection, { fromUser = false, updateGroupIds =
             chip.setAttribute('aria-selected', selected ? 'true' : 'false');
             chip.setAttribute('tabindex', selected ? '0' : '-1');
             if (selected && fromUser && chip.parentElement === parameterCategoryTabs) {
-                chip.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+                const prefersReducedMotion = Boolean(
+                    window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                );
+                chip.scrollIntoView({
+                    behavior: prefersReducedMotion ? 'auto' : 'smooth',
+                    block: 'nearest',
+                    inline: 'nearest'
+                });
             }
         });
     }
@@ -1728,14 +1780,14 @@ function displayParameters({ preserveSelection = false } = {}) {
 
             try {
                 const idx = coreModel.getParameterIndex(param.id);
-                if (idx >= 0) {
+                const parameter = parameterCatalogByIndex.get(idx);
+                if (idx >= 0 && parameter) {
                     if (!groupedParams[groupName]) {
                         groupedParams[groupName] = [];
                     }
                     recordGroupId(groupName, groupId);
-                    const parameter = parameterCatalogByIndex.get(idx);
                     groupedParams[groupName].push({
-                        id: parameter?.key || param.id,
+                        id: parameter.key || param.id,
                         name: getDisplayParameterName(param.name, isZh),
                         index: idx
                     });
@@ -2236,7 +2288,7 @@ if (saveBtn) {
         const targetModel = live2dModel;
         if (!targetModelInfo || !targetModel) return;
 
-        showTranslatedStatus('live2d.parameterEditor.savingParameters', '正在保存参数...');
+        const saveStatusRevision = showTranslatedStatus('live2d.parameterEditor.savingParameters', '正在保存参数...');
 
         try {
             const manager = window.live2dManager;
@@ -2262,41 +2314,49 @@ if (saveBtn) {
                     model_path: targetModelInfo.path
                 });
 
-                if (fileSuccess) {
-                    showTranslatedStatus('live2d.parameterEditor.parametersSaved', '参数保存成功！', {}, 2000, 'ok');
-                } else {
-                    showTranslatedStatus(
-                        'live2d.parameterEditor.modelDirectoryMirrorSaveWarning',
-                        '参数已保存；模型目录兼容镜像写入失败',
-                        {},
-                        0,
-                        'warn'
-                    );
+                if (statusRevision === saveStatusRevision) {
+                    if (fileSuccess) {
+                        showTranslatedStatus('live2d.parameterEditor.parametersSaved', '参数保存成功！', {}, 2000, 'ok');
+                    } else {
+                        showTranslatedStatus(
+                            'live2d.parameterEditor.modelDirectoryMirrorSaveWarning',
+                            '参数已保存；模型目录兼容镜像写入失败',
+                            {},
+                            0,
+                            'warn'
+                        );
+                    }
+                }
+                if (!fileSuccess) {
                     console.warn('模型目录 parameters.json 兼容镜像保存失败:', fileError);
                 }
             } else {
-                showTranslatedStatus(
-                    'live2d.parameterEditor.parametersSaveFailed',
-                    '参数保存失败: {{error}}',
-                    {
-                        error: {
-                            key: 'live2d.parameterEditor.userPreferencesSaveFailed',
-                            fallback: '用户偏好设置保存失败'
-                        }
-                    },
-                    0,
-                    'danger'
-                );
+                if (statusRevision === saveStatusRevision) {
+                    showTranslatedStatus(
+                        'live2d.parameterEditor.parametersSaveFailed',
+                        '参数保存失败: {{error}}',
+                        {
+                            error: {
+                                key: 'live2d.parameterEditor.userPreferencesSaveFailed',
+                                fallback: '用户偏好设置保存失败'
+                            }
+                        },
+                        0,
+                        'danger'
+                    );
+                }
                 console.error('权威用户偏好保存失败:', { fileSuccess, fileError, prefError });
             }
         } catch (error) {
-            showTranslatedStatus(
-                'live2d.parameterEditor.parametersSaveFailed',
-                '参数保存失败: {{error}}',
-                { error: error && error.i18nSpec ? error.i18nSpec : (error?.message || String(error)) },
-                0,
-                'danger'
-            );
+            if (statusRevision === saveStatusRevision) {
+                showTranslatedStatus(
+                    'live2d.parameterEditor.parametersSaveFailed',
+                    '参数保存失败: {{error}}',
+                    { error: error && error.i18nSpec ? error.i18nSpec : (error?.message || String(error)) },
+                    0,
+                    'danger'
+                );
+            }
             console.error('参数保存失败:', error);
         }
     });

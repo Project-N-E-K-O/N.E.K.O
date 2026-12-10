@@ -626,7 +626,7 @@ body.has-loaded-model .l2d-stage-star {
 
 /* 无框行内数字读数：常态轻量融入行尾，已改项用主色点出，悬停/点击直接键入精确数值 */
 .parameter-input {
-  width: 56px;
+  width: 108px;
   height: 24px;
   padding: 0 6px;
   border-radius: var(--nk-r-row);

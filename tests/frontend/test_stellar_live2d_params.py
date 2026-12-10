@@ -74,6 +74,7 @@ MOCK_LIVE2D_MANAGER_PATCH = """() => {
         { id: 'ParamHairSide', min: -1, max: 1, defaultValue: 0, value: -0.1 },
     ];
     const values = paramDefs.map((p) => p.value);
+    const virtualIndexes = new Map();
     const coreModel = {
         parameters: {
             ids: paramDefs.map((p) => p.id),
@@ -82,7 +83,15 @@ MOCK_LIVE2D_MANAGER_PATCH = """() => {
             defaultValues: paramDefs.map((p) => p.defaultValue),
         },
         getParameterCount() { return paramDefs.length; },
-        getParameterIndex(id) { return paramDefs.findIndex((p) => p.id === id); },
+        getParameterIndex(id) {
+            const idx = paramDefs.findIndex((p) => p.id === id);
+            if (idx >= 0) return idx;
+            // Mirror Cubism 4: unknown CDI ids allocate a non-negative virtual index >= parameterCount.
+            if (!virtualIndexes.has(id)) {
+                virtualIndexes.set(id, paramDefs.length + virtualIndexes.size);
+            }
+            return virtualIndexes.get(id);
+        },
         getParameterValueByIndex(index) { return values[index]; },
         getParameterDefaultValueByIndex(index) { return paramDefs[index]?.defaultValue ?? 0; },
         setParameterValueByIndex(index, val) { values[index] = Number(val); },
@@ -1204,7 +1213,7 @@ def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: 
             input.blur();
             const controlAfterBlur = input.value;
 
-            // High-precision value must stay exact and never round to 0.1235.
+            // High-precision value must stay exact, never round to 0.1235, and fit without horizontal clipping.
             input.focus();
             input.value = '0.123456';
             input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1213,12 +1222,15 @@ def test_live2d_parameter_editor_number_input_preserves_precision_on_blur(page: 
                 controlAfterBlur,
                 preciseAfterBlur: input.value,
                 coreVal: window.__stellarMockCoreValues[paramIndex],
+                scrollWidth: input.scrollWidth,
+                clientWidth: input.clientWidth,
             };
         }"""
     )
     assert result["controlAfterBlur"] == "0.25"
     assert result["preciseAfterBlur"] == "0.123456"
     assert result["coreVal"] == pytest.approx(0.123456)
+    assert result["scrollWidth"] <= result["clientWidth"], result
 
     # Verify real fixture max boundary 0.123456: exact max stays 0.123456, above-max clamps to 0.123456.
     max_boundary = page.evaluate(
@@ -2290,12 +2302,14 @@ def test_live2d_parameter_editor_save_uses_captured_model_info_when_switch_clear
         timeout=5000,
     )
 
-    # Now let A's in-flight save finish: must NOT throw reading null currentModelInfo, must broadcast A!
+    # Now let A's in-flight save finish: must NOT throw reading null currentModelInfo,
+    # must broadcast A, and must NOT overwrite B's persistent danger error on the status bar!
     page.evaluate("() => window.__resolveSavePref()")
     page.wait_for_function(
         "() => window.__capturedBroadcasts.some((m) => m.action === 'reload_model_parameters')",
         timeout=5000,
     )
+    page.wait_for_timeout(80)
 
     result = page.evaluate(
         """() => ({
@@ -2303,7 +2317,7 @@ def test_live2d_parameter_editor_save_uses_captured_model_info_when_switch_clear
             broadcasts: window.__capturedBroadcasts.filter((m) => m.action === 'reload_model_parameters'),
         })"""
     )
-    assert result["tone"] == "ok", result
+    assert result["tone"] == "danger", result
     assert len(result["broadcasts"]) == 1, result
     assert result["broadcasts"][0]["model_name"] == "mao_pro"
     assert result["broadcasts"][0]["model_path"] == "/static/mao_pro/mao_pro.model3.json"
@@ -2584,4 +2598,141 @@ def test_live2d_parameter_editor_mirror_save_warning_uses_localized_en_copy_and_
     )
     assert scroll_check["before"] > 0, scroll_check
     assert abs(scroll_check["after"] - scroll_check["before"]) <= 2, scroll_check
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_aba_load_retries_when_first_attempt_fails(page: Page) -> None:
+    """Selecting B -> C -> B while first B is in-flight must retain retry if first B fails."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    page.evaluate(
+        """() => {
+            const origLoadModel = window.live2dManager.loadModel.bind(window.live2dManager);
+            window.__retryLoads = [];
+            window.__failFirstAttempt = null;
+            window.live2dManager.loadModel = (cfg, opts) => {
+                const url = cfg && cfg.url ? cfg.url : '';
+                const name = url.includes('yui_stellar') ? 'yui_stellar' : 'mao_pro';
+                window.__retryLoads.push(name);
+                if (window.__retryLoads.length === 1) {
+                    return new Promise((_resolve, reject) => {
+                        window.__failFirstAttempt = () => reject(new Error('TRANSIENT_LOAD_ERR'));
+                    });
+                }
+                return origLoadModel(cfg, opts);
+            };
+        }"""
+    )
+
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'yui_stellar';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function("() => window.__retryLoads.length === 1 && typeof window.__failFirstAttempt === 'function'", timeout=5000)
+
+    # Queue C (mao_pro) then switch back to B (yui_stellar), then fail first B attempt -> must retry B and succeed.
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'mao_pro';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            sel.value = 'yui_stellar';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            window.__failFirstAttempt();
+        }"""
+    )
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'ok'", timeout=5000)
+    state = page.evaluate(
+        """() => ({
+            loads: window.__retryLoads.slice(),
+            selected: document.getElementById('model-select').value,
+            hasLoadedClass: document.body.classList.contains('has-loaded-model'),
+        })"""
+    )
+    assert state == {"loads": ["yui_stellar", "yui_stellar"], "selected": "yui_stellar", "hasLoadedClass": True}, state
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_aborts_stalled_prestage_fetch_when_superseded(page: Page) -> None:
+    """Switching from a model stalled on pre-stage config fetch to another model must abort the stale fetch and load the new model."""
+    _mount_editor(page, theme="light", load_first_model=False)
+    page.evaluate(
+        """() => {
+            const origFetch = window.fetch.bind(window);
+            window.__abortedUrls = [];
+            window.__stalledFetchEntered = false;
+            window.fetch = (input, init = {}) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.includes('yui.model3.json')) {
+                    window.__stalledFetchEntered = true;
+                    return new Promise((_resolve, reject) => {
+                        if (init && init.signal) {
+                            init.signal.addEventListener('abort', () => {
+                                window.__abortedUrls.push(url);
+                                reject(new DOMException('Aborted', 'AbortError'));
+                            }, { once: true });
+                        }
+                    });
+                }
+                return origFetch(input, init);
+            };
+        }"""
+    )
+
+    # Start loading yui_stellar (stalls at model3.json fetch), then switch to mao_pro.
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'yui_stellar';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function("() => window.__stalledFetchEntered === true", timeout=5000)
+
+    page.evaluate(
+        """() => {
+            const sel = document.getElementById('model-select');
+            sel.value = 'mao_pro';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_function("() => document.getElementById('status').dataset.tone === 'ok'", timeout=5000)
+    state = page.evaluate(
+        """() => ({
+            abortedCount: window.__abortedUrls.length,
+            selected: document.getElementById('model-select').value,
+            hasLoadedClass: document.body.classList.contains('has-loaded-model'),
+        })"""
+    )
+    assert state == {"abortedCount": 1, "selected": "mao_pro", "hasLoadedClass": True}, state
+
+
+@pytest.mark.frontend
+def test_live2d_parameter_editor_category_scroll_respects_reduced_motion(page: Page) -> None:
+    """Category chip scrollIntoView must use instant behavior under prefers-reduced-motion: reduce and smooth otherwise."""
+    _mount_editor(page, theme="light", load_first_model=True)
+    page.evaluate(
+        """() => {
+            window.__scrollCalls = [];
+            const origScrollIntoView = Element.prototype.scrollIntoView;
+            Element.prototype.scrollIntoView = function(opts) {
+                if (this.classList && this.classList.contains('l2d-category-chip')) {
+                    window.__scrollCalls.push(opts && opts.behavior);
+                }
+                return origScrollIntoView.call(this, opts);
+            };
+        }"""
+    )
+
+    page.emulate_media(reduced_motion="reduce")
+    page.locator("#parameter-category-tabs .l2d-category-chip").nth(1).click()
+    reduced_behavior = page.evaluate("() => window.__scrollCalls.at(-1)")
+    assert reduced_behavior == "auto", reduced_behavior
+
+    page.emulate_media(reduced_motion="no-preference")
+    page.locator("#parameter-category-tabs .l2d-category-chip").nth(0).click()
+    normal_behavior = page.evaluate("() => window.__scrollCalls.at(-1)")
+    assert normal_behavior == "smooth", normal_behavior
 
