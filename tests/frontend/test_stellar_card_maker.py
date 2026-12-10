@@ -452,7 +452,10 @@ def test_card_maker_forbids_panel_backdrop_filter_black_scrims_and_keeps_header_
         body = match.group(2)
         if re.search(r"backdrop-filter\s*:\s*none\b", body):
             continue
-        assert "::backdrop" in selector, f"card_maker.css applies backdrop-filter to non-scrim selector: {selector}"
+        selectors = [part.strip() for part in selector.split(",") if part.strip()]
+        assert selectors and all("::backdrop" in part for part in selectors), (
+            f"card_maker.css applies backdrop-filter to non-scrim selector: {selector}"
+        )
         assert "blur(6px)" in body, f"card_maker.css scrim blur should be light 6px: {selector}"
 
     _mount_card_maker(page, theme="light", viewport={"width": 1280, "height": 820})
@@ -473,3 +476,27 @@ def test_card_maker_forbids_panel_backdrop_filter_black_scrims_and_keeps_header_
     assert runtime["h"] >= 58, runtime
     assert runtime["panelBlur"] == "none", runtime
     assert runtime["layersBlur"] == "none", runtime
+
+
+@pytest.mark.frontend
+def test_card_maker_narrow_sticker_controls_do_not_overlap_grid(page: Page) -> None:
+    """Selecting a sticker on narrow viewports must scroll the panel instead of overlapping controls."""
+    _mount_card_maker(page, theme="light", viewport={"width": 390, "height": 720})
+    overlap = page.evaluate(
+        """() => {
+            const controls = document.getElementById('sticker-controls');
+            controls.style.display = '';
+            const gridRect = document.getElementById('sticker-grid').getBoundingClientRect();
+            const controlsRect = controls.getBoundingClientRect();
+            const panelBody = document.querySelector('.studio-panel-body');
+            return {
+                gridHeight: Math.round(gridRect.height),
+                gridBottom: Math.round(gridRect.bottom),
+                controlsTop: Math.round(controlsRect.top),
+                panelScrollable: panelBody.scrollHeight > panelBody.clientHeight,
+            };
+        }"""
+    )
+    assert overlap["gridHeight"] >= 152, overlap
+    assert overlap["gridBottom"] <= overlap["controlsTop"] + 1, overlap
+    assert overlap["panelScrollable"] is True, overlap

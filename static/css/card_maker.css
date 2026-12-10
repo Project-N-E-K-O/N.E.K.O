@@ -472,7 +472,7 @@ html.card-maker-embed #model-viewport #pngtuber-container {
 
 #decor-tab.studio-section {
   flex: 1 1 auto;
-  min-height: 196px;
+  min-height: auto;
 }
 
 #model-tab.studio-section {
@@ -481,7 +481,7 @@ html.card-maker-embed #model-viewport #pngtuber-container {
 
 .cm-stickers-section {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: auto;
 }
 
 /* ---------- 控制分区 ---------- */

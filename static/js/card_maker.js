@@ -1845,10 +1845,11 @@
      */
     async function renderFinalPortrait(options = {}) {
         const outputScale = Number.isFinite(options.outputScale) ? options.outputScale : CARD_OUTPUT_SCALE;
+        const renderComposition = options.composition ? { ...options.composition } : { ...composition };
         const previousSourceScale = activeModelSourceScale;
         const exportSourceScale = Math.max(
             outputScale,
-            getExportSourceScaleForZoom(options.composition || composition)
+            getExportSourceScaleForZoom(renderComposition)
         );
 
         if (activeModelSourceScale !== exportSourceScale) {
@@ -1898,7 +1899,7 @@
                 await drawStickerList(ctx, belowStickers, outW, outH);
             }
 
-            drawModelWithComposition(ctx, srcCanvas, outW, outH, options.composition);
+            drawModelWithComposition(ctx, srcCanvas, outW, outH, renderComposition);
 
             if (aboveStickers.length > 0) {
                 await drawStickerList(ctx, aboveStickers, outW, outH);
