@@ -48,6 +48,8 @@ const PAGE_CSS = [
   'static/css/visit-cat-scene.css',
   'static/css/social-embed.css',
   'static/css/emote_maker.css',
+  'static/css/model_manager.css',
+  'static/css/model-profiler.css',
   'static/css/live2d_parameter_editor.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
