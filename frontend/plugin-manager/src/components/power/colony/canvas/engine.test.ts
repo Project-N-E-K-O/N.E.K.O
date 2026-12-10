@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { arrange, newMemory } from './arrange'
 import type { Group, Memory } from './arrange'
 import { ColonyEngine } from './engine'
+import { catTransform } from './paint'
 import type { CatFacts, EngineHost, Scene } from './engine'
 
 /** The frame loop on its own: a host made of plain elements, frames run by hand. */
@@ -40,18 +41,17 @@ function colony(groups: Group[] = ONE, size = { W: 1000, H: 600 }) {
     return [b.id, el] as const
   }))
   const facts = new Map<string, CatFacts>(bodies.map(b => [b.id, { kind: b.leader ? 'lead' : 'member', mood: b.mood, still: false, partable: true, related: [] }]))
-  let engine: ColonyEngine
-  const scene = (): Scene => ({ layout: arrange({ groups, W: size.W, H: size.H, ask: null }, memory), facts, bubble: null, tags: new Map() })
-  const told = { released: 0 }
+  const scene = (shown = groups): Scene => ({ layout: arrange({ groups: shown, W: size.W, H: size.H, ask: null }, memory), facts, bubble: null, tags: new Map() })
+  const told = { released: 0, moved: 0 }
   const host: EngineHost = {
     world, memory, released: () => { told.released += 1 },
     catEl: id => els.get(id) ?? null, padEl: () => null, tagEl: () => null, hangers: () => [], bubbleEl: () => null, tipEl: () => null,
-    linesEl: () => null, gateEl: () => null, held() {}, gateOver() {}, parted() {}, moved() {}, gone() {},
+    linesEl: () => null, gateEl: () => null, held() {}, gateOver() {}, parted() {}, moved: () => { told.moved += 1 }, gone() {},
     relayout: () => engine.setScene(scene()),
   }
-  engine = new ColonyEngine(host)
+  const engine = new ColonyEngine(host)
   engine.setScene(scene())
-  return { engine, world, memory, host, size, told }
+  return { engine, world, memory, host, size, told, els, scene }
 }
 
 /** Run the frames asked for, `ms` apart, as many as `count`. */
@@ -141,6 +141,50 @@ describe('the frame loop', () => {
     // Nothing put anywhere by the user: the layout stays worked out, and the one let go walks back.
     expect(engine.debug().manual).toBe(false)
     expect(engine.debug().cats.find(c => c.id === 'a')!.hold).toBe(false)
+  })
+
+  it('gathers nothing let go a moment before what happened is replayed, and keeps no place from the replay', () => {
+    const { engine, host, told } = colony(TWO)
+    run(2)
+    const a = engine.debug().cats.find(c => c.id === 'a')!
+    engine.catDown('a', Object.assign(new Event('pointerdown'), { clientX: a.x, clientY: a.y, pointerId: 1, button: 0 }) as PointerEvent)
+    pointer('pointermove', a.x + 10, a.y)
+    pointer('pointermove', a.x + 250, a.y)
+    pointer('pointerup', a.x + 250, a.y)
+    expect(engine.debug().pending).toEqual(['p'])
+    // The replay begins (the page freezes the colony, then lays out what is replayed) before the group gathered.
+    engine.setFrozen(true)
+    host.relayout()
+    run(1, 1200)
+    run(3)
+    expect(engine.debug().pending).toEqual([])
+    expect(told.moved).toBe(0)
+    expect(engine.debug().manual).toBe(false)
+    expect(engine.debug().cats.find(c => c.id === 'a')!.hold).toBe(false)
+  })
+
+  it('puts one that came back while still walking off where it belongs, walking back from where it got to', () => {
+    const { engine, host, els, scene } = colony()
+    engine.pauseLife(true)
+    run(2)
+    const el = els.get('b')!
+    const at = () => el.style.transform.match(/translate\(([-\d.]+)px, ([-\d.]+)px\)/)!.slice(1).map(Number)
+    // Gone from the scene (the page keeps its element while it walks off), and back before it is out.
+    engine.setScene(scene([{ ...ONE[0]!, bodies: ONE[0]!.bodies.filter(b => b.id !== 'b') }]))
+    run(20)
+    const [x0, y0] = at()
+    host.relayout()
+    run(1)
+    const [x1, y1] = at()
+    expect(Math.hypot(x1! - x0!, y1! - y0!)).toBeLessThan(20)
+    run(30)
+    const [x2, y2] = at()
+    run(400)
+    const b = engine.debug().cats.find(c => c.id === 'b')!
+    expect(el.style.transform).toBe(catTransform(b.x, b.y, b.size))
+    // On its way back meanwhile, not still walking off.
+    const [xf, yf] = at()
+    expect(Math.hypot(x2! - xf!, y2! - yf!)).toBeLessThan(Math.hypot(x0! - xf!, y0! - yf!))
   })
 
   it('lets a group be dropped anywhere in the canvas as drawn now, though drawn smaller since the window got narrower', () => {

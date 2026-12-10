@@ -104,6 +104,47 @@ test('a familiar dropped at the gate asks to put its project away and walks back
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+test('the gate stands in the part of the canvas in view, where the canvas runs on below the window too', async ({ page }) => {
+  // Lower than the canvas: its foot is out of view until the page is scrolled.
+  await page.setViewportSize({ width: 1000, height: 460 })
+  await setup(page, both)
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await colonyReady(page)
+  await quietColony(page)
+  const where = () => page.locator('[data-testid="colony-field"]').evaluate((field) => {
+    let shownTo = window.innerHeight
+    for (let up = field.parentElement; up; up = up.parentElement) {
+      if (getComputedStyle(up).overflowY !== 'visible') shownTo = Math.min(shownTo, up.getBoundingClientRect().bottom)
+    }
+    const box = field.getBoundingClientRect()
+    const gate = field.querySelector('[data-colony-gate]')!.getBoundingClientRect()
+    return { top: box.top, bottom: box.bottom, shownTo, gateTop: gate.top, gateBottom: gate.bottom }
+  })
+  expect((await where()).bottom).toBeGreaterThan((await where()).shownTo + 120)
+  const gate = page.getByTestId('colony-gate')
+  // One of the upper group, in view (the gate, laid at the canvas's foot, would not be).
+  const top = (await colonyDebug(page)).cats.filter((cat) => /^w\d$/.test(cat.id)).sort((p, q) => p.y - q.y)[0]!
+  await pickUp(page, top.id, 30, -10, 4)
+  await expect(gate).toHaveClass(/(^|\s)on(\s|$)/)
+  let now = await where()
+  expect(now.gateBottom).toBeLessThanOrEqual(now.shownTo)
+  expect(now.gateBottom).toBeGreaterThan(now.shownTo - 40)
+  expect(now.gateTop).toBeGreaterThanOrEqual(now.top)
+  // The page scrolled by the wheel while one is held: the gate keeps to the foot of what is in view.
+  await page.mouse.wheel(0, 80)
+  await expect.poll(async () => (await where()).top).toBeLessThan(now.top - 40)
+  now = await where()
+  expect(now.gateBottom).toBeLessThanOrEqual(now.shownTo)
+  expect(now.gateBottom).toBeGreaterThan(now.shownTo - 40)
+  // Reached in the same gesture: dropped there, it asks to put its project away.
+  const box = (await gate.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+  await expect(gate).toHaveClass(/is-over/)
+  await page.mouse.up()
+  await expect(page.getByTestId('colony-part-confirm')).toBeVisible()
+  await page.keyboard.press('Escape')
+})
+
 test('one light familiar dragged away tears from its pad, waits, and walks back; the group hardly moves', async ({ page }) => {
   await setup(page, both)
   await page.goto(`${PREVIEW_ORIGIN}/ui/`)
@@ -167,7 +208,7 @@ test('the leader dragged away takes the whole group with it, and where it stands
 
 test('where a group was moved is kept by the host under keys of its own, and tidying forgets it', async ({ page }) => {
   const puts: Array<{ at: number; body: { positions: Record<string, { x: number; y: number } | null>; merge?: boolean } }> = []
-  let saved: Record<string, { x: number; y: number }> = {}
+  const saved: Record<string, { x: number; y: number }> = {}
   await setup(page, both, async (route) => {
     const request = route.request()
     if (request.method() === 'PUT') {

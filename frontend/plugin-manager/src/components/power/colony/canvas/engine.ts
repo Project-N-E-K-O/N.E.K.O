@@ -222,6 +222,9 @@ export class ColonyEngine {
       const facts = scene.facts.get(c.id) ?? { kind: 'member', mood: 'idle', still: false, partable: false, related: [] }
       let rec = this.cats.get(c.id)
       if (!rec) {
+        // Back while still walking off (the same element): that walk ends here, or both would place it.
+        const back = [...this.ghosts].find(g => g.id === c.id)
+        if (back) this.ghosts.delete(back)
         const el = this.host.catEl(c.id)
         rec = {
           id: c.id, group: c.group, el, wander: el?.querySelector<HTMLElement>('[data-wander]') ?? null, face: el?.querySelector<HTMLElement>('[data-face]') ?? null,
@@ -230,8 +233,11 @@ export class ColonyEngine {
           rnd: seeded(`${c.id}:life`), walkDir: 1, faceDir: 1, room: 0, tf: '', z: 0, walking: false, lifted: false,
         }
         this.cats.set(c.id, rec)
-        // New ones walk in from the nearest edge, joining the pad once near.
-        if (this.firstDone && walkMs && !this.frozen) {
+        // One back walks back from where it got to; new ones walk in from the nearest edge, joining the pad once near.
+        if (back?.pos && walkMs) {
+          rec.away = tw(back.pos.x - c.x, back.pos.y - c.y, 0, 0, walkMs, now)
+          rec.attached = false
+        } else if (this.firstDone && walkMs && !this.frozen) {
           const e = this.edgePoint(c, L.W, L.H)
           rec.away = tw(e.x - c.x, e.y - c.y, 0, 0, walkMs, now)
           rec.attached = false
@@ -303,6 +309,8 @@ export class ColonyEngine {
     this.frozen = frozen
     if (frozen) {
       this.cancelDrag?.()
+      // One let go a moment ago does not gather on what is replayed (nor is a place kept from there): it walks back.
+      this.callOffGathering()
       const now = performance.now()
       for (const rec of this.cats.values()) {
         if (!rec.wan) continue
@@ -315,14 +323,18 @@ export class ColonyEngine {
 
   /** The user tidied up: nothing let go a moment ago gathers any more; those waiting walk to their new places. */
   forgetMoves() {
-    this.regroupAt.clear()
+    this.callOffGathering()
     this.settled = {}
+    this.kick()
+  }
+  /** Nothing let go a moment ago gathers any more: those waiting walk to their places. */
+  private callOffGathering() {
+    this.regroupAt.clear()
     for (const r of this.cats.values()) {
       if (!r.hold) continue
       r.hold = false
       if (r.body) r.body.armed = true
     }
-    this.kick()
   }
 
   /** Hold strolls and hops back, for measuring a drag alone (the page does not use it). */

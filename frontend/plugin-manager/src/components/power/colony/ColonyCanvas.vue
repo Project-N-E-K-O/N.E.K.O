@@ -86,7 +86,10 @@
     <!-- Back to the worked-out layout; only once the user moved a group. -->
     <el-button v-if="arranged" class="cc-tidy" size="small" data-testid="colony-tidy" @click="tidy">{{ t('power.colony.tidy') }}</el-button>
     <!-- Dropped here, a familiar puts its project away (once the user says so). -->
-    <div class="cc-gate" :class="{ on: gateShown, 'is-over': gateOver }" data-colony-gate data-testid="colony-gate" aria-hidden="true">{{ t('power.colony.gate') }}</div>
+    <div
+      class="cc-gate" :class="{ on: gateShown, 'is-over': gateOver }" :style="gateLift ? { '--cc-gate-lift': `${gateLift}px` } : undefined"
+      data-colony-gate data-testid="colony-gate" aria-hidden="true"
+    >{{ t('power.colony.gate') }}</div>
   </div>
 </template>
 
@@ -449,6 +452,34 @@ const heldId = ref<string | null>(null)
 const lean = ref(0)
 const gateOver = ref(false)
 const gateShown = computed(() => !!heldId.value && !!scene?.facts.get(heldId.value)?.partable)
+// The gate stands at the foot of the part of the canvas in view: the canvas may run on below the window's edge,
+// and a familiar carried by a finger cannot scroll there (the page's scrolling, by the wheel, moves it along).
+const gateLift = ref(0)
+function placeGate() {
+  const el = world.value
+  const gate = el?.querySelector<HTMLElement>('[data-colony-gate]')
+  if (!el || !gate) return
+  const box = el.getBoundingClientRect()
+  let shownTo = window.innerHeight
+  for (let up = el.parentElement; up; up = up.parentElement) {
+    if (getComputedStyle(up).overflowY !== 'visible') shownTo = Math.min(shownTo, up.getBoundingClientRect().bottom)
+  }
+  const edge = parseFloat(getComputedStyle(el).getPropertyValue('--nk-s-3')) || 12
+  gateLift.value = Math.round(clamp(box.bottom - shownTo, 0, Math.max(0, box.height - gate.offsetHeight - 2 * edge)))
+}
+function followGate(on: boolean) {
+  if (on) {
+    window.addEventListener('scroll', placeGate, true)
+    window.addEventListener('resize', placeGate)
+  } else {
+    window.removeEventListener('scroll', placeGate, true)
+    window.removeEventListener('resize', placeGate)
+  }
+}
+watch(gateShown, (on) => {
+  followGate(on)
+  if (on) placeGate()
+})
 const host: EngineHost = {
   get world() { return world.value! },
   memory,
@@ -669,6 +700,7 @@ onBeforeUnmount(() => {
   sizeWatch?.disconnect()
   window.removeEventListener('resize', onResize)
   window.removeEventListener('online', onOnline)
+  followGate(false)
   if (retry) clearInterval(retry)
   engine?.destroy()
   engine = null
@@ -818,7 +850,7 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 
 .cc-tidy { position: absolute; top: var(--nk-s-3); right: var(--nk-s-3); z-index: 4; }
 .cc-gate {
-  position: absolute; right: var(--nk-s-3); bottom: var(--nk-s-3); z-index: 4; max-width: min(320px, 60%); padding: var(--nk-s-2) var(--nk-s-3);
+  position: absolute; right: var(--nk-s-3); bottom: calc(var(--nk-s-3) + var(--cc-gate-lift, 0px)); z-index: 4; max-width: min(320px, 60%); padding: var(--nk-s-2) var(--nk-s-3);
   border: 1.5px dashed var(--nk-danger); border-radius: var(--nk-r-ctl); background: var(--nk-surface-solid); color: var(--nk-danger);
   font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); opacity: 0; pointer-events: none;
   transition: opacity var(--nk-t-fast) var(--nk-ease), background var(--nk-t-fast) var(--nk-ease);
