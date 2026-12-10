@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "無法刪除目前正在使用的模型",
         "deleteSkippedBound": "跳過 {{count}} 個正在使用的模型",
         "modelInUse": "使用中",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "測試說話",
         "pngtuberStatePreview": "狀態預覽",
         "pngtuberImportProjectFile": "導入工程檔案",
@@ -4221,6 +4222,10 @@
         "activeRecordingBody": "請按平時的音量和語速朗讀下面的完整句子",
         "recordingHints": "錄音提示",
         "progressLabel": "聲紋錄入進度",
+        "step1Aria": "第 1 段",
+        "step2Aria": "第 2 段",
+        "step3Aria": "第 3 段",
+        "step4Aria": "第 4 段",
         "hintSameMicrophone": "持續使用同一支麥克風",
         "hintNormalVolume": "使用正常音量",
         "hintDifferentSentence": "每段說一句不同的完整話",
@@ -4921,7 +4926,13 @@
         "partSettings": "範本設定",
         "transparentBackground": "透明背景",
         "exportSuccess": "表情包已成功匯出。",
-        "reset": "重設"
+        "reset": "重設",
+        "canvasToolsAria": "畫布工具",
+        "previewCanvasAria": "表情包預覽",
+        "animatedPreviewCanvasAria": "動畫表情包預覽",
+        "zoomOut": "縮小",
+        "zoomIn": "放大",
+        "newGroupHelpAria": "按目前設定建立群組是什麼意思"
     },
     "subtitle": {
         "title": "實時字幕",
@@ -7527,7 +7538,10 @@
             "voicePlaceholder": "除錯：輸入最終轉寫後按 Enter",
             "send": "送出",
             "voiceStatusHidden": "除錯 STT：隱藏",
-            "voiceVolumeHint": "點擊可靜音或恢復。無法調整正在播放的語音音量。"
+            "voiceVolumeHint": "點擊可靜音或恢復。無法調整正在播放的語音音量。",
+            "moodRow": "心情",
+            "difficultyRow": "難度",
+            "controlRow": "控制"
         },
         "voiceChat": {
             "label": "語音對話",

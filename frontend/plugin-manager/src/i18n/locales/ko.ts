@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: '안전하지 않은 대상 URL이 차단되었습니다'
     },
     hostedUi: {
-      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.'
-    }
+      pluginNotRunning: '플러그인이 실행 중이 아닙니다. 먼저 플러그인을 시작한 뒤 이 작업을 실행하세요.',
+      renderFailed: '플러그인 UI 렌더링에 실패했습니다',
+      rerender: '다시 렌더링',
+      copyError: '오류 복사',
+      openLogs: '로그 보기'
+    },
+    argsJson: '인수 (JSON)',
+    invalidJsonArgs: '인수는 올바른 JSON 형식이어야 합니다',
+    loadFailed: '플러그인을 불러오지 못했습니다'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: '메모리 비율',
     pendingRequests: '대기 중인 요청',
     totalExecutions: '총 실행 횟수',
-    noData: '데이터 없음'
+    noData: '데이터 없음',
+    memoryMb: '메모리 사용량 (MB)',
+    updatedAt: '업데이트 시각'
   },
   logs: {
     title: '로그',

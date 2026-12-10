@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "Não é possível excluir o modelo em uso",
         "deleteSkippedBound": "{{count}} modelo(s) em uso ignorado(s)",
         "modelInUse": "Em uso",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "Testar fala",
         "pngtuberStatePreview": "Prévia de estado",
         "pngtuberImportProjectFile": "Importar arquivo de projeto",
@@ -4221,6 +4222,10 @@
         "activeRecordingBody": "Leia a frase abaixo por completo, com seu volume e ritmo normais",
         "recordingHints": "Dicas de gravação",
         "progressLabel": "Progresso do cadastro de voz",
+        "step1Aria": "Trecho 1",
+        "step2Aria": "Trecho 2",
+        "step3Aria": "Trecho 3",
+        "step4Aria": "Trecho 4",
         "hintSameMicrophone": "Continue usando o mesmo microfone",
         "hintNormalVolume": "Fale no seu volume normal",
         "hintDifferentSentence": "Diga uma frase completa diferente em cada trecho",
@@ -4921,7 +4926,13 @@
         "partSettings": "Configurações do modelo",
         "transparentBackground": "Fundo transparente",
         "exportSuccess": "Figurinha exportada com sucesso.",
-        "reset": "Redefinir"
+        "reset": "Redefinir",
+        "canvasToolsAria": "Ferramentas da tela",
+        "previewCanvasAria": "Prévia da figurinha",
+        "animatedPreviewCanvasAria": "Prévia da figurinha animada",
+        "zoomOut": "Diminuir zoom",
+        "zoomIn": "Aumentar zoom",
+        "newGroupHelpAria": "O que significa criar um grupo com a configuração atual?"
     },
     "subtitle": {
         "title": "Legendas em tempo real",
@@ -7527,7 +7538,10 @@
             "voicePlaceholder": "Depuração: digite a transcrição final e pressione Enter",
             "send": "Enviar",
             "voiceStatusHidden": "STT de depuração: oculto",
-            "voiceVolumeHint": "Clique para silenciar ou restaurar. Não é possível ajustar o volume de uma fala que já está sendo reproduzida."
+            "voiceVolumeHint": "Clique para silenciar ou restaurar. Não é possível ajustar o volume de uma fala que já está sendo reproduzida.",
+            "moodRow": "Humor",
+            "difficultyRow": "Dificuldade",
+            "controlRow": "Controles"
         },
         "voiceChat": {
             "label": "Conversa por voz",
