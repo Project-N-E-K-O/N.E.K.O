@@ -39,6 +39,9 @@ const PAGE_CSS = [
   'static/css/cookies_guide.css',
   'static/css/feedback_devices.css',
   'static/css/storage-location.css',
+  'static/css/music_ui.css',
+  'static/css/jukebox_window.css',
+  'static/css/jukebox_manager.css',
   'static/css/live2d_parameter_editor.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
