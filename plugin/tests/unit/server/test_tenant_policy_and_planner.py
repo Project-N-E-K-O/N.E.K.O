@@ -905,7 +905,21 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     finally:
         host_failed_profile.transport.close()
 
-    # 3. No active profile continues to succeed normally and resolves to SharedPluginHost!
+    # 3. Missing active profile file also fails closed in strict mode (never silently treats base config as complete).
+    isolated_profile.unlink()
+    with pytest.raises(FileNotFoundError):
+        resolve_effective_plugin_config_sync("prof_strict", prof_toml)
+    host_missing_profile = lc_mod.create_plugin_host(
+        plugin_id="prof_strict",
+        entry_point="plugins.prof_strict:Demo",
+        config_path=prof_toml,
+    )
+    try:
+        assert isinstance(host_missing_profile, PluginProcessHost)
+    finally:
+        host_missing_profile.transport.close()
+
+    # 4. No active profile continues to succeed normally and resolves to SharedPluginHost!
     plain_toml = _make_plugin(tmp_path, "no_profile_ok")
     host_ok = lc_mod.create_plugin_host(
         plugin_id="no_profile_ok",

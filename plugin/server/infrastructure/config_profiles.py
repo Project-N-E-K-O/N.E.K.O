@@ -439,6 +439,10 @@ def apply_user_config_profiles(
             raw_path,
             profile_path,
         )
+        if strict_profile_read:
+            raise FileNotFoundError(
+                f"Active user profile '{raw_path}' (resolved: {profile_path}) does not exist"
+            )
         return base_config
 
     if tomllib is None:

@@ -389,8 +389,18 @@ class RuntimeSchedulerService:
                 live_members = live_pool.member_plugin_ids() if live_pool is not None else []
                 pending_drain_ids = set(self._pending_pool_drains.get(norm_pool_id, ()))
                 already_deleted = False
+                delete_task = asyncio.create_task(self.policy_store.adelete_pool(norm_pool_id))
+                delete_cancelled = False
+                while not delete_task.done():
+                    try:
+                        await asyncio.shield(delete_task)
+                    except asyncio.CancelledError:
+                        delete_cancelled = True
+                        continue
+                    except Exception:
+                        break
                 try:
-                    affected = await self.policy_store.adelete_pool(norm_pool_id)
+                    affected = delete_task.result()
                     policy_deleted = True
                 except KeyError as exc:
                     if (live_pool is not None and live_members) or pending_drain_ids:
@@ -399,6 +409,8 @@ class RuntimeSchedulerService:
                         affected = []
                         already_deleted = True
                         policy_deleted = True
+                    elif delete_cancelled:
+                        raise asyncio.CancelledError() from exc
                     else:
                         raise ServerDomainError(
                             code="POOL_NOT_FOUND",
@@ -407,12 +419,26 @@ class RuntimeSchedulerService:
                             details={"pool_id": norm_pool_id},
                         ) from exc
                 except ValueError as exc:
+                    if delete_cancelled:
+                        raise asyncio.CancelledError() from exc
                     raise ServerDomainError(
                         code="POOL_DELETE_FORBIDDEN",
                         message=str(exc),
                         status_code=400,
                         details={"pool_id": norm_pool_id},
                     ) from exc
+
+                if delete_cancelled:
+                    targets = sorted(
+                        (set(affected) | set(live_members) | pending_drain_ids)
+                        if apply_now
+                        else (set(live_members) | pending_drain_ids)
+                    )
+                    if policy_deleted and targets:
+                        self._pending_pool_drains[norm_pool_id] = (
+                            set(self._pending_pool_drains.get(norm_pool_id, ())) | set(targets)
+                        )
+                    raise asyncio.CancelledError()
 
                 pool_shutdown = False
                 if apply_now:

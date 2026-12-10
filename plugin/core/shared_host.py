@@ -1257,6 +1257,8 @@ class SharedWorkerPool:
         loop = asyncio.get_running_loop()
         self._owner_loop = loop
         transport: HostTransport | None = None
+        creation_cancelled = threading.Event()
+        start_task: asyncio.Task[None] | None = None
         try:
             transport = HostTransport()
             context = multiprocessing
@@ -1304,7 +1306,16 @@ class SharedWorkerPool:
 
             _refresh_child_storage_layout_env(self.logger)
             deadline = time.monotonic() + max(0.05, float(timeout))
-            await asyncio.to_thread(process_creation.start, proc, deadline=deadline)
+            start_task = asyncio.create_task(
+                asyncio.to_thread(
+                    process_creation.start,
+                    proc,
+                    deadline=deadline,
+                    cancel_event=creation_cancelled,
+                ),
+                name=f"shared-pool-start:{self.pool_id}",
+            )
+            await asyncio.shield(start_task)
             # Start process liveness monitoring only AFTER process_creation.start()
             # returns so lock wait time before proc.start() cannot falsely report a crash.
             self._last_worker_heartbeat = time.monotonic()
@@ -1369,6 +1380,23 @@ class SharedWorkerPool:
                 self._worker_gen,
             )
         except BaseException:
+            creation_cancelled.set()
+            if start_task is not None and not start_task.done():
+                # Wait shielded until process_creation.start() either aborts via
+                # cancel_event before launching or finishes proc.start() so cleanup
+                # never drops an in-flight process handle and leaks an unmanaged worker.
+                while not start_task.done():
+                    try:
+                        await asyncio.shield(start_task)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+            elif start_task is not None:
+                try:
+                    start_task.exception()
+                except asyncio.CancelledError:
+                    pass
             self._starting_worker = False
             self._pending_control.pop(WORKER_READY_REQ_ID, None)
             if self._control_transport is None and transport is not None:

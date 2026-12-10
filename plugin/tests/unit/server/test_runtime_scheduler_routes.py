@@ -603,6 +603,39 @@ async def test_concurrent_create_pool_blocked_during_delete_drain_and_allowed_af
     assert created["success"] is True
     assert created["pool"]["pool_id"] == "custom_drain"
 
+    # Cancellation during in-flight adelete_pool() MUST wait for delete to settle,
+    # record pending drains, and keep blocking same-name create_pool until retry finishes!
+    store.set_assignment("plug_cancel", target_mode="shared", pool_id="custom_drain")
+    del_entered = asyncio.Event()
+    del_release = asyncio.Event()
+    real_adelete = store.adelete_pool
+
+    async def _slow_adelete(pid: str) -> list[str]:
+        del_entered.set()
+        await del_release.wait()
+        return await real_adelete(pid)
+
+    store.adelete_pool = _slow_adelete  # type: ignore[method-assign]
+    cancel_task = asyncio.create_task(svc.delete_pool("custom_drain", apply_now=True))
+    await asyncio.wait_for(del_entered.wait(), timeout=2.0)
+    cancel_task.cancel()
+    await asyncio.sleep(0.05)
+    assert not cancel_task.done()  # Shielded until background adelete_pool completes!
+    del_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await cancel_task
+
+    assert "plug_cancel" in svc._pending_pool_drains.get("custom_drain", set())
+    with pytest.raises(ServerDomainError) as exc_info3:
+        await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert exc_info3.value.code == "POOL_DRAIN_PENDING"
+
+    store.adelete_pool = real_adelete  # type: ignore[method-assign]
+    retry_after_cancel = await svc.delete_pool("custom_drain", apply_now=True)
+    assert retry_after_cancel["success"] is True
+    recreated = await svc.create_pool(pool_id="custom_drain", max_plugins=4)
+    assert recreated["success"] is True
+
 
 def test_bus_subscription_separates_host_table_lock_from_downlink_sender_lookup(
     monkeypatch: pytest.MonkeyPatch,

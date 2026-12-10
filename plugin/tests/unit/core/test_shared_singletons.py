@@ -957,7 +957,8 @@ async def test_shared_host_freeze_reports_incomplete_unload_and_monitor_waits_fo
         def Process(self, *args, **kwargs):
             return _FakeProc()
 
-    def _delayed_start(proc, *, deadline=None) -> None:
+    def _delayed_start(proc, *, deadline=None, cancel_event=None) -> None:
+        del cancel_event
         # Delay longer than the 250ms monitor poll interval before marking proc alive.
         time.sleep(0.4)
         proc.started = True
@@ -1101,6 +1102,127 @@ async def test_startup_cancel_before_ready_cross_loop_and_deadline_enforcement(
         owner_loop.call_soon_threadsafe(owner_loop.stop)
         owner_thread.join(timeout=2.0)
         owner_loop.close()
+
+    # 4. Real _ensure_worker_started_locked cancellation during process_creation.start():
+    #    (a) queued creation cancelled via cancel_event before proc.start();
+    #    (b) in-flight proc.start() waited on shielded and then reaped so no worker leaks!
+    class _TrackedProc:
+        def __init__(self, *, enter_ev: threading.Event, release_ev: threading.Event | None = None) -> None:
+            self._enter_ev = enter_ev
+            self._release_ev = release_ev
+            self.started = False
+            self.terminated = False
+            self.pid: int | None = None
+            self.exitcode: int | None = None
+
+        def start(self) -> None:
+            self._enter_ev.set()
+            if self._release_ev is not None:
+                self._release_ev.wait(timeout=5.0)
+            self.started = True
+            self.pid = 77777
+
+        def is_alive(self) -> bool:
+            return self.started and not self.terminated
+
+        def join(self, timeout=None) -> None:
+            pass
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.exitcode = -15
+
+        def kill(self) -> None:
+            self.terminated = True
+            self.exitcode = -9
+
+    class _MinTransport:
+        downlink_endpoint = "inproc://dl"
+        uplink_endpoint = "inproc://ul"
+        uplink_token = "tok"
+        message_uplink_endpoint = "inproc://msg"
+
+        async def recv(self, timeout_ms: int = 250):
+            await asyncio.sleep(0.05)
+            return None
+
+        def close(self) -> None:
+            pass
+
+    def _make_ctx(proc_obj: _TrackedProc):
+        class _Ctx:
+            def get_start_method(self) -> str:
+                return "spawn"
+
+            def get_context(self, _m: str):
+                return self
+
+            def Event(self):
+                return threading.Event()
+
+            def Process(self, *args, **kwargs):
+                return proc_obj
+
+        return _Ctx()
+
+    monkeypatch.setattr(sh_mod, "HostTransport", _MinTransport)
+
+    # 4a: Hold real process_creation._creation_lock so worker launch queues, then cancel -> never launches!
+    pool_q = mgr.get_or_create_pool("queued_cancel_pool")
+    q_enter = threading.Event()
+    q_proc = _TrackedProc(enter_ev=q_enter)
+    monkeypatch.setattr(sh_mod, "multiprocessing", _make_ctx(q_proc))
+    lock_held = threading.Event()
+    lock_release = threading.Event()
+
+    def _occupy_creation_lock() -> None:
+        with sh_mod.process_creation._creation_lock:
+            lock_held.set()
+            lock_release.wait(timeout=5.0)
+
+    holder = threading.Thread(target=_occupy_creation_lock, daemon=True)
+    holder.start()
+    assert await asyncio.to_thread(lock_held.wait, 2.0)
+    try:
+        async def _boot_queued() -> None:
+            async with pool_q._get_lock():
+                await pool_q._ensure_worker_started_locked(timeout=5.0)
+
+        t_q = asyncio.create_task(_boot_queued())
+        await asyncio.sleep(0.08)
+        t_q.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_q
+        assert q_proc.started is False
+        assert pool_q._process is None
+    finally:
+        lock_release.set()
+        holder.join(timeout=2.0)
+
+    # 4b: Cancellation arrives AFTER proc.start() begins -> waits shielded for proc.start() and reaps proc!
+    pool_inf = mgr.get_or_create_pool("inflight_cancel_pool")
+    inf_enter = threading.Event()
+    inf_release = threading.Event()
+    inf_proc = _TrackedProc(enter_ev=inf_enter, release_ev=inf_release)
+    monkeypatch.setattr(sh_mod, "multiprocessing", _make_ctx(inf_proc))
+
+    async def _boot_inflight() -> None:
+        async with pool_inf._get_lock():
+            await pool_inf._ensure_worker_started_locked(timeout=5.0)
+
+    t_inf = asyncio.create_task(_boot_inflight())
+    assert await asyncio.to_thread(inf_enter.wait, 2.0)
+    t_inf.cancel()
+    await asyncio.sleep(0.05)
+    # Still waiting shielded for proc.start() to complete before cleanup can drop handle!
+    assert not t_inf.done()
+    inf_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await t_inf
+    assert inf_proc.started is True
+    assert inf_proc.terminated is True
+    assert inf_proc.is_alive() is False
+    assert pool_inf._process is None
 
 
 @pytest.mark.asyncio
