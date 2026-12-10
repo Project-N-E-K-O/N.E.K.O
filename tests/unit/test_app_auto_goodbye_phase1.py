@@ -666,6 +666,26 @@ def test_app_auto_goodbye_phase1_harness():
           assert(blockers.win.nekoAutoGoodbye.getIdleBlockReasons().includes('dragging'), 'active dragging should block idle');
           blockers.setBodyClass('neko-model-dragging', false);
 
+          // A read-only terminal cannot be interacted with: its own idle clock must
+          // not put the character to sleep, and gaining control starts a fresh window.
+          const readonlyTerminal = createHarness('/', {{ barrierResolved: true }});
+          await readonlyTerminal.flush();
+          readonlyTerminal.setSocketOpen(true);
+          let terminalReadonly = true;
+          readonlyTerminal.win.nekoTerminalControl = {{ isReadonly: () => terminalReadonly }};
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.win.nekoAutoGoodbye.getIdleBlockReasons().includes('readonly-terminal'), 'a read-only terminal should block idle');
+          readonlyTerminal.advance(AUTO_GOODBYE_MS * 2);
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.goodbyeEvents.length === 0, 'a read-only terminal should never auto-goodbye');
+          terminalReadonly = false;
+          readonlyTerminal.tickAll();
+          assert(!readonlyTerminal.win.nekoAutoGoodbye.getIdleBlockReasons().includes('readonly-terminal'), 'the controller should not be blocked');
+          assert(readonlyTerminal.goodbyeEvents.length === 0, 'gaining control should not immediately auto-goodbye');
+          readonlyTerminal.advance(AUTO_GOODBYE_MS);
+          readonlyTerminal.tickAll();
+          assert(readonlyTerminal.goodbyeEvents.length === 1, 'the controller should auto-goodbye after a fresh idle window');
+
           // Cross-window activity should refresh the idle timer without blocking forever.
           const crossWindow = createHarness('/', {{ barrierResolved: true }});
           await crossWindow.flush();
