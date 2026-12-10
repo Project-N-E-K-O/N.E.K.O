@@ -488,48 +488,15 @@ test('checks explicit hosted-tsx mode for TS entries', () => {
   })
 })
 
-// The runtime only links simple declaration exports, so the gate rejects every
-// other export form up front (see assertHostedRuntimeModuleContract).
+// Only the three export forms that Sucrase 3.x erases or miscompiles in strict
+// CJS mode remain rejected; standard ESM/TS exports (`export let`, export lists,
+// relative re-exports, enums, generators, abstract classes) are now compiled
+// per-module by Sucrase.
 const unsupportedExportCases = [
-  {
-    name: 're-exports',
-    source: "export { label } from './helper'",
-    pattern: /re-export \(`export … from`\) is not supported/,
-  },
-  {
-    name: 'star re-exports',
-    source: "export * from './helper'",
-    pattern: /re-export \(`export … from`\) is not supported/,
-  },
-  {
-    name: 'export lists',
-    source: 'const label = "x"\nexport { label }',
-    pattern: /`export \{ … \}` lists are not supported/,
-  },
-  {
-    name: 'enums',
-    source: 'export enum Rating { Good = "good" }',
-    pattern: /exported enums are not supported/,
-  },
-  {
-    name: 'generator functions',
-    source: 'export function* range() { yield 1 }',
-    pattern: /exported generator functions are not supported/,
-  },
-  {
-    name: 'abstract classes',
-    source: 'export abstract class Base {}',
-    pattern: /exported abstract classes are not supported/,
-  },
   {
     name: 'namespaces',
     source: 'export namespace Theme { export const color = "#fff" }',
     pattern: /exported namespaces are not supported/,
-  },
-  {
-    name: 'mutable let/var exports',
-    source: 'export let counter = 0',
-    pattern: /mutable exports/,
   },
   {
     name: 'destructured exports',
@@ -561,6 +528,116 @@ for (const { name, source, pattern } of unsupportedExportCases) {
     })
   })
 }
+
+test('allows standard TS/ESM export forms compiled by Sucrase (let, lists, re-exports, enums, generators, abstract classes)', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'supported-modern-exports')
+    writePluginToml(pluginDir, 'main.tsx')
+    writeFixtureFile(
+      join(pluginDir, 'leaf.ts'),
+      `export let counter = 1
+export enum Rating { Good = 'good' }
+export function* range() { yield 1 }
+export abstract class Base { abstract label(): string }
+const localItem = 'listed'
+export { localItem }
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'barrel.ts'),
+      `export { counter, Rating, localItem as aliasedItem } from './leaf'
+export * from './leaf'
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `import { counter, Rating, aliasedItem, range, Base } from './barrel'
+
+class Concrete extends Base {
+  label() {
+    return aliasedItem + Rating.Good + String(counter) + String(range().next().value)
+  }
+}
+
+export default function Panel() {
+  return <Page title={new Concrete().label()} />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('parses TOML headers with whitespace, quoted keys, multiline fake headers, and literal string backslashes', () => {
+  withFixture((root) => {
+    const pluginDir = join(root, 'toml-edge-cases')
+    writeFixtureFile(
+      join(pluginDir, 'plugin.toml'),
+      `[plugin]
+id = 'demo\\' # trailing backslash in single-quoted literal string
+description = """
+[[plugin.ui.panel]]
+entry = "nonexistent_fake_in_description.tsx"
+[plugin.ui]
+enabled = false
+"""
+
+[[ plugin . "ui" . panel ]]
+"id" = "spaced_quoted"
+"entry" = "main.tsx"
+`,
+    )
+    writeFixtureFile(
+      join(pluginDir, 'main.tsx'),
+      `export default function Panel() {
+  return <Page title="Don't worry (ok)" />
+}
+`,
+    )
+
+    const result = runCheck(pluginDir)
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Hosted TSX check passed \(1 file\)/)
+  })
+})
+
+test('allows api. inside URLs, comments, and JSX text while rejecting bare global api usage', () => {
+  withFixture((root) => {
+    const okDir = join(root, 'api-url-and-comment-ok')
+    writePluginToml(okDir, 'main.tsx')
+    writeFixtureFile(
+      join(okDir, 'main.tsx'),
+      `// Example: call props.api.call('x'), never bare api.call('x')
+const endpoint = "https://api.example.com/mcp"
+export default function Panel(props: PluginSurfaceProps) {
+  void props.api
+  return <Page title={endpoint}><code>api.example.com</code></Page>
+}
+`,
+    )
+    const okResult = runCheck(okDir)
+    assert.equal(okResult.status, 0, okResult.stderr)
+
+    const badDir = join(root, 'bare-global-api-bad')
+    writePluginToml(badDir, 'main.tsx')
+    writeFixtureFile(
+      join(badDir, 'main.tsx'),
+      `export default function Panel() {
+  void api.refresh
+  return <Page title="bad" />
+}
+`,
+    )
+    const badResult = runCheck(badDir)
+    assert.equal(badResult.status, 1)
+    assert.match(badResult.stderr, /Use props\.api from PluginSurfaceProps instead of the global api object/)
+  })
+})
 
 test('allows the supported hosted export declaration forms', () => {
   withFixture((root) => {

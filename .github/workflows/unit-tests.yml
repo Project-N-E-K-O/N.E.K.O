@@ -467,6 +467,16 @@ jobs:
         working-directory: frontend/plugin-manager
         run: npm run type-check
 
+      - name: Run hosted TSX checker script unit suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: frontend/plugin-manager
+        run: npm run test:hosted-script
+
+      - name: Check built-in hosted TSX plugin surfaces
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: frontend/plugin-manager
+        run: npm run check-hosted-tsx
+
   plugin-manager-e2e:
     name: Plugin manager boot e2e
     if: github.event_name != 'pull_request'
