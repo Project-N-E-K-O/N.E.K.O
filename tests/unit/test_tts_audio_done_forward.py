@@ -466,7 +466,7 @@ async def test_ownerless_signal_is_never_sent(speech_id):
     assert ws.calls == []
 
 
-async def test_audio_done_is_not_mirrored_to_the_monitor_queue():
+async def test_audio_done_is_not_mirrored_to_sync_queue():
     """Audio signals stay on the app socket and are never queued to sync_message_queue."""
     ws = _RecordingWebsocket()
     mgr = _make_mgr(ws)

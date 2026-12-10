@@ -707,7 +707,7 @@ async def test_actual_connector_saves_exact_reply_and_keeps_memory_projection_se
         "chat_original_id": excluded["recordId"],
     }})
     queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": completed})
-    connector = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"monitor": False, "bullet": False}))
+    connector = asyncio.create_task(cross_server.run_sync_connector(queue, "Lan", config={"bullet": False}))
     try:
         await asyncio.wait_for(completed, 10)  # Hang guard only.
     finally:
@@ -850,7 +850,7 @@ async def test_actual_tool_dispatch_syncs_complete_reply_text(
     )
     connector = asyncio.create_task(
         cross_server.run_sync_connector(
-            queue, "Lan", config={"monitor": False, "bullet": False}
+            queue, "Lan", config={"bullet": False}
         )
     )
     try:

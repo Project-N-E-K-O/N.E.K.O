@@ -118,6 +118,8 @@ def test_scrub_sensitive_env_strips_all_exact_internal_secrets_and_patterns() ->
         "VISIT_DEV_LIVEKIT_API_KEY": "lk-key-unprefixed",
         "VISIT_DEV_LIVEKIT_SECRET": "lk-secret-unprefixed",
         "VISIT_DEV_KEYFILE": "/path/to/dev2.pem",
+        "MONITOR_TOKEN": "legacy-monitor-token",
+        "MONITOR_VIEWER_TOKEN": "legacy-monitor-viewer-token",
         "NEKOPOWER_DSH_ENDPOINT_TOKEN": "dsh-token",
         "ANTIGRAVITY_CSRF_TOKEN": "agy-csrf",
         # Pattern-matched internal secrets (including mixed/lowercase Windows forms).

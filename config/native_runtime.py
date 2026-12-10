@@ -121,6 +121,10 @@ INTERNAL_SENSITIVE_ENV_NAMES: frozenset[str] = frozenset(
         "VISIT_DEV_LIVEKIT_API_KEY",
         "VISIT_DEV_LIVEKIT_SECRET",
         "VISIT_DEV_KEYFILE",
+        # Legacy monitor tokens retained so stale entries in old .env files are
+        # still scrubbed before spawning subprocesses.
+        "MONITOR_TOKEN",
+        "MONITOR_VIEWER_TOKEN",
         "NEKOPOWER_DSH_ENDPOINT_TOKEN",
         "ANTIGRAVITY_CSRF_TOKEN",
     }

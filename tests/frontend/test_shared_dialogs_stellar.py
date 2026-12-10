@@ -138,7 +138,7 @@ def test_home_and_chat_opt_in_and_the_rules_exist_once() -> None:
         assert upgraded_tpl.index("/static/common_dialogs.js") < upgraded_tpl.index("/static/css/neko-ui.css")
 
     # Pages that use the shared dialogs without the library keep the legacy look: they must not carry the class.
-    for name in ("model_manager", "viewer", "character_card_manager", "live2d_parameter_editor"):
+    for name in ("model_manager", "character_card_manager", "live2d_parameter_editor"):
         template = (ROOT / "templates" / f"{name}.html").read_text(encoding="utf-8")
         assert "common_dialogs.js" in template
         assert "neko-ui.css" not in template

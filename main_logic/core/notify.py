@@ -762,9 +762,9 @@ class NotifyMixin:
         lease holder IS the current socket, so single-window behaviour is
         bit-identical.
 
-        Note ``sync_message_queue`` is NOT an alternative: it feeds the monitor
-        process (desktop pet / subtitle viewers) over a separate port, and no
-        app window ever connects there.
+        Note ``sync_message_queue`` is NOT an alternative: it feeds
+        ``cross_server`` (memory ingest and turn checks), not app WebSocket
+        connections.
         """
 
         socket = getattr(self, "_voice_input_websocket", None)
@@ -803,7 +803,7 @@ class NotifyMixin:
         """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
 
         The return value answers one question only: did the FRONTEND socket
-        take this status. The monitor-process mirror below is a separate,
+        take this status. The sync-queue mirror below is a separate,
         best-effort plane and must never be able to un-deliver it -- callers
         keep a per-plane retry ledger, so reporting a delivered status as
         failed leaves their episode uncommitted and re-sends it on every
@@ -825,7 +825,7 @@ class NotifyMixin:
                 await self.websocket.send_text(data)
                 delivered = True
 
-                # Synchronize to the synchronization server.
+                # Mirror to sync_message_queue (best-effort).
                 try:
                     check_start()
                 except asyncio.CancelledError:
