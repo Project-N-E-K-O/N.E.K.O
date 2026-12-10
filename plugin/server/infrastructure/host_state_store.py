@@ -591,13 +591,30 @@ class HostStateStore:
             return
         self.refresh_if_changed()
 
-    def refresh_if_changed(self, *, force: bool = False) -> bool:
+    def refresh_if_changed(
+        self,
+        *,
+        force: bool = False,
+        lock_deadline: float | None = None,
+        lock_timeout_error: Callable[[], Exception] | None = None,
+    ) -> bool:
         """Refresh the in-memory snapshot from disk when ``(mtime_ns, st_size, st_ino)`` changed.
 
         Returns ``True`` if the in-memory state was loaded or updated, ``False``
-        if the cached signature matched and disk parsing was skipped.
+        if the cached signature matched and disk parsing was skipped. When
+        ``lock_deadline`` is supplied, lock acquisition raises
+        ``lock_timeout_error()`` (or ``TimeoutError``) if the deadline expires.
         """
-        with self._lock:
+        err_factory: Callable[[], Exception] = (
+            lock_timeout_error
+            if lock_timeout_error is not None
+            else lambda: TimeoutError("timed out waiting for host state store lock")
+        )
+        with self._acquire_rlock(
+            self._lock,
+            deadline=lock_deadline,
+            timeout_error_factory=err_factory,
+        ):
             path, scope = self._resolve_location()
             path_changed = self._loaded_path is not None and self._loaded_path != path
 

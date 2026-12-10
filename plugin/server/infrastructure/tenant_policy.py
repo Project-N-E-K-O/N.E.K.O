@@ -101,6 +101,15 @@ def _resolve_versions() -> tuple[str, str]:
     return neko_version, sdk_version
 
 
+_UNSET_DEADLINE: Any = object()
+
+
+def _resolve_lock_deadline(lock_deadline: Any) -> float | None:
+    if lock_deadline is _UNSET_DEADLINE:
+        return _current_operation_wait_deadline()
+    return lock_deadline
+
+
 def _current_operation_wait_deadline() -> float | None:
     try:
         from plugin.server.application.plugins.operation_lock import _wait_deadline
@@ -234,10 +243,13 @@ class TenantPolicyStore:
     # Control-plane reads & writes via HostStateStore
     # ------------------------------------------------------------------
 
-    def _load_policy_locked(self) -> TenantPolicySnapshot:
+    def _load_policy_locked(self, *, lock_deadline: float | None = None) -> TenantPolicySnapshot:
         host_store = self._resolve_host_store()
         target = host_store.path
-        host_store.refresh_if_changed()
+        host_store.refresh_if_changed(
+            lock_deadline=lock_deadline,
+            lock_timeout_error=_make_policy_busy_error if lock_deadline is not None else None,
+        )
         if host_store.corrupt_locked:
             err = host_store.corrupt_error
             retryable = bool(err.details.get("retryable", False)) if isinstance(err, ServerDomainError) else False
@@ -372,69 +384,82 @@ class TenantPolicyStore:
     # Public API
     # ------------------------------------------------------------------
 
-    def policy_snapshot(self) -> TenantPolicySnapshot:
+    def policy_snapshot(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> TenantPolicySnapshot:
         """Return control-plane policy snapshot without reading fault telemetry from disk."""
-        with self._lock:
-            return self._load_policy_locked()
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            return self._load_policy_locked(lock_deadline=deadline)
 
-    async def apolicy_snapshot(self) -> TenantPolicySnapshot:
-        return await asyncio.to_thread(self.policy_snapshot)
+    async def apolicy_snapshot(
+        self,
+        *,
+        lock_deadline: Any = _UNSET_DEADLINE,
+    ) -> TenantPolicySnapshot:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        return await asyncio.to_thread(self.policy_snapshot, lock_deadline=deadline)
 
-    def snapshot(self) -> TenantPolicySnapshot:
-        with self._lock:
-            snap = self._load_policy_locked()
+    def snapshot(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> TenantPolicySnapshot:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            snap = self._load_policy_locked(lock_deadline=deadline)
         with self._fault_lock:
             snap.fault_events = self._read_fault_events_locked()
         return snap
 
-    async def asnapshot(self) -> TenantPolicySnapshot:
-        return await asyncio.to_thread(self.snapshot)
+    async def asnapshot(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> TenantPolicySnapshot:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        return await asyncio.to_thread(self.snapshot, lock_deadline=deadline)
 
-    def effective_shared_host_enabled(self) -> bool:
+    def effective_shared_host_enabled(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> bool:
         env_override = is_shared_host_env_enabled()
         if env_override is not None:
             return env_override
-        with self._lock:
-            return self._load_policy_locked().shared_host_enabled
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            return self._load_policy_locked(lock_deadline=deadline).shared_host_enabled
 
     def set_shared_host_enabled(
         self,
         enabled: bool,
         *,
-        lock_deadline: float | None = None,
+        lock_deadline: Any = _UNSET_DEADLINE,
     ) -> TenantPolicySnapshot:
-        with self._acquire_policy_lock(lock_deadline):
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
             def _mut(snap: TenantPolicySnapshot) -> TenantPolicySnapshot:
                 snap.shared_host_enabled = bool(enabled)
                 return snap
 
-            snap = self._mutate_policy_locked(_mut, lock_deadline=lock_deadline)
+            snap = self._mutate_policy_locked(_mut, lock_deadline=deadline)
             return copy.deepcopy(snap)
 
     async def aset_shared_host_enabled(
         self,
         enabled: bool,
         *,
-        lock_deadline: float | None = None,
+        lock_deadline: Any = _UNSET_DEADLINE,
     ) -> TenantPolicySnapshot:
-        deadline = _current_operation_wait_deadline() if lock_deadline is None else lock_deadline
+        deadline = _resolve_lock_deadline(lock_deadline)
         return await asyncio.to_thread(
             self.set_shared_host_enabled,
             enabled,
             lock_deadline=deadline,
         )
 
-    def list_pools(self) -> list[PoolPolicy]:
-        with self._lock:
-            snap = self._load_policy_locked()
+    def list_pools(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> list[PoolPolicy]:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            snap = self._load_policy_locked(lock_deadline=deadline)
         return [snap.pools[pid] for pid in sorted(snap.pools)]
 
-    async def alist_pools(self) -> list[PoolPolicy]:
-        return await asyncio.to_thread(self.list_pools)
+    async def alist_pools(self, *, lock_deadline: Any = _UNSET_DEADLINE) -> list[PoolPolicy]:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        return await asyncio.to_thread(self.list_pools, lock_deadline=deadline)
 
-    def get_pool(self, pool_id: str) -> PoolPolicy | None:
-        with self._lock:
-            snap = self._load_policy_locked()
+    def get_pool(self, pool_id: str, *, lock_deadline: Any = _UNSET_DEADLINE) -> PoolPolicy | None:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            snap = self._load_policy_locked(lock_deadline=deadline)
         return snap.pools.get(str(pool_id or "").strip())
 
     def run_with_pool_lock(
@@ -637,13 +662,16 @@ class TenantPolicyStore:
         self,
         plugin_id: str,
         current_version: str | None = None,
+        *,
+        lock_deadline: Any = _UNSET_DEADLINE,
     ) -> WatchdogDemotionRecord | None:
         """Return active watchdog demotion for ``plugin_id``, ignoring mismatched versions read-only."""
         pid = str(plugin_id or "").strip()
         if not pid:
             return None
-        with self._lock:
-            snap = self._load_policy_locked()
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
+            snap = self._load_policy_locked(lock_deadline=deadline)
             rec = snap.watchdog_demotions.get(pid)
             if rec is None:
                 return None
@@ -744,14 +772,16 @@ class TenantPolicyStore:
         *,
         version: str | None = None,
         package_sha256: str | None = None,
+        lock_deadline: Any = _UNSET_DEADLINE,
     ) -> MarketReputationRecord | None:
         """Resolve reputation via registered provider first, then stored snapshot."""
         pid = str(plugin_id or "").strip()
         if not pid:
             return None
-        with self._lock:
+        deadline = _resolve_lock_deadline(lock_deadline)
+        with self._acquire_policy_lock(deadline):
             provider = self._reputation_provider
-            stored = self._load_policy_locked().market_reputations.get(pid)
+            stored = self._load_policy_locked(lock_deadline=deadline).market_reputations.get(pid)
         if provider is not None:
             try:
                 live = provider(pid, version, package_sha256)

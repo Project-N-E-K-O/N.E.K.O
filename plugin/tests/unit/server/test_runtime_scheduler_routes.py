@@ -1615,6 +1615,48 @@ async def test_settings_and_fault_reporting_bounded_wait_and_apply_now_pool_drai
 
             assert store.policy_snapshot().marketplace_fault_reporting_enabled is False
             assert store.policy_snapshot().shared_host_enabled is False
+
+            # 2c. Codex P2: PUT /assignments/{plugin_id} (target_mode="shared") must also honor
+            #     bounded_operation_wait during its pre-mutation eligibility read on BOTH
+            #     TenantPolicyStore._lock and HostStateStore._lock, returning 409 without mutating!
+            plug_dir_a = tmp_path / "assign_busy_plug"
+            plug_dir_a.mkdir()
+            assign_toml = plug_dir_a / "plugin.toml"
+            assign_toml.write_text(
+                '[plugin]\nid = "assign_busy_plug"\nversion = "1.0.0"\nentry = "main:Demo"\n',
+                encoding="utf-8",
+            )
+            (plug_dir_a / "main.py").write_text("class Demo: pass\n", encoding="utf-8")
+            with state.acquire_plugins_write_lock():
+                state.plugins["assign_busy_plug"] = {
+                    "id": "assign_busy_plug",
+                    "name": "assign_busy_plug",
+                    "version": "1.0.0",
+                    "config_path": str(assign_toml),
+                }
+            try:
+                for contended_lock in (store._lock, store.host_state_store._lock):
+                    rel_a, th_a = _hold_lock_in_thread(contended_lock)
+                    try:
+                        resp_busy_assign = await client.put(
+                            "/plugin/runtime/assignments/assign_busy_plug",
+                            json={
+                                "target_mode": "shared",
+                                "pool_id": "builtin_shared",
+                                "lock_assignment": True,
+                                "apply_now": False,
+                            },
+                            headers=_trusted_headers(),
+                        )
+                        assert resp_busy_assign.status_code == 409
+                        assert resp_busy_assign.headers.get("X-Error-Code") == "PLUGIN_OPERATION_BUSY"
+                    finally:
+                        rel_a.set()
+                        th_a.join(timeout=2.0)
+                assert "assign_busy_plug" not in store.policy_snapshot().user_overrides
+            finally:
+                with state.acquire_plugins_write_lock():
+                    state.plugins.pop("assign_busy_plug", None)
     finally:
         with state.acquire_plugin_hosts_write_lock():
             state.plugin_hosts.pop("plug_b1", None)

@@ -931,11 +931,18 @@ class RuntimeSchedulerService:
             "migrated": migrated,
         }
 
-    async def _read_policy_snapshot(self) -> Any:
+    async def _read_policy_snapshot(self, *, unbounded: bool = False) -> Any:
+        if unbounded and isinstance(self.policy_store, TenantPolicyStore):
+            return await self.policy_store.apolicy_snapshot(lock_deadline=None)
         fn = getattr(self.policy_store, "apolicy_snapshot", None)
         if callable(fn):
             return await fn()
         return await self.policy_store.asnapshot()
+
+    def _read_effective_shared_host_enabled(self, *, unbounded: bool = False) -> bool:
+        if unbounded and isinstance(self.policy_store, TenantPolicyStore):
+            return self.policy_store.effective_shared_host_enabled(lock_deadline=None)
+        return self.policy_store.effective_shared_host_enabled()
 
     async def list_fault_events(self, *, plugin_id: str | None = None) -> dict[str, Any]:
         snap = await self._read_policy_snapshot()
@@ -973,7 +980,7 @@ class RuntimeSchedulerService:
                     update_task.exception()
                 raise asyncio.CancelledError()
             snap = update_task.result()
-            effective_enabled = self.policy_store.effective_shared_host_enabled()
+            effective_enabled = self._read_effective_shared_host_enabled(unbounded=True)
             if effective_enabled:
                 self._pending_global_disable_drains.clear()
 
@@ -1151,8 +1158,8 @@ class RuntimeSchedulerService:
                             {"plugin_id": pid, "error": str(exc) or type(exc).__name__}
                         )
 
-            snap_after = await self._read_policy_snapshot()
-            effective_after = self.policy_store.effective_shared_host_enabled()
+            snap_after = await self._read_policy_snapshot(unbounded=True)
+            effective_after = self._read_effective_shared_host_enabled(unbounded=True)
             superseded = bool(apply_now and not effective_enabled and effective_after)
 
             remaining_shared: set[str] = set()
