@@ -370,9 +370,12 @@ def reconcile_wording_retirements(entries, versions):
             originals[key] = row
     if not proofs:
         return
+    stale_originals = set()
     for row in versions:
         key = _key(row)
         meta = row['metadata']
+        if row['text'] in proofs.get(key, {}):
+            stale_originals.add(key)
         if (key in proofs and row['text'] not in proofs[key] and not meta.get('permanentSuppression')
                 and meta.get('voidedAt') is None and not meta.get('archived') and meta.get('archivedAt') is None
                 and meta.get('status') not in ('denied', 'retracted', 'merged', 'superseded')):
@@ -382,7 +385,7 @@ def reconcile_wording_retirements(entries, versions):
         current = entries.get(key)
         alternatives = rewrites.get(key)
         if current and alternatives and (current['text'] in words or current['metadata'].get('permanentSuppression')
-                or not originals[key]['metadata'].get('retiredOriginalId') and any(r['text'] == current['text'] for r in alternatives)):
+                or key in stale_originals and any(r['text'] == current['text'] for r in alternatives)):
             current = next((row for row in alternatives if row['text'] == current['text']), alternatives[-1])
             entries[key] = deepcopy(current)
         for text, marker in words.items():

@@ -3926,3 +3926,33 @@ async def test_retiring_other_wording_cannot_reprice_or_acknowledge_rewrite(owne
         assert target['metadata']['signalVotes'] == [
             {'factId': 'rewrite', 'subject': 'master', 'sourceMessageIds': ['same-turn']}]
         assert any(r['text'] == row['text'] and r['metadata'].get('retiredOriginalId') == 'r' for r in packet['entries'])
+
+
+@pytest.mark.parametrize('local_has_retirement', [False, True])
+async def test_detached_retirement_excludes_stale_feedback_from_rewrite(owner, local_has_retirement):
+    from memory.long_term_sync import merge_reconciled_fact_votes
+    row, common, _ = await _receive_vote_history(owner)
+    def vote(text, score, fact, *, retired=False):
+        native = {**row, 'text': text, 'reinforcement': score, 'user_fact_reinforce_count': 3}
+        if retired:
+            native['permanent_suppression'] = {'at': '2026-04-25T00:00:00+00:00', 'reason': 'weekly review', 'issue': 'hollow'}
+        _native_target_vote(owner, native, fact, 'same-turn', .2 if retired else 1)
+        views = read_views(owner.directory)
+        return views, export_document(views, 2000)
+    _, retired = vote('Prefers tea', 2.8, 'retired', retired=True)
+    old_views, old = vote('Prefers tea', 3, 'retired')
+    rewritten_views, rewritten = vote('Prefers mint tea', 3.8, 'rewrite')
+    base = {'document': common, 'nativeEntries': common['entries']}
+    detached = merge_documents(base, rewritten, retired, 3000)
+    rewritten_views = import_document(detached, rewritten_views, merged=True)
+    held = export_document(rewritten_views, 3500)
+    views, mine, peer = (rewritten_views, held, old) if local_has_retirement else (old_views, old, held)
+    merged = merge_reconciled_fact_votes(mine, views, base, peer, 4000)
+    actual = export_document(import_document(merged, views, merged=True, published=peer), 5000)
+    for doc in (merged, actual):
+        target = next(r for r in doc['entries'] if r['id'] == 'r')
+        assert target['text'] == 'Prefers mint tea'
+        assert target['metadata']['reinforcement'] == 3.8
+        assert target['metadata']['userFactReinforceCount'] == 3
+        assert target['metadata']['signalVotes'] == [{'subject': 'master', 'factId': 'rewrite', 'sourceMessageIds': ['same-turn']}]
+        assert any(r['text'] == 'Prefers tea' and r['metadata'].get('retiredOriginalId') == 'r' for r in doc['entries'])

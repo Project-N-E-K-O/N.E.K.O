@@ -830,6 +830,11 @@ def merge_reconciled_fact_votes(current, views, base, remote, completed_at, *, r
     return merged
 
 
+def _retired_vote_wordings(*packets):
+    return {(r['kind'], r['subject'], r['metadata'].get('retiredOriginalId', r['id']), r['text'])
+            for packet in packets if packet for r in packet['entries'] if r['metadata'].get('permanentSuppression')}
+
+
 def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossing_scores=None):
     """Remove duplicate votes and price independent supports at their merged ordinal."""
     if not base or not base.get('document') or base['document'].get('lineage', 0) != remote.get('lineage', 0):
@@ -855,8 +860,7 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossin
     # Use native sources before the 200-message wire limit so a missing fresh message never loses a vote.
     local_proof = {(row.get('entity'), row.get('id')): row.get('source_message_ids') or []
                    for group in ('archive', 'facts') for row in views.get(group, []) if isinstance(row, dict) and private(row)}
-    retired_words = {(row['kind'], row['subject'], row['metadata'].get('retiredOriginalId', row['id']), row['text'])
-                     for packet in (current, remote) for row in packet['entries'] if row['metadata'].get('permanentSuppression')}
+    retired_words = _retired_vote_wordings(current, remote)
     separate = set()
     if retired_words:
         local_words = {(r['kind'], r['subject'], r['id']): r['text'] for r in current['entries']}
@@ -991,7 +995,7 @@ def reconcile_fact_votes(current, views, base, remote, *, repriced=None, crossin
     return result
 
 
-def acknowledge_fact_votes(views, remote, repriced=None, base_document=None):
+def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, retained_document=None):
     from memory.long_term_merge import merge_signal_votes
     previous = {(r['kind'], r['subject'], r['id']): r['metadata'] for r in (base_document or {}).get('entries', [])}
     completed_votes = _target_vote_receipts(remote, _judged_ids(remote), previous)
@@ -999,8 +1003,9 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None):
               for row in remote['entries'] if row['metadata'].get('signalVotes')}
     reported = {(row['kind'], row['subject'], row['id']): row['metadata']['signalFactIds']
                 for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
+    retired_words = _retired_vote_wordings(remote, retained_document)
     retiring = {(r['kind'], r['subject'], r['id']): r['text'] for r in remote['entries']
-                if r['metadata'].get('permanentSuppression')}
+                if (r['kind'], r['subject'], r['id'], r['text']) in retired_words}
     for target_key, target in _vote_targets(views):
         if target_key in retiring and target.get('text') != retiring[target_key]:
             continue
@@ -1255,6 +1260,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                    if current.get((row['kind'], row['subject'], row['id'])) == row}
     result['sync']['dormantEntries'] = [deepcopy(row) for row in previous_state.get('dormantEntries', [])
                                       if (row['kind'], row['subject'], row['id']) in pending]
+
+    retired_words = _retired_vote_wordings(incoming) if merged else set()
 
     def carry_target_votes(native, previous, meta, subject):
         withdrawn = withdrawn_signal_votes(previous.get('_sync_metadata') or {}, meta)
@@ -1549,7 +1556,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
             result['reflections'].append(native)
         if (merged and kind != 'fact' and previous.get('_local_fact_votes')
                 and (previous.get('text') == native['text'] or not (
-                    is_permanently_suppressed(previous) or is_permanently_suppressed(native)))):
+                    (kind, subject, row['id'], previous.get('text')) in retired_words
+                    or (kind, subject, row['id'], native['text']) in retired_words))):
             carry_target_votes(native, previous, meta, subject)
     # A row left untouched may still rest on facts this document changed: one upgraded
     # to the user's own words, or withdrawn. Its counts follow the facts as they now stand.
