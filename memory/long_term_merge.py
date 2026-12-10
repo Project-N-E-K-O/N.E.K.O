@@ -151,6 +151,8 @@ def merge_signal_votes(local, remote):
 
 
 def _merge_changed_signal_votes(base_local, local, base_remote, remote):
+    from memory.evidence import vote_message_ids
+
     def sources(votes):
         return {(v['subject'], v['factId']): v['sourceMessageIds'] for v in votes} if votes is not _ABSENT else {}
 
@@ -164,9 +166,10 @@ def _merge_changed_signal_votes(base_local, local, base_remote, remote):
             if theirs == before_remote.get(key):
                 kept = ours
             else:
-                removed = (set(before_local.get(key, ())) - set(ours)) | (set(before_remote.get(key, ())) - set(theirs))
+                removed = ((vote_message_ids(before_local.get(key, ())) - vote_message_ids(ours))
+                           | (vote_message_ids(before_remote.get(key, ())) - vote_message_ids(theirs)))
                 # Only explicitly voted sources participate. Both writers keep the same bounded set.
-                kept = sorted((set(ours) | set(theirs)) - removed)[-200:]
+                kept = sorted(mid for mid in set(ours) | set(theirs) if removed.isdisjoint(vote_message_ids([mid])))[-200:]
             vote = {**vote, 'sourceMessageIds': kept}
         merged.append(vote)
     return merged

@@ -103,6 +103,10 @@ async def _auid(name):
     return _extract_uid(data, name)
 
 
+def _vote_binding_key(binding):
+    return [binding[key] for key in ('service_url', 'owner_id', 'character_uid', 'binding_id')]
+
+
 def _binding(uid):
     from services.chat_sync.runtime import _BUILTIN_SERVICE_URL
 
@@ -317,7 +321,8 @@ def _capture(name, force, expected_uid=None, require_consumed=False):
                 raise LongTermEvidenceCapacityExceeded()
             projected_seeds = {}
             document = export_document(views, completed, source_evidence=_snapshot_source_evidence(name, views),
-                                       projected_seeds=projected_seeds, base_document=base['document'] if base else None)
+                                       projected_seeds=projected_seeds, base_document=base['document'] if base else None,
+                                       binding_key=_vote_binding_key(binding))
         except (LongTermMemoryCapacityExceeded, LongTermArchiveSubjectUnavailable) as error:
             if _uid(name) != uid or _binding(uid) != binding:
                 return None if expected_uid is not None else False
@@ -968,7 +973,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             # published document become one document; an upload the server never
             # accepted is part of what this device holds, never of the base.
             base_document = base['document'] if base else None
-            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence,
+            vote_binding = _vote_binding_key(binding)
+            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence, binding_key=vote_binding,
                                       base_document=base_document if base_document and
                                       base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
             repriced = {}
@@ -982,7 +988,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                 _unpublished_after_apply.add(name)
             base_seeds = base.get('synthesisSeeds') if base else None
             views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
-                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds,
+                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
                                     merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
             acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document, retained_document=merged)
             # The base keeps the published entries as this device would export them,
@@ -992,9 +998,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             published_seeds = {}
             native_entries = export_document(import_document(
                 remote['document'], existing, merged=True, source_evidence=source_evidence,
-                keep_unpublished_retirements=False, base_document=base_document, base_seeds=base_seeds,
+                keep_unpublished_retirements=False, published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
                 merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'),
-            ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds)['entries']
+            ), remote['completedAt'], source_evidence=source_evidence, projected_seeds=published_seeds,
+                base_document=remote['document'], binding_key=vote_binding)['entries']
             from memory.archive_shards import (
                 FACT_ARCHIVE_DIRNAME,
                 MIGRATION_SENTINEL_FILENAME,

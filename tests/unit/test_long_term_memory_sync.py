@@ -3744,15 +3744,108 @@ def test_withdrawing_original_keeps_concurrent_message_on_same_fact(tmp_path, ol
         existing['reflections'][0]['_local_fact_votes'] = {'master:f': {
             'id': 'f', 'subject': 'master', 'field': 'disputation', 'amount': 1, 'at': 100, 'sourceMessageIds': [a]}}
         existing['facts'] = [{'id': 'f', 'entity': 'master', 'text': 'Scoped fact', 'scope': 'group:one'}]
+        just_scoped = import_document(shared, read_views(tmp_path), merged=True)
+        just_scoped['facts'] = deepcopy(existing['facts'])
+        just_scoped['facts'][0]['source_message_ids'] = ['recent:' + 'a' * 32]
+        before_receive = export_document(just_scoped, 1900, base_document=shared)
+        assert before_receive['entries'][0]['metadata']['signalVotes'] == []
+        assert all(row['kind'] != 'fact' for row in before_receive['entries'])
         applied = import_document(merged, existing, merged=True, published=extended, base_document=shared)
         acknowledge_fact_votes(applied, extended, base_document=shared, retained_document=merged)
         assert applied['reflections'][0]['_sync_metadata']['signalVotes'] == expected
+        for partition, name in FILES.items():
+            atomic_write_json(tmp_path / name, applied[partition])
+        confirmed = read_views(tmp_path)
+        # A checkpoint from another lineage or no authenticated binding cannot authorize a private source.
+        for unverified in (None, {**extended, 'lineage': 1}, snapshot(2, ['f'], [])):
+            assert export_document(confirmed, 3000, base_document=unverified)['entries'][0]['metadata']['signalVotes'] == []
+        blocked = deepcopy(confirmed)
+        blocked['facts'][0]['source_message_ids'] = ['recent:' + 'b' * 32]
+        assert export_document(blocked, 3000, base_document=extended)['entries'][0]['metadata']['signalVotes'] == []
+        confirmed['reflections'][0]['_sync_metadata']['signalVotes'][0]['sourceMessageIds'] = ['recent:' + 'b' * 32]
+        sent = export_document(confirmed, 3000, base_document=extended)
+        assert all(row['kind'] != 'fact' for row in sent['entries'])
+        assert sent['entries'][0]['metadata']['signalVotes'] == expected
+        # A private chat and even its alias on the target have no independent published proof.
+        private_only = 'recent:' + 'd' * 32
+        confirmed['facts'][0]['source_message_ids'] = [private_only]
+        confirmed['reflections'][0]['_sync_metadata']['signalVotes'][0]['sourceMessageIds'] += [private_only]
+        assert export_document(confirmed, 3100, base_document=extended)['entries'][0]['metadata']['signalVotes'] == expected
+        next_base = {'document': extended, 'nativeEntries': export_document(import_document(
+            extended, existing, merged=True, keep_unpublished_retirements=False, published=extended, base_document=shared), 3000, base_document=extended)['entries']}
+        next_remote = snapshot(3, ['f'], [proof(a, b, 'chat-c')])
+        follow = merge_documents(next_base, sent, next_remote, 4000)
+        installed = import_document(follow, confirmed, merged=True, published=next_remote, base_document=extended)
+        acknowledge_fact_votes(installed, next_remote, base_document=extended, retained_document=follow)
+        for partition, name in FILES.items():
+            atomic_write_json(tmp_path / name, installed[partition])
+        next_packet = export_document(read_views(tmp_path), 5000, base_document=next_remote)
+        assert next_packet['entries'][0]['metadata']['signalVotes'] == [proof(b, 'chat-c')]
+        assert next_packet['entries'][0]['metadata']['disputation'] == 2
+        assert all(row['kind'] != 'fact' for row in next_packet['entries'])
+
     echoed = export_document(reopened, 3000)
     new_base = {'document': merged, 'nativeEntries': merged['entries']}
     replay = merge_documents(new_base, echoed, merged, 4000)
     assert replay['entries'][0]['metadata']['signalVotes'] == expected
     assert replay['entries'][0]['metadata']['disputation'] == 1
 
+    if not old_peer and not swap:
+        # The owner stores the server's raw first delivery as its receipt baseline.
+        c = 'recent:' + 'c' * 32
+        followup = snapshot(3, ['f'], [proof(a, b, c)])
+        next_base = {'document': extended, 'nativeEntries': extended['entries']}
+        subsequent = merge_documents(next_base, echoed, followup, 5000)
+        assert subsequent['entries'][0]['metadata']['signalVotes'] == [proof(c, b)]
+        assert subsequent['entries'][0]['metadata']['disputation'] == 2
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('next_peer,expected', [('legacy', True), ('cleared', False), ('removed', False), ('rebound', False)])
+async def test_owner_keeps_a_scoped_vote_only_in_its_verified_binding(owner, monkeypatch, next_peer, expected):
+    a, b = ('sync:' + char * 32 for char in 'ab')
+
+    def packet(at, messages, ids=('f',)):
+        meta = {'disputation': len(messages or ()), 'signalFactIds': list(ids)}
+        if messages is not None:
+            meta['signalVotes'] = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': messages}] if messages else []
+        return document({'schemaVersion': 3, 'completedAt': at, 'progress': {'a': [], 'b': []},
+                         'entries': [{'kind': 'reflection', 'id': 'r', 'subject': 'master', 'text': 'Tea', 'metadata': meta}],
+                         'evidence': {'retirements': [], 'confirmations': []}})
+
+    fingerprint = (await owner.runtime._session())[1]
+    def receive(revision, value):
+        head = {'ownerId': OWNER, 'characterSyncId': UID, 'revision': revision,
+                'completedAt': value['completedAt'], 'document': value}
+        assert owner.native._write_snapshot('Neko', {'binding': owner.binding, 'epoch': list(owner.runtime.writer.epoch()),
+                                                    'head': head, 'sessionFingerprint': fingerprint})
+
+    def capture():
+        assert owner.native._capture('Neko', True)
+        sent = local_state(owner)['pending']['document']
+        assert all(row['kind'] != 'fact' for row in sent['entries'])
+        assert 'scopedVoteSources' not in json.dumps(sent)
+        return sent['entries'][0]['metadata']['signalVotes']
+
+    receive(1, packet(1000, [a]))
+    atomic_write_json(owner.directory / FILES['facts'], [{'id': 'f', 'entity': 'master', 'text': 'Scoped observation',
+                      'scope': 'group:one', 'source_message_ids': ['recent:' + 'a' * 32]}])
+    assert capture() == []
+    receive(2, packet(2000, ['recent:' + 'a' * 32, b]))
+    proof = [{'subject': 'master', 'factId': 'f', 'sourceMessageIds': [b]}]
+    assert capture() == proof
+    if next_peer == 'rebound':
+        # Keep the same role, account, service, lineage and wording; the service returns a new binding.
+        from tests.unit import test_chat_sync_runtime as fake_service
+        await owner.runtime.pause(UID)
+        monkeypatch.setattr(fake_service, 'BINDING', 'd' * 32)
+        await owner.runtime.enable(UID, 'Neko')
+        owner.binding = owner.native._binding(UID)
+        assert owner.binding['binding_id'] == fake_service.BINDING
+        assert capture() == []
+    receive(3, packet(3000, [] if next_peer == 'cleared' else None, () if next_peer == 'removed' else ('f',)))
+    assert capture() == (proof if expected else [])
 
 def test_old_peer_can_add_one_proven_vote_without_reviving_a_withdrawn_one():
     def vote(fid):
