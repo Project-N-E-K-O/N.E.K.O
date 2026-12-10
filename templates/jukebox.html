@@ -401,14 +401,17 @@
                 if (toolbarLabelEl && typeof window.t === 'function') {
                     toolbarLabelEl.textContent = window.t('Jukebox.songs', '歌曲');
                 }
+                syncProgressFill();
+                syncVolumeFill();
+                syncSortLockButton();
+            }
+
+            function clearStatusError() {
                 var statusEl = document.getElementById('jukebox-status-text');
                 if (statusEl) {
                     statusEl.classList.remove('is-error');
                     statusEl.style.color = '';
                 }
-                syncProgressFill();
-                syncVolumeFill();
-                syncSortLockButton();
             }
 
             var progressSlider = document.getElementById('jukebox-progress-slider');
@@ -424,12 +427,40 @@
 
             if (window.Jukebox && !window.Jukebox._stellarHooked) {
                 window.Jukebox._stellarHooked = true;
-                ['updatePlayingStatus', 'updatePausedStatus', 'updateStoppedStatus', 'renderList', 'updateProgress', 'updateVolumeUI', 'updateSongSortLockControls'].forEach(function(fnName) {
+                ['updatePlayingStatus', 'updatePausedStatus', 'updateStoppedStatus'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        clearStatusError();
+                        syncNowPlaying();
+                        return res;
+                    };
+                });
+                ['renderList', 'updateSongSortLockControls'].forEach(function(fnName) {
                     var orig = window.Jukebox[fnName];
                     if (typeof orig !== 'function') return;
                     window.Jukebox[fnName] = function() {
                         var res = orig.apply(this, arguments);
                         syncNowPlaying();
+                        return res;
+                    };
+                });
+                ['_updateProgressDisplay', '_updateProgressDisplayFromSlider'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        syncProgressFill();
+                        return res;
+                    };
+                });
+                ['initVolumeSlider', 'updateVolumeDisplay', 'updateSpeakerIcon'].forEach(function(fnName) {
+                    var orig = window.Jukebox[fnName];
+                    if (typeof orig !== 'function') return;
+                    window.Jukebox[fnName] = function() {
+                        var res = orig.apply(this, arguments);
+                        syncVolumeFill();
                         return res;
                     };
                 });

@@ -490,8 +490,12 @@ Object.assign(window.Jukebox, {
       const tabs = panel.querySelectorAll('.sam-tab');
       tabs.forEach(tab => {
         tab.addEventListener('click', () => {
-          tabs.forEach(t => t.classList.remove('active'));
+          tabs.forEach(t => {
+            t.classList.remove('active');
+            t.setAttribute('aria-selected', 'false');
+          });
           tab.classList.add('active');
+          tab.setAttribute('aria-selected', 'true');
 
           const tabName = tab.dataset.tab;
           panel.querySelectorAll('.sam-panel').forEach(p => p.classList.remove('active'));
@@ -2655,9 +2659,9 @@ Object.assign(window.Jukebox, {
           clearTimeout(this._statusHintTimer);
         }
 
-        // 设置恢复定时器
+        // 设置恢复定时器：清除内联 display 让样式表（如 flex 布局）重新生效
         this._statusHintTimer = setTimeout(() => {
-          normalEl.style.display = 'inline';
+          normalEl.style.display = '';
           statusEl.style.display = 'none';
         }, duration);
       } else {

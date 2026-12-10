@@ -328,21 +328,6 @@
                     hintNormal.insertBefore(copyEl, clickAdd);
                 }
             }
-
-            var SAM = window.Jukebox && window.Jukebox.SongActionManager;
-            if (SAM && typeof SAM.switchTab === 'function' && !SAM.__stellarTabHooked) {
-                SAM.__stellarTabHooked = true;
-                var origSwitchTab = SAM.switchTab;
-                SAM.switchTab = function(tabName) {
-                    var res = origSwitchTab.apply(this, arguments);
-                    if (panel) {
-                        panel.querySelectorAll('.sam-tab').forEach(function(tab) {
-                            tab.setAttribute('aria-selected', tab.dataset.tab === tabName ? 'true' : 'false');
-                        });
-                    }
-                    return res;
-                };
-            }
         }
 
         async function _initManager() {

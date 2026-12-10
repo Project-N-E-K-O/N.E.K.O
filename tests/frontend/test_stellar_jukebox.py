@@ -972,8 +972,12 @@ def test_jukebox_and_manager_8_locale_no_overflow(page: Page):
     for locale in ALL_LOCALES:
         # 1. /jukebox at minimum standalone window width (560x540)
         page.set_viewport_size({"width": 560, "height": 540})
-        page.add_init_script(f"localStorage.setItem('i18nextLng', {json.dumps(locale)});")
-        page.goto("http://neko.test/jukebox", wait_until="domcontentloaded")
+        page.goto(f"http://neko.test/jukebox?ui_lang={locale}", wait_until="domcontentloaded")
+        page.wait_for_function(
+            "(lang) => Boolean(window.i18n && window.i18n.isInitialized && window.i18n.language === lang)",
+            arg=locale,
+            timeout=10000,
+        )
         page.wait_for_selector(".jukebox-container #jukebox-song-list tr[data-song-id]", timeout=10000)
         page.wait_for_selector(".jukebox-list-toolbar .jukebox-sort-lock-btn", timeout=10000)
         jb_check = page.evaluate(
@@ -1002,7 +1006,12 @@ def test_jukebox_and_manager_8_locale_no_overflow(page: Page):
 
         # 2. /jukebox/manager at narrow desktop width (760x680)
         page.set_viewport_size({"width": 760, "height": 680})
-        page.goto("http://neko.test/jukebox/manager", wait_until="domcontentloaded")
+        page.goto(f"http://neko.test/jukebox/manager?ui_lang={locale}", wait_until="domcontentloaded")
+        page.wait_for_function(
+            "(lang) => Boolean(window.i18n && window.i18n.isInitialized && window.i18n.language === lang)",
+            arg=locale,
+            timeout=10000,
+        )
         page.wait_for_selector(".jukebox-sam-panel .sam-item", timeout=10000)
         page.locator(".songs-panel .sam-song-select").first.check()
         page.wait_for_timeout(60)
