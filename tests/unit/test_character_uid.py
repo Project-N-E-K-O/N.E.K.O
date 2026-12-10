@@ -258,21 +258,14 @@ async def test_new_character_gets_a_fresh_id_even_when_copied_from_another(monke
     # "Copying" a character re-submits its fields; a forged _reserved id is dropped.
     response = await crud.add_catgirl(_DummyRequest({
         "档案名": "Copy",
-        "昵称": "YUI",
-        "_reserved": {"character_uid": existing_uid, "builtin_yui_identity": True},
+        "昵称": "Source",
+        "_reserved": {"character_uid": existing_uid},
     }))
 
     assert response["success"] is True
     uid = get_character_uid(saved["猫娘"]["Copy"])
     assert is_valid_character_uid(uid)
     assert uid != existing_uid
-    from services.chat_sync.builtin_yui import recovery_preview, remember_native_identity
-    copy = saved["猫娘"]["Copy"]
-    release = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
-    copy["_reserved"]["avatar"] = release["_reserved"]["avatar"]
-    remember_native_identity("Copy", copy)
-    assert copy["_reserved"]["builtin_yui_identity"] is False
-    assert recovery_preview("Renamed", copy) is None
     assert get_character_uid(saved["猫娘"]["Source"]) == existing_uid
 
 
@@ -302,7 +295,7 @@ async def test_imported_card_gets_a_new_id_and_drops_the_one_it_carries():
     character = {
         "档案名": "Imported",
         "昵称": "Imported",
-        "_reserved": {"character_uid": carried_uid, "builtin_yui_identity": True},
+        "_reserved": {"character_uid": carried_uid},
     }
     raw = json.dumps(character, ensure_ascii=False).encode("utf-8")
     payload = bytes(raw[i] ^ _XOR_KEY[i % len(_XOR_KEY)] for i in range(len(raw)))
@@ -331,7 +324,6 @@ async def test_imported_card_gets_a_new_id_and_drops_the_one_it_carries():
     uid = get_character_uid(saved)
     assert is_valid_character_uid(uid)
     assert uid != carried_uid
-    assert saved["_reserved"]["builtin_yui_identity"] is False
 
 
 def _character_json_from_card(png: bytes) -> dict:

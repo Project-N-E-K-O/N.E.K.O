@@ -801,31 +801,3 @@ def test_card_field_autosave_excludes_sync_control(card_assist_form, enabled):
     assert result['calls'][0]['body']['Personality'] == 'Quiet'
     assert 'chat_sync_enabled' not in result['calls'][0]['body']
     assert result['checked'] is enabled
-
-
-def test_background_profile_update_notice_is_deduplicated_and_resets_after_recovery():
-    run_script(r"""
-        (async()=>{
-            const shown=[]; window.showMessage=(msg)=>shown.push(msg);
-            let lastError='character_profile_update_required';
-            response=()=>({characters:[{characterSyncId:uid,binding:{channelStatus:{profile:{lastError}}}}]});
-            const sync=window.nekoCharacterProfileSync;
-            await sync.poll(); await sync.poll();
-            assert.deepEqual(shown,['chatSync.profileUpdateRequired']);
-            lastError=null; await sync.poll(); lastError='character_profile_update_required'; await sync.poll();
-            assert.equal(shown.length,2);
-        })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
-
-def test_poll_records_the_postcard_hash_shown_after_status_changes():
-    run_script(r"""
-        (async()=>{
-            let statusHash='classic';
-            response=path=>path.endsWith('/status') ? {characters:[{characterSyncId:uid,binding:{profile:{
-                ...candidate,head_hash:statusHash,conflict:true}}}]} : {...candidate,head_hash:'modern'};
-            await window.nekoCharacterProfileSync.poll();
-            const panel=body.children[0];assert(panel?.open);await choice(panel,'close').events.click();
-            statusHash='modern';
-            await window.nekoCharacterProfileSync.poll();assert.equal(body.children.length,0);
-        })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)

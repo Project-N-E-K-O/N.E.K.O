@@ -15,9 +15,6 @@
         if (!response.ok) throw new Error(value && typeof value.detail === 'string' ? value.detail : 'profile_unavailable');
         return value;
     }
-    function failureText(error, fallback) {
-        return text(error && error.message === 'character_profile_update_required' ? 'profileUpdateRequired' : fallback);
-    }
     function preview(parent, profile) {
         // Show the actual persona in readable sections, never protocol IDs,
         // hashes or JSON envelopes. Text nodes keep user-authored text inert.
@@ -25,8 +22,6 @@
             text('profileNickname') + ': ' + profile.nickname,
             text('profileSetting') + ':\n' + profile.systemPrompt];
         profile.fields.forEach(function (field) { lines.push(field.key + ': ' + field.value); });
-        // Both candidates in the conflict dialog must expose the actual default selection.
-        if (profile.templateId === 'builtin:yui') lines.push('Yui · ' + profile.defaultPromptVersion);
         if (profile.persona) {
             lines.push(text('profileStyle') + ':\n' + profile.persona.promptGuidance);
             profile.persona.fields.forEach(function (field) { lines.push(field.key + ': ' + field.value); });
@@ -85,9 +80,6 @@
         document.body.appendChild(dialog); dialog.showModal();
         return dialog;
     }
-    function reviewKey(uid, state) {
-        return uid + ':' + state.local_hash + ':' + state.head_revision + ':' + state.head_hash;
-    }
     async function review(uid, state) {
         // Raw versions are text nodes. Neither candidate is overwritten by opening
         // or dismissing this dialog, including a pending remote profile rename.
@@ -117,15 +109,14 @@
                     if (dialog !== panel) return;
                     button.disabled = true;
                     await api('/characters/' + uid + '/profile/resolve', {choice: choice, localHash: state.local_hash,
-                        revision: state.head_revision, headHash: state.head_hash, confirmRename: choice === 'remote' && state.renameRequired});
+                        revision: state.head_revision, confirmRename: choice === 'remote' && state.renameRequired});
                     panel.close();
                     // Refresh saved card names through the existing list loader;
                     // never reload the page or replace an open editor's draft.
                     if (choice === 'remote' && typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
-                } catch (error) {
+                } catch (_) {
                     // A newer third revision must be reviewed, never force-replaced.
-                    status.textContent = failureText(error, 'profileChanged');
-                    reviewed.delete(reviewKey(uid, state));
+                    status.textContent = text('profileChanged'); reviewed.clear();
                 } finally { button.disabled = false; resolving = false; }
             });
             actions.appendChild(button);
@@ -172,17 +163,17 @@
                                 // selecting a role or invoking a conversation.
                                 if (typeof window.loadCharacterCards === 'function') await window.loadCharacterCards();
                             } catch (error) {
-                                state.textContent = failureText(error, error.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
+                                state.textContent = text(error.message === 'character_profile_name_conflict' ? 'cloudNameConflict' : 'profileChanged');
                                 create.disabled = false;
                             }
                         });
                         section.appendChild(create);
-                    } catch (error) { state.textContent = failureText(error, 'profileSaveFailed'); }
+                    } catch (_) { state.textContent = text('profileSaveFailed'); }
                     finally { choose.disabled = false; }
                 });
                 rolesList.appendChild(choose);
             });
-        } catch (error) { state.textContent = failureText(error, 'profileSaveFailed'); }
+        } catch (_) { state.textContent = text('profileSaveFailed'); }
     }
     async function getSyncChoice(name) {
         const status = await api('/status');
@@ -237,8 +228,7 @@
                 localHash: candidate.local_hash, revision: candidate.head_revision});
         } catch (error) {
             // Optional sync failures cannot turn a completed local save into failure.
-            await promptProfile(text(error.message === 'character_profile_update_required' ? 'profileUpdateRequired' :
-                error.message === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed'), false);
+            await promptProfile(text(error.message === 'character_profile_unsupported_value' ? 'profileUnsupported' : 'profileSaveFailed'), false);
         }
     }
     async function poll() {
@@ -267,23 +257,14 @@
                         if (diagnostic) window.showMessage(diagnostic, 'warning');
                     }
                 }
-                var updateKey = role.characterSyncId + ':profile-update';
-                if (role.binding?.channelStatus?.profile?.lastError === 'character_profile_update_required') {
-                    if (!reviewed.has(updateKey)) window.showMessage(text('profileUpdateRequired'), 'warning');
-                    reviewed.add(updateKey);
-                } else { reviewed.delete(updateKey); }
                 var profile = role.binding && role.binding.profile;
                 if (!profile) continue;
-                var key = reviewKey(role.characterSyncId, profile);
+                var key = role.characterSyncId + ':' + profile.local_hash + ':' + profile.head_revision;
                 if ((profile.conflict || (profile.renameRequired && profile.apply_pending)) && !reviewed.has(key)
                     && (failedUntil.get(key) || 0) <= Date.now()) {
                     try {
-                        // The full read can advance after status. Mark only the candidate actually displayed.
-                        var candidate = await api('/characters/' + role.characterSyncId + '/profile/local', {});
-                        var shownKey = reviewKey(role.characterSyncId, candidate);
+                        if (await review(role.characterSyncId, await api('/characters/' + role.characterSyncId + '/profile/local', {}))) reviewed.add(key);
                         failedUntil.delete(key);
-                        if (reviewed.has(shownKey) || !(candidate.conflict || (candidate.renameRequired && candidate.apply_pending))) continue;
-                        if (await review(role.characterSyncId, candidate)) reviewed.add(shownKey);
                     } catch (_) {
                         // Let later roles through without hiding a conflict after a transient read failure.
                         failedUntil.set(key, Date.now() + 60000);

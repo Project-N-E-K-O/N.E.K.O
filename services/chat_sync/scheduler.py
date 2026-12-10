@@ -181,8 +181,6 @@ class ChatSyncScheduler:
         transient = isinstance(exc, OSError) or code in {"chat_sync_unavailable", "chat_sync_network_unavailable",
                                                        "chat_sync_session_unavailable", "chat_sync_retry_later"}
         transient = transient or status in {408, 425, 429} or (status is not None and status >= 500)
-        # An authority rollback can clear on its own when negotiation succeeds again.
-        transient = transient or (channel == "profile" and code == "character_profile_update_required")
         auth = status in {401, 403} or code in {"chat_sync_login_required", "chat_sync_session_changed"}
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -211,7 +209,7 @@ class ChatSyncScheduler:
                 "chat_sync_local_ca_invalid", "chat_sync_local_ca_loopback_required",
                 "chat_sync_not_enabled", "chat_sync_character_not_found", "chat_sync_writer_recovery_required",
                 "character_profile_changed", "character_profile_name_conflict", "character_profile_unsupported_value",
-                "character_profile_conflict", "profile_revision_conflict", "character_profile_update_required",
+                "character_profile_conflict", "profile_revision_conflict",
                 "cloud_model_upload_unavailable", "cloud_model_download_unavailable",
                 "long_term_memory_conflict_unresolved", "long_term_memory_upload_refused",
                 "long_term_memory_upload_unsupported", "chat_sync_closing",

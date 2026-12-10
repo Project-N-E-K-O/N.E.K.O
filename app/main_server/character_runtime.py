@@ -2592,7 +2592,7 @@ async def _init_character_resources(
     is_new_character: bool,
     *,
     reload_pending: bool = False,
-) -> bool:
+):
     """Complete the session_manager update + sync connector task check/restart for a single neko.
 
     Depends on module globals: master_name, lanlan_prompt, lanlan_basic_config (the caller must refresh them first).
@@ -2602,13 +2602,13 @@ async def _init_character_resources(
     rs = role_state.get(k)
     if rs is None:
         logger.info(f"{k} 的角色资源已被并发删除，跳过初始化")
-        return False
+        return
     # Update or create the session manager using the latest prompt.
     # Lock websocket preserve/restore operations to prevent races with cleanup().
     async with rs.websocket_lock:
         if role_state.get(k) is not rs:
             logger.info(f"{k} 的角色资源已被并发删除，跳过初始化")
-            return False
+            return
         # When a reload_page notice was just sent, the frontend delays reloading by ~2.5s;
         # do not copy that dying WebSocket onto the recreated (or retained) manager, or
         # proactive callbacks queued right after reload would be flushed into the page about
@@ -2649,12 +2649,6 @@ async def _init_character_resources(
         # lets the old manager finish startup in the background and leave OmniRealtimeClient / TTS threads /
         # message_handler_task running without anyone calling end_session, leaking resources.
         mgr = rs.session_manager
-        if mgr is not None and not mgr.is_active and not mgr.is_starting:
-            from .voice_identity_runtime import unregister_voice_identity_manager
-
-            # Startup can begin on the old manager while its voice registration is being removed.
-            # Sample again after this await; keep and re-register it if it now owns a session.
-            await unregister_voice_identity_manager(mgr)
         has_active_session = mgr is not None and mgr.is_active
         has_starting_session = mgr is not None and mgr.is_starting and not mgr.is_active
 
@@ -2713,12 +2707,15 @@ async def _init_character_resources(
             old_user_language = None
             old_user_language_explicit = False
             if rs.session_manager is not None:
+                from .voice_identity_runtime import unregister_voice_identity_manager
+
                 old_user_language = getattr(rs.session_manager, "user_language", None)
                 old_user_language_explicit = getattr(
                     rs.session_manager,
                     "_user_language_explicit",
                     False,
                 )
+                await unregister_voice_identity_manager(rs.session_manager)
                 try:
                     rs.session_manager.shutdown()
                 except Exception as e:
@@ -2855,8 +2852,6 @@ async def _init_character_resources(
             logger.info(f"✅ 已为角色 {k} 启动同步连接器 task ({new_task.get_name()})")
         except Exception as e:
             logger.error(f"❌ 启动角色 {k} 的同步连接器 task 失败: {e}", exc_info=True)
-    # Report the decision made under the role lock, even when startup raced the caller's snapshot.
-    return not (has_active_session or has_starting_session)
 
 
 async def _stop_character_thread(k: str):
@@ -3030,7 +3025,7 @@ async def switch_current_catgirl_fast():
     logger.info(f"[fast-switch] 已刷新 globals，当前猫娘: {her_name}")
 
 
-async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: bool = False) -> bool:
+async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: bool = False):
     """Fast path for adding / editing a single neko.
 
     - is_new=True: addition; force-starts the sync connector thread
@@ -3041,9 +3036,9 @@ async def init_one_catgirl(name: str, *, is_new: bool = False, reload_pending: b
     await _refresh_character_globals()
     if name not in lanlan_prompt:
         logger.warning(f"[init-one] '{name}' 不在 config 中，跳过（可能是并发删除）")
-        return False
+        return
     slot_new = _ensure_character_slots(name)
-    return await _init_character_resources(
+    await _init_character_resources(
         name,
         is_new_character=is_new or slot_new,
         reload_pending=reload_pending,

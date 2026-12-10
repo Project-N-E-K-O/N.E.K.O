@@ -45,6 +45,7 @@ class SyntheticService:
         """Keep observable synthetic requests for namespace and retry assertions."""
         self.requests = []
         self.owner = OWNER
+        self.versions = {}
         self.records = []
         self.deleted = []
         self.on_request = None
@@ -61,6 +62,10 @@ class SyntheticService:
         if path == "/v1/chat-sync/identity":
             return httpx.Response(200, json={"ownerId": self.owner})
         body = json.loads(request.content) if request.content else None
+        if path.endswith("/default-prompt-version"):
+            if request.method == "PUT":
+                self.versions[path] = body["defaultPromptVersion"]
+            return httpx.Response(200, json={"defaultPromptVersion": self.versions.get(path)})
         if path.endswith("/bindings"):
             return httpx.Response(200, json={
                 "ownerId": self.owner, "characterSyncId": UID,

@@ -104,7 +104,7 @@ def _build_persona_selection_payload(character_payload: dict) -> dict:
             "selected_at": "",
             "profile": {},
             "prompt_version": prompt_version,
-            "supports_v1_fallback": not has_custom_prompt,
+            "supports_v1_fallback": True,
             "has_custom_system_prompt": has_custom_prompt,
         }
 
@@ -199,15 +199,17 @@ _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 # restarting an active session. Same-value shortcuts are disabled for them until
 # a refresh recreates the manager. In-process only: a restart rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
-_PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, tuple[int, bool]] = {}
+_PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, int] = {}
 _PERSONA_RUNTIME_UNSYNCED_SEQ = 0
 
 
-def _mark_persona_runtime_unsynced(name: str, *, profile_pull: bool = False) -> int | None:
+def _mark_persona_runtime_unsynced(name: str) -> int | None:
     """Record that ``name``'s live runtime may not match its saved persona.
 
-    A pull may clear its own generation after a confirmed refresh, including on retry.
-    Other persona operations retain ownership of any pre-existing mark.
+    Returns a monotonic token when this call transitioned ``name`` from synced
+    to unsynced so the same caller can clear only its own mark after confirming
+    a manager rebuild. Returns ``None`` when ``name`` was already unsynced,
+    preventing a pull refresh from erasing a pre-existing unsynced mark.
     """
     global _PERSONA_RUNTIME_UNSYNCED_SEQ
     if not name:
@@ -216,17 +218,8 @@ def _mark_persona_runtime_unsynced(name: str, *, profile_pull: bool = False) -> 
     _PERSONA_RUNTIME_UNSYNCED.add(name)
     _PERSONA_RUNTIME_UNSYNCED_SEQ += 1
     token = _PERSONA_RUNTIME_UNSYNCED_SEQ
-    previous = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
-    owned_by_pull = profile_pull and (not was_unsynced or (previous is not None and previous[1]))
-    _PERSONA_RUNTIME_UNSYNCED_TOKENS[name] = (token, owned_by_pull)
-    return token if not was_unsynced or owned_by_pull else None
-
-
-def _pending_persona_pull_token(name: str, *, create: bool = False) -> int | None:
-    if create:
-        return _mark_persona_runtime_unsynced(name, profile_pull=True)
-    mark = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
-    return mark[0] if mark and mark[1] else None
+    _PERSONA_RUNTIME_UNSYNCED_TOKENS[name] = token
+    return None if was_unsynced else token
 
 
 def _discard_persona_runtime_unsynced(name: str) -> None:
@@ -241,15 +234,13 @@ def _clear_persona_runtime_unsynced(name: str, token: int | None) -> None:
     """Clear ``name``'s unsynced mark only if ``token`` still matches the latest mark."""
     if not name or token is None:
         return
-    current = _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name)
-    if current is not None and current[0] == token:
+    if _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name) == token:
         _PERSONA_RUNTIME_UNSYNCED.discard(name)
         _PERSONA_RUNTIME_UNSYNCED_TOKENS.pop(name, None)
 
 
 _chat_sync_host.install_persona_runtime_unsynced_marker(
     mark_persona_runtime_unsynced=lambda name: _mark_persona_runtime_unsynced(name),
-    pending_persona_pull_token=_pending_persona_pull_token,
     clear_persona_runtime_unsynced=lambda name, token: _clear_persona_runtime_unsynced(name, token),
 )
 
@@ -629,7 +620,6 @@ async def _rollback_character_persona_selection_change(
     runtime_touched: bool = False,
     was_runtime_unsynced: bool = True,
     recent_snapshot: dict | None = None,
-    preserve_conversation: bool = False,
 ) -> None:
     await config_manager.asave_characters(previous_characters)
     if name and recent_snapshot is not None:
@@ -642,12 +632,12 @@ async def _rollback_character_persona_selection_change(
     # config so a later same-value request (which skips the refresh) cannot
     # leave the runtime out of sync with the saved settings.
     try:
-        await _refresh_session_and_track_runtime_sync(name, previous_characters, preserve_conversation=preserve_conversation)
+        await _refresh_session_and_track_runtime_sync(name, previous_characters)
     except Exception as e:
         logger.error(f"回滚人格设定后重建会话失败: {e}")
 
 
-async def _refresh_character_session_after_persona_change(name: str, characters: dict, *, preserve_conversation: bool = False) -> bool:
+async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> bool:
     """Restart the active session and recreate the manager without inheriting a dying reload WS.
 
     Returns True when the runtime is known to follow the saved config: the
@@ -658,8 +648,7 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
     session_manager = get_session_manager()
     is_current_catgirl = (name == characters.get('当前猫娘', ''))
     mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
-    # Recovery must never end a chat which started while the reviewed card was being saved.
-    expected_session = getattr(mgr, "session", None) if mgr and not preserve_conversation and mgr.is_active else None
+    expected_session = getattr(mgr, "session", None) if mgr and mgr.is_active else None
     old_websocket = getattr(mgr, "websocket", None) if mgr is not None else None
     reload_sent = False
     if expected_session is not None:
@@ -680,9 +669,9 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
 
     initialize_one_character = get_init_one_catgirl()
     manager_before_init = session_manager.get(name)
-    refreshed = await initialize_one_character(name, is_new=False)
+    await initialize_one_character(name, is_new=False)
     manager_after_init = session_manager.get(name)
-    runtime_confirmed = refreshed if isinstance(refreshed, bool) else manager_after_init is None or manager_after_init is not manager_before_init
+    runtime_confirmed = manager_after_init is None or manager_after_init is not manager_before_init
     if reload_sent:
         refreshed_mgr = session_manager.get(name)
         if refreshed_mgr is not None:
@@ -703,17 +692,15 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
     return runtime_confirmed
 
 
-async def _refresh_session_and_track_runtime_sync(name: str, characters: dict, *, preserve_conversation: bool = False) -> bool:
+async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -> None:
     """Refresh the session and record whether the runtime now follows the saved config.
 
     The character is marked unsynced before the refresh starts, so an exception
     anywhere (including a failed rollback save afterwards) keeps the shortcuts off.
     """
     _mark_persona_runtime_unsynced(name)
-    confirmed = await _refresh_character_session_after_persona_change(name, characters, preserve_conversation=preserve_conversation)
-    if confirmed:
+    if await _refresh_character_session_after_persona_change(name, characters):
         _discard_persona_runtime_unsynced(name)
-    return confirmed
 
 
 @router.get('/persona-presets')
@@ -806,13 +793,6 @@ async def clear_current_character_persona_reselect():
     }
 
 
-def _persona_selection_with_recovery(name: str, card: dict) -> dict:
-    from services.chat_sync.builtin_yui import recovery_available
-    # Every authoritative preset read/clear carries the recovery state of that same saved card.
-    return {"success": True, "selection": _build_persona_selection_payload(card),
-            "builtin_recovery_available": recovery_available(name, card)}
-
-
 @router.get('/character/{name}/persona-selection')
 async def get_character_persona_selection(name: str):
     config_manager = get_config_manager()
@@ -821,7 +801,10 @@ async def get_character_persona_selection(name: str):
     if not isinstance(character_payload, dict):
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
 
-    return _json_no_store_response(_persona_selection_with_recovery(name, character_payload))
+    return _json_no_store_response({
+        "success": True,
+        "selection": _build_persona_selection_payload(character_payload),
+    })
 
 
 @router.put('/character/{name}/persona-selection')
@@ -987,7 +970,10 @@ async def _clear_character_persona_selection_serialized(name: str):
         and name not in _PERSONA_RUNTIME_UNSYNCED
     ):
         # Nothing to clear: the character already follows its card defaults.
-        return _persona_selection_with_recovery(name, character_payload)
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
 
     previous_characters = copy.deepcopy(characters)
     existing_override = get_reserved(character_payload, "persona_override", default=None)
@@ -1047,7 +1033,10 @@ async def _clear_character_persona_selection_serialized(name: str):
         )
         raise
 
-    return _persona_selection_with_recovery(name, character_payload)
+    return {
+        "success": True,
+        "selection": _build_persona_selection_payload(character_payload),
+    }
 
 
 @router.get('/character/{name}/persona-prompt-version')
@@ -1061,48 +1050,10 @@ async def get_character_persona_prompt_version(name: str):
             {"success": False, "error_code": "character_not_found", "error": "Character not found"},
             status_code=404,
         )
-    from services.chat_sync.builtin_yui import recovery_available, recovery_preview
-    recovery = recovery_preview(name, character_payload)
     return _json_no_store_response({
-        **({"builtin_recovery": recovery} if recovery else {}),
-        **({"builtin_recovery_available": True} if recovery or recovery_available(name, character_payload) else {}),
         "success": True,
         "selection": _build_persona_selection_payload(character_payload),
     })
-
-
-@router.post('/character/{name}/restore-builtin-yui')
-async def restore_builtin_yui(name: str, request: Request):
-    """Apply only the explicitly reviewed card; recovery never clears chat or recent memory."""
-    from services.chat_sync.builtin_yui import recovery_preview, restore_native
-    from utils.character_memory import character_config_mutation_lock
-
-    body, error = await _read_json_object_or_400(request)
-    if error is not None:
-        return error
-    async with character_config_mutation_lock:
-        config = get_config_manager()
-        characters = await config.aload_characters()
-        card = characters.get("猫娘", {}).get(name)
-        preview = recovery_preview(name, card) if isinstance(card, dict) else None
-        if not preview or preview["proof"] != body.get("proof"):
-            return JSONResponse({"success": False, "error_code": "character_profile_changed"}, status_code=409)
-        manager = (get_session_manager() or {}).get(name)
-        # Recovery must rebuild the persona. Even a silent active session retains its old manager.
-        if getattr(manager, "is_active", False) or getattr(manager, "is_starting", False) or _chat_sync_host.conversation_busy(manager):
-            return JSONResponse({"success": False, "error_code": "character_profile_busy"}, status_code=423)
-        previous = copy.deepcopy(characters)
-        restore_native(card, preview["locale"])
-        await config.asave_characters(characters)
-        try:
-            confirmed = await _refresh_session_and_track_runtime_sync(name, characters, preserve_conversation=True)
-        except Exception:
-            await _rollback_character_persona_selection_change(config, previous, name=name, runtime_touched=True, preserve_conversation=True)
-            raise
-        if not confirmed:
-            await _rollback_character_persona_selection_change(config, previous, name=name, runtime_touched=True, preserve_conversation=True)
-            return JSONResponse({"success": False, "error_code": "character_profile_busy"}, status_code=423)
-        return {"success": True, "selection": _build_persona_selection_payload(card)}
 
 
 @router.put('/character/{name}/persona-prompt-version')
@@ -1138,7 +1089,8 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
             status_code=404,
         )
 
-    if _has_custom_system_prompt(character_payload):
+    override = get_reserved(character_payload, "persona_override", default=None)
+    if isinstance(override, dict) and _has_custom_system_prompt(character_payload):
         return JSONResponse(
             {
                 "success": False,
@@ -1148,7 +1100,6 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
             status_code=400,
         )
 
-    override = get_reserved(character_payload, "persona_override", default=None)
     if isinstance(override, dict):
         preset_id = str(override.get("preset_id") or "").strip()
         if not preset_id or get_persona_preset(preset_id) is None:
@@ -1170,6 +1121,16 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
                 status_code=400,
             )
 
+    if not isinstance(override, dict):
+        # The next session resolves this template. Keep the live call and its history.
+        from services.chat_sync.runtime import queue_default_prompt_version
+        from utils.config_manager.reserved_schema import get_character_uid
+        if get_reserved(character_payload, "default_prompt_version") != raw_version:
+            set_reserved(character_payload, "default_prompt_version", raw_version)
+            await config_manager.asave_characters(characters)
+        await queue_default_prompt_version(config_manager, get_character_uid(character_payload), raw_version)
+        return {"success": True, "selection": _build_persona_selection_payload(character_payload)}
+
     current_version = _resolve_character_prompt_version(character_payload)
     if (
         current_version == raw_version
@@ -1177,55 +1138,32 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
         and name not in _PERSONA_RUNTIME_UNSYNCED
         and not await _has_pending_self_settings_change(name)
     ):
-        return {
-            "success": True,
-            "selection": _build_persona_selection_payload(character_payload),
-        }
+        return {"success": True, "selection": _build_persona_selection_payload(character_payload)}
 
     previous_characters = copy.deepcopy(characters)
     request_language = _get_persona_payload_request_language(payload, request)
-    if isinstance(override, dict):
-        updated_override = copy.deepcopy(override)
-        preset_id = str(updated_override.get("preset_id") or "").strip()
-        refreshed_guidance = get_persona_prompt_guidance(
-            preset_id,
-            lang=request_language,
-            version=raw_version,
+    updated_override = copy.deepcopy(override)
+    preset_id = str(updated_override.get("preset_id") or "").strip()
+    refreshed_guidance = get_persona_prompt_guidance(
+        preset_id,
+        lang=request_language,
+        version=raw_version,
+    )
+    if not refreshed_guidance:
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": "preset_prompt_version_unsupported",
+                "error": "This persona preset is not available locally for version switching",
+            },
+            status_code=400,
         )
-        if not refreshed_guidance:
-            return JSONResponse(
-                {
-                    "success": False,
-                    "error_code": "preset_prompt_version_unsupported",
-                    "error": "This persona preset is not available locally for version switching",
-                },
-                status_code=400,
-            )
-        updated_override["prompt_version"] = raw_version
-        updated_override["prompt_guidance"] = refreshed_guidance
-        if updated_override.get("source") == "chat_sync":
-            updated_override["source"] = "user_selection"
-        set_reserved(character_payload, "persona_override", updated_override)
-        set_reserved(character_payload, "persona_prompt_version", raw_version)
-    else:
-        set_reserved(character_payload, "persona_prompt_version", raw_version)
-        stored_prompt = get_reserved(
-            character_payload,
-            "system_prompt",
-            default=None,
-            legacy_keys=("system_prompt",),
-        )
-        if stored_prompt is None or is_default_prompt(stored_prompt):
-            set_reserved(
-                character_payload,
-                "system_prompt",
-                get_lanlan_prompt(lang=request_language, version=raw_version),
-            )
-
-    # An explicit selector change also applies to an unchanged, separately imported base.
-    reference = get_reserved(character_payload, "synced_yui_reference")
-    if isinstance(reference, dict) and reference.get("version") in SUPPORTED_PROMPT_VERSIONS:
-        set_reserved(character_payload, "synced_yui_reference", "version", raw_version)
+    updated_override["prompt_version"] = raw_version
+    updated_override["prompt_guidance"] = refreshed_guidance
+    if updated_override.get("source") == "chat_sync":
+        updated_override["source"] = "user_selection"
+    set_reserved(character_payload, "persona_override", updated_override)
+    set_reserved(character_payload, "persona_prompt_version", raw_version)
 
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False

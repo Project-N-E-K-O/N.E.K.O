@@ -308,7 +308,7 @@ async function autoSaveMasterField(input) {
 async function panelAutoSaveCatgirlField(input, catgirlName) {
     if (!catgirlName) return;
     const form = input.closest('form');
-    if (!form || form._profileWritesPaused) return;
+    if (!form) return;
     const fieldName = normalizeCharacterFieldName(input.name);
     if (!fieldName || fieldName === '档案名' || fieldName === 'voice_id') return;
     if (fieldName === 'chat_sync_enabled') return;
@@ -321,16 +321,12 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         return;
     }
     attachCharacterFieldOrderPayload(data, fieldOrder);
-    const writes = form._profileFieldWrites ??= new Set();
-    let request;
     try {
-        request = fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
+        const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(catgirlName), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        writes.add(request);
-        const resp = await request;
         if (resp.ok) {
             syncCharacterCardCache(catgirlName, buildLocalCatgirlRawData(catgirlName, data, fieldOrder));
             storeOriginalValue(input);
@@ -351,8 +347,6 @@ async function panelAutoSaveCatgirlField(input, catgirlName) {
         }
     } catch (e) {
         console.error('自动保存猫娘字段失败:', e);
-    } finally {
-        writes.delete(request);
     }
 }
 

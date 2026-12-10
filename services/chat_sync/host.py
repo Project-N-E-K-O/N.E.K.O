@@ -50,7 +50,6 @@ _get_init_one_catgirl: Callable[[], Callable[..., Awaitable[Any]]] | None = None
 _conversation_busy: Callable[[Any], bool] | None = None
 _rename_character: Callable[..., Awaitable[Any]] | None = None
 _delete_character: Callable[..., Awaitable[Any]] | None = None
-_pending_persona_pull_token: Callable[..., Any] | None = None
 _mark_persona_runtime_unsynced: Callable[[str], Any] | None = None
 _clear_persona_runtime_unsynced: Callable[[str, Any], None] | None = None
 _resolve_model_file: Callable[..., Any] | None = None
@@ -127,18 +126,15 @@ def install_delete_transaction(*, delete_character) -> None:
 
 
 def install_persona_runtime_unsynced_marker(
-    *, mark_persona_runtime_unsynced, clear_persona_runtime_unsynced=None, pending_persona_pull_token=None
+    *, mark_persona_runtime_unsynced, clear_persona_runtime_unsynced=None
 ) -> None:
     """Installed by the persona router so profile pulls track runtime sync accurately."""
-    global _mark_persona_runtime_unsynced, _clear_persona_runtime_unsynced, _pending_persona_pull_token
+    global _mark_persona_runtime_unsynced, _clear_persona_runtime_unsynced
     mark_fn = _callable(mark_persona_runtime_unsynced, "mark_persona_runtime_unsynced")
     clear_fn = (
         _callable(clear_persona_runtime_unsynced, "clear_persona_runtime_unsynced")
         if clear_persona_runtime_unsynced is not None
         else None
-    )
-    _pending_persona_pull_token = (
-        _callable(pending_persona_pull_token, "pending_persona_pull_token") if pending_persona_pull_token is not None else None
     )
     _mark_persona_runtime_unsynced = mark_fn
     _clear_persona_runtime_unsynced = clear_fn
@@ -194,13 +190,6 @@ def mark_persona_runtime_unsynced(name: str) -> Any:
     if _mark_persona_runtime_unsynced is not None:
         return _mark_persona_runtime_unsynced(name)
     return None
-
-
-def pending_persona_pull_token(name: str, *, create: bool = False) -> Any:
-    """Claim a typed pull mark on save or retrieve the same generation on a disk-matched retry."""
-    if _pending_persona_pull_token is not None:
-        return _pending_persona_pull_token(name, create=create)
-    return mark_persona_runtime_unsynced(name) if create else None
 
 
 def clear_persona_runtime_unsynced(name: str, token: Any) -> None:

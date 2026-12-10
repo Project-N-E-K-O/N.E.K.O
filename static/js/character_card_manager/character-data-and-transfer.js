@@ -2226,7 +2226,7 @@ function _ensureManagerModalKeyframes() {
     document.head.appendChild(st);
 }
 
-function _createManagerModal({ title, message, variant = 'info', buttons = [], dismissOnOverlay = true, icon = null, scrollMessage = false }) {
+function _createManagerModal({ title, message, variant = 'info', buttons = [], dismissOnOverlay = true, icon = null }) {
     return new Promise(resolve => {
         const overlay = document.createElement('div');
         overlay.className = 'ccm-modal-overlay';
@@ -2234,8 +2234,6 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
 
         const dialog = document.createElement('div');
         dialog.style.cssText = 'background:#fff;border-radius:14px;padding:22px 26px 18px;min-width:340px;max-width:90vw;box-shadow:0 14px 40px rgba(0,0,0,0.25);font-family:inherit;animation:ccmSlideUp 0.22s ease';
-
-        if (scrollMessage) dialog.style.cssText += ";box-sizing:border-box;max-height:90vh;display:flex;flex-direction:column";
 
         const accentColor = {
             info: '#40C5F1',
@@ -2263,7 +2261,6 @@ function _createManagerModal({ title, message, variant = 'info', buttons = [], d
         if (message) {
             const d = document.createElement('div');
             d.style.cssText = 'font-size:13px;color:#555;margin-bottom:18px;line-height:1.5;white-space:pre-wrap;word-break:break-word';
-            if (scrollMessage) d.style.cssText += ";overflow-y:auto;min-height:0";
             d.textContent = message;
             dialog.appendChild(d);
         }
@@ -2329,7 +2326,6 @@ function showConfirmDialog(message, options = {}) {
         message,
         variant,
         icon,
-        scrollMessage: options.scrollMessage,
         buttons: [
             { label: cancelText, variant: 'secondary', value: false },
             { label: okText, variant: options.danger ? 'danger' : 'primary', value: true },

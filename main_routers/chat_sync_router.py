@@ -49,7 +49,6 @@ class ProfileResolveRequest(ProfileChoiceRequest):
 
     choice: Literal["local", "remote"]
     confirmRename: StrictBool = False
-    headHash: StrictStr | None = None
 
 
 class ProfileImportRequest(BaseModel):
@@ -273,13 +272,11 @@ async def resolve_profile(character_uid: str, body: ProfileResolveRequest, runti
     """Keep both versions until a reviewed choice passes the current CAS guards."""
     await _character(character_uid)
     try:
-        # The two protocol views may share a revision. Pin the exact dialog bytes when available.
-        reviewed = {"head_hash": body.headHash} if body.headHash is not None else {}
         if body.choice == "local":
-            return await runtime.profiles.approve(character_uid, body.localHash, body.revision, resolve=True, **reviewed)
+            return await runtime.profiles.approve(character_uid, body.localHash, body.revision, resolve=True)
         return await runtime.profiles.step(character_uid, manual=True, choose_remote=True,
                                            local_hash=body.localHash, revision=body.revision,
-                                           confirm_rename=body.confirmRename, **reviewed)
+                                           confirm_rename=body.confirmRename)
     except ValueError as exc:
         raise _error(exc) from None
 

@@ -1885,9 +1885,6 @@ async def _rename_catgirl_transaction(
             reretire_names = (new_name,)
             await _await_thread_mutation(journal.advance, "memory_renamed")
 
-            # Preserve the verified built-in slot before its original name disappears.
-            from services.chat_sync.builtin_yui import remember_native_identity
-            remember_native_identity(old_name, characters['猫娘'][old_name])
             # Rename the authoritative character source.
             characters['猫娘'][new_name] = characters['猫娘'].pop(old_name)
             _append_profile_rename_event(characters['猫娘'][new_name], old_name, new_name)
@@ -2480,8 +2477,6 @@ async def add_catgirl(request: Request):
 
         characters['猫娘'][key] = catgirl_data
         ensure_catgirl_character_id(catgirl_data)
-        # A user-created card keeps its own identity even if it later uses Yui's name and model.
-        set_reserved(catgirl_data, "builtin_yui_identity", False)
         _sync_catgirl_field_order(catgirl_data, requested_field_order)
         # Default to free presets: LLMSessionManager's existing gate clears self.voice_id outside free / lanlan.tech, preventing leakage to other TTS providers.
         # Read free_voices['cuteGirl'] to avoid hardcoded drift; fall back to the first nonempty preset, then the legacy default.
@@ -2590,9 +2585,6 @@ async def update_catgirl(name: str, request: Request):
                     'available_voices': available_voices
                 }, status_code=400)
 
-        # Preserve the original card evidence before the editor turns its native lists into text.
-        from services.chat_sync.builtin_yui import remember_native_identity
-        remember_native_identity(name, characters['猫娘'][name])
         # Update only submitted ordinary fields, deleting omitted ones; dedicated endpoints always manage reserved fields.
         removed_fields = []
         for k in characters['猫娘'][name]:

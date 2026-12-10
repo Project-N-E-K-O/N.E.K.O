@@ -230,7 +230,7 @@ async def test_character_init_skips_slot_removed_while_waiting_for_lock(
     await asyncio.sleep(0)
     del character_runtime.role_state[name]
     role.websocket_lock.release()
-    assert await init_task is False
+    await init_task
 
     assert registered == []
     assert name not in character_runtime.role_state
@@ -253,25 +253,5 @@ async def test_character_init_skips_slot_removed_before_first_schedule(monkeypat
     await character_runtime._unregister_and_cleanup_character_slot(name)
     results = await asyncio.gather(init, return_exceptions=True)
 
-    assert results == [False]
+    assert results == [None]
     assert name not in character_runtime.role_state
-
-
-@pytest.mark.asyncio
-async def test_postcard_refresh_retains_manager_starting_during_voice_unregister(monkeypatch):
-    from unittest.mock import AsyncMock, Mock
-    from app.main_server import character_runtime as cr, voice_identity_runtime
-    manager = SimpleNamespace(is_active=False, is_starting=False, websocket=None, shutdown=Mock())
-    role = SimpleNamespace(session_manager=manager, websocket_lock=asyncio.Lock(),
-                           sync_message_queue=asyncio.Queue(), sync_task=SimpleNamespace(done=lambda: False))
-    monkeypatch.setitem(cr.role_state, "Postcard", role)
-    monkeypatch.setattr(cr, "lanlan_prompt", {"Postcard": "Keep the blue umbrella."})
-    async def start_while_waiting(old):
-        old.is_starting = True
-    monkeypatch.setattr(voice_identity_runtime, "unregister_voice_identity_manager", start_while_waiting)
-    register = AsyncMock()
-    monkeypatch.setattr(voice_identity_runtime, "register_voice_identity_manager", register)
-    assert await cr._init_character_resources("Postcard", False) is False
-    assert role.session_manager is manager
-    manager.shutdown.assert_not_called()
-    register.assert_awaited_once_with(manager)

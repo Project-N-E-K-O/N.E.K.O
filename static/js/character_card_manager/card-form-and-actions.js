@@ -934,78 +934,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     promptVersionControlWrap.append(promptVersionHint, promptVersionChoice);
     promptVersionRow.append(promptVersionLabel, promptVersionControlWrap);
 
-    // An older sync can turn the default Yui into an authored card. Preview the
-    // current server snapshot and require confirmation before replacing its text.
-    const restoreYui = document.createElement('button');
-    restoreYui.type = 'button';
-    restoreYui.className = 'btn btn-secondary';
-    restoreYui.textContent = window.t ? window.t('character.restoreBuiltinYui') : 'Restore built-in Yui';
-    restoreYui.addEventListener('click', async function () {
-        if (form.inert || form.dataset.submitting === 'true') return;
-        restoreYui.disabled = true;
-        form.inert = true;
-        let staleForm = false;
-        let restored = false;
-        let notice = 'restoreBuiltinYuiFailed';
-        try {
-            // Drain the blur already scheduled by this click, then fence new writes before reading the proof.
-            await new Promise(resolve => setTimeout(resolve, 0));
-            form._profileWritesPaused = true;
-            await Promise.allSettled(form._profileFieldWrites || []);
-            if (!form.isConnected) return;
-            const base = '/api/characters/character/' + encodeURIComponent(name);
-            const previewResponse = await fetch(base + '/persona-prompt-version', {cache: 'no-store'});
-            if (!previewResponse.ok) throw new Error('character_profile_unavailable');
-            const preview = await previewResponse.json();
-            const recovery = preview.builtin_recovery;
-            if (!form.isConnected) return;
-            if (!recovery) {
-                // Another editor may already have restored this card. Retire its stale inputs.
-                staleForm = true;
-                await refreshCommittedCatgirlPanel(form, name);
-                return;
-            }
-            if (!await showConfirmDialog(recovery.text, {title: [restoreYui.textContent, recovery.version, recovery.locale].filter(Boolean).join(' · '), danger: true, scrollMessage: true})) return;
-            if (!form.isConnected) return;
-            // Even a rejected proof can mean another editor already changed these fields.
-            staleForm = true;
-            try {
-                const response = await fetch(base + '/restore-builtin-yui', {method: 'POST',
-                    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({proof: recovery.proof})});
-                if (response.status === 423) notice = 'restoreBuiltinYuiBusy';
-                if (response.status === 409) notice = 'restoreBuiltinYuiChanged';
-                if (!response.ok) throw new Error(notice);
-                restored = true;
-            } finally {
-                try {
-                    // A later sync choice can replace the whole card after afterSave returns.
-                    // Close this editor before consent so a nickname blur cannot replay its old fields.
-                    if (restored && window.nekoCharacterProfileSync) {
-                        if (form.isConnected) await closeCatgirlPanel();
-                    } else {
-                        await refreshCommittedCatgirlPanel(form, name);
-                    }
-                    if (restored && typeof loadCharacterCards === 'function') await loadCharacterCards();
-                } finally {
-                    // Once the server has committed, sync must be notified even if rebuilding the list failed.
-                    if (restored && window.nekoCharacterProfileSync) await window.nekoCharacterProfileSync.afterSave(name);
-                }
-            }
-        } catch {
-            if (restored) notice = 'restoreBuiltinYuiRefreshFailed';
-            const fallback = {
-                restoreBuiltinYuiFailed: 'Could not confirm recovery. Reopen the card to check its current settings.',
-                restoreBuiltinYuiBusy: 'Choose Take a Break on the home screen, then retry.',
-                restoreBuiltinYuiChanged: 'The card changed. Review its current settings and try again.',
-                restoreBuiltinYuiRefreshFailed: 'Yui was restored. Reopen the card to see the latest settings.',
-            };
-            await showAlertDialog(window.t ? window.t('character.' + notice) : fallback[notice], { type: restored ? 'warning' : 'error' });
-        } finally {
-            if (!staleForm) { form._profileWritesPaused = false; form.inert = false; }
-            restoreYui.disabled = false;
-        }
-    });
-
     function refreshPersonalityDisplay() {
         const currentPersonality = readCharacterPersonalitySelection(cat);
         if (currentPersonality.hasOverride) {
@@ -1021,10 +949,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
 
         const shouldShowVersionToggle = !isNew
             && currentPersonality.hasVersionMeta
-            && !currentPersonality.hasCustomSystemPrompt
             && Boolean(currentPersonality.supportsV1Fallback);
-        // The server identifies the original slot even after a rename or an old fields-only import.
-        restoreYui.hidden = isNew || !form._builtinRecoveryAvailable || currentPersonality.hasOverride;
         promptVersionRow.hidden = !shouldShowVersionToggle;
         const isV2 = currentPersonality.promptVersion !== 'v1';
         promptVersionToggle.checked = isV2;
@@ -1052,7 +977,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             form._lastCommittedPersonalitySyncSeq = resyncSeq;
             form._personalitySyncFailed = false;
-            form._builtinRecoveryAvailable = Boolean(data.builtin_recovery_available);
             applyCharacterPersonalitySelection(data.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1116,7 +1040,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 ? '已切换至新版 v2 人设'
                 : '已切回原版 v1 人设';
             showMessage(window.t ? window.t(toastKey) : toastFallback, 'success');
-            if (window.nekoCharacterProfileSync) {
+            // The base switch already queued its value. Only preset edits change the shared card.
+            if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync) {
                 try {
                     await window.nekoCharacterProfileSync.afterSave(name);
                 } catch (syncError) {
@@ -1179,7 +1104,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             form._personalitySyncSequence = commitSeq;
             form._lastCommittedPersonalitySyncSeq = commitSeq;
             form._personalitySyncFailed = false;
-            form._builtinRecoveryAvailable = Boolean(result.builtin_recovery_available);
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -1218,7 +1142,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     personalityWrapper.appendChild(personalityClearBtn);
     form.appendChild(personalityWrapper);
     form.appendChild(promptVersionRow);
-    form.appendChild(restoreYui);
 
     // Language is a conversation behavior preference, so it sits between
     // personality and voice rather than among the editable character-card fields.
@@ -1446,7 +1369,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
                 form._lastCommittedPersonalitySyncSeq = syncSequence;
                 form._personalitySyncFailed = false;
-                form._builtinRecoveryAvailable = Boolean(result.builtin_recovery_available);
                 applyCharacterPersonalitySelection(result.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();
@@ -1479,7 +1401,6 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
                 form._lastCommittedPersonalitySyncSeq = initialHydrateSeq;
                 form._personalitySyncFailed = false;
-                form._builtinRecoveryAvailable = Boolean(data.builtin_recovery_available);
                 applyCharacterPersonalitySelection(data.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();
@@ -2457,22 +2378,12 @@ async function _loadPanelGsvVoices(selectEl, currentVoiceId, isLatestLoad) {
     }
 }
 
-// A form that may already have committed cannot be reused with its old fields or create action.
-async function refreshCommittedCatgirlPanel(form, catgirlName) {
-    if (!form.isConnected) return;
-    form.inert = true;
-    const rebuilt = await rebuildSavedCatgirlPanel(form, catgirlName);
-    if (!rebuilt && form.isConnected) await closeCatgirlPanel();
-}
-
 async function rebuildSavedCatgirlPanel(form, catgirlName) {
     const container = form?.parentNode;
-    if (!container || !catgirlName) return false;
+    if (!container || !catgirlName) return;
     try {
         const freshData = await loadCharacterData();
-        const rawData = freshData?.['猫娘']?.[catgirlName];
-        if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData) || !Object.keys(rawData).length
-            || !form.isConnected || form.parentNode !== container) return false;
+        const rawData = freshData?.['猫娘']?.[catgirlName] || {};
         const wrapper = container.closest('.catgirl-panel-wrapper');
         // 新建→已创建 原地切换：跟 openCatgirlPanel 那条路径对偶，给 wrapper 也补上
         // dataset.catgirlName，否则 _refreshOpenCatgirlPanelActions 找不到面板对应的角色名、
@@ -2490,15 +2401,12 @@ async function rebuildSavedCatgirlPanel(form, catgirlName) {
             leftSection.appendChild(buildCreatedCatgirlPanelActions(catgirlName));
         }
         buildCatgirlDetailForm(catgirlName, rawData, false, container);
-        return true;
     } catch (e) {
         console.warn('[角色面板] 切换到已创建角色状态失败:', e);
-        return false;
     }
 }
 
 async function saveCatgirlFromPanel(form, originalName, isNew) {
-    if (form.inert) return false;
     // 返回 true 表示真正落库成功；false 表示任一失败/早退分支（重复提交、
     // 校验失败、HTTP 错、success:false）。调用方（如 card-assist 的"应用并保存"）
     // 依赖这个返回值决定是否关闭面板/弹成功提示，否则会出现保存失败但 UI 报成功的假象。
@@ -2775,7 +2683,7 @@ async function saveCatgirlFromPanel(form, originalName, isNew) {
                 );
                 if (!makerWindow) {
                     await showAlertDialog(window.t ? window.t('character.cardMakerPopupBlocked') : '卡面制作页面未能自动打开，请允许浏览器弹窗后重试，或点击卡面区域手动打开。', { type: 'warning' });
-                    await refreshCommittedCatgirlPanel(form, catgirlName);
+                    await rebuildSavedCatgirlPanel(form, catgirlName);
                 } else {
                     closeCatgirlPanel();
                 }

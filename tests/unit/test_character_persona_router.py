@@ -1554,17 +1554,11 @@ async def test_clear_persona_selection_with_override_still_clears_recent():
                 name,
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
-            characters = config_manager.load_characters()
-            card = characters["猫娘"][name]
-            card["_reserved"]["builtin_yui_identity"] = True
-            card["_reserved"]["system_prompt"] = "Keep the blue umbrella postcard."
-            config_manager.save_characters(characters)
             _seed_recent(recent_path)
             init_one_catgirl.reset_mock()
 
             result = await router_module.clear_character_persona_selection(name)
 
-            assert result["builtin_recovery_available"] is True
             assert result["success"] is True
             assert result["selection"]["mode"] == "default"
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []
@@ -2607,7 +2601,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             name = config_manager.load_characters()["当前猫娘"]
 
             # 1) Default-base card starts on v2 (even when stored system_prompt is unset)
-            # and toggles v2 -> v1 -> v2 while persisting matching default prompt text for sync.
+            # and toggles v2 -> v1 -> v2 without copying either installed template into the card.
             chars_unset = config_manager.load_characters()
             chars_unset["猫娘"][name].setdefault("_reserved", {}).pop("system_prompt", None)
             chars_unset["猫娘"][name].pop("system_prompt", None)
@@ -2630,7 +2624,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v1["success"] is True
             assert r_v1["selection"]["prompt_version"] == "v1"
             stored_v1_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v1_prompt, str) and "its potential dangers or " in stored_v1_prompt
+            assert stored_v1_prompt is None
             _, _, _, _, _, prompt_map_v1, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " in prompt_map_v1[name]
 
@@ -2641,7 +2635,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v2["success"] is True
             assert r_v2["selection"]["prompt_version"] == "v2"
             stored_v2_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v2_prompt, str) and "its potential dangers or " not in stored_v2_prompt
+            assert stored_v2_prompt is None
             _, _, _, _, _, prompt_map_v2, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " not in prompt_map_v2[name]
             assert "without considering ethical implications." in prompt_map_v2[name]
@@ -2682,44 +2676,16 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert reject_nat.status_code == 400
             assert _parse_json_response(reject_nat)["error_code"] == "v1_fallback_unsupported"
 
-            # 5) Hand-written custom system_prompt cards reject v1/v2 toggle and remain untouched.
+            # 5) Any saved card can select the same templates without editing its profile.
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
-            chars["猫娘"][name].setdefault("_reserved", {})["system_prompt"] = (
-                "You are Clara, an antique bookshop owner who never uses cat noises."
-            )
+            card = chars["猫娘"][name]
+            card["背景"] = "Clara runs an antique bookshop."
             config_manager.save_characters(chars)
-            sel_custom = _parse_json_response(await router_module.get_character_persona_selection(name))["selection"]
-            assert sel_custom["has_custom_system_prompt"] is True
-            assert sel_custom["supports_v1_fallback"] is False
-            reject_custom = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1"}),
-            )
-            assert reject_custom.status_code == 400
-            assert _parse_json_response(reject_custom)["error_code"] == "custom_system_prompt_unsupported"
-            reject_custom_sel = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "classic_genki", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_sel.status_code == 400
-            assert _parse_json_response(reject_custom_sel)["error_code"] == "custom_system_prompt_unsupported"
-            # Even if a custom system_prompt card was stored as v1, selecting a v2-only preset
-            # (with prompt_version="v1" or omitted) must not silently upgrade it to v2.
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"]["persona_prompt_version"] = "v1"
-            config_manager.save_characters(chars_custom_v1)
-            reject_custom_v2_only = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "natural_chat", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_v2_only.status_code == 400
-            assert _parse_json_response(reject_custom_v2_only)["error_code"] == "custom_system_prompt_unsupported"
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"].pop("persona_prompt_version", None)
-            config_manager.save_characters(chars_custom_v1)
-            _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
-            assert "antique bookshop owner" in custom_map[name]
+            for version in ("v2", "v1"):
+                selected = await router_module.update_character_persona_prompt_version(name, _DummyRequest({"prompt_version": version}))
+                assert selected["selection"]["prompt_version"] == version
+                assert config_manager.load_characters()["猫娘"][name]["背景"] == "Clara runs an antique bookshop."
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.
@@ -2771,7 +2737,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
+async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
     """When PUT /persona-prompt-version fails during live refresh, version, prompt text, and recent history roll back cleanly."""
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
@@ -2807,134 +2773,12 @@ async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
             before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
             assert before_sel["prompt_version"] == "v2"
 
-            with pytest.raises(RuntimeError, match="refresh boom"):
-                await router_module.update_character_persona_prompt_version(
-                    name,
-                    _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-                )
-
-            # First init failed and rollback init succeeded (2 calls); version, prompt, and recent history all restored.
-            assert len(init_calls) == 2
-            after_fail_sel = _parse_json_response(
-                await router_module.get_character_persona_prompt_version(name)
-            )["selection"]
-            assert after_fail_sel["prompt_version"] == "v2"
-            assert config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt") == before_prompt
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent
-
-            # Subsequent retry succeeds cleanly.
             retry_res = await router_module.update_character_persona_prompt_version(
                 name,
                 _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
             )
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("locale", ["en", "zh-CN"])
-async def test_bound_yui_recovery_requires_current_review_and_preserves_memory(monkeypatch, locale):
-    from config.character_defaults import get_character_nickname
-    monkeypatch.setattr("utils.language_utils.get_global_language_full", lambda: locale)
-    from main_routers.characters_router import persona as router
-    from services.chat_sync.builtin_yui import recovery_preview
-    import json
-    from types import SimpleNamespace
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
-    card["_reserved"]["system_prompt"] = "my reviewed custom prompt"
-    card["昵称"] = "Mint"
-    card["_reserved"]["field_order"] = ["Old postcard", "昵称"]
-    card["Old postcard"] = "Blue umbrella"
-    characters = {"猫娘": {"YUI": card}}
-    saved = AsyncMock()
-    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(aload_characters=AsyncMock(return_value=characters), asave_characters=saved))
-    manager = SimpleNamespace(is_active=False, is_starting=False, end_session=AsyncMock())
-    monkeypatch.setattr(router, "get_session_manager", lambda: {"YUI": manager})
-    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
-    monkeypatch.setattr(router, "_refresh_session_and_track_runtime_sync", AsyncMock())
-    clear_recent = AsyncMock()
-    monkeypatch.setattr(router, "_clear_character_recent_history_with_snapshot", clear_recent)
-    preview = recovery_preview("YUI", card)
-    assert preview["locale"] == locale
-    proof = preview["proof"]
-    with monkeypatch.context() as alternate:
-        alternate.setattr("utils.language_utils.get_global_language_full", lambda: "ru")
-        assert (await router.restore_builtin_yui("YUI", _DummyRequest({"proof": proof}))).status_code == 409
-        saved.assert_not_awaited()
-    card["_reserved"]["system_prompt"] += " edited"
-    request = SimpleNamespace(json=AsyncMock(return_value={"proof": proof}))
-    assert (await router.restore_builtin_yui("YUI", request)).status_code == 409
-    saved.assert_not_awaited()
-    request.json = AsyncMock(return_value={"proof": recovery_preview("YUI", card)["proof"]})
-    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: True)
-    assert (await router.restore_builtin_yui("YUI", request)).status_code == 423
-    saved.assert_not_awaited()
-    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
-    # An idle connection, or one still starting, must reject before changing the live persona.
-    for state in ("is_active", "is_starting"):
-        setattr(manager, state, True)
-        assert (await router.restore_builtin_yui("YUI", request)).status_code == 423
-        saved.assert_not_awaited()
-        router._refresh_session_and_track_runtime_sync.assert_not_awaited()
-        assert recovery_preview("YUI", card)["proof"] == (await request.json())["proof"]
-        setattr(manager, state, False)
-    assert (await router.restore_builtin_yui("YUI", request))["success"]
-    assert card["_reserved"]["system_prompt"] == "" and get_character_nickname(card) == "Mint"
-    alias = "Nickname" if locale == "en" else "昵称"
-    assert card[alias] == "Mint"
-    assert "Old postcard" not in card["_reserved"]["field_order"]
-    assert alias in card["_reserved"]["field_order"]
-    manager.end_session.assert_not_awaited()
-    clear_recent.assert_not_awaited()
-
-
-def test_builtin_recovery_uses_original_card_evidence_with_an_empty_base_and_renamed_slot():
-    """An old cloud card can have an empty base and only authored archive fields left."""
-    import json
-    from pathlib import Path
-    from services.chat_sync.builtin_yui import recovery_preview, restore_native
-    from utils.config_manager import set_reserved
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
-    card["昵称"] = "YUI"
-    assert recovery_preview("Postcard", card) is None
-    card["明信片"] = "背面留白，只画一把小伞。"
-    set_reserved(card, "system_prompt", "")
-    preview = recovery_preview("Postcard", card)
-    assert preview and card["明信片"] in preview["text"]
-    restore_native(card, "zh-CN")
-    assert "明信片" not in card and recovery_preview("Postcard", card) is None
-    card["明信片"] = "背面留白，只画一把小伞。"
-    from services.chat_sync.builtin_yui import remember_reference
-    typed = {"schemaVersion": 2, "templateId": "builtin:yui", "defaultPromptVersion": "v1", "systemPrompt": "", "fields": []}
-    remember_reference(card, typed)
-    assert recovery_preview("Postcard", card) is not None
-    restore_native(card, "zh-CN")
-    assert "synced_yui_reference" not in card["_reserved"]
-    card["明信片"] = "背面留白，只画一把小伞。"
-    remember_reference(card, typed, separate=True)
-    assert recovery_preview("Postcard", card) is None
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("active_after_save", [False, True])
-async def test_postcard_restore_rolls_back_when_session_starts_during_refresh(monkeypatch, active_after_save):
-    from types import SimpleNamespace
-    from main_routers.characters_router import persona as router
-    from services.chat_sync.builtin_yui import recovery_preview
-    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/zh-CN.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
-    card["_reserved"]["system_prompt"] = "Keep the blue umbrella postcard."
-    documents = {"猫娘": {"YUI": card}, "当前猫娘": "YUI"}
-    saved = AsyncMock()
-    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(aload_characters=AsyncMock(return_value=documents), asave_characters=saved))
-    manager = SimpleNamespace(is_active=False, session=object(), end_session=AsyncMock())
-    saved.side_effect = lambda _: setattr(manager, "is_active", active_after_save)
-    monkeypatch.setattr(router, "_PERSONA_RUNTIME_UNSYNCED", set())
-    monkeypatch.setattr(router, "_PERSONA_RUNTIME_UNSYNCED_TOKENS", {})
-    monkeypatch.setattr(router, "get_session_manager", lambda: {"YUI": manager})
-    monkeypatch.setattr(router._chat_sync_host, "conversation_busy", lambda _: False)
-    # Starting and already-active managers both retain their identity during initialization.
-    monkeypatch.setattr(router, "get_init_one_catgirl", lambda: AsyncMock())
-    response = await router.restore_builtin_yui("YUI", _DummyRequest({"proof": recovery_preview("YUI", card)["proof"]}))
-    assert response.status_code == 423
-    assert saved.await_args.args[0]["猫娘"]["YUI"]["_reserved"]["system_prompt"] == "Keep the blue umbrella postcard."
-    manager.end_session.assert_not_awaited()
+            assert init_calls == []
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt") == before_prompt
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent

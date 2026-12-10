@@ -1356,13 +1356,12 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
 });
 
 test('PR3976 #10: stale personality GET vs click-clear DELETE sequence guard keeps latest state', async () => {
-    let resolveSlowGet, resolveInitial;
+    let resolveSlowGet;
     const fetchImpl = async (url, init = {}) => {
         const u = String(url);
-        if (u.endsWith('/persona-prompt-version')) return new Promise(resolve => { resolveInitial = resolve; });
         if (u === '/api/characters/character/NekoA/persona-selection') {
             if ((init.method || 'GET') === 'DELETE') {
-                return { ok: true, status: 200, json: async () => ({ success: true, builtin_recovery_available: true, selection: { mode: 'default', preset_id: '', profile: {} } }) };
+                return { ok: true, status: 200, json: async () => ({ success: true, selection: { mode: 'default', preset_id: '', profile: {} } }) };
             }
             return await new Promise(resolve => {
                 resolveSlowGet = resolve;
@@ -1408,10 +1407,6 @@ test('PR3976 #10: stale personality GET vs click-clear DELETE sequence guard kee
     await new Promise(r => setImmediate(r));
     assert.equal(clearBtn.disabled, true, 'clear must disable button immediately');
 
-    // A late opening preview cannot hide recovery after the preset was cleared on an authored card.
-    resolveInitial({ok:true, json:async()=>({success:true, builtin_recovery_available:false, selection:{mode:'preset', preset_id:'old'}})});
-    await new Promise(r => setImmediate(r));
-    assert.equal(form._builtinRecoveryAvailable, true);
     // Now stale GET resolves with override -> MUST be dropped
     resolveSlowGet({
         ok: true,

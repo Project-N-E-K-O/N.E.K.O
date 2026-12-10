@@ -209,18 +209,16 @@ def test_profile_consent_accepts_only_reviewed_local_hash_and_revision(local_cli
     runtime.profiles.approve.assert_awaited_once_with(UID, "e" * 64, 2)
 
 
-@pytest.mark.parametrize("reviewed", [{}, {"headHash": "a" * 64}])
-def test_remote_choice_keeps_rename_confirmation_and_backpressure_error(local_client, reviewed):
+def test_remote_choice_keeps_rename_confirmation_and_backpressure_error(local_client):
     """An unresolved/backpressured choice cannot return a successful UI receipt."""
     from unittest.mock import AsyncMock
     client, runtime = local_client
     runtime.profiles = SimpleNamespace(step=AsyncMock(side_effect=ValueError("chat_sync_retry_later")))
     result = client.post(f"/api/chat-sync/characters/{UID}/profile/resolve", json={
-        "localHash": "e" * 64, "revision": 2, "choice": "remote", "confirmRename": True, **reviewed})
+        "localHash": "e" * 64, "revision": 2, "choice": "remote", "confirmRename": True})
     assert result.status_code == 503 and result.json()["detail"] == "chat_sync_retry_later"
     runtime.profiles.step.assert_awaited_once_with(UID, manual=True, choose_remote=True,
-                                                 local_hash="e" * 64, revision=2, confirm_rename=True,
-                                                 **({"head_hash": reviewed["headHash"]} if reviewed else {}))
+                                                 local_hash="e" * 64, revision=2, confirm_rename=True)
 
 
 def test_cloud_discovery_preview_and_explicit_import_do_not_require_existing_local_uid(local_client):

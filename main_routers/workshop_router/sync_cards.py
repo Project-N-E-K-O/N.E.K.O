@@ -576,7 +576,6 @@ async def sync_workshop_character_cards(
                             ensure_catgirl_character_id(catgirl_data)
                             # Workshop synchronization creates a new character with a new stable ID.
                             assign_new_character_uid(catgirl_data)
-                            set_reserved(catgirl_data, "builtin_yui_identity", False)
                             characters['猫娘'][chara_name] = catgirl_data
                             pending_added_catgirls[chara_name] = catgirl_data
                             pending_card_face_writes[chara_name] = {

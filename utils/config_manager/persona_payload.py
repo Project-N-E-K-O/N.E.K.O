@@ -297,6 +297,10 @@ def _resolve_character_prompt_version(character_payload: dict) -> str:
                 )
         return normalize_prompt_version(raw_override_version)
 
+    # The explicit per-card switch is independent of any selected preset and of its authored text.
+    selected = get_reserved(character_payload, "default_prompt_version", default=None)
+    if selected in ("v1", "v2"):
+        return selected
     raw_base_version = get_reserved(
         character_payload,
         "persona_prompt_version",
@@ -611,6 +615,10 @@ def _resolve_effective_character_prompt(character_payload: dict) -> str:
         if prompt_version == DEFAULT_PROMPT_VERSION:
             return get_lanlan_prompt()
         return get_lanlan_prompt(None, prompt_version)
+
+    # An explicit switch selects a shipped frame. Character fields are assembled separately.
+    if not _get_persona_override(character_payload) and get_reserved(character_payload, "default_prompt_version") in ("v1", "v2"):
+        return _default_base_prompt()
 
     if stored_prompt is None or is_default_prompt(stored_prompt):
         return _default_base_prompt()

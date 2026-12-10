@@ -34,7 +34,7 @@ from services.chat_sync.protocol import validate_sync_domain
 from services.chat_sync.prototype import PrototypeChatSyncClient
 from services.chat_sync.scheduler import ChatSyncScheduler, now_ms
 from services.chat_sync.trace import get_trace, route_class
-from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync, equivalent_local_upgrade
+from services.chat_sync.profile_sync import DesktopProfileAdapter, DesktopProfileSync
 from utils import community_session as _community_session
 
 
@@ -381,8 +381,6 @@ class DesktopChatSyncRuntime:
         """Allow synthetic HTTP transports in tests; production verifies HTTPS."""
         from services.chat_sync.writer import ChatSyncWriter
         from services.chat_sync.source import ChatOriginalSource
-        self._profile_format_origin = None
-        self._profile_legacy_origin = None
         self._clock = clock
         self._fixed_service_url = fixed_service_url
         self.trace = get_trace()
@@ -966,14 +964,10 @@ class DesktopChatSyncRuntime:
             for filename, tables in (
                 ("originals.sqlite3", ("chat_pending", "chat_batches", "chat_originals", "chat_downloaded",
                                       "chat_tombstones", "chat_deletions", "chat_origin_identities")),
-                ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "profile_views", "model_state")),
+                ("profiles.sqlite3", ("profile_state", "profile_versions", "profile_outbox", "profile_imports", "model_state")),
                 ("scheduler.sqlite3", ("scheduler_tasks",)),
             ):
                 with closing(store_connection(directory / filename)) as conn, conn:
-                    if filename == "profiles.sqlite3":
-                        # Transmission bytes are keyed by operation. Use the outbox before its domain is erased.
-                        conn.execute("DELETE FROM profile_transmissions WHERE operation_id IN "
-                                     "(SELECT operation_id FROM profile_outbox WHERE domain=?)", (domain,))
                     for table in tables:
                         conn.execute(f"DELETE FROM {table} WHERE domain=?", (domain,))
             outage = directory / "outage.sqlite3"
@@ -1100,10 +1094,6 @@ class DesktopChatSyncRuntime:
         self._check_local_ca_origin(settings["service_url"])
         client = await self._http_client()
         headers = {"Authorization": f"Bearer {token}", "X-Neko-Cloud-Retention": "1"}
-        endpoint = path.split("?", 1)[0]
-        if (endpoint.endswith("/profile") and path.partition("?")[2] != "profileView=1"
-                and self._profile_format_origin == settings["service_url"]):
-            headers["X-Neko-Profile-Format"] = "2"
         if body is not None:
             headers["Content-Type"] = "application/json"
         if binding_id is not None:
@@ -1120,7 +1110,7 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
-                    if response.status_code == 410 or (response.status_code == 409 and endpoint.endswith(("/profile", "/model-binding"))):
+                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding"))):
                         # Bound and discard error bodies; an unrelated 409 must
                         # never authorize replacing a retained profile version.
                         detail = bytearray()
@@ -1149,10 +1139,6 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_body_complete", status=response.status_code)
                 # Internal prototype response bound, not a final per-message cap.
                 payload = json.loads(raw)
-                if path == "/v1/chat-sync/identity":
-                    supported = response.headers.get("X-Neko-Profile-Format") == "2"
-                    self._profile_format_origin = settings["service_url"] if supported else None
-                    self._profile_legacy_origin = None if supported else settings["service_url"]
         except httpx.HTTPError:
             raise ValueError("chat_sync_network_unavailable") from None
         except (TypeError, json.JSONDecodeError, UnicodeError, RecursionError):
@@ -1379,7 +1365,7 @@ class DesktopChatSyncRuntime:
 
     async def _consume_sync_choice(self, uid, request, presence, *, initial_profile_only=False):
         """Reuse binding, fixed profile approval and recent-memory exclusions under writer fences."""
-        from services.chat_sync.profile_protocol import decode_character_profile
+        from services.chat_sync.profile_protocol import encode_character_profile
         async def active():
             if self._closing:
                 raise ValueError("chat_sync_closing")
@@ -1394,8 +1380,7 @@ class DesktopChatSyncRuntime:
         try:
             await active()
             profile = await self.profiles.adapter.read(uid)
-            approved = decode_character_profile(request["canonical"].encode("utf-8"))
-            if profile != approved and not equivalent_local_upgrade(approved, profile):
+            if encode_character_profile(profile).decode("utf-8") != request["canonical"]:
                 raise ValueError("character_profile_changed")
             binding = await asyncio.to_thread(self.state.binding, uid)
             # A user pause always wins over a create-form default, including after a restart.
@@ -1407,7 +1392,8 @@ class DesktopChatSyncRuntime:
                 await self.enable(uid, request["displayName"], expected_writer_epoch=tuple(request["epoch"]), before_send=active)
             await active()
             candidate = await self.profiles.local(uid)
-            if candidate["local"] != profile:
+            expected_hash = hashlib.sha256(request["canonical"].encode("utf-8")).hexdigest()
+            if candidate["local_hash"] != expected_hash:
                 raise ValueError("character_profile_changed")
             def approve():
                 with self._commit_lock, self.writer.locked():
@@ -1420,8 +1406,8 @@ class DesktopChatSyncRuntime:
                             or not self.state.choice_matches_binding(request, current)):
                         raise ValueError("chat_sync_binding_changed")
                     if candidate["dirty"]:
-                        self.profiles.store.approve(candidate["domain"], candidate["local_hash"], candidate["head_revision"],
-                                                    operation_id=request["requestId"], setup_profile=approved)
+                        self.profiles.store.approve(candidate["domain"], expected_hash, candidate["head_revision"],
+                                                    operation_id=request["requestId"])
             await active()
             await asyncio.to_thread(approve)
             if initial_profile_only:
@@ -1920,6 +1906,19 @@ async def close_desktop_chat_sync_runtimes() -> None:
     _runtimes.clear()
     for runtime in runtimes:
         await runtime.close()
+
+
+async def queue_default_prompt_version(config_manager, uid, version):
+    """Only the role's enabled device grant may publish this explicit choice."""
+    if not uid or not (Path(config_manager.app_docs_dir) / "chat_sync" / "state.sqlite3").exists():
+        return
+    runtime = await get_desktop_chat_sync_runtime(config_manager)
+    binding = await asyncio.to_thread(runtime.state.binding, uid)
+    if binding and binding["enabled"] and binding["binding_id"]:
+        await asyncio.to_thread(runtime.profiles.store.queue_default_version, binding["binding_id"], version)
+        domain = ChatDomain(binding["owner_id"], uid).key()
+        await asyncio.to_thread(runtime.scheduler.request_check, domain, "profile")
+        runtime.wake_scheduler()
 
 
 def wake_desktop_chat_sync_scheduler(config_manager) -> None:
