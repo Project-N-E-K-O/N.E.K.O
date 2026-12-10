@@ -8,6 +8,7 @@ type Parts = Record<string, unknown> & {
   syncMinimizedYarnBall?: () => void;
   pinMinimizedYarnGhost?: () => { x: number; y: number } | null;
   releaseMinimizedYarnGhost?: () => void;
+  pingMinimizedYarnBall?: () => void;
   getMinimizedBallAnchorRect?: (handle: HTMLElement) => { left: number; right: number; top: number; bottom: number };
 };
 
@@ -133,6 +134,18 @@ describe('minimized yarn ball (host)', () => {
     expect(ghost.style.left).toBe('100px');
     parts.releaseMinimizedYarnGhost?.();
     expect(document.querySelector('.react-chat-minimized-ghost')).toBeNull();
+    restore();
+  });
+
+  it('leaves the turn of the playground ball to the physics when a reply wakes it', async () => {
+    minimize();
+    shell.setAttribute('data-neko-yarn-skin', 'playground');
+    // 游乐场里球滚停在某个角度：旋转是物理写的
+    icon.style.transform = 'rotate(0.7rad)';
+    parts.pingMinimizedYarnBall?.();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(icon.style.transform).toBe('rotate(0.7rad)');
+    shell.setAttribute('data-neko-yarn-skin', 'yarn');
     restore();
   });
 

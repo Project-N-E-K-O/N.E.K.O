@@ -202,9 +202,13 @@
                 spin = 0;
             }
         }
-        parts.icon.style.transform = 'translate(' + ox.toFixed(2) + 'px, ' + (oy + (1 - sy) * BODY_BOX / 2).toFixed(2) + 'px) '
-            + 'skewX(' + (-lean).toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ') rotate(' + spin.toFixed(2) + 'deg)';
-        var len = skinOf(parts.shell) === 'yarn' ? 1 - clamp(st.tuck.x, 0, 1) : 0;
+        var yarnSkin = skinOf(parts.shell) === 'yarn';
+        // Only the yarn skin's body is ours to turn: in the playground the physics owns the icon's rotation.
+        if (yarnSkin) {
+            parts.icon.style.transform = 'translate(' + ox.toFixed(2) + 'px, ' + (oy + (1 - sy) * BODY_BOX / 2).toFixed(2) + 'px) '
+                + 'skewX(' + (-lean).toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ', ' + sy.toFixed(4) + ') rotate(' + spin.toFixed(2) + 'deg)';
+        }
+        var len = yarnSkin ? 1 - clamp(st.tuck.x, 0, 1) : 0;
         var d = '';
         if (len >= 0.02) {
             var pts = tailPoints(len, st.ang.x - tug * 26, clamp(st.curl.x, 0, 1) * (1 - 0.5 * tug), sx, sy, lean, ox, oy);

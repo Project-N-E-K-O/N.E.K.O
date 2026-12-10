@@ -160,13 +160,20 @@ export class CompactYarnFold {
     return this.dir !== 0 || this.m > 0;
   }
 
-  /** 点条里的球：停着就换到另一头，正在收就掉头展开，正在展开就掉头收 */
-  toggle() {
+  /** 点条里的球：停着就换到另一头，正在收就掉头展开，正在展开就掉头收。
+   *  onFoldStart：从条停着的样子真要开始收时才调（收工具、收历史区这类准备）；被当成双击第二下丢掉的那一下不调。
+   *  返回这一下算不算数。 */
+  toggle(onFoldStart?: () => void) {
     const now = performance.now();
-    if (now - this.lastToggle < DBL_MS) return;
+    if (now - this.lastToggle < DBL_MS) return false;
     this.lastToggle = now;
     if (this.dir) this.run(this.dir > 0 ? 0 : 1);
-    else this.run(this.m >= 1 ? 0 : 1);
+    else if (this.m >= 1) this.run(0);
+    else {
+      onFoldStart?.();
+      this.run(1);
+    }
+    return true;
   }
 
   /** 宿主刚把小球换回条（minimized → compact）：从小球的样子开始放线。from 是小球在视口里的中心，没被拖开就是 null */
@@ -176,6 +183,13 @@ export class CompactYarnFold {
     this.m = 1;
     this.travel = [0, 0];
     this.travelStart = [0, 0];
+    // 网页的小球线头是垂着的（钉在原地的那颗也是）：第一帧就从垂着的样子开始，放线时再被拉直。
+    // 桌面端小球窗口那边线头收着（endLen 0），不用管
+    if (this.snap && this.snap.endLen > 0) {
+      const hang = yarnApi()?.SPEC.pose.hang;
+      this.ang.t = hang?.angle ?? 52; snapSpring(this.ang);
+      this.curl.t = hang?.curl ?? 1; snapSpring(this.curl);
+    }
     const els = this.opts.getElements();
     if (from && els && this.snap) {
       // 宿主的小球外框以条里那颗球的球心为中心摆放：比较外框中心和球心
@@ -372,9 +386,9 @@ export class CompactYarnFold {
       this.travel = [this.travelStart[0] * (1 - k), this.travelStart[1] * (1 - k)];
       if (k >= 1) this.travelStart = [0, 0];
     }
-    // 拖动整条：球朝拖的方向倾
+    // 拖动整条：球朝拖的方向倾（条停着、没有收放快照时也算）
     let vx = 0;
-    if (this.dragging() && sn) {
+    if (this.dragging()) {
       const els = this.opts.getElements();
       const r = els?.ball.getBoundingClientRect();
       const t = performance.now();

@@ -20,9 +20,49 @@ async function advance(ms: number) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 }
 
+// 只起一个控制器（不挂 App）：数得清它要了几帧、看得到它写的样子
+function loneFold() {
+  const svg = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const els = {
+    shell: document.createElement('div'),
+    frame: document.createElement('div'),
+    ball: document.createElement('button'),
+    icon: document.createElement('img'),
+    under: svg(),
+    tail: svg(),
+    orb: document.createElement('button'),
+  };
+  els.frame.append(els.ball, els.orb, els.under);
+  els.ball.append(els.icon, els.tail);
+  els.shell.append(els.frame);
+  document.body.append(els.shell);
+  const onFolded = vi.fn();
+  const fold = new CompactYarnFold({ getElements: () => els, desktop: () => false, onFolded, onContentHidden: () => {} });
+  fold.attach();
+  return { els, fold, onFolded, done: () => { fold.dispose(); els.shell.remove(); } };
+}
+
+function reduceMotion() {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
 describe('compact yarn fold', () => {
   beforeEach(() => { vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    document.body.classList.remove('react-chat-window-dragging');
+    window.localStorage.clear();
+  });
 
   it('rolls the bar into the ball first and only then asks the host to show the ball', async () => {
     const onCompactMinimizeRequest = vi.fn();
@@ -137,24 +177,7 @@ describe('compact yarn fold', () => {
     ['after it rolled all the way into the ball', 1.2],
     ['halfway through', 0.4],
   ])('stops asking for frames once reset %s', async (_when, part) => {
-    // 只有这一个控制器在跑：数得清它要了几帧
-    const svg = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    const els = {
-      shell: document.createElement('div'),
-      frame: document.createElement('div'),
-      ball: document.createElement('button'),
-      icon: document.createElement('img'),
-      under: svg(),
-      tail: svg(),
-      orb: document.createElement('button'),
-    };
-    els.frame.append(els.ball, els.orb, els.under);
-    els.ball.append(els.icon, els.tail);
-    els.shell.append(els.frame);
-    document.body.append(els.shell);
-    const onFolded = vi.fn();
-    const fold = new CompactYarnFold({ getElements: () => els, desktop: () => false, onFolded, onContentHidden: () => {} });
-    fold.attach();
+    const { fold, onFolded, done } = loneFold();
     try {
       fold.toggle();
       await advance(FOLD_MS * part);
@@ -166,8 +189,75 @@ describe('compact yarn fold', () => {
       expect(fold.busy).toBe(false);
       raf.mockRestore();
     } finally {
-      fold.dispose();
-      els.shell.remove();
+      done();
     }
+  });
+
+  it('leans the bar ball while the whole bar is dragged from rest', async () => {
+    const { els, fold, done } = loneFold();
+    try {
+      let left = 300;
+      vi.spyOn(els.ball, 'getBoundingClientRect').mockImplementation(() => ({ left, top: 100, width: 38, height: 38, right: left + 38, bottom: 138, x: left, y: 100, toJSON() {} }) as DOMRect);
+      fold.press(true);
+      document.body.classList.add('react-chat-window-dragging');
+      // 整条往左拖：每帧左移 6px
+      for (let i = 0; i < 12; i += 1) {
+        left -= 6;
+        await advance(16);
+      }
+      const skew = Number(/skewX\((-?[\d.]+)deg\)/.exec(els.icon.style.transform)?.[1] ?? 0);
+      expect(Math.abs(skew)).toBeGreaterThan(1);
+    } finally {
+      done();
+    }
+  });
+
+  it('starts unfolding with the tail hanging, the way the ball pinned in place shows it', async () => {
+    const onCompactMinimizeRequest = vi.fn();
+    const view = render(<App chatSurfaceMode="compact" onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+    const tailPath = () => view.container.querySelector('.compact-chat-minimize-ball-tail path')?.getAttribute('d') ?? '';
+    // 收到头、线头垂好（宿主没接，条停在小球的样子）：这就是小球线头的样子
+    fireEvent.click(ball(view.container));
+    await advance(FOLD_MS * 1.2 + 2000);
+    const hanging = tailPath();
+    expect(hanging).not.toBe('');
+    // 宿主收成小球、再放回来：放线的第一帧线头还是垂着的那个样子
+    view.rerender(<App chatSurfaceMode="minimized" onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+    view.rerender(<App chatSurfaceMode="compact" onCompactMinimizeRequest={onCompactMinimizeRequest} />);
+    const nums = (d: string) => (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+    const first = nums(tailPath());
+    const want = nums(hanging);
+    expect(first).toHaveLength(want.length);
+    expect(Math.max(...first.map((v, i) => Math.abs(v - want[i])))).toBeLessThan(0.5);
+  });
+
+  it('takes the hidden controls out of Tab and clicks while folding, and gives them back when it turns back', async () => {
+    const { container } = render(<App chatSurfaceMode="compact" compactChatState="input" onCompactMinimizeRequest={vi.fn()} />);
+    const hidden = () => ['.compact-chat-surface-clip', '.compact-input-tool-toggle']
+      .map((selector) => container.querySelector(selector)?.hasAttribute('inert'));
+    expect(hidden()).toEqual([false, false]);
+    fireEvent.click(ball(container));
+    expect(hidden()).toEqual([true, true]);
+    expect(ball(container)).not.toHaveAttribute('inert');
+    await advance(FOLD_MS * 0.4);
+    fireEvent.click(ball(container));
+    await advance(FOLD_MS * 1.5);
+    expect(hidden()).toEqual([false, false]);
+  });
+
+  it('leaves the history open when the second half of a double click on the ball is ignored (reduced motion)', async () => {
+    reduceMotion();
+    window.localStorage.setItem('neko.reactChatWindow.compactExportHistoryOpen', 'true');
+    const props = { onCompactMinimizeRequest: vi.fn(), onCompactUnfoldPainted: vi.fn() };
+    const view = render(<App chatSurfaceMode="minimized" compactChatState="input" {...props} />);
+    view.rerender(<App chatSurfaceMode="compact" compactChatState="input" {...props} />);
+    await advance(40);
+    const handle = () => view.container.querySelector('.compact-history-visibility-handle');
+    expect(handle()).toHaveAttribute('aria-expanded', 'true');
+    // 点小球的那一下的第二下落在条里的球上：不算，历史区也不该被收
+    fireEvent.click(ball(view.container));
+    await advance(40);
+    expect(props.onCompactMinimizeRequest).not.toHaveBeenCalled();
+    expect(handle()).toHaveAttribute('aria-expanded', 'true');
   });
 });

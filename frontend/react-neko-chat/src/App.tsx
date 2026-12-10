@@ -4593,8 +4593,16 @@ function CompactChatApp({
     if (!isCompactSurface) return;
     const composer = compactFrameRef.current?.querySelector(':scope > .audio-message-composer');
     if (!composer) return;
-    if (compactMicShown) composer.removeAttribute('inert');
+    if (compactMicShown && !compactCollapsing) composer.removeAttribute('inert');
     else composer.setAttribute('inert', '');
+  });
+  // 收放中（字、把手藏着）：藏着的输入框和附件、圆钮、加号、拖边、她那一行也退出 Tab 顺序、不接点击
+  // （不然 Tab 到看不见的圆钮按空格就把草稿发出去了）；球不在里面，照常能点来掉头
+  useLayoutEffect(() => {
+    if (!isCompactSurface) return;
+    compactInputShellRef.current
+      ?.querySelectorAll('.compact-chat-surface-clip, .compact-input-tool-plus, .compact-input-tool-toggle, .compact-chat-resize-handle, .compact-chat-speech')
+      .forEach((element) => element.toggleAttribute('inert', compactCollapsing));
   });
   const compactTextRightPad = compactPlusOut
     ? (compactMicShown ? 130 : 94)
@@ -4989,7 +4997,8 @@ function CompactChatApp({
         if (!onCompactMinimizeRequest) {
           return;
         }
-        if (!compactYarnFold.busy) {
+        // 真要开始收时才收工具、收历史区：被当成双击第二下丢掉的那一下什么都不动
+        compactYarnFold.toggle(() => {
           clearActiveAvatarToolSelection();
           closeCompactToolDrawer();
           // #3 折叠时若历史区已开，触发其收回动画（与折叠并行，不阻塞）。
@@ -4998,8 +5007,7 @@ function CompactChatApp({
             compactHistoryReopenAfterRestoreRef.current = true;
             closeCompactExportHistory({ persist: false });
           }
-        }
-        compactYarnFold.toggle();
+        });
       }}
     >
       <span

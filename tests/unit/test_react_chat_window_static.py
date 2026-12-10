@@ -3411,3 +3411,28 @@ def test_hover_bubble_aims_at_the_visible_yarn_ball_body():
     place = preview.split("function placePreview()", 1)[1].split("function showPreview(", 1)[0]
     assert "I.getMinimizedBallAnchorRect(handle)" in place
     assert "ballCenter" in place
+
+
+def _css_rules(css: str) -> list[tuple[str, str]]:
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_only_the_yarn_skin_waits_to_hide_while_it_rolls_into_the_cat():
+    # 只有毛线球皮会滚进猫怀里：别的皮（旧 full 形态的呼吸灯球）收到「猫在玩毛线」立刻藏
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    delayed = [sel for sel, body in rules if "--neko-yarn-roll-in" in body]
+    assert delayed
+    for sel in delayed:
+        assert '[data-neko-yarn-skin="yarn"]' in sel, sel
+        assert '[data-neko-cat1-play-hidden="true"]' in sel, sel
+
+
+def test_legacy_full_ball_mark_position_outranks_the_default_mark_position():
+    # 默认定位的选择器带着 [data-kind]:not([data-kind=""])：旧呼吸灯球那条也要带上，才压得过它（贴右上角）
+    rules = _css_rules(STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8"))
+    default = [sel for sel, body in rules if ".react-chat-minimized-ask-badge" in sel and "left: 27px" in body]
+    legacy = [sel for sel, body in rules if ".is-legacy-full-ball" in sel and ".react-chat-minimized-ask-badge" in sel and "right: -2px" in body]
+    assert default and legacy
+    for sel in default + legacy:
+        assert sel.endswith('.react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])'), sel

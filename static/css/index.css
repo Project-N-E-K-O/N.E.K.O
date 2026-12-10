@@ -970,11 +970,14 @@ body.neko-game-active [id$="-lock-icon"] {
     object-position: center bottom;
 }
 
-/* 猫玩毛线：猫的动画里自带一颗球，我们的球藏起来。藏之前先滚进猫怀里（minimized-yarn-ball.js 写 --neko-yarn-roll-in，
-   滚完才藏；减少动效时是 0，立刻藏） */
+/* 猫玩毛线：猫的动画里自带一颗球，我们的球藏起来。毛线球皮藏之前先滚进猫怀里（minimized-yarn-ball.js 写 --neko-yarn-roll-in，
+   滚完才藏；减少动效时是 0，立刻藏）；别的皮（旧 full 形态的呼吸灯球）不滚，立刻藏 */
 #react-chat-window-shell.is-minimized[data-neko-cat1-play-hidden="true"] {
     visibility: hidden !important;
     pointer-events: none !important;
+}
+
+#react-chat-window-shell.is-minimized[data-neko-yarn-skin="yarn"][data-neko-cat1-play-hidden="true"] {
     transition: visibility 0s linear var(--neko-yarn-roll-in, 0ms);
 }
 
@@ -1828,8 +1831,8 @@ body.subtitle-web-host #react-chat-window-shell.is-expanding .react-chat-minimiz
     display: none;
 }
 
-/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：记号贴右上角。 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge {
+/* 旧版 full 形态的呼吸灯球是撑满 51px 的整圆：记号贴右上角（kind 条件和上面显示记号那条一样，选择器才压得过它的定位）。 */
+body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""]) {
     left: auto;
     right: -2px;
     top: -2px;

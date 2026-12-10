@@ -1274,7 +1274,8 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
     // running：没有 data-kind="running" 的规则，不画记号
     assert.equal(kind('running'), undefined);
 
-    const legacyRule = find('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge');
+    // 和上面显示记号那条带同样的 kind 条件，选择器才压得过它的定位
+    const legacyRule = find('body.subtitle-web-host #react-chat-window-shell.is-minimized.is-legacy-full-ball[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind]:not([data-kind=""])');
     assert.ok(legacyRule, 'legacy-full-ball mark offset rule found');
     assert.match(legacyRule.body, /\btop:\s*-2px;/);
     assert.match(legacyRule.body, /\bright:\s*-2px;/);
