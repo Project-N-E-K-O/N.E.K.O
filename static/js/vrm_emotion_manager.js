@@ -313,6 +313,19 @@
             : '';
     }
 
+    function getModelPlaceholderKey() {
+        if (modelListState === 'empty') {
+            return 'vrmEmotionManager.noModelsFound';
+        }
+        if (modelListState === 'error') {
+            return 'vrmEmotionManager.loadModelListFailed';
+        }
+        if (modelListState === 'ready') {
+            return 'vrmEmotionManager.pleaseSelectModel';
+        }
+        return 'common.loading';
+    }
+
     function getModelPlaceholderText() {
         if (modelListState === 'empty') {
             return t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型');
@@ -320,22 +333,38 @@
         if (modelListState === 'error') {
             return t('vrmEmotionManager.loadModelListFailed', '加载模型列表失败');
         }
-        return t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+        if (modelListState === 'ready') {
+            return t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+        }
+        return t('common.loading', '加载中...');
     }
 
-    function refreshLocalizedLabels() {
+    function syncModelSelectorPlaceholder() {
+        const placeholderKey = getModelPlaceholderKey();
         const placeholder = getModelPlaceholderText();
         if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+            modelSelect.options[0].setAttribute('data-i18n', placeholderKey);
             modelSelect.options[0].textContent = placeholder;
         }
         if (currentModelInfo) {
+            modelSingleselectText.removeAttribute('data-i18n');
             modelSingleselectText.textContent = currentModelInfo.name;
         } else if (modelSelect.options.length > 0 && !modelSelect.value) {
+            modelSingleselectText.setAttribute('data-i18n', placeholderKey);
             modelSingleselectText.textContent = placeholder;
         }
+    }
+
+    function syncEmptyHint() {
         if (emptyHint) {
-            emptyHint.textContent = placeholder;
+            emptyHint.setAttribute('data-i18n', getModelPlaceholderKey());
+            emptyHint.textContent = getModelPlaceholderText();
         }
+    }
+
+    function refreshLocalizedLabels() {
+        syncModelSelectorPlaceholder();
+        syncEmptyHint();
         const labelMap = getCurrentExpressionLabelMap();
         refreshPreviewButtonLabels(labelMap);
         refreshMultiselectLabels(labelMap);
@@ -378,6 +407,8 @@
         modelListController?.abort();
         const controller = new AbortController();
         modelListController = controller;
+        modelListState = 'loading';
+        refreshLocalizedLabels();
         try {
             const response = await fetch('/api/model/vrm/models', { signal: controller.signal });
             if (!response.ok) {
@@ -422,16 +453,15 @@
                     modelSingleselectOptions.appendChild(item);
                 });
 
-                const placeholder = getModelPlaceholderText();
-                modelSingleselectText.textContent = placeholder;
-                if (emptyHint) emptyHint.textContent = placeholder;
+                syncModelSelectorPlaceholder();
+                syncEmptyHint();
             } else {
                 modelListState = 'empty';
                 const emptyText = getModelPlaceholderText();
                 modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                 modelSingleselectOptions.innerHTML = '';
-                modelSingleselectText.textContent = emptyText;
-                if (emptyHint) emptyHint.textContent = emptyText;
+                syncModelSelectorPlaceholder();
+                syncEmptyHint();
                 showStatus(() => t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型，请先上传模型'), 'warning');
             }
         } catch (error) {
@@ -441,8 +471,8 @@
             const errorText = getModelPlaceholderText();
             modelSelect.innerHTML = `<option value="">${errorText}</option>`;
             modelSingleselectOptions.innerHTML = '';
-            modelSingleselectText.textContent = errorText;
-            if (emptyHint) emptyHint.textContent = errorText;
+            syncModelSelectorPlaceholder();
+            syncEmptyHint();
             showStatus(() => t('vrmEmotionManager.loadModelListFailed', '加载模型列表失败') + ': ' + error.message, 'error');
         } finally {
             if (modelListController === controller) modelListController = null;
@@ -456,6 +486,7 @@
         
         currentModelInfo = modelInfo;
         modelSelect.value = modelName;
+        modelSingleselectText.removeAttribute('data-i18n');
         modelSingleselectText.textContent = modelName;
         modelSingleselect.classList.remove('active', 'open-up', 'open-down');
         modelSingleselectHeader.setAttribute('aria-expanded', 'false');
