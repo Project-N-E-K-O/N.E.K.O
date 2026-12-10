@@ -1,5 +1,4 @@
 """Signed ASR writeback survives reply failure and preserves owner provenance."""
-import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -94,7 +93,7 @@ async def test_writeback_rejects_mismatched_source_atomically(tmp_path, bad):
     async with setup(tmp_path) as s:
         adapter, content, mid = await prepare(s)
         speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content),
-                   "transcripts": {"0": "recognized speech"}, "media_complete": True}]
+                   "transcripts": {"0": "recognized speech"}}]
         if bad == "hash":
             speech[0]["content_hash"] = "0" * 64
         elif bad == "file":
@@ -110,7 +109,6 @@ async def test_writeback_rejects_mismatched_source_atomically(tmp_path, bad):
             await s.ledger.run(lambda c: c.execute(f"UPDATE channel_messages SET {field}=? WHERE id=?", (value, mid)))
         assert await adapter.authorize_owner_core(**admission(), speech=speech) is False
         assert "host_audio_transcripts" not in await stored(s, mid)
-        assert "host_media_complete" not in await stored(s, mid)
 
 
 async def test_signed_speech_is_bounded_idempotent_and_not_console_writable(tmp_path, monkeypatch):
@@ -207,78 +205,3 @@ async def test_signed_long_cjk_speech_writeback_uses_unicode_budget(tmp_path, mo
         huge = [{**speech[0], "transcripts": {str(i): "中" * settings.PLATFORM_CORE_MAX_TEXT_CHARS for i in range(8)}}]
         with pytest.raises(ValidationError, match="speech_too_large"):
             host_routes.PlatformAdmissionBody(**admission(), speech=huge)
-
-@pytest.mark.parametrize("speech", ["Late owner speech.", ""])
-async def test_disconnected_owner_waiter_does_not_advance_cursor_past_asr(tmp_path, monkeypatch, speech):
-    async with setup(tmp_path) as s:
-        adapter, content, mid = await prepare(s)
-        # A retry must clear an earlier no-speech outcome before starting ASR.
-        await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET content_json=? WHERE id=?",
-            (json.dumps({**content, "host_media_complete": True}), mid)))
-        monkeypatch.setattr(host_routes, "instance_key", lambda: "speech-key")
-        monkeypatch.setattr(main_routes, "instance_key", lambda: "speech-key")
-        app = FastAPI()
-        app.include_router(host_routes.build_platform_internal_router(
-            AsyncMock(return_value=SimpleNamespace(channel_adapter=adapter))))
-        entered, release = asyncio.Event(), asyncio.Event()
-        async def transcribe(*args):
-            entered.set()
-            await release.wait()
-            return speech
-        resolver = PlatformMediaResolver(transcribe, downloader=AsyncMock(return_value=wav()))
-        manager = Manager()
-        request = OwnerDialogueRequest(**admission(), request_id="late-voice", text=render_content("", content),
-            contents=[content], message_ids=[mid])
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                    base_url=f"http://127.0.0.1:{TOOL_SERVER_PORT}") as client:
-            monkeypatch.setattr(main_routes, "get_internal_http_client", lambda: client)
-            gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, main_routes._authorize,
-                resolve_media=resolver.resolve, persist_speech=main_routes._persist_speech,
-                set_media_complete=main_routes._set_media_complete)
-            waiter = asyncio.create_task(gateway.submit(request))
-            try:
-                await asyncio.wait_for(entered.wait(), 5)
-                assert (await stored(s, mid))["host_media_complete"] is False
-                waiter.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await waiter
-                # Host treats the dropped connection as an ambiguous terminal reply.
-                await s.ledger.run(lambda c: c.execute("UPDATE channel_messages SET status='done' WHERE id=?", (mid,)))
-                last = await s.seed("Later correction")
-                assert (await s.run())["status"] == "empty"
-                assert not s.memory.extract_calls
-                release.set()
-                await asyncio.wait_for(next(iter(gateway.entries.values()))[1], 5)
-                saved = await stored(s, mid)
-                assert saved["host_media_complete"] is True
-                assert saved["host_audio_transcripts"] == ({"0": speech} if speech else {})
-                assert platform_content_fingerprint(saved) == platform_content_fingerprint(content)
-                assert (await s.run())["status"] == "consolidated"
-                assert s.memory.extract_calls[0]["messages"] == ([speech] if speech else []) + ["Later correction"]
-                assert (await s.cursor())["last_message_id"] == last
-                assert (await s.run())["status"] == "empty"
-            finally:
-                release.set()
-                await asyncio.gather(waiter, *(entry[1] for entry in gateway.entries.values()), return_exceptions=True)
-
-
-@pytest.mark.parametrize("phase", [False, True])
-@pytest.mark.parametrize("failure", [None, RuntimeError("ledger unavailable")])
-async def test_media_outcome_write_failure_blocks_core(phase, failure):
-    manager = Manager()
-    resolved = AsyncMock(return_value={"transcriptions": [{}], "transcripts": [[]],
-        "media_texts": [], "guidance": "", "images": []})
-    async def complete(request, state):
-        if state == phase:
-            if isinstance(failure, Exception):
-                raise failure
-            return failure
-        return True
-    gateway = OwnerDialogueGateway(lambda: {"Neko": manager}, AsyncMock(return_value=True),
-        resolve_media=resolved, set_media_complete=complete)
-    request = OwnerDialogueRequest(**admission(), request_id="failed-outcome", text="voice",
-        contents=[{"version": 1, "text": "", "attachments": [{"type": "audio"}]}], message_ids=[1])
-    result = await gateway.submit(request)
-    assert result["reason"] == "session_busy" and result["started"] is False
-    assert manager.calls == 0
-    assert resolved.await_count == int(phase)

@@ -42,7 +42,7 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
     contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
     stored_transcriptions = [dict(c.get("host_audio_transcripts") or {}) for c in contents]
     # Keep the Core request fingerprint stable after durable ASR writeback.
-    contents = [{k: v for k, v in content.items() if k not in {"host_audio_transcripts", "host_media_complete"}}
+    contents = [{k: v for k, v in content.items() if k != "host_audio_transcripts"}
                 for content in contents]
     memory_text = canonical_platform_words(contents)
     if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:

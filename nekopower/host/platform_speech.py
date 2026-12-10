@@ -37,8 +37,6 @@ def persist_owner_speech_conn(conn, speech, *, character, platform, sender_id, c
                 return False
             recognized[key] = text
         content["host_audio_transcripts"] = recognized
-        if item.get("media_complete") is not None:
-            content["host_media_complete"] = item["media_complete"]
         updates[mid] = json.dumps(content, ensure_ascii=False)
     for mid, content_json in updates.items():
         conn.execute("UPDATE channel_messages SET content_json=? WHERE id=?", (content_json, mid))

@@ -2562,7 +2562,7 @@ class ExternalChannelAdapter:
             if native_dm and has_media:
                 # Keep IDs/content intact so Main can authenticate durable ASR.
                 content = item.get("content") or {"text": str(item.get("text") or "")}
-                immutable_content = {k: v for k, v in content.items() if k not in {"host_audio_transcripts", "host_media_complete"}}
+                immutable_content = {k: v for k, v in content.items() if k != "host_audio_transcripts"}
                 content_chars = len(json.dumps(immutable_content, ensure_ascii=False)) + (2 if chunk else 0)
             if chunk and ((used + line_tokens) > budget or (
                 native_dm and attachments_used + item_attachments > settings.PLATFORM_INPUT_MAX_ATTACHMENTS

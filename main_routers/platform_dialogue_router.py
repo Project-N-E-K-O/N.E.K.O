@@ -84,21 +84,16 @@ async def _authorize(body, *, speech=None):
         return None
 
 
-async def _persist_speech(body, transcriptions, *, media_complete=None):
+async def _persist_speech(body, transcriptions):
     from utils.platform_content import platform_content_fingerprint
 
     if len(body.message_ids) != len(body.contents) or len(transcriptions) != len(body.contents):
         return False
     speech = [{"message_id": mid, "content_hash": platform_content_fingerprint(content),
-               "transcripts": recognized,
-               **({"media_complete": media_complete} if media_complete is not None else {})}
+               "transcripts": recognized}
               for mid, content, recognized in zip(body.message_ids, body.contents, transcriptions)
-              if recognized or media_complete is not None]
+              if recognized]
     return await _authorize(body, speech=speech)
-
-
-async def _set_media_complete(body, complete):
-    return await _persist_speech(body, [{} for _ in body.contents], media_complete=complete)
 
 
 @router.post("/dialogue")
@@ -111,7 +106,7 @@ async def owner_dialogue(request: Request, body: OwnerTextBody):
         raise HTTPException(status_code=403, detail="internal_service_required")
     gateway = getattr(request.app.state, "platform_dialogue_gateway", None)
     if gateway is None:
-        gateway = OwnerDialogueGateway(get_session_manager, _authorize, resolve_media=_media_service(request).resolve, persist_speech=_persist_speech, set_media_complete=_set_media_complete)
+        gateway = OwnerDialogueGateway(get_session_manager, _authorize, resolve_media=_media_service(request).resolve, persist_speech=_persist_speech)
         request.app.state.platform_dialogue_gateway = gateway
     return await gateway.submit(OwnerDialogueRequest(**body.model_dump()))
 
