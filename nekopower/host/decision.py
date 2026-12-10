@@ -173,14 +173,9 @@ class DecisionRequest:
     task_agent_available: bool = False
     # Rendered task preferences for the fine selection (already within budget).
     preferences: str = ""
-    # Un-stripped, un-truncated user utterance reserved exclusively for local
-    # grounding, clause stripping, and verbatim ``also_new`` extraction (never
-    # placed directly into LLM prompts).
+    # Un-stripped, un-truncated user utterance reserved for verbatim grounding
+    # and permission-note forwarding (never placed directly into LLM prompts).
     raw_user_text: str = ""
-    # When True, ``triage()`` skips ``probe()`` if ``read_under_way()`` failed
-    # (``unread=True``) and no live duplicate matched, avoiding wasted coarse
-    # screen calls when the caller refuses to file on unreadable secondary triage.
-    skip_probe_on_unread: bool = False
 
     @property
     def grounding_user_text(self) -> str:
@@ -233,13 +228,9 @@ class Triage:
     # project's, familiar's or plugin's work was left out of the list: those
     # commission ids, which are not stopped. The receipt says they go on.
     left_running: list[str] = field(default_factory=list)
-    # For "answer": an unrelated new task tacked onto the same utterance
-    # ("yes, and also check the weather"), to be dispatched directly once the
-    # answer is accepted. Never set when the answer is ambiguous or unclear.
-    also_new: str = ""
-    # True when an ``also_new`` task was present in the reading but intentionally
-    # not dispatched because the answer itself was ambiguous or unclear.
-    also_new_deferred: bool = False
+    # For "answer" to a permission prompt: whether the user's words carry extra
+    # conditions, limits, reasons, or steering to pass verbatim via ``tell()``.
+    has_note: bool = False
 
 
 @dataclass(slots=True)
@@ -1253,7 +1244,7 @@ class LexicalDecisionModel:
         approvals = [item_id for item_id, item in all_waiting.items() if (item.question() or {}).get("kind") == "permission"]
 
         def which(
-            targets: list[str], *, words_cannot: bool = False, also_new_deferred: bool = False
+            targets: list[str], *, words_cannot: bool = False
         ) -> tuple[Triage | None, int, bool]:
             # Which, the user is asked. Among several requests for approval, or
             # questions that offer the same answers, words would say no more
@@ -1265,41 +1256,10 @@ class LexicalDecisionModel:
                     targets=targets,
                     by_buttons=by_buttons,
                     model_calls=1,
-                    also_new_deferred=also_new_deferred,
                 ),
                 1,
                 False,
             )
-
-        raw_also_new = reading.get("also_new")
-        also_new = ""
-        has_raw_also_new = False
-        ungrounded_also_new = False
-        if isinstance(raw_also_new, str) and raw_also_new.strip():
-            has_raw_also_new = True
-            from nekopower.host.task_agents.types import (
-                extract_permission_note,
-                extract_verbatim_also_new_text,
-                is_also_new_grounded,
-                within_grounding_budget,
-            )
-
-            anchor_text = request.grounding_user_text
-            grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-            if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
-                ungrounded_also_new = True
-            elif is_also_new_grounded(raw_also_new, anchor_text):
-                verbatim_also = extract_verbatim_also_new_text(anchor_text, raw_also_new)
-                if verbatim_also and within_grounding_budget(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS):
-                    also_new = verbatim_also
-                else:
-                    ungrounded_also_new = True
-            elif (
-                bool(extract_permission_note(anchor_text, denied=False))
-                and bool(extract_permission_note(anchor_text, denied=True))
-            ):
-                ungrounded_also_new = True
-        also_new_pending = bool(also_new) or ungrounded_also_new
 
         # One commission on two rows (it ended while the lists were read) is
         # one: what goes on with it takes the row of it that ended, anything
@@ -1317,11 +1277,11 @@ class LexicalDecisionModel:
         if does == "unsure" and len(picked) == 1:
             # Unsure, of one (on one row or on the two of one that ended): that
             # one, the user is asked of.
-            return which([picked[0][1].id], also_new_deferred=also_new_pending)
+            return which([picked[0][1].id])
         if (does == "unsure" or does in ("answer", "add")) and len(picked) > 1:
             # It means one of these and cannot say which (an answer or an
             # addition is to one): which, the user is asked.
-            return which([item.id for _place, item in picked], also_new_deferred=also_new_pending)
+            return which([item.id for _place, item in picked])
         if does in ("unsure", "stop") and reading.get("items") in (None, []):
             # Some of the work is meant, and none is named ("stop it" read with
             # no items). (Numbers it gave that are none of the items are no
@@ -1339,7 +1299,7 @@ class LexicalDecisionModel:
             candidates = [*everything, *(item_id for item_id in waiting if item_id not in everything)]
             if candidates:
                 # Which, the user is asked (of the one there is, as of one it named).
-                return which(candidates, also_new_deferred=also_new_pending)
+                return which(candidates)
         # Whether the sentence itself says which item it means (names its
         # work, project, familiar, command, file or an option it picks).
         said_which = reading.get("named") is True
@@ -1349,8 +1309,7 @@ class LexicalDecisionModel:
             choice: str | None,
             calls: int = 1,
             *,
-            also_new: str = "",
-            also_new_deferred: bool = False,
+            has_note: bool = False,
         ) -> tuple[Triage | None, int, bool]:
             # (A choice is read for a request for approval alone.) Read from
             # what was typed or said, an answer allows the one
@@ -1364,9 +1323,12 @@ class LexicalDecisionModel:
             offered_here = narrowed and choice in ((target.question() or {}).get("options") or [])
             return (
                 Triage(
-                    kind="answer", targets=[target.id], choice="once" if narrowed else choice,
-                    narrowed=offered_here, model_calls=calls, also_new=also_new,
-                    also_new_deferred=also_new_deferred,
+                    kind="answer",
+                    targets=[target.id],
+                    choice="once" if narrowed else choice,
+                    narrowed=offered_here,
+                    model_calls=calls,
+                    has_note=has_note if choice is not None else False,
                 ),
                 calls,
                 False,
@@ -1386,29 +1348,7 @@ class LexicalDecisionModel:
                 for other_id, other in all_waiting.items():
                     if other_id != target.id:
                         elsewhere |= _offered(other.question() or {})
-                if also_new:
-                    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
-
-                    grounding_text = request.grounding_user_text
-                    user_stripped, user_matched = (
-                        strip_also_new_clause_with_match(grounding_text, also_new)
-                        if grounding_text
-                        else ("", False)
-                    )
-                    if user_matched:
-                        spoken = user_stripped.casefold()
-                    else:
-                        dispatch_stripped, dispatch_matched = (
-                            strip_also_new_clause_with_match(request.dispatch_text, also_new)
-                            if request.dispatch_text.strip()
-                            else ("", False)
-                        )
-                        if dispatch_matched:
-                            spoken = dispatch_stripped.casefold()
-                        else:
-                            spoken = f"{request.user_text} {request.dispatch_text}".casefold()
-                else:
-                    spoken = f"{request.user_text} {request.dispatch_text}".casefold()
+                spoken = f"{request.user_text} {request.dispatch_text}".casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}
                 # (Requests for approval all offer the same answers: which of
                 # them, the rule for several of those below asks.)
@@ -1422,7 +1362,7 @@ class LexicalDecisionModel:
                     # user is asked, and none of them is answered on a guess.
                     # (Where the answers are shared, naming the question again
                     # would be asked about again: the buttons say which.)
-                    return which(waiting, words_cannot=shared, also_new_deferred=also_new_pending)
+                    return which(waiting, words_cannot=shared)
                 if (target.question() or {}).get("kind") == "permission":
                     if len(approvals) > 1:
                         # Several requests for approval wait: which this allows
@@ -1432,22 +1372,15 @@ class LexicalDecisionModel:
                         # decided by a reading words a task agent wrote could
                         # steer.) Asked again, the words would say no more:
                         # she is told the buttons on each question do.
-                        return which(approvals, also_new_deferred=also_new_pending)
+                        return which(approvals)
                     # What it chose is read apart, from the user's words alone.
-                    # Strip any grounded ``also_new`` clause first so the choice
-                    # classifier does not mistake the unrelated second task for
-                    # a non-answer, while keeping permission constraints intact.
-                    # Never carry ``also_new`` when the permission answer itself
-                    # was unclear (``choice is None``).
+                    # Fail closed if the raw reply exceeds budget so a late
+                    # negation or constraint is never silently truncated off.
                     from config.nekopower_settings import (
                         DISPATCH_TEXT_MAX_TOKENS,
                         DISPATCH_USER_TEXT_MAX_TOKENS,
                     )
-                    from nekopower.host.task_agents.types import (
-                        strip_also_new_clause_with_match,
-                        within_grounding_budget,
-                    )
-                    from utils.tokenize import count_tokens, truncate_head_tail_tokens, truncate_to_tokens
+                    from nekopower.host.task_agents.types import within_grounding_budget
 
                     choice_request = request
                     primary_user_source = (
@@ -1455,112 +1388,17 @@ class LexicalDecisionModel:
                         if request.raw_user_text.strip()
                         else request.user_text
                     )
-                    if also_new:
-                        choice_updates: dict[str, str] = {}
-                        if primary_user_source.strip():
-                            stripped_user, matched_user = strip_also_new_clause_with_match(
-                                primary_user_source, also_new
-                            )
-                            if matched_user and stripped_user.strip():
-                                if not within_grounding_budget(stripped_user, DISPATCH_USER_TEXT_MAX_TOKENS):
-                                    return answered(
-                                        target,
-                                        None,
-                                        calls=1,
-                                        also_new="",
-                                        also_new_deferred=True,
-                                    )
-                                choice_updates["user_text"] = stripped_user
-                                if request.raw_user_text.strip():
-                                    choice_updates["raw_user_text"] = stripped_user
-                                aligned_task = stripped_user
-                                if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
-                                    half = DISPATCH_TEXT_MAX_TOKENS // 2
-                                    aligned_task = truncate_head_tail_tokens(
-                                        stripped_user,
-                                        half,
-                                        DISPATCH_TEXT_MAX_TOKENS - half,
-                                        separator=" ... ",
-                                    )
-                                    if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
-                                        over = count_tokens(aligned_task) - DISPATCH_TEXT_MAX_TOKENS
-                                        aligned_task = truncate_head_tail_tokens(
-                                            stripped_user,
-                                            max(0, half - over),
-                                            DISPATCH_TEXT_MAX_TOKENS - half,
-                                            separator=" ... ",
-                                        )
-                                        if count_tokens(aligned_task) > DISPATCH_TEXT_MAX_TOKENS:
-                                            aligned_task = truncate_to_tokens(aligned_task, DISPATCH_TEXT_MAX_TOKENS)
-                                if aligned_task.strip():
-                                    choice_updates["dispatch_text"] = aligned_task
-                            elif not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
-                                return answered(
-                                    target,
-                                    None,
-                                    calls=1,
-                                    also_new="",
-                                    also_new_deferred=True,
-                                )
-                        elif request.dispatch_text.strip():
-                            stripped_d, matched_d = strip_also_new_clause_with_match(
-                                request.dispatch_text, also_new
-                            )
-                            if matched_d and stripped_d.strip():
-                                if not within_grounding_budget(stripped_d, DISPATCH_TEXT_MAX_TOKENS):
-                                    return answered(
-                                        target,
-                                        None,
-                                        calls=1,
-                                        also_new="",
-                                        also_new_deferred=True,
-                                    )
-                                choice_updates["dispatch_text"] = stripped_d
-                            elif not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
-                                return answered(
-                                    target,
-                                    None,
-                                    calls=1,
-                                    also_new="",
-                                    also_new_deferred=True,
-                                )
-                        if choice_updates:
-                            choice_request = replace(request, **choice_updates)
-                    else:
-                        if primary_user_source.strip():
-                            if not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
-                                return answered(
-                                    target,
-                                    None,
-                                    calls=1,
-                                    also_new="",
-                                    also_new_deferred=ungrounded_also_new,
-                                )
-                            if not request.user_text.strip() and request.raw_user_text.strip():
-                                choice_request = replace(request, user_text=request.raw_user_text)
-                        elif request.dispatch_text.strip():
-                            if not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
-                                return answered(
-                                    target,
-                                    None,
-                                    calls=1,
-                                    also_new="",
-                                    also_new_deferred=ungrounded_also_new,
-                                )
-                    choice = await self._read_choice(choice_request, target)
-                    return answered(
-                        target,
-                        choice,
-                        calls=2,
-                        also_new=also_new if choice is not None else "",
-                        also_new_deferred=(bool(also_new) and choice is None) or ungrounded_also_new,
-                    )
-                return answered(
-                    target,
-                    None,
-                    also_new=also_new,
-                    also_new_deferred=ungrounded_also_new or (has_raw_also_new and not also_new),
-                )
+                    if primary_user_source.strip():
+                        if not within_grounding_budget(primary_user_source, DISPATCH_USER_TEXT_MAX_TOKENS):
+                            return answered(target, None, calls=1)
+                        if not request.user_text.strip() and request.raw_user_text.strip():
+                            choice_request = replace(request, user_text=request.raw_user_text)
+                    elif request.dispatch_text.strip():
+                        if not within_grounding_budget(request.dispatch_text, DISPATCH_TEXT_MAX_TOKENS):
+                            return answered(target, None, calls=1)
+                    choice, has_note = await self._read_choice(choice_request, target)
+                    return answered(target, choice, calls=2, has_note=has_note)
+                return answered(target, None)
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]
             hidden = [item for item in request.active if item.id not in under_way]
@@ -1659,8 +1497,8 @@ class LexicalDecisionModel:
         logger.warning("what a request does with the work under way could not be read: %s", why)
         return None, 1, True
 
-    async def _read_choice(self, request: DecisionRequest, target: Commission) -> str | None:
-        """Read what an answer to a request for approval chose (``ANSWER_CHOICES``); None for an answer not understood.
+    async def _read_choice(self, request: DecisionRequest, target: Commission) -> tuple[str | None, bool]:
+        """Read what an answer to a request for approval chose (``ANSWER_CHOICES``) and whether it carries a note.
 
         One request (``TIER_ANSWER_CHOICE``), made once ``read_under_way``
         has read the sentence as its answer: asked within that longer
@@ -1697,13 +1535,15 @@ class LexicalDecisionModel:
             raw = await asyncio.wait_for(self._llm.complete(TIER_ANSWER_CHOICE, messages), UNDER_WAY_READ_SECONDS)
         except Exception as exc:  # noqa: BLE001 - not understood: the user is asked again
             logger.warning("reading what an answer chose failed: %s", type(exc).__name__)
-            return None
+            return None, False
         reading = parse_json_object(raw or "") or {}
         choice = str(reading.get("choice") or "").strip().lower()
         said = reading.get("answers")
         # The one question, as a number or its digit ("true" and 1.0 are no answer it gave).
         answers_it = said == "1" or (type(said) is int and said == 1)
-        return choice if answers_it and choice in ANSWER_CHOICES else None
+        if not (answers_it and choice in ANSWER_CHOICES):
+            return None, False
+        return choice, reading.get("has_note") is True
 
     # -- first round ------------------------------------------------------
 
@@ -1721,8 +1561,6 @@ class LexicalDecisionModel:
         best = find_duplicate(request.dispatch_text, request.user_text, request.active)
         if best is not None:
             return Triage(kind="duplicate", targets=[best.id], model_calls=calls, unread=unread)
-        if unread and request.skip_probe_on_unread:
-            return Triage(kind="new", model_calls=calls, unread=True)
         probed = await self.probe(request)
         probed.model_calls += calls
         probed.unread = unread

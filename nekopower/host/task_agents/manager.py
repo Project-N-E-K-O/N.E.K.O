@@ -7408,7 +7408,7 @@ class TaskAgentManager(
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
-        also_new: str = "",
+        has_note: bool = False,
         user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for it.
@@ -7457,7 +7457,7 @@ class TaskAgentManager(
                 "choice": choice,
                 "selected": selected,
                 "replied_in_chat": replied_in_chat,
-                "also_new": also_new,
+                "has_note": bool(has_note),
             }
             if user_text is not None:
                 answer_payload["user_text"] = user_text

@@ -53,7 +53,6 @@ from .types import (
     _may_be_a_record,
     answer_words,
     build_answers,
-    extract_permission_note,
     within_grounding_budget,
 )
 
@@ -298,45 +297,17 @@ class CallbacksMixin:
         # Anything that is not one of the four answers is a refusal. An
         # approval wider than the question offered is narrowed by the gate.
         resolved = choice if choice in CHOICES else "deny"
-        if direct is None:
-            # Prefer the user's raw utterance over the main dialogue model's
-            # paraphrased dispatch text so bare third-person paraphrases
-            # ("the user agrees, allow running the delete command") do not
-            # spuriously trigger ``tell()``.
-            #
-            # For approvals (``resolved != "deny"``), this tool call intentionally
-            # proceeds as approved and any substantive extra constraint is queued
-            # via ``tell()`` as follow-up steering for subsequent steps (replies
-            # asking to abort this call and use a different approach instead are
-            # classified as ``deny`` by ``_read_choice``). For denials
-            # (``resolved == "deny"``), any substantive reason or alternative
-            # direction (after stripping bare denial phrases) is also forwarded
-            # via ``tell()`` so the task agent knows how to adjust its plan.
+        if direct is None and answer.get("has_note") is True:
+            # Forward the user's raw utterance verbatim to the waiting task agent
+            # when ``_read_choice`` flagged an extra condition, limit, reason, or
+            # alternative direction (never falling back to the main dialogue
+            # model's third-person paraphrase in ``answer["text"]``).
             from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
 
-            note_source = (
-                str(answer.get("user_text") or "")
-                if "user_text" in answer
-                else str(answer.get("text") or "")
-            )
-            also_new_val = str(answer.get("also_new") or "")
-            note_budget = (
-                DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-                if also_new_val.strip()
-                else DISPATCH_USER_TEXT_MAX_TOKENS + 64
-            )
-            note = (
-                extract_permission_note(
-                    note_source,
-                    also_new=also_new_val,
-                    denied=(resolved == "deny"),
-                )
-                if note_source.strip() and within_grounding_budget(note_source, note_budget)
-                else ""
-            )
-            if note and within_grounding_budget(note, DISPATCH_USER_TEXT_MAX_TOKENS):
+            note_source = str(answer.get("user_text") or "").replace("\r\n", "\n").replace("\r", "\n")
+            if note_source.strip() and within_grounding_budget(note_source, DISPATCH_USER_TEXT_MAX_TOKENS):
                 try:
-                    await self.tell(commission_id, note)
+                    await self.tell(commission_id, note_source)
                 except asyncio.CancelledError:
                     raise
                 except Exception:  # noqa: BLE001 - the permission decision itself already stands

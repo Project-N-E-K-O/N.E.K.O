@@ -129,13 +129,6 @@ class Receipt:
     # meant the items it named and the reading was not shown these
     # (``Triage.left_running``). The receipt says they go on.
     left_running: list[Commission] = field(default_factory=list)
-    # For "answered" when the same utterance also tacked on an unrelated new
-    # task (``Triage.also_new``): the receipt of dispatching that new task.
-    also_receipt: Receipt | None = None
-    # True when an ``also_new`` task was mentioned alongside an answer that was
-    # ambiguous, unclear, or failed to deliver, so ``also_new`` was intentionally
-    # not dispatched.
-    also_new_not_dispatched: bool = False
 
     @property
     def first(self) -> Commission | None:
@@ -375,8 +368,6 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
                 titles=named, count=count, more=count - RECEIPT_LEFT_RUNNING_TITLES
             )
         note += " " + templates["left_running"].format(titles=named)
-    if receipt.also_new_not_dispatched:
-        note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
         return templates["no_capability"].format(reason=reason) + note
@@ -405,12 +396,7 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     template = templates.get(receipt.kind)
     if template is None:
         return receipt.kind
-    # Attach notes about the answered task (e.g. narrowed permission) before the
-    # separate ``also_new`` receipt so they clearly describe the first task.
-    rendered = template.format(title=title) + note
-    if receipt.also_receipt is not None:
-        rendered += templates["also_new"].format(receipt=render_receipt(receipt.also_receipt, lang))
-    return rendered
+    return template.format(title=title) + note
 
 
 class _CancelNotTaken(RuntimeError):
@@ -842,7 +828,6 @@ class TaskBrain:
                 commissions=targets,
                 model_calls=calls,
                 by_buttons=triage.by_buttons,
-                also_new_not_dispatched=triage.also_new_deferred,
             )
         if triage.kind == "duplicate" and targets:
             return Receipt(kind="duplicate", commissions=targets, model_calls=calls, unread=triage.unread)
@@ -857,48 +842,11 @@ class TaskBrain:
         if triage.kind == "answer" and targets:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
-            also_new = ""
-            also_new_rejected = triage.also_new_deferred
-            anchor_text = request.grounding_user_text
-            if triage.also_new:
-                from nekopower.host.task_agents.types import (
-                    extract_permission_note,
-                    extract_verbatim_also_new_text,
-                    is_also_new_grounded,
-                    within_grounding_budget,
-                )
-
-                grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-                if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
-                    also_new_rejected = True
-                elif is_also_new_grounded(triage.also_new, anchor_text):
-                    verbatim_also = extract_verbatim_also_new_text(anchor_text, triage.also_new)
-                    if verbatim_also and within_grounding_budget(verbatim_also, DISPATCH_USER_TEXT_MAX_TOKENS):
-                        also_new = verbatim_also
-                    else:
-                        also_new_rejected = True
-                elif not is_permission or (
-                    bool(extract_permission_note(anchor_text, denied=False))
-                    and bool(extract_permission_note(anchor_text, denied=True))
-                ):
-                    also_new_rejected = True
             if is_permission and triage.choice is None:
                 return Receipt(
                     kind="unclear_answer",
                     commissions=[target],
                     model_calls=calls,
-                    also_new_not_dispatched=also_new_rejected or bool(also_new),
-                )
-            if not is_permission and also_new_rejected:
-                # When a non-permission answer carried an ungrounded ``also_new``
-                # task that could not be reliably separated from the reply, never
-                # blindly deliver the potentially rewritten dispatch ``text`` to
-                # the waiting question.
-                return Receipt(
-                    kind="ambiguous",
-                    commissions=[target],
-                    model_calls=calls,
-                    also_new_not_dispatched=True,
                 )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
@@ -909,104 +857,25 @@ class TaskBrain:
                 return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
             # As the answer to the question it was read against: that one
             # may be answered, or gone, by now, with another in its place.
-            answer_text = text
             answer_kwargs: dict[str, Any] = {
                 "choice": triage.choice,
                 "question_id": (target.question() or {}).get("id"),
             }
             if is_permission:
-                if also_new_rejected:
-                    from nekopower.host.task_agents.types import (
-                        has_unprotected_deferred_also_new_clause,
-                        within_grounding_budget,
-                    )
-
-                    grounding_budget = DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64
-                    if not anchor_text or not within_grounding_budget(anchor_text, grounding_budget):
-                        answer_kwargs["user_text"] = ""
-                    elif has_unprotected_deferred_also_new_clause(anchor_text):
-                        return Receipt(
-                            kind="ambiguous",
-                            commissions=[target],
-                            model_calls=calls,
-                            also_new_not_dispatched=True,
-                        )
-                    else:
-                        answer_kwargs["user_text"] = anchor_text
-                else:
-                    answer_kwargs["user_text"] = anchor_text
-            if also_new:
-                if is_permission:
-                    answer_kwargs["also_new"] = also_new
-                else:
-                    from nekopower.host.task_agents.types import (
-                        strip_also_new_clause_with_match,
-                        within_grounding_budget,
-                    )
-
-                    stripped, matched = strip_also_new_clause_with_match(anchor_text, also_new)
-                    if not matched or not stripped:
-                        # Never deliver an unmatched dispatch paraphrase or the ``also_new``
-                        # task text as the answer to the waiting question when no actual
-                        # answer can be recovered.
-                        return Receipt(
-                            kind="ambiguous",
-                            commissions=[target],
-                            model_calls=calls,
-                            also_new_not_dispatched=True,
-                        )
-                    if not within_grounding_budget(stripped, DISPATCH_USER_TEXT_MAX_TOKENS):
-                        return Receipt(
-                            kind="ambiguous",
-                            commissions=[target],
-                            model_calls=calls,
-                            also_new_not_dispatched=True,
-                        )
-                    answer_text = stripped
-            delivered = await self.answer(target.id, answer_text, **answer_kwargs)
+                answer_kwargs["user_text"] = request.grounding_user_text
+                answer_kwargs["has_note"] = triage.has_note
+            delivered = await self.answer(target.id, text, **answer_kwargs)
             if not delivered:
                 return Receipt(
                     kind="ambiguous",
                     commissions=[target],
                     model_calls=calls,
-                    also_new_not_dispatched=also_new_rejected or bool(also_new),
                 )
-            also_receipt: Receipt | None = None
-            also_new_failed = also_new_rejected
-            if also_new:
-                try:
-                    also_receipt = await self._dispatch_new_directly(
-                        also_new,
-                        lanlan_name=lanlan_name,
-                        conversation_id=conversation_id,
-                        lang=lang,
-                        source=source,
-                        generation=generation,
-                        source_message_ref=source_message_ref,
-                        input_mode=input_mode,
-                        base_request=request,
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001 - answer already delivered; never lose the answered receipt
-                    logger.warning(
-                        "dispatching also_new task after answering commission %s failed",
-                        target.id,
-                        exc_info=True,
-                    )
-                    also_new_failed = True
-                else:
-                    calls += also_receipt.model_calls
-                    if also_receipt.kind == "nothing_active":
-                        also_receipt = None
-                        also_new_failed = True
             return Receipt(
                 kind="answered",
                 commissions=[target],
                 model_calls=calls,
                 narrowed=triage.narrowed,
-                also_receipt=also_receipt,
-                also_new_not_dispatched=also_new_failed,
             )
         follow_up = targets[0] if targets and triage.kind in ("tell", "continue") else None
         async def pr_review_refusal() -> Receipt | None:
@@ -1237,167 +1106,6 @@ class TaskBrain:
                 return Receipt(kind="ambiguous", commissions=[*over, *left_running], model_calls=calls)
             return Receipt(kind="nothing_active", model_calls=calls)
         return Receipt(kind="stopped", commissions=stopped, left_running=left_running, model_calls=calls)
-
-    async def _dispatch_new_directly(
-        self,
-        also_text: str,
-        *,
-        lanlan_name: str,
-        conversation_id: str | None,
-        lang: str,
-        source: str,
-        generation: int,
-        source_message_ref: str | None,
-        input_mode: str,
-        base_request: DecisionRequest,
-    ) -> Receipt:
-        """Dispatch an unrelated ``also_new`` task, routing stop/control intents against all live active work."""
-        from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS, DISPATCH_USER_TEXT_MAX_TOKENS
-        from nekopower.host.task_agents.types import extract_verbatim_also_new_text, within_grounding_budget
-        from utils.tokenize import truncate_to_tokens
-
-        anchor_text = base_request.grounding_user_text
-        if not anchor_text or not within_grounding_budget(anchor_text, DISPATCH_USER_TEXT_MAX_TOKENS * 2 + 64):
-            return Receipt(kind="nothing_active")
-        verbatim = extract_verbatim_also_new_text(anchor_text, str(also_text))
-        if not verbatim or not within_grounding_budget(verbatim, DISPATCH_USER_TEXT_MAX_TOKENS):
-            return Receipt(kind="nothing_active")
-        also_user_text = verbatim
-
-        if not self._is_enabled():
-            return Receipt(kind="no_capability", reason="disabled")
-        if generation != self._dispatch_generation:
-            return Receipt(kind="no_capability", reason="stopped")
-        # Preserve internal repeated spaces (e.g. ``/tmp/Q1  report.csv`` or
-        # ``printf 'a  b'``) while keeping ``dispatch_text`` / ``title`` on one line,
-        # and carry full verbatim formatting (including multiline indentation) in
-        # ``user_text`` for selection and task-agent opening prompts.
-        single_line = " ".join(line.strip() for line in verbatim.splitlines() if line.strip())
-        also_dispatch_text = truncate_to_tokens(single_line, DISPATCH_TEXT_MAX_TOKENS)
-        under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-        live_active = [item for item in under_way if item.parent_id is None]
-        also_request = replace(
-            base_request,
-            dispatch_text=also_dispatch_text,
-            user_text=also_user_text,
-            raw_user_text=verbatim,
-            active=live_active,
-            preferences="",
-        )
-        if live_active:
-            live_active_ids = {item.id for item in live_active}
-            also_triage_request = replace(
-                also_request,
-                active=live_active,
-                answerable=[],
-                recent=[],
-                children=[child for child in under_way if child.parent_id in live_active_ids],
-                skip_probe_on_unread=True,
-            )
-            also_triage = await self._decision.triage(also_triage_request)
-            live_by_id = {item.id: item for item in live_active}
-            if also_triage.kind == "stop":
-                stop_targets = [live_by_id[tid] for tid in also_triage.targets if tid in live_by_id]
-                if stop_targets:
-                    return await self._execute_stop_triage(
-                        triage=also_triage,
-                        targets=stop_targets,
-                        by_id=live_by_id,
-                        lanlan_name=lanlan_name,
-                        calls=also_triage.model_calls,
-                    )
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            if also_triage.kind == "duplicate":
-                dup_ids = [tid for tid in also_triage.targets if tid in live_by_id]
-                if not dup_ids:
-                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-                live_dup_targets: list[Commission] = []
-                for tid in dup_ids:
-                    fresh = await self._ledger.get(tid)
-                    if fresh is not None and fresh.status in ACTIVE_STATUSES and can_be_repeated(fresh):
-                        live_dup_targets.append(fresh)
-                if live_dup_targets:
-                    return Receipt(
-                        kind="duplicate",
-                        commissions=live_dup_targets,
-                        model_calls=also_triage.model_calls,
-                        unread=also_triage.unread,
-                    )
-                if also_triage.unread:
-                    return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-                # Every duplicate target finished while triage waited; refresh the
-                # live active snapshot and continue filing as a fresh request.
-                under_way = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
-                live_active = [item for item in under_way if item.parent_id is None]
-                also_request = replace(also_request, active=live_active)
-                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
-                if duplicate is not None:
-                    return Receipt(
-                        kind="duplicate",
-                        commissions=[duplicate],
-                        model_calls=also_triage.model_calls,
-                        unread=also_triage.unread,
-                    )
-                probed = await self._decision.probe(also_request)
-                probed.model_calls += also_triage.model_calls
-                probed.unread = also_triage.unread or probed.unread
-                if probed.kind == "none":
-                    return Receipt(
-                        kind="no_capability",
-                        reason=await self._no_capability_reason(),
-                        model_calls=probed.model_calls,
-                    )
-            elif also_triage.unread:
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            elif also_triage.kind == "none":
-                return Receipt(
-                    kind="no_capability",
-                    reason=await self._no_capability_reason(),
-                    model_calls=also_triage.model_calls,
-                )
-            elif also_triage.kind != "new":
-                return Receipt(kind="nothing_active", model_calls=also_triage.model_calls)
-            else:
-                duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
-                if duplicate is not None:
-                    return Receipt(
-                        kind="duplicate",
-                        commissions=[duplicate],
-                        model_calls=also_triage.model_calls,
-                        unread=also_triage.unread,
-                    )
-                probed = also_triage
-        else:
-            duplicate = find_duplicate(also_dispatch_text, also_user_text, live_active)
-            if duplicate is not None:
-                return Receipt(kind="duplicate", commissions=[duplicate])
-            probed = await self._decision.probe(also_request)
-            if probed.kind == "none":
-                return Receipt(
-                    kind="no_capability",
-                    reason=await self._no_capability_reason(),
-                    model_calls=probed.model_calls,
-                )
-        calls = probed.model_calls
-        if not self._is_enabled():
-            return Receipt(kind="no_capability", reason="disabled", model_calls=calls)
-        if generation != self._dispatch_generation:
-            return Receipt(kind="no_capability", reason="stopped", model_calls=calls)
-
-        return await self._file_new_commission(
-            also_dispatch_text,
-            also_user_text,
-            lanlan_name=lanlan_name,
-            conversation_id=conversation_id,
-            lang=lang,
-            source=source,
-            source_message_ref=source_message_ref,
-            input_mode=input_mode,
-            request=also_request,
-            triage=probed,
-            calls=calls,
-
-        )
 
     async def _second_round(
         self,
@@ -2032,7 +1740,7 @@ class TaskBrain:
         choice: str | None = None,
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
-        also_new: str = "",
+        has_note: bool = False,
         user_text: str | None = None,
     ) -> bool:
         """Give the user's answer to a commission that waits for one.
@@ -2044,8 +1752,8 @@ class TaskBrain:
         if self._task_agents is None:
             return False
         kwargs: dict[str, Any] = {"question_id": question_id, "selected": selected}
-        if also_new:
-            kwargs["also_new"] = also_new
+        if has_note:
+            kwargs["has_note"] = True
         if user_text is not None:
             kwargs["user_text"] = user_text
         return await self._task_agents.answer(commission_id, text, choice, **kwargs)
