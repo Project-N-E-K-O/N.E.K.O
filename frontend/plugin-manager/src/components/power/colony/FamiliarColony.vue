@@ -17,7 +17,10 @@
     />
     <!-- Nobody there: one asleep, and a word on how they come. -->
     <div v-else-if="loaded && !error" class="empty" data-testid="board-empty">
-      <span class="empty__cat" aria-hidden="true"><FamiliarAvatar avatar="general" look="asleep" :leader="false" :size="96" /></span>
+      <span class="empty__cat" aria-hidden="true">
+        <FamiliarAvatar v-if="sleeperArt" avatar="general" look="asleep" :leader="false" :size="96" />
+        <FamiliarPlaceholder v-else avatar="general" look="asleep" :leader="false" :size="96" />
+      </span>
       <strong>{{ t('power.home.empty') }}</strong>
       <span class="muted">{{ t('power.home.emptyHint') }}</span>
     </div>
@@ -80,6 +83,8 @@
 <script lang="ts">
 /** How many times the page was set up: the newest one says the line beside the page's title. */
 let headTurns = 0
+/** The first screen is long drawn: an empty colony's sleeper is drawn by its artwork at once from then on. */
+let firstScreenPast = false
 </script>
 
 <script setup lang="ts">
@@ -96,6 +101,7 @@ import { describeConsoleError, familiarLook, familiarName } from '../powerFormat
 import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, describeEntry, firstSeen, ghostsOf, sceneAt, toldInFeed } from './activity'
 import { useDeliveryCues } from './useDeliveryCues'
+import FamiliarPlaceholder from './figure/FamiliarPlaceholder.vue'
 import { originalProfession, professionOf, sourceProfession } from './figure/familiarIdentity'
 import ColonyCanvas from './ColonyCanvas.vue'
 import FamiliarAvatar from './FamiliarAvatar.vue'
@@ -460,11 +466,19 @@ async function part() {
   await load()
 }
 
+// With nobody there, the sleeper is drawn by its plain stand-in at first: the familiars' artwork (~96 KB) is not
+// part of the first screen of a colony that shows no other familiar.
+const SLEEPER_ART_AFTER_MS = 1200
+const sleeperArt = ref(firstScreenPast)
+let sleeperTimer: ReturnType<typeof setTimeout> | null = null
+
 onMounted(() => {
   ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000)
+  if (!firstScreenPast) sleeperTimer = setTimeout(() => { sleeperArt.value = firstScreenPast = true }, SLEEPER_ART_AFTER_MS)
 })
 onBeforeUnmount(() => {
   if (ticking) clearInterval(ticking)
+  if (sleeperTimer) clearTimeout(sleeperTimer)
   stopPlaying()
   if (head && headTurn === headTurns) head.status.value = null
   emit('asking', false)

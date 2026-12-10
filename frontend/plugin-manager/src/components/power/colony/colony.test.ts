@@ -531,6 +531,36 @@ describe('the colony canvas', () => {
     expect(said.open).toEqual([['project:Blog', 'lead']])
   })
 
+  it('keeps the gate in view where the canvas grows below the window while a familiar is held', async () => {
+    sized()
+    // A narrow canvas as high as it was laid out, in a window 768 high.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('cc') ? 390 : 0 })
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(768)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const height = this.classList.contains('cc') ? parseFloat(this.style.height) : 768
+      return { left: 0, top: 0, width: 390, height, right: 390, bottom: height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    const { props } = canvas([pair()])
+    const { state } = await mount(ColonyCanvas, props)
+    await engineThere()
+    const high = () => parseFloat(byTest('colony-field')!.style.height)
+    const lift = () => parseFloat(byTest('colony-gate')!.style.getPropertyValue('--cc-gate-lift') || '0')
+    expect(high()).toBeLessThan(768)
+    pointer(cat('lead'), 'pointerdown', 300, 300)
+    pointer(window, 'pointermove', 320, 310)
+    pointer(window, 'pointermove', 220, 250)
+    await frames()
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(lift()).toBe(0)
+    // More come meanwhile: the canvas runs on below the window, the gate stays at the window's foot.
+    const more = Array.from({ length: 6 }, (_, i) => territory([member({ id: `lead-${i}` }), member({ id: `kid-${i}`, leader: false, parent: `lead-${i}` })], { key: `project:P${i}`, name: `P${i}` }))
+    state.props = { ...state.props, lands: [pair(), ...more] }
+    await flush()
+    expect(high()).toBeGreaterThan(900)
+    expect(byTest('colony-gate')?.classList.contains('on')).toBe(true)
+    expect(lift()).toBe(high() - 768)
+  }, 15_000)
+
   it('keeps where a group was dragged to: the group gathers there, it is sent to the host, and can be put back', async () => {
     sized()
     const { props } = canvas([pair()])
@@ -1427,6 +1457,29 @@ describe('the colony on the home page', () => {
     leaving()
     await flush()
     expect(status.value).toBe(said)
+  })
+
+  it('draws the sleeper of an empty colony by its stand-in first, and by its artwork only after the first screen', async () => {
+    // As first opened: what the page keeps from one visit to the next is of no visit yet.
+    vi.resetModules()
+    const { default: Opened } = await import('./FamiliarColony.vue')
+    vi.useFakeTimers()
+    api.getBoard.mockResolvedValue(board({ projects: [], loose: [] }))
+    await mount(Opened)
+    const sleeper = () => document.querySelector('[data-testid="board-empty"] .empty__cat')!
+    const plain = () => !!sleeper().querySelector('.placeholder')
+    await vi.advanceTimersByTimeAsync(1100)
+    await flush()
+    expect(sleeper().children).toHaveLength(1)
+    expect(plain()).toBe(true)
+    await vi.advanceTimersByTimeAsync(200)
+    await flush()
+    expect(sleeper().children).toHaveLength(1)
+    expect(plain()).toBe(false)
+    // Back on the page later: no stand-in again.
+    cleanup?.()
+    await mount(Opened)
+    expect(plain()).toBe(false)
   })
 
   it('says so when there are no familiars, and when the service has no board', async () => {

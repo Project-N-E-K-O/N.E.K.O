@@ -480,6 +480,8 @@ watch(gateShown, (on) => {
   followGate(on)
   if (on) placeGate()
 })
+// The canvas grew or shrank while one is held (others came or went): once it stands at its new height.
+watch(height, () => { if (gateShown.value) placeGate() }, { flush: 'post' })
 const host: EngineHost = {
   get world() { return world.value! },
   memory,
