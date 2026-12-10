@@ -10,14 +10,15 @@
   >
     <div v-if="file" class="import-flow">
       <template v-if="!preview">
-        <div class="import-file-kv">
-          <span class="import-file-kv__label">{{ t('knowledge.sourceName') }}</span>
-          <code class="import-file-kv__value">{{ file.name }}</code>
-        </div>
+        <p class="import-file">
+          <span class="import-file__label">{{ t('knowledge.sourceName') }}</span>
+          <span class="import-file__name">{{ file.name }}</span>
+        </p>
 
         <el-form label-position="top" class="import-form" @submit.prevent="prepare">
           <el-form-item v-if="!pack" :label="t('knowledge.sourceTarget')">
-            <el-select v-model="targetId" class="source-input">
+            <!-- A new pack is an answer, not an empty field. -->
+            <el-select v-model="targetId" class="source-input" :empty-values="[null, undefined]">
               <el-option value="" :label="t('knowledge.newSourcePack')" />
               <el-option
                 v-for="row in importedPacks"
@@ -38,12 +39,7 @@
           {{ t('knowledge.sourcePreviewMeta', { name: preview.name, chars: preview.chars }) }}
         </p>
         <pre class="source-preview" data-testid="source-preview">{{ preview.content }}</pre>
-        <el-alert
-          :title="t(targetPack?.enabled !== false && targetPack ? 'knowledge.enabledPackDisclosure' : 'knowledge.cloudDisclosure')"
-          type="warning"
-          :closable="false"
-          show-icon
-        />
+        <KnowledgeNote>{{ t(targetPack?.enabled !== false && targetPack ? 'knowledge.enabledPackDisclosure' : 'knowledge.cloudDisclosure') }}</KnowledgeNote>
         <el-checkbox
           v-if="targetPack?.enabled !== false && targetPack"
           v-model="acknowledged"
@@ -80,6 +76,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { knowledgeApi, knowledgeFailureReason, type KnowledgeDocumentPreview, type KnowledgeImportResponse, type KnowledgePack } from '@/api/knowledge'
+import KnowledgeNote from './KnowledgeNote.vue'
 
 const props = defineProps<{ modelValue: boolean; file: File | null; pack?: KnowledgePack | null; docId?: string; packs?: KnowledgePack[] }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; committed: [KnowledgeImportResponse] }>()
@@ -225,30 +222,9 @@ async function commit() {
   min-width: 0;
 }
 
-.import-file-kv {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--nk-s-2) var(--nk-s-3);
-  padding-bottom: var(--nk-s-3);
-  border-bottom: 1px solid var(--nk-line);
-}
-
-.import-file-kv__label {
-  color: var(--nk-ink-3);
-  font: var(--nk-type-note);
-  letter-spacing: var(--nk-type-note-track);
-}
-
-.import-file-kv__value {
-  color: var(--nk-ink);
-  font-family: var(--nk-font-mono);
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  letter-spacing: 0;
-  overflow-wrap: anywhere;
-}
+.import-file { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px var(--nk-s-4); margin: 0; }
+.import-file__label { color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.import-file__name { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: 0; overflow-wrap: anywhere; }
 
 .import-form :deep(.el-form-item) {
   margin-bottom: var(--nk-s-4);
@@ -284,11 +260,9 @@ async function commit() {
   overflow-wrap: anywhere;
   padding: var(--nk-s-4);
   background: var(--nk-surface-sunken);
-  border: 1px solid var(--nk-card-edge);
   border-radius: var(--nk-r-ctl);
   color: var(--nk-ink);
-  font-family: var(--nk-font-mono);
-  font-size: var(--nk-fs-xs);
+  font: var(--nk-type-hint);
   letter-spacing: 0;
   line-height: 1.7;
 }
@@ -296,6 +270,5 @@ async function commit() {
 .import-check {
   height: auto;
   white-space: normal;
-  align-items: flex-start;
 }
 </style>

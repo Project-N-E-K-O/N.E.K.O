@@ -40,6 +40,7 @@ import { powerEnabled } from '@/composables/usePowerState'
 import ConsoleTabs from './ConsoleTabs.vue'
 import { CONSOLE_PLACE, placeOf, sectionById, type RouteLike } from './consoleNav'
 import { headActionsOf } from './consoleHeadActions'
+import { knowledgeStatusLine } from './knowledgeStatus'
 
 const props = defineProps<{ route: RouteLike }>()
 /** Statuses of a plugin that stopped against its will (the same set the Installed tab calls errors). */
@@ -72,7 +73,7 @@ const status = computed(() => {
         : t('console.pluginsStatus', counts)
     }
     case 'knowledge':
-      return t('console.knowledgeStatus')
+      return knowledgeStatusLine.value || t('console.knowledgeStatus')
     case 'settings':
       return t('console.settingsStatus')
     case 'developer':
