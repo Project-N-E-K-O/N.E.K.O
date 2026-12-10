@@ -35,6 +35,9 @@ const PAGE_CSS = [
   'static/css/minimized-chat-message.css',
   'static/css/visit_persona_window.css',
   'static/css/card_maker.css',
+  'static/css/cookies_login.css',
+  'static/css/cookies_guide.css',
+  'static/css/feedback_devices.css',
   'static/css/storage-location.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
