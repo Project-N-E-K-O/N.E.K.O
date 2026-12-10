@@ -1006,6 +1006,7 @@ class MultiPluginSystemAuditor:
         self._auditors: dict[str, SystemAuditor] = {}
         # Immutable snapshot rebuilt only on register/unregister so hook() stays lock-free.
         self._dir_index: tuple[tuple[str, str], ...] = ()
+        self._shared_executor_prefixes: tuple[str, ...] = ("neko-shared-exec",)
         self._active = True
         self.errors = 0
 
@@ -1116,20 +1117,40 @@ class MultiPluginSystemAuditor:
             frame = frame.f_back
         return None, None, None
 
+    def _is_shared_executor_thread(self, target: object) -> bool:
+        if not isinstance(target, threading.Thread):
+            return False
+        name = str(getattr(target, "name", "") or "")
+        return bool(name) and name.startswith(self._shared_executor_prefixes)
+
     def note_origin(self, target: object) -> None:
-        """Tag a thread or pool work item with ``(kind, handler, plugin_id)``."""
+        """Tag a thread or pool work item with ``(kind, handler, plugin_id)``.
+
+        Shared worker executor threads belong to the host runtime rather than
+        the tenant whose request happened to initialize them, while individual
+        pool work items still carry the active tenant's audit attribution.
+        """
         if not self._active:
             return
         try:
+            is_thread = isinstance(target, threading.Thread)
+            if is_thread and self._is_shared_executor_thread(target):
+                setattr(target, _ORIGIN_ATTR, (_HOST, None, None))
+                return
             kind, pid, inherited = self._resolve_attribution(starting=True)
             if kind == _PLUGIN and pid is not None:
                 origin: tuple[Any, ...] | None = (_PLUGIN, SystemAuditor._handler_label(), pid)
             elif kind == _HOST:
-                scoped = _ACTIVE_PLUGIN_AUDIT.get()
-                if scoped is not None and scoped in self._auditors:
-                    origin = (_PLUGIN, SystemAuditor._handler_label(), scoped)
-                else:
+                if is_thread:
+                    # Host-owned threads (e.g. default executor workers) are
+                    # never owned by the tenant whose scope triggered creation.
                     origin = (_HOST, None, None)
+                else:
+                    scoped = _ACTIVE_PLUGIN_AUDIT.get()
+                    if scoped is not None and scoped in self._auditors:
+                        origin = (_PLUGIN, SystemAuditor._handler_label(), scoped)
+                    else:
+                        origin = (_HOST, None, None)
             else:
                 if inherited is not None:
                     origin = inherited
@@ -1155,7 +1176,11 @@ class MultiPluginSystemAuditor:
         for thread in threading.enumerate():
             if not thread.is_alive():
                 continue
-            if thread.ident in internal_ids or thread.name == "neko-system-audit":
+            if (
+                thread.ident in internal_ids
+                or thread.name == "neko-system-audit"
+                or self._is_shared_executor_thread(thread)
+            ):
                 continue
             origin = getattr(thread, _ORIGIN_ATTR, None)
             if isinstance(origin, tuple) and len(origin) >= 3 and origin[2] == target:

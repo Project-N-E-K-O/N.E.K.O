@@ -22,6 +22,12 @@ from plugin.server.infrastructure.tenant_policy import (
 pytestmark = pytest.mark.plugin_unit
 
 
+@pytest.fixture(autouse=True)
+def _clear_shared_host_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep placement tests independent of a developer's shell override."""
+    monkeypatch.delenv(ENV_SHARED_HOST_ENABLED, raising=False)
+
+
 def _make_plugin(
     root: Path,
     plugin_id: str,
@@ -298,3 +304,132 @@ def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> No
         assert elig.technically_eligible is True, f"{plugin_id} failed 1B: {elig.hard_blocked_reasons} {elig.findings}"
         assert elig.auto_shared_eligible is True
         assert elig.default_pool_id == BUILTIN_SHARED_POOL_ID
+
+
+def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy_file = tmp_path / "policy.json"
+    store = TenantPolicyStore(path=policy_file)
+    store.set_shared_host_enabled(False)
+    store.update_pool(BUILTIN_SHARED_POOL_ID, description="")
+
+    reloaded = TenantPolicyStore(path=policy_file)
+    assert reloaded.get_pool(BUILTIN_SHARED_POOL_ID).description == ""
+    assert reloaded.snapshot().shared_host_enabled is False
+
+    # Simulate transient read failure on an existing policy file: must retain last
+    # good snapshot without caching defaults under sig, and refuse mutations.
+    from plugin.server.infrastructure import tenant_policy as tp_mod
+
+    store.reset_cache()
+    # Warm last_good_snapshot first, then force read error on a fresh sig check.
+    assert store.snapshot().shared_host_enabled is False
+    store._cached_sig = None
+
+    def _boom(_path: Path):
+        raise OSError("transient disk lock")
+
+    monkeypatch.setattr(tp_mod, "read_json_tolerating_replace", _boom)
+    assert store.snapshot().shared_host_enabled is False
+    assert store._cached_sig is None
+    with pytest.raises(OSError):
+        store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=8)
+
+
+def test_fault_dedup_commits_after_persist_without_double_external_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure import tenant_policy as tp_mod
+
+    store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=60.0)
+    store.set_fault_reporting_enabled(True)
+    dispatched: list[MarketplaceFaultEvent] = []
+    store.register_marketplace_fault_reporter(dispatched.append)
+
+    real_write = tp_mod.atomic_write_json
+    fail_once = {"fail": True}
+
+    def _flaky_write(*args, **kwargs):
+        if fail_once["fail"]:
+            fail_once["fail"] = False
+            raise OSError("disk full")
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(tp_mod, "atomic_write_json", _flaky_write)
+
+    with pytest.raises(OSError):
+        store.record_fault_event(
+            plugin_id="market_demo",
+            plugin_version="1.0.0",
+            event_code="crash_suspect",
+            metrics_summary={"exitcode": 1},
+        )
+    assert len(dispatched) == 1
+
+    # Retry succeeds locally without double-dispatching externally.
+    ev = store.record_fault_event(
+        plugin_id="market_demo",
+        plugin_version="1.0.0",
+        event_code="crash_suspect",
+        metrics_summary={"exitcode": 1},
+    )
+    assert ev is not None
+    assert ev.dispatched is True
+    assert len(dispatched) == 1
+
+
+def test_1b_eligibility_catches_dynamic_native_import_empty_vendor_incomplete_scan_and_real_report(
+    tmp_path: Path,
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+
+    # 1. Literal importlib.import_module("ctypes") triggers native_loader.
+    dyn_native = _make_plugin(
+        tmp_path,
+        "dyn_native",
+        code='import importlib\nmod = importlib.import_module("ctypes")\n',
+    )
+    elig_dyn = evaluate_shared_host_eligibility(
+        "dyn_native", dyn_native, install_channel="builtin", policy_store=store
+    )
+    assert elig_dyn.technically_eligible is False
+    assert "native_loader" in elig_dyn.hard_blocked_reasons
+
+    # 2. Empty vendor/ directory triggers private_vendor (matches shared_worker guard).
+    empty_vendor = _make_plugin(tmp_path, "empty_vendor")
+    (empty_vendor.parent / "vendor").mkdir()
+    elig_vendor = evaluate_shared_host_eligibility(
+        "empty_vendor", empty_vendor, install_channel="builtin", policy_store=store
+    )
+    assert elig_vendor.technically_eligible is False
+    assert "private_vendor" in elig_vendor.hard_blocked_reasons
+
+    # 3. Incomplete scan (unparseable syntax) fails closed to dedicated.
+    broken_py = _make_plugin(tmp_path, "broken_py", code="def broken(:\n")
+    elig_broken = evaluate_shared_host_eligibility(
+        "broken_py", broken_py, install_channel="builtin", policy_store=store
+    )
+    assert elig_broken.technically_eligible is False
+    assert "incomplete_static_scan" in elig_broken.hard_blocked_reasons
+
+    # 4. Real capability_analysis report schema (high_risk + type) triggers dynamic_blind_spot.
+    clean = _make_plugin(tmp_path, "report_flagged")
+    real_report = {
+        "status": "ready",
+        "blind_spots": [
+            {"type": "dynamic_import", "file": "__init__.py", "line": 4, "high_risk": True}
+        ],
+    }
+    elig_rep = evaluate_shared_host_eligibility(
+        "report_flagged",
+        clean,
+        install_channel="builtin",
+        capability_report=real_report,
+        policy_store=store,
+    )
+    assert elig_rep.technically_eligible is False
+    assert "dynamic_blind_spot" in elig_rep.hard_blocked_reasons
+    assert any(f.get("symbol") == "dynamic_import" for f in elig_rep.findings)

@@ -134,14 +134,19 @@ def create_plugin_host(
 ) -> PluginHostContract:
     from plugin.core.host import PluginProcessHost
     from plugin.core.shared_host import SharedPluginHost, get_shared_host_manager
-    from plugin.server.application.runtime.tenant_planner import get_tenant_planner
+    from plugin.server.application.runtime.tenant_planner import (
+        get_cached_capability_report_sync,
+        get_tenant_planner,
+    )
 
     bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+    capability_report = get_cached_capability_report_sync(plugin_id, config_path)
     placement = get_tenant_planner().resolve_placement(
         plugin_id,
         config_path,
         source_only=source_only,
         vendor_key=bound_vendor_key,
+        capability_report=capability_report,
         pool_member_counts=get_shared_host_manager().pool_member_counts(),
     )
     if placement.isolation_mode == "shared" and placement.pool_id:
@@ -1684,12 +1689,67 @@ class PluginLifecycleService:
                     floor=_MIN_CLAMPED_START_TIMEOUT,
                 )
 
-            startup_result = await _start_host_with_timeout(
-                plugin_id=current_plugin_id,
-                host_obj=host_obj,
-                startup_timeout=startup_timeout_value,
-                startup_failure=startup_failure_policy,
-            )
+            try:
+                startup_result = await _start_host_with_timeout(
+                    plugin_id=current_plugin_id,
+                    host_obj=host_obj,
+                    startup_timeout=startup_timeout_value,
+                    startup_failure=startup_failure_policy,
+                )
+            except PluginLifecycleError as exc:
+                from plugin.core.shared_host import PoolCapacityFullError
+
+                if not isinstance(exc, PoolCapacityFullError):
+                    raise
+                logger.info(
+                    "Shared pool '{}' reached capacity during concurrent startup; "
+                    "falling back plugin '{}' to dedicated host",
+                    exc.pool_id,
+                    current_plugin_id,
+                )
+                from plugin.core.host import PluginProcessHost
+
+                fallback_host: PluginHostContract = PluginProcessHost(
+                    current_plugin_id,
+                    entry,
+                    config_path,
+                    source_only=project_dir is not None,
+                )
+                if bound_vendor_key is not None:
+                    set_fb_vendor = getattr(fallback_host, "set_vendor_key", None)
+                    if callable(set_fb_vendor):
+                        set_fb_vendor(bound_vendor_key)
+                    else:
+                        fb_opts = getattr(fallback_host, "_startup_options", None)
+                        if isinstance(fb_opts, dict):
+                            fb_opts["vendor_key"] = bound_vendor_key
+                set_fb_perms = getattr(fallback_host, "set_initial_permissions", None)
+                if callable(set_fb_perms):
+                    set_fb_perms(await asyncio.to_thread(permission_snapshot, current_plugin_id))
+                set_fb_entries = getattr(fallback_host, "set_manifest_entry_ids", None)
+                if callable(set_fb_entries):
+                    set_fb_entries(_manifest_entry_ids(conf, pdata))
+                set_fb_svc = getattr(fallback_host, "set_service_config", None)
+                if callable(set_fb_svc):
+                    svc_cfg = _extract_plugin_service_config(conf, pdata)
+                    set_fb_svc(
+                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                    )
+                host_obj = fallback_host
+                created_host = fallback_host
+                if start_deadline is not None and startup_timeout_value is not None:
+                    startup_timeout_value = _clamp_step_timeout(
+                        startup_timeout_value,
+                        _remaining_step_budget(start_deadline),
+                        floor=_MIN_CLAMPED_START_TIMEOUT,
+                    )
+                startup_result = await _start_host_with_timeout(
+                    plugin_id=current_plugin_id,
+                    host_obj=host_obj,
+                    startup_timeout=startup_timeout_value,
+                    startup_failure=startup_failure_policy,
+                )
             startup_error = _extract_startup_error(startup_result)
             startup_degraded = bool(startup_error) and startup_failure_policy == "warn"
 

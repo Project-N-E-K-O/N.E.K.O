@@ -128,16 +128,8 @@ def _load_manifest_dict(config_path: Path) -> dict[str, Any]:
 
 
 def _has_bundled_vendor(plugin_dir: Path) -> bool:
-    vendor_dir = plugin_dir / "vendor"
-    if not vendor_dir.is_dir():
-        return False
-    try:
-        for _root, _dirs, files in os.walk(vendor_dir):
-            if files:
-                return True
-    except OSError:
-        return True
-    return False
+    """Match shared_worker's fail-closed check on any bundled ``vendor/`` directory."""
+    return (plugin_dir / "vendor").is_dir()
 
 
 def _find_native_extensions(plugin_dir: Path) -> list[str]:
@@ -170,8 +162,26 @@ def _resolve_attr_chain(node: ast.AST, aliases: Mapping[str, str]) -> str:
     return ""
 
 
+def _extract_literal_module_name(node: ast.Call) -> str | None:
+    """Return literal target module name for ``import_module`` / ``__import__`` calls."""
+    arg: ast.AST | None = node.args[0] if node.args else None
+    if arg is None:
+        for kw in node.keywords:
+            if kw.arg == "name":
+                arg = kw.value
+                break
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value.strip()
+    return None
+
+
 def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]]]:
-    """Bounded AST scan for native loaders, process-global mutations, and dynamic exec."""
+    """Bounded AST scan for native loaders, process-global mutations, and dynamic exec.
+
+    Fail-closed on incomplete scan coverage (exceeding file count or per-file
+    size caps, or unreadable/unparseable source files) so unscanned code can
+    never quietly obtain shared-host eligibility.
+    """
     reasons: set[str] = set()
     findings: list[dict[str, Any]] = []
 
@@ -189,8 +199,6 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
 
     scanned = 0
     for py_path in iter_plugin_python_files(plugin_dir):
-        if scanned >= _MAX_AST_FILES:
-            break
         try:
             rel = py_path.relative_to(plugin_dir)
         except ValueError:
@@ -198,12 +206,18 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
         if any(part in _SKIP_SCAN_DIRS for part in rel.parts[:-1]):
             continue
         rel_posix = rel.as_posix()
+        if scanned >= _MAX_AST_FILES:
+            _add("incomplete_static_scan", rel_posix, 0, f"file_limit>{_MAX_AST_FILES}")
+            break
         try:
-            if py_path.stat().st_size > _MAX_AST_FILE_BYTES:
+            file_size = py_path.stat().st_size
+            if file_size > _MAX_AST_FILE_BYTES:
+                _add("incomplete_static_scan", rel_posix, 0, f"file_size>{_MAX_AST_FILE_BYTES}")
                 continue
             source = py_path.read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(source, filename=rel_posix)
-        except (OSError, SyntaxError, ValueError):
+        except (OSError, SyntaxError, ValueError) as exc:
+            _add("incomplete_static_scan", rel_posix, 0, type(exc).__name__)
             continue
         scanned += 1
 
@@ -256,11 +270,20 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 chain = _resolve_attr_chain(node.func, aliases)
                 if not chain:
                     continue
-                if chain in _DYNAMIC_EXEC_BUILTINS or chain in {
+                if chain in {"__import__", "builtins.__import__", "importlib.import_module"}:
+                    literal_mod = _extract_literal_module_name(node)
+                    if literal_mod is not None:
+                        top = literal_mod.split(".", 1)[0]
+                        if top in _NATIVE_LOADER_MODULES:
+                            _add("native_loader", rel_posix, node.lineno, f"{chain}({literal_mod!r})")
+                        elif chain in {"__import__", "builtins.__import__"}:
+                            _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
+                    else:
+                        _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
+                elif chain in _DYNAMIC_EXEC_BUILTINS or chain in {
                     "builtins.exec",
                     "builtins.eval",
                     "builtins.compile",
-                    "builtins.__import__",
                 }:
                     _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
                 elif chain in _GLOBAL_MUTATING_CALLS:
@@ -396,7 +419,10 @@ def evaluate_shared_host_eligibility(
         blind_spots = capability_report.get("blind_spots")
         if isinstance(blind_spots, list):
             for spot in blind_spots:
-                if isinstance(spot, Mapping) and str(spot.get("tier") or "").lower() == "high":
+                if not isinstance(spot, Mapping):
+                    continue
+                is_high = bool(spot.get("high_risk")) or str(spot.get("tier") or "").lower() == "high"
+                if is_high:
                     if "dynamic_blind_spot" not in hard_reasons:
                         hard_reasons.append("dynamic_blind_spot")
                     if len(findings) < _MAX_FINDINGS:
@@ -405,7 +431,7 @@ def evaluate_shared_host_eligibility(
                                 "code": "dynamic_blind_spot",
                                 "file": str(spot.get("file") or ""),
                                 "line": int(spot.get("line") or 0),
-                                "symbol": str(spot.get("kind") or "blind_spot"),
+                                "symbol": str(spot.get("type") or spot.get("kind") or "blind_spot"),
                             }
                         )
 
@@ -632,6 +658,35 @@ class TenantPlanner:
             eligibility=eligibility,
             active_demotion=demotion_dict,
         )
+
+
+def get_cached_capability_report_sync(
+    plugin_id: str,
+    config_path: Path,
+    *,
+    plugin_version: str = "",
+) -> dict[str, Any] | None:
+    """Return cached capability analysis report via ``analysis_service.report(...)``."""
+    cfg_path = Path(config_path).expanduser().resolve(strict=False)
+    version = str(plugin_version or "").strip()
+    if not version:
+        manifest = _load_manifest_dict(cfg_path)
+        plugin_sec = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
+        version = str(plugin_sec.get("version") or "").strip()
+    if not version:
+        return None
+    try:
+        from plugin.server.application.plugins.capability_analysis_service import analysis_service
+
+        report = analysis_service.report(
+            plugin_id,
+            cfg_path.parent,
+            version,
+            verify_revision=False,
+        )
+        return dict(report) if isinstance(report, Mapping) else None
+    except Exception:
+        return None
 
 
 _GLOBAL_PLANNER = TenantPlanner()

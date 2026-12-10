@@ -42,6 +42,7 @@ from plugin.core.host import (
 from plugin.core.service_proxy_registry import plugin_service_registry
 from plugin.core.shared_worker import (
     WATCHDOG_EVENT_TYPE,
+    WORKER_HEARTBEAT_TYPE,
     WORKER_READY_REQ_ID,
     _shared_worker_process_runner,
 )
@@ -70,6 +71,19 @@ _WORKER_CONTROL_TIMEOUT_SECONDS = 15.0
 _CRASH_RECENT_LOAD_WINDOW_SECONDS = 15.0
 
 MigrationHandler = Callable[[str, str], Awaitable[None]]
+
+
+class PoolCapacityFullError(PluginLifecycleError):
+    """Raised when a shared worker pool has no free slot at load time."""
+
+    def __init__(self, plugin_id: str, pool_id: str, max_plugins: int) -> None:
+        self.pool_id = pool_id
+        self.max_plugins = int(max_plugins)
+        super().__init__(
+            plugin_id,
+            "startup",
+            f"Shared worker pool '{pool_id}' reached capacity ({max_plugins})",
+        )
 
 
 @dataclass
@@ -169,6 +183,7 @@ class SharedPluginHost:
 
         self._pool_manager = pool_manager or get_shared_host_manager()
         self._pool: SharedWorkerPool | None = None
+        self._worker_gen: int | None = None
         self._loaded = False
         self._stopped = False
         self._crashed_exitcode: int | None = None
@@ -197,13 +212,27 @@ class SharedPluginHost:
 
     def _worker_pid(self) -> int | None:
         pool = self._pool
-        if pool is None or not self._loaded or self._stopped:
+        if (
+            pool is None
+            or not self._loaded
+            or self._stopped
+            or self._worker_gen is None
+            or pool._worker_gen != self._worker_gen
+            or pool._tenants.get(self.plugin_id) is not self
+        ):
             return None
         return pool.pid
 
     def _tenant_is_alive(self) -> bool:
         pool = self._pool
-        if pool is None or not self._loaded or self._stopped:
+        if (
+            pool is None
+            or not self._loaded
+            or self._stopped
+            or self._worker_gen is None
+            or pool._worker_gen != self._worker_gen
+            or pool._tenants.get(self.plugin_id) is not self
+        ):
             return False
         return pool.is_alive()
 
@@ -213,13 +242,14 @@ class SharedPluginHost:
         if self._stopped:
             return 0
         pool = self._pool
-        if pool is not None and self._loaded and not pool.is_alive():
-            return pool.exitcode
+        if pool is not None and self._loaded and not self._tenant_is_alive():
+            return pool.exitcode if pool._worker_gen == self._worker_gen else -1
         return None
 
     def _mark_locally_stopped(self) -> None:
         self._stopped = True
         self._loaded = False
+        self._worker_gen = None
         self._revoke_model_gateway_access()
         self._revoke_service_access()
 
@@ -364,6 +394,9 @@ class SharedPluginHost:
 
             self._loaded = True
             self._loaded_at = time.monotonic()
+        except PoolCapacityFullError:
+            await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+            raise
         except asyncio.CancelledError:
             await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
             raise
@@ -806,10 +839,13 @@ class SharedWorkerPool:
 
         self._lifecycle_lock: asyncio.Lock | None = None
         self._lifecycle_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._owner_loop: asyncio.AbstractEventLoop | None = None
+        self._worker_gen: int = 0
         self._tenants: dict[str, SharedPluginHost] = {}
         self._profiles: dict[str, TenantWatchdogProfile] = {}
         self._crash_strikes: dict[str, int] = {}
         self._demotion_in_progress: set[str] = set()
+        self._recycle_in_progress: bool = False
 
         self._process: Any = None
         self._stop_event: Any = None
@@ -819,6 +855,11 @@ class SharedWorkerPool:
         self._monitor_task: asyncio.Task[Any] | None = None
         self._stopping_worker = False
         self._last_lag_p95_ms: float = 0.0
+        self._last_worker_heartbeat: float = 0.0
+        self._effective_thresholds: dict[str, float | int] = dict(WATCHDOG_THRESHOLDS["standard"])
+        self._effective_sensitivity: str = "standard"
+        self._pending_policy_sync: bool = False
+        self._pending_policy: PoolPolicy | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
 
     def _get_lock(self) -> asyncio.Lock:
@@ -827,6 +868,15 @@ class SharedWorkerPool:
             self._lifecycle_lock = asyncio.Lock()
             self._lifecycle_lock_loop = loop
         return self._lifecycle_lock
+
+    async def _run_on_owner_loop(self, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
+        """Marshal shared control operations onto the loop owning ``_control_transport``."""
+        cur_loop = asyncio.get_running_loop()
+        owner = self._owner_loop
+        if owner is None or owner is cur_loop or owner.is_closed() or not owner.is_running():
+            return await coro_factory()
+        cfut = asyncio.run_coroutine_threadsafe(coro_factory(), owner)
+        return await asyncio.wrap_future(cfut)
 
     @property
     def pid(self) -> int | None:
@@ -875,23 +925,96 @@ class SharedWorkerPool:
             "plugin_ids": self.member_plugin_ids(),
             "plugin_count": len(self._tenants),
             "event_loop_lag_ms_p95": round(self._last_lag_p95_ms, 2),
+            "effective_watchdog_sensitivity": self._effective_sensitivity,
+            "pending_policy_sync": self._pending_policy_sync,
             "tenants": {pid: prof.to_dict() for pid, prof in sorted(self._profiles.items())},
         }
 
-    async def _ensure_worker_started_locked(self, *, timeout: float) -> None:
+    async def _record_fault_event_safe(
+        self,
+        *,
+        plugin_id: str,
+        plugin_version: str,
+        event_code: DemotionReasonCode,
+        metrics_summary: dict[str, Any],
+    ) -> None:
+        """Persist a desensitized fault event without ever blocking crash/watchdog recovery."""
+        try:
+            await self._policy_store.arecord_fault_event(
+                plugin_id=plugin_id,
+                plugin_version=plugin_version,
+                event_code=event_code,
+                metrics_summary=metrics_summary,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "Failed to record desensitized fault event for '{}' ({}): {}",
+                plugin_id,
+                event_code,
+                type(exc).__name__,
+            )
+
+    def _detach_dead_tenants_locked(
+        self,
+        exitcode: int | None,
+        *,
+        exclude_plugin_id: str | None = None,
+    ) -> list[SharedPluginHost]:
+        """Mark and detach all tenants from a crashed or dead worker before spawning a replacement."""
+        affected: list[SharedPluginHost] = []
+        for pid, host in list(self._tenants.items()):
+            if exclude_plugin_id is not None and pid == exclude_plugin_id:
+                continue
+            self._tenants.pop(pid, None)
+            host._loaded = False
+            host._worker_gen = None
+            host._crashed_exitcode = exitcode if exitcode is not None else -1
+            host._revoke_model_gateway_access()
+            host._revoke_service_access()
+            affected.append(host)
+        return affected
+
+    async def _ensure_worker_started_locked(
+        self,
+        *,
+        timeout: float,
+        incoming_plugin_id: str | None = None,
+    ) -> None:
         if self.is_alive() and self._control_transport is not None:
             return
 
+        # Shared crash handoff: if a previous worker died between monitor ticks,
+        # detach and schedule recovery for its old tenants BEFORE spawning a replacement.
+        stale_proc = self._process
+        dead_tenants: list[SharedPluginHost] = []
+        dead_exitcode: int | None = None
+        if stale_proc is not None and not stale_proc.is_alive() and not self._stopping_worker:
+            dead_exitcode = stale_proc.exitcode
+            dead_tenants = self._detach_dead_tenants_locked(
+                dead_exitcode,
+                exclude_plugin_id=incoming_plugin_id,
+            )
+
         await self._cleanup_worker_resources_locked(join_timeout=1.0)
+        if dead_tenants:
+            self._spawn_background_task(
+                self._finalize_worker_crash_handoff(dead_tenants, dead_exitcode),
+                name=f"shared-crash-handoff:{self.pool_id}",
+            )
         self._stopping_worker = False
 
+        loop = asyncio.get_running_loop()
+        self._owner_loop = loop
         transport = HostTransport()
         context = multiprocessing
         if sys.platform == "darwin" and multiprocessing.get_start_method() == "fork":
             context = multiprocessing.get_context("spawn")
         stop_event = context.Event()
-        thresholds = await asyncio.to_thread(self._thresholds)
-        self._cached_thresholds = dict(thresholds)
+        policy = await asyncio.to_thread(self._pool_policy)
+        thresholds = WATCHDOG_THRESHOLDS.get(
+            policy.watchdog_sensitivity,
+            WATCHDOG_THRESHOLDS["standard"],
+        )
         worker_options = {
             "soft_lag_ms": float(thresholds["soft_lag_ms"]),
             "severe_block_ms": float(thresholds["severe_block_ms"]),
@@ -913,12 +1036,13 @@ class SharedWorkerPool:
             daemon=False,
         )
 
-        loop = asyncio.get_running_loop()
+        self._worker_gen += 1
         ready_future: asyncio.Future[Any] = loop.create_future()
         self._pending_control[WORKER_READY_REQ_ID] = ready_future
         self._control_transport = transport
         self._stop_event = stop_event
         self._process = proc
+        self._last_worker_heartbeat = time.monotonic()
         self._uplink_task = asyncio.create_task(
             self._consume_control_uplink(transport),
             name=f"shared-pool-uplink:{self.pool_id}",
@@ -941,10 +1065,16 @@ class SharedWorkerPool:
                     else "shared worker failed to become ready"
                 )
                 raise RuntimeError(err)
+            self._effective_thresholds = dict(thresholds)
+            self._effective_sensitivity = policy.watchdog_sensitivity
+            self._pending_policy_sync = False
+            self._pending_policy = None
+            self._last_worker_heartbeat = time.monotonic()
             self.logger.info(
-                "Shared worker pool '{}' started (pid: {})",
+                "Shared worker pool '{}' started (pid: {}, gen: {})",
                 self.pool_id,
                 proc.pid,
+                self._worker_gen,
             )
         except Exception:
             self._pending_control.pop(WORKER_READY_REQ_ID, None)
@@ -966,9 +1096,13 @@ class SharedWorkerPool:
         fut: asyncio.Future[Any] = loop.create_future()
         self._pending_control[req_id] = fut
         wire = {"type": cmd_type, "req_id": req_id, **payload}
+        deadline = time.monotonic() + max(0.25, float(timeout))
         try:
-            await transport.send_command(wire)
-            result = await asyncio.wait_for(fut, timeout=max(0.5, float(timeout)))
+            send_budget = max(0.05, deadline - time.monotonic())
+            await asyncio.wait_for(transport.send_command(wire), timeout=send_budget)
+            recv_budget = max(0.05, deadline - time.monotonic())
+            result = await asyncio.wait_for(fut, timeout=recv_budget)
+            self._last_worker_heartbeat = time.monotonic()
             return dict(result) if isinstance(result, Mapping) else {"success": False, "error": "invalid reply"}
         finally:
             self._pending_control.pop(req_id, None)
@@ -988,12 +1122,18 @@ class SharedWorkerPool:
                 continue
             ch, payload = item
             if ch == CH_RES and isinstance(payload, dict):
+                self._last_worker_heartbeat = time.monotonic()
                 req_id = payload.get("req_id")
                 fut = self._pending_control.get(str(req_id or ""))
                 if fut is not None and not fut.done():
                     fut.set_result(payload)
             elif ch == CH_STS and isinstance(payload, dict):
-                if payload.get("type") == WATCHDOG_EVENT_TYPE:
+                msg_type = payload.get("type")
+                if msg_type == WORKER_HEARTBEAT_TYPE:
+                    self._last_worker_heartbeat = time.monotonic()
+                    if isinstance(payload.get("p95_lag_ms"), (int, float)):
+                        self._last_lag_p95_ms = float(payload["p95_lag_ms"])
+                elif msg_type == WATCHDOG_EVENT_TYPE:
                     self._handle_watchdog_event(payload)
 
     async def _monitor_worker_process(self, proc: Any) -> None:
@@ -1018,6 +1158,24 @@ class SharedWorkerPool:
                 if self._tenants:
                     await self._handle_unexpected_worker_crash(proc, exitcode)
                 break
+            # Out-of-loop heartbeat timeout failsafe: catches hung worker processes
+            # whose asyncio loop cannot make progress or send replies.
+            if self._tenants and self._last_worker_heartbeat > 0.0 and not self._recycle_in_progress:
+                cat_ms = float(self._effective_thresholds.get("catastrophic_block_ms", 1000.0))
+                stall_limit_s = max((cat_ms / 1000.0) * 3.0, 10.0)
+                if (time.monotonic() - self._last_worker_heartbeat) >= stall_limit_s:
+                    self.logger.warning(
+                        "Shared worker pool '{}' missed heartbeats for {:.1f}s; recycling hung worker",
+                        self.pool_id,
+                        time.monotonic() - self._last_worker_heartbeat,
+                    )
+                    await self._recycle_worker_and_recover(
+                        reason="worker_stall_recovery",
+                        blamed_plugin_id=None,
+                        blamed_reason=None,
+                        blamed_evidence=None,
+                    )
+                    break
 
     def _spawn_background_task(self, coro: Awaitable[Any], *, name: str) -> None:
         task = asyncio.create_task(coro, name=name)
@@ -1025,16 +1183,59 @@ class SharedWorkerPool:
         task.add_done_callback(self._background_tasks.discard)
 
     def _handle_watchdog_event(self, payload: dict[str, Any]) -> None:
-        plugin_id = str(payload.get("plugin_id") or "").strip()
-        if not plugin_id:
-            return
         kind = str(payload.get("kind") or "soft_lag")
+        plugin_id = str(payload.get("plugin_id") or "").strip()
         duration_ms = float(payload.get("duration_ms") or 0.0)
         p95_lag_ms = float(payload.get("p95_lag_ms") or 0.0)
         handler = str(payload.get("handler") or "")
         catastrophic = bool(payload.get("catastrophic", False))
+        attributed = bool(payload.get("attributed", bool(plugin_id)))
         self._last_lag_p95_ms = p95_lag_ms
 
+        # Out-of-loop stall detected while the shared asyncio loop cannot run:
+        # recycle the hung worker immediately; only record version-bound demotion
+        # when attribution to an active tenant step is reliable.
+        if kind == "loop_stall" or (kind == "sustained_blocking" and not (attributed and plugin_id)):
+            self._spawn_background_task(
+                self._recycle_worker_and_recover(
+                    reason="worker_stall_recovery",
+                    blamed_plugin_id=None,
+                    blamed_reason=None,
+                    blamed_evidence=None,
+                ),
+                name=f"shared-stall-recycle:{self.pool_id}",
+            )
+            return
+
+        if not plugin_id:
+            return
+
+        if kind == "sustained_blocking":
+            profile = self._profile_for(plugin_id)
+            profile.blocking_events_count += 1
+            profile.severe_blocking_count += 1
+            profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
+            profile.last_handler = handler or profile.last_handler
+            profile.last_event_at = time.time()
+            profile.event_loop_lag_ms_p95 = p95_lag_ms
+            evidence = {
+                "duration_ms": round(duration_ms, 2),
+                "p95_lag_ms": round(p95_lag_ms, 2),
+                "catastrophic": True,
+                "sustained_stall": True,
+            }
+            self._spawn_background_task(
+                self._recycle_worker_and_recover(
+                    reason="worker_stall_recovery",
+                    blamed_plugin_id=plugin_id,
+                    blamed_reason="event_loop_blocking_demotion",
+                    blamed_evidence=evidence,
+                ),
+                name=f"shared-sustained-recycle:{self.pool_id}:{plugin_id}",
+            )
+            return
+
+        self._last_worker_heartbeat = time.monotonic()
         profile = self._profile_for(plugin_id)
         profile.blocking_events_count += 1
         profile.max_blocking_ms = max(profile.max_blocking_ms, duration_ms)
@@ -1049,7 +1250,7 @@ class SharedWorkerPool:
 
         profile.severe_blocking_count += 1
         now = time.monotonic()
-        thresholds = getattr(self, "_cached_thresholds", None) or WATCHDOG_THRESHOLDS["standard"]
+        thresholds = self._effective_thresholds or WATCHDOG_THRESHOLDS["standard"]
         window_s = float(thresholds["severe_window_seconds"])
         required_count = int(thresholds["severe_count_window"])
         profile.severe_timestamps.append(now)
@@ -1111,7 +1312,7 @@ class SharedWorkerPool:
                     evidence=evidence,
                 )
                 if install_channel == "market":
-                    await self._policy_store.arecord_fault_event(
+                    await self._record_fault_event_safe(
                         plugin_id=plugin_id,
                         plugin_version=plugin_version,
                         event_code=reason_code,
@@ -1138,17 +1339,90 @@ class SharedWorkerPool:
             name=f"shared-demote:{self.pool_id}:{plugin_id}",
         )
 
+    async def _recycle_worker_and_recover(
+        self,
+        *,
+        reason: str,
+        blamed_plugin_id: str | None,
+        blamed_reason: DemotionReasonCode | None,
+        blamed_evidence: dict[str, Any] | None,
+    ) -> None:
+        """Tear down a tainted or stalled worker and recover every active tenant."""
+        if self._recycle_in_progress:
+            return
+        self._recycle_in_progress = True
+        try:
+            async with self._get_lock():
+                if self._stopping_worker:
+                    return
+                blamed_host = self._tenants.get(blamed_plugin_id) if blamed_plugin_id else None
+                affected = self._detach_dead_tenants_locked(exitcode=-1)
+                await self._stop_worker_locked(timeout=2.0)
+
+            to_recover: list[tuple[str, str]] = []
+            if blamed_plugin_id and blamed_reason is not None:
+                plugin_version = blamed_host.plugin_version if blamed_host is not None else ""
+                install_channel = blamed_host.install_channel if blamed_host is not None else ""
+                if await asyncio.to_thread(self._can_auto_demote, blamed_plugin_id):
+                    try:
+                        await self._policy_store.arecord_demotion(
+                            blamed_plugin_id,
+                            plugin_version=plugin_version,
+                            reason_code=blamed_reason,
+                            pool_id=self.pool_id,
+                            evidence=blamed_evidence or {},
+                        )
+                    except Exception as exc:
+                        self.logger.warning(
+                            "Failed to persist demotion during recycle for '{}': {}",
+                            blamed_plugin_id,
+                            type(exc).__name__,
+                        )
+                    if install_channel == "market":
+                        await self._record_fault_event_safe(
+                            plugin_id=blamed_plugin_id,
+                            plugin_version=plugin_version,
+                            event_code=blamed_reason,
+                            metrics_summary=blamed_evidence or {},
+                        )
+
+            for host in affected:
+                host_reason = (
+                    blamed_reason
+                    if blamed_plugin_id and host.plugin_id == blamed_plugin_id and blamed_reason is not None
+                    else reason
+                )
+                to_recover.append((host.plugin_id, host_reason))
+
+            handler = self._manager.get_migration_handler()
+            if handler is not None:
+                for pid, rec_reason in to_recover:
+                    self._spawn_background_task(
+                        handler(pid, rec_reason),
+                        name=f"shared-recycle-recover:{self.pool_id}:{pid}",
+                    )
+        finally:
+            self._recycle_in_progress = False
+
     async def _handle_unexpected_worker_crash(self, dead_proc: Any, exitcode: int | None) -> None:
         async with self._get_lock():
             if self._process is not dead_proc or self._stopping_worker:
                 return
-            affected = list(self._tenants.values())
-            self._tenants.clear()
+            affected = self._detach_dead_tenants_locked(exitcode)
             await self._cleanup_worker_resources_locked(join_timeout=0.5)
 
         if not affected:
             return
+        await self._finalize_worker_crash_handoff(affected, exitcode)
 
+    async def _finalize_worker_crash_handoff(
+        self,
+        affected: list[SharedPluginHost],
+        exitcode: int | None,
+    ) -> None:
+        """Record crash suspect demotions (fault-isolated) and schedule recovery for all tenants."""
+        if not affected:
+            return
         now = time.monotonic()
         sole_tenant = len(affected) == 1
         thresholds = await asyncio.to_thread(self._thresholds)
@@ -1156,11 +1430,6 @@ class SharedWorkerPool:
         to_recover: list[tuple[str, str]] = []
 
         for host in affected:
-            host._loaded = False
-            host._crashed_exitcode = exitcode if exitcode is not None else -1
-            host._revoke_model_gateway_access()
-            host._revoke_service_access()
-
             is_suspect = (
                 sole_tenant
                 or host._in_flight_count > 0
@@ -1183,21 +1452,28 @@ class SharedWorkerPool:
                         "strikes": strikes,
                         "sole_tenant": sole_tenant,
                     }
-                    await self._policy_store.arecord_demotion(
-                        host.plugin_id,
-                        plugin_version=host.plugin_version,
-                        reason_code="crash_suspect",
-                        pool_id=self.pool_id,
-                        evidence=evidence,
-                    )
+                    try:
+                        await self._policy_store.arecord_demotion(
+                            host.plugin_id,
+                            plugin_version=host.plugin_version,
+                            reason_code="crash_suspect",
+                            pool_id=self.pool_id,
+                            evidence=evidence,
+                        )
+                        reason = "crash_suspect"
+                    except Exception as exc:
+                        self.logger.warning(
+                            "Failed to persist crash demotion for '{}': {}",
+                            host.plugin_id,
+                            type(exc).__name__,
+                        )
                     if host.install_channel == "market":
-                        await self._policy_store.arecord_fault_event(
+                        await self._record_fault_event_safe(
                             plugin_id=host.plugin_id,
                             plugin_version=host.plugin_version,
                             event_code="crash_suspect",
                             metrics_summary=evidence,
                         )
-                    reason = "crash_suspect"
             to_recover.append((host.plugin_id, reason))
 
         handler = self._manager.get_migration_handler()
@@ -1215,20 +1491,42 @@ class SharedWorkerPool:
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
+        return await self._run_on_owner_loop(
+            lambda: self._load_tenant_on_owner_loop(host, load_payload, timeout=timeout)
+        )
+
+    async def _load_tenant_on_owner_loop(
+        self,
+        host: SharedPluginHost,
+        load_payload: dict[str, Any],
+        *,
+        timeout: float = _WORKER_START_TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
         async with self._get_lock():
             deadline = time.monotonic() + max(1.0, float(timeout))
-            await self._ensure_worker_started_locked(timeout=max(1.0, deadline - time.monotonic()))
-            remaining = max(1.0, deadline - time.monotonic())
+            # Atomic capacity check & slot reservation inside the pool lock.
+            policy = await asyncio.to_thread(self._pool_policy)
+            if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
+                raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
+
             self._tenants[host.plugin_id] = host
             self._profile_for(host.plugin_id)
             try:
+                await self._ensure_worker_started_locked(
+                    timeout=max(1.0, deadline - time.monotonic()),
+                    incoming_plugin_id=host.plugin_id,
+                )
+                host._worker_gen = self._worker_gen
+                remaining = max(1.0, deadline - time.monotonic())
                 result = await self._send_control_request("LOAD_PLUGIN", load_payload, timeout=remaining)
             except Exception:
+                host._worker_gen = None
                 self._tenants.pop(host.plugin_id, None)
                 if not self._tenants:
                     await self._stop_worker_locked(timeout=2.0)
                 raise
             if not result.get("success", False):
+                host._worker_gen = None
                 self._tenants.pop(host.plugin_id, None)
                 if not self._tenants:
                     await self._stop_worker_locked(timeout=2.0)
@@ -1240,16 +1538,38 @@ class SharedWorkerPool:
         *,
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
     ) -> dict[str, Any] | None:
+        return await self._run_on_owner_loop(
+            lambda: self._unload_tenant_on_owner_loop(host, timeout=timeout)
+        )
+
+    async def _unload_tenant_on_owner_loop(
+        self,
+        host: SharedPluginHost,
+        *,
+        timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+    ) -> dict[str, Any] | None:
         lingering_count = 0
+        unclean_tasks_count = 0
+        unload_timed_out = False
         result: dict[str, Any] | None = None
+        remaining_roommates: list[SharedPluginHost] = []
+
         async with self._get_lock():
             self._tenants.pop(host.plugin_id, None)
+            host._worker_gen = None
             if self.is_alive() and self._control_transport is not None:
                 try:
                     result = await self._send_control_request(
                         "UNLOAD_PLUGIN",
                         {"plugin_id": host.plugin_id, "timeout": float(timeout)},
                         timeout=max(1.5, float(timeout) + 1.0),
+                    )
+                except asyncio.TimeoutError:
+                    unload_timed_out = True
+                    self.logger.warning(
+                        "UNLOAD_PLUGIN timed out for '{}' in pool '{}'",
+                        host.plugin_id,
+                        self.pool_id,
                     )
                 except Exception as exc:
                     self.logger.warning(
@@ -1266,33 +1586,72 @@ class SharedWorkerPool:
                         lingering_count = len(lingering)
                         profile = self._profile_for(host.plugin_id)
                         profile.lingering_threads_last_unload = lingering_count
+                    raw_unclean = data.get("unclean_tasks_count")
+                    if isinstance(raw_unclean, int) and raw_unclean > 0:
+                        unclean_tasks_count = raw_unclean
             if not self._tenants:
                 await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
 
-        if lingering_count > 0 and await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
-            evidence = {"lingering_thread_count": lingering_count}
-            await self._policy_store.arecord_demotion(
-                host.plugin_id,
-                plugin_version=host.plugin_version,
-                reason_code="unclean_stop_threads",
-                pool_id=self.pool_id,
-                evidence=evidence,
+        unclean_unload = lingering_count > 0 or unclean_tasks_count > 0 or unload_timed_out
+        if unclean_unload and await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
+            reason_code: DemotionReasonCode = (
+                "unclean_stop_threads" if lingering_count > 0 else "event_loop_blocking_demotion"
             )
+            evidence: dict[str, Any] = {
+                "lingering_thread_count": lingering_count,
+                "unclean_tasks_count": unclean_tasks_count,
+                "unload_timed_out": unload_timed_out,
+            }
+            try:
+                await self._policy_store.arecord_demotion(
+                    host.plugin_id,
+                    plugin_version=host.plugin_version,
+                    reason_code=reason_code,
+                    pool_id=self.pool_id,
+                    evidence=evidence,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    "Failed to persist unclean-unload demotion for '{}': {}",
+                    host.plugin_id,
+                    type(exc).__name__,
+                )
             if host.install_channel == "market":
-                await self._policy_store.arecord_fault_event(
+                await self._record_fault_event_safe(
                     plugin_id=host.plugin_id,
                     plugin_version=host.plugin_version,
-                    event_code="unclean_stop_threads",
+                    event_code=reason_code,
                     metrics_summary=evidence,
                 )
+            # Recycle the tainted worker process if roommates are still sharing it,
+            # then trigger clean recovery for every remaining roommate.
+            async with self._get_lock():
+                if self._tenants and self.is_alive():
+                    remaining_roommates = self._detach_dead_tenants_locked(exitcode=-1)
+                    await self._stop_worker_locked(timeout=min(float(timeout), 3.0))
+            if remaining_roommates:
+                handler = self._manager.get_migration_handler()
+                if handler is not None:
+                    for roommate in remaining_roommates:
+                        self._spawn_background_task(
+                            handler(roommate.plugin_id, "worker_recycle_recovery"),
+                            name=f"shared-recycle-roommate:{self.pool_id}:{roommate.plugin_id}",
+                        )
         return result
 
     def detach_tenant(self, plugin_id: str) -> None:
         self._tenants.pop(plugin_id, None)
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
+        return await self._run_on_owner_loop(
+            lambda: self._refresh_telemetry_on_owner_loop(timeout=timeout)
+        )
+
+    async def _refresh_telemetry_on_owner_loop(self, *, timeout: float = 2.0) -> dict[str, Any]:
         if not self.is_alive() or self._control_transport is None:
             return self.telemetry_snapshot()
+        if self._pending_policy_sync and self._pending_policy is not None:
+            await self._apply_policy_update_on_owner_loop(self._pending_policy)
         try:
             reply = await self._send_control_request("GET_TELEMETRY", {}, timeout=timeout)
             data = reply.get("data") if isinstance(reply, Mapping) else None
@@ -1328,16 +1687,22 @@ class SharedWorkerPool:
             self.logger.debug("Telemetry refresh failed for pool '{}': {}", self.pool_id, exc)
         return self.telemetry_snapshot()
 
-    async def apply_policy_update(self, policy: PoolPolicy) -> None:
+    async def apply_policy_update(self, policy: PoolPolicy) -> dict[str, Any]:
+        return await self._run_on_owner_loop(
+            lambda: self._apply_policy_update_on_owner_loop(policy)
+        )
+
+    async def _apply_policy_update_on_owner_loop(self, policy: PoolPolicy) -> dict[str, Any]:
         if not self.is_alive() or self._control_transport is None:
-            return
+            self._pending_policy_sync = False
+            self._pending_policy = None
+            return {"applied": True, "live_worker": False, "pending_sync": False}
         thresholds = WATCHDOG_THRESHOLDS.get(
             policy.watchdog_sensitivity,
             WATCHDOG_THRESHOLDS["standard"],
         )
-        self._cached_thresholds = dict(thresholds)
         try:
-            await self._send_control_request(
+            reply = await self._send_control_request(
                 "SET_WATCHDOG_CONFIG",
                 {
                     "soft_lag_ms": float(thresholds["soft_lag_ms"]),
@@ -1346,10 +1711,26 @@ class SharedWorkerPool:
                 },
                 timeout=3.0,
             )
+            if isinstance(reply, Mapping) and reply.get("success") is True:
+                self._effective_thresholds = dict(thresholds)
+                self._effective_sensitivity = policy.watchdog_sensitivity
+                self._pending_policy_sync = False
+                self._pending_policy = None
+                return {"applied": True, "live_worker": True, "pending_sync": False}
+            err = str(reply.get("error") or "worker rejected SET_WATCHDOG_CONFIG") if isinstance(reply, Mapping) else "invalid reply"
         except Exception as exc:
-            self.logger.debug("Failed to push watchdog config to pool '{}': {}", self.pool_id, exc)
+            err = str(exc) or type(exc).__name__
+            self.logger.debug("Failed to push watchdog config to pool '{}': {}", self.pool_id, err)
+        self._pending_policy_sync = True
+        self._pending_policy = policy
+        return {"applied": False, "live_worker": True, "pending_sync": True, "error": err}
 
     async def shutdown(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+        return await self._run_on_owner_loop(
+            lambda: self._shutdown_on_owner_loop(timeout=timeout)
+        )
+
+    async def _shutdown_on_owner_loop(self, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         async with self._get_lock():
             for host in list(self._tenants.values()):
                 host._mark_locally_stopped()
@@ -1406,6 +1787,7 @@ class SharedWorkerPool:
 
         transport = self._control_transport
         self._control_transport = None
+        self._owner_loop = None
         if transport is not None:
             try:
                 transport.close()
@@ -1497,10 +1879,11 @@ class SharedHostManager:
             out[pool.pool_id] = res if isinstance(res, dict) else pool.telemetry_snapshot()
         return out
 
-    async def sync_pool_policy(self, policy: PoolPolicy) -> None:
+    async def sync_pool_policy(self, policy: PoolPolicy) -> dict[str, Any]:
         pool = self.get_pool(policy.pool_id)
-        if pool is not None:
-            await pool.apply_policy_update(policy)
+        if pool is None:
+            return {"applied": True, "live_worker": False, "pending_sync": False}
+        return await pool.apply_policy_update(policy)
 
     async def shutdown_pool(self, pool_id: str, *, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         with self._lock:
@@ -1532,6 +1915,7 @@ def get_shared_host_manager() -> SharedHostManager:
 
 
 __all__ = [
+    "PoolCapacityFullError",
     "SharedHostManager",
     "SharedPluginHost",
     "SharedWorkerPool",

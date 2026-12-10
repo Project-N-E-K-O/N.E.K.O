@@ -266,7 +266,8 @@ class BusListWatcher(BusListWatcherCore, Generic[TRecord]):
     def _watcher_set(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_set
 
-        _watcher_set(sub_id, self)
+        owner = getattr(self._ctx, "plugin_id", None)
+        _watcher_set(sub_id, self, plugin_id=owner if isinstance(owner, str) else None)
 
     def _watcher_pop(self, sub_id: str) -> None:
         from plugin.core.bus.rev import _watcher_pop

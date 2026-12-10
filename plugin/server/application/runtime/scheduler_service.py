@@ -13,7 +13,11 @@ from plugin.server.application.plugins.lifecycle_service import (
     _resolve_bound_vendor_key_sync,
     plugin_in_development,
 )
-from plugin.server.application.runtime.tenant_planner import TenantPlanner, get_tenant_planner
+from plugin.server.application.runtime.tenant_planner import (
+    TenantPlanner,
+    get_cached_capability_report_sync,
+    get_tenant_planner,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.tenant_policy import (
     TargetIsolationMode,
@@ -46,14 +50,17 @@ def _get_plugin_meta_sync(plugin_id: str) -> dict[str, Any] | None:
         return dict(meta) if isinstance(meta, dict) else None
 
 
-def _get_cached_capability_report_sync(plugin_id: str) -> dict[str, Any] | None:
-    try:
-        from plugin.server.application.plugins.capability_analysis_service import analysis_service
-
-        report = analysis_service.get_report(plugin_id)
-        return dict(report) if isinstance(report, dict) else None
-    except Exception:
-        return None
+def _get_cached_capability_report_sync(
+    plugin_id: str,
+    config_path: Path,
+    *,
+    plugin_version: str = "",
+) -> dict[str, Any] | None:
+    return get_cached_capability_report_sync(
+        plugin_id,
+        config_path,
+        plugin_version=plugin_version,
+    )
 
 
 class RuntimeSchedulerService:
@@ -109,7 +116,11 @@ class RuntimeSchedulerService:
             }
         source_only = bool(plugin_in_development(plugin_id))
         bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
-        cap_report = _get_cached_capability_report_sync(plugin_id)
+        cap_report = _get_cached_capability_report_sync(
+            plugin_id,
+            config_path,
+            plugin_version=str(meta.get("version") or ""),
+        )
         placement = self.planner.resolve_placement(
             plugin_id,
             config_path,
@@ -283,21 +294,39 @@ class RuntimeSchedulerService:
                 status_code=400,
                 details={"pool_id": pool_id},
             ) from exc
-        await self.shared_manager.sync_pool_policy(pool)
-        return {"success": True, "pool": pool.to_dict()}
+        sync_result = await self.shared_manager.sync_pool_policy(pool)
+        live_sync_applied = bool(sync_result.get("applied", True)) if isinstance(sync_result, dict) else True
+        pending_policy_sync = bool(sync_result.get("pending_sync", False)) if isinstance(sync_result, dict) else False
+        payload: dict[str, Any] = {
+            "success": live_sync_applied,
+            "persisted": True,
+            "live_sync_applied": live_sync_applied,
+            "pending_policy_sync": pending_policy_sync,
+            "pool": pool.to_dict(),
+        }
+        if isinstance(sync_result, dict) and sync_result.get("error"):
+            payload["sync_error"] = str(sync_result["error"])
+        return payload
 
     async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
         live_pool = self.shared_manager.get_pool(pool_id)
         live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+        already_deleted = False
         try:
             affected = await self.policy_store.adelete_pool(pool_id)
         except KeyError as exc:
-            raise ServerDomainError(
-                code="POOL_NOT_FOUND",
-                message=str(exc),
-                status_code=404,
-                details={"pool_id": pool_id},
-            ) from exc
+            if live_pool is not None and live_members:
+                # Allow retrying drain/migration when policy entry was already deleted
+                # in a previous attempt that left live tenants behind.
+                affected = []
+                already_deleted = True
+            else:
+                raise ServerDomainError(
+                    code="POOL_NOT_FOUND",
+                    message=str(exc),
+                    status_code=404,
+                    details={"pool_id": pool_id},
+                ) from exc
         except ValueError as exc:
             raise ServerDomainError(
                 code="POOL_DELETE_FORBIDDEN",
@@ -307,6 +336,8 @@ class RuntimeSchedulerService:
             ) from exc
 
         migrated: list[str] = []
+        failed_migrations: list[dict[str, str]] = []
+        pool_shutdown = False
         if apply_now:
             targets = sorted(set(affected) | set(live_members))
             for pid in targets:
@@ -316,13 +347,32 @@ class RuntimeSchedulerService:
                         migrated.append(pid)
                 except Exception as exc:
                     logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, pool_id, exc)
-            await self.shared_manager.shutdown_pool(pool_id)
+                    failed_migrations.append({"plugin_id": pid, "error": str(exc) or type(exc).__name__})
+            current_pool = self.shared_manager.get_pool(pool_id)
+            remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+            if not failed_migrations and not remaining:
+                await self.shared_manager.shutdown_pool(pool_id)
+                pool_shutdown = True
+        else:
+            current_pool = self.shared_manager.get_pool(pool_id)
+            remaining = current_pool.member_plugin_ids() if current_pool is not None else []
+            if not remaining and current_pool is not None:
+                await self.shared_manager.shutdown_pool(pool_id)
+                pool_shutdown = True
 
+        current_pool_after = self.shared_manager.get_pool(pool_id)
+        remaining_after = current_pool_after.member_plugin_ids() if current_pool_after is not None else []
+        pending_drain = bool(failed_migrations or remaining_after)
         return {
-            "success": True,
+            "success": len(failed_migrations) == 0,
             "pool_id": pool_id,
+            "already_deleted": already_deleted,
             "affected_plugins": affected,
             "migrated_plugins": migrated,
+            "failed_migrations": failed_migrations,
+            "remaining_plugins": remaining_after,
+            "pool_shutdown": pool_shutdown,
+            "pending_drain": pending_drain,
         }
 
     async def set_assignment(
@@ -401,7 +451,30 @@ class RuntimeSchedulerService:
     async def clear_demotion(self, plugin_id: str, *, apply_now: bool = False) -> dict[str, Any]:
         cleared = await self.policy_store.aclear_demotion(plugin_id)
         migrated = False
-        if apply_now and cleared:
+        should_reload = cleared
+        if apply_now and not should_reload:
+            # Support retrying apply_now=True after a previous clear persisted
+            # but its live reload failed (e.g. 409 PluginOperationBusy).
+            plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+            host = hosts_map.get(plugin_id)
+            meta = plugins_map.get(plugin_id)
+            if host is not None and meta is not None:
+                member_counts = self.shared_manager.pool_member_counts()
+                evaluated = await asyncio.to_thread(
+                    self._evaluate_plugin_sync,
+                    plugin_id,
+                    meta,
+                    member_counts=member_counts,
+                )
+                placement = evaluated.get("placement")
+                if isinstance(placement, dict):
+                    cur_mode = str(getattr(host, "isolation_mode", "dedicated") or "dedicated")
+                    cur_pool = getattr(host, "pool_id", None)
+                    target_mode = str(placement.get("isolation_mode") or "dedicated")
+                    target_pool = placement.get("pool_id")
+                    if cur_mode != target_mode or cur_pool != target_pool:
+                        should_reload = True
+        if apply_now and should_reload:
             res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
             migrated = not bool(res.get("skipped"))
         return {

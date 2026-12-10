@@ -69,6 +69,11 @@ def unregister_plugin_watchers(plugin_id: str) -> int:
         if callable(on_closed):
             with suppress(Exception):
                 on_closed()
+            continue
+        stop_fn = getattr(sink, "stop", None)
+        if callable(stop_fn):
+            with suppress(Exception):
+                stop_fn()
     return len(removed)
 
 

@@ -300,3 +300,91 @@ async def test_runtime_mutation_routes_reject_cross_site_and_missing_token_befor
     assert store.get_pool("evil_pool") is None
     assert store.snapshot().marketplace_fault_reporting_enabled is False
     assert store.snapshot().shared_host_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_delete_pool_preserves_worker_on_failed_migration_and_allows_retry(
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    store.create_pool(pool_id="custom_a", max_plugins=4)
+    store.set_assignment("alpha", target_mode="shared", pool_id="custom_a")
+
+    live_members = ["alpha"]
+    fake_pool = MagicMock()
+    fake_pool.member_plugin_ids.side_effect = lambda: list(live_members)
+
+    shared_mgr = MagicMock()
+    shared_mgr.get_pool.side_effect = lambda pid: fake_pool if pid == "custom_a" and live_members else None
+    shared_mgr.shutdown_pool = AsyncMock()
+
+    reload_attempts = {"n": 0}
+
+    async def _reload(pid: str, *, only_if_running: bool = False):
+        reload_attempts["n"] += 1
+        if reload_attempts["n"] == 1:
+            raise RuntimeError("operation busy")
+        live_members.clear()
+        return {"success": True, "skipped": False}
+
+    lifecycle_svc = MagicMock()
+    lifecycle_svc.reload_plugin = AsyncMock(side_effect=_reload)
+
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+        lifecycle_service=lifecycle_svc,
+    )
+
+    first = await svc.delete_pool("custom_a", apply_now=True)
+    assert first["success"] is False
+    assert first["pending_drain"] is True
+    assert first["pool_shutdown"] is False
+    assert len(first["failed_migrations"]) == 1
+    shared_mgr.shutdown_pool.assert_not_awaited()
+
+    # Retrying delete_pool must NOT 404 while live members remain, and shuts down once drained.
+    second = await svc.delete_pool("custom_a", apply_now=True)
+    assert second["success"] is True
+    assert second["already_deleted"] is True
+    assert second["pending_drain"] is False
+    assert second["pool_shutdown"] is True
+    shared_mgr.shutdown_pool.assert_awaited_once_with("custom_a")
+
+
+@pytest.mark.asyncio
+async def test_update_pool_surfaces_unacknowledged_live_watchdog_sync(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from plugin.server.application.runtime.scheduler_service import RuntimeSchedulerService
+    from plugin.server.application.runtime.tenant_planner import TenantPlanner
+    from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
+
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    shared_mgr = MagicMock()
+    shared_mgr.sync_pool_policy = AsyncMock(
+        return_value={
+            "applied": False,
+            "live_worker": True,
+            "pending_sync": True,
+            "error": "worker timeout",
+        }
+    )
+    svc = RuntimeSchedulerService(
+        policy_store=store,
+        planner=TenantPlanner(policy_store=store),
+        shared_manager=shared_mgr,
+    )
+    res = await svc.update_pool(BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="strict")
+    assert res["persisted"] is True
+    assert res["live_sync_applied"] is False
+    assert res["pending_policy_sync"] is True
+    assert res["success"] is False
+    assert res["sync_error"] == "worker timeout"

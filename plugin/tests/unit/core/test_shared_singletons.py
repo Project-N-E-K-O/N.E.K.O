@@ -230,3 +230,71 @@ def test_child_transport_preserves_shared_zmq_contexts_on_close() -> None:
         host_b.close()
         shared_async.term()
         shared_sync.term()
+
+
+def test_plugin_log_service_name_avoids_lossy_normalization_collisions() -> None:
+    from plugin.logging_layout import plugin_log_service_name, sanitize_log_identifier
+
+    assert plugin_log_service_name("alpha") == "Plugin_alpha"
+    assert plugin_log_service_name("_alpha") != plugin_log_service_name("alpha")
+    assert plugin_log_service_name("alpha_") != plugin_log_service_name("_alpha")
+    long_id = "a" * 70
+    assert plugin_log_service_name(long_id) == f"Plugin_{sanitize_log_identifier(long_id)}"
+
+
+def test_unregister_plugin_watchers_stops_plain_bus_list_watcher() -> None:
+    from plugin.core.bus import rev
+
+    stopped: list[str] = []
+
+    class _PlainWatcher:
+        def _on_remote_change(self, *, bus: str, op: str, delta: dict) -> None:
+            pass
+
+        def stop(self) -> None:
+            stopped.append("stopped")
+
+    rev._watcher_set("plain-sub-1", _PlainWatcher(), plugin_id="alpha")
+    assert rev.active_watcher_count("alpha") == 1
+    assert rev.unregister_plugin_watchers("alpha") == 1
+    assert stopped == ["stopped"]
+    assert rev.active_watcher_count("alpha") == 0
+
+
+def test_multi_auditor_excludes_shared_executor_threads_from_tenant_zombies(tmp_path: Path) -> None:
+    from plugin.core import system_audit
+
+    previous_installed = system_audit._installed
+    multi = system_audit.MultiPluginSystemAuditor(project_root=tmp_path)
+    system_audit._installed = multi
+    system_audit._wrap_thread_creation()
+    started_exec = threading.Event()
+    stop_exec = threading.Event()
+    try:
+        dir_a = tmp_path / "alpha"
+        dir_a.mkdir()
+        auditor_a = system_audit.SystemAuditor(
+            plugin_dir=dir_a,
+            exempt_dirs=(),
+            project_root=tmp_path,
+            sender=lambda _msg: None,
+        )
+        multi.register("alpha", auditor_a)
+
+        def _worker() -> None:
+            started_exec.set()
+            stop_exec.wait(5.0)
+
+        with system_audit.plugin_audit_scope("alpha"):
+            exec_thread = threading.Thread(
+                target=_worker,
+                name="neko-shared-exec_0",
+                daemon=True,
+            )
+            exec_thread.start()
+        assert started_exec.wait(2.0)
+        assert "neko-shared-exec_0" not in multi.live_threads_for_plugin("alpha")
+    finally:
+        stop_exec.set()
+        multi.close()
+        system_audit._installed = previous_installed

@@ -470,15 +470,20 @@ class TenantPolicySnapshot:
                     policy = PoolPolicy.from_dict(merged)
                 except ValueError:
                     continue
-                # Preserve builtin marker on canonical pools.
+                # Preserve builtin marker on canonical pools; keep explicit empty descriptions.
                 if policy.pool_id in {BUILTIN_SHARED_POOL_ID, MARKET_SHARED_POOL_ID}:
+                    desc = (
+                        pools[policy.pool_id].description
+                        if merged.get("description") is None
+                        else policy.description
+                    )
                     policy = PoolPolicy(
                         pool_id=policy.pool_id,
                         builtin=True,
                         max_plugins=policy.max_plugins,
                         watchdog_sensitivity=policy.watchdog_sensitivity,
                         auto_demote=policy.auto_demote,
-                        description=policy.description or pools[policy.pool_id].description,
+                        description=desc,
                     )
                 else:
                     policy = PoolPolicy(
@@ -554,8 +559,11 @@ class TenantPolicyStore:
         self._cached_path: Path | None = None
         self._cached_sig: tuple[int, int, int] | None = None
         self._snapshot: TenantPolicySnapshot | None = None
+        self._last_good_path: Path | None = None
+        self._last_good_snapshot: TenantPolicySnapshot | None = None
         self._fault_dedup_seconds = max(0.0, float(fault_dedup_seconds))
         self._fault_dedup_seen: dict[tuple[str, str, str], float] = {}
+        self._fault_dispatched_seen: dict[tuple[str, str, str], float] = {}
         self._reputation_provider: MarketReputationProvider | None = None
         self._fault_reporter: MarketplaceFaultReporter | None = None
 
@@ -586,27 +594,40 @@ class TenantPolicyStore:
             return None
         return (st.st_mtime_ns, st.st_size, st.st_ino)
 
-    def _load_locked(self) -> TenantPolicySnapshot:
+    def _load_locked(self, *, for_write: bool = False) -> TenantPolicySnapshot:
         target = self.path
         sig = self._file_sig(target)
         if self._snapshot is not None and self._cached_path == target and self._cached_sig == sig:
             return self._snapshot
         if sig is None:
             snap = TenantPolicySnapshot()
-        else:
-            try:
-                raw = read_json_tolerating_replace(target)
-                snap = TenantPolicySnapshot.from_dict(raw if isinstance(raw, Mapping) else None)
-            except Exception as exc:
-                logger.warning(
-                    "Failed to read tenant policy at {}; falling back to defaults: {}",
-                    target,
-                    type(exc).__name__,
-                )
-                snap = TenantPolicySnapshot()
+            self._cached_path = target
+            self._cached_sig = None
+            self._snapshot = snap
+            return snap
+        try:
+            raw = read_json_tolerating_replace(target)
+            if not isinstance(raw, Mapping):
+                raise ValueError(f"Tenant policy root must be a JSON object, got {type(raw).__name__}")
+            snap = TenantPolicySnapshot.from_dict(raw)
+        except Exception as exc:
+            if for_write:
+                raise OSError(
+                    f"Refusing to mutate tenant policy while {target} cannot be read: {type(exc).__name__}"
+                ) from exc
+            logger.warning(
+                "Failed to read tenant policy at {}; retaining last good snapshot without caching failure: {}",
+                target,
+                type(exc).__name__,
+            )
+            if self._last_good_snapshot is not None and self._last_good_path == target:
+                return self._last_good_snapshot
+            return TenantPolicySnapshot()
         self._cached_path = target
         self._cached_sig = sig
         self._snapshot = snap
+        self._last_good_path = target
+        self._last_good_snapshot = snap
         return snap
 
     def _persist_locked(self, snap: TenantPolicySnapshot) -> None:
@@ -616,6 +637,8 @@ class TenantPolicyStore:
         self._cached_path = target
         self._cached_sig = self._file_sig(target)
         self._snapshot = snap
+        self._last_good_path = target
+        self._last_good_snapshot = snap
 
     def snapshot(self) -> TenantPolicySnapshot:
         with self._lock:
@@ -632,7 +655,7 @@ class TenantPolicyStore:
 
     def set_shared_host_enabled(self, enabled: bool) -> TenantPolicySnapshot:
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             snap.shared_host_enabled = bool(enabled)
             self._persist_locked(snap)
             return copy.deepcopy(snap)
@@ -665,7 +688,7 @@ class TenantPolicyStore:
         if not isinstance(max_plugins, int) or isinstance(max_plugins, bool) or not (1 <= max_plugins <= 64):
             raise ValueError("max_plugins must be an integer between 1 and 64")
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             if pid in snap.pools:
                 raise FileExistsError(f"pool '{pid}' already exists")
             pool = PoolPolicy(
@@ -694,7 +717,7 @@ class TenantPolicyStore:
     ) -> PoolPolicy:
         pid = validate_pool_id(pool_id, allow_builtin=True)
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             existing = snap.pools.get(pid)
             if existing is None:
                 raise KeyError(f"pool '{pid}' not found")
@@ -731,7 +754,7 @@ class TenantPolicyStore:
         """Delete a custom pool and return plugin_ids whose override fell back to auto."""
         pid = validate_pool_id(pool_id, allow_builtin=True)
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             existing = snap.pools.get(pid)
             if existing is None:
                 raise KeyError(f"pool '{pid}' not found")
@@ -771,7 +794,7 @@ class TenantPolicyStore:
         if target_mode not in _VALID_TARGET_MODES:
             raise ValueError(f"invalid target_mode: {target_mode}")
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             if target_mode == "auto" and not lock_assignment:
                 snap.user_overrides.pop(pid, None)
                 self._persist_locked(snap)
@@ -826,10 +849,10 @@ class TenantPolicyStore:
             ver = str(current_version or "").strip()
             if ver and rec.plugin_version and ver != rec.plugin_version:
                 # Plugin upgraded to a newer version: automatically reset observation.
-                updated = copy.deepcopy(snap)
-                updated.watchdog_demotions.pop(pid, None)
                 try:
-                    self._persist_locked(updated)
+                    fresh = copy.deepcopy(self._load_locked(for_write=True))
+                    fresh.watchdog_demotions.pop(pid, None)
+                    self._persist_locked(fresh)
                 except Exception:
                     pass
                 return None
@@ -850,7 +873,7 @@ class TenantPolicyStore:
         if reason_code not in _VALID_DEMOTION_REASONS:
             raise ValueError(f"invalid demotion reason_code: {reason_code}")
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             rec = WatchdogDemotionRecord(
                 plugin_id=pid,
                 plugin_version=str(plugin_version or "").strip(),
@@ -868,7 +891,7 @@ class TenantPolicyStore:
     def clear_demotion(self, plugin_id: str) -> bool:
         pid = str(plugin_id or "").strip()
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             existed = snap.watchdog_demotions.pop(pid, None) is not None
             if existed:
                 self._persist_locked(snap)
@@ -891,7 +914,7 @@ class TenantPolicyStore:
         if not pid:
             raise ValueError("plugin_id must be non-empty")
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             rec = MarketReputationRecord.from_dict(
                 pid,
                 {
@@ -943,7 +966,7 @@ class TenantPolicyStore:
 
     def set_fault_reporting_enabled(self, enabled: bool) -> bool:
         with self._lock:
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             snap.marketplace_fault_reporting_enabled = bool(enabled)
             self._persist_locked(snap)
             return snap.marketplace_fault_reporting_enabled
@@ -970,12 +993,8 @@ class TenantPolicyStore:
             last_seen = self._fault_dedup_seen.get(dedup_key)
             if last_seen is not None and (now_mono - last_seen) < self._fault_dedup_seconds:
                 return None
-            self._fault_dedup_seen[dedup_key] = now_mono
-            if len(self._fault_dedup_seen) > 1024:
-                self._fault_dedup_seen.clear()
-                self._fault_dedup_seen[dedup_key] = now_mono
 
-            snap = copy.deepcopy(self._load_locked())
+            snap = copy.deepcopy(self._load_locked(for_write=True))
             neko_ver, sdk_ver = _resolve_versions()
             event = MarketplaceFaultEvent(
                 plugin_id=pid,
@@ -990,11 +1009,18 @@ class TenantPolicyStore:
                 dispatched=False,
             )
             reporter = self._fault_reporter if snap.marketplace_fault_reporting_enabled else None
-            dispatched = False
-            if reporter is not None:
+            last_dispatched = self._fault_dispatched_seen.get(dedup_key)
+            already_dispatched = (
+                last_dispatched is not None and (now_mono - last_dispatched) < self._fault_dedup_seconds
+            )
+            dispatched = already_dispatched
+            if reporter is not None and not already_dispatched:
                 try:
                     reporter(event)
                     dispatched = True
+                    if len(self._fault_dispatched_seen) > 1024:
+                        self._fault_dispatched_seen.clear()
+                    self._fault_dispatched_seen[dedup_key] = now_mono
                 except Exception as exc:
                     logger.debug(
                         "Marketplace fault reporter failed for {}: {}",
@@ -1008,6 +1034,9 @@ class TenantPolicyStore:
             if len(snap.fault_events) > _MAX_FAULT_EVENTS:
                 snap.fault_events = snap.fault_events[-_MAX_FAULT_EVENTS:]
             self._persist_locked(snap)
+            if len(self._fault_dedup_seen) > 1024:
+                self._fault_dedup_seen.clear()
+            self._fault_dedup_seen[dedup_key] = now_mono
             return final_event
 
     async def arecord_fault_event(self, **kwargs: Any) -> MarketplaceFaultEvent | None:
@@ -1028,7 +1057,10 @@ class TenantPolicyStore:
             self._cached_path = None
             self._cached_sig = None
             self._snapshot = None
+            self._last_good_path = None
+            self._last_good_snapshot = None
             self._fault_dedup_seen.clear()
+            self._fault_dispatched_seen.clear()
 
 
 _GLOBAL_POLICY_STORE = TenantPolicyStore()
