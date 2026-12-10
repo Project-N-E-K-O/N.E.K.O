@@ -38,6 +38,7 @@ const PAGE_CSS = [
   'static/css/cookies_login.css',
   'static/css/cookies_guide.css',
   'static/css/feedback_devices.css',
+  'static/css/storage-location.css',
   'static/css/subtitle.css',
   'static/css/toast_window.css',
 ].map((f) => path.join(ROOT, f));
