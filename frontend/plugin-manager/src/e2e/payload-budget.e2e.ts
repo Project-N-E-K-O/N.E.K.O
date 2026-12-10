@@ -83,9 +83,15 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // #4734: the floating scrollbar section of static/neko-ui.js, sliced at
   // build time into virtual:neko-floatbar.js and loaded as its own ~13.0 KB
   // chunk right after mount, so the entry above only grows by the import
-  // itself), while RemoteUnlockCard, ChannelsTab,
+  // itself), and to 990_000 / 136_000 with the colony canvas on the home page
+  // (~985.5 KB JS / ~134.1 KB CSS measured, +6.3 KB / +7.6 KB over main at
+  // 979.1 / 126.5 KB after #4737: the layout that draws the colony standing
+  // still on the first screen (hexagonal cells, relaxation, pads), its words
+  // in the two packs, and the canvas's and the question bubble's styles; the
+  // frame loop that moves it (~25 KB) loads after the first screen and the
+  // familiars' artwork stays lazy-loaded), while RemoteUnlockCard, ChannelsTab,
   // SettingChangesTab, AskBox, and the authoring dependency page stay
   // lazy-loaded.
-  expect(scriptBytes).toBeLessThan(985_000)
-  expect(stylesheetBytes).toBeLessThan(130_000)
+  expect(scriptBytes).toBeLessThan(990_000)
+  expect(stylesheetBytes).toBeLessThan(136_000)
 })

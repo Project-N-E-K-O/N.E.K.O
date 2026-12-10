@@ -583,7 +583,8 @@ export function resetColonyMemory() {
 }
 </script>
 
-<style scoped>
+<style>
+/* Not scoped: every class here starts with `cc-` (the canvas's own), which keeps the first screen's styles smaller. */
 .cc {
   position: relative; overflow: hidden; isolation: isolate; box-sizing: border-box; min-height: 460px;
   border-radius: var(--nk-r-panel); background: color-mix(in srgb, var(--nk-sky-a) 30%, transparent);
@@ -647,7 +648,7 @@ export function resetColonyMemory() {
 .cc-cat__wander { transform-origin: 80px 139px; }
 .cc-cat__face { transition: transform var(--nk-t-slow) var(--nk-ease); }
 .cc-cat__face.is-left { transform: scaleX(-1); }
-.cc-cat.is-walking .cc-cat__face > :deep(*) { animation: cc-step max(var(--nk-t-base), 300ms) ease-in-out infinite alternate; }
+.cc-cat.is-walking .cc-cat__face > * { animation: cc-step max(var(--nk-t-base), 300ms) ease-in-out infinite alternate; }
 @keyframes cc-step { from { translate: 0 0; } to { translate: 0 -5px; } }
 
 .cc-tag {
@@ -706,7 +707,7 @@ button.cc-tag__main:focus-visible, .cc-tag__team:focus-visible, .cc-mark:focus-v
 .cc-gate.is-over { background: color-mix(in srgb, var(--nk-danger) 10%, var(--nk-surface-solid)); }
 
 @media (prefers-reduced-motion: reduce) {
-  .cc-cat.is-walking .cc-cat__face > :deep(*) { animation: none; }
+  .cc-cat.is-walking .cc-cat__face > * { animation: none; }
   .cc-cat__face, .cc-tip, .cc-cat, .cc-tag, .cc-pad, .cc-gate { transition: none; }
 }
 @media (forced-colors: active) {
