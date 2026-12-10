@@ -1166,7 +1166,7 @@ class DesktopChatSyncRuntime:
                 self.trace.emit("http_headers", status=response.status_code)
                 if response.status_code >= 300:
                     error = ChatSyncServiceError(response.status_code, _retry_after_ms(response.headers.get("Retry-After")))
-                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding"))):
+                    if response.status_code == 410 or (response.status_code == 409 and path.endswith(("/profile", "/model-binding", "/profile-sharing"))):
                         # Bound and discard error bodies; an unrelated 409 must
                         # never authorize replacing a retained profile version.
                         detail = bytearray()
@@ -1181,7 +1181,10 @@ class DesktopChatSyncRuntime:
                             error.character_deleted = response.status_code == 410 and parsed == {"detail": "character_deleted"}
                             error.media_resource_missing = response.status_code == 409 and parsed == {"detail": "media_resource_not_ready"}
                         except (ValueError, UnicodeError, RecursionError):
-                            pass
+                            parsed = None
+                        if (method == "PUT" and path.endswith("/profile-sharing") and response.status_code == 409
+                                and parsed == {"detail": "sharing_revision_conflict"}):
+                            raise ValueError("chat_sync_retry_later") from error
                     if response.status_code == 429:
                         # Identity/enable requests have no channel claim. Record
                         # origin pressure here so no other route can bypass it.

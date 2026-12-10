@@ -531,3 +531,59 @@ def test_capped_legacy_provenance_cannot_hide_the_only_witness_for_a_private_det
     )
     assert removed == 2 and not filtered["identity"]
     assert not filtered["meta"]["processed_source_keys"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('detail', ['sharing_revision_conflict', 'sharing_revision_exhausted'])
+async def test_opt_out_retries_only_a_stale_consent_revision_after_restart(tmp_path, detail):
+    from services.chat_sync.scheduler import ChatSyncScheduler, PULL_INTERVAL_MS
+
+    class RacingService(SyntheticService):
+        def __init__(self):
+            super().__init__()
+            self.head = dict(ownerId=OWNER, characterSyncId=UID, revision=2, enabled=True)
+            self.writes = []
+
+        async def request(self, request):
+            if not request.url.path.endswith('/profile-sharing'):
+                return await super().request(request)
+            if request.method == 'PUT':
+                mutation = json.loads(request.content)
+                self.writes.append(mutation)
+                if len(self.writes) == 1:
+                    self.head['revision'] += 1
+                    return httpx.Response(409, json={'detail': detail})
+                assert mutation == {'baseRevision': self.head['revision'], 'enabled': False}
+                self.head.update(revision=self.head['revision'] + 1, enabled=False)
+            return httpx.Response(200, json=self.head)
+
+    roles = {'猫娘': {'Neko': {'_reserved': {'character_uid': UID, 'share_user_profile': False,
+             'profile_sharing_receipt': {'owner': OWNER, 'uid': UID, 'revision': 2, 'enabled': True}}}}}
+    config = SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: deepcopy(roles)),
+                             save_characters=lambda value: roles.update(deepcopy(value)))
+    runtime, service, _ = setup_runtime(tmp_path, RacingService())
+    try:
+        await runtime.configure('https://sync.test')
+        binding = await runtime.enable(UID, 'Neko')
+        runtime.profiles.adapter = SimpleNamespace(config=config)
+        async def poll():
+            await runtime._poll_profile_sharing([binding], 'session')
+
+        await poll()
+        assert service.writes == [{'baseRevision': 2, 'enabled': False}]
+        assert roles['猫娘']['Neko']['_reserved']['profile_sharing_receipt']['pendingWrite'] is False
+        await poll()
+        assert len(service.writes) == 1
+
+        runtime.scheduler = ChatSyncScheduler(runtime.scheduler.path, clock=lambda: runtime.test_clock[0])
+        runtime.test_clock[0] += PULL_INTERVAL_MS + 1
+        await poll()
+        receipt = roles['猫娘']['Neko']['_reserved']['profile_sharing_receipt']
+        if detail == 'sharing_revision_conflict':
+            assert service.writes[-1] == {'baseRevision': 3, 'enabled': False}
+            assert service.head['enabled'] is False and receipt['revision'] == 4
+            assert 'pendingWrite' not in receipt
+        else:
+            assert len(service.writes) == 1 and receipt['pendingWrite'] is False
+    finally:
+        await runtime.close()
