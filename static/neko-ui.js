@@ -1450,14 +1450,41 @@
         return z + 1;
     }
 
-    // 会裁切它的祖先（overflow 不是 visible 的）：滚动条只画在看得见的那一块里（嵌在别的滚动区里、被卷出去一半的时候）
+    // 会裁切它的祖先（overflow 不是 visible 的）：滚动条只画在看得见的那一块里（嵌在别的滚动区里、被卷出去一半的时候）。
+    // 只顺着包含块那条链找：position: fixed 的只被能当它包含块的祖先（带 transform、filter 之类）裁，
+    // absolute 的跳过中间没定位的祖先；普通的祖先管不到它们，算进来会把滚动条整条裁没
+    function floatbarHoldsFixed(style) {
+        return style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none'
+            || (!!style.backdropFilter && style.backdropFilter !== 'none')
+            || /paint|layout|strict|content/.test(style.contain || '')
+            || /transform|perspective|filter/.test(style.willChange || '');
+    }
     function floatbarClippers(target) {
         const list = [];
+        const html = document.documentElement;
         if (target === floatbarViewport()) return list;
-        for (let el = target.parentElement; el && el !== document.documentElement; el = el.parentElement) {
-            const style = getComputedStyle(el);
-            if (style.overflowX !== 'visible' || style.overflowY !== 'visible') list.push(el);
-            if (style.position === 'fixed') break;
+        // html 两个方向都是 visible 时，body 的 overflow 交给了视口，它自己不裁
+        const rootStyle = getComputedStyle(html);
+        const bodyPassesOn = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
+        let position = getComputedStyle(target).position;
+        let el = target;
+        for (;;) {
+            let next = el.parentElement;
+            if (position === 'fixed') {
+                while (next && next !== html && !floatbarHoldsFixed(getComputedStyle(next))) next = next.parentElement;
+            } else if (position === 'absolute') {
+                while (next && next !== html) {
+                    const style = getComputedStyle(next);
+                    if (style.position !== 'static' || floatbarHoldsFixed(style)) break;
+                    next = next.parentElement;
+                }
+            }
+            if (!next || next === html) break;
+            const style = getComputedStyle(next);
+            const clips = style.overflowX !== 'visible' || style.overflowY !== 'visible';
+            if (clips && !(next === document.body && bodyPassesOn)) list.push(next);
+            el = next;
+            position = style.position;
         }
         return list;
     }

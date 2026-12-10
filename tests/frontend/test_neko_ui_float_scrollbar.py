@@ -477,6 +477,40 @@ def test_settings_window_switches_long_and_short_sections_without_moving(visible
         context.close()
 
 
+FIXED_IN_SMALL_PARENT = """
+<div data-nk-scrollbar="float" id="parent" style="position:absolute;left:10px;top:10px;width:50px;height:50px;overflow:hidden;%s">
+  <div id="fx" style="position:fixed;left:100px;top:100px;width:200px;height:200px;overflow:auto"><div style="height:800px"></div></div>
+</div>
+"""
+
+
+@pytest.mark.frontend
+def test_only_ancestors_that_really_clip_a_fixed_scroller_cut_its_thumb(spage: Page) -> None:
+    # A position: fixed scroller inside a small overflow: hidden parent is not clipped by that
+    # parent (its containing block is the window), so its thumb must not be cut away either.
+    read = """() => {
+        const bar = document.querySelector('.nk-floatbar--y');
+        const fx = document.getElementById('fx').getBoundingClientRect();
+        if (!bar || !bar.classList.contains('is-on')) return { on: false };
+        return { on: true, right: bar.getBoundingClientRect().right, fxRight: fx.right, clip: bar.style.clipPath };
+    }"""
+    _install(spage, FIXED_IN_SMALL_PARENT % "")
+    spage.mouse.move(150, 150)
+    spage.wait_for_timeout(FADE_MS)
+    free = spage.evaluate(read)
+    assert free["on"] is True
+    assert free["right"] == pytest.approx(free["fxRight"], abs=0.5)
+    assert free["clip"] == ""
+    # A transformed parent is its containing block and does clip it: the thumb is cut at the
+    # parent's bottom edge, like the content.
+    _install(spage, FIXED_IN_SMALL_PARENT % "transform:translateX(0);width:400px;height:160px")
+    spage.mouse.move(150, 150)
+    spage.wait_for_timeout(FADE_MS)
+    cut = spage.evaluate(read)
+    assert cut["on"] is True
+    assert cut["clip"].startswith("inset(0px 0px ") and not cut["clip"].startswith("inset(0px 0px 0px")
+
+
 @pytest.mark.frontend
 def test_a_modal_dialog_that_scrolls_itself_keeps_the_thumb_on_top(spage: Page) -> None:
     # A dialog opened with showModal() lives in the browser's top layer, above everything in the

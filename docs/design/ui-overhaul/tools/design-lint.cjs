@@ -113,7 +113,8 @@ function declarations(file) {
     if (ch === '\n') line += 1;
     if (ch === ';' || ch === '{' || ch === '}') {
       const decl = buffer.trim();
-      if (decl) out.push({ file, line: startLine, text: decl, comments });
+      // selector：这一段以 { 结尾，是选择器（或 @ 规则的开头），不是一条属性声明
+      if (decl) out.push({ file, line: startLine, text: decl, comments, selector: ch === '{' });
       buffer = '';
       comments = '';
       startLine = line;
@@ -181,8 +182,10 @@ function lintScrollbars() {
     for (const decl of declarations(file)) {
       const text = decl.text;
       let what = '';
-      if (!text.startsWith('@') && /::-webkit-scrollbar/i.test(text)) what = '选择器里有 ::-webkit-scrollbar';
-      else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
+      // 只看选择器：属性值里写着同样的字（content: "::-webkit-scrollbar"）不算
+      if (decl.selector) {
+        if (!text.startsWith('@') && /::-webkit-scrollbar/i.test(text)) what = '选择器里有 ::-webkit-scrollbar';
+      } else if (/^scrollbar-color\s*:/i.test(text)) what = 'scrollbar-color';
       else if (/^scrollbar-gutter\s*:/i.test(text)) what = 'scrollbar-gutter';
       else {
         const width = /^scrollbar-width\s*:\s*(.*)$/is.exec(text);
