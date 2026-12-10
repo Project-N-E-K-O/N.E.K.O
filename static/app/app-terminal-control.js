@@ -98,6 +98,10 @@
     var requestResetTimer = 0;
     var activeCheck = null;
     var syncPending = false;
+    // ``role`` is only a default until a role frame comes on the connection:
+    // a read-only page is told on admission, a controller only when it asks.
+    var roleKnownOn = null; // the socket a role frame last came on
+    var roleWaiters = [];
     var modelSnapshot = null; // Promise of the model key read when this page was locked
     // The last check on gaining control could not be done (the config read or
     // the reload failed): the model on screen may not match the backend's.
@@ -1056,6 +1060,10 @@
     }
 
     function onRole(message) {
+        roleKnownOn = appState().socket || null;
+        var waiters = roleWaiters;
+        roleWaiters = [];
+        waiters.forEach(function (settle) { settle(true); });
         if (typeof message.tid === 'string' && ID_PATTERN.test(message.tid)) {
             // A duplicated tab shares sessionStorage; the backend gave it a new tid.
             tid = message.tid;
@@ -1129,11 +1137,14 @@
         abortCheck();
         setHandoverPending(false);
         if (role !== 'readonly') {
+            // Someone is waiting to know this connection's role (see
+            // confirmRole): a plain sync is answered whatever the role.
+            if (roleWaiters.length) sendControl('sync');
             // A shell chat window opened after its pet window was told it is
             // read-only never saw that frame: ask once. The backend answers
             // only a read-only connection, so a controller (and a single
             // terminal) gets nothing.
-            if (isShellChatWindow()) sendControl('sync', { initial: true });
+            else if (isShellChatWindow()) sendControl('sync', { initial: true });
             return;
         }
         // The backend forgot the queue place with the old socket, whose close
@@ -1157,10 +1168,34 @@
         window.addEventListener(type, placeCard);
     });
 
+    // Resolves true once the backend has said this connection's role, false
+    // after ``timeoutMs`` without it (no connection yet). Asking costs one
+    // "sync" frame, and only when nobody has said it on this connection.
+    function confirmRole(timeoutMs) {
+        var socket = appState().socket;
+        if (socket && socket === roleKnownOn) return Promise.resolve(true);
+        return new Promise(function (resolve) {
+            var timer = 0;
+            var settle = function (known) {
+                if (!timer) return;
+                clearTimeout(timer);
+                timer = 0;
+                var index = roleWaiters.indexOf(settle);
+                if (index >= 0) roleWaiters.splice(index, 1);
+                resolve(known);
+            };
+            timer = setTimeout(function () { settle(false); }, Math.max(0, timeoutMs) || 1);
+            roleWaiters.push(settle);
+            // Not open yet: asked when it opens (voice-input-socket-open).
+            sendControl('sync');
+        });
+    }
+
     window.nekoTerminalControl = {
         urlQuery: urlQuery,
         receive: receive,
         isReadonly: function () { return role === 'readonly'; },
+        confirmRole: confirmRole,
         // Proactive chat: neither a read-only terminal nor a controller about
         // to hand over may lead.
         blocksProactive: function () { return role === 'readonly' || handoverPending; },

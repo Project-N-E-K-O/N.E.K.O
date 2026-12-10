@@ -1156,6 +1156,65 @@ test('after its cancel is acknowledged, the chat window shows a request asked in
   stop();
 });
 
+test('the role of a connection is confirmed once, asking only when nobody said it', async () => {
+  // The visit bridge waits for this before handing the transport its token.
+  const listeners = {};
+  const socket = { readyState: 0, send: (text) => sent.push(JSON.parse(text)) };
+  const appState = { socket };
+  const { control, stop, sent } = loadModule([], {
+    window: {
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      appState,
+    },
+  });
+  try {
+    const syncs = () => sent.filter((message) => message.op === 'sync').length;
+    // Not connected yet: asked as soon as the connection opens.
+    const first = control.confirmRole(2000);
+    assert.equal(syncs(), 0);
+    socket.readyState = 1;
+    (listeners['voice-input-socket-open'] || []).forEach((fn) => fn({}));
+    assert.equal(syncs(), 1);
+    control.receive({ event: 'role', role: 'controller' });  // the answer
+    assert.equal(await first, true);
+    assert.equal(control.isReadonly(), false);
+    // Known on this connection: no more asking.
+    assert.equal(await control.confirmRole(2000), true);
+    assert.equal(syncs(), 1);
+    // A new connection is unknown again.
+    appState.socket = { readyState: 1, send: (text) => sent.push(JSON.parse(text)) };
+    const again = control.confirmRole(2000);
+    assert.equal(syncs(), 2);
+    control.receive({ event: 'role', role: 'controller' });
+    assert.equal(await again, true);
+  } finally {
+    stop();
+  }
+});
+
+test('a role confirmation gives up after its time limit', async () => {
+  const { control, stop } = loadModule([], { window: { appState: { socket: null } } });
+  try {
+    assert.equal(await control.confirmRole(20), false);
+  } finally {
+    stop();
+  }
+});
+
+test('a read-only page is confirmed by the role frame of its admission', async () => {
+  const { control, stop, sent } = loadModule([]);
+  try {
+    const confirmed = control.confirmRole(2000);
+    control.receive({ event: 'role', role: 'readonly' });
+    assert.equal(await confirmed, true);
+    assert.equal(control.isReadonly(), true);
+    // One sync was asked meanwhile (open connection); its answer changes nothing.
+    assert.equal(sent.filter((message) => message.op === 'sync').length, 1);
+  } finally {
+    stop();
+  }
+});
+
 test('a refusal that ends a withdrawn request lets the next request show its card', () => {
   // Cancelled after the backend had already refused: no cancel acknowledgement
   // comes, the refusal is the last word on that request.

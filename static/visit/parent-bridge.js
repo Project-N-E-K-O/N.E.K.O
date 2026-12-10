@@ -33,6 +33,7 @@
   var RECOVER_TOTAL_MS = 10000;
   var RECOVER_MIN_MS = 3000;            // 页面加载已经吃掉大半预算时仍留给重载恢复的下限（查快照本身很快）
   var TOKEN_LOOKUP_TIMEOUT_MS = 5000;   // 取 CSRF token 卡住时按失败处理
+  var ROLE_CONFIRM_MS = 5000;           // 交 token 前等主连接确认本页身份的上限（主连接迟迟连不上时照旧交）
   var TOKEN_RETRY_BASE_MS = 1000;       // 取不到 token 时的重试间隔，之后翻倍
   var TOKEN_RETRY_MAX_MS = 15000;
   var RECOVER_TOKEN_WINDOW_MS = 12000;  // 重载恢复取 token 的时限（另受 RECOVER_TOTAL_MS 约束）
@@ -307,6 +308,16 @@
       return !!(control && typeof control.isReadonly === 'function' && control.isReadonly());
     }
 
+    // Until the main connection says otherwise a page counts as the
+    // controller, and recovery may ask for the token first: wait for the
+    // role before handing it over (bounded, for a connection that never comes).
+    function terminalRoleConfirmed() {
+      var control = win.nekoTerminalControl;
+      if (!control || typeof control.confirmRole !== 'function') return Promise.resolve();
+      return Promise.resolve().then(function () { return control.confirmRole(ROLE_CONFIRM_MS); })
+        .then(null, function () { /* hand over as before */ });
+    }
+
     function ensureFrame(side, visitId) {
       if (side !== 'host' && side !== 'guest') return;
       if (!VISIT_ID_RE.test(visitId || '')) return;
@@ -502,10 +513,13 @@
      */
     function authenticate(f, sink, attempt, gen) {
       boundedToken(attempt === 0 && !state.forceTokenRefresh ? getToken() : refreshTokenLookup()).then(function (token) {
+        return terminalRoleConfirmed().then(function () { return token; });
+      }).then(function (token) {
         if (state.frame !== f || gen !== state.authGen) return;
         if (readonlyTerminal()) {
-          // Told it is read-only after the frame was built: it never got a
-          // token, so the controller's transport is untouched.
+          // Told it is read-only after the frame was built (or while its role
+          // was being confirmed): it never got a token, so the controller's
+          // transport is untouched.
           removeFrame();
           return;
         }

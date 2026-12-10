@@ -81,3 +81,68 @@ def test_read_only_page_still_bound_to_visits_opens_no_transport_for_a_new_one()
         """
     )
     assert out == {"frame": False, "visitId": ""}
+
+
+_CONFIRM_JS = r"""
+// The page's role arrives on the chat socket on its own schedule: confirmRole
+// stays pending until the test settles it.
+function pendingRole(h, readonly) {
+  const pending = { asked: 0, settle: null };
+  h.ctx.nekoTerminalControl = {
+    isReadonly: () => readonly.value,
+    confirmRole: () => { pending.asked += 1; return new Promise((resolve) => { pending.settle = resolve; }); },
+  };
+  return pending;
+}
+async function frameAsksForToken(h) {
+  activeVisit(h);
+  await h.bridge.recoverAfterReload('咪咪');
+  const frame = h.ctx.document.getElementById('visit-frame');
+  frame.contentWindow = h.child;
+  h.bridge._onFrameMessage({ source: h.child, origin: h.ctx.location.origin,
+    data: { t: 'ready', v: 1, side: 'host', visit_id: VISIT_ID } });
+  await settle();
+}
+"""
+
+
+def test_token_waits_until_the_chat_socket_says_the_page_is_read_only():
+    # The second page's recovery can reach the token before its chat socket
+    # is admitted, while it still counts as the controller by default.
+    out = _run(
+        _CONFIRM_JS
+        + """
+        const h = makeBridge();
+        const readonly = { value: false };
+        const pending = pendingRole(h, readonly);
+        await frameAsksForToken(h);
+        const whileWaiting = { asked: pending.asked, token: h.child.token };
+        readonly.value = true;  // the role frame arrives
+        pending.settle(true);
+        await settle();
+        return { whileWaiting, token: h.child.token, frame: !!h.ctx.document.getElementById('visit-frame') };
+        """
+    )
+    assert out == {"whileWaiting": {"asked": 1, "token": None}, "token": None, "frame": False}
+
+
+def test_token_goes_to_a_page_confirmed_as_controller_or_with_no_chat_socket():
+    # Confirmed controller: hand over. No answer in time (the chat socket
+    # never connects): hand over as before, or the visit would be lost.
+    out = _run(
+        _CONFIRM_JS
+        + """
+        const runs = {};
+        for (const known of [true, false]) {
+          const h = makeBridge();
+          const pending = pendingRole(h, { value: false });
+          await frameAsksForToken(h);
+          const before = h.child.token;
+          pending.settle(known);
+          await settle();
+          runs[known ? 'confirmed' : 'timedOut'] = { before, handed: !!h.child.token };
+        }
+        return runs;
+        """
+    )
+    assert out == {"confirmed": {"before": None, "handed": True}, "timedOut": {"before": None, "handed": True}}
