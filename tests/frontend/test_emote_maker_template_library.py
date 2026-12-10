@@ -727,7 +727,15 @@ def test_wardrobe_spritesheet_selects_multiple_crops_and_places_sprites(
     page.mouse.up()
     expect(notice).to_be_visible()
     expect(notice.locator('[data-i18n="emoteMaker.wardrobeCropPadded"]')).to_be_visible()
-    expect(notice.locator(".emote-timed-tip-progress")).to_have_css("background-color", "rgb(168, 217, 239)")
+    expected_progress_color = page.evaluate("""() => {
+        const probe = document.createElement('span');
+        probe.style.backgroundColor = 'var(--nk-primary)';
+        document.body.appendChild(probe);
+        const color = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return color;
+    }""")
+    expect(notice.locator(".emote-timed-tip-progress")).to_have_css("background-color", expected_progress_color)
     assert notice.evaluate("el => el.getAnimations()[0].effect.getTiming().duration") == 6000
     dismiss = page.locator("#wardrobe-padding-close")
     click_x = notice.evaluate("""el => {

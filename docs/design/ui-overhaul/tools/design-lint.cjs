@@ -47,6 +47,7 @@ const PAGE_CSS = [
   'static/css/avatar-reaction-bubble.css',
   'static/css/visit-cat-scene.css',
   'static/css/social-embed.css',
+  'static/css/emote_maker.css',
   'static/css/emotion_manager_shared.css',
   'static/css/live2d_emotion_manager.css',
   'static/css/vrm_emotion_manager.css',
