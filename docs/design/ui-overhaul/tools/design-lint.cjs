@@ -48,6 +48,8 @@ const PAGE_CSS = [
   'static/css/visit-cat-scene.css',
   'static/css/social-embed.css',
   'static/css/emote_maker.css',
+  'static/css/model_manager.css',
+  'static/css/model-profiler.css',
   'static/css/subtitle.css',
   'static/css/toast_window.css',
 ].map((f) => path.join(ROOT, f));
