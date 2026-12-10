@@ -996,3 +996,48 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
             state_config_dir=state_dir,
             strict_profile_read=True,
         )
+
+
+def test_unaliased_dotted_import_preserves_top_level_binding_for_global_mutation_scan(
+    tmp_path: Path,
+) -> None:
+    """`import os.path` binds `os` (not `os.path`), so `os.environ[...]=` must still be caught."""
+    dotted_toml = _make_plugin(
+        tmp_path,
+        "dotted_env_mut",
+        code=(
+            "import os.path\n"
+            "import importlib.util\n"
+            "def f(name):\n"
+            "    os.environ['MUT'] = '1'\n"
+            "    return importlib.import_module(name)\n"
+        ),
+    )
+    store = TenantPolicyStore(path=tmp_path / "dotted_policy.json")
+    elig = evaluate_shared_host_eligibility(
+        "dotted_env_mut",
+        dotted_toml,
+        install_channel="builtin",
+        policy_store=store,
+    )
+    assert elig.technically_eligible is False
+    assert "global_state_mutation" in elig.hard_blocked_reasons
+    assert "dynamic_blind_spot" in elig.hard_blocked_reasons
+
+    # Explicit alias `import os.path as p` still maps `p` to `os.path` (not `os`).
+    aliased_toml = _make_plugin(
+        tmp_path,
+        "aliased_path_ok",
+        code=(
+            "import os.path as p\n"
+            "def f():\n"
+            "    return p.join('a', 'b')\n"
+        ),
+    )
+    elig_ok = evaluate_shared_host_eligibility(
+        "aliased_path_ok",
+        aliased_toml,
+        install_channel="builtin",
+        policy_store=store,
+    )
+    assert elig_ok.technically_eligible is True

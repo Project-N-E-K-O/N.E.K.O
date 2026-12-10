@@ -255,7 +255,7 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                 for alias in node.names:
                     top = alias.name.split(".", 1)[0]
                     bound = alias.asname or top
-                    aliases[bound] = alias.name
+                    aliases[bound] = alias.name if alias.asname else top
                     if top in _NATIVE_LOADER_MODULES:
                         _add("native_loader", rel_posix, node.lineno, alias.name)
             elif isinstance(node, ast.ImportFrom):
