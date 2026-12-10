@@ -565,15 +565,21 @@ class SharedPluginHost(PluginHostBase):
         release_slot: bool,
     ) -> None:
         cur_task = asyncio.current_task()
+        remote_unload_pending = self._remote_unload_pending
         try:
             if pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id, self._worker_gen)
                 if unload_remote:
                     try:
-                        await pool.unload_tenant(self, timeout=timeout)
+                        _, remote_unload_pending = await self._execute_remote_unload(
+                            pool=pool,
+                            timeout=timeout,
+                            already_pending=remote_unload_pending,
+                        )
                     except Exception:
-                        # Best-effort remote unload during failed-startup rollback.
-                        pass
+                        # Best-effort remote unload during failed-startup rollback;
+                        # keep pending until confirmed or the original worker exits.
+                        remote_unload_pending = True
                 elif release_slot:
                     try:
                         await pool.release_reserved_slot(self, timeout=min(timeout, 2.0))
@@ -608,6 +614,7 @@ class SharedPluginHost(PluginHostBase):
                     self._comm_cleaned = True
                 if transport_closed:
                     self._transport_closed = True
+                self._remote_unload_pending = remote_unload_pending
                 self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
                 self._shutdown_completed = (
                     self._local_resources_cleaned
@@ -616,7 +623,9 @@ class SharedPluginHost(PluginHostBase):
                 )
                 if self._shutdown_task is cur_task:
                     self._shutdown_task = None
-            self._sync_pending_cleanup_tracking(cleaned=self._local_resources_cleaned)
+            self._sync_pending_cleanup_tracking(
+                cleaned=self._local_resources_cleaned and not self._remote_unload_pending
+            )
 
     async def _abort_startup_after_failure(
         self,
@@ -637,12 +646,23 @@ class SharedPluginHost(PluginHostBase):
                 join_task = existing_task
             elif self._shutdown_future is not None and not self._shutdown_future.done():
                 join_future = self._shutdown_future
-            elif not self._local_resources_cleaned:
+            elif not self._local_resources_cleaned or self._remote_unload_pending:
                 self._unreported_exit_handling = True
-                pool = None if (self._remote_unload_attempted or self._transport_closed) else self._pool
+                if self._remote_unload_pending:
+                    pool = self._pool
+                    effective_unload_remote = pool is not None
+                else:
+                    pool = (
+                        None
+                        if (self._remote_unload_attempted or self._transport_closed)
+                        else self._pool
+                    )
+                    effective_unload_remote = bool(unload_remote and pool is not None)
                 if pool is not None:
                     self._remote_unload_attempted = True
-                if pool is not None and unload_remote:
+                    if effective_unload_remote:
+                        self._remote_unload_pending = True
+                if pool is not None and effective_unload_remote and not self._comm_cleaned:
                     # Keep CH_COMM RPCs (e.g. self.config.base_dump()) open while remote
                     # UNLOAD_PLUGIN runs lifecycle.shutdown after a startup timeout;
                     # pre-dispatch local rollbacks do not enable draining.
@@ -653,8 +673,10 @@ class SharedPluginHost(PluginHostBase):
                     self._run_abort_startup_body(
                         pool=pool,
                         timeout=timeout,
-                        unload_remote=unload_remote and pool is not None,
-                        release_slot=release_slot and pool is not None,
+                        unload_remote=effective_unload_remote,
+                        release_slot=bool(
+                            release_slot and pool is not None and not effective_unload_remote
+                        ),
                     ),
                     name=f"shared-startup-abort:{self.plugin_id}",
                 )
@@ -745,9 +767,15 @@ class SharedPluginHost(PluginHostBase):
         if owner_loop is caller_loop:
             return await asyncio.shield(task)
 
+        def _incomplete_error(reason: str) -> RuntimeError:
+            return RuntimeError(
+                f"In-flight shutdown task for shared plugin '{self.plugin_id}' "
+                f"did not complete ({reason})"
+            )
+
         def _read_done_task() -> dict[str, Any] | None:
             if task.cancelled():
-                return None
+                raise _incomplete_error("cancelled")
             exc = task.exception()
             if exc is not None:
                 raise exc
@@ -763,19 +791,14 @@ class SharedPluginHost(PluginHostBase):
             if detached:
                 return
             if done_task.cancelled():
-                cancelled = True
-                exc: BaseException | None = None
+                exc: BaseException | None = _incomplete_error("cancelled")
                 value: dict[str, Any] | None = None
             else:
-                cancelled = False
                 exc = done_task.exception()
                 value = None if exc is not None else done_task.result()
 
             def _finish() -> None:
                 if detached or bridge.done():
-                    return
-                if cancelled:
-                    bridge.set_result(None)
                     return
                 if exc is not None:
                     bridge.set_exception(exc)
@@ -799,8 +822,10 @@ class SharedPluginHost(PluginHostBase):
         if not owner_loop.is_closed() and owner_loop.is_running():
             try:
                 owner_loop.call_soon_threadsafe(_attach_on_owner)
-            except RuntimeError:
-                return _read_done_task() if task.done() else None
+            except RuntimeError as exc:
+                if task.done():
+                    return _read_done_task()
+                raise _incomplete_error("owner loop closed") from exc
             try:
                 while not bridge.done():
                     try:
@@ -809,7 +834,9 @@ class SharedPluginHost(PluginHostBase):
                         if task.done():
                             return _read_done_task()
                         if owner_loop.is_closed() or not owner_loop.is_running():
-                            return _read_done_task() if task.done() else None
+                            if task.done():
+                                return _read_done_task()
+                            raise _incomplete_error("owner loop stopped")
                 return await bridge
             finally:
                 detached = True
@@ -823,7 +850,9 @@ class SharedPluginHost(PluginHostBase):
                         )
                     except RuntimeError:
                         pass
-        return _read_done_task() if task.done() else None
+        if task.done():
+            return _read_done_task()
+        raise _incomplete_error("owner loop not running")
 
     @staticmethod
     def _is_remote_unload_confirmed(unload_res: dict[str, Any] | None) -> bool:
@@ -838,6 +867,35 @@ class SharedPluginHost(PluginHostBase):
             and (not isinstance(unload_data, Mapping) or unload_data.get("unloaded") is not False)
         )
         return unloaded_ok or worker_exited
+
+    async def _execute_remote_unload(
+        self,
+        *,
+        pool: SharedWorkerPool,
+        timeout: float,
+        already_pending: bool,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        if (
+            already_pending
+            and self._remote_unload_proc is not None
+            and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
+        ):
+            return (
+                {
+                    "success": True,
+                    "data": {
+                        "unloaded": True,
+                        "plugin_id": self.plugin_id,
+                        "pool_id": pool.pool_id,
+                        "worker_exited": True,
+                    },
+                },
+                False,
+            )
+        if self._remote_unload_proc is None:
+            self._remote_unload_proc = getattr(pool, "_process", None)
+        unload_result = await pool.unload_tenant(self, timeout=timeout)
+        return unload_result, not self._is_remote_unload_confirmed(unload_result)
 
     def _sync_pending_cleanup_tracking(self, *, cleaned: bool) -> None:
         cleanup_pool = self._pool
@@ -918,29 +976,11 @@ class SharedPluginHost(PluginHostBase):
         remote_unload_pending = self._remote_unload_pending
         try:
             if pool is not None and was_loaded:
-                if (
-                    remote_unload_pending
-                    and self._remote_unload_proc is not None
-                    and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
-                ):
-                    unload_result = {
-                        "success": True,
-                        "data": {
-                            "unloaded": True,
-                            "plugin_id": self.plugin_id,
-                            "pool_id": pool.pool_id,
-                            "worker_exited": True,
-                        },
-                    }
-                    remote_unload_pending = False
-                else:
-                    if self._remote_unload_proc is None:
-                        self._remote_unload_proc = getattr(pool, "_process", None)
-                    unload_result = await pool.unload_tenant(self, timeout=timeout)
-                    if self._is_remote_unload_confirmed(unload_result):
-                        remote_unload_pending = False
-                    else:
-                        remote_unload_pending = True
+                unload_result, remote_unload_pending = await self._execute_remote_unload(
+                    pool=pool,
+                    timeout=timeout,
+                    already_pending=remote_unload_pending,
+                )
             elif pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id)
                 pool.detach_tenant(self.plugin_id)

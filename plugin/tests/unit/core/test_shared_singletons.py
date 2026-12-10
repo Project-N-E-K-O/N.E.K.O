@@ -3241,6 +3241,8 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
         monkeypatch.setattr(pool_up, "_send_control_request", _fake_up_ctrl)
         monkeypatch.setattr(pool_up, "_stop_worker_locked", _fake_up_stop)
         monkeypatch.setattr(pool_up, "_ensure_worker_started_locked", _fake_up_ensure)
+        t_up_a: asyncio.Task[Any] | None = None
+        t_up_b: asyncio.Task[Any] | None = None
         try:
             t_up_a = asyncio.create_task(pool_up.unload_tenant(host_up_a, timeout=2.0))
             await asyncio.wait_for(up_unload_entered.wait(), timeout=2.0)
@@ -3249,10 +3251,11 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                 pool_up.load_tenant(host_up_b, {"plugin_id": "up_b"}, timeout=2.0)
             )
             for _ in range(200):
-                if "up_b" in pool_up._pending_admissions or "up_b" in pool_up._tenants:
+                if "up_b" in pool_up._pending_admissions:
                     break
                 await asyncio.sleep(0.01)
-            assert "up_b" in pool_up._pending_admissions or "up_b" in pool_up._tenants
+            assert "up_b" in pool_up._pending_admissions
+            assert "up_b" not in pool_up._tenants
             assert not t_up_b.done()  # B waits for A's unload cleanliness outcome!
             up_unload_release.set()
             await asyncio.wait_for(t_up_a, timeout=2.0)
@@ -3266,9 +3269,10 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             host_up_c = SharedPluginHost("up_c", "x:Y", cfg_r, pool_id="unclean_pending_pool", pool_manager=mgr)
             up_clean_entered = asyncio.Event()
             up_clean_release = asyncio.Event()
+            clean_load_plugins: list[str] = []
 
             async def _fake_up_ctrl_clean(cmd: str, payload: dict, *, timeout: float) -> dict:
-                del payload, timeout
+                del timeout
                 if cmd == "UNLOAD_PLUGIN":
                     up_clean_entered.set()
                     await up_clean_release.wait()
@@ -3282,10 +3286,13 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                         },
                     }
                 if cmd == "LOAD_PLUGIN":
+                    clean_load_plugins.append(str(payload.get("plugin_id") or ""))
                     return {"success": True, "data": {"loaded": True}}
                 return {"success": True}
 
             monkeypatch.setattr(pool_up, "_send_control_request", _fake_up_ctrl_clean)
+            t_up_b_unld: asyncio.Task[Any] | None = None
+            t_up_c: asyncio.Task[Any] | None = None
             try:
                 t_up_b_unld = asyncio.create_task(pool_up.unload_tenant(host_up_b, timeout=2.0))
                 await asyncio.wait_for(up_clean_entered.wait(), timeout=2.0)
@@ -3293,21 +3300,52 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                     pool_up.load_tenant(host_up_c, {"plugin_id": "up_c"}, timeout=2.0)
                 )
                 for _ in range(200):
-                    if "up_c" in pool_up._pending_admissions or "up_c" in pool_up._tenants:
+                    if "up_c" in pool_up._pending_admissions:
                         break
                     await asyncio.sleep(0.01)
-                assert "up_c" in pool_up._pending_admissions or "up_c" in pool_up._tenants
+                assert "up_c" in pool_up._pending_admissions
+                assert "up_c" not in pool_up._tenants
+                assert "up_c" not in clean_load_plugins
+                assert not t_up_c.done()
                 up_clean_release.set()
                 await asyncio.wait_for(t_up_b_unld, timeout=2.0)
                 res_up_c = await asyncio.wait_for(t_up_c, timeout=2.0)
                 assert res_up_c["success"] is True
+                assert clean_load_plugins == ["up_c"]
                 assert up_stopped_gens == [10]  # Gen 11 was NOT stopped on clean unload!
                 assert up_started_gens == [11]  # Gen 11 was reused!
                 assert host_up_c._worker_gen == 11
             finally:
+                up_clean_release.set()
+                inner_tasks = [t for t in (t_up_b_unld, t_up_c) if t is not None and not t.done()]
+                if inner_tasks:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(*inner_tasks, return_exceptions=True),
+                            timeout=2.0,
+                        )
+                    except (asyncio.TimeoutError, TimeoutError):
+                        for t in inner_tasks:
+                            if not t.done():
+                                t.cancel()
+                        await asyncio.gather(*inner_tasks, return_exceptions=True)
                 host_up_c.transport.close()
         finally:
+            up_unload_release.set()
+            outer_tasks = [t for t in (t_up_a, t_up_b) if t is not None and not t.done()]
+            if outer_tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*outer_tasks, return_exceptions=True),
+                        timeout=2.0,
+                    )
+                except (asyncio.TimeoutError, TimeoutError):
+                    for t in outer_tasks:
+                        if not t.done():
+                            t.cancel()
+                    await asyncio.gather(*outer_tasks, return_exceptions=True)
             pool_up._tenants.clear()
+            pool_up._pending_admissions.clear()
             pool_up._process = None
             pool_up._control_transport = None
             host_up_a.transport.close()
@@ -8468,11 +8506,115 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
 
         pending_loop = _StoppingForeignLoop()
         pending_task = _FakeForeignTask(pending_loop, done_after_attach=False)
-        got_pending = await asyncio.wait_for(
-            host_await_race._await_unload_task(pending_task),  # type: ignore[arg-type]
-            timeout=1.0,
-        )
-        assert got_pending is None
+        with pytest.raises(RuntimeError, match="owner loop stopped"):
+            await asyncio.wait_for(
+                host_await_race._await_unload_task(pending_task),  # type: ignore[arg-type]
+                timeout=1.0,
+            )
         assert len(pending_loop.dropped_callbacks) == 1
+
+        # Joining an incomplete foreign shutdown task via host.shutdown() when
+        # _remote_unload_pending is False must also raise a retryable error rather
+        # than silently succeeding with None.
+        pending_loop_sd = _StoppingForeignLoop()
+        pending_task_sd = _FakeForeignTask(pending_loop_sd, done_after_attach=False)
+        host_await_race._remote_unload_pending = False
+        host_await_race._shutdown_task = pending_task_sd  # type: ignore[assignment]
+        with pytest.raises(RuntimeError, match="owner loop stopped"):
+            await asyncio.wait_for(host_await_race.shutdown(timeout=1.0), timeout=1.0)
+        host_await_race._shutdown_task = None
     finally:
         host_await_race.transport.close()
+
+    # 10h. Failed-startup rollback preserves unconfirmed remote unload state and original
+    #      worker handle (and pool pending tracking) while still cleaning local resources;
+    #      subsequent shutdown retries / observes worker exit, while pre-dispatch rollback
+    #      (unload_remote=False) skips remote unload.
+    store.create_pool(pool_id="r14_abort_rb_pool", max_plugins=4)
+    pool_arb = mgr.get_or_create_pool("r14_abort_rb_pool")
+    arb_alive = [True]
+
+    class _ArbProc:
+        @property
+        def exitcode(self) -> int | None:
+            return None if arb_alive[0] else 0
+
+        def is_alive(self) -> bool:
+            return arb_alive[0]
+
+    arb_proc = _ArbProc()
+    pool_arb._process = arb_proc
+    host_arb = SharedPluginHost(
+        "abort_rb_plug", "x:Y", cfg, pool_id="r14_abort_rb_pool", pool_manager=mgr
+    )
+    host_arb._pool = pool_arb
+    host_arb._loaded = True
+    arb_unload_calls = 0
+
+    async def _arb_unconfirmed_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal arb_unload_calls
+        del h, timeout
+        arb_unload_calls += 1
+        return {
+            "success": False,
+            "error": "worker busy during startup rollback",
+            "data": {"unloaded": False},
+        }
+
+    host_pre = SharedPluginHost(
+        "abort_pre_plug", "x:Y", cfg, pool_id="r14_abort_rb_pool", pool_manager=mgr
+    )
+    host_pre._pool = pool_arb
+    pre_release_calls = 0
+
+    async def _arb_release_slot(h: SharedPluginHost, timeout: float = 2.0) -> None:
+        nonlocal pre_release_calls
+        del h, timeout
+        pre_release_calls += 1
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_arb, "unload_tenant", _arb_unconfirmed_unload)
+            mp.setattr(pool_arb, "release_reserved_slot", _arb_release_slot)
+            mp.setattr(host_arb.comm_manager, "shutdown", AsyncMock())
+            mp.setattr(host_pre.comm_manager, "shutdown", AsyncMock())
+
+            # Post-dispatch startup rollback: remote unload unconfirmed while worker alive.
+            await host_arb._abort_startup_after_failure(timeout=1.0, unload_remote=True)
+            assert arb_unload_calls == 1
+            assert host_arb._local_resources_cleaned is True
+            assert host_arb._remote_unload_pending is True
+            assert host_arb._remote_unload_proc is arb_proc
+            assert host_arb in pool_arb._pending_cleanup_hosts
+
+            # Caller retry via shutdown() while worker still alive retries remote unload and raises.
+            with pytest.raises(PluginLifecycleError):
+                await host_arb.shutdown(timeout=1.0)
+            assert arb_unload_calls == 2
+            assert host_arb._remote_unload_pending is True
+            assert host_arb in pool_arb._pending_cleanup_hosts
+
+            # Once the original worker exits, shutdown() confirms without extra remote RPC
+            # and clears pending tracking.
+            arb_alive[0] = False
+            await host_arb.shutdown(timeout=1.0)
+            assert arb_unload_calls == 2
+            assert host_arb._remote_unload_pending is False
+            assert host_arb._shutdown_completed is True
+            assert host_arb not in pool_arb._pending_cleanup_hosts
+
+            # Pre-dispatch rollback (unload_remote=False) skips remote unload and releases slot.
+            await host_pre._abort_startup_after_failure(
+                timeout=1.0, unload_remote=False, release_slot=True
+            )
+            assert arb_unload_calls == 2
+            assert pre_release_calls == 1
+            assert host_pre._remote_unload_pending is False
+            assert host_pre._local_resources_cleaned is True
+            assert host_pre not in pool_arb._pending_cleanup_hosts
+    finally:
+        pool_arb._process = None
+        pool_arb._pending_cleanup_hosts.discard(host_arb)
+        pool_arb._pending_cleanup_hosts.discard(host_pre)
+        host_arb.transport.close()
+        host_pre.transport.close()
