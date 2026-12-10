@@ -58,6 +58,7 @@ const PAGE_CSS = [
   'static/css/live2d_emotion_manager.css',
   'static/css/vrm_emotion_manager.css',
   'static/css/mmd_emotion_manager.css',
+  'static/css/live2d_parameter_editor.css',
 ].map((f) => path.join(ROOT, f));
 // 设置窗口的分区分在三个文件里：她的设置在 avatar-ui-menu.js，「桌面」「关于」在 -app.js，「快捷键」在 -hotkeys.js
 const MENU_JS = ['static/avatar/avatar-ui-menu.js', 'static/avatar/avatar-ui-menu-app.js', 'static/avatar/avatar-ui-menu-hotkeys.js'];
