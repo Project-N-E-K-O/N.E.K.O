@@ -96,7 +96,6 @@ for (const event of ['blur', 'mouseleave', 'visibilitychange']) {
 test('desktop passthrough follows the lock independently of hover fade', () => {
     const h = harness();
     const changes = [];
-    h.window.__NEKO_DESKTOP_RUNTIME__ = { canReadGlobalCursorScreenPoint: true };
     h.window.addEventListener('neko:edge-peek-passthrough-changed', (event) => changes.push(event.detail.active));
     h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
     assert.equal(h.passthrough, true);
@@ -139,15 +138,50 @@ for (const boundary of ['blur', 'mouseleave']) {
         assert.equal(h.faded, false, 'an expired sample cannot replace the DOM boundary');
         assert.equal(h.passthrough, true);
     });
+
+    test(`${boundary} restores visibility if desktop cursor samples stop`, () => {
+        const h = harness();
+        h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
+        const nearCat = { detail: { clientX: 10, clientY: 10 } };
+        h.emit('neko:edge-peek-cursor-move', nearCat);
+        h.fireTimers();
+        h.emit(boundary);
+        assert.equal(h.faded, true);
+
+        h.advanceClock(400);
+        h.emit('neko:edge-peek-cursor-move', nearCat);
+        h.advanceClock(100);
+        h.fireTimers();
+        assert.equal(h.faded, true, 'a fresh sample keeps the cat faded');
+
+        h.advanceClock(400);
+        h.fireTimers();
+        assert.equal(h.faded, false, 'the last sample expired without another boundary event');
+        assert.equal(h.passthrough, true);
+        assert.equal(h.timers.size, 0);
+    });
 }
 
 test('the breathing-ball appearance keeps its return click', () => {
     const h = harness();
-    const getAttribute = h.container.getAttribute;
-    h.container.getAttribute = name => name === 'data-neko-goodbye-idle-appearance' ? 'ball' : getAttribute(name);
+    h.container.setAttribute(APPEARANCE_ATTR, 'ball');
     h.controller.begin({ button: h.button, container: h.container, phase: 'peeking' });
     assert.equal(h.controller.isLocked(h.button), true);
     assert.equal(h.passthrough, false);
+    for (const [type, pointerType, prevented, stopped] of [
+        ['pointerdown', 'mouse', true, true], ['mousedown', 'mouse', true, true],
+        ['pointerdown', 'touch', false, true], ['touchstart', 'touch', false, true],
+        ['click', 'touch', false, false],
+    ]) {
+        const effects = [];
+        h.emit(type, { type, pointerType,
+            target: { closest: selector => selector === '.neko-idle-return-btn' ? h.button : null },
+            preventDefault() { effects.push('prevented'); },
+            stopImmediatePropagation() { effects.push('stopped'); },
+        });
+        assert.equal(effects.includes('prevented'), prevented, type);
+        assert.equal(effects.includes('stopped'), stopped, type);
+    }
 });
 
 test('the goodbye appearance event immediately updates a locked edge peek', () => {

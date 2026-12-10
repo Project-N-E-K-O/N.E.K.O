@@ -71,6 +71,10 @@
             clearTimeout(state.fadeTimer);
             state.fadeTimer = 0;
         }
+        if (state.cursorExpiryTimer) {
+            clearTimeout(state.cursorExpiryTimer);
+            state.cursorExpiryTimer = 0;
+        }
         setFade(state, false);
     }
     function clear(button) {
@@ -185,23 +189,40 @@
         lastDesktopCursorSampleAt = Date.now();
         onMouseMove(point);
     }
+    function clearFadeWhenDesktopCursorExpires(state) {
+        const remaining = DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS - (Date.now() - lastDesktopCursorSampleAt);
+        if (remaining <= 0) {
+            clearFade(state);
+        } else if (!state.cursorExpiryTimer) {
+            state.cursorExpiryTimer = setTimeout(function () {
+                state.cursorExpiryTimer = 0;
+                clearFadeWhenDesktopCursorExpires(state);
+            }, remaining);
+        }
+    }
     function onPointerBoundary() {
         pruneDetached();
         // Native input handoff can emit mouseleave or blur with a stationary
-        // cursor. Ignore that boundary only while the shell is sending samples.
-        const hasFreshDesktopCursor = Date.now() - lastDesktopCursorSampleAt < DESKTOP_CURSOR_SAMPLE_MAX_AGE_MS;
+        // cursor. Let the shell drive an active fade until its samples expire.
         for (const button of active) {
             const state = states.get(button);
-            if (state.fadeActive && hasFreshDesktopCursor) continue;
-            clearFade(state);
+            if (state.fadeActive) clearFadeWhenDesktopCursorExpires(state);
+            else clearFade(state);
         }
     }
     // Keep the locked cat inert for earlier presses and for synthetic or
     // keyboard clicks that bypass pointer hit testing.
     function blockLockedPointerInput(event) {
-        const container = event.target?.closest?.(`.${PASSTHROUGH_CLASS}`);
-        if (!container) return;
-        event.preventDefault();
+        const target = event.target;
+        if (target?.closest?.(`.${PASSTHROUGH_CLASS}`)) {
+            event.preventDefault();
+        } else {
+            if (event.type === 'click') return;
+            const button = target?.closest?.('.neko-idle-return-btn');
+            if (!button || !isLocked(button)) return;
+            // Leave default touch behavior enabled so a tap can return from the ball.
+            if (event.type !== 'touchstart' && event.pointerType !== 'touch') event.preventDefault();
+        }
         event.stopImmediatePropagation();
     }
     global.addEventListener('mousemove', onMouseMove, { capture: true, passive: true });
