@@ -2207,7 +2207,8 @@
 
         I.dispatchHostEvent('chat-surface-mode-change', {
             mode: normalized,
-            previousMode: previousMode
+            previousMode: previousMode,
+            desktopBallAlreadyTakenOver: transitionOptions.desktopBallAlreadyTakenOver === true
         });
         return normalized;
     }

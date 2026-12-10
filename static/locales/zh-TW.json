@@ -8474,8 +8474,8 @@
         "fullySynced": "目前佇列已清空，且已有通過驗證的雲端回執。",
         "awaitingEnable": "請明確啟用本機，才會開始本機上傳。",
         "informationTitle": "上傳內容說明",
-        "informationData": "上傳主動搭話的顯示、確認／略過等回饋，以及播放狀態／時長、推薦內容資訊、時間和相關設定；記錄會關聯社群帳號和裝置。",
-        "informationExcluded": "此回饋管道不上傳完整聊天記錄、錄音檔或螢幕截圖。",
+        "informationData": "上傳推薦互動、播放回饋及相關設定變更，並關聯目前帳號與裝置。",
+        "informationExcluded": "不上傳聊天記錄、錄音檔或螢幕截圖。",
         "informationNote": "「我知道了」僅關閉說明，不會變更上傳設定。",
         "informationClose": "我知道了"
     },
@@ -8524,6 +8524,32 @@
     "previewRequested": "已要求預覽。請確認模型顯示正常後，使用原有儲存按鈕套用。",
     "stateUnavailable": "模型安裝狀態暫時無法確認，請稍後重試。"
   },
+    "terminalControl": {
+        "lockedHint": "可透過語音按鈕或聊天欄取得焦點",
+        "clickAgainToRequest": "焦點在其他終端，再點一次取得焦點",
+        "childWindowRefused": "有視窗還有未儲存的修改或進行中的任務，處理後才能切換",
+        "requestControl": "取得焦點",
+        "queued": "排隊中，對方說完這一輪就交給你",
+        "confirming": "等待對方確認（對方有未儲存的修改，需要對方處理後才能交接）",
+        "cancelQueue": "取消排隊",
+        "takeNow": "立即取得",
+        "hideCard": "收起",
+        "deniedBusy": "對方終端正在進行任務，暫時無法切換",
+        "deniedDeclined": "對方暫不切換",
+        "deniedTheater": "對方正在進行小劇場，結束後再申請",
+        "deniedGame": "對方正在進行小遊戲，結束後再申請",
+        "deniedVisit": "對方正在串門，結束後再申請",
+        "deniedAnotherRequest": "已有其他終端在申請，請稍後再試",
+        "handoverPending": "有其他終端在等待，這一輪說完後將交出焦點",
+        "handoverBlocked": "即將交給其他終端",
+        "becameReadonly": "焦點在其他終端，此終端唯讀",
+        "gainedControl": "已取得焦點",
+        "unsavedPrompt": "有其他終端申請焦點，有未儲存的設定。儲存後切換嗎？",
+        "unsavedTitle": "切換終端",
+        "save": "儲存並切換",
+        "dontSave": "暫不切換",
+        "saveFailed": "儲存未完成，暫不切換"
+    },
     "avatarMenu": {
         "volume": {
             "mute": "靜音",

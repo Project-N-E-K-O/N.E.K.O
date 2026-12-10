@@ -35,6 +35,10 @@
          timer，业务代码之后加载就抓不到早期注册的那些。默认关，靠
          localStorage.NEKO_DEBUG_HEALTH=1 + 刷新启用。详见 static/debug-health.js。 -->
     <script src="/static/debug-health.js?v={{ static_asset_version }}"></script>
+    <!-- 多终端输入控制：紧跟 debug-health，只读锁要最先在 window 上挂用户操作的捕获监听；
+         未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
+    <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->

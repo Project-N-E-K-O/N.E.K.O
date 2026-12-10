@@ -8474,8 +8474,8 @@
         "fullySynced": "La cola actual está vacía y hay un acuse de recibo de la nube verificado.",
         "awaitingEnable": "Habilita este dispositivo explícitamente para iniciar sus envíos.",
         "informationTitle": "Sobre los datos enviados",
-        "informationData": "Se envían visualizaciones, confirmaciones, omisiones y otras respuestas a las recomendaciones de las conversaciones proactivas; estado y duración de reproducción, información del contenido recomendado, horas y ajustes relacionados. Los registros se vinculan a tu cuenta de la comunidad y dispositivo.",
-        "informationExcluded": "Este canal de comentarios no envía historiales completos de chat, grabaciones de audio ni capturas de pantalla.",
+        "informationData": "Se envían respuestas a recomendaciones, datos de reproducción y cambios en ajustes relacionados, vinculados a tu cuenta y dispositivo.",
+        "informationExcluded": "No se envían historiales de chat, grabaciones de audio ni capturas de pantalla.",
         "informationNote": "«Entendido» solo cierra esta explicación. No cambia los ajustes de envío.",
         "informationClose": "Entendido"
     },
@@ -8524,6 +8524,32 @@
     "previewRequested": "Vista previa solicitada. Comprueba el modelo y aplícalo con el botón de guardar existente.",
     "stateUnavailable": "El estado de instalación del modelo no está disponible. Inténtalo más tarde."
   },
+    "terminalControl": {
+        "lockedHint": "Usa el botón de voz o la barra de chat para tomar el control",
+        "clickAgainToRequest": "Otro terminal tiene el control. Haz clic de nuevo para tomarlo",
+        "childWindowRefused": "Una ventana tiene cambios sin guardar o una tarea en curso. Resuélvelo antes de cambiar",
+        "requestControl": "Tomar el control",
+        "queued": "En cola: tendrás el control cuando el otro terminal termine este turno",
+        "confirming": "Esperando la confirmación del otro terminal (tiene cambios sin guardar que debe resolver primero)",
+        "cancelQueue": "Salir de la cola",
+        "takeNow": "Tomar ahora",
+        "hideCard": "Ocultar",
+        "deniedBusy": "El otro terminal está ejecutando una tarea y no puede cambiar ahora",
+        "deniedDeclined": "El otro terminal no quiere cambiar por ahora",
+        "deniedTheater": "El otro terminal está en una sesión de teatro; vuelve a pedirlo cuando termine",
+        "deniedGame": "El otro terminal está jugando un minijuego; vuelve a pedirlo cuando termine",
+        "deniedVisit": "El otro terminal está en una visita; vuelve a pedirlo cuando termine",
+        "deniedAnotherRequest": "Otro terminal ya lo está pidiendo; inténtalo más tarde",
+        "handoverPending": "Otro terminal está esperando; recibirá el control al terminar este turno",
+        "handoverBlocked": "Pasando el control a otro terminal",
+        "becameReadonly": "Otro terminal tiene el control; este es de solo lectura",
+        "gainedControl": "Ahora tienes el control",
+        "unsavedPrompt": "Otro terminal pide el control y tienes ajustes sin guardar. ¿Guardarlos y cambiar?",
+        "unsavedTitle": "Cambiar de terminal",
+        "save": "Guardar y cambiar",
+        "dontSave": "Ahora no",
+        "saveFailed": "No se terminó de guardar; no se cambia de terminal"
+    },
     "avatarMenu": {
         "volume": {
             "mute": "Silenciar",
