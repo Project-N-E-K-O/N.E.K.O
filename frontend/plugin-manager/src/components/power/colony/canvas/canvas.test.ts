@@ -393,6 +393,8 @@ describe('where the groups are kept by the host', () => {
     expect(isPlaceKey(key)).toBe(true)
     expect(placeKey(long)).toBe(key)
     expect(placeKey(`${long}二`)).not.toBe(key)
+    // As the host keeps it: no white space at either end.
+    expect(placeKey('project:Blog ')).toBe(`${PLACE_PREFIX}project:Blog`)
   })
 
   it('never cuts a key between the two halves of a character beyond the basic plane', () => {

@@ -77,6 +77,11 @@
   </section>
 </template>
 
+<script lang="ts">
+/** How many times the page was set up: the newest one says the line beside the page's title. */
+let headTurns = 0
+</script>
+
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -286,7 +291,9 @@ const status = computed(() => {
     only: only ? { name: nameOfCard(only.card), doing: only.card.doing || stateWord(only.look) } : null,
   }, t) || null
 })
-watchEffect(() => { if (head) head.status.value = status.value })
+// Written by the newest of this page only: while switching tabs the one leaving neither writes nor clears it.
+const headTurn = ++headTurns
+watchEffect(() => { if (head && headTurn === headTurns) head.status.value = status.value })
 
 // What happened last, newest first.
 const recent = computed(() => entries.value.filter(toldInFeed).slice(-2).reverse().map(entry => describeEntry(entry, nameOf, t, te)))
@@ -459,7 +466,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (ticking) clearInterval(ticking)
   stopPlaying()
-  if (head) head.status.value = null
+  if (head && headTurn === headTurns) head.status.value = null
   emit('asking', false)
 })
 defineExpose({ load })

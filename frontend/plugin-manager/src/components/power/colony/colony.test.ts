@@ -581,6 +581,21 @@ describe('the colony canvas', () => {
     }, { timeout: 3000 })
   })
 
+  it('leaves the arrow keys to the page until the frame loop is there', async () => {
+    sized()
+    const { props } = canvas([pair()])
+    await mount(ColonyCanvas, props)
+    const press = () => {
+      const key = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+      cat('kid')!.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    expect(colonyEngine()).toBeNull()
+    expect(press()).toBe(false)
+    await engineThere()
+    expect(press()).toBe(true)
+  })
+
   it('moves the whole group of the familiar that has the focus with the arrow keys', async () => {
     sized()
     const { props } = canvas([pair()])
@@ -1177,6 +1192,22 @@ describe('the colony on the home page', () => {
     cleanup?.()
     cleanup = undefined
     expect(status.value).toBeNull()
+  })
+
+  it('leaves the line beside the title to the newer page while the one switched away from fades out', async () => {
+    const status = ref<string | null>(null)
+    const head = { status, actions: ref(null) }
+    const Under = { setup: () => { provide(CONSOLE_HEAD, head); return () => h(FamiliarColony) } }
+    await mount(Under)
+    const leaving = cleanup!
+    cleanup = undefined
+    // Switched away and back at once: the new page is there before the old one is gone.
+    await mount(Under)
+    const said = status.value
+    expect(said).toBeTruthy()
+    leaving()
+    await flush()
+    expect(status.value).toBe(said)
   })
 
   it('says so when there are no familiars, and when the service has no board', async () => {

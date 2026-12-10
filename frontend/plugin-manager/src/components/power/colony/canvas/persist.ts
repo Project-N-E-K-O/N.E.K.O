@@ -16,7 +16,8 @@ export const PLACE_KEY_MAX = 128
 
 /** The host's key for a group. */
 export function placeKey(group: string): string {
-  const whole = `${PLACE_PREFIX}${group}`
+  // As the host keeps it: without white space at either end.
+  const whole = `${PLACE_PREFIX}${group}`.trim()
   if (whole.length <= PLACE_KEY_MAX) return whole
   const tail = `#${hash(group).toString(36)}`
   let cut = PLACE_KEY_MAX - tail.length

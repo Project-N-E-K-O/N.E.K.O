@@ -512,9 +512,10 @@ function keyed(cat: CatView, event: KeyboardEvent) {
     return
   }
   const step = ARROWS[event.key]
-  if (!step) return
+  // Until the frame loop is there (or where it could not be loaded) the keys do what they always do.
+  if (!step || !engine) return
   event.preventDefault()
-  engine?.nudge(cat.id, step[0], step[1])
+  engine.nudge(cat.id, step[0], step[1])
 }
 const tipId = ref<string | null>(null)
 const tipCat = computed(() => (tipId.value ? byId.value.get(tipId.value) ?? null : null))

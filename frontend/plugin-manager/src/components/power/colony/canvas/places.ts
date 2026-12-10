@@ -35,10 +35,19 @@ let forgetOnRead = false
 let tookUpWaiting = false
 const WAITING_KEY = 'nk.colony.places.waiting'
 
-/** Keep what waits to be taken in this browser too (or nothing, once all was taken). */
-function keepWaiting() {
+/**
+ * Keep what waits to be taken in this browser too, key by key: what waits here is written; what was
+ * taken here (`taken`) is taken out where it is still what was sent; what another tab keeps stays.
+ */
+function keepWaiting(taken: Array<[string, Pt | null]> = []) {
   try {
-    if (pending.size) localStorage.setItem(WAITING_KEY, JSON.stringify(Object.fromEntries(pending)))
+    const raw: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? 'null')
+    const kept: Record<string, unknown> = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
+    for (const [key, value] of taken) {
+      if (!pending.has(key) && JSON.stringify(kept[key] ?? null) === JSON.stringify(value)) delete kept[key]
+    }
+    pending.forEach((value, key) => { kept[key] = value })
+    if (Object.keys(kept).length) localStorage.setItem(WAITING_KEY, JSON.stringify(kept))
     else localStorage.removeItem(WAITING_KEY)
   } catch {
     // Not kept: sent again only for as long as this page stays open.
@@ -120,7 +129,7 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
         if (pending.get(key) === value) pending.delete(key)
         confirmedDuringRead?.set(key, value)
       }
-      keepWaiting()
+      keepWaiting(sending)
       dirty.value = pending.size > 0
       if (res?.positions && typeof res.positions === 'object') known.value = overlay(placesOf(res.positions))
     } catch (failure) {

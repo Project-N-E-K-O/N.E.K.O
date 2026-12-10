@@ -185,6 +185,15 @@ describe('the places of the groups, kept by the host', () => {
     expect(api.saveColonyLayout).not.toHaveBeenCalled()
   })
 
+  it('leaves what another tab keeps waiting in this browser when a move of this one is taken', async () => {
+    localStorage.setItem('nk.colony.places.waiting', JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:project:Blog': { x: 9, y: 9 } }))
+    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+    putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    await flushPlaces()
+    // This tab's move was taken: its record goes; the other tab's stays.
+    expect(JSON.parse(localStorage.getItem('nk.colony.places.waiting')!)).toEqual({ 'colony.group:loose': { x: 1, y: 2 } })
+  })
+
   it('starts from nothing again once reset', async () => {
     api.getColonyLayout.mockResolvedValue({ positions: { 'colony.group:loose': { x: 1, y: 2 } } })
     const { places, loaded } = useColonyPlaces()
