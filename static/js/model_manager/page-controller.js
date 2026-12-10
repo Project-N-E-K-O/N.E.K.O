@@ -8532,10 +8532,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
-    // 情感配置伴生子窗口特征：760×640 轻巧尺寸并适度右偏，避免正居中遮挡父页中央模型
+    // 情感配置伴生子窗口特征：760×520 轻巧尺寸并适度右偏，与三大情感映射管理器零底白布局匹配，避免遮挡父页中央模型
     function buildEmotionManagerWindowFeatures() {
         const width = 760;
-        const height = 640;
+        const height = 520;
         const screenRef = (typeof window !== 'undefined' && window.screen) || (typeof screen !== 'undefined' ? screen : {});
         const screenW = Math.max(1, Number(screenRef.availWidth || screenRef.width) || 1280);
         const screenH = Math.max(1, Number(screenRef.availHeight || screenRef.height) || 800);
@@ -8599,7 +8599,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const features = typeof buildEmotionManagerWindowFeatures === 'function'
                 ? buildEmotionManagerWindowFeatures()
-                : 'width=760,height=640,resizable=yes,scrollbars=yes';
+                : 'width=760,height=520,resizable=yes,scrollbars=yes';
             if (winName === 'vrmEmotionManager') {
                 openVrmEmotionManagerWindow(url, winName, features);
             } else if (typeof window.openOrFocusWindow === 'function') {
