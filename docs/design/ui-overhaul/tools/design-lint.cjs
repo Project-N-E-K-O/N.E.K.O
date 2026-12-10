@@ -100,8 +100,22 @@ function declarations(file) {
   let comments = '';
   let startLine = 1;
   let line = 1;
+  let quote = '';   // 正在一段引号里时是那个引号：引号里的 /*、;、{、} 都只是字（content: "/*"）
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    if (quote) {
+      if (ch === '\n') line += 1;
+      buffer += ch;
+      if (ch === '\\' && i + 1 < text.length) { i += 1; buffer += text[i]; if (text[i] === '\n') line += 1; }
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (!buffer.trim()) startLine = line;
+      quote = ch;
+      buffer += ch;
+      continue;
+    }
     if (ch === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
       const body = text.slice(i + 2, end < 0 ? text.length : end);
