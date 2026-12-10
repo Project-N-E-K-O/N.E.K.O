@@ -1,7 +1,6 @@
-import { transform } from 'sucrase'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 import { buildUiKitBundle } from './uiKitBundle'
-import { bundleHostedTsxSource } from './hostedTsxModule.mjs'
+import { compileHostedTsxBundle } from './hostedTsxModule.mjs'
 import type { HostedTsxDependency } from './hostedTsxModule.mjs'
 
 type BuildHostedTsxDocumentOptions = {
@@ -36,40 +35,11 @@ function escapeHtmlAttribute(value: string) {
     .replace(/>/g, '&gt;')
 }
 
-// Bundling, dependency linking, and the import/export contract live in the
-// shared hostedTsxModule.mjs so this runtime and the check gate
-// (scripts/check-hosted-tsx.mjs) never drift. This file only owns the
-// browser-specific steps: compiling the bundled source with sucrase and
-// assembling the sandboxed iframe document.
+// Per-module Sucrase compilation, CJS linking, and the runtime import/export
+// contract all live in the shared hostedTsxModule.mjs so this runtime and the
+// check gate (scripts/check-hosted-tsx.mjs) execute the exact same pipeline.
 function compileHostedTsx(source: string, dependencies: HostedTsxDependency[] = [], entryPath = 'entry.tsx') {
-  const compiled = transform(bundleHostedTsxSource(source, dependencies, entryPath), {
-    transforms: ['typescript', 'jsx'],
-    jsxPragma: 'h',
-    jsxFragmentPragma: 'Fragment',
-    production: true,
-  }).code
-
-  const defaultFunctionPattern = /\bexport\s+default\s+function\s+([A-Za-z_$][\w$]*)?\s*\(/
-  const defaultAsyncFunctionPattern = /\bexport\s+default\s+async\s+function\s+([A-Za-z_$][\w$]*)?\s*\(/
-  const defaultExpressionPattern = /\bexport\s+default\s+/
-
-  if (defaultFunctionPattern.test(compiled)) {
-    return compiled.replace(
-      defaultFunctionPattern,
-      (_match, name) => `const __Panel = function ${name || ''}(`,
-    )
-  }
-  if (defaultAsyncFunctionPattern.test(compiled)) {
-    return compiled.replace(
-      defaultAsyncFunctionPattern,
-      (_match, name) => `const __Panel = async function ${name || ''}(`,
-    )
-  }
-  if (defaultExpressionPattern.test(compiled)) {
-    return compiled.replace(defaultExpressionPattern, 'const __Panel = ')
-  }
-
-  return `${compiled}\nconst __Panel = typeof Panel === 'function' ? Panel : null;`
+  return compileHostedTsxBundle(source, dependencies, entryPath)
 }
 
 function buildPayload(options: BuildHostedTsxDocumentOptions) {

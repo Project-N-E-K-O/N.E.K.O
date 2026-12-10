@@ -870,6 +870,131 @@ import ghost from "./missing"
       '</SCRIPT><img src=x onerror=alert(1)>|</ScRiPt><!-- -->|</script><svg onload=alert(1)>|</SCRIPT><script>window.__xss=1</script>',
     )
   })
+
+  it('compiles JSX apostrophes, unmatched parens, nested templates, keyword regexes, and leading comments before exports', () => {
+    const { root } = executeHostedDocument(`
+      const SAMPLE = "export default function Demo() { return null }"
+      function LocalBanner() {
+        return <p>Don't worry (step 1)</p>
+      }
+      /* leading comment */ export const entryMeta: Record<string, number> = { a: 1, b: 2 }
+
+      import { HelperNote, fmtStatus, hasOpenBrace, TAIL_LABEL, SAMPLE_TEMPLATE } from "./tricky"
+
+      export default function Panel() {
+        const fakeAccess = ({ export: 'ok' }).
+          export
+        let localAfterAccess = fakeAccess
+        return (
+          <div id="out">
+            <LocalBanner />
+            <HelperNote />
+            <span id="meta">{[
+              fmtStatus(true),
+              String(hasOpenBrace("{")),
+              TAIL_LABEL,
+              String(entryMeta.a + entryMeta.b),
+              localAfterAccess,
+              String(SAMPLE.includes("export default function Demo")),
+              String(SAMPLE_TEMPLATE.includes("export default function Fake")),
+            ].join("|")}</span>
+          </div>
+        )
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/tricky.tsx',
+      source: `
+        export const SAMPLE_TEMPLATE = \`
+export default function Fake() {}
+\`
+        export function HelperNote() {
+          return <p>It's fine (note</p>
+        }
+        export function fmtStatus(ok: boolean) {
+          return \`state:\${ok ? \`Don't (\` : "idle"}\`
+        }
+        export function hasOpenBrace(value: string) {
+          return /* comment */ /[{]/.test(value)
+        }
+        export const TAIL_LABEL = "tail-ok"
+      `,
+    }])
+
+    expect(root.querySelector('#out')?.textContent).toContain("Don't worry")
+    expect(root.querySelector('#out')?.textContent).toContain("It's fine (note")
+    expect(root.querySelector('#meta')?.textContent).toBe("state:Don't (|true|tail-ok|3|ok|true|true")
+  })
+
+  it('supports live export let bindings, export lists, enums, and relative re-exports', () => {
+    const { root } = executeHostedDocument(`
+      import { counter, bump, Mode, aliasedLabel, starHelper } from "./barrel"
+
+      export default function Panel() {
+        const before = counter
+        bump()
+        const after = counter
+        return <strong id="live">{[before, after, Mode.Active, aliasedLabel, starHelper()].join("|")}</strong>
+      }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/barrel.ts',
+      source: `
+        export { counter, bump, Mode, rawLabel as aliasedLabel } from "./state"
+        export * from "./star"
+      `,
+    }, {
+      path: 'ui/state.ts',
+      source: `
+        export let counter = 1
+        export function bump() {
+          counter += 4
+        }
+        export enum Mode {
+          Active = "active",
+        }
+        const rawLabel = "listed"
+        export { rawLabel }
+      `,
+    }, {
+      path: 'ui/star.ts',
+      source: `
+        export function starHelper() {
+          return "starred"
+        }
+      `,
+    }])
+
+    expect(root.querySelector('#live')?.textContent).toBe('1|5|active|listed|starred')
+  })
+
+  it('rejects bare external modules, dynamic import(), and unsafe Sucrase export forms at runtime', () => {
+    expect(() => executeHostedDocument(`
+      import { debounce } from "lodash-es"
+      export default function Panel() { return <div>{String(debounce)}</div> }
+    `)).toThrow(/bare module 'lodash-es' cannot resolve/)
+
+    expect(() => executeHostedDocument(`
+      export default function Panel() {
+        const load = () => import("./lazy")
+        return <div>{String(load)}</div>
+      }
+    `)).toThrow(/Dynamic import is not supported in hosted TSX/)
+
+    expect(() => executeHostedDocument(`
+      export const first = 1, second = 2
+      export default function Panel() { return <div>{first + second}</div> }
+    `)).toThrow(/multiple declarators/)
+
+    expect(() => executeHostedDocument(`
+      const pair = { a: 1 }
+      export const { a } = pair
+      export default function Panel() { return <div>{a}</div> }
+    `)).toThrow(/destructured exports are not supported/)
+
+    expect(() => executeHostedDocument(`
+      export namespace Ns { export const x = 1 }
+      export default function Panel() { return <div>{Ns.x}</div> }
+    `)).toThrow(/exported namespaces are not supported/)
+  })
 })
 
 describe('hosted markdown source helpers', () => {

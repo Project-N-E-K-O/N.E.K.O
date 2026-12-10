@@ -1,31 +1,62 @@
-// Shared hosted-TSX module scanner/linker.
+// Shared hosted-TSX module compiler, dependency resolver, and contract guard.
 //
-// This is the single source of truth for understanding a hosted surface's
-// imports/exports and for bundling its relative dependencies into one iframe
-// document. It is imported by BOTH:
-//   - the browser runtime (tsxRuntime.ts), which calls bundleHostedTsxSource,
-//   - the Node check gate (scripts/check-hosted-tsx.mjs), which calls
-//     findHostedRelativeImportSpecifiers (dependency discovery) and
-//     assertHostedExportContract (gate validation).
-// Keeping one scanner means the runtime and the checker can never drift on what
-// they consider a valid import/export. It is authored as plain ESM (.mjs, with a
-// hand-written .d.mts) so the Node script can import it without a TS loader and
-// vue-tsc can still type the runtime's use of it. It must stay browser-safe — no
-// Node APIs, no DOM.
+// Imported by BOTH:
+//   - the browser runtime (tsxRuntime.ts), which calls compileHostedTsxBundle,
+//   - the Node check gate (scripts/check-hosted-tsx.mjs), which smoke-compiles
+//     surfaces through compileHostedTsxBundle alongside its TypeScript AST checks.
 //
-// The contract it enforces (see assertHostedExportContract): a hosted module may
-// only import named bindings (`import { a } from './x' | '@neko/plugin-ui'`,
-// `import type …` erased) and export with simple single-binding declarations
-// (`export const/let/var NAME = …`, `export function/async function NAME`,
-// `export class NAME`, type-only declarations, and the entry's `export default`).
-// Re-exports, `export { … }` lists, `export *`, enums, generators, abstract
-// classes, and destructured/multi-declarator exports are rejected up front so
-// the linker never has to parse the long tail of TS export syntax.
+// Why per-module Sucrase compilation instead of raw-TSX text rewriting:
+//   1. `sucrase` is already shipped in the browser runtime. Compiling each module
+//      with `['typescript', 'jsx', 'imports']` (or `['typescript', 'imports']` for
+//      `.ts`/`.js`) delegates JSX text, TS generics, template interpolations,
+//      regex literals, live export bindings, re-exports, and `export default` to a
+//      real compiler instead of fragile regex/string surgery.
+//   2. Installed third-party plugins never run `check-hosted-tsx.mjs`, and the
+//      Python backend only resolves relative files on disk. Therefore this module
+//      enforces the runtime module contract up front before Sucrase runs:
+//        - only `@neko/plugin-ui` (`neko:ui`) and in-plugin relative modules,
+//        - no dynamic `import()`,
+//        - no `export namespace`, destructured value exports, or multi-declarator
+//          `export const a = 1, b = 2` (the three TS/ES export forms that Sucrase
+//          3.x either erases or miscompiles under strict CJS).
+
+import { transform as sucraseTransform } from 'sucrase'
 
 const HOSTED_CODE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js']
 
+const EXPR_PREFIX_PUNCT = new Set([
+  '=', '=>', '(', '[', '{', ',', ':', ';', '!', '?', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>',
+])
+const JSX_PREFIX_PUNCT = new Set([
+  '=', '=>', '(', '[', '{', ',', ':', ';', '!', '?', '&', '|', '^', '~', '+', '-', '*', '%',
+])
+const EXPR_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'typeof', 'void', 'delete',
+  'await', 'yield', 'in', 'instanceof', 'new', 'of', 'else', 'do',
+])
+const CONTINUATION_OPERATORS = new Set([
+  '=', '=>', '+', '-', '*', '%', '&', '|', '^', '?', ':', '.', ',', '(', '[', '{', '!', '~',
+])
+
+function isIdentifierStart(value) {
+  return Boolean(value) && /[A-Za-z_$]/.test(value)
+}
+
 function isIdentifierChar(value) {
-  return /[A-Za-z0-9_$]/.test(value)
+  return Boolean(value) && /[A-Za-z0-9_$]/.test(value)
+}
+
+function isJsxHostedPath(path) {
+  const clean = String(path || '').split('?', 1)[0]?.split('#', 1)[0] || ''
+  if (/\.[jt]s$/i.test(clean)) return false
+  return true
+}
+
+function readIdentifier(source, index) {
+  if (index >= source.length || !isIdentifierStart(source[index])) return null
+  let end = index + 1
+  while (end < source.length && isIdentifierChar(source[end])) end += 1
+  return { value: source.slice(index, end), end }
 }
 
 function matchesKeyword(source, index, keyword) {
@@ -36,32 +67,6 @@ function matchesKeyword(source, index, keyword) {
   return !isIdentifierChar(before) && !isIdentifierChar(after)
 }
 
-function isHorizontalWhitespace(value) {
-  return value !== '\r' && value !== '\n' && /\s/.test(value)
-}
-
-// A top-level statement starts at the beginning of a line OR right after a `;`,
-// so same-line statements like `export const a = 1; export const b = 2` are both
-// recognized — not just the first one on the line.
-function isHostedStatementStart(source, index) {
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    const char = source[cursor]
-    if (char === '\n' || char === '\r' || char === ';') return true
-    if (!char || !isHorizontalWhitespace(char)) return false
-  }
-  return true
-}
-
-function skipWhitespace(source, index) {
-  while (index < source.length && /\s/.test(source[index] || '')) index += 1
-  return index
-}
-
-function skipHorizontalWhitespace(source, index) {
-  while (index < source.length && isHorizontalWhitespace(source[index] || '')) index += 1
-  return index
-}
-
 function skipLineComment(source, index) {
   const newline = source.indexOf('\n', index + 2)
   return newline < 0 ? source.length : newline + 1
@@ -69,7 +74,43 @@ function skipLineComment(source, index) {
 
 function skipBlockComment(source, index) {
   const end = source.indexOf('*/', index + 2)
-  return end < 0 ? source.length : end + 2
+  if (end < 0) {
+    const rest = source.slice(index + 2)
+    return { end: source.length, sawNewline: rest.includes('\n') || rest.includes('\r') }
+  }
+  const body = source.slice(index + 2, end)
+  return { end: end + 2, sawNewline: body.includes('\n') || body.includes('\r') }
+}
+
+function skipTriviaWithNewline(source, index) {
+  let sawNewline = false
+  while (index < source.length) {
+    while (index < source.length && /\s/.test(source[index] || '')) {
+      if (source[index] === '\n' || source[index] === '\r') sawNewline = true
+      index += 1
+    }
+    if (index + 1 >= source.length || source[index] !== '/') {
+      return { index, sawNewline }
+    }
+    const nextChar = source[index + 1]
+    if (nextChar === '/') {
+      index = skipLineComment(source, index)
+      sawNewline = true
+      continue
+    }
+    if (nextChar === '*') {
+      const skipped = skipBlockComment(source, index)
+      index = skipped.end
+      sawNewline = sawNewline || skipped.sawNewline
+      continue
+    }
+    return { index, sawNewline }
+  }
+  return { index, sawNewline }
+}
+
+function skipTrivia(source, index) {
+  return skipTriviaWithNewline(source, index).index
 }
 
 function skipQuoted(source, index) {
@@ -88,6 +129,7 @@ function skipQuoted(source, index) {
 }
 
 function readQuoted(source, index) {
+  if (index >= source.length || (source[index] !== '"' && source[index] !== "'")) return null
   const quote = source[index]
   index += 1
   let value = ''
@@ -105,61 +147,19 @@ function readQuoted(source, index) {
   return null
 }
 
-function skipTemplate(source, index) {
-  index += 1
-  while (index < source.length) {
-    const char = source[index]
-    if (char === '\\') {
-      index += 2
-      continue
-    }
-    index += 1
-    if (char === '`') break
-  }
-  return index
+function canStartRegexLiteral(prevKind, prevText) {
+  if (prevKind === 'start') return true
+  if (prevKind === 'punct' && EXPR_PREFIX_PUNCT.has(prevText)) return true
+  return prevKind === 'keyword' && EXPR_PREFIX_KEYWORDS.has(prevText)
 }
 
-function skipTrivia(source, index) {
-  while (index < source.length) {
-    index = skipWhitespace(source, index)
-    if (index + 1 >= source.length || source[index] !== '/') return index
-    const nextChar = source[index + 1]
-    if (nextChar === '/') {
-      index = skipLineComment(source, index)
-      continue
-    }
-    if (nextChar === '*') {
-      index = skipBlockComment(source, index)
-      continue
-    }
-    return index
-  }
-  return index
+function canStartJsxElement(prevKind, prevText) {
+  if (prevKind === 'start') return true
+  if (prevKind === 'punct' && JSX_PREFIX_PUNCT.has(prevText)) return true
+  return prevKind === 'keyword' && EXPR_PREFIX_KEYWORDS.has(prevText)
 }
 
-// Regex-literal handling, kept byte-for-byte in step with the backend scanner
-// (plugin/server/application/plugins/ui_query_service.py). Without it a regex
-// containing brackets/braces, e.g. `const re = /[{]/`, would feed its `[`/`{`
-// into the depth counter and push later top-level import/export out of view.
-function previousSignificantHostedChar(source, index) {
-  let cursor = index - 1
-  while (cursor >= 0) {
-    const char = source[cursor]
-    if (/\s/.test(char)) {
-      cursor -= 1
-      continue
-    }
-    return char
-  }
-  return ''
-}
-
-function canStartHostedRegexLiteral(source, index) {
-  const previous = previousSignificantHostedChar(source, index)
-  return previous === '' || '=([{,:!?&|^~+-*%<>;'.includes(previous)
-}
-
-function skipHostedRegexLiteral(source, index) {
+function skipRegexLiteral(source, index) {
   let inClass = false
   index += 1
   while (index < source.length) {
@@ -188,152 +188,837 @@ function skipHostedRegexLiteral(source, index) {
   return index
 }
 
-function findKeywordBeforeStatementEnd(source, index, keyword) {
-  while (index < source.length) {
-    const char = source[index]
-    if (char === ';') return -1
-    if (char === '/' && index + 1 < source.length) {
-      const nextChar = source[index + 1]
-      if (nextChar === '/') {
-        index = skipLineComment(source, index)
-        continue
-      }
-      if (nextChar === '*') {
-        index = skipBlockComment(source, index)
-        continue
-      }
-      if (canStartHostedRegexLiteral(source, index)) {
-        index = skipHostedRegexLiteral(source, index)
-        continue
-      }
-    }
-    if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
-      continue
-    }
-    if (char === '`') {
-      index = skipTemplate(source, index)
-      continue
-    }
-    if (matchesKeyword(source, index, keyword)) return index
-    index += 1
-  }
-  return -1
-}
-
-function statementEndAfterSpecifier(source, index) {
-  let cursor = index
+function readJsxTagName(source, index) {
+  const ident = readIdentifier(source, index)
+  if (!ident) return null
+  let cursor = ident.end
   while (cursor < source.length) {
-    cursor = skipHorizontalWhitespace(source, cursor)
-    if (source[cursor] === '/' && source[cursor + 1] === '*') {
-      cursor = skipBlockComment(source, cursor)
+    if (source[cursor] === '-') {
+      cursor += 1
+      while (cursor < source.length && (isIdentifierChar(source[cursor]) || source[cursor] === '-')) {
+        cursor += 1
+      }
+      continue
+    }
+    if (source[cursor] === '.' || source[cursor] === ':') {
+      const nextIdent = readIdentifier(source, cursor + 1)
+      if (!nextIdent) return null
+      cursor = nextIdent.end
       continue
     }
     break
   }
-  if (source[cursor] === ';') {
-    cursor += 1
-    while (cursor < source.length) {
-      cursor = skipHorizontalWhitespace(source, cursor)
-      if (source[cursor] === '/' && source[cursor + 1] === '*') {
-        cursor = skipBlockComment(source, cursor)
-        continue
-      }
-      break
-    }
-  }
-  if (source[cursor] === '/' && source[cursor + 1] === '/') return skipLineComment(source, cursor)
-  if (source[cursor] === '\r' && source[cursor + 1] === '\n') return cursor + 2
-  if (source[cursor] === '\r' || source[cursor] === '\n') return cursor + 1
   return cursor
 }
 
-function readIdentifier(source, index) {
-  let cursor = index
-  if (!/[A-Za-z_$]/.test(source[cursor] || '')) return null
-  cursor += 1
-  while (cursor < source.length && isIdentifierChar(source[cursor] || '')) cursor += 1
-  return { value: source.slice(index, cursor), end: cursor }
+function looksLikeJsxOpenAtExpr(source, index) {
+  if (source[index] !== '<') return false
+  const cursor = skipTrivia(source, index + 1)
+  if (cursor >= source.length) return false
+  if (source[cursor] === '>') return true
+  if (source[cursor] === '/') return false
+  const nameEnd = readJsxTagName(source, cursor)
+  if (nameEnd === null) return false
+  const afterName = skipTrivia(source, nameEnd)
+  if (afterName >= source.length) return false
+  if (source[afterName] === ',' || source[afterName] === '=') return false
+  if (matchesKeyword(source, afterName, 'extends')) {
+    const afterExtends = skipTrivia(source, afterName + 'extends'.length)
+    if (source[afterExtends] !== '=') return false
+  }
+  return true
 }
 
-function readHostedImportStatement(source, index) {
-  const start = index
-  index = skipTrivia(source, index + 'import'.length)
-  if (index >= source.length || source[index] === '(' || source[index] === '.') return null
-  if (source[index] === '"' || source[index] === "'") {
-    const read = readQuoted(source, index)
-    if (!read) return null
-    return { start, end: statementEndAfterSpecifier(source, read.end), specifier: read.value }
-  }
-  const bindingStart = index
-  const fromIndex = findKeywordBeforeStatementEnd(source, index, 'from')
-  if (fromIndex < 0) return null
-  const specifierIndex = skipTrivia(source, fromIndex + 'from'.length)
-  if (source[specifierIndex] !== '"' && source[specifierIndex] !== "'") return null
-  const read = readQuoted(source, specifierIndex)
-  if (!read) return null
-  return {
-    start,
-    end: statementEndAfterSpecifier(source, read.end),
-    rawBindings: source.slice(bindingStart, fromIndex).trim(),
-    specifier: read.value,
-  }
-}
-
-function hostedImportStatements(source) {
-  const statements = []
-  let depth = 0
-  for (let index = 0; index < source.length;) {
-    const char = source[index]
-    if (char === '/' && index + 1 < source.length) {
-      const nextChar = source[index + 1]
-      if (nextChar === '/') {
-        index = skipLineComment(source, index)
-        continue
-      }
-      if (nextChar === '*') {
-        index = skipBlockComment(source, index)
-        continue
-      }
-      if (canStartHostedRegexLiteral(source, index)) {
-        index = skipHostedRegexLiteral(source, index)
-        continue
-      }
+function skipTypeAngleArgs(source, index) {
+  let angleDepth = 1
+  let parenDepth = 0
+  let cursor = index + 1
+  while (cursor < source.length && angleDepth > 0) {
+    const char = source[cursor]
+    if (char === '/' && source[cursor + 1] === '/') {
+      cursor = skipLineComment(source, cursor)
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '*') {
+      cursor = skipBlockComment(source, cursor).end
+      continue
     }
     if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
+      cursor = skipQuoted(source, cursor)
       continue
     }
     if (char === '`') {
-      index = skipTemplate(source, index)
+      cursor = skipTemplate(source, cursor, { allowJsx: false })
       continue
     }
-    if (depth === 0 && isHostedStatementStart(source, index) && matchesKeyword(source, index, 'import')) {
-      const statement = readHostedImportStatement(source, index)
-      if (statement) {
-        statements.push(statement)
-        index = statement.end
+    if (char === '(' || char === '[' || char === '{') {
+      parenDepth += 1
+    } else if (char === ')' || char === ']' || char === '}') {
+      parenDepth = Math.max(0, parenDepth - 1)
+    } else if (parenDepth === 0) {
+      if (char === '<') {
+        angleDepth += 1
+      } else if (char === '>' && source[cursor - 1] !== '=') {
+        angleDepth -= 1
+      }
+    }
+    cursor += 1
+  }
+  return cursor
+}
+
+function skipJsxTag(source, index, options) {
+  let cursor = skipTrivia(source, index + 1)
+  const closing = cursor < source.length && source[cursor] === '/'
+  if (closing) cursor = skipTrivia(source, cursor + 1)
+  const nameEnd = readJsxTagName(source, cursor)
+  if (nameEnd !== null) {
+    cursor = skipTrivia(source, nameEnd)
+    if (!closing && cursor < source.length && source[cursor] === '<') {
+      cursor = skipTypeAngleArgs(source, cursor)
+    }
+  }
+  let lastSig = ''
+  while (cursor < source.length) {
+    const char = source[cursor]
+    if (/\s/.test(char || '')) {
+      cursor += 1
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '/') {
+      cursor = skipLineComment(source, cursor)
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '*') {
+      cursor = skipBlockComment(source, cursor).end
+      continue
+    }
+    if (char === '"' || char === "'") {
+      const endQuote = source.indexOf(char, cursor + 1)
+      cursor = endQuote < 0 ? source.length : endQuote + 1
+      lastSig = char
+      continue
+    }
+    if (char === '{') {
+      cursor = skipBalancedBraces(source, cursor, options)
+      lastSig = '}'
+      continue
+    }
+    if (char === '>') {
+      const selfClosing = !closing && lastSig === '/'
+      return { end: cursor + 1, closing, selfClosing }
+    }
+    lastSig = char
+    cursor += 1
+  }
+  return { end: cursor, closing, selfClosing: false }
+}
+
+function skipJsxElement(source, index, options) {
+  const first = skipJsxTag(source, index, { ...options, allowJsx: true })
+  let cursor = first.end
+  if (first.closing || first.selfClosing) return cursor
+  let jsxDepth = 1
+  while (cursor < source.length && jsxDepth > 0) {
+    const char = source[cursor]
+    if (char === '{') {
+      cursor = skipBalancedBraces(source, cursor, { ...options, allowJsx: true })
+      continue
+    }
+    if (char === '<') {
+      const probe = skipTrivia(source, cursor + 1)
+      if (
+        probe < source.length
+        && (source[probe] === '/' || source[probe] === '>' || isIdentifierStart(source[probe]))
+      ) {
+        const tag = skipJsxTag(source, cursor, { ...options, allowJsx: true })
+        cursor = tag.end
+        if (tag.closing) {
+          jsxDepth -= 1
+        } else if (!tag.selfClosing) {
+          jsxDepth += 1
+        }
         continue
       }
     }
-    if (char === '(' || char === '[' || char === '{') {
-      depth += 1
-      index += 1
+    cursor += 1
+  }
+  return cursor
+}
+
+function skipTemplate(source, index, options) {
+  index += 1
+  while (index < source.length) {
+    const char = source[index]
+    if (char === '\\') {
+      index += 2
       continue
     }
-    if (char === ')' || char === ']' || char === '}') {
-      depth = Math.max(0, depth - 1)
-      index += 1
+    if (char === '$' && source[index + 1] === '{') {
+      index = skipBalancedBraces(source, index + 1, options)
       continue
     }
     index += 1
+    if (char === '`') break
   }
-  return statements
+  return index
+}
+
+function isDynamicImportCallAt(source, index, prevText) {
+  if (prevText === '.') return false
+  const target = skipTrivia(source, index + 'import'.length)
+  return target < source.length && source[target] === '('
+}
+
+function skipBalancedBraces(source, index, options = {}) {
+  const allowJsx = options.allowJsx !== false
+  const rejectDynamicImport = Boolean(options.rejectDynamicImport)
+  let braceDepth = 1
+  let cursor = index + 1
+  let prevKind = 'punct'
+  let prevText = '{'
+  while (cursor < source.length && braceDepth > 0) {
+    cursor = skipTriviaWithNewline(source, cursor).index
+    if (cursor >= source.length) break
+    const char = source[cursor]
+    if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
+      cursor = skipRegexLiteral(source, cursor)
+      prevKind = 'literal'
+      prevText = '/'
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      prevKind = 'literal'
+      prevText = char
+      continue
+    }
+    if (char === '`') {
+      cursor = skipTemplate(source, cursor, options)
+      prevKind = 'literal'
+      prevText = '`'
+      continue
+    }
+    if (
+      allowJsx
+      && char === '<'
+      && canStartJsxElement(prevKind, prevText)
+      && looksLikeJsxOpenAtExpr(source, cursor)
+    ) {
+      cursor = skipJsxElement(source, cursor, options)
+      prevKind = 'literal'
+      prevText = '<jsx>'
+      continue
+    }
+    if (char === '=' && source[cursor + 1] === '>') {
+      cursor += 2
+      prevKind = 'punct'
+      prevText = '=>'
+      continue
+    }
+    if (isIdentifierStart(char)) {
+      if (
+        rejectDynamicImport
+        && matchesKeyword(source, cursor, 'import')
+        && isDynamicImportCallAt(source, cursor, prevText)
+      ) {
+        throw new Error('Dynamic import is not supported in hosted TSX')
+      }
+      const ident = readIdentifier(source, cursor)
+      cursor = ident.end
+      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+      prevText = ident.value
+      continue
+    }
+    if (/[0-9]/.test(char || '')) {
+      cursor += 1
+      while (cursor < source.length && /[A-Za-z0-9_.]/.test(source[cursor] || '')) cursor += 1
+      prevKind = 'literal'
+      prevText = '0'
+      continue
+    }
+    if (char === '{') {
+      braceDepth += 1
+    } else if (char === '}') {
+      braceDepth -= 1
+      if (braceDepth === 0) return cursor + 1
+    }
+    cursor += 1
+    prevKind = 'punct'
+    prevText = char
+  }
+  return cursor
+}
+
+function findClosingClauseBrace(source, openBrace) {
+  let cursor = openBrace + 1
+  while (cursor < source.length) {
+    const char = source[cursor]
+    if (char === '/' && source[cursor + 1] === '/') {
+      cursor = skipLineComment(source, cursor)
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '*') {
+      cursor = skipBlockComment(source, cursor).end
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      continue
+    }
+    if (char === '}') return cursor
+    cursor += 1
+  }
+  return -1
+}
+
+function isTypeOnlyNamedItem(rawItem) {
+  const cursor = skipTrivia(rawItem, 0)
+  if (!matchesKeyword(rawItem, cursor, 'type')) return false
+  const afterType = skipTrivia(rawItem, cursor + 'type'.length)
+  if (afterType >= rawItem.length) return false
+  if (matchesKeyword(rawItem, afterType, 'as')) {
+    const afterAs = skipTrivia(rawItem, afterType + 'as'.length)
+    const ident = readIdentifier(rawItem, afterAs)
+    if (!ident) return false
+    const trailing = skipTrivia(rawItem, ident.end)
+    return matchesKeyword(rawItem, trailing, 'as')
+  }
+  return true
+}
+
+function inspectBraceSpecifierList(source, openBrace, closeBrace) {
+  const items = []
+  let cursor = openBrace + 1
+  let itemStart = cursor
+  while (cursor < closeBrace) {
+    const char = source[cursor]
+    if (char === '/' && source[cursor + 1] === '/') {
+      cursor = Math.min(closeBrace, skipLineComment(source, cursor))
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '*') {
+      cursor = Math.min(closeBrace, skipBlockComment(source, cursor).end)
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = Math.min(closeBrace, skipQuoted(source, cursor))
+      continue
+    }
+    if (char === ',') {
+      const segment = source.slice(itemStart, cursor).trim()
+      if (skipTrivia(segment, 0) < segment.length) items.push(segment)
+      cursor += 1
+      itemStart = cursor
+      continue
+    }
+    cursor += 1
+  }
+  const tail = source.slice(itemStart, closeBrace).trim()
+  if (skipTrivia(tail, 0) < tail.length) items.push(tail)
+  if (items.length === 0) {
+    return { empty: true, typeOnly: false }
+  }
+  return {
+    empty: false,
+    typeOnly: items.every((item) => isTypeOnlyNamedItem(item)),
+  }
+}
+
+function readFromSpecifier(source, index) {
+  const cursor = skipTrivia(source, index)
+  if (!matchesKeyword(source, cursor, 'from')) return null
+  const specIndex = skipTrivia(source, cursor + 'from'.length)
+  const quoted = readQuoted(source, specIndex)
+  if (!quoted) return null
+  return { specifier: quoted.value, specStart: specIndex, specEnd: quoted.end, end: quoted.end }
+}
+
+function readStaticImportClause(source, importIndex) {
+  const cursor = skipTrivia(source, importIndex + 'import'.length)
+  if (cursor >= source.length || source[cursor] === '(' || source[cursor] === '.') return null
+
+  if (source[cursor] === '"' || source[cursor] === "'") {
+    const quoted = readQuoted(source, cursor)
+    if (!quoted) return null
+    return {
+      start: importIndex,
+      end: quoted.end,
+      specifier: quoted.value,
+      typeOnly: false,
+      emptyNamed: false,
+    }
+  }
+
+  if (matchesKeyword(source, cursor, 'type')) {
+    const afterType = skipTrivia(source, cursor + 'type'.length)
+    const directFrom = readFromSpecifier(source, afterType)
+    if (directFrom) {
+      return {
+        start: importIndex,
+        end: directFrom.end,
+        specifier: directFrom.specifier,
+        typeOnly: false,
+        emptyNamed: false,
+      }
+    }
+    if (afterType < source.length && source[afterType] !== ',') {
+      if (source[afterType] === '{') {
+        const closeBrace = findClosingClauseBrace(source, afterType)
+        if (closeBrace < 0) return null
+        const fromSpec = readFromSpecifier(source, closeBrace + 1)
+        if (!fromSpec) return null
+        return { start: importIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: true, emptyNamed: false }
+      }
+      if (source[afterType] === '*') {
+        const afterStar = skipTrivia(source, afterType + 1)
+        if (!matchesKeyword(source, afterStar, 'as')) return null
+        const alias = readIdentifier(source, skipTrivia(source, afterStar + 'as'.length))
+        if (!alias) return null
+        const fromSpec = readFromSpecifier(source, alias.end)
+        if (!fromSpec) return null
+        return { start: importIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: true, emptyNamed: false }
+      }
+      const ident = readIdentifier(source, afterType)
+      if (ident) {
+        const fromSpec = readFromSpecifier(source, ident.end)
+        if (fromSpec) {
+          return { start: importIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: true, emptyNamed: false }
+        }
+      }
+      return null
+    }
+  }
+
+  if (source[cursor] === '*') {
+    const afterStar = skipTrivia(source, cursor + 1)
+    if (!matchesKeyword(source, afterStar, 'as')) return null
+    const alias = readIdentifier(source, skipTrivia(source, afterStar + 'as'.length))
+    if (!alias) return null
+    const fromSpec = readFromSpecifier(source, alias.end)
+    if (!fromSpec) return null
+    return { start: importIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: false, emptyNamed: false }
+  }
+
+  if (source[cursor] === '{') {
+    const closeBrace = findClosingClauseBrace(source, cursor)
+    if (closeBrace < 0) return null
+    const fromSpec = readFromSpecifier(source, closeBrace + 1)
+    if (!fromSpec) return null
+    const inspected = inspectBraceSpecifierList(source, cursor, closeBrace)
+    return {
+      start: importIndex,
+      end: fromSpec.end,
+      specifier: fromSpec.specifier,
+      specStart: fromSpec.specStart,
+      specEnd: fromSpec.specEnd,
+      typeOnly: inspected.typeOnly,
+      emptyNamed: inspected.empty,
+    }
+  }
+
+  const defaultIdent = readIdentifier(source, cursor)
+  if (!defaultIdent) return null
+  let afterDefault = skipTrivia(source, defaultIdent.end)
+  if (afterDefault < source.length && source[afterDefault] === ',') {
+    const second = skipTrivia(source, afterDefault + 1)
+    if (second >= source.length) return null
+    if (source[second] === '*') {
+      const afterStar = skipTrivia(source, second + 1)
+      if (!matchesKeyword(source, afterStar, 'as')) return null
+      const alias = readIdentifier(source, skipTrivia(source, afterStar + 'as'.length))
+      if (!alias) return null
+      afterDefault = alias.end
+    } else if (source[second] === '{') {
+      const closeBrace = findClosingClauseBrace(source, second)
+      if (closeBrace < 0) return null
+      afterDefault = closeBrace + 1
+    } else {
+      return null
+    }
+  }
+  const fromSpec = readFromSpecifier(source, afterDefault)
+  if (!fromSpec) return null
+  return { start: importIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: false, emptyNamed: false }
+}
+
+function readReExportClause(source, exportIndex) {
+  const cursor = skipTrivia(source, exportIndex + 'export'.length)
+  if (cursor >= source.length) return null
+
+  if (matchesKeyword(source, cursor, 'type')) {
+    const afterType = skipTrivia(source, cursor + 'type'.length)
+    if (source[afterType] === '{') {
+      const closeBrace = findClosingClauseBrace(source, afterType)
+      if (closeBrace < 0) return null
+      const fromSpec = readFromSpecifier(source, closeBrace + 1)
+      if (!fromSpec) return { start: exportIndex, end: closeBrace + 1, specifier: null, typeOnly: true, emptyNamed: false }
+      return { start: exportIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: true, emptyNamed: false }
+    }
+    if (source[afterType] === '*') {
+      let afterStar = skipTrivia(source, afterType + 1)
+      if (matchesKeyword(source, afterStar, 'as')) {
+        const alias = readIdentifier(source, skipTrivia(source, afterStar + 'as'.length))
+        if (!alias) return null
+        afterStar = alias.end
+      }
+      const fromSpec = readFromSpecifier(source, afterStar)
+      if (!fromSpec) return null
+      return { start: exportIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: true, emptyNamed: false }
+    }
+    return null
+  }
+
+  if (source[cursor] === '*') {
+    let afterStar = skipTrivia(source, cursor + 1)
+    if (matchesKeyword(source, afterStar, 'as')) {
+      const alias = readIdentifier(source, skipTrivia(source, afterStar + 'as'.length))
+      if (!alias) return null
+      afterStar = alias.end
+    }
+    const fromSpec = readFromSpecifier(source, afterStar)
+    if (!fromSpec) return null
+    return { start: exportIndex, end: fromSpec.end, specifier: fromSpec.specifier, typeOnly: false, emptyNamed: false }
+  }
+
+  if (source[cursor] === '{') {
+    const closeBrace = findClosingClauseBrace(source, cursor)
+    if (closeBrace < 0) return null
+    const fromSpec = readFromSpecifier(source, closeBrace + 1)
+    if (!fromSpec) {
+      return { start: exportIndex, end: closeBrace + 1, specifier: null, typeOnly: false, emptyNamed: false }
+    }
+    const inspected = inspectBraceSpecifierList(source, cursor, closeBrace)
+    return {
+      start: exportIndex,
+      end: fromSpec.end,
+      specifier: fromSpec.specifier,
+      specStart: fromSpec.specStart,
+      specEnd: fromSpec.specEnd,
+      typeOnly: inspected.typeOnly,
+      emptyNamed: inspected.empty,
+    }
+  }
+
+  return null
+}
+
+function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}) {
+  const allowJsx = options.allowJsx !== false
+  const ident = readIdentifier(source, afterVarKeyword)
+  if (!ident) return false
+  let cursor = ident.end
+  let parenDepth = 0
+  let angleDepth = 0
+  let inTypeAnnotation = false
+  let seenInitializer = false
+  let prevKind = 'ident'
+  let prevText = ident.value
+
+  while (cursor < source.length) {
+    const skipped = skipTriviaWithNewline(source, cursor)
+    const sawNewline = skipped.sawNewline
+    cursor = skipped.index
+    if (cursor >= source.length) return false
+    const char = source[cursor]
+
+    if (
+      sawNewline
+      && parenDepth === 0
+      && angleDepth === 0
+      && !inTypeAnnotation
+      && (seenInitializer || char !== '=')
+      && char !== ','
+      && !CONTINUATION_OPERATORS.has(prevText)
+      && !'+-*%&|^?:.'.includes(char)
+    ) {
+      return false
+    }
+
+    if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
+      cursor = skipRegexLiteral(source, cursor)
+      prevKind = 'literal'
+      prevText = '/'
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      prevKind = 'literal'
+      prevText = char
+      continue
+    }
+    if (char === '`') {
+      cursor = skipTemplate(source, cursor, options)
+      prevKind = 'literal'
+      prevText = '`'
+      continue
+    }
+    if (
+      allowJsx
+      && !inTypeAnnotation
+      && char === '<'
+      && canStartJsxElement(prevKind, prevText)
+      && looksLikeJsxOpenAtExpr(source, cursor)
+    ) {
+      cursor = skipJsxElement(source, cursor, options)
+      prevKind = 'literal'
+      prevText = '<jsx>'
+      continue
+    }
+    if (char === '=' && source[cursor + 1] === '>') {
+      cursor += 2
+      prevKind = 'punct'
+      prevText = '=>'
+      continue
+    }
+    if (char === '{') {
+      cursor = skipBalancedBraces(source, cursor, options)
+      prevKind = 'punct'
+      prevText = '}'
+      continue
+    }
+    if (char === '(' || char === '[') {
+      parenDepth += 1
+      cursor += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (char === ')' || char === ']') {
+      if (parenDepth === 0) return false
+      parenDepth -= 1
+      cursor += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (parenDepth === 0 && !seenInitializer) {
+      if (char === ':' && !inTypeAnnotation) {
+        inTypeAnnotation = true
+        cursor += 1
+        prevKind = 'punct'
+        prevText = ':'
+        continue
+      }
+      if (inTypeAnnotation) {
+        if (char === '<') {
+          angleDepth += 1
+          cursor += 1
+          prevKind = 'punct'
+          prevText = '<'
+          continue
+        }
+        if (char === '>' && angleDepth > 0) {
+          angleDepth -= 1
+          cursor += 1
+          prevKind = 'punct'
+          prevText = '>'
+          continue
+        }
+        if (char === '=' && angleDepth === 0 && source[cursor + 1] !== '>') {
+          inTypeAnnotation = false
+          seenInitializer = true
+          cursor += 1
+          prevKind = 'punct'
+          prevText = '='
+          continue
+        }
+      } else if (char === '=' && source[cursor + 1] !== '=') {
+        seenInitializer = true
+        cursor += 1
+        prevKind = 'punct'
+        prevText = '='
+        continue
+      }
+    }
+    if (parenDepth === 0 && angleDepth === 0) {
+      if (char === ',') return true
+      if (char === ';') return false
+    }
+    if (isIdentifierStart(char)) {
+      const word = readIdentifier(source, cursor)
+      cursor = word.end
+      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(word.value) ? 'keyword' : 'ident'
+      prevText = word.value
+      continue
+    }
+    if (/[0-9]/.test(char || '')) {
+      cursor += 1
+      while (cursor < source.length && /[A-Za-z0-9_.]/.test(source[cursor] || '')) cursor += 1
+      prevKind = 'literal'
+      prevText = '0'
+      continue
+    }
+    cursor += 1
+    prevKind = 'punct'
+    prevText = char
+  }
+  return false
+}
+
+function classifyHostedExportRejection(source, start, options = {}) {
+  let cursor = skipTrivia(source, start + 'export'.length)
+  if (matchesKeyword(source, cursor, 'declare')) {
+    cursor = skipTrivia(source, cursor + 'declare'.length)
+    // Ambient type declarations (`export declare const/function/namespace`) are erased by TS.
+    return null
+  }
+  if (matchesKeyword(source, cursor, 'namespace') || matchesKeyword(source, cursor, 'module')) {
+    return 'exported namespaces are not supported; export plain values instead'
+  }
+  for (const keyword of ['const', 'let', 'var']) {
+    if (!matchesKeyword(source, cursor, keyword)) continue
+    const afterKeyword = skipTrivia(source, cursor + keyword.length)
+    if (keyword === 'const' && matchesKeyword(source, afterKeyword, 'enum')) {
+      return null
+    }
+    if (source[afterKeyword] === '{' || source[afterKeyword] === '[') {
+      return 'destructured exports are not supported; export a single named binding'
+    }
+    if (declarationHasMultipleDeclarators(source, afterKeyword, options)) {
+      return `multiple declarators in one \`export ${keyword}\` are not supported; split them into separate statements`
+    }
+    return null
+  }
+  return null
+}
+
+function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false } = {}) {
+  const moduleClauses = []
+  const topLevelExports = []
+  let index = 0
+  let depth = 0
+  let prevKind = 'start'
+  let prevText = ''
+  const scanOptions = { allowJsx, rejectDynamicImport }
+
+  while (index < source.length) {
+    const skipped = skipTriviaWithNewline(source, index)
+    const sawNewline = skipped.sawNewline
+    index = skipped.index
+    if (index >= source.length) break
+    const char = source[index]
+
+    if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
+      index = skipRegexLiteral(source, index)
+      prevKind = 'literal'
+      prevText = '/'
+      continue
+    }
+    if (char === '"' || char === "'") {
+      index = skipQuoted(source, index)
+      prevKind = 'literal'
+      prevText = char
+      continue
+    }
+    if (char === '`') {
+      index = skipTemplate(source, index, scanOptions)
+      prevKind = 'literal'
+      prevText = '`'
+      continue
+    }
+    if (
+      allowJsx
+      && char === '<'
+      && canStartJsxElement(prevKind, prevText)
+      && looksLikeJsxOpenAtExpr(source, index)
+    ) {
+      index = skipJsxElement(source, index, scanOptions)
+      prevKind = 'literal'
+      prevText = '<jsx>'
+      continue
+    }
+
+    if (
+      rejectDynamicImport
+      && matchesKeyword(source, index, 'import')
+      && isDynamicImportCallAt(source, index, prevText)
+    ) {
+      throw new Error('Dynamic import is not supported in hosted TSX')
+    }
+
+    const atStatementStart = depth === 0 && prevText !== '.' && (
+      prevKind === 'start' || prevText === ';' || prevText === '}' || sawNewline
+    )
+
+    if (atStatementStart && matchesKeyword(source, index, 'import')) {
+      const clause = readStaticImportClause(source, index)
+      if (clause) {
+        moduleClauses.push(clause)
+        index = clause.end
+        prevKind = 'punct'
+        prevText = ';'
+        continue
+      }
+    }
+
+    if (atStatementStart && matchesKeyword(source, index, 'export')) {
+      topLevelExports.push(index)
+      const reExport = readReExportClause(source, index)
+      if (reExport) {
+        if (reExport.specifier !== null) moduleClauses.push(reExport)
+        index = reExport.end
+        prevKind = 'punct'
+        prevText = ';'
+        continue
+      }
+      index += 'export'.length
+      prevKind = 'keyword'
+      prevText = 'export'
+      continue
+    }
+
+    if (char === '=' && source[index + 1] === '>') {
+      index += 2
+      prevKind = 'punct'
+      prevText = '=>'
+      continue
+    }
+    if (char === '{') {
+      index = skipBalancedBraces(source, index, scanOptions)
+      prevKind = 'punct'
+      prevText = '}'
+      continue
+    }
+    if (char === '(' || char === '[') {
+      depth += 1
+      index += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (char === ')' || char === ']') {
+      depth = Math.max(0, depth - 1)
+      index += 1
+      prevKind = 'punct'
+      prevText = char
+      continue
+    }
+    if (isIdentifierStart(char)) {
+      const ident = readIdentifier(source, index)
+      index = ident.end
+      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+      prevText = ident.value
+      continue
+    }
+    if (/[0-9]/.test(char || '')) {
+      index += 1
+      while (index < source.length && /[A-Za-z0-9_.]/.test(source[index] || '')) index += 1
+      prevKind = 'literal'
+      prevText = '0'
+      continue
+    }
+    index += 1
+    prevKind = 'punct'
+    prevText = char
+  }
+
+  return { moduleClauses, topLevelExports }
 }
 
 function normalizeHostedPath(path) {
   const parts = []
-  for (const segment of path.replace(/\\/g, '/').split('/')) {
+  for (const segment of String(path || '').replace(/\\/g, '/').split('/')) {
     if (!segment || segment === '.') continue
     if (segment === '..') {
       if (parts.length === 0) {
@@ -353,322 +1038,70 @@ function dirnameHostedPath(path) {
   return index >= 0 ? normalized.slice(0, index) : ''
 }
 
-function resolveHostedImport(fromPath, specifier, dependenciesByPath) {
+function resolveHostedImport(fromPath, specifier, modulesByPath) {
   const cleanSpecifier = specifier.split('?', 1)[0]?.split('#', 1)[0] || ''
-  const base = normalizeHostedPath(`${dirnameHostedPath(fromPath)}/${cleanSpecifier}`)
-  const candidates = [base]
-  candidates.push(...HOSTED_CODE_EXTENSIONS.map((extension) => `${base}${extension}`))
-  candidates.push(...HOSTED_CODE_EXTENSIONS.map((extension) => `${base}/index${extension}`))
-  const resolved = candidates.find((candidate) => dependenciesByPath.has(candidate))
+  const dir = dirnameHostedPath(fromPath)
+  const base = normalizeHostedPath(dir ? `${dir}/${cleanSpecifier}` : cleanSpecifier)
+  const candidates = [
+    base,
+    ...HOSTED_CODE_EXTENSIONS.map((extension) => `${base}${extension}`),
+    ...HOSTED_CODE_EXTENSIONS.map((extension) => `${base}/index${extension}`),
+  ]
+  const resolved = candidates.find((candidate) => modulesByPath.has(candidate))
   if (!resolved) {
     throw new Error(`Missing hosted TSX dependency: ${specifier} (from ${fromPath})`)
   }
   return resolved
 }
 
-function parseNamedBindings(bindings) {
-  const trimmed = bindings.trim()
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
-    return []
-  }
-  return trimmed
-    .slice(1, -1)
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .filter((item) => !isTypeOnlyBinding(item))
-    .map((item) => {
-      const aliasMatch = item.match(/^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/)
-      if (aliasMatch) return `${aliasMatch[1]}: ${aliasMatch[2]}`
-      return item
-    })
-}
-
-function isTypeOnlyBinding(value) {
-  const trimmed = value.trim()
-  if (/^type\s*\{/.test(trimmed)) return true
-  if (/^type\s+\*\s+as\s+[A-Za-z_$][\w$]*$/.test(trimmed)) return true
-  if (/^type\s+[A-Za-z_$][\w$]*\s*,/.test(trimmed)) return true
-  return /^type\s+[A-Za-z_$][\w$]*(?:\s+as\s+[A-Za-z_$][\w$]*)?$/.test(trimmed)
-}
-
-// Whether a relative import is fully erased at runtime, i.e. has no value
-// binding: `import type …`, or named lists whose every binding is inline-type
-// (`import { type A, type B } from …`). Bare `import './x'` and empty
-// `import {} from './x'` are NOT type-only — they're bundled so the dependency
-// runs for its side effects. `import { type as x }` imports a *value* named
-// `type`, so it is a runtime import too.
-function isHostedTypeOnlyImport(rawBindings) {
-  const bindings = String(rawBindings || '').trim()
-  if (!bindings) return false
-  if (isTypeOnlyBinding(bindings)) return true
-  const namedStart = bindings.indexOf('{')
-  if (namedStart < 0) return false
-  if (bindings.slice(0, namedStart).trim().replace(/,$/, '').trim()) return false
-  const inner = bindings.slice(namedStart).trim()
-  if (/^\{\s*\}$/.test(inner)) return false
-  return parseNamedBindings(inner).length === 0
-}
-
-function moduleImportStatement(rawBindings, modulePath) {
-  const bindings = String(rawBindings || '').trim()
-  const moduleRef = `__modules[${JSON.stringify(modulePath)}]`
-  if (!bindings || isTypeOnlyBinding(bindings)) {
-    return isTypeOnlyBinding(bindings) ? '' : `${moduleRef};\n`
-  }
-  const defaultNamespaceMatch = bindings.match(/^([A-Za-z_$][\w$]*)\s*,\s*\*\s+as\s+([A-Za-z_$][\w$]*)$/)
-  if (defaultNamespaceMatch?.[1] && defaultNamespaceMatch[2]) {
-    return `const ${defaultNamespaceMatch[1]} = ${moduleRef}.default;\nconst ${defaultNamespaceMatch[2]} = ${moduleRef};\n`
-  }
-  if (bindings.startsWith('* as ')) {
-    return `const ${bindings.slice(5).trim()} = ${moduleRef};\n`
-  }
-  const namedStart = bindings.indexOf('{')
-  const statements = []
-  if (namedStart > 0) {
-    const defaultName = bindings.slice(0, namedStart).trim().replace(/,$/, '').trim()
-    if (defaultName) statements.push(`const ${defaultName} = ${moduleRef}.default;`)
-  } else if (namedStart < 0) {
-    statements.push(`const ${bindings.replace(/,$/, '').trim()} = ${moduleRef}.default;`)
-  }
-  const namedBindings = namedStart >= 0 ? parseNamedBindings(bindings.slice(namedStart)) : []
-  if (namedBindings.length > 0) {
-    statements.push(`const { ${namedBindings.join(', ')} } = ${moduleRef};`)
-  }
-  return statements.length > 0 ? `${statements.join('\n')}\n` : ''
-}
-
-function hasRuntimeImportBindings(rawBindings) {
-  const bindings = String(rawBindings || '').trim()
-  if (!bindings) return true
-  if (isTypeOnlyBinding(bindings)) return false
-  const namedStart = bindings.indexOf('{')
-  if (namedStart < 0) return true
-  const defaultPart = bindings.slice(0, namedStart).trim().replace(/,$/, '').trim()
-  if (defaultPart) return true
-  return parseNamedBindings(bindings.slice(namedStart)).length > 0
-}
-
-function uiKitImportStatement(rawBindings) {
-  const bindings = String(rawBindings || '').trim()
-  const moduleRef = 'window.NekoUiKit'
-  if (!bindings || isTypeOnlyBinding(bindings)) return ''
-  const defaultNamespaceMatch = bindings.match(/^([A-Za-z_$][\w$]*)\s*,\s*\*\s+as\s+([A-Za-z_$][\w$]*)$/)
-  if (defaultNamespaceMatch?.[1] && defaultNamespaceMatch[2]) {
-    return `const ${defaultNamespaceMatch[1]} = ${moduleRef};\nconst ${defaultNamespaceMatch[2]} = ${moduleRef};\n`
-  }
-  if (bindings.startsWith('* as ')) {
-    return `const ${bindings.slice(5).trim()} = ${moduleRef};\n`
-  }
-  const namedStart = bindings.indexOf('{')
-  const statements = []
-  if (namedStart > 0) {
-    const defaultName = bindings.slice(0, namedStart).trim().replace(/,$/, '').trim()
-    if (defaultName) statements.push(`const ${defaultName} = ${moduleRef};`)
-  } else if (namedStart < 0) {
-    statements.push(`const ${bindings.replace(/,$/, '').trim()} = ${moduleRef};`)
-  }
-  const namedBindings = namedStart >= 0 ? parseNamedBindings(bindings.slice(namedStart)) : []
-  if (namedBindings.length > 0) {
-    statements.push(`const { ${namedBindings.join(', ')} } = ${moduleRef};`)
-  }
-  return statements.length > 0 ? `${statements.join('\n')}\n` : ''
-}
-
-function hostedRelativeImportPaths(source, fromPath, dependenciesByPath) {
-  const paths = []
-  for (const statement of hostedImportStatements(source)) {
-    if (statement.specifier.startsWith('./') || statement.specifier.startsWith('../')) {
-      // Type-only imports are erased; everything else — including `import {}` and
-      // bare `import './x'` — is bundled so its module IIFE runs for side effects.
-      if (isHostedTypeOnlyImport(statement.rawBindings)) continue
-      const modulePath = resolveHostedImport(fromPath, statement.specifier, dependenciesByPath)
-      paths.push(modulePath)
-    }
-  }
-  return paths
-}
-
-function orderedHostedDependencyEntries(dependenciesByPath) {
-  const ordered = []
-  const visited = new Set()
-  const visiting = []
-
-  function visit(path) {
-    if (visited.has(path)) return
-    const cycleStart = visiting.indexOf(path)
-    if (cycleStart >= 0) {
-      const cycle = [...visiting.slice(cycleStart), path].join(' -> ')
-      throw new Error(`Circular hosted TSX dependency: ${cycle}`)
-    }
-    const dependency = dependenciesByPath.get(path)
-    if (!dependency) return
-
-    visiting.push(path)
-    for (const nextPath of hostedRelativeImportPaths(dependency.source, path, dependenciesByPath)) {
-      visit(nextPath)
-    }
-    visiting.pop()
-    visited.add(path)
-    ordered.push([path, dependency])
-  }
-
-  for (const path of dependenciesByPath.keys()) {
-    visit(path)
-  }
-  return ordered
-}
-
-function transformHostedImports(source, fromPath, dependenciesByPath) {
-  let result = ''
-  let cursor = 0
-  for (const statement of hostedImportStatements(source)) {
-    result += source.slice(cursor, statement.start)
-    if (statement.specifier === '@neko/plugin-ui' || statement.specifier === 'neko:ui') {
-      result += uiKitImportStatement(statement.rawBindings)
-      cursor = statement.end
-      continue
-    }
-    if (!statement.specifier.startsWith('./') && !statement.specifier.startsWith('../')) {
-      result += source.slice(statement.start, statement.end)
-      cursor = statement.end
-      continue
-    }
-    if (hasRuntimeImportBindings(statement.rawBindings)) {
-      const modulePath = resolveHostedImport(fromPath, statement.specifier, dependenciesByPath)
-      result += moduleImportStatement(statement.rawBindings, modulePath)
-    }
-    cursor = statement.end
-  }
-  return `${result}${source.slice(cursor)}`
-}
-
-function exportAssignment(name, localName = name) {
-  return `__exports[${JSON.stringify(name)}] = ${localName};`
-}
-
-// A hosted module (entry or dependency) may only export with simple,
-// single-binding declaration forms: `export const/let/var NAME = ...`,
-// `export function NAME`, `export async function NAME`, `export class NAME`,
-// plus type-only declarations (`export type X`, `export interface X`) the TS
-// transform erases. assertHostedExportContract rejects every other export form,
-// so the linker only strips the leading `export ` keyword and records the
-// declared name. It never parses the initializer, which is what used to drag the
-// scanner into an open-ended tail of regex/template/JSX/declarator edge cases.
-const HOSTED_VALUE_EXPORT_KEYWORDS = ['function', 'class', 'const', 'let', 'var']
-
-function readHostedExportDeclaration(source, start) {
-  let cursor = skipTrivia(source, start + 'export'.length)
-  if (matchesKeyword(source, cursor, 'default')) return null
-  if (matchesKeyword(source, cursor, 'interface')) {
-    return { start, declStart: cursor, name: null }
-  }
-  if (matchesKeyword(source, cursor, 'type')) {
-    // `export type { ... }` / `export type * ...` are type-only export lists the
-    // gate rejects; leave them verbatim. `export type X = ...` is a declaration.
-    const afterType = skipTrivia(source, cursor + 'type'.length)
-    if (source[afterType] === '{' || source[afterType] === '*') return null
-    return { start, declStart: cursor, name: null }
-  }
-  const declStart = cursor
-  if (matchesKeyword(source, cursor, 'async')) {
-    cursor = skipTrivia(source, cursor + 'async'.length)
-  }
-  for (const keyword of HOSTED_VALUE_EXPORT_KEYWORDS) {
-    if (!matchesKeyword(source, cursor, keyword)) continue
-    const identifier = readIdentifier(source, skipTrivia(source, cursor + keyword.length))
-    return { start, declStart, name: identifier ? identifier.value : null }
-  }
-  return null
-}
-
-function hostedExportDeclarations(source) {
-  const statements = []
-  let depth = 0
-  for (let index = 0; index < source.length;) {
-    const char = source[index]
-    if (char === '/' && index + 1 < source.length) {
-      const nextChar = source[index + 1]
-      if (nextChar === '/') {
-        index = skipLineComment(source, index)
-        continue
-      }
-      if (nextChar === '*') {
-        index = skipBlockComment(source, index)
-        continue
-      }
-      if (canStartHostedRegexLiteral(source, index)) {
-        index = skipHostedRegexLiteral(source, index)
-        continue
-      }
-    }
-    if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
-      continue
-    }
-    if (char === '`') {
-      index = skipTemplate(source, index)
-      continue
-    }
-    if (depth === 0 && isHostedStatementStart(source, index) && matchesKeyword(source, index, 'export')) {
-      const statement = readHostedExportDeclaration(source, index)
-      if (statement) {
-        statements.push(statement)
-        index = statement.declStart
-        continue
-      }
-    }
-    if (char === '(' || char === '[' || char === '{') {
-      depth += 1
-      index += 1
-      continue
-    }
-    if (char === ')' || char === ']' || char === '}') {
-      depth = Math.max(0, depth - 1)
-      index += 1
-      continue
-    }
-    index += 1
-  }
-  return statements
-}
-
-function transformModuleExports(source, { handleDefault = true } = {}) {
-  const exports = []
-  let result = ''
-  let cursor = 0
-  for (const statement of hostedExportDeclarations(source)) {
-    if (statement.start < cursor) continue
-    // Drop the leading `export ` keyword; the declaration body stays verbatim.
-    result += source.slice(cursor, statement.start)
-    if (statement.name) exports.push(exportAssignment(statement.name))
-    cursor = statement.declStart
-  }
-  let next = `${result}${source.slice(cursor)}`
-  if (handleDefault) {
-    next = next.replace(/^\s*export\s+default\s+function\s+([A-Za-z_$][\w$]*)?\s*\(/m, (_match, name) => {
-      const localName = name || '__default'
-      exports.push(exportAssignment('default', localName))
-      return `function ${localName}(`
-    })
-    next = next.replace(/^\s*export\s+default\s+/m, () => {
-      exports.push(exportAssignment('default', '__default'))
-      return 'const __default = '
-    })
-  }
-  return `${next}\n${exports.join('\n')}`
-}
-
 function sourceCommentPath(path) {
   return path.replace(/\*\//g, '* /')
 }
 
+function preserveLineBreaksSideEffectImport(source, clause) {
+  const original = source.slice(clause.start, clause.end)
+  const specLiteral = source.slice(clause.specStart, clause.specEnd)
+  const replacement = `import ${specLiteral}`
+  const lineBreaks = (original.match(/\r\n|\r|\n/g) || []).join('')
+  return `${replacement}${lineBreaks}`
+}
+
+function rewriteEmptySideEffectClauses(source, moduleClauses) {
+  const emptyClauses = moduleClauses.filter(
+    (clause) => clause.emptyNamed && clause.specStart !== undefined && clause.specEnd !== undefined,
+  )
+  if (emptyClauses.length === 0) return source
+  let out = ''
+  let cursor = 0
+  for (const clause of emptyClauses) {
+    out += source.slice(cursor, clause.start)
+    out += preserveLineBreaksSideEffectImport(source, clause)
+    cursor = clause.end
+  }
+  return out + source.slice(cursor)
+}
+
+function compileSingleHostedModule(source, modulePath, moduleClauses) {
+  const allowJsx = isJsxHostedPath(modulePath)
+  const preparedSource = rewriteEmptySideEffectClauses(source, moduleClauses)
+  const transforms = allowJsx ? ['typescript', 'jsx', 'imports'] : ['typescript', 'imports']
+  return sucraseTransform(preparedSource, {
+    transforms,
+    jsxPragma: 'h',
+    jsxFragmentPragma: 'Fragment',
+    production: true,
+    filePath: modulePath,
+  }).code
+}
+
 /**
- * Bundle a hosted TSX entry and its relative dependencies into one self-contained
- * module body (pre-compile). Used by the browser runtime before sucrase + iframe
- * injection.
+ * Compile and link a hosted TSX entry and its relative dependencies into a
+ * self-contained JavaScript bundle defining `__Panel` (the entry's default
+ * exported component, falling back to a local `Panel` function if no default
+ * export was emitted).
  */
-export function bundleHostedTsxSource(source, dependencies = [], entryPath = 'entry.tsx') {
+export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'entry.tsx') {
+  const normalizedEntryPath = normalizeHostedPath(entryPath || 'entry.tsx')
   const dependenciesByPath = new Map()
   for (const dependency of dependencies) {
     if (!dependency || typeof dependency.source !== 'string') continue
@@ -676,286 +1109,157 @@ export function bundleHostedTsxSource(source, dependencies = [], entryPath = 'en
     if (dependenciesByPath.has(normalizedPath)) {
       throw new Error(`Duplicate hosted TSX dependency path: ${normalizedPath}`)
     }
-    dependenciesByPath.set(normalizedPath, dependency)
+    dependenciesByPath.set(normalizedPath, dependency.source)
   }
-  const chunks = orderedHostedDependencyEntries(dependenciesByPath)
-    .map(([path, dependency]) => {
-      const moduleSource = transformModuleExports(
-        transformHostedImports(dependency.source, path, dependenciesByPath),
-      )
-      return `
-/* hosted dependency: ${sourceCommentPath(path)} */
-__modules[${JSON.stringify(path)}] = (() => {
-  const __exports = {};
-${moduleSource}
-  return __exports;
-})();`
-    })
-  const normalizedEntryPath = normalizeHostedPath(entryPath)
-  // Transform the entry's NAMED exports too (e.g. `export const title = ...`),
-  // which would otherwise survive into the classic <script> as a syntax error;
-  // keep `export default` for the runtime compile step to turn into __Panel.
-  const entrySource = transformModuleExports(
-    transformHostedImports(source, normalizedEntryPath, dependenciesByPath),
-    { handleDefault: false },
-  )
-  return `const __modules = Object.create(null);\n${chunks.join('\n')}\nconst __exports = {};\n${entrySource}`
+
+  const allModulesByPath = new Map(dependenciesByPath)
+  if (!allModulesByPath.has(normalizedEntryPath)) {
+    allModulesByPath.set(normalizedEntryPath, String(source ?? ''))
+  }
+
+  const scannedByPath = new Map()
+  const resolutionTable = Object.create(null)
+  resolutionTable.__root__ = Object.create(null)
+  resolutionTable.__root__[normalizedEntryPath] = normalizedEntryPath
+
+  const orderedPaths = []
+  const visited = new Set()
+  const visiting = []
+
+  function inspectAndVisit(modulePath) {
+    if (visited.has(modulePath)) return
+    const cycleStart = visiting.indexOf(modulePath)
+    if (cycleStart >= 0) {
+      const cycle = [...visiting.slice(cycleStart), modulePath].join(' -> ')
+      throw new Error(`Circular hosted TSX dependency: ${cycle}`)
+    }
+    const modSource = modulePath === normalizedEntryPath ? String(source ?? '') : allModulesByPath.get(modulePath)
+    if (typeof modSource !== 'string') return
+
+    const allowJsx = isJsxHostedPath(modulePath)
+    assertHostedExportContract(modSource, { allowJsx })
+    const scanned = scanHostedModule(modSource, { allowJsx, rejectDynamicImport: true })
+    assertClausesImportContract(scanned.moduleClauses)
+    scannedByPath.set(modulePath, { source: modSource, clauses: scanned.moduleClauses })
+
+    const moduleResolutions = Object.create(null)
+    resolutionTable[modulePath] = moduleResolutions
+
+    visiting.push(modulePath)
+    for (const clause of scanned.moduleClauses) {
+      if (clause.typeOnly || !clause.specifier) continue
+      if (clause.specifier.startsWith('./') || clause.specifier.startsWith('../')) {
+        const resolved = resolveHostedImport(modulePath, clause.specifier, allModulesByPath)
+        moduleResolutions[clause.specifier] = resolved
+        inspectAndVisit(resolved)
+      }
+    }
+    visiting.pop()
+    visited.add(modulePath)
+    orderedPaths.push(modulePath)
+  }
+
+  inspectAndVisit(normalizedEntryPath)
+
+  const factoryEntries = orderedPaths.map((modulePath) => {
+    const entry = scannedByPath.get(modulePath)
+    const compiled = compileSingleHostedModule(entry.source, modulePath, entry.clauses)
+    const isEntry = modulePath === normalizedEntryPath
+    const fallbackTail = isEntry
+      ? '\n  if (exports.default === undefined && typeof Panel === "function") { exports.default = Panel; }'
+      : ''
+    return `/* hosted module: ${sourceCommentPath(modulePath)} */
+__factories[${JSON.stringify(modulePath)}] = function(exports, require, module) {
+${compiled}${fallbackTail}
+};`
+  })
+
+  return `const __factories = Object.create(null);
+const __cache = Object.create(null);
+const __resolutionMap = ${JSON.stringify(resolutionTable)};
+function __requireFrom(fromPath) {
+  return function __require(specifier) {
+    if (specifier === "@neko/plugin-ui" || specifier === "neko:ui") {
+      return window.NekoUiKit;
+    }
+    const byFrom = __resolutionMap[fromPath];
+    const resolved = byFrom && byFrom[specifier];
+    if (!resolved || !__factories[resolved]) {
+      throw new Error("Missing hosted TSX dependency: " + specifier + " (from " + fromPath + ")");
+    }
+    let record = __cache[resolved];
+    if (!record) {
+      record = { exports: {} };
+      __cache[resolved] = record;
+      __factories[resolved](record.exports, __requireFrom(resolved), record);
+    }
+    return record.exports;
+  };
 }
-
-// ---------------------------------------------------------------------------
-// Check-gate helpers (used by scripts/check-hosted-tsx.mjs). The runtime never
-// calls these; they encode the same understanding of imports/exports the linker
-// above relies on, so the gate and the linker stay in lockstep.
-// ---------------------------------------------------------------------------
-
-/**
- * Walk a hosted module and collect its relative import specifiers, split into
- * runtime (bundled) and type-only (erased, resolved against .d.ts for the
- * checker's type program). Only static top-level imports are collected; dynamic
- * `import()` is rejected by the checker's AST pass, which — unlike a text scanner
- * — correctly ignores `import(` inside JSX text and template expressions.
- */
-export function findHostedRelativeImportSpecifiers(source) {
-  const runtime = []
-  const typeOnly = []
-  let depth = 0
-  for (let index = 0; index < source.length;) {
-    const char = source[index]
-    if (char === '/' && index + 1 < source.length) {
-      const nextChar = source[index + 1]
-      if (nextChar === '/') {
-        index = skipLineComment(source, index)
-        continue
-      }
-      if (nextChar === '*') {
-        index = skipBlockComment(source, index)
-        continue
-      }
-      if (canStartHostedRegexLiteral(source, index)) {
-        index = skipHostedRegexLiteral(source, index)
-        continue
-      }
-    }
-    if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
-      continue
-    }
-    if (char === '`') {
-      index = skipTemplate(source, index)
-      continue
-    }
-    if (depth === 0 && isHostedStatementStart(source, index) && matchesKeyword(source, index, 'import')) {
-      const statement = readHostedImportStatement(source, index)
-      if (statement) {
-        if (statement.specifier.startsWith('./') || statement.specifier.startsWith('../')) {
-          if (isHostedTypeOnlyImport(statement.rawBindings)) {
-            typeOnly.push(statement.specifier)
-          } else {
-            runtime.push(statement.specifier)
-          }
-        }
-        index = statement.end
-        continue
-      }
-    }
-    if (char === '(' || char === '[' || char === '{') {
-      depth += 1
-      index += 1
-      continue
-    }
-    if (char === ')' || char === ']' || char === '}') {
-      depth = Math.max(0, depth - 1)
-      index += 1
-      continue
-    }
-    index += 1
-  }
-  return { runtime, typeOnly }
-}
-
-function hostedDeclarationHasTopLevelComma(source, index) {
-  let depth = 0
-  while (index < source.length) {
-    const char = source[index]
-    if (char === '/' && source[index + 1] === '/') {
-      index = skipLineComment(source, index)
-      continue
-    }
-    if (char === '/' && source[index + 1] === '*') {
-      index = skipBlockComment(source, index)
-      continue
-    }
-    if (char === '/' && canStartHostedRegexLiteral(source, index)) {
-      index = skipHostedRegexLiteral(source, index)
-      continue
-    }
-    if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
-      continue
-    }
-    if (char === '`') {
-      index = skipTemplate(source, index)
-      continue
-    }
-    if (char === '(' || char === '[' || char === '{') {
-      depth += 1
-      index += 1
-      continue
-    }
-    if (char === ')' || char === ']' || char === '}') {
-      if (depth === 0) return false
-      depth -= 1
-      index += 1
-      continue
-    }
-    if (depth === 0 && char === ',') return true
-    // A depth-0 `;` or end-of-line ends the declaration. Treating the newline as
-    // a boundary can miss comma-first multi-declarators (`a = 1\n, b = 2`), but
-    // never false-positives a valid single declaration.
-    if (depth === 0 && (char === ';' || char === '\n' || char === '\r')) return false
-    index += 1
-  }
-  return false
-}
-
-function classifyHostedExportRejection(source, start) {
-  let cursor = skipTrivia(source, start + 'export'.length)
-  if (matchesKeyword(source, cursor, 'default')) return null
-  if (matchesKeyword(source, cursor, 'interface')) return null
-  if (matchesKeyword(source, cursor, 'type')) {
-    const afterType = skipTrivia(source, cursor + 'type'.length)
-    if (source[afterType] === '*') {
-      return 're-export (`export … from`) is not supported; import the binding and re-declare it (use `import type` for types), or inline the helper'
-    }
-    if (source[afterType] === '{') {
-      // `export type { … }` (no `from`) is erased; `export type { … } from …` is a re-export.
-      const closing = findKeywordBeforeStatementEnd(source, afterType, 'from')
-      if (closing >= 0) {
-        return 're-export (`export … from`) is not supported; import the binding and re-declare it (use `import type` for types), or inline the helper'
-      }
-      return null
-    }
-    return null
-  }
-  if (source[cursor] === '*') {
-    return 're-export (`export … from`) is not supported; import the binding and re-declare it (use `import type` for types), or inline the helper'
-  }
-  if (source[cursor] === '{') {
-    const fromIndex = findKeywordBeforeStatementEnd(source, cursor, 'from')
-    if (fromIndex >= 0) {
-      return 're-export (`export … from`) is not supported; import the binding and re-declare it (use `import type` for types), or inline the helper'
-    }
-    return '`export { … }` lists are not supported; put `export` on the declaration (`export const NAME = …`)'
-  }
-  if (matchesKeyword(source, cursor, 'enum')) {
-    return 'exported enums are not supported; export a plain `const` object instead'
-  }
-  if (matchesKeyword(source, cursor, 'abstract')) {
-    return 'exported abstract classes are not supported'
-  }
-  if (matchesKeyword(source, cursor, 'namespace') || matchesKeyword(source, cursor, 'module')) {
-    return 'exported namespaces are not supported; export plain values instead'
-  }
-  let kwCursor = cursor
-  if (matchesKeyword(source, kwCursor, 'async')) {
-    kwCursor = skipTrivia(source, kwCursor + 'async'.length)
-  }
-  if (matchesKeyword(source, kwCursor, 'function')) {
-    const afterFunction = skipTrivia(source, kwCursor + 'function'.length)
-    if (source[afterFunction] === '*') return 'exported generator functions are not supported'
-    return null
-  }
-  if (matchesKeyword(source, cursor, 'class')) return null
-  for (const keyword of ['const', 'let', 'var']) {
-    if (!matchesKeyword(source, cursor, keyword)) continue
-    const afterKeyword = skipTrivia(source, cursor + keyword.length)
-    if (keyword === 'const' && matchesKeyword(source, afterKeyword, 'enum')) {
-      return 'exported enums are not supported; export a plain `const` object instead'
-    }
-    if (keyword !== 'const') {
-      // The bundler snapshots each export once, so a later mutation of an
-      // `export let`/`export var` would never reach importers (ES modules use
-      // live bindings; this linker can't). Require `const`.
-      return 'mutable exports (`export let`/`export var`) are not supported; export a `const`'
-    }
-    if (source[afterKeyword] === '{' || source[afterKeyword] === '[') {
-      return 'destructured exports are not supported; export a single named binding'
-    }
-    if (hostedDeclarationHasTopLevelComma(source, afterKeyword)) {
-      return 'multiple declarators in one `export const` are not supported; split them into separate statements'
-    }
-    return null
-  }
-  return null
+${factoryEntries.join('\n')}
+const __entryExports = __requireFrom("__root__")(${JSON.stringify(normalizedEntryPath)});
+const __Panel = __entryExports && typeof __entryExports.default === "function" ? __entryExports.default : null;`
 }
 
 /**
- * Throw if a hosted module uses an export form the linker cannot handle. Run by
- * the check gate on the entry and every runtime dependency so a plugin can't pass
- * the check and then mis-bundle at runtime.
+ * Compatibility alias returning a pre-compiled self-contained JS bundle.
  */
-export function assertHostedExportContract(source) {
-  let depth = 0
-  for (let index = 0; index < source.length;) {
-    const char = source[index]
-    if (char === '/' && index + 1 < source.length) {
-      const nextChar = source[index + 1]
-      if (nextChar === '/') {
-        index = skipLineComment(source, index)
-        continue
-      }
-      if (nextChar === '*') {
-        index = skipBlockComment(source, index)
-        continue
-      }
-      if (canStartHostedRegexLiteral(source, index)) {
-        index = skipHostedRegexLiteral(source, index)
-        continue
-      }
-    }
-    if (char === '"' || char === "'") {
-      index = skipQuoted(source, index)
-      continue
-    }
-    if (char === '`') {
-      index = skipTemplate(source, index)
-      continue
-    }
-    if (depth === 0 && isHostedStatementStart(source, index) && matchesKeyword(source, index, 'export')) {
-      const reason = classifyHostedExportRejection(source, index)
-      if (reason) throw new Error(`Unsupported hosted TSX export: ${reason}`)
-      index += 'export'.length
-      continue
-    }
-    if (char === '(' || char === '[' || char === '{') {
-      depth += 1
-      index += 1
-      continue
-    }
-    if (char === ')' || char === ']' || char === '}') {
-      depth = Math.max(0, depth - 1)
-      index += 1
-      continue
-    }
-    index += 1
-  }
+export function bundleHostedTsxSource(source, dependencies = [], entryPath = 'entry.tsx') {
+  return compileHostedTsxBundle(source, dependencies, entryPath)
 }
 
-/**
- * Throw if a hosted module imports a bare/external module. Only relative helpers
- * and the UI kit ('@neko/plugin-ui' / 'neko:ui') resolve inside the surface
- * iframe; an installed-package import (e.g. `import { debounce } from 'lodash-es'`)
- * would be copied verbatim into the classic <script> and fail at load. Type-only
- * imports are erased by the TS transform, so they're allowed.
- */
-export function assertHostedImportContract(source) {
-  for (const statement of hostedImportStatements(source)) {
-    const specifier = statement.specifier
+function assertClausesImportContract(moduleClauses) {
+  for (const clause of moduleClauses) {
+    const specifier = clause.specifier
+    if (!specifier || clause.typeOnly) continue
     if (specifier.startsWith('./') || specifier.startsWith('../')) continue
     if (specifier === '@neko/plugin-ui' || specifier === 'neko:ui') continue
-    if (isHostedTypeOnlyImport(statement.rawBindings)) continue
     throw new Error(
       `Unsupported hosted TSX import: bare module '${specifier}' cannot resolve inside the surface iframe; import only relative helpers and '@neko/plugin-ui'`,
     )
   }
+}
+
+/**
+ * Collect a hosted module's relative import/re-export specifiers, split into
+ * runtime (bundled) and type-only (erased) sets. Throws on dynamic `import()`.
+ */
+export function findHostedRelativeImportSpecifiers(source, { allowJsx = true } = {}) {
+  const runtime = []
+  const typeOnly = []
+  const { moduleClauses } = scanHostedModule(source, { allowJsx, rejectDynamicImport: true })
+  for (const clause of moduleClauses) {
+    const specifier = clause.specifier
+    if (!specifier) continue
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue
+    if (clause.typeOnly) {
+      typeOnly.push(specifier)
+    } else {
+      runtime.push(specifier)
+    }
+  }
+  return { runtime, typeOnly }
+}
+
+/**
+ * Throw if a hosted module uses an export form that Sucrase's CJS module
+ * transform erases or miscompiles under strict mode.
+ */
+export function assertHostedExportContract(source, { allowJsx = true } = {}) {
+  const { topLevelExports } = scanHostedModule(source, { allowJsx, rejectDynamicImport: false })
+  for (const start of topLevelExports) {
+    const reason = classifyHostedExportRejection(source, start, { allowJsx })
+    if (reason) {
+      throw new Error(`Unsupported hosted TSX export: ${reason}`)
+    }
+  }
+}
+
+/**
+ * Throw if a hosted module uses dynamic `import()` or imports/re-exports a bare
+ * external runtime module other than `@neko/plugin-ui` / `neko:ui`.
+ */
+export function assertHostedImportContract(source, { allowJsx = true } = {}) {
+  const { moduleClauses } = scanHostedModule(source, { allowJsx, rejectDynamicImport: true })
+  assertClausesImportContract(moduleClauses)
 }
