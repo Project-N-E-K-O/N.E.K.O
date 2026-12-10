@@ -47,7 +47,7 @@ def test_bad_locations_preserve_rejection_and_cannot_enable_local_repair(issues)
     assert review.body_issues == ()
     assert workflow._safe_degrade_conflicting_scene_update(
         {'performance': '明天见。', 'scene_narration': '你重新回到店里。'},
-        review, workflow.project_player_action_result('（推门离开）明天见。'),
+        review, workflow.project_player_action_result('（推门离开）明天见。', departure_state='left_scene'),
     ) is None
 
 

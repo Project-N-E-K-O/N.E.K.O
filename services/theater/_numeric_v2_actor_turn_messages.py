@@ -325,7 +325,7 @@ def _turn_messages(
             "仅按 transition.pending_invitation 的原文、已提交历史与获准转场合同承接，"
             "不新增玩家动作、分工或重要操作的授权，不替玩家执行目标幕尚待决定的事项。"
         )
-    if not route_changed and not reinvitation and blocked_player_handoffs:
+    if not reinvitation and blocked_player_handoffs:
         item_labels = [
             "/".join(str(name) for name in names if str(name).strip())
             for names in blocked_player_handoffs.values()

@@ -247,12 +247,14 @@ async def test_legacy_committed_projection_survives_restore_and_fork(tmp_path, m
             outcome, {"performance": "（点头）我继续听着。", "suggested_inputs": []},
         )
     path = runtime.store._path(current.session.session_id)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    # Simulate a genuine pre-v2 save written before player_handoff_guard_version=2 existed.
+    payload["ledger_events"][-1].pop("player_handoff_guard_version", None)
     if not include_projection:
-        payload = json.loads(path.read_text(encoding="utf-8"))
         payload["ledger_events"][-1].pop("player_action_projection")
         payload["session"]["performance_history"][-1].pop("player_action_projection")
-        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        committed = await runtime.restore_session(current.session.session_id)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    committed = await runtime.restore_session(current.session.session_id)
     assert project_player_action_result(message)["player_left_current_scene"] is False
     before = path.read_bytes()
     assert await runtime.restore_session(current.session.session_id) == committed

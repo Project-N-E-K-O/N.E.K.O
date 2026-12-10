@@ -962,7 +962,7 @@ async def _generate_actor_turn_with_output_retry(
                 and str(ledger_event.get("from_node_id") or "")
                 != str(ledger_event.get("to_node_id") or "")
             )
-            if blocked_player_handoffs and not route_changed:
+            if blocked_player_handoffs:
                 retry_kwargs["blocked_player_handoffs"] = blocked_player_handoffs
             if attempt:
                 # Retry carries rewrite requirements corresponding to current rejection.

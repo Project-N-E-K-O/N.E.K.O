@@ -1078,3 +1078,183 @@ async def test_blocked_handoff_rules_preserve_authorized_local_placement_without
     assert "交出、放下该物品" not in captured_rule["text"]
     assert "递给、交给、推给或交出给对方" in captured_rule["text"]
     assert "留在自己掌控范围内" in captured_rule["text"]
+
+
+# ---------------------------------------------------------------------------
+# 11. Cross-scene transition blocked handoffs & v2 departure replay integrity
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_transition_turn_protects_unhanded_optional_item_and_pauses_on_repeated_violation(tmp_path, monkeypatch):
+    from services.theater.numeric_v2_actor import _turn_messages
+
+    story = _non_ending_story()
+    other_key = "scene:start:other_done"
+    story["fact_contract"]["facts"][HANDOFF_KEY] = {
+        "value_type": "bool",
+        "visibility": "public",
+        "evidence_source": "performance",
+        "description": "保管员已接稳剑匣。",
+        "player_handoff_item": ["剑匣"],
+    }
+    story["fact_contract"]["facts"][other_key] = {
+        "value_type": "bool",
+        "visibility": "public",
+        "evidence_source": "player_input",
+        "description": "玩家选择绕过交接直接走侧门。",
+    }
+    story["nodes"][0]["completion_contract"] = {"all": [{"key": other_key, "equals": True}]}
+    gate = story["nodes"][0]["route_gates"][1]
+    gate["conditions"] = {
+        "any": [
+            {"type": "fact_equals", "key": HANDOFF_KEY, "value": True},
+            {"type": "fact_equals", "key": other_key, "value": True},
+        ]
+    }
+    engine = NumericV2Engine.from_mapping(story)
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="transition-optional-handoff",
+        catgirl_binding=_binding(),
+        opening_performance=_opening(),
+    )
+    # Mark other_key=True so route opens while HANDOFF_KEY stays pending/blocked.
+    prep = runtime.prepare_turn(
+        current,
+        TurnRequestV2("open-other", 0, "我们走侧门。"),
+        (),
+        fact_operations=({"op": "set", "key": other_key, "value": True, "visibility": "public"},),
+    )
+    current = await runtime.commit_turn(prep, {"performance": "（望向侧门）要不要走侧门？", "suggested_inputs": []})
+    assert engine.blocked_player_handoffs(current.session) == {HANDOFF_KEY: ["剑匣"]}
+
+    seen_actor_blocked: list = []
+    seen_contract_blocked: list = []
+
+    async def fake_eval(self, **kwargs):
+        return ev.NumericV2EvaluationResult(
+            (),
+            True,
+            transition_intent="initiate",
+            public_destination_quote="要不要走侧门",
+            confirmed_player_handoffs=(),
+        )
+
+    async def fake_generate(self, **kwargs):
+        seen_actor_blocked.append(kwargs.get("blocked_player_handoffs"))
+        # Confirm _turn_messages also injects the blocked-handoff prohibition on transition turns.
+        msgs = _turn_messages(
+            engine,
+            kwargs["session"],
+            kwargs["outcome"],
+            kwargs["player_input"],
+            "温和。",
+            "小岚",
+            "你",
+            blocked_player_handoffs=kwargs.get("blocked_player_handoffs"),
+        )
+        assert "剑匣" in msgs[0].content and "递给、交给、推给或交出给对方" in msgs[0].content
+        draft_idx = len(seen_actor_blocked)
+        return engine.finalize_transition_performance(
+            kwargs["outcome"],
+            {
+                "source_scene_narration": (
+                    "保管员接过剑匣。" if draft_idx == 1 else "保管员收下了剑匣。"
+                ),
+                "source_performance": "（点头）走吧。",
+                "bridge_scene_narration": "两人穿过侧门。",
+                "target_scene_narration": "外面的风吹来。",
+                "target_performance": "（停下脚步）到了。",
+                "suggested_inputs": [],
+            },
+            target_opening="外面的风吹来。",
+            bridge_required=True,
+        )
+
+    async def fake_contract(self, **kwargs):
+        seen_contract_blocked.append((kwargs.get("target_node") is not None, kwargs.get("blocked_player_handoffs")))
+        if kwargs.get("diagnostics") is not None:
+            kwargs["diagnostics"]["player_handoff_unverified"] = True
+        return ("玩家尚未亲自递交受保护物品（剑匣）",)
+
+    monkeypatch.setattr(options, "MODEL_REVIEWS_ENABLED", False)
+    monkeypatch.setattr(wf, "aload_theater_module_options", options.aload_theater_module_options)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "evaluate", fake_eval)
+    monkeypatch.setattr(wf.NumericV2MetricEvaluator, "verify_contract_boundaries", fake_contract)
+    monkeypatch.setattr(wf.NumericV2Actor, "generate_turn", fake_generate)
+    monkeypatch.setattr(wf.NumericV2Actor, "_character_profile", lambda self: "温和。")
+
+    result = await wf.execute_numeric_v2_turn(
+        config_manager=object(),
+        runtime=runtime,
+        current=current,
+        turn=TurnRequestV2("go-side-door", current.session.revision, "好，我们走侧门吧。"),
+        ensure_current_binding=lambda _: _binding(),
+    )
+    assert seen_actor_blocked == [{HANDOFF_KEY: ["剑匣"]}, {HANDOFF_KEY: ["剑匣"]}]
+    assert seen_contract_blocked == [
+        (True, {HANDOFF_KEY: ["剑匣"]}),
+        (True, {HANDOFF_KEY: ["剑匣"]}),
+    ]
+    assert result.diagnostics["safe_delivery_fallback"] is True
+    assert result.diagnostics["fallback_reason"] == "numeric_v2_actor_player_handoff_unverified"
+    assert result.diagnostics["handoff_pending_feedback"] is True
+    # Must NOT have committed the fabricated transition prose or moved out of start.
+    assert result.stored.session.current_node_id == "start"
+    assert HANDOFF_KEY not in result.stored.session.story_state["facts"]
+
+
+@pytest.mark.asyncio
+async def test_v2_cold_replay_and_fork_reject_ungrounded_departure_quote_and_mismatched_projection(tmp_path):
+    engine = NumericV2Engine.from_mapping(_non_ending_story())
+    runtime = NumericV2Runtime(engine, tmp_path)
+    current = await runtime.start_session(
+        session_id="v2-departure-integrity",
+        catgirl_binding=_binding(),
+        opening_performance=_opening(),
+    )
+    message = "（我推门离开了房间）明天见。"
+    prepared = runtime.prepare_turn(
+        current,
+        TurnRequestV2("dep-1", 0, message),
+        (),
+        departure_state="left_scene",
+        departure_quote="我推门离开了房间",
+    )
+    committed = await runtime.commit_turn(prepared, {"performance": "（愣住）先别走。", "suggested_inputs": []})
+    path = runtime.store._path("v2-departure-integrity")
+    baseline = json.loads(path.read_text(encoding="utf-8"))
+
+    # 1. Tamper player_departure_quote to text not in input_text -> cold replay rejects.
+    bad_quote = deepcopy(baseline)
+    bad_quote["ledger_events"][-1]["player_departure_quote"] = "完全不存在的离场引文"
+    path.write_text(json.dumps(bad_quote, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_invalid"):
+        await runtime.restore_session("v2-departure-integrity")
+
+    # 2. Tamper player_departure_state from left_scene -> approaching_exit while leaving
+    # leave_current_scene in player_action_projection -> cold replay AND fork reject mismatch!
+    contradictory = deepcopy(baseline)
+    contradictory["ledger_events"][-1]["player_departure_state"] = "approaching_exit"
+    path.write_text(json.dumps(contradictory, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.restore_session("v2-departure-integrity")
+    with pytest.raises(NumericV2StoreError, match="numeric_ledger_replay_mismatch"):
+        await runtime.fork_session_for_test(
+            "v2-departure-integrity",
+            session_id="v2-departure-fork-bad",
+            through_revision=committed.session.revision,
+        )
+
+    # 3. Restore clean baseline -> restore and fork both succeed cleanly.
+    path.write_text(json.dumps(baseline, ensure_ascii=False), encoding="utf-8")
+    restored = await runtime.restore_session("v2-departure-integrity")
+    assert restored.ledger_events[-1]["player_departure_state"] == "left_scene"
+    forked = await runtime.fork_session_for_test(
+        "v2-departure-integrity",
+        session_id="v2-departure-fork-ok",
+        through_revision=committed.session.revision,
+    )
+    assert forked.ledger_events[-1]["player_departure_state"] == "left_scene"
+    assert forked.ledger_events[-1]["player_action_projection"]["player_left_current_scene"] is True

@@ -65,11 +65,20 @@ def test_prompt_copy_removes_only_current_runtime_fact_results(intent):
         fact_operations=(*_operations(), {"key": OTHER, "value": False}),
         departure_state="approaching_exit",
     )
+    # Include a non-empty legacy future_return_or_follow_up entry to verify both prompt
+    # filtering and persistence normalization retain legacy future references losslessly.
+    source["future_references"] = [{
+        "kind": "future_return_or_follow_up",
+        "status": "future",
+        "source": "player_input",
+        "evidence_quote": "明天见。",
+    }]
     original = deepcopy(source)
     result = projection.player_action_projection_for_prompt(source)
     assert _no_runtime_result(result)
     assert result["source_revision"] == 4
     assert result["has_confirmed_player_action"] is True
+    assert len(result["future_references"]) == 1
     assert result["future_references"] == original["future_references"]
     assert result["confirmed_actions"] == [row for row in original["confirmed_actions"]
         if row["source"] in {"player_input", "runtime_transition"}]

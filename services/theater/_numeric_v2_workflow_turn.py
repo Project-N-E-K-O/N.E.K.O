@@ -2067,7 +2067,7 @@ async def _execute_numeric_v2_turn_impl(
                        if changed and reviewed_transition_player_absence else {}),
                     **({"player_fact_evidence": player_fact_evidence} if player_fact_evidence else {}),
                     **({"proposed_offer": proposed} if proposed is not None else {}),
-                    **({"blocked_player_handoffs": blocked_handoffs} if not changed and blocked_handoffs else {})))
+                    **({"blocked_player_handoffs": blocked_handoffs} if blocked_handoffs else {})))
                 if check_diagnostics.get("player_handoff_unverified") is True:
                     contract_handoff_violations.add(key)
                 if offer_key is not None:
@@ -3308,17 +3308,30 @@ async def _execute_numeric_v2_turn_impl(
                 terminal_problems = await review_terminal_question_markers(performance)
             if structural_problems or terminal_problems or problems:
                 if diagnostics["semantic_rewrite_attempts"] or recovery_author_original_conflict:
+                    if contract_key(performance) in contract_handoff_violations:
+                        raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
                     raise _wf.NumericV2ActorOutputError("numeric_v2_contract_violation")
                 diagnostics["semantic_rewrite_attempts"] += 1
                 findings = contract_findings.get(contract_key(performance), [])
+                handoff_prefix = (
+                    _wf._output_retry_hint(
+                        last_error_code="numeric_v2_actor_player_handoff_unverified",
+                        retry_number=1,
+                        route_changed=True,
+                    ) + "\n"
+                    if contract_key(performance) in contract_handoff_violations
+                    else ""
+                )
                 performance = await generate_transition_or_recover(transition_source=reviewed_transition_source,
                     draft_repair_context={"draft": _wf._transition_repair_draft(performance,
                         draft_provenance=actor_draft_provenance.get(performance_fingerprint(performance))), "issues": findings}
                         if findings else None,
-                    retry_hint="只修正桥段和目标开场的阶段、主体与作者边界，已审来源段保持原文。")
+                    retry_hint=handoff_prefix + "只修正桥段和目标开场的阶段、主体与作者边界，已审来源段保持原文。")
                 await verify_later_transition_draft(performance, stage="source_delivery_tail_rewrite")
                 performance, problems = await checked_delivery(performance)
                 if problems:
+                    if contract_key(performance) in contract_handoff_violations:
+                        raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
                     recovered = recover_authored_transition("source_tail_rewrite_exhausted")
                     if recovered is None:
                         raise _wf.NumericV2ActorOutputError("numeric_v2_contract_violation")

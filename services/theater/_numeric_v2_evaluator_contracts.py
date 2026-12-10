@@ -156,7 +156,7 @@ async def _verify_contract_boundaries(
                 "不得把内部节点、路由或触发条件作为剧中人物要告知玩家的内容。")
     if fixed_originals_present:
         required = (*required, _ev._FIXED_ORIGINAL_CAUSE_RULE)
-    has_blocked_handoffs = bool(session is not None and target_node is None and blocked_player_handoffs)
+    has_blocked_handoffs = bool(session is not None and blocked_player_handoffs)
     if (not required and departure_blocker is None and not departure_attempt_observed
             and not (single_pass and session is not None) and not has_blocked_handoffs):
         return ()
