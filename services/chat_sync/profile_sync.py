@@ -545,14 +545,18 @@ class DesktopProfileAdapter:
         """Keep the chosen storage root; no runtime data is loaded at construction."""
         self.config = config_manager
 
-    async def read(self, uid):
+    async def _card(self, uid):
         """Resolve by immutable UID, never a copied name or card-local identifier."""
         characters = await self.config.aload_characters()
         for name, raw in characters.get("猫娘", {}).items():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
-                # Offline consent and dirty tracking use the same representation across reconnects.
-                return export_profile(name, raw)
+                return name, raw
         raise ValueError("chat_sync_character_not_found")
+
+    async def read(self, uid):
+        """Offline consent and dirty tracking use the same representation across reconnects."""
+        name, card = await self._card(uid)
+        return export_profile(name, card)
 
     def busy(self, name):
         """An active/starting conversation keeps its current prompt until it is idle."""
@@ -573,24 +577,31 @@ class DesktopProfileAdapter:
         current = (_host.get_session_manager() or {}).get(name)
         return current is None or current is not previous_manager
 
-    async def apply(self, uid, status, commit, *, confirm_rename=False, before_apply=None):
+    async def apply(self, uid, status, commit, *, confirm_rename=False, before_apply=None, before_runtime_apply=None):
         """Preserve identity/avatar/preferences and bypass greeting/recent-clear paths."""
+        from services.chat_sync import builtin_yui
         from utils.character_memory import character_config_mutation_lock
         from utils.config_manager import delete_reserved, get_reserved, set_reserved
 
         async with character_config_mutation_lock:
             if before_apply is not None:
                 await before_apply()
-            current = await self.read(uid)
+            name, card = await self._card(uid)
+            current = export_profile(name, card)
             target = status["head"]
-            typed = target["schemaVersion"] == 2 or current["schemaVersion"] == 2 or (status.get("local") or {}).get("schemaVersion") == 2
+            # A native card can deliberately re-export the exact classic head it accepted.
+            needs_refresh_receipt = (target["schemaVersion"] == 2 or current["schemaVersion"] == 2
+                                     or (status.get("local") or {}).get("schemaVersion") == 2
+                                     or (bool(get_reserved(card, "synced_yui_template")) and builtin_yui.native_identity(name, card)))
             current_hash = _digest(encode_character_profile(current))
             resume_refresh = status.get("apply_pending") and current_hash == status.get("head_hash")
             if current_hash != status["local_hash"] and not resume_refresh:
                 raise ValueError("character_profile_changed")
-            manager = (_host.get_session_manager() or {}).get(current["name"]) if typed or resume_refresh else None
+            manager = (_host.get_session_manager() or {}).get(current["name"]) if needs_refresh_receipt or resume_refresh else None
             if (self.busy(current["name"]) or getattr(manager, "is_starting", False) or getattr(manager, "is_active", False)):
                 return False
+            if needs_refresh_receipt and before_runtime_apply is not None:
+                await before_runtime_apply()
             if resume_refresh:
                 # A retry needs only the runtime refresh. The approved card and its identity are already on disk.
                 token = _host.pending_persona_pull_token(target["name"])
@@ -629,7 +640,6 @@ class DesktopProfileAdapter:
                 raise ValueError("chat_sync_character_not_found")
             previous_raw = raw
             raw = copy.deepcopy(raw)
-            from services.chat_sync import builtin_yui
             previous_prompt = get_reserved(raw, "system_prompt", default="", legacy_keys=("system_prompt",))
             from config.prompts.prompts_chara import detect_default_prompt_info
             builtin = (builtin_yui.native_identity(current["name"], raw) and (not previous_prompt or detect_default_prompt_info(previous_prompt))
@@ -699,18 +709,18 @@ class DesktopProfileAdapter:
             await commit(self.config.save_characters, characters)
             unsynced_token = None
             if cleared_persona_state:
-                unsynced_token = (_host.pending_persona_pull_token(target["name"], create=True) if typed
+                unsynced_token = (_host.pending_persona_pull_token(target["name"], create=True) if needs_refresh_receipt
                                   else _host.mark_persona_runtime_unsynced(target["name"]))
                 manager = (_host.get_session_manager() or {}).get(target["name"])
-            elif typed:
+            elif needs_refresh_receipt:
                 # A newer cloud revision may finish the same previously deferred runtime refresh.
                 unsynced_token = _host.pending_persona_pull_token(target["name"])
         # Existing conversations retain their histories. A typed apply needs a confirmed runtime refresh.
-        if typed or cleared_persona_state:
+        if needs_refresh_receipt or cleared_persona_state:
             confirmed = await self._refresh_runtime(target["name"], manager)
             if confirmed and unsynced_token is not None:
                 _host.clear_persona_runtime_unsynced(target["name"], unsynced_token)
-            return confirmed if typed else True
+            return confirmed if needs_refresh_receipt else True
         await _host.get_init_one_catgirl()(target["name"], is_new=False)
         return True
 
@@ -1015,13 +1025,14 @@ class DesktopProfileSync:
                     await commit(self.store.choose_remote, state["domain"], local_hash, revision, head_hash)
                 state = await asyncio.to_thread(self.store.status, state["domain"])
                 if state["apply_pending"] and not state["dirty"]:
-                    # A typed apply stays pending across a crash until the live session confirms its refresh.
+                    # The adapter records the intent before saving a card that needs a confirmed runtime refresh.
                     async def before_apply():
                         await self.runtime._require_automatic_character(uid)
-                    if state["head"]["schemaVersion"] == 2 or state["local"]["schemaVersion"] == 2:
+                    async def before_runtime_apply():
                         await commit(self.store.await_runtime, state["domain"], state["local_hash"], state["head_revision"])
                     if await self.adapter.apply(uid, state, commit, confirm_rename=confirm_rename,
-                                                before_apply=before_apply if not manual else None):
+                                                before_apply=before_apply if not manual else None,
+                                                before_runtime_apply=before_runtime_apply):
                         await commit(self.store.applied, state["domain"], state["local_hash"], state["head_revision"])
                     elif choose_remote:
                         # A busy conversation or unconfirmed rename keeps the

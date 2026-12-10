@@ -2684,3 +2684,44 @@ def test_classic_postcard_preset_projects_recognized_prompt_in_its_own_language(
         # Already-matched frames and authored additions retain their exact spelling and whitespace.
         for unchanged in ("\n" + get_lanlan_prompt(lang, new), original + "\nKeep my blue umbrella."):
             assert _classic_profile({**frame, "systemPrompt": unchanged})["systemPrompt"] == unchanged
+
+
+@pytest.mark.parametrize("starts_before_save", [True, False])
+async def test_native_postcard_two_classic_heads_wait_for_runtime_receipt(tmp_path, config, monkeypatch, starts_before_save):
+    from config.prompts.prompts_chara import get_lanlan_prompt
+    from services.chat_sync import host
+    from utils.config_manager import get_reserved, set_reserved
+    card = json.loads((Path(__file__).resolve().parents[2] / "config/characters/en.json").read_text(encoding="utf-8"))["猫娘"]["YUI"]
+    set_reserved(card, "character_uid", UID)
+    config.data["猫娘"] = {"YUI": card}
+    runtime, service, _ = await bound(tmp_path, config)
+    manager = SimpleNamespace(is_starting=False, is_active=False)
+    monkeypatch.setattr(host, "get_session_manager", lambda: {"YUI": manager})
+    monkeypatch.setattr(host, "conversation_busy", lambda _: False)
+    try:
+        adapter = runtime.profiles.adapter
+        local = await adapter.read(UID)
+        first = {**PROFILE, "name": "YUI", "nickname": "Rain", "fields": [], "persona": None,
+                 "systemPrompt": get_lanlan_prompt("en", "v1")}
+        async def commit(fn, *args):
+            return fn(*args)
+        config.init.return_value = True
+        assert await adapter.apply(UID, {"local_hash": head(local)["profileHash"], "head": first}, commit)
+        assert await adapter.read(UID) == first
+        service.head = head(first)
+        await runtime.profiles.step(UID, manual=True)
+        service.head = head({**first, "systemPrompt": get_lanlan_prompt("en", "v2")}, 2)
+        manager.is_active = starts_before_save
+        config.init.return_value = False
+        waiting = await runtime.profiles.step(UID, manual=True)
+        assert waiting["apply_pending"] and waiting["base_revision"] == 1
+        assert (await runtime.profiles.local(UID))["apply_pending"]
+        assert len(config.saves) == (1 if starts_before_save else 2)
+        manager.is_active = False
+        config.init.return_value = True
+        applied = await runtime.profiles.step(UID, manual=True)
+        assert applied["base_revision"] == 2 and not applied["apply_pending"] and len(config.saves) == 2
+        assert get_reserved(config.data["猫娘"]["YUI"], "persona_prompt_version") == "v2"
+        assert config.data["猫娘"]["YUI"]["Core Traits"] == card["Core Traits"]
+    finally:
+        await runtime.close()
