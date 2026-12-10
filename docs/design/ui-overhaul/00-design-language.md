@@ -442,7 +442,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 - **动效从触发它的东西那里出发，方向与几何位置一致，收起时回到它来的地方。** 向下展开的下拉菜单与折叠内容用 `nk-dropdown-in`（自触发框下沿轻轻垂落，负 Y 到 0），不用自下而上浮起的 `nk-rise`；仅当下拉因视口空间不足向上弹出（`data-nk-placement="up"`）时用 `nk-rise`。
 - **动效不能改变被修饰的东西量出来的大小。** 进场只动透明度和位置，不用缩放：旧的定位代码会在进场期间量弹层的大小。提示、角标这类加上去的东西不往外探。
 - **会滚动的容器里有东西带位移进场时，给容器加 `.nk-scroll-settle`**：进场这段时间里它按 `overflow: hidden` 算，播完恢复，滚动条不会闪一下。
-- **滚动容器统一用浮动滚动条，滚动条不占版面宽度。** 自带的滚动条占宽度，内容长短一变它就一会儿有一会儿没有，长短不一的页签、页面来回切时整个版面跟着横跳（居中的跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。所以滚动条一律是样式库的浮动滚动条（用法见 4.2）：页面不写自己的 `::-webkit-scrollbar`、`scrollbar-color`、`scrollbar-width`（`none` 除外）、`scrollbar-gutter`，也不靠 `scrollbar-gutter: stable` 留槽；原来靠槽留出的那条边如果是内容需要的留白，改成右内边距。
+- **滚动容器统一用浮动滚动条，滚动条不占版面宽度。** 自带的滚动条占宽度，内容长短一变它就一会儿有一会儿没有，长短不一的页签、页面来回切时整个版面跟着横跳（居中的跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。所以滚动条一律是样式库的浮动滚动条（用法见 4.2）：页面不写自己的 `::-webkit-scrollbar`、`scrollbar-color`、`scrollbar-width`（`none` 除外）、`scrollbar-gutter`，也不靠 `scrollbar-gutter: stable` 留槽；原来靠槽留出的那条边如果是内容需要的留白，改成右内边距。这条管所有滚动容器；`design-lint` 自动查的只是新界面的样式表（脚本里的 `PAGE_CSS` 名单），名单外还没重做的老页面里也还有这类写法，改到那一页时照这条清掉。
 - 上述过渡的 CSS/JS 实现细节与避坑（`playLeave` 可取消句柄、`allow-discrete` 与 `<dialog>` 双程写法、`interpolate-size: allow-keywords` 作用域、`smoothInlineSize` 兜底计时器、`beginSwapLeave` / `smoothSwap` / `leaveGhost` 用法）见 `docs/design/ui-overhaul/tools/README.md`。
 
 ### 3.7 例外：画布上的角色和领地
@@ -513,7 +513,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
   - 样子：滑块 6px 宽、离外边 4px，颜色取所在那块玻璃上字的第二档（`--nk-ink-2`），平时 26%，用户在滚时 50%；指针移到滑块上、拖着时换成 `--nk-hover-ink`（晴窗是主色的字，星辉是金），宽到 8px。系统开了「减少动效」时不过渡。
   - 某一块不要滚动条（页签条、靠渐隐提示的列表），写 `scrollbar-width: none`，浮动滑块也不画，点击照常到内容。写在样式表里（`@import` 进来的也算）或行内样式里都认。
   - 非留自带滚动条不可的标 `data-nk-scrollbar="native"`。现在标了的只有聊天窗：它自己画滑块（消息列表、历史），聊天窗 `chat.html` 整页和首页里的聊天窗浮层都标了；桌面壳的紧凑聊天窗只认它上报的点击范围，浮动滑块不在其中。原生下拉 `select` 和 Element Plus 自己画的 `el-scrollbar` 本来就不动，后者用它自己的变量调成同一个样子。
-  - 滚动、正在画的那一块变大变小、子元素增减，滑块都自己跟上；完整加载了 `neko-ui.js` 的页面上，程序改了别的东西要它马上重量，可以调 `NekoUI.updateScrollbars()`（喵能力控制台切出来的那份不带 `NekoUI`，在那里别调）。
+  - 滚动、正在画的那一块变大变小、子元素增减，滑块都自己跟上；完整加载了 `neko-ui.js` 的页面上，程序改了别的东西要它重量，可以调 `NekoUI.updateScrollbars()`（排到下一帧量，不是调用时当场量完）（喵能力控制台切出来的那份不带 `NekoUI`，在那里别调）。
   - 喵能力控制台构建时从同一份代码切出来用（`virtual:neko-floatbar.js` 和核心样式的同名一段），不另写一份。
 - `highlightActionRefs(容器)`：给说明或引导文案里用引号括起来的界面按钮名（如「检查并加载资源」、`"Start enrollment"`）自动套上 `.nk-action-ref` 纯彩字排版强调（主色中等字重 + 轻柔引号，零边框零方盒，避免套框像假按钮也避免破坏中文引号留白节奏），不往多语言文案里塞 HTML，切语言时自动重标。目标文字元素或其祖先必须带有 `data-nk-highlight-refs` 属性才会生效；动态写入文本或重新标记时需保留该属性。
 - `.nk-nudge`：仅用于「此刻必须由用户点击才能继续或修复异常」的单个待办主按钮（`.nk-btn--primary.nk-nudge`，全屏最多一处）。严格遵守「两个主题用不同种类的动作」：晴窗下零发光、零外环、不用旧斜扫光，按 8 秒节拍以同源 `nk-wash` 的 90° 水平柔光带慢漫过点亮面并同步轻转 90° 四芒星（`scale(1)`）；星辉下零漫光、零外扩环，以同源亮着圆钮的暖金柔光原位呼吸（4 秒）配四芒星轻闪星芒（`nk-star-blink`）。悬停、聚焦、禁用、加载中、播 `is-just-lit`、减少动效及上层 `dialog[open]` / `.modal-overlay.show` / `.modal-backdrop:not([hidden])` 弹窗打开时由共享样式自动静止；若页面使用自定义非标准浮层遮罩，调用方也应同步暂停 `.nk-nudge`。共享样式无法判断业务完成状态，完成与阶段交接由页面控制：调用方必须在步骤完成后移除 `.nk-nudge`（或切到下一待办按钮 / 提供页面专属停止规则）。
