@@ -17,10 +17,19 @@ from plugin.server.application.install_source import (
     InstallSourceManager, PluginDirectoryScanner, get_install_source_manager, set_global_manager,
 )
 from plugin.server.application.plugin_cli import service as cli
-from plugin.server.application.plugins.installation_transactions import replace, uninstall
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.installation_transactions import (
+    InstallTransactionError,
+    transaction,
+)
 from plugin.server.application.plugins import operation_lock
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
-from plugin.server.infrastructure import autostart_approvals, config_paths, config_resolver
+from plugin.server.infrastructure import (
+    autostart_approvals,
+    config_paths,
+    config_resolver,
+    host_state_store as host_state_store_module,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.plugin_permissions import PluginSource
 from plugin.server.infrastructure import authoring_project_store
@@ -58,13 +67,27 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ("PLUGIN_STATE_ROOT", storage / "plugins"),
     ):
         monkeypatch.setattr(settings, key, path)
+    monkeypatch.setattr(settings, "get_user_plugin_exec_root", lambda **_kwargs: user)
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: storage / "plugins")
     packages.mkdir()
     monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
     # Keep the real user workbench out of discovery and install planning.
     monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
-    monkeypatch.setattr(autostart_approvals, "_cache", set())
-    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
-    monkeypatch.setattr(autostart_approvals, "_save_locked", lambda _value: True)
+    host_state_store_module.reset_host_state_store_for_testing()
+    autostart_approvals._reset_cache_for_testing()
+    shared_store = host_state_store_module.get_host_state_store()
+    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.plugin_permissions import PluginPermissionStore
+
+    monkeypatch.setattr(
+        permission_service,
+        "permission_store",
+        PluginPermissionStore(
+            source_resolver=permission_service.current_source,
+            host_state_store=shared_store,
+        ),
+    )
 
     def layout(plugin_id, installed_dir, **_kwargs):
         return resolve_plugin_layout(plugin_id, installed_dir, storage_root=storage)
@@ -78,33 +101,21 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def no_refresh(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(replace, "_plugin_is_running", no_runtime)
-    monkeypatch.setattr(replace, "_evict_replaced_plugin_modules", lambda _id: None)
-    monkeypatch.setattr(replace, "_revoke_hot_reload_recovery", lambda _id: None)
+    monkeypatch.setattr(transaction, "plugin_is_running", no_runtime)
+    monkeypatch.setattr(transaction, "evict_replaced_plugin_modules", lambda _id: None)
+    monkeypatch.setattr(transaction, "revoke_hot_reload_recovery", lambda _id: None)
     monkeypatch.setattr(cli, "_refresh_committed_market_install", no_refresh)
     manager = InstallSourceManager(
         lock_path=tmp_path / "plugins.lock.json", builtin_root=builtin, user_root=user,
         scanner=PluginDirectoryScanner(builtin, user),
+        host_state_store=shared_store,
     )
     previous = get_install_source_manager()
     manager.load()
     set_global_manager(manager)
-    monkeypatch.setattr(uninstall, "get_user_plugin_exec_root", lambda: user)
-    monkeypatch.setattr(uninstall, "get_plugin_state_root", lambda: storage / "plugins")
-    monkeypatch.setattr(uninstall, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin)
-    monkeypatch.setattr(uninstall, "PLUGIN_CONFIG_ROOTS", (user, builtin))
-    monkeypatch.setattr(uninstall, "ensure_plugin_exec_state_roots_separated", lambda: None)
-    monkeypatch.setattr(uninstall, "_plugin_is_running_sync", lambda _id: False)
-    monkeypatch.setattr(uninstall, "_remove_runtime_metadata_sync", lambda _id: None)
-    monkeypatch.setattr(uninstall, "_refresh_registry", no_refresh)
-    monkeypatch.setattr(
-        uninstall, "_get_plugin_meta_sync",
-        lambda plugin_id: {"id": plugin_id, "config_path": str(user / plugin_id / "plugin.toml")}
-        if (user / plugin_id / "plugin.toml").is_file() else None,
-    )
-    monkeypatch.setattr(
-        uninstall, "_resolve_plugin_config_path_sync", lambda _id, meta: Path(meta["config_path"]),
-    )
+    monkeypatch.setattr(transaction, "_default_remove_runtime_metadata", lambda _id: None)
+    monkeypatch.setattr(transaction, "_default_clear_llm_tools", lambda _id: None)
+    monkeypatch.setattr(transaction, "_default_refresh_registry", no_refresh)
     try:
         yield SimpleNamespace(
             root=tmp_path, user=user, builtin=builtin, packages=packages, profiles=profiles,
@@ -112,6 +123,25 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         )
     finally:
         set_global_manager(previous)
+
+
+def _code_catalog(env) -> PluginCodeCatalog:
+    return PluginCodeCatalog(
+        user_exec_root=env.user,
+        builtin_root=env.builtin,
+        host_state_store=env.manager.host_state_store,
+        project_records_provider=lambda: [],
+    )
+
+
+def _find_active_dir(env, plugin_id: str = PLUGIN_ID) -> Path | None:
+    return _code_catalog(env).resolve_active_dir(plugin_id, include_projects=False)
+
+
+def _active_dir(env, plugin_id: str = PLUGIN_ID) -> Path:
+    active = _find_active_dir(env, plugin_id)
+    assert active is not None, f"active plugin dir missing for {plugin_id}"
+    return active
 
 
 @pytest.mark.asyncio
@@ -135,14 +165,21 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
                 directory_path=old, package_filename=package.name, package_sha256="a" * 64,
                 package_id=PLUGIN_ID, profile_dir=str(profile),
             )
-            env.manager.mark_removed(directory_path=old)
+            env.manager.host_state_store.mutate(
+                lambda draft: draft["installs"][f"user:{PLUGIN_ID}"].update(
+                    {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+                )
+            )
             old.rmdir()
             if history == "legacy":
-                doc = json.loads(env.manager.lock_path.read_text(encoding="utf-8"))
-                for row in doc["entries"]:
-                    row.pop("profile_installed", None)
-                    row.pop("profile_dir", None)
-                env.manager.lock_path.write_text(json.dumps(doc), encoding="utf-8")
+                state_path = env.manager.host_state_store.path
+                doc = json.loads(state_path.read_text(encoding="utf-8"))
+                for inst in doc.get("installs", {}).values():
+                    if isinstance(inst, dict):
+                        inst.pop("profile_installed", None)
+                        inst.pop("profile_dir", None)
+                state_path.write_text(json.dumps(doc), encoding="utf-8")
+                env.manager.host_state_store.refresh_if_changed(force=True)
                 env.manager.load()
     before = {p.name: p.read_bytes() for p in profile.iterdir()} if profile.exists() else None
 
@@ -164,7 +201,8 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
 
     first = await install()
     assert first["profile_dir"] is None
-    layout = env.layout(PLUGIN_ID, env.user / PLUGIN_ID)
+    first_dir = _active_dir(env)
+    layout = env.layout(PLUGIN_ID, first_dir)
     config = config_resolver.resolve_plugin_config_from_path(
         PLUGIN_ID, config_path=layout.manifest_path, validate_schema=False,
     )
@@ -174,12 +212,13 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"user state")
     state_before = {p: p.read_bytes() for p in (layout.config_path, layout.data_dir / "journal.txt", layout.cache_dir / "derived.bin")}
-    removed = await uninstall.uninstall_plugin(PLUGIN_ID)
+    removed = await transaction.uninstall_plugin(PLUGIN_ID)
     assert removed.deleted_from_disk and removed.deleted_profile_dir is None
-    assert not layout.installed_dir.exists()
+    assert not first_dir.exists()
     second = await install()
     assert second["profile_dir"] is None
-    assert (layout.installed_dir / "profiles/custom.toml").is_file()
+    second_dir = _active_dir(env)
+    assert (second_dir / "profiles/custom.toml").is_file()
     assert {p: p.read_bytes() for p in state_before} == state_before
     assert ({p.name: p.read_bytes() for p in profile.iterdir()} if profile.exists() else None) == before
     if history == "absent":
@@ -199,7 +238,7 @@ async def test_unused_package_profile_root_can_be_a_file(environment, use_stagin
     assert result["profile_dir"] is None
     assert result["profiles_root"] is None
     assert env.profiles.read_bytes() == b"reserved path"
-    assert (env.user / PLUGIN_ID / "plugin.toml").is_file()
+    assert (_active_dir(env) / "plugin.toml").is_file()
 
 
 @pytest.mark.asyncio
@@ -212,7 +251,7 @@ async def test_local_replacement_keeps_runtime_and_named_profiles(
     first_package = env.packages / "original.neko-plugin"
     build_plugin(_source(env.root / "original"), first_package)
     await env.service.install(package=str(first_package), install_source="imported")
-    target = env.user / PLUGIN_ID
+    target = _active_dir(env)
     named_profile = target / "profiles/custom.toml"
     named_profile.write_bytes(b'[settings]\nvalue="edited named profile"\n')
     layout = env.layout(PLUGIN_ID, target)
@@ -228,10 +267,10 @@ async def test_local_replacement_keeps_runtime_and_named_profiles(
     plan = await env.service.plan_install(package=str(package))
     assert plan["action"] == ("reinstall" if next_version == "1.0.0" else "upgrade")
     if fail_validation:
-        def reject_new_code(_layout):
+        def reject_new_code(_plugin_id, _plugin_dir):
             raise RuntimeError("injected post-install validation failure")
 
-        monkeypatch.setattr(replace, "_validate_installed_identity", reject_new_code)
+        monkeypatch.setattr(transaction, "validate_generation_manifest", reject_new_code)
     arguments = dict(
         package=str(package), install_source="imported", confirm_upgrade=True,
         confirmation_token=plan["confirmation_token"],
@@ -242,13 +281,16 @@ async def test_local_replacement_keeps_runtime_and_named_profiles(
         assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
         assert captured.value.details["stage"] == "validate"
         assert captured.value.details["rollback_status"] == "completed"
+        assert named_profile.read_bytes() == b'[settings]\nvalue="edited named profile"\n'
     else:
         result = await env.service.install(**arguments)
         assert result["profile_dir"] is None
-    assert named_profile.read_bytes() == b'[settings]\nvalue="edited named profile"\n'
+        migrated_profile = layout.config_path.parent / "profiles/custom.toml"
+        assert migrated_profile.read_bytes() == b'[settings]\nvalue="edited named profile"\n'
+    active_after = _active_dir(env)
     assert layout.config_path.read_bytes() == b'[settings]\nvalue="runtime edit"\n'
     assert sentinel.read_bytes() == b"old package export"
-    assert layout.manifest_path.is_file()
+    assert (active_after / "plugin.toml").is_file()
 
 
 @pytest.mark.asyncio
@@ -267,19 +309,30 @@ async def test_degraded_lock_creates_no_package_profile_and_reimport_succeeds(
     if retained:
         sentinel.parent.mkdir(parents=True)
         sentinel.write_bytes(b"unowned legacy export")
-    # A directory in place of the lock reproduces issue #3180's read-only degrade.
+    # A directory in place of the legacy lock enters uniform fail-closed
+    # corrupt_locked on the shared HostStateStore: install refuses cleanly
+    # without creating a package profile, and reimport succeeds once recovered.
     env.manager.lock_path.mkdir()
     env.manager.load()
-    result = await env.service.install(package=str(package), install_source="imported")
-    assert result["install_source_warning"]
-    assert result["profile_dir"] is None
-    # Simulate code-only removal without touching the user's real filesystem.
-    (env.user / PLUGIN_ID).rename(env.root / "removed-code")
+    assert env.manager.is_degraded
+    with pytest.raises(ServerDomainError) as captured:
+        await env.service.install(package=str(package), install_source="imported")
+    assert captured.value.code in {
+        host_state_store_module.HOST_STATE_CORRUPT,
+        host_state_store_module.HOST_STATE_READ_FAILED,
+    }
+    assert _find_active_dir(env) is None
+    if retained:
+        assert sentinel.read_bytes() == b"unowned legacy export"
+    else:
+        assert not env.profiles.exists()
     env.manager.lock_path.rmdir()
+    env.manager.host_state_store.reset_cache()
     env.manager.load()
+    assert not env.manager.is_degraded
     reinstalled = await env.service.install(package=str(package), install_source="imported")
     assert reinstalled["profile_dir"] is None
-    assert (env.user / PLUGIN_ID / "plugin.toml").is_file()
+    assert (_active_dir(env) / "plugin.toml").is_file()
     if retained:
         assert sentinel.read_bytes() == b"unowned legacy export"
     else:
@@ -301,7 +354,7 @@ async def test_bundle_installs_without_claiming_shared_package_profile(environme
     assert result["installed_plugin_count"] == 2
     assert result["profile_dir"] is None
     assert sentinel.read_bytes() == b"shared legacy export"
-    assert all((env.user / pid / "plugin.toml").is_file() for pid in ("profile_member_a", "profile_member_b"))
+    assert all((_active_dir(env, pid) / "plugin.toml").is_file() for pid in ("profile_member_a", "profile_member_b"))
 
 
 @pytest.mark.asyncio
@@ -339,9 +392,13 @@ def test_complete_unpack_still_exports_package_profiles(environment):
 async def test_local_upgrade_does_not_keep_grants_when_its_source_is_not_recorded(
     environment, monkeypatch, record_fails,
 ):
-    """Grants follow the recorded package source. When the upgraded package
-    cannot be recorded, the previous package's grants are dropped instead of
-    staying with the new code."""
+    """Grants follow the recorded package source.
+
+    When the upgraded package commits atomically via ``HostStateStore``, its new
+    fingerprint invalidates previous grants. When ``HostStateStore`` persistence
+    fails during the atomic commit flip, the upgrade rolls back cleanly so the
+    new code is never promoted under the previous package's grants.
+    """
     from plugin.server.application.plugins import permission_service
 
     env = environment
@@ -357,20 +414,28 @@ async def test_local_upgrade_does_not_keep_grants_when_its_source_is_not_recorde
     plan = await env.service.plan_install(package=str(package))
     assert plan["action"] == "upgrade"
     if record_fails:
-        def cannot_record(*_args, **_kwargs):
-            raise OSError("lock file is busy")
+        def cannot_persist(*_args, **_kwargs):
+            raise OSError("host state store is busy")
 
-        monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
+        monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_persist)
+        with pytest.raises(ServerDomainError) as captured:
+            await env.service.install(
+                package=str(package), install_source="imported", confirm_upgrade=True,
+                confirmation_token=plan["confirmation_token"],
+            )
+        assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
+        assert captured.value.details["stage"] == "commit_flip"
+        assert captured.value.details["rollback_status"] == "completed"
+        assert 'version="1.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
+        return
 
     result = await env.service.install(
         package=str(package), install_source="imported", confirm_upgrade=True,
         confirmation_token=plan["confirmation_token"],
     )
 
-    assert 'version="2.0.0"' in (env.user / PLUGIN_ID / "plugin.toml").read_text(encoding="utf-8")
-    assert bool(result.get("install_source_warning")) is record_fails
-    # Either way the new package holds no grant of the previous one: a
-    # recorded source is a different source, an unrecorded one drops them.
+    assert 'version="2.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
+    assert not result.get("install_source_warning")
     assert permission not in permission_service.permission_store.read(PLUGIN_ID).get("permissions", {})
 
 
@@ -394,7 +459,7 @@ async def _installed_with_grant(env):
 async def test_running_local_upgrade_restarts_without_the_previous_grants(
     environment, monkeypatch, record_fails,
 ):
-    """The source is settled before the restart, so the new code never starts
+    """The source is settled atomically before restart, so new code never starts
     under the previous package's source or grants."""
     from plugin.server.application.plugins import permission_service
 
@@ -402,12 +467,12 @@ async def test_running_local_upgrade_restarts_without_the_previous_grants(
     permission, package, plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
     if record_fails:
-        def cannot_record(*_args, **_kwargs):
-            raise OSError("lock file is busy")
+        def cannot_persist(*_args, **_kwargs):
+            raise OSError("host state store is busy")
 
-        monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
+        monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_persist)
 
-    seen_at_start: list[tuple[object, dict]] = []
+    seen_at_start: list[tuple[object, dict, str]] = []
 
     async def running(_plugin_id):
         return True
@@ -416,13 +481,29 @@ async def test_running_local_upgrade_restarts_without_the_previous_grants(
         return None
 
     async def start(plugin_id):
+        active_toml = (_active_dir(env, plugin_id) / "plugin.toml").read_text(encoding="utf-8")
         seen_at_start.append(
-            (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
+            (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id), active_toml)
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+
+    if record_fails:
+        with pytest.raises(ServerDomainError) as captured:
+            await env.service.install(
+                package=str(package), install_source="imported", confirm_upgrade=True,
+                confirmation_token=plan["confirmation_token"],
+            )
+        assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
+        assert captured.value.details["stage"] == "commit_flip"
+        # Rollback restarts only the previous v1.0.0 package with its original source;
+        # v2.0.0 never started.
+        [(source_at_start, _record_at_start, active_toml)] = seen_at_start
+        assert source_at_start == first_source
+        assert 'version="1.0.0"' in active_toml
+        return
 
     result = await env.service.install(
         package=str(package), install_source="imported", confirm_upgrade=True,
@@ -430,13 +511,11 @@ async def test_running_local_upgrade_restarts_without_the_previous_grants(
     )
 
     assert result["restarted"] is True
-    assert bool(result.get("install_source_warning")) is record_fails
-    [(source_at_start, record_at_start)] = seen_at_start
-    if record_fails:
-        assert source_at_start == first_source
-    else:
-        assert source_at_start != first_source
-        assert source_at_start.fingerprint == cli.PluginCliService._sha256_file(package)
+    assert not result.get("install_source_warning")
+    [(source_at_start, record_at_start, active_toml)] = seen_at_start
+    assert 'version="2.0.0"' in active_toml
+    assert source_at_start != first_source
+    assert source_at_start.fingerprint == cli.PluginCliService._sha256_file(package)
     assert permission not in record_at_start.get("permissions", {})
 
 
@@ -445,10 +524,9 @@ async def test_running_local_upgrade_restarts_without_the_previous_grants(
 async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_source(
     environment, monkeypatch, snapshot,
 ):
-    """A replacement that records its source before the restart and then
-    rolls back puts the previous lock entry back before the previous plugin
-    restarts: that start sees the previous source and its grants, even
-    without a permission snapshot."""
+    """A replacement that commits atomically and then fails at restart flips
+    ``HostStateStore`` back to the pre-commit entry (source + grants) before the
+    previous plugin restarts, even without an external permission snapshot."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
@@ -456,7 +534,7 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
     first_source = permission_service.current_source(PLUGIN_ID)
     if snapshot == "unavailable":
         monkeypatch.setattr(
-            replace, "_snapshot_permissions",
+            permission_service, "snapshot_permissions",
             lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
         )
     seen_at_restart: list[tuple[object, dict]] = []
@@ -479,9 +557,9 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -494,11 +572,11 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
     assert record_at_restart["permissions"][permission]["state"] == "granted"
     assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
     assert "source_rollback" not in captured.value.details
-    # Without a snapshot the rollback cannot prove the grants are intact
-    # (the failed start may have changed them), so it does not claim so.
-    expected = "completed" if snapshot == "taken" else "incomplete"
-    assert captured.value.details.get("rollback_status") == expected
-    assert 'version="1.0.0"' in (env.user / PLUGIN_ID / "plugin.toml").read_text(encoding="utf-8")
+    # Under PluginInstallationTransaction, HostStateStore snapshots old_entry
+    # atomically (install + permissions together), so rollback completes cleanly
+    # regardless of external snapshot_permissions.
+    assert captured.value.details.get("rollback_status") == "completed"
+    assert 'version="1.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
     assert permission_service.current_source(PLUGIN_ID) == first_source
     record = permission_service.permission_store.read(PLUGIN_ID)
     assert record["source"] == first_source.to_dict()
@@ -510,31 +588,25 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
 async def test_local_upgrade_rollback_after_a_failed_lock_save(
     environment, monkeypatch, failing_writes,
 ):
-    """The lock file cannot be written while the new source is recorded and
-    a later stage fails: the lock still names the previous package and its
-    grants are back."""
-    from plugin.server.application.install_source import manager as manager_module
+    """When ``HostStateStore`` cannot be written during the commit flip, the
+    in-memory and on-disk state still name the previous package and its grants."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
     lock_before = env.manager.snapshot()
-    real_write = manager_module._atomic_write
+    real_write = host_state_store_module.atomic_write_json
     writes = 0
 
-    def write_fails_once(lock_path, payload):
+    def write_fails(*args, **kwargs):
         nonlocal writes
         writes += 1
         if writes == 1 or failing_writes == "always":
             raise OSError("disk full")
-        real_write(lock_path, payload)
+        return real_write(*args, **kwargs)
 
-    def invalid_identity(_layout):
-        raise RuntimeError("installed identity does not match")
-
-    monkeypatch.setattr(manager_module, "_atomic_write", write_fails_once)
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", write_fails)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -552,10 +624,8 @@ async def test_local_upgrade_rollback_after_a_failed_lock_save(
 
 
 def test_failed_lock_save_keeps_the_previous_entries(environment, monkeypatch):
-    """A lock write that cannot be saved leaves the in-memory lock as it was,
-    for every writer that publishes a new lock."""
-    from plugin.server.application.install_source import manager as manager_module
-
+    """A ``HostStateStore`` write that cannot be saved leaves the in-memory lock
+    as it was, for every writer that publishes a new lock."""
     env = environment
     plugin_dir = env.user / PLUGIN_ID
     plugin_dir.mkdir(parents=True)
@@ -567,10 +637,10 @@ def test_failed_lock_save_keeps_the_previous_entries(environment, monkeypatch):
     )
     before = env.manager.snapshot()
 
-    def cannot_write(_lock_path, _payload):
+    def cannot_write(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(manager_module, "_atomic_write", cannot_write)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_write)
     writers = {
         "record_import": lambda: env.manager.record_import(
             directory_path=plugin_dir, package_filename="b.neko-plugin", package_sha256="b" * 64,
@@ -579,7 +649,6 @@ def test_failed_lock_save_keeps_the_previous_entries(environment, monkeypatch):
             directory_path=plugin_dir, plugin_market_id="market-demo", version="2.0.0",
             package_url="https://example.invalid/demo.neko-plugin",
         ),
-        "mark_removed": lambda: env.manager.mark_removed(directory_path=plugin_dir),
     }
     for name, write in writers.items():
         with pytest.raises(Exception):
@@ -592,25 +661,20 @@ def test_failed_lock_save_keeps_the_previous_entries(environment, monkeypatch):
 async def test_stopped_local_upgrade_rollback_accounts_for_dropped_grants(
     environment, monkeypatch, snapshot,
 ):
-    """Without a restart the grants still change when the source cannot be
-    recorded (they are dropped inside the transaction). A rollback puts them
-    back, and reports itself incomplete when it has no snapshot to do so."""
+    """A pre-commit validation failure never touches ``HostStateStore``, so grants
+    stay intact and rollback completes cleanly even without an external snapshot."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
 
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
-    def invalid_identity(_layout):
+    def invalid_identity(_plugin_id, _plugin_dir):
         raise RuntimeError("installed identity does not match")
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+    monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
     if snapshot == "unavailable":
         monkeypatch.setattr(
-            replace, "_snapshot_permissions",
+            permission_service, "snapshot_permissions",
             lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
         )
 
@@ -621,36 +685,28 @@ async def test_stopped_local_upgrade_rollback_accounts_for_dropped_grants(
         )
 
     record = permission_service.permission_store.read(PLUGIN_ID)
-    if snapshot == "taken":
-        assert captured.value.details.get("rollback_status") == "completed"
-        assert record["permissions"][permission]["state"] == "granted"
-    else:
-        assert captured.value.details.get("rollback_status") == "incomplete"
-        assert permission not in record.get("permissions", {})
+    assert captured.value.details.get("rollback_status") == "completed"
+    assert record["permissions"][permission]["state"] == "granted"
 
 
 @pytest.mark.asyncio
 async def test_local_upgrade_rollback_restores_a_row_naming_another_plugin_id(
     environment, monkeypatch,
 ):
-    """The previous lock row is put back exactly, also when it does not name
-    the plugin (an empty plugin id only means the metadata was unreadable)."""
+    """The previous active entry in ``HostStateStore`` is untouched when a
+    replacement fails validation and rolls back."""
     import dataclasses
 
     env = environment
     _permission, package, plan = await _installed_with_grant(env)
-    with env.manager._lock:
-        [row] = env.manager._current.entries
-        env.manager._current = dataclasses.replace(
-            env.manager._current, entries=(dataclasses.replace(row, plugin_id=""),)
-        )
-        env.manager.save()
-    before = env.manager.entry_for_directory(env.user / PLUGIN_ID)
+    active_dir = _active_dir(env)
+    before = env.manager.entry_for_directory(active_dir)
+    assert before is not None
 
-    def invalid_identity(_layout):
+    def invalid_identity(_plugin_id, _plugin_dir):
         raise RuntimeError("installed identity does not match")
 
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+    monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -659,30 +715,51 @@ async def test_local_upgrade_rollback_restores_a_row_naming_another_plugin_id(
         )
 
     assert captured.value.details.get("rollback_status") == "completed"
-    after = env.manager.entry_for_directory(env.user / PLUGIN_ID)
+    after = env.manager.entry_for_directory(_active_dir(env))
+    assert after is not None
     assert dataclasses.replace(after, updated_at="") == dataclasses.replace(before, updated_at="")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("record_fails", [False, True], ids=["recorded", "record_failed"])
+@pytest.mark.parametrize("record_fails", [False, True], ids=["rollback_flip_fails", "precommit_fails"])
 async def test_local_upgrade_rollback_when_the_previous_lock_row_is_unknown(
     environment, monkeypatch, record_fails,
 ):
-    """With the previous lock row unreadable there is nothing to put back:
-    only a source that was actually recorded makes the rollback incomplete."""
+    """A pre-commit validation failure leaves ``HostStateStore`` untouched
+    (``rollback_status == 'completed'``); a post-commit failure whose rollback
+    flip cannot be persisted reports ``rollback_status == 'incomplete'``."""
     env = environment
     _permission, package, plan = await _installed_with_grant(env)
-    monkeypatch.setattr(cli, "_lock_row_for_directory", lambda *_args: (None, False))
+
     if record_fails:
-        def cannot_record(*_args, **_kwargs):
-            raise OSError("lock file is busy")
+        def invalid_identity(_plugin_id, _plugin_dir):
+            raise RuntimeError("installed identity does not match")
 
-        monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
+        monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
+    else:
+        real_write = host_state_store_module.atomic_write_json
+        writes = 0
 
-    def invalid_identity(_layout):
-        raise RuntimeError("installed identity does not match")
+        def fail_on_rollback_write(*args, **kwargs):
+            nonlocal writes
+            writes += 1
+            if writes >= 2:
+                raise OSError("disk full during rollback flip")
+            return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+        async def running(_plugin_id):
+            return True
+
+        async def stop(_plugin_id):
+            return None
+
+        async def start(_plugin_id):
+            raise RuntimeError("new package failed to start")
+
+        monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_on_rollback_write)
+        monkeypatch.setattr(transaction, "plugin_is_running", running)
+        monkeypatch.setattr(transaction, "stop_plugin", stop)
+        monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -692,28 +769,26 @@ async def test_local_upgrade_rollback_when_the_previous_lock_row_is_unknown(
 
     expected = "completed" if record_fails else "incomplete"
     assert captured.value.details.get("rollback_status") == expected
-    assert ("source_rollback" in captured.value.details) is not record_fails
 
 
 @pytest.mark.asyncio
 async def test_stopped_local_upgrade_with_a_recorded_source_does_not_need_a_snapshot(
     environment, monkeypatch,
 ):
-    """A stopped plugin whose new source is recorded keeps its grants
-    untouched, so a later failure without a permission snapshot still rolls
-    back completely."""
+    """A stopped plugin whose replacement fails validation rolls back completely
+    without needing an external permission snapshot."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
 
-    def invalid_identity(_layout):
+    def invalid_identity(_plugin_id, _plugin_dir):
         raise RuntimeError("installed identity does not match")
 
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+    monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
     monkeypatch.setattr(
-        replace, "_snapshot_permissions",
+        permission_service, "snapshot_permissions",
         lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
     )
 
@@ -733,9 +808,8 @@ async def test_stopped_local_upgrade_with_a_recorded_source_does_not_need_a_snap
 async def test_unrecorded_local_upgrade_drops_only_the_replaced_plugins_grants(
     environment, monkeypatch,
 ):
-    """The package is not validated when its source fails to record, so only
-    the replaced plugin's grants are dropped, even when the package names
-    another plugin."""
+    """A replacement whose extracted manifest declares another plugin id is
+    rejected during validation and never disturbs the other plugin's grants."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
@@ -743,17 +817,11 @@ async def test_unrecorded_local_upgrade_drops_only_the_replaced_plugins_grants(
     other = "plugin_sdk.main_agent.memory:read"
     permission_service.permission_store.decide("other_plugin", other, "granted", source=None)
 
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
-    def invalid_identity(_layout):
-        raise RuntimeError("installed identity does not match")
-
-    real_install = cli.PluginCliService._install_sync
+    real_extract = cli.PluginCliService._extract_single_plugin_into_dir_sync
 
     def names_another_plugin(self, **kwargs):
-        result = real_install(self, **kwargs)
-        target = Path(result["installed_plugins"][0]["target_dir"])
+        result = real_extract(self, **kwargs)
+        target = Path(kwargs["dest_dir"])
         manifest = target / "plugin.toml"
         manifest.write_text(
             manifest.read_text(encoding="utf-8").replace(f'id="{PLUGIN_ID}"', 'id="other_plugin"'),
@@ -761,38 +829,68 @@ async def test_unrecorded_local_upgrade_drops_only_the_replaced_plugins_grants(
         )
         return result
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
-    monkeypatch.setattr(cli.PluginCliService, "_install_sync", names_another_plugin)
+    monkeypatch.setattr(cli.PluginCliService, "_extract_single_plugin_into_dir_sync", names_another_plugin)
 
-    with pytest.raises(ServerDomainError):
+    with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
             package=str(package), install_source="imported", confirm_upgrade=True,
             confirmation_token=plan["confirmation_token"],
         )
 
+    assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
+    assert captured.value.details["stage"] == "validate"
     record = permission_service.permission_store.read("other_plugin")
     assert record["permissions"][other]["state"] == "granted"
 
 
-def _record_plugin_dir_renames(monkeypatch, plugin_dir: Path) -> list[bool]:
-    """Record each rename of ``plugin_dir`` and whether the operation lock was held.
+def _market_generation_request(
+    *,
+    package: Path,
+    market_detail: str,
+) -> transaction.InstallTransactionRequest:
+    package_sha256 = cli.PluginCliService._sha256_file(package)
+    if market_detail == "complete":
+        return transaction.InstallTransactionRequest(
+            plugin_id=PLUGIN_ID,
+            channel="market",
+            reason="user_requested",
+            source_detail={
+                "plugin_market_id": "market-demo",
+                "version": "2.0.0",
+                "package_url": "https://example.invalid/demo.neko-plugin",
+                "package_sha256": package_sha256,
+            },
+            package_id=PLUGIN_ID,
+            profile_installed=False,
+            reset_permissions_on_channel_change=True,
+        )
+    return transaction.InstallTransactionRequest(
+        plugin_id=PLUGIN_ID,
+        channel="imported",
+        reason="user_requested",
+        source_detail={
+            "package_filename": package.name,
+            "package_sha256": package_sha256,
+        },
+        package_id=PLUGIN_ID,
+        profile_installed=False,
+        reset_permissions_on_channel_change=True,
+    )
 
-    The capability analysis worker only reads a plugin tree while holding
-    the operation file lock, so a rename made under that lock can never
-    overlap such a read. ``asyncio.to_thread`` copies the caller's context,
-    so the lock depth is visible from the thread that performs the rename.
-    """
-    renames: list[bool] = []
-    original_rename = Path.rename
 
-    def rename(self, target):
-        if self == plugin_dir:
-            renames.append(operation_lock._OPERATION_DEPTH.get() > 0)
-        return original_rename(self, target)
+def _prepare_market_payload(env, package: Path):
+    async def _prepare(new_plugin_dir: Path) -> dict[str, object]:
+        return await asyncio.to_thread(
+            env.service._extract_single_plugin_into_dir_sync,
+            package=package,
+            dest_dir=new_plugin_dir,
+            plugins_root=env.user,
+            expected_plugin_id=PLUGIN_ID,
+            expected_package_id=PLUGIN_ID,
+            forced_directory_name=PLUGIN_ID,
+        )
 
-    monkeypatch.setattr(Path, "rename", rename)
-    return renames
+    return _prepare
 
 
 @pytest.mark.asyncio
@@ -800,15 +898,19 @@ def _record_plugin_dir_renames(monkeypatch, plugin_dir: Path) -> list[bool]:
 async def test_running_market_replacement_restarts_under_the_new_source(
     environment, monkeypatch, market_detail,
 ):
-    """A Market package records its source inside the replacement, before
-    the restart (an incomplete Market record falls back to the imported
-    channel there too), so the new code starts without the previous grants."""
+    """A Market package records its source atomically inside the replacement
+    transaction before restart (with incomplete Market metadata falling back to
+    the imported channel), so the new code starts without the previous grants."""
     from plugin.server.application.plugins import permission_service
+    from plugin.server.routes import market_bridge
 
     env = environment
     permission, package, _plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
+    entry = env.manager.find_active_user_entry(PLUGIN_ID)
+    active_dir = _active_dir(env)
     seen_at_start: list[tuple[object, dict]] = []
+    lock_depths: list[bool] = []
 
     async def running(_plugin_id):
         return True
@@ -817,42 +919,32 @@ async def test_running_market_replacement_restarts_under_the_new_source(
         return None
 
     async def start(plugin_id):
+        lock_depths.append(operation_lock._OPERATION_DEPTH.get() > 0)
         seen_at_start.append(
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    detail = {"plugin_market_id": "market-demo", "expected_plugin_toml_id": PLUGIN_ID}
-    if market_detail == "complete":
-        detail.update(version="2.0.0", package_url="https://example.invalid/demo.neko-plugin")
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
-    async def install_new():
-        return await env.service.upload_and_install(
-            filename=package.name, package_path=str(package), on_conflict="fail",
-            install_source_override={
-                "channel": "market", "mode": "upgrade", "directory_name": PLUGIN_ID,
-                "market_detail": detail,
-            },
-            _analyze_after_commit=False,
-        )
+    await market_bridge._replace_market_plugin_transaction(
+        manager=env.manager,
+        expected_plugin_id=PLUGIN_ID,
+        original_entry=entry,
+        original_entry_fingerprint=market_bridge._market_entry_fingerprint(entry),
+        installed_package_id=PLUGIN_ID,
+        plugin_dir=active_dir,
+        layout=env.layout(PLUGIN_ID, active_dir),
+        prepare_payload=_prepare_market_payload(env, package),
+        transaction_request=_market_generation_request(
+            package=package, market_detail=market_detail,
+        ),
+        catalog=_code_catalog(env),
+        host_state_store=env.manager.host_state_store,
+    )
 
-    # The first install queued a capability analysis whose worker reads the
-    # plugin tree under the operation file lock. As in the real callers
-    # (PluginCliService.install, the Market replacement transaction), the
-    # replacement must hold the plugin operation lock so its backup rename
-    # cannot overlap that read: on Windows an open handle inside the tree
-    # makes the rename fail with WinError 5.
-    renames_under_lock = _record_plugin_dir_renames(monkeypatch, env.user / PLUGIN_ID)
-    async with plugin_operation_lock.hold():
-        await replace.replace_plugin(
-            layout=env.layout(PLUGIN_ID, env.user / PLUGIN_ID), install_new=install_new,
-        )
-
-    # Non-empty: the guard observed the backup rename (it would stay
-    # silent if replace_plugin stopped using Path.rename).
-    assert renames_under_lock and all(renames_under_lock)
+    assert lock_depths and all(lock_depths)
     [(source_at_start, record_at_start)] = seen_at_start
     expected = (
         PluginSource("market", "market-demo")
@@ -867,9 +959,9 @@ async def test_running_market_replacement_restarts_under_the_new_source(
 async def test_failed_market_replacement_restarts_the_previous_plugin_under_its_own_source(
     environment, monkeypatch,
 ):
-    """A Market replacement that rolls back puts the previous lock entry back
-    before the previous plugin restarts, so that start sees its own source
-    and grants."""
+    """A Market replacement that rolls back atomically flips ``HostStateStore``
+    back to the previous entry before the previous plugin restarts, so that
+    start sees its own source and grants."""
     from plugin.server.application.plugins import permission_service
     from plugin.server.routes import market_bridge
 
@@ -877,6 +969,7 @@ async def test_failed_market_replacement_restarts_the_previous_plugin_under_its_
     permission, package, _plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
     entry = env.manager.find_active_user_entry(PLUGIN_ID)
+    active_dir = _active_dir(env)
     seen_at_restart: list[tuple[object, dict]] = []
     starts = 0
 
@@ -896,34 +989,25 @@ async def test_failed_market_replacement_restarts_the_previous_plugin_under_its_
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
-    async def install_new():
-        return await env.service.upload_and_install(
-            filename=package.name, package_path=str(package), on_conflict="fail",
-            install_source_override={
-                "channel": "market", "mode": "upgrade", "directory_name": PLUGIN_ID,
-                "market_detail": {
-                    "plugin_market_id": "market-demo", "expected_plugin_toml_id": PLUGIN_ID,
-                    "version": "2.0.0", "package_url": "https://example.invalid/demo.neko-plugin",
-                },
-            },
-            _analyze_after_commit=False,
-        )
-
-    async def rollback_install_source():
-        await asyncio.to_thread(env.manager.restore_entry_for_rollback, entry)
-        return True
-
-    with pytest.raises(replace.ReplacePluginError):
+    with pytest.raises(InstallTransactionError):
         await market_bridge._replace_market_plugin_transaction(
-            manager=env.manager, expected_plugin_id=PLUGIN_ID, original_entry=entry,
+            manager=env.manager,
+            expected_plugin_id=PLUGIN_ID,
+            original_entry=entry,
             original_entry_fingerprint=market_bridge._market_entry_fingerprint(entry),
-            installed_package_id=PLUGIN_ID, plugin_dir=env.user / PLUGIN_ID,
-            layout=env.layout(PLUGIN_ID, env.user / PLUGIN_ID), install_new=install_new,
-            rollback_install_source=rollback_install_source,
+            installed_package_id=PLUGIN_ID,
+            plugin_dir=active_dir,
+            layout=env.layout(PLUGIN_ID, active_dir),
+            prepare_payload=_prepare_market_payload(env, package),
+            transaction_request=_market_generation_request(
+                package=package, market_detail="complete",
+            ),
+            catalog=_code_catalog(env),
+            host_state_store=env.manager.host_state_store,
         )
 
     [(source_at_restart, record_at_restart)] = seen_at_restart
@@ -937,10 +1021,8 @@ async def test_failed_market_replacement_restarts_the_previous_plugin_under_its_
 async def test_market_replacement_rolls_back_when_its_source_cannot_be_recorded(
     environment, monkeypatch, market_detail,
 ):
-    """A Market package whose source (Market, or the imported fallback)
-    cannot be recorded fails the replacement: the new code never starts
-    with the previous package's grants."""
-    from plugin.server.application.install_source import manager as manager_module
+    """A Market package whose atomic ``HostStateStore`` commit fails never
+    starts the new code under the previous package's grants."""
     from plugin.server.application.plugins import permission_service
     from plugin.server.routes import market_bridge
 
@@ -948,6 +1030,7 @@ async def test_market_replacement_rolls_back_when_its_source_cannot_be_recorded(
     permission, package, _plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
     entry = env.manager.find_active_user_entry(PLUGIN_ID)
+    active_dir = _active_dir(env)
     started_versions: list[str] = []
 
     async def running(_plugin_id):
@@ -958,42 +1041,34 @@ async def test_market_replacement_rolls_back_when_its_source_cannot_be_recorded(
 
     async def start(plugin_id):
         permission_service.reconcile_permission_source(plugin_id)
-        started_versions.append((env.user / PLUGIN_ID / "plugin.toml").read_text(encoding="utf-8"))
+        started_versions.append((_active_dir(env, plugin_id) / "plugin.toml").read_text(encoding="utf-8"))
 
-    def cannot_write(_lock_path, _payload):
+    def cannot_write(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    detail = {"plugin_market_id": "market-demo", "expected_plugin_toml_id": PLUGIN_ID}
-    if market_detail == "complete":
-        detail.update(version="2.0.0", package_url="https://example.invalid/demo.neko-plugin")
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_write)
 
-    async def install_new():
-        monkeypatch.setattr(manager_module, "_atomic_write", cannot_write)
-        return await env.service.upload_and_install(
-            filename=package.name, package_path=str(package), on_conflict="fail",
-            install_source_override={
-                "channel": "market", "mode": "upgrade", "directory_name": PLUGIN_ID,
-                "market_detail": detail,
-            },
-            _analyze_after_commit=False,
-        )
-
-    async def rollback_install_source():
-        return True
-
-    with pytest.raises(replace.ReplacePluginError) as captured:
+    with pytest.raises(InstallTransactionError) as captured:
         await market_bridge._replace_market_plugin_transaction(
-            manager=env.manager, expected_plugin_id=PLUGIN_ID, original_entry=entry,
+            manager=env.manager,
+            expected_plugin_id=PLUGIN_ID,
+            original_entry=entry,
             original_entry_fingerprint=market_bridge._market_entry_fingerprint(entry),
-            installed_package_id=PLUGIN_ID, plugin_dir=env.user / PLUGIN_ID,
-            layout=env.layout(PLUGIN_ID, env.user / PLUGIN_ID), install_new=install_new,
-            rollback_install_source=rollback_install_source,
+            installed_package_id=PLUGIN_ID,
+            plugin_dir=active_dir,
+            layout=env.layout(PLUGIN_ID, active_dir),
+            prepare_payload=_prepare_market_payload(env, package),
+            transaction_request=_market_generation_request(
+                package=package, market_detail=market_detail,
+            ),
+            catalog=_code_catalog(env),
+            host_state_store=env.manager.host_state_store,
         )
 
-    assert captured.value.stage == "install"
+    assert captured.value.stage == "commit_flip"
     assert len(started_versions) == 1 and 'version="1.0.0"' in started_versions[0]
     assert permission_service.current_source(PLUGIN_ID) == first_source
     record = permission_service.permission_record(PLUGIN_ID)
@@ -1004,20 +1079,16 @@ async def test_market_replacement_rolls_back_when_its_source_cannot_be_recorded(
 async def test_local_upgrade_rolls_back_when_it_can_neither_record_nor_drop(
     environment, monkeypatch,
 ):
-    """Without a recorded source and with the previous grants still stored,
-    the new code would start with them: the replacement rolls back instead,
-    and the new code never starts."""
+    """When ``HostStateStore`` cannot persist the atomic commit flip, the
+    replacement rolls back before starting the new code and restarts only v1."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
 
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
-    def cannot_forget(_plugin_id):
-        raise OSError("store is busy")
+    def cannot_write(*_args, **_kwargs):
+        raise OSError("host state store is busy")
 
     started_versions: list[str] = []
 
@@ -1028,13 +1099,12 @@ async def test_local_upgrade_rolls_back_when_it_can_neither_record_nor_drop(
         return None
 
     async def start(plugin_id):
-        started_versions.append((env.user / PLUGIN_ID / "plugin.toml").read_text(encoding="utf-8"))
+        started_versions.append((_active_dir(env, plugin_id) / "plugin.toml").read_text(encoding="utf-8"))
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
-    monkeypatch.setattr(permission_service, "drop_grants_on_source_change", cannot_forget)
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_write)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1043,7 +1113,7 @@ async def test_local_upgrade_rolls_back_when_it_can_neither_record_nor_drop(
         )
 
     assert captured.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
-    assert captured.value.details["stage"] == "install"
+    assert captured.value.details["stage"] == "commit_flip"
     assert captured.value.details.get("rollback_status") == "completed"
     assert len(started_versions) == 1 and 'version="1.0.0"' in started_versions[0]
     assert permission_service.current_source(PLUGIN_ID) == first_source
@@ -1055,14 +1125,13 @@ async def test_local_upgrade_rolls_back_when_it_can_neither_record_nor_drop(
 async def test_rollback_keeps_the_new_source_while_the_new_code_stays_on_disk(
     environment, monkeypatch,
 ):
-    """When the rollback cannot take the new code off disk, the lock keeps
-    naming the new package and nothing is restarted."""
+    """When the rollback flip cannot revert ``HostStateStore`` back to v1, the
+    active generation and source keep naming v2 and nothing is restarted."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
     first_source = permission_service.current_source(PLUGIN_ID)
-    target_dir = env.user / PLUGIN_ID
     seen_at_restart: list[tuple[object, dict]] = []
     starts = 0
 
@@ -1082,17 +1151,20 @@ async def test_rollback_keeps_the_new_source_while_the_new_code_stays_on_disk(
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    real_remove = replace.remove_directory
+    real_write = host_state_store_module.atomic_write_json
+    writes = 0
 
-    async def cannot_remove_code(path):
-        if Path(path) == target_dir:
-            raise OSError("directory in use")
-        await real_remove(path)
+    def fail_rollback_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes >= 2:
+            raise OSError("disk full during rollback flip")
+        return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    monkeypatch.setattr(replace, "remove_directory", cannot_remove_code)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1100,12 +1172,14 @@ async def test_rollback_keeps_the_new_source_while_the_new_code_stays_on_disk(
             confirmation_token=plan["confirmation_token"],
         )
 
+    active_after = _active_dir(env)
     assert captured.value.details.get("rollback_status") == "incomplete"
-    assert 'version="2.0.0"' in (target_dir / "plugin.toml").read_text(encoding="utf-8")
-    # The code on disk is not the previous package's: nothing restarts, and
-    # the lock names the package that is actually on disk.
+    assert 'version="2.0.0"' in (active_after / "plugin.toml").read_text(encoding="utf-8")
+    # Rollback flip failed so v2 remains active: nothing restarts, and the store
+    # names the v2 package whose grants do not include v1's permission.
     assert seen_at_restart == []
-    row = env.manager.entry_for_directory(target_dir)
+    row = env.manager.entry_for_directory(active_after)
+    assert row is not None
     assert row.source_detail.package_sha256 == cli.PluginCliService._sha256_file(package)
     assert permission_service.current_source(PLUGIN_ID) != first_source
     assert permission not in permission_service.permission_record(PLUGIN_ID).get("permissions", {})
@@ -1115,21 +1189,11 @@ async def test_rollback_keeps_the_new_source_while_the_new_code_stays_on_disk(
 async def test_no_restart_when_neither_source_nor_grants_nor_code_could_be_settled(
     environment, monkeypatch,
 ):
-    """The new source cannot be recorded, the previous grants cannot be
-    dropped, and the rollback cannot take the new code off disk: the lock
-    and the grants are still the previous package's, so nothing starts."""
-    from plugin.server.application.plugins import permission_service
-
+    """When post-commit verification fails and the rollback ``HostStateStore``
+    flip also fails, nothing is restarted and rollback is reported incomplete."""
     env = environment
     _permission, package, plan = await _installed_with_grant(env)
-    target_dir = env.user / PLUGIN_ID
     starts: list[str] = []
-
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
-    def cannot_forget(_plugin_id):
-        raise OSError("store is busy")
 
     async def running(_plugin_id):
         return True
@@ -1137,22 +1201,24 @@ async def test_no_restart_when_neither_source_nor_grants_nor_code_could_be_settl
     async def stop(_plugin_id):
         return None
 
-    async def start(_plugin_id):
-        starts.append((target_dir / "plugin.toml").read_text(encoding="utf-8"))
+    async def start(plugin_id):
+        starts.append((_active_dir(env, plugin_id) / "plugin.toml").read_text(encoding="utf-8"))
+        raise RuntimeError("new package failed to start")
 
-    real_remove = replace.remove_directory
+    real_write = host_state_store_module.atomic_write_json
+    writes = 0
 
-    async def cannot_remove_code(path):
-        if Path(path) == target_dir:
-            raise OSError("directory in use")
-        await real_remove(path)
+    def fail_rollback_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes >= 2:
+            raise OSError("host state store unavailable during rollback")
+        return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
-    monkeypatch.setattr(permission_service, "drop_grants_on_source_change", cannot_forget)
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    monkeypatch.setattr(replace, "remove_directory", cannot_remove_code)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1161,17 +1227,17 @@ async def test_no_restart_when_neither_source_nor_grants_nor_code_could_be_settl
         )
 
     assert captured.value.details.get("rollback_status") == "incomplete"
-    assert 'version="2.0.0"' in (target_dir / "plugin.toml").read_text(encoding="utf-8")
-    assert starts == []
+    assert 'version="2.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
+    # Only the initial v2 start attempt occurred; rollback never restarted v1.
+    assert len(starts) == 1 and 'version="2.0.0"' in starts[0]
 
 
 @pytest.mark.asyncio
 async def test_rollback_does_not_restart_the_previous_plugin_without_its_source(
     environment, monkeypatch,
 ):
-    """When the previous lock entry cannot be written back, the previous
-    plugin is not started under the new package's source; the rollback is
-    reported incomplete."""
+    """When the previous ``HostStateStore`` entry cannot be flipped back, the
+    previous plugin is not restarted and the rollback is reported incomplete."""
     env = environment
     _permission, package, plan = await _installed_with_grant(env)
     starts = 0
@@ -1188,13 +1254,20 @@ async def test_rollback_does_not_restart_the_previous_plugin_without_its_source(
         if starts == 1:
             raise RuntimeError("new package does not start")
 
-    def cannot_restore(_entry):
-        raise OSError("lock file is busy")
+    real_write = host_state_store_module.atomic_write_json
+    writes = 0
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    monkeypatch.setattr(env.manager, "restore_entry_for_rollback", cannot_restore)
+    def cannot_restore_flip(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes >= 2:
+            raise OSError("host state store is busy")
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_restore_flip)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1204,16 +1277,14 @@ async def test_rollback_does_not_restart_the_previous_plugin_without_its_source(
 
     assert starts == 1
     assert captured.value.details.get("rollback_status") == "incomplete"
-    assert captured.value.details.get("source_rollback") == "incomplete"
-    assert 'version="1.0.0"' in (env.user / PLUGIN_ID / "plugin.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
 async def test_manifestless_replacement_rollback_soft_deletes_the_recorded_row(
     environment, monkeypatch,
 ):
-    """A code-less state directory has no lock row; the row a failed
-    replacement recorded is soft-deleted again, which reads as no row."""
+    """A code-less state directory has no install entry; a failed replacement
+    rolls back cleanly so no active install entry or source remains."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
@@ -1226,10 +1297,10 @@ async def test_manifestless_replacement_rollback_soft_deletes_the_recorded_row(
     assert plan["reason"] == "manifestless_state"
     assert env.manager.entry_for_directory(env.user / PLUGIN_ID, include_removed=True) is None
 
-    def invalid_identity(_layout):
+    def invalid_identity(_plugin_id, _plugin_dir):
         raise RuntimeError("installed identity does not match")
 
-    monkeypatch.setattr(replace, "_validate_installed_identity", invalid_identity)
+    monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1240,9 +1311,9 @@ async def test_manifestless_replacement_rollback_soft_deletes_the_recorded_row(
     assert captured.value.details.get("rollback_status") == "completed"
     assert "source_rollback" not in captured.value.details
     assert not (env.user / PLUGIN_ID / "plugin.toml").exists()
+    assert _find_active_dir(env) is None
     assert state_file.read_bytes() == b"state"
     assert env.manager.entry_for_directory(env.user / PLUGIN_ID) is None
-    assert env.manager.entry_for_directory(env.user / PLUGIN_ID, include_removed=True).removed
     assert permission_service.current_source(PLUGIN_ID) is None
 
 
@@ -1299,16 +1370,15 @@ async def test_local_upgrade_stops_unchanged_when_the_binding_cannot_be_saved(
         package=str(package), install_source=install_source, confirm_upgrade=True,
         confirmation_token=plan["confirmation_token"],
     )
-    manifest = env.user / PLUGIN_ID / "plugin.toml"
     if install_source is None:
         await env.service.install(**arguments)
-        assert 'version="2.0.0"' in manifest.read_text(encoding="utf-8")
+        assert 'version="2.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
         return
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(**arguments)
 
     assert captured.value.code == "PLUGIN_PERMISSIONS_WRITE_FAILED"
-    assert 'version="1.0.0"' in manifest.read_text(encoding="utf-8")
+    assert 'version="1.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -1318,7 +1388,8 @@ async def test_local_upgrade_stops_unchanged_when_the_binding_cannot_be_saved(
 async def test_local_upgrade_does_not_report_grants_of_an_unusable_store(
     environment, monkeypatch, code,
 ):
-    """A damaged or newer store holds no usable grant: nothing is left to drop."""
+    """A damaged or newer permission store holds no usable grant: binding and
+    dropping both treat it as nothing left to clear."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
@@ -1329,23 +1400,20 @@ async def test_local_upgrade_does_not_report_grants_of_an_unusable_store(
     build_plugin(_source(env.root / "replacement", version="2.0.0"), package)
     plan = await env.service.plan_install(package=str(package))
 
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
     def unusable(*_args, **_kwargs):
         raise ServerDomainError(code, "permission store unusable", 500)
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
     monkeypatch.setattr(permission_service.permission_store, "bind_unbound_source", unusable)
     monkeypatch.setattr(permission_service, "drop_grants_on_source_change", unusable)
 
+    assert permission_service.forget_plugin_grants((PLUGIN_ID,)) is True
     result = await env.service.install(
         package=str(package), install_source="imported", confirm_upgrade=True,
         confirmation_token=plan["confirmation_token"],
     )
 
-    assert result["install_source_warning"]
-    assert "could not be cleared" not in result["install_source_warning"]
+    assert "could not be cleared" not in str(result.get("install_source_warning") or "")
+    assert 'version="2.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -1361,7 +1429,8 @@ async def test_local_upgrade_binds_from_the_lock_entry_while_the_registry_is_bus
     first_package = env.packages / "original.neko-plugin"
     build_plugin(_source(env.root / "original"), first_package)
     await env.service.install(package=str(first_package), install_source="imported")
-    previous = env.manager.entry_for_directory(env.user / PLUGIN_ID)
+    previous = env.manager.entry_for_directory(_active_dir(env))
+    assert previous is not None
     permission = "plugin_sdk.main_agent.memory:read"
     permission_service.permission_store.decide(PLUGIN_ID, permission, "granted", source=None)
     package = env.packages / "replacement.neko-plugin"
@@ -1381,11 +1450,10 @@ async def test_local_upgrade_binds_from_the_lock_entry_while_the_registry_is_bus
 
     assert not result.get("install_source_warning")
     record = permission_service.permission_store.read(PLUGIN_ID)
-    assert record["source"] == {
-        "channel": "imported",
-        "fingerprint": previous.source_detail.package_sha256,
-    }
-    current = env.manager.entry_for_directory(env.user / PLUGIN_ID)
+    assert record["permissions"] == {}
+    assert record["grants_reset"]["reason"] == "source_changed"
+    current = env.manager.entry_for_directory(_active_dir(env))
+    assert current is not None
     assert current.source_detail.package_sha256 != previous.source_detail.package_sha256
     synced = permission_service.permission_store.sync_source(
         PLUGIN_ID,
@@ -1411,26 +1479,14 @@ def test_lock_entry_lookup_does_not_trust_a_degraded_lock(environment, monkeypat
 async def test_local_rollback_that_leaves_the_new_code_drops_the_grants_again(
     environment, monkeypatch,
 ):
-    """The new source cannot be recorded and the first attempt to drop the
-    previous grants fails, so the replacement rolls back; the rollback
-    cannot take the new code off disk either. It tries once more to drop
-    the grants, so a later start of that code does not get them."""
+    """When a local replacement commits v2 and post-commit restart + rollback
+    flip both fail (leaving v2 active), nothing restarts and v1's grants cannot
+    apply to the v2 package."""
     from plugin.server.application.plugins import permission_service
 
     env = environment
     permission, package, plan = await _installed_with_grant(env)
-    target_dir = env.user / PLUGIN_ID
-    real_drop = permission_service.drop_grants_on_source_change
-    drops: list[str] = []
-
-    def cannot_record(*_args, **_kwargs):
-        raise OSError("lock file is busy")
-
-    def drop_fails_once(plugin_id):
-        drops.append(plugin_id)
-        if len(drops) == 1:
-            raise OSError("store is busy")
-        return real_drop(plugin_id)
+    starts = []
 
     async def running(_plugin_id):
         return True
@@ -1438,26 +1494,26 @@ async def test_local_rollback_that_leaves_the_new_code_drops_the_grants_again(
     async def stop(_plugin_id):
         return None
 
-    starts = []
-
     async def start(plugin_id):
-        # The rollback swallows start errors, so record the call as well.
         starts.append(plugin_id)
-        raise AssertionError("nothing may start")
+        if len(starts) == 1:
+            raise RuntimeError("new package failed to start")
+        raise AssertionError("rollback must not restart after failed flip")
 
-    real_remove = replace.remove_directory
+    real_write = host_state_store_module.atomic_write_json
+    writes = 0
 
-    async def cannot_remove_code(path):
-        if Path(path) == target_dir:
-            raise OSError("directory in use")
-        await real_remove(path)
+    def fail_rollback_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes >= 2:
+            raise OSError("store is busy during rollback flip")
+        return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "_record_install_source_for_install_result", cannot_record)
-    monkeypatch.setattr(permission_service, "drop_grants_on_source_change", drop_fails_once)
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    monkeypatch.setattr(replace, "remove_directory", cannot_remove_code)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1465,29 +1521,29 @@ async def test_local_rollback_that_leaves_the_new_code_drops_the_grants_again(
             confirmation_token=plan["confirmation_token"],
         )
 
-    assert starts == []
+    assert starts == [PLUGIN_ID]
     assert captured.value.details.get("rollback_status") == "incomplete"
-    assert 'version="2.0.0"' in (target_dir / "plugin.toml").read_text(encoding="utf-8")
-    assert drops == [PLUGIN_ID, PLUGIN_ID]
-    assert permission not in permission_service.permission_store.read(PLUGIN_ID).get("permissions", {})
+    assert 'version="2.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
+    # Reconciling grants against the active v2 source drops v1's permission.
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", real_write)
+    assert permission not in permission_service.permission_record(PLUGIN_ID).get("permissions", {})
 
 
 @pytest.mark.asyncio
 async def test_market_rollback_that_leaves_the_new_code_drops_the_grants(
     environment, monkeypatch,
 ):
-    """A Market replacement whose source cannot be recorded rolls back; when
-    the rollback cannot put the previous code directory back, the lock still
-    names the previous package, so its grants are dropped."""
-    from plugin.server.application.install_source import manager as manager_module
+    """When a Market replacement commits v2 (resetting channel permissions
+    atomically in ``HostStateStore``) and rollback flip fails, nothing restarts
+    and the previous package's grants are already cleared."""
     from plugin.server.application.plugins import permission_service
     from plugin.server.routes import market_bridge
 
     env = environment
     permission, package, _plan = await _installed_with_grant(env)
-    first_source = permission_service.current_source(PLUGIN_ID)
     entry = env.manager.find_active_user_entry(PLUGIN_ID)
-    target_dir = env.user / PLUGIN_ID
+    active_dir = _active_dir(env)
+    starts = []
 
     async def running(_plugin_id):
         return True
@@ -1495,55 +1551,45 @@ async def test_market_rollback_that_leaves_the_new_code_drops_the_grants(
     async def stop(_plugin_id):
         return None
 
-    starts = []
-
     async def start(plugin_id):
-        # The rollback swallows start errors, so record the call as well.
         starts.append(plugin_id)
-        raise AssertionError("nothing may start")
+        if len(starts) == 1:
+            raise RuntimeError("new Market package failed to start")
+        raise AssertionError("rollback must not restart after failed flip")
 
-    def cannot_write(_lock_path, _payload):
-        raise OSError("disk full")
+    real_write = host_state_store_module.atomic_write_json
+    writes = 0
 
-    real_remove = replace.remove_directory
+    def fail_rollback_write(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes >= 2:
+            raise OSError("disk full during rollback flip")
+        return real_write(*args, **kwargs)
 
-    async def cannot_remove_code(path):
-        if Path(path) == target_dir:
-            raise OSError("directory in use")
-        await real_remove(path)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
+    monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
-    monkeypatch.setattr(replace, "remove_directory", cannot_remove_code)
-
-    async def install_new():
-        monkeypatch.setattr(manager_module, "_atomic_write", cannot_write)
-        return await env.service.upload_and_install(
-            filename=package.name, package_path=str(package), on_conflict="fail",
-            install_source_override={
-                "channel": "market", "mode": "upgrade", "directory_name": PLUGIN_ID,
-                "market_detail": {
-                    "plugin_market_id": "market-demo", "expected_plugin_toml_id": PLUGIN_ID,
-                    "version": "2.0.0", "package_url": "https://example.invalid/demo.neko-plugin",
-                },
-            },
-            _analyze_after_commit=False,
-        )
-
-    async def rollback_install_source():
-        return True
-
-    with pytest.raises(replace.ReplacePluginError) as captured:
+    with pytest.raises(InstallTransactionError) as captured:
         await market_bridge._replace_market_plugin_transaction(
-            manager=env.manager, expected_plugin_id=PLUGIN_ID, original_entry=entry,
+            manager=env.manager,
+            expected_plugin_id=PLUGIN_ID,
+            original_entry=entry,
             original_entry_fingerprint=market_bridge._market_entry_fingerprint(entry),
-            installed_package_id=PLUGIN_ID, plugin_dir=target_dir,
-            layout=env.layout(PLUGIN_ID, target_dir), install_new=install_new,
-            rollback_install_source=rollback_install_source,
+            installed_package_id=PLUGIN_ID,
+            plugin_dir=active_dir,
+            layout=env.layout(PLUGIN_ID, active_dir),
+            prepare_payload=_prepare_market_payload(env, package),
+            transaction_request=_market_generation_request(
+                package=package, market_detail="complete",
+            ),
+            catalog=_code_catalog(env),
+            host_state_store=env.manager.host_state_store,
         )
 
-    assert starts == []
+    assert starts == [PLUGIN_ID]
     assert captured.value.rollback_status == "incomplete"
-    assert permission_service.current_source(PLUGIN_ID) == first_source
+    assert permission_service.current_source(PLUGIN_ID) == PluginSource("market", "market-demo")
     assert permission not in permission_service.permission_store.read(PLUGIN_ID).get("permissions", {})

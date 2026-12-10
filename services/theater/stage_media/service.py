@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from services.theater.paths import theater_root
+from utils import plugin_host_state
 
 from .expr_binding import ExprBindingMixin
 from .scene_media import SceneCGMixin, SceneMediaMixin, SourceDisabled
@@ -55,19 +56,42 @@ class _Reply(object):
         return self.content
 
 
-def find_music_synth(user_root):
+def find_music_synth(user_root, *, honor_env_overrides=None):
     """ACE-Step environment of the music_synth plugin, or {} when it is missing.
 
-    The plugin lives under the user storage root in .neko-plugin-installations/plugins/music_synth;
-    its paths come from its own data/config.json (compute_root / envs_dir / synth_python).
+    Resolves the active installation from ``plugin_host_state.json`` (e.g.
+    ``.neko-plugin-installations/plugins/.g/<8hex>/music_synth``) and falls back
+    to the legacy flat ``.neko-plugin-installations/plugins/music_synth`` path
+    when ``plugin_host_state.json`` is missing or valid without an active entry.
+    Fails closed (returns ``{}``) when ``plugin_host_state.json`` exists on disk
+    but is corrupt or unsupported.
+    Its paths come from its own data/config.json (compute_root / envs_dir / synth_python).
     Returns {'plugin_dir', 'worker', 'python', 'root'}; without the plugin music is unavailable.
     """
     if not user_root:
         return {}
     root = Path(user_root)
-    plugin = root / '.neko-plugin-installations' / 'plugins' / 'music_synth'
-    worker = plugin / 'workers' / 'ace_worker.py'
-    if not worker.is_file():
+    plugin = None
+    worker = None
+    for candidate in plugin_host_state.find_active_user_plugin_dirs(
+        root, 'music_synth', honor_env_overrides=honor_env_overrides
+    ):
+        workers_dir = candidate / 'workers'
+        w = workers_dir / 'ace_worker.py'
+        if (
+            plugin_host_state.is_symlink_or_reparse_point(workers_dir)
+            or plugin_host_state.is_symlink_or_reparse_point(w)
+        ):
+            continue
+        try:
+            w.resolve(strict=False).relative_to(candidate.resolve(strict=False))
+        except (OSError, ValueError):
+            continue
+        if w.is_file():
+            plugin = candidate
+            worker = w
+            break
+    if plugin is None or worker is None:
         return {}
     cfg = {}
     for p in (root / 'plugins' / 'music_synth' / 'data' / 'config.json', plugin / 'data' / 'config.json'):
@@ -137,7 +161,7 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
             user_root = str(getattr(self.config_manager(), 'app_docs_dir', '') or '')
         except Exception:  # noqa: BLE001
             return {}
-        return find_music_synth(user_root)
+        return find_music_synth(user_root, honor_env_overrides=True)
 
     # ------------------------------------------------------------ chat model
     def chat_model_config(self):

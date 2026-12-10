@@ -452,3 +452,22 @@ async def test_cross_process_file_lock_wait_can_be_cancelled(
             process.terminate()
             await asyncio.to_thread(process.join, 10)
         assert process.exitcode == 0
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_operation_cross_loop_lock_uses_shared_primitive_and_raises_busy() -> None:
+    from plugin.server.application.plugins import operation_lock
+    from plugin.utils.cross_loop_lock import CrossLoopLock
+
+    assert issubclass(operation_lock._CrossLoopLock, CrossLoopLock)
+    lock = operation_lock._CrossLoopLock()
+    await lock.acquire()
+    try:
+        with operation_lock.bounded_operation_wait(0.05):
+            with pytest.raises(operation_lock.PluginOperationBusy):
+                await lock.acquire()
+    finally:
+        lock.release()
+    await lock.acquire()
+    lock.release()

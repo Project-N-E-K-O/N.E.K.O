@@ -1267,18 +1267,20 @@ detect_legacy_layout() {
 }
 
 # ── 插件数据持久化边界检测 ────────────────────────────────────
-# 插件数据默认全部落在持久化根内的四个位置：
+# 插件数据默认全部落在持久化根内的以下位置：
 #   <root>/plugins                      插件状态（配置 / 数据）
+#   <root>/plugin_host_state.json       插件控制面状态（权限 / 启停 / 安装记录）
+#   <root>/plugins.lock.json            插件安装锁（plugin_host_state.json 默认落在其同目录）
 #   <root>/.neko-plugin-installations   用户安装的插件代码（含 vendor/ 依赖）
 #   <root>/.neko-plugin-packages        安装包落地（.neko-plugin / .neko-bundle）
 #   <root>/.neko-package-profiles       包 profile
 #
-# 三个旧变量可以把它们挪走。一旦指向挂载之外，插件数据就不会随容器保存 ——
+# 以下环境变量可以把它们挪走。一旦指向挂载之外，插件数据就不会随容器保存 ——
 # 容器重建即丢，而且**没有任何报错**，直到用户发现插件配置和依赖都没了。
 # 这里只检测、不改写，也不阻止启动。
 warn_plugin_roots_outside_mount() {
     local var value
-    for var in PLUGIN_CONFIG_ROOT PLUGIN_PACKAGES_ROOT PACKAGE_PROFILES_ROOT; do
+    for var in PLUGIN_CONFIG_ROOT PLUGIN_PACKAGES_ROOT PACKAGE_PROFILES_ROOT NEKO_PLUGIN_HOST_STATE_PATH NEKO_PLUGIN_INSTALL_LOCK_PATH; do
         value="${!var:-}"
         [ -n "$value" ] || continue
         case "$value" in
