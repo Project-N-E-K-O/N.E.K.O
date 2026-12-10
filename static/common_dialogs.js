@@ -316,12 +316,11 @@
             width: min(620px, calc(100vw - 72px));
             max-width: min(620px, calc(100vw - 72px));
             /* Yui 的托腮贴纸从卡片上沿探出来（标记见下面 createModal）：图高 215，底下 58 藏在卡片后面
-               （画面主体约 212 高、被盖住约 56，上下各有一圈约 1.5 像素的半透明边）。
-               margin-top 等于露出来的高度，贴纸和卡片合起来在窗口里居中 */
+               （画面主体约 212 高、被盖住约 56，上下各有一圈约 1.5 像素的半透明边） */
             --autostart-peek-art: 215px;
             --autostart-peek-tuck: 58px;
             min-height: 220px;
-            margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
+            margin-top: 0;
             padding: 36px 46px 32px;
             border: 2px solid var(--exit-card-border);
             border-radius: 45px;
@@ -330,6 +329,12 @@
             backdrop-filter: blur(15px);
             -webkit-backdrop-filter: blur(15px);
             color: var(--exit-text-main);
+        }
+
+        /* 贴纸在的时候，卡片的 margin-top 等于露出来的高度，贴纸和卡片合起来在窗口里居中；
+           图没加载出来、贴纸被拿掉时（见 createModal），卡片照常居中，上面不留空白 */
+        .modal-dialog-autostart-retention:has(> .autostart-retention-peek) {
+            margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
         }
 
         /* 贴纸露在卡片上面的那一截：一个立在卡片上沿、只有露出部分那么高的框，图在框里顶对齐，
@@ -633,6 +638,12 @@
                 peek.setAttribute('aria-hidden', 'true');
                 const peekArt = document.createElement('img');
                 peekArt.className = 'autostart-retention-peek-art';
+                // 图没加载出来就把贴纸整块拿掉：卡片让出的那截上边距跟着贴纸走，不会留一片空白
+                peekArt.addEventListener('error', () => {
+                    if (peek.parentNode) {
+                        peek.parentNode.removeChild(peek);
+                    }
+                });
                 peekArt.src = AUTOSTART_RETENTION_PEEK_SRC;
                 peekArt.alt = '';
                 peekArt.draggable = false;

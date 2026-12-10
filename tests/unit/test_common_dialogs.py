@@ -903,8 +903,10 @@ def test_autostart_retention_prompt_shows_the_yui_sticker_and_no_cat_state_scrip
     // hovering or focusing anything used to switch the cat's mood classes on the dialog
     const watched = ['mouseenter', 'mouseleave', 'focus', 'blur'];
     let moodListeners = 0;
-    walk(dialog, (node) => watched.forEach((type) => { moodListeners += (node._listeners.get(type) || []).length; }));
-    for (const node of [dialog.querySelector('.modal-header'), dialog.querySelector('.modal-body'),
+    const countMood = (node) => watched.forEach((type) => { moodListeners += (node._listeners.get(type) || []).length; });
+    countMood(dialog);
+    walk(dialog, countMood);
+    for (const node of [dialog, dialog.querySelector('.modal-header'), dialog.querySelector('.modal-body'),
                         ...dialog.querySelectorAll('.modal-btn')]) {
       watched.forEach((type) => node.dispatchEvent({ type }));
     }
@@ -916,6 +918,10 @@ def test_autostart_retention_prompt_shows_the_yui_sticker_and_no_cat_state_scrip
       moodListeners,
       dialogClass: dialog.className,
     };
+    // the picture fails to load (say the file went missing from a package): the whole sticker goes,
+    // so the room the card makes for it (tied to its presence in the stylesheet) goes too
+    art[0].dispatchEvent({ type: 'error' });
+    result.peekCountAfterError = dialog.querySelectorAll('.autostart-retention-peek').length;
     overlay.querySelectorAll('.modal-btn')[0].onclick();
     await wait(250);
 
@@ -940,6 +946,7 @@ def test_autostart_retention_prompt_shows_the_yui_sticker_and_no_cat_state_scrip
         "catNodes": 0,
         "moodListeners": 0,
         "dialogClass": "modal-dialog modal-dialog-autostart-retention",
+        "peekCountAfterError": 0,
         "plainPeekCount": 0,
     }
     # the sticker the prompt points at is a real file under static/
@@ -978,6 +985,12 @@ def test_autostart_retention_old_cat_styles_and_script_are_gone():
         "pointer-events: none !important;",
     ):
         _assert_in_any(peek, prop, peek_sel)
+    # the card makes room above itself only while the sticker is there
+    skin = re.findall(r"\.modal-dialog-autostart-retention\s*\{([^}]*)\}", source)
+    assert any("margin-top: 0;" in body for body in skin), skin
+    room = re.findall(r"\.modal-dialog-autostart-retention:has\(> \.autostart-retention-peek\)\s*\{([^}]*)\}", source)
+    assert len(room) == 1, room
+    assert "margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));" in room[0]
 
 
 def _rule_bodies(source: str, selector: str) -> list[str]:

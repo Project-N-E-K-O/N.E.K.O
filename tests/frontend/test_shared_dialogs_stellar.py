@@ -607,6 +607,23 @@ def test_labels_wrap_inside_buttons_in_a_narrow_window(page: Page) -> None:
 
 
 @pytest.mark.frontend
+def test_autostart_prompt_without_its_sticker_leaves_no_gap(page: Page) -> None:
+    """If the sticker's picture cannot load, the sticker goes away and the card is centred on its own,
+    with no empty band above it where the sticker would have been."""
+    _mount(page, "/home_host", "light")
+    page.route("**/static/assets/ui/yui-lean.png", lambda route: route.fulfill(status=404, body=b""))
+    _show_autostart_prompt(page, _locale("en"))
+    page.wait_for_function("() => !document.querySelector('.autostart-retention-peek')", timeout=5000)
+    box = page.evaluate(
+        """() => { const d = document.querySelector('.modal-dialog-autostart-retention'); const r = d.getBoundingClientRect();
+            return { marginTop: getComputedStyle(d).marginTop, top: r.top, gap: window.innerHeight - r.bottom }; }"""
+    )
+    assert box["marginTop"] == "0px"
+    assert box["top"] == pytest.approx(box["gap"], abs=1)
+    _close_all(page)
+
+
+@pytest.mark.frontend
 def test_on_resolve_fires_at_the_click_before_the_lit_wait(page: Page) -> None:
     """Callers use onResolve to act inside the click or to record "answered"; waiting for the button to
     light only delays closing the dialog and settling the promise."""
