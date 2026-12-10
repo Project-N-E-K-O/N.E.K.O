@@ -515,7 +515,10 @@ async def test_cold_binding_survives_missing_adapter_table(tmp_path):
 
 @pytest.mark.parametrize("owner,enabled", [("@host:qq_official", True), ("@host:qq_official", False), ("plugin", True)])
 @pytest.mark.parametrize("existing", [False, True])
-async def test_first_native_cold_and_hot_model_capabilities_match(tmp_path, monkeypatch, owner, enabled, existing):
+@pytest.mark.parametrize("platform", ["qq_official", "legacy"])
+async def test_first_native_cold_and_hot_model_capabilities_match(tmp_path, monkeypatch, owner, enabled, existing, platform):
+    owner = owner.replace("qq_official", platform)
+    kind = f"ext_{platform}_group"
     from nekopower.host.channel import probe_cold_dialogue_capabilities
     from utils import dialogue_model
     provider = AsyncMock(return_value=MAIN)
@@ -523,16 +526,18 @@ async def test_first_native_cold_and_hot_model_capabilities_match(tmp_path, monk
     host = make_host(tmp_path, character_model_provider=provider, task_agent_model=AsyncMock(return_value=None))
     try:
         if existing:
-            session = await bind(host, owner=owner, enabled=enabled)
+            await host.channel_adapter.bind_plugin_platform(owner, platform, enabled=enabled)
+            _, session, _ = await host.ledger.bind_channel_session(
+                "Neko", kind, "room", runtime_set="builtin", memory_policy_json='{"scope":"scoped"}')
             await host.ledger.update_session(session.id, model_tier="agent", model_ident="old-task-model")
         else:
-            await host.channel_adapter.bind_plugin_platform(owner, "qq_official", enabled=enabled)
+            await host.channel_adapter.bind_plugin_platform(owner, platform, enabled=enabled)
         cold = await probe_cold_dialogue_capabilities(root=tmp_path / "nekopower", lanlan_name="Neko",
-            channel_kind="ext_qq_official_group", session_key="room", agent_config=AsyncMock(return_value=None))
-        hot = await host.channels.capabilities(lanlan_name="Neko", channel_kind="ext_qq_official_group", session_key="room")
+            channel_kind=kind, session_key="room", agent_config=AsyncMock(return_value=None))
+        hot = await host.channels.capabilities(lanlan_name="Neko", channel_kind=kind, session_key="room")
         assert cold == hot
         assert cold["ready"] is (owner == "@host:qq_official" and enabled)
         if not existing:
-            assert await host.ledger.get_channel_binding("Neko", "ext_qq_official_group", "room") is None
+            assert await host.ledger.get_channel_binding("Neko", kind, "room") is None
     finally:
         await host.shutdown()

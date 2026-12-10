@@ -470,7 +470,9 @@ async def test_media_budget_reservations_bound_download_and_text_and_cache():
     assert download.await_count == 1 and download.call_args.kwargs["max_bytes"] == 100
     assert '"reason": "media_batch_too_large"' in first["media_texts"][0]
     assert '"text": "xxxxx"' in first["media_texts"][0]
+    first_task = next(iter(resolver.entries.values()))[0]
     assert await resolver.resolve("cat", contents, byte_budget=100, text_budget=10) == first
+    assert next(iter(resolver.entries.values()))[0] is first_task
     assert download.await_count == 1
     await resolver.resolve("cat", contents, byte_budget=200, text_budget=12)
     assert download.await_count == 2 and download.call_args.kwargs["max_bytes"] == 200
@@ -516,3 +518,47 @@ async def test_partial_cache_retries_only_failed_positions_and_reuses_successes(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("no_body", [False, True])
+async def test_retry_retains_permanent_rejection_and_byte_accounting(no_body):
+    attempts = []
+    async def download(url, *, max_bytes):
+        attempts.append((url, max_bytes))
+        if url == "permanent":
+            error = media.MediaNotReadError if no_body else media.MediaError
+            raise error("media_encoded_response")
+        if sum(u == "temporary" for u, _ in attempts) == 1:
+            raise media.MediaNotReadError("media_http_error")
+        return b"ok"
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "file", "name": "x.txt", "url": u}
+                                  for u in ["permanent", "temporary"]]}]
+    budget = settings.PLATFORM_MEDIA_MAX_BYTES + 100
+    first = await resolver.resolve("cat", contents, byte_budget=budget)
+    second = await resolver.resolve("cat", contents, byte_budget=budget)
+    assert [url for url, _ in attempts] == ["permanent", "temporary", "temporary"]
+    expected = settings.PLATFORM_MEDIA_MAX_BYTES if no_body else 100
+    assert attempts[1][1] == attempts[2][1] == expected
+    assert '"reason": "media_encoded_response"' in first["media_texts"][0]
+    assert '"reason": "media_encoded_response"' in second["media_texts"][0]
+    assert '"text": "ok"' in second["media_texts"][0]
+    task = next(iter(resolver.entries.values()))[0]
+    assert await resolver.resolve("cat", contents, byte_budget=budget) == second
+    assert next(iter(resolver.entries.values()))[0] is task
+
+
+async def test_transient_reservation_can_release_budget_for_skipped_attachment():
+    attempts = []
+    async def download(url, *, max_bytes):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise media.MediaError("media_read_failed")
+        return b"ok"
+    resolver = media.PlatformMediaResolver(AsyncMock(), downloader=download)
+    contents = [{"attachments": [{"type": "file", "name": "x.txt", "url": u} for u in ["one", "two"]]}]
+    first = await resolver.resolve("cat", contents, byte_budget=100)
+    assert '"reason": "media_batch_too_large"' in first["media_texts"][0]
+    second = await resolver.resolve("cat", contents, byte_budget=100)
+    assert attempts == ["one", "one", "two"]
+    assert second["media_texts"][0].count('"text": "ok"') == 2

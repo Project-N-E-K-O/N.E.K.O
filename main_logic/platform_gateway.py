@@ -163,7 +163,9 @@ class OwnerDialogueGateway:
                     if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
                         return outcome("invalid_core_input")
                     try:
-                        media = await self.resolve_media(request.character, contents)
+                        media_options = ({"verified_transcriptions": request.stored_transcriptions}
+                                         if any(request.stored_transcriptions) else {})
+                        media = await self.resolve_media(request.character, request.contents, **media_options)
                         recognized = media.get("transcriptions", [])
                         # Write successful ASR before input rejection or Core can
                         # start. A failed write is retryable, never metadata fallback.

@@ -247,7 +247,10 @@ def _read_cold_channel_binding(
 ) -> dict[str, Any] | None:
     """Read a persisted channel binding and its session model columns read-only."""
     import sqlite3
+    from nekopower.host.platform_adapters import builtin_platform_definitions
 
+    source = next((definition.descriptor.source for definition in builtin_platform_definitions()
+                   if definition.descriptor.source.matches_channel_kind(channel_kind)), None)
     if not db_path.exists():
         return None
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
@@ -264,11 +267,10 @@ def _read_cold_channel_binding(
         ).fetchone()
         binding = dict(row, native=False) if row is not None else {"native": False}
         try:
-            binding["native"] = bool(conn.execute(
-                "SELECT 1 FROM plugin_platform_bindings p WHERE p.enabled=1 "
-                "AND p.plugin_id='@host:' || p.platform "
-                "AND ? IN ('ext_' || p.platform || '_dm', 'ext_' || p.platform || '_group') LIMIT 1",
-                (channel_kind,),
+            binding["native"] = source is not None and bool(conn.execute(
+                "SELECT 1 FROM plugin_platform_bindings WHERE enabled=1 "
+                "AND plugin_id=? AND platform=? LIMIT 1",
+                (source.binding_id, source.platform),
             ).fetchone())
         except sqlite3.OperationalError:
             # Adapter tables may not exist before the first native connection.

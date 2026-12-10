@@ -262,7 +262,7 @@ async def test_unfittable_durable_speech_never_silently_uses_metadata_only(monke
 
 
 @pytest.mark.parametrize("native_dm", [True, False])
-async def test_media_batch_counts_rejected_attachments_before_untranscribed_audio(native_dm, monkeypatch):
+async def test_recent_group_voice_survives_older_attachment_limit(native_dm, monkeypatch):
     import copy
     from config import nekopower_settings as settings
     from nekopower.host.channel_adapter import ExternalChannelAdapter
@@ -310,12 +310,14 @@ async def test_media_batch_counts_rejected_attachments_before_untranscribed_audi
         enriched = [dict(row) for row in rows]
         assert await bridge.resolve_batch_media(character="cat", batch=enriched, allow_images=False) == []
         assert [len(body["contents"]) for body in requests] == [1]
-        assert enriched[0]["media_text"].count('"reason": "video_unsupported"') == 8
-        assert "speech" not in enriched[1] and "media_text" not in enriched[1]
+        assert "media_text" not in enriched[0]
+        assert enriched[1]["speech"] == ["Please remember my spoken request."]
+        assert sum(body["byte_budget"] for body in requests) <= settings.PLATFORM_MEDIA_BATCH_BYTES
+        assert sum(body["text_budget"] for body in requests) <= settings.PLATFORM_MEDIA_TEXT_CHARS
         assert "speech" not in enriched[2]
         assert rows == original
-        asr.assert_not_awaited()
-        download.assert_not_awaited()
+        asr.assert_awaited_once()
+        download.assert_awaited_once()
         return
     first = await resolver.resolve(character="cat", contents=[r["content"] for r in chunk], allow_images=False)
     assert first["media_texts"][0].count('"reason": "video_unsupported"') == settings.PLATFORM_INPUT_MAX_ATTACHMENTS
@@ -472,7 +474,21 @@ async def test_scoped_turn_caps_all_requests_and_preserves_unread_metadata(monke
     else:
         assert len(wav()) * download.await_count <= settings.PLATFORM_MEDIA_BATCH_BYTES
         assert download.await_count == transcribe.await_count == 8
-    for row in enriched[4:]:
+    for row in enriched[:-4]:
         assert "media_text" not in row and row["media_image_count"] == 0
         assert '"body_status": "not_read"' in render_content(row["content"]["text"], row["content"])
     assert rows == original
+
+
+async def test_scoped_media_rechecks_before_each_chunk_after_signing(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_MAX_MESSAGES", 1)
+    monkeypatch.setattr(bridge.instance_access, "instance_key", lambda: "test-key")
+    post = AsyncMock(return_value=httpx.Response(200, json={"media_texts": ["read"], "images": []},
+                                                request=httpx.Request("POST", "http://local")))
+    monkeypatch.setattr(bridge, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    check = AsyncMock(side_effect=[True, False])
+    batch = [{"content": {"attachments": [{"type": "video"}]}} for _ in range(2)]
+    assert await bridge.resolve_batch_media(character="cat", batch=batch, before_request=check) is None
+    assert check.await_count == 2
+    post.assert_awaited_once()

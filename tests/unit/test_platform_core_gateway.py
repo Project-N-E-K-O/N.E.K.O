@@ -1347,3 +1347,52 @@ async def test_unstarted_busy_retry_recovers_failed_audio_without_retranscribing
     assert "saved first words" in manager.history[-1] and "recovered second words" in manager.history[-1]
     assert await gateway.submit(req) == second
     assert attempts == ["first", "later", "later"] and manager.calls == 1
+
+
+async def test_busy_retry_with_durable_speech_reuses_original_image_identity():
+    import copy
+    from utils import platform_media as media
+    from tests.unit.test_platform_media_understanding import wav, png
+    manager = Manager()
+    capture = AsyncMock(wraps=manager._process_stream_input)
+    manager._process_stream_input = capture
+    attempts, stored = [], [{}]
+    contents = [{"text": "question", "attachments": [
+        {"type": "image", "url": "picture"}, {"type": "audio", "url": "first"},
+        {"type": "audio", "url": "later"}]}]
+    original = copy.deepcopy(contents)
+    async def download(url, **kwargs):
+        attempts.append(url)
+        if url == "picture":
+            if attempts.count(url) > 1:
+                raise media.MediaNotReadError("media_http_error")
+            return png()
+        if url == "later" and attempts.count(url) == 1:
+            manager.input_mode = "audio"
+            raise media.MediaNotReadError("media_http_error")
+        return wav()
+    async def persist(req, words):
+        assert req.contents == original
+        for target, values in zip(stored, words):
+            for index, speech in values.items():
+                assert index not in target or target[index] == speech
+                target[index] = speech
+        return True
+    transcribe = AsyncMock(side_effect=["saved words", "recovered words"])
+    resolver = media.PlatformMediaResolver(transcribe, downloader=download)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=resolver.resolve, persist_speech=persist)
+    req = request(contents=contents, message_ids=[1])
+    first = await gateway.submit(req)
+    assert first["reason"] == "session_busy" and not first["started"]
+    assert stored == [{"1": "saved words"}]
+    manager.input_mode = "text"
+    retry = replace(req, stored_transcriptions=copy.deepcopy(stored))
+    second = await gateway.submit(retry)
+    assert second["ok"] and manager.calls == 1
+    assert attempts == ["picture", "first", "later", "later"]
+    assert capture.await_args.args[0]["platform_images"]
+    assert capture.await_args.args[0]["memory_text"] == "question\nsaved words\nrecovered words"
+    assert contents == original and transcribe.await_count == 2
+    assert await gateway.submit(retry) == second
+    assert attempts == ["picture", "first", "later", "later"]

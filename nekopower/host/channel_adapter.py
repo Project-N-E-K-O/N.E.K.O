@@ -4538,21 +4538,33 @@ class ExternalChannelAdapter:
                 allow_images = caps.get("supports_images") is True
             except Exception:
                 allow_images = False
-        # Capability lookup can suspend while consent, binding or governance changes.
-        # Recheck before any media I/O, without reserving the unsplit turn budget.
-        if plan.chat_type == "group":
-            if not await self._build_turn_policy(plan) or not await self._admit_media_policy(plan):
-                return None
-        authorized, live_policy, unavailable = await self._check_authorization_with_retry(
-            plugin_id=plan.plugin_id, platform=plan.platform, chat_type=plan.chat_type,
-            external_chat_id=plan.external_chat_id, peer_sender_id=plan.peer_sender_id,
-        )
-        if unavailable:
-            await self._retry_claim(plan.claim, "trust_store_unavailable", plan=plan)
-            return None
-        if not authorized or (live_policy and live_policy.get("lanlan_name")
-                              and live_policy["lanlan_name"] != plan.lanlan_name):
-            await self._end_claim(plan.claim, OUTCOME_UNAUTHORIZED)
+        async def before_request():
+            if not self._owner_core_enabled():
+                await self._end_claim(plan.claim, OUTCOME_UNAUTHORIZED)
+                return False
+            authorized, live_policy, unavailable = await self._check_authorization_with_retry(
+                plugin_id=plan.plugin_id, platform=plan.platform, chat_type=plan.chat_type,
+                external_chat_id=plan.external_chat_id, peer_sender_id=plan.peer_sender_id,
+            )
+            if unavailable:
+                await self._retry_claim(plan.claim, "trust_store_unavailable", plan=plan)
+                return False
+            if not authorized or (live_policy and live_policy.get("lanlan_name")
+                                  and live_policy["lanlan_name"] != plan.lanlan_name):
+                await self._end_claim(plan.claim, OUTCOME_UNAUTHORIZED)
+                return False
+            # Authorization and signing can suspend. Rebuild governance last,
+            # without reserving the logical turn's budget during media admission.
+            if plan.chat_type == "group":
+                if not await self._build_turn_policy(plan) or not await self._admit_media_policy(plan):
+                    return False
+            # The master switch may close during any of the checks above.
+            if not self._owner_core_enabled():
+                await self._end_claim(plan.claim, OUTCOME_UNAUTHORIZED)
+                return False
+            return True
+
+        if not await before_request():
             return None
         batch = [dict(item) for item in plan.claim.items]
         for item in batch:
@@ -4574,7 +4586,10 @@ class ExternalChannelAdapter:
                 attachments = [a for a in attachments if a.get("type") != "audio"]
             content["attachments"] = attachments
             item["content"] = content
-        images = await resolve_batch_media(character=plan.lanlan_name, batch=batch, allow_images=allow_images)
+        images = await resolve_batch_media(character=plan.lanlan_name, batch=batch, allow_images=allow_images,
+                                           before_request=before_request)
+        if images is None:
+            return None
         for item in batch:
             saved = item.get("media_batch") or {}
             if saved.get("speech") and "transcriptions" not in saved:

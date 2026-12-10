@@ -117,7 +117,7 @@ def _media_chunks(batch):
         yield chunk
 
 
-async def resolve_batch_media(*, character, batch, allow_images=True):
+async def resolve_batch_media(*, character, batch, allow_images=True, before_request=None):
     """Resolve scoped media in chunks, preserving the logical turn and gate."""
     # Unresolved/skipped rows contribute no images to the returned vector.
     for item in batch:
@@ -128,7 +128,9 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
     # Excess/invalid rows retain metadata-only fallback. Bound the sum of all
     # request reservations, including failed/ambiguous requests and wire splits.
     selected, attachment_left = [], settings.PLATFORM_INPUT_MAX_ATTACHMENTS
-    for item in batch:
+    # Recent messages (including the triggering mention) get first choice;
+    # restore chronological order before resolving and rendering the selection.
+    for item in reversed(batch):
         content = item.get("content") or {}
         count = len(content.get("attachments") or [])
         if not count or count > attachment_left:
@@ -137,6 +139,7 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
             continue
         selected.append(item)
         attachment_left -= count
+    selected.reverse()
     chunks = list(_media_chunks(selected))
     total = sum(len(content.get("attachments") or []) for chunk in chunks for _, content in chunk)
     byte_left, text_left = settings.PLATFORM_MEDIA_BATCH_BYTES, settings.PLATFORM_MEDIA_TEXT_CHARS
@@ -153,6 +156,10 @@ async def resolve_batch_media(*, character, batch, allow_images=True):
             contents = [content for _, content in chunk]
             if not any(c.get("attachments") for c in contents):
                 continue
+            # Signing and previous chunks can suspend after Host admission.
+            # Revalidate immediately before each request, not before key loading.
+            if before_request is not None and not await before_request():
+                return None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break

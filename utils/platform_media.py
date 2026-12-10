@@ -234,7 +234,7 @@ class PlatformMediaResolver:
         self.slots = asyncio.Semaphore(settings.PLATFORM_MEDIA_CONCURRENCY)
 
     async def resolve(self, character: str, contents: list[dict], *, allow_images=True, image_offset=0,
-                      byte_budget=None, text_budget=None) -> dict:
+                      byte_budget=None, text_budget=None, verified_transcriptions=None) -> dict:
         # Scoped turns may resolve multiple bounded chunks. Keep image references
         # and the total image cap aligned with the caller's accumulated images.
         if type(image_offset) is not int or not 0 <= image_offset <= settings.PLATFORM_MEDIA_MAX_IMAGES:
@@ -244,8 +244,17 @@ class PlatformMediaResolver:
         if (type(byte_budget) is not int or not 0 <= byte_budget <= settings.PLATFORM_MEDIA_BATCH_BYTES
                 or type(text_budget) is not int or not 0 <= text_budget <= settings.PLATFORM_MEDIA_TEXT_CHARS):
             raise MediaError("invalid_media_budget")
+        # Cache identity uses immutable attachments. Verified durable speech is
+        # an overlay, never a new URL/content identity that discards read images.
         wire = json.dumps(contents, ensure_ascii=False, sort_keys=True)
-        if len(wire) > settings.PLATFORM_MEDIA_WIRE_CHARS:
+        if verified_transcriptions:
+            contents = copy.deepcopy(contents)
+            if len(verified_transcriptions) != len(contents):
+                raise MediaError("invalid_media_transcriptions")
+            for content, stored in zip(contents, verified_transcriptions):
+                for index, speech in stored.items():
+                    content["attachments"][int(index)]["transcript"] = speech
+        if max(len(wire), len(json.dumps(contents, ensure_ascii=False))) > settings.PLATFORM_MEDIA_WIRE_CHARS:
             raise MediaError("media_input_too_large")
         key = hashlib.sha256((character + "\0" + str(allow_images) + "\0" + str(image_offset) + "\0"
                               + str(byte_budget) + "\0" + str(text_budget) + "\0" + wire).encode()).hexdigest()
@@ -307,11 +316,11 @@ class PlatformMediaResolver:
         deadline = time.monotonic() + settings.PLATFORM_MEDIA_RESOLVE_SECONDS
         images, messages, media_texts, transcripts, transcriptions, image_counts = [], [], [], [], [], []
         reusable = copy.deepcopy(reusable)
-        # Retained successes still consume this request's logical byte budget.
+        # Retained successes and permanent failures keep their logical byte costs.
         # Reserve them before retrying earlier failures so they cannot be starved.
         byte_count = sum(value["bytes"] for value in reusable.values())
         cached_images_left = sum(value["item"]["body_status"] == "image_attached" for value in reusable.values())
-        retryable = False
+        retry_reasons = set()
         text_left = text_budget
         attachment_count = 0
         attachments = [a for c in contents for a in c.get("attachments", [])]
@@ -421,15 +430,15 @@ class PlatformMediaResolver:
                     # Never echo a URL, provider exception, path, key or raw content.
                     item["reason"] = (str(exc) if isinstance(exc, MediaError) else
                                       "media_timeout" if isinstance(exc, TimeoutError) else "media_read_failed")
-                if item["body_status"] in {"transcribed", "platform_transcript", "image_attached", "extracted"}:
+                if item.get("reason") not in _RETRYABLE_MEDIA_ERRORS:
                     if cached is None:
                         reusable[(content_index, index)] = {
                             "item": dict(item), "transcript": transcript,
                             "image": images[-1] if item["body_status"] == "image_attached" else None,
                             "bytes": byte_count - bytes_before,
                         }
-                elif item.get("reason") in _RETRYABLE_MEDIA_ERRORS:
-                    retryable = True
+                else:
+                    retry_reasons.add(item["reason"])
                 if not supplied and item["body_status"] == "transcribed":
                     speech.append(transcript)
                     recognized[str(index)] = transcript
@@ -449,4 +458,11 @@ class PlatformMediaResolver:
             messages.append(text + ("\n" + media_text if media_text else ""))
         output = {"texts": messages, "media_texts": media_texts, "transcripts": transcripts,
                 "transcriptions": transcriptions, "images": images, "image_counts": image_counts, "guidance": PLATFORM_MEDIA_GUIDANCE}
+        # A budget-only miss cannot recover if retained outcomes already spend
+        # the entire allowance. Transient failures are not retained, so their
+        # reservations can become available on a later attempt.
+        retryable = bool(retry_reasons - {"media_batch_too_large"}) or (
+            "media_batch_too_large" in retry_reasons
+            and sum(value["bytes"] for value in reusable.values()) < byte_budget
+        )
         return _MediaExtraction(output, reusable, retryable)

@@ -36,6 +36,9 @@ class PlatformSource:
         if not _PLATFORM_ID.fullmatch(self.platform):
             raise ValueError("invalid_platform")
 
+    def matches_channel_kind(self, channel_kind: str) -> bool:
+        return channel_kind in (f"ext_{self.platform}_dm", f"ext_{self.platform}_group")
+
     @property
     def binding_id(self) -> str:
         return f"@host:{self.platform}"
@@ -113,7 +116,7 @@ class PlatformAdapterRegistry:
         """Resolve only exact registered native channel kinds, not an ext_ prefix."""
         for descriptor, _adapter in self._entries.values():
             source = descriptor.source
-            if channel_kind in (f"ext_{source.platform}_dm", f"ext_{source.platform}_group"):
+            if source.matches_channel_kind(channel_kind):
                 return source
         return None
 
