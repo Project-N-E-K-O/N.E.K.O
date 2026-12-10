@@ -454,7 +454,7 @@
             btn.setAttribute('aria-pressed', 'false');
 
             btn.addEventListener('click', () => {
-                // 移除其他按钮的 playing 状态
+                // 移除其他按钮的 playing 状态，并重置上一个仍在预览的自定义 morph，避免未绑定到 moodMap 的 morph 卡在 1.0
                 document.querySelectorAll('.preview-btn').forEach(b => {
                     b.classList.remove('playing');
                     b.setAttribute('aria-pressed', 'false');
@@ -462,27 +462,34 @@
                         window.NekoUI.cancelFlash(b);
                     }
                 });
-                btn.classList.add('playing');
-                btn.setAttribute('aria-pressed', 'true');
-                if (window.NekoUI && typeof window.NekoUI.flash === 'function') {
-                    window.NekoUI.flash(btn);
-                }
-
-                // 先重置上一个仍在预览的自定义 morph 再取消其计时器，避免未绑定到 moodMap 的 morph 卡在 1.0
                 resetActivePreviewMorph();
 
-                // 发送 morph 预览到父窗口
+                // 发送 morph 预览到父窗口；仅在实际开始播放（setMorphWeight 返回 true）或向有效 opener 发送预览消息后标记为 playing
+                let previewStarted = false;
                 if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
                     // 先清除所有情感 morph
                     window.opener.mmdManager.expression._clearEmotionMorphs();
                     // 设置预览的 morph
-                    window.opener.mmdManager.expression.setMorphWeight(morphName, 1.0);
-                    _activePreviewMorph = morphName;
-                } else {
-                    window.opener?.postMessage({
+                    if (window.opener.mmdManager.expression.setMorphWeight(morphName, 1.0) === true) {
+                        _activePreviewMorph = morphName;
+                        previewStarted = true;
+                    }
+                } else if (window.opener && !window.opener.closed && typeof window.opener.postMessage === 'function') {
+                    window.opener.postMessage({
                         type: 'mmd-preview-morph',
                         morph: morphName
                     }, window.location.origin);
+                    previewStarted = true;
+                }
+
+                if (!previewStarted) {
+                    return;
+                }
+
+                btn.classList.add('playing');
+                btn.setAttribute('aria-pressed', 'true');
+                if (window.NekoUI && typeof window.NekoUI.flash === 'function') {
+                    window.NekoUI.flash(btn);
                 }
 
                 // 3秒后取消 playing 状态并清除 morph

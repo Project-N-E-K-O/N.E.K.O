@@ -867,10 +867,14 @@
 
 @media (max-width: 720px) {
   .emotion-tip-popover {
-    position: static;
+    display: contents;
   }
 
-  .emotion-tip-popover[open] {
+  .nk .emotion-tip-popover:not([open])::details-content {
+    display: none;
+  }
+
+  .nk .emotion-tip-popover[open]::details-content {
     flex: 1 0 100%;
     width: 100%;
   }
@@ -882,7 +886,7 @@
     right: auto;
     width: 100%;
     max-width: 100%;
-    margin-top: 8px;
+    margin-top: 0;
   }
 }
 

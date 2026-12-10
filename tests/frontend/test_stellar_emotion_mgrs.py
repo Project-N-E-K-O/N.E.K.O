@@ -288,6 +288,7 @@ def _mount_emotion_page(
                             _clearEmotionMorphs() {{}},
                             setMorphWeight(name, weight) {{
                                 window.__mmdPreviewCalls.push({{ name, weight }});
+                                return true;
                             }},
                         }},
                     }},
@@ -1285,6 +1286,7 @@ def test_mmd_preview_resets_previous_custom_morph_before_canceling_timer(page: P
                 setMorphWeight(name, val) {
                     weights[name] = val;
                     morphCalls.push([name, val]);
+                    return true;
                 },
                 getMorphNames() {
                     return ['smile', 'custom_alpha', 'custom_beta'];
@@ -1358,18 +1360,35 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
             select_first_model=True,
             settle_ms=100,
         )
-        p.locator(".emotion-tip-trigger").click()
+        trigger_before = p.evaluate(
+            """async () => {
+                await Promise.allSettled(
+                    document.getAnimations({ subtree: true })
+                        .filter((a) => Number.isFinite(a.effect?.getComputedTiming?.()?.endTime))
+                        .map((a) => a.finished)
+                );
+                const r = document.querySelector('.emotion-tip-trigger').getBoundingClientRect();
+                return { left: r.left, top: r.top, width: r.width, height: r.height };
+            }"""
+        )
+        cx = trigger_before["left"] + trigger_before["width"] / 2
+        cy = trigger_before["top"] + trigger_before["height"] / 2
+        p.mouse.click(cx, cy)
         p.wait_for_selector(".emotion-tip-popover[open] .emotion-tip-bubble", state="visible", timeout=5000)
         metrics = p.evaluate(
             """() => {
+                const trig = document.querySelector('.emotion-tip-trigger');
                 const bubble = document.querySelector('.emotion-tip-bubble');
                 const saveBtn = document.getElementById('save-btn');
+                const trigRect = trig.getBoundingClientRect();
                 const rect = bubble.getBoundingClientRect();
                 const saveRect = saveBtn.getBoundingClientRect();
                 const hit = document.elementFromPoint(saveRect.left + saveRect.width / 2, saveRect.top + saveRect.height / 2);
                 return {
                     viewportW: window.innerWidth,
                     scrollW: document.documentElement.scrollWidth,
+                    trigLeft: trigRect.left,
+                    trigTop: trigRect.top,
                     left: rect.left,
                     right: rect.right,
                     width: rect.width,
@@ -1378,6 +1397,8 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
                 };
             }"""
         )
+        assert abs(metrics["trigLeft"] - trigger_before["left"]) <= 1.5, (trigger_before, metrics)
+        assert abs(metrics["trigTop"] - trigger_before["top"]) <= 1.5, (trigger_before, metrics)
         assert metrics["width"] >= 160, metrics
         assert metrics["left"] >= 0, metrics
         assert metrics["right"] <= metrics["viewportW"] + 1, metrics
@@ -1389,6 +1410,10 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
         p.locator("#save-btn").click()
         p.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
         assert len(posts) == 1
+
+        # Clicking the original '?' coordinates must close the popover because the trigger stayed put on row 1.
+        p.mouse.click(cx, cy)
+        assert p.evaluate("() => document.querySelector('.emotion-tip-popover').open") is False
     finally:
         ctx.close()
 
@@ -1428,7 +1453,7 @@ def test_mmd_preview_card_stretches_flush_with_tall_fear_card(page: Page) -> Non
 
 @pytest.mark.frontend
 def test_vrm_preview_buttons_fit_wrapped_long_label_without_clipping(page: Page) -> None:
-    """In the 760x520 VRM companion window, a wrapped two-line preview button must render unclipped inside .preview-buttons."""
+    """In the 760x520 VRM companion window, a wrapped two-line preview button must render all label lines unclipped inside .preview-buttons."""
     _mount_emotion_page(page, "vrm", theme="light", viewport=(760, 520), select_first_model=True, settle_ms=80)
     metrics = page.evaluate(
         """() => {
@@ -1438,23 +1463,90 @@ def test_vrm_preview_buttons_fit_wrapped_long_label_without_clipping(page: Page)
             btn.style.maxWidth = '100px';
             const boxRect = box.getBoundingClientRect();
             const btnRect = btn.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(btn);
+            const lineRects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+            const lineTops = [];
+            for (const r of lineRects) {
+                if (!lineTops.some((t) => Math.abs(t - r.top) < 2)) lineTops.push(r.top);
+            }
+            const linesWithinBtnAndBox = lineRects.length > 0 && lineRects.every(
+                (r) => r.top >= btnRect.top - 1
+                    && r.bottom <= btnRect.bottom + 1
+                    && r.top >= boxRect.top - 1
+                    && r.bottom <= boxRect.bottom + 1
+            );
             return {
                 btnHeight: Math.round(btnRect.height),
                 boxClientH: box.clientHeight,
                 fitsTop: btnRect.top >= boxRect.top - 1,
                 fitsBottom: btnRect.bottom <= boxRect.bottom + 1,
+                lineCount: lineTops.length,
+                linesWithinBtnAndBox,
             };
         }"""
     )
     assert 36 <= metrics["btnHeight"] <= 46, metrics
     assert metrics["fitsTop"] is True, metrics
     assert metrics["fitsBottom"] is True, metrics
+    assert metrics["lineCount"] >= 2, metrics
+    assert metrics["linesWithinBtnAndBox"] is True, metrics
+
+
+@pytest.mark.frontend
+def test_mmd_preview_does_not_mark_playing_without_active_preview_target(page: Page) -> None:
+    """MMD preview buttons must not enter playing/aria-pressed=true when no opener exists or setMorphWeight returns false."""
+    _mount_emotion_page(page, "mmd", theme="light", viewport=(760, 520), select_first_model=False, settle_ms=80)
+
+    # Case 1: opener is null (standalone open). Default morph list renders, mapping stays editable, click must NOT mark playing.
+    page.evaluate(
+        """() => {
+            Object.defineProperty(window, 'opener', { configurable: true, value: null });
+        }"""
+    )
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="花火 3.0"]').click()
+    page.wait_for_selector('.preview-btn[data-morph="笑い"]', timeout=10000)
+    btn = page.locator('.preview-btn[data-morph="笑い"]')
+    btn.click()
+    state_no_opener = btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })")
+    assert state_no_opener == {"playing": False, "pressed": "false"}
+    assert page.locator("#save-btn").is_enabled()
+
+    # Case 2: opener exists, but setMorphWeight returns false for an unavailable morph name.
+    page.evaluate(
+        """() => {
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    mmdManager: {
+                        expression: {
+                            _clearEmotionMorphs() {},
+                            setMorphWeight(name, weight) {
+                                return name === 'にこり';
+                            },
+                        },
+                    },
+                },
+            });
+        }"""
+    )
+    btn.click()
+    state_rejected = btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })")
+    assert state_rejected == {"playing": False, "pressed": "false"}
+
+    # When setMorphWeight returns true, the button enters playing/aria-pressed=true.
+    valid_btn = page.locator('.preview-btn[data-morph="にこり"]')
+    valid_btn.click()
+    state_started = valid_btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })")
+    assert state_started == {"playing": True, "pressed": "true"}
 
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("page_key", ["vrm", "mmd"])
 def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key: str) -> None:
-    """Refreshing locale when the model list is empty must keep localized noModelsFound instead of reverting to pleaseSelectModel."""
+    """Refreshing locale via window.changeLanguage when the model list is empty must keep localized noModelsFound."""
     spec = PAGE_SPECS[page_key]
     i18n_section = "vrmEmotionManager" if page_key == "vrm" else "mmdEmotionManager"
     empty_api = "/api/model/vrm/models" if page_key == "vrm" else "/api/model/mmd/models"
@@ -1489,7 +1581,10 @@ def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key
     )
     page.route("**/*", route_handler)
     page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
-    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
 
     zh_locale = json.loads((ROOT / "static" / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
     en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
@@ -1503,16 +1598,16 @@ def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key
         timeout=10000,
     )
 
-    page.evaluate(
-        """async () => {
-            if (window.i18next && typeof window.i18next.changeLanguage === 'function') {
-                await window.i18next.changeLanguage('en');
-            }
-            if (typeof window.updatePageTranslations === 'function') {
-                window.updatePageTranslations();
-            }
-            window.dispatchEvent(new CustomEvent('localechange', { detail: { language: 'en' } }));
-        }"""
+    # Switch language via production window.changeLanguage so i18n-i18next.js itself emits localechange.
+    page.evaluate("async () => { await window.changeLanguage('en'); }")
+    page.wait_for_function(
+        """(expected) => (
+            document.querySelector('#model-select option')?.textContent === expected
+            && document.querySelector('#model-singleselect .selected-text')?.textContent === expected
+            && document.querySelector('.emotion-empty-hint')?.textContent === expected
+        )""",
+        arg=expected_no_models,
+        timeout=10000,
     )
     texts = page.evaluate(
         """() => ({
