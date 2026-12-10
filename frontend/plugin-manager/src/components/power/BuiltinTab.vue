@@ -152,6 +152,7 @@ import { cardElementId } from '@/components/settings/cards'
 import { useSettingsWords } from '@/components/settings/words'
 import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
+import { onPowerFlipped } from '@/composables/usePowerState'
 import { describeConsoleError } from './powerFormat'
 
 const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
@@ -315,6 +316,9 @@ async function closeBrowser() {
 function onVisibilityChange() {
   if (!document.hidden) void refreshBrowserStatus()
 }
+
+// The switch for all of it is in the titlebar: what is said about it here follows.
+onPowerFlipped(() => { void load() })
 
 watch(() => props.active, (active) => {
   if (active) void refreshBrowserStatus()

@@ -1,5 +1,5 @@
 <template>
-  <SettingCard :id="cardElementId('mirrors')" :title="w('cards.mirrors')" :hint="w('mirrors.hint')" data-yui-guide-id="github-mirror-source-panel">
+  <SettingCard :id="cardElementId('mirrors')" :title="w('cards.mirrors')" :hint="w('mirrors.hint')">
     <el-alert v-if="saveFailed" type="error" :closable="false" show-icon :title="t('mirrorSource.saveFailed')" class="block" data-testid="mirrors-error" />
 
     <SettingRow :name="t('mirrorSource.sourceMode')" :hint="mode === 'auto' ? t('mirrorSource.autoPending') : ''">

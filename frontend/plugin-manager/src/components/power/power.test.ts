@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import settings from '@/i18n/settings-console/en-US'
+import { announcePowerFlipped } from '@/composables/usePowerState'
 import type { PermissionsView, RuntimeView } from '@/api/console'
 import { describeConsoleError, formatBytes, joinIdle, splitIdle } from './powerFormat'
 import BuiltinTab from './BuiltinTab.vue'
@@ -773,6 +774,17 @@ describe('the built-in abilities tab', () => {
     await click(box())
     expect(api.setDeviceSwitch).toHaveBeenCalledWith('task_hud_visible', false)
     expect(box().checked).toBe(false)
+  })
+
+  it('follows the switch for all of it, which is in the titlebar', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches({ enabled: false }))
+    api.getBrowser.mockResolvedValue(browser())
+    await mount(BuiltinTab)
+    expect(byTest('builtin-needs-power')).toBeTruthy()
+    api.getSwitches.mockResolvedValueOnce(switches())
+    announcePowerFlipped(true)
+    await flush()
+    expect(byTest('builtin-needs-power')).toBeNull()
   })
 
   it('has no task HUD switch when an older agent process does not tell it', async () => {
