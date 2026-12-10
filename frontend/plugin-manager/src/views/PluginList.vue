@@ -51,7 +51,7 @@
         :show-id="sameName.has(plugin.id)"
         @toggle="useSwitch.flip(plugin, $event)"
         @action="runAction($event, plugin)"
-        @source="sourceOf = plugin"
+        @source="sourceId = plugin.id"
       />
     </div>
 
@@ -61,7 +61,7 @@
       :title="w('installed.source')"
       :close-label="t('common.close')"
       size="min(440px, calc(100vw - 48px))"
-      @update:model-value="!$event && (sourceOf = null)"
+      @update:model-value="!$event && (sourceId = null)"
     >
       <template #sub>{{ sourceOf?.displayName || sourceOf?.name }}</template>
       <div v-if="sourceOf" class="installed__source" data-testid="installed-source">
@@ -167,7 +167,13 @@ watch(() => installedView.query, (query) => { filterText.value = query }, { imme
 // Read once (even if empty): from then on an empty grid is a real "nothing installed".
 // Plugins that share a shown name carry their id on the card.
 const sameName = computed(() => new Set(findDuplicatePluginDisplayNameIds(rawPlugins.value, locale.value)))
-const sourceOf = ref<PluginWorkbenchItem | null>(null)
+// Read from the list each time, so a change made while the drawer is open (its switch) shows in it.
+const sourceId = ref<string | null>(null)
+const sourceOf = computed(() => {
+  const plugin = rawPlugins.value.find((entry) => entry.id === sourceId.value)
+  if (!plugin) return null
+  return { ...plugin, displayName: shown.value.find((entry) => entry.id === plugin.id)?.displayName || plugin.name }
+})
 
 const hasData = computed(() => pluginStore.pluginSummarySnapshotLoaded || rawPlugins.value.length > 0)
 const updatable = computed(() => new Set(updates.candidates.map((candidate) => candidate.pluginId)))
@@ -328,7 +334,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener(TUTORIAL_ACTION_EVENT, handleTutorialAction)
   closeDanger()
-  sourceOf.value = null
+  sourceId.value = null
   resetInstalledView()
 })
 </script>
