@@ -14,7 +14,7 @@ function loadClassicScript(relPath, sandbox) {
 }
 
 test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff is active', () => {
-    let activeFold = true;
+    let activePhase = true;
     const dispatched = [];
     const windowObj = {
         innerWidth: 800,
@@ -36,8 +36,10 @@ test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff i
         window: windowObj,
         document: {
             querySelector(sel) {
-                if (sel.includes('data-compact-yarn-rolling')) {
-                    return activeFold ? { tagName: 'DIV' } : null;
+                // Only active phase/handoff freezes geometry sync; static data-compact-yarn-rolling alone does not.
+                if (sel.includes('data-compact-yarn-phase') || sel.includes('data-compact-yarn-handoff')) {
+                    assert.ok(!sel.includes('data-compact-yarn-rolling'), 'static rolling style must not freeze geometry sync');
+                    return activePhase ? { tagName: 'DIV' } : null;
                 }
                 return null;
             },
@@ -61,7 +63,7 @@ test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff i
     I.syncCompactInteractionGeometry();
     assert.equal(dispatched.length, 0, 'geometry event must be suppressed during active yarn fold');
 
-    activeFold = false;
+    activePhase = false;
     I.syncCompactInteractionGeometry();
     assert.equal(dispatched.length, 1, 'geometry event resumes once yarn fold finishes');
     assert.equal(dispatched[0].type, 'neko:compact-interaction-geometry-change');

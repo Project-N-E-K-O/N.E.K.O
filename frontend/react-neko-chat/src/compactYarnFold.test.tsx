@@ -477,7 +477,7 @@ describe('compact yarn fold', () => {
     }
   });
 
-  it('clears rolling state and returns to idle when pending clears without reset, onFolded returns false, or controller disposes mid-fold', () => {
+  it('unfreezes phase while preserving static ball styling when pending clears without reset or onFolded returns false', () => {
     const phases: string[] = [];
     const { els, done } = loneFold();
     const fold = new CompactYarnFold({
@@ -489,28 +489,45 @@ describe('compact yarn fold', () => {
     });
     fold.attach();
     try {
-      // 1. onFolded() returns false -> removes data-compact-yarn-rolling and transitions to idle
+      // 1. onFolded() returns false -> removes data-compact-yarn-phase (unfreezes geometry sync)
+      //    and transitions to idle, while keeping data-compact-yarn-rolling for static ball CSS clipping.
       reduceMotion();
       fold.toggle();
-      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-folded');
       expect(phases[phases.length - 1]).toBe('idle');
 
-      // 2. setCollapseHandoffPending(true) -> false without reset while at m=1 -> clears rolling & returns to idle
-      els.shell.setAttribute('data-compact-yarn-rolling', '');
+      // 2. setCollapseHandoffPending(true) -> false without reset while at m=1 -> clears handoff/phase
+      //    and returns to idle, while preserving data-compact-yarn-rolling for static ball styling.
       fold.setCollapseHandoffPending(true);
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'handoff');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-handoff');
       expect(phases[phases.length - 1]).toBe('handoff');
       fold.setCollapseHandoffPending(false);
       expect(els.shell).not.toHaveAttribute('data-compact-yarn-handoff');
-      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+      expect(els.shell).toHaveAttribute('data-compact-yarn-rolling');
       expect(phases[phases.length - 1]).toBe('idle');
 
-      // 3. dispose() while held unfolding emits idle, and attach() restores unfolding phase
+      // 2b. When cleared at m=0, data-compact-yarn-rolling is also removed cleanly.
+      fold.reset();
+      els.shell.setAttribute('data-compact-yarn-rolling', '');
+      fold.setCollapseHandoffPending(true);
+      fold.setCollapseHandoffPending(false);
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-rolling');
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
+
+      // 3. dispose() while held unfolding emits idle and clears phase attr; attach() restores unfolding phase
       fold.reset();
       fold.beginUnfold([200, 120], { hold: true });
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'unfolding');
       expect(phases[phases.length - 1]).toBe('unfolding');
       fold.dispose();
+      expect(els.shell).not.toHaveAttribute('data-compact-yarn-phase');
       expect(phases[phases.length - 1]).toBe('idle');
       fold.attach();
+      expect(els.shell).toHaveAttribute('data-compact-yarn-phase', 'unfolding');
       expect(phases[phases.length - 1]).toBe('unfolding');
     } finally {
       fold.dispose();

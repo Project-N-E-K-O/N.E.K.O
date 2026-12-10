@@ -274,9 +274,11 @@ export class CompactYarnFold {
     if (next) {
       this.setPhase('handoff');
     } else if (!this.dir) {
-      // 无论当前停在 m = 0 还是 m = 1（例如宿主只清 pending 而未走 reset/commit），都退出滚动态并回到 idle，
-      // 避免 data-compact-yarn-rolling 残留导致交互几何同步被永久冻结。
-      els?.shell.removeAttribute('data-compact-yarn-rolling');
+      // 解除交接等待时回到 idle（同步移除 data-compact-yarn-phase，解除几何冻结）；
+      // 仅在已回到 m = 0 时清除 data-compact-yarn-rolling，若仍静态停在 m = 1 则保留它以维持静态球形外框裁剪样式。
+      if (this.m === 0) {
+        els?.shell.removeAttribute('data-compact-yarn-rolling');
+      }
       this.setPhase('idle');
     }
   }
@@ -321,6 +323,12 @@ export class CompactYarnFold {
   private setPhase(next: CompactYarnFoldPhase) {
     if (this.phase === next) return;
     this.phase = next;
+    const els = this.opts.getElements();
+    if (next === 'idle') {
+      els?.shell.removeAttribute('data-compact-yarn-phase');
+    } else {
+      els?.shell.setAttribute('data-compact-yarn-phase', next);
+    }
     this.opts.onRollingChange?.(next);
   }
 
@@ -524,10 +532,11 @@ export class CompactYarnFold {
   private done(target: 0 | 1) {
     this.dir = 0;
     if (target === 1) {
-      // 宿主接了就把聊天窗换成小球（这一层随即卸掉或进入交接等待）；没接时条留在小球的样子，点它照样展开
+      // 宿主接了就把聊天窗换成小球（这一层随即卸掉或进入交接等待）；没接时条留在静态小球的样子，点它照样展开。
+      // 这里把 phase 切回 idle（移除 data-compact-yarn-phase 解除几何冻结），但保留 data-compact-yarn-rolling，
+      // 让 styles.css 继续隐藏外框并按 --compact-fold-clip 裁剪玻璃背景，避免退化为空白聊天条。
       const handedOff = this.opts.onFolded();
       if (handedOff === false && !this.collapseHandoffPending) {
-        this.opts.getElements()?.shell.removeAttribute('data-compact-yarn-rolling');
         this.setPhase('idle');
       }
     } else {
@@ -552,6 +561,7 @@ export class CompactYarnFold {
     if (!options?.keepRolling) {
       shell.removeAttribute('data-compact-yarn-rolling');
       shell.removeAttribute('data-compact-yarn-handoff');
+      shell.removeAttribute('data-compact-yarn-phase');
     }
     icon.style.transform = '';
     under.querySelectorAll('path').forEach((p) => p.removeAttribute('d'));
