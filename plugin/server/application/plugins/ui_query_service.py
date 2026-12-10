@@ -736,12 +736,18 @@ _HOSTED_TYPE_BRACE_PREFIX = frozenset({
 })
 
 
+# ECMAScript IdentifierStart / IdentifierPart (ID_Start / ID_Continue, plus `$`,
+# `_`, ZWNJ and ZWJ). Python's `str.isidentifier()` follows XID_Start /
+# XID_Continue, which matches for these purposes. Mirrors the `\p{ID_Start}` /
+# `\p{ID_Continue}` predicates in hostedTsxModule.mjs.
 def _hosted_is_identifier_start(value: str) -> bool:
-    return bool(value) and (value.isalpha() or value in {"_", "$"})
+    return bool(value) and (value in {"_", "$"} or value.isidentifier())
 
 
 def _hosted_is_identifier_char(value: str) -> bool:
-    return bool(value) and (value.isalnum() or value in {"_", "$"})
+    return bool(value) and (
+        value in {"_", "$", "\u200c", "\u200d"} or f"a{value}".isidentifier()
+    )
 
 
 def _hosted_read_identifier(source: str, index: int) -> tuple[str, int] | None:
@@ -762,27 +768,38 @@ def _hosted_matches_keyword(source: str, index: int, keyword: str) -> bool:
     return not _hosted_is_identifier_char(before) and not _hosted_is_identifier_char(after)
 
 
+# ECMAScript LineTerminator: LF, CR, LS (U+2028), PS (U+2029).
+_HOSTED_LINE_TERMINATORS = frozenset({"\n", "\r", "\u2028", "\u2029"})
+
+
 def _hosted_skip_whitespace(source: str, index: int) -> tuple[int, bool]:
     saw_newline = False
-    while index < len(source) and source[index].isspace():
-        if source[index] in {"\n", "\r"}:
+    # U+FEFF (BOM / ZWNBSP) is JS whitespace but not `str.isspace()`.
+    while index < len(source) and (source[index].isspace() or source[index] == "\ufeff"):
+        if source[index] in _HOSTED_LINE_TERMINATORS:
             saw_newline = True
         index += 1
     return index, saw_newline
 
 
 def _hosted_skip_line_comment(source: str, index: int) -> int:
-    newline = source.find("\n", index + 2)
-    return len(source) if newline < 0 else newline + 1
+    cursor = index + 2
+    while cursor < len(source):
+        if source[cursor] in _HOSTED_LINE_TERMINATORS:
+            return cursor + 1
+        cursor += 1
+    return len(source)
+
+
+def _hosted_has_line_terminator(segment: str) -> bool:
+    return any(char in _HOSTED_LINE_TERMINATORS for char in segment)
 
 
 def _hosted_skip_block_comment(source: str, index: int) -> tuple[int, bool]:
     end = source.find("*/", index + 2)
     if end < 0:
-        segment = source[index + 2 :]
-        return len(source), ("\n" in segment or "\r" in segment)
-    segment = source[index + 2 : end]
-    return end + 2, ("\n" in segment or "\r" in segment)
+        return len(source), _hosted_has_line_terminator(source[index + 2 :])
+    return end + 2, _hosted_has_line_terminator(source[index + 2 : end])
 
 
 def _hosted_skip_trivia(source: str, index: int) -> int:
@@ -844,8 +861,13 @@ def _hosted_read_quoted(source: str, index: int) -> tuple[str, int] | None:
     return None
 
 
+# Token kind for the `default` of a top-level `export default` clause, which is
+# followed by an expression (unlike `obj.default` or a `default` member name).
+_HOSTED_EXPORT_DEFAULT_KIND = "export-default"
+
+
 def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
-    if prev_kind == "start":
+    if prev_kind in {"start", _HOSTED_EXPORT_DEFAULT_KIND}:
         return True
     if prev_kind == "punct" and prev_text in _HOSTED_EXPR_PREFIX_PUNCT:
         return True
@@ -853,7 +875,7 @@ def _hosted_can_start_regex_literal(prev_kind: str, prev_text: str) -> bool:
 
 
 def _hosted_can_start_jsx_element(prev_kind: str, prev_text: str) -> bool:
-    if prev_kind == "start":
+    if prev_kind in {"start", _HOSTED_EXPORT_DEFAULT_KIND}:
         return True
     if prev_kind == "punct" and prev_text in _HOSTED_JSX_PREFIX_PUNCT:
         return True
@@ -942,12 +964,14 @@ def _hosted_looks_like_jsx_open_at_expr(source: str, index: int) -> bool:
         return False
     # `.tsx` generic arrow functions write `<T,>(x: T) => x`, `<T = Foo>(...) => ...`,
     # or `<T extends Foo>(...) => ...`. Valid JSX tags never put `,` or bare `=` right
-    # after the tag name, and an `extends` attribute in JSX requires `extends=...`.
+    # after the tag name. Like the TypeScript parser, `extends` followed by `=`, `>`
+    # or `/` is a JSX attribute (`extends="x"`, boolean `<W extends>` / `<W extends/>`);
+    # anything else after `extends` is a generic constraint.
     if source[after_name] in {",", "="}:
         return False
     if _hosted_matches_keyword(source, after_name, "extends"):
         after_extends = _hosted_skip_trivia(source, after_name + len("extends"))
-        if source[after_extends : after_extends + 1] != "=":
+        if source[after_extends : after_extends + 1] not in {"=", ">", "/"}:
             return False
     return True
 
@@ -1416,7 +1440,12 @@ def _hosted_relative_specifier(value: str | None) -> str | None:
 def _hosted_is_type_only_named_item(raw_item: str) -> bool:
     """Whether one `{ ... }` specifier item is an inline `type Foo` / `type Foo as Bar`.
 
-    `type` alone or `type as kind` imports/exports a runtime binding named `type`.
+    Follows the TypeScript parser's disambiguation of a leading `type`:
+      - `type`            -> value binding named `type`
+      - `type as`         -> type-only binding named `as`
+      - `type as X`       -> value binding `type` renamed to `X`
+      - `type as as`      -> value binding `type` renamed to `as`
+      - `type as as X`    -> type-only binding `as` renamed to `X`
     """
     cursor = _hosted_skip_trivia(raw_item, 0)
     if not _hosted_matches_keyword(raw_item, cursor, "type"):
@@ -1425,14 +1454,14 @@ def _hosted_is_type_only_named_item(raw_item: str) -> bool:
     if after_type >= len(raw_item):
         return False
     if _hosted_matches_keyword(raw_item, after_type, "as"):
-        # `type as alias` (value named `type`), UNLESS followed by another `as`
-        # (`type as as alias` where the exported type itself is named `as`).
         after_as = _hosted_skip_trivia(raw_item, after_type + len("as"))
         ident = _hosted_read_identifier(raw_item, after_as)
         if ident is None:
+            return True
+        if ident[0] != "as":
             return False
         trailing = _hosted_skip_trivia(raw_item, ident[1])
-        return _hosted_matches_keyword(raw_item, trailing, "as")
+        return _hosted_read_identifier(raw_item, trailing) is not None
     return True
 
 
@@ -1856,7 +1885,11 @@ def _hosted_tsx_relative_import_specifiers(source: str, *, allow_jsx: bool = Tru
                     in_var_header = True
                 elif word == "class":
                     pending_class_body = True
-            prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
+            if word == "default" and prev_kind == "ident" and prev_text == "export":
+                # `export default <jsx/>` / `export default /re/`: expression position.
+                prev_kind = _HOSTED_EXPORT_DEFAULT_KIND
+            else:
+                prev_kind = "keyword" if (prev_text != "." and word in _HOSTED_EXPR_PREFIX_KEYWORDS) else "ident"
             prev_text = word
             continue
         if char.isdigit():

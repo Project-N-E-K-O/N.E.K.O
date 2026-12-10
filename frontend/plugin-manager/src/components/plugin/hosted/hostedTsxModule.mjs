@@ -50,12 +50,24 @@ const CONTINUATION_OPERATORS = new Set([
   '=', '=>', '+', '-', '*', '%', '&', '|', '^', '?', ':', '.', ',', '(', '[', '{', '!', '~',
 ])
 
+// ECMAScript IdentifierStart / IdentifierPart (ID_Start / ID_Continue plus `$`,
+// `_`, ZWNJ, ZWJ). Mirrors `_hosted_is_identifier_start/char` in the Python
+// dependency collector (ui_query_service.py).
+const IDENTIFIER_START_RE = /^[\p{ID_Start}$_]$/u
+const IDENTIFIER_CHAR_RE = /^[\p{ID_Continue}$_\u200c\u200d]$/u
+// ECMAScript LineTerminator: LF, CR, LS (U+2028), PS (U+2029).
+const LINE_TERMINATOR_RE = /[\n\r\u2028\u2029]/
+
 function isIdentifierStart(value) {
-  return Boolean(value) && /[A-Za-z_$]/.test(value)
+  return Boolean(value) && IDENTIFIER_START_RE.test(value)
 }
 
 function isIdentifierChar(value) {
-  return Boolean(value) && /[A-Za-z0-9_$]/.test(value)
+  return Boolean(value) && IDENTIFIER_CHAR_RE.test(value)
+}
+
+function isLineTerminator(value) {
+  return value === '\n' || value === '\r' || value === '\u2028' || value === '\u2029'
 }
 
 function isJsxHostedPath(path) {
@@ -80,25 +92,26 @@ function matchesKeyword(source, index, keyword) {
 }
 
 function skipLineComment(source, index) {
-  const newline = source.indexOf('\n', index + 2)
-  return newline < 0 ? source.length : newline + 1
+  for (let cursor = index + 2; cursor < source.length; cursor += 1) {
+    if (isLineTerminator(source[cursor])) return cursor + 1
+  }
+  return source.length
 }
 
 function skipBlockComment(source, index) {
   const end = source.indexOf('*/', index + 2)
   if (end < 0) {
-    const rest = source.slice(index + 2)
-    return { end: source.length, sawNewline: rest.includes('\n') || rest.includes('\r') }
+    return { end: source.length, sawNewline: LINE_TERMINATOR_RE.test(source.slice(index + 2)) }
   }
-  const body = source.slice(index + 2, end)
-  return { end: end + 2, sawNewline: body.includes('\n') || body.includes('\r') }
+  return { end: end + 2, sawNewline: LINE_TERMINATOR_RE.test(source.slice(index + 2, end)) }
 }
 
 function skipTriviaWithNewline(source, index) {
   let sawNewline = false
   while (index < source.length) {
+    // `\s` covers U+FEFF (BOM) and U+2028/U+2029, matching JS WhiteSpace/LineTerminator.
     while (index < source.length && /\s/.test(source[index] || '')) {
-      if (source[index] === '\n' || source[index] === '\r') sawNewline = true
+      if (isLineTerminator(source[index])) sawNewline = true
       index += 1
     }
     if (index + 1 >= source.length || source[index] !== '/') {
@@ -159,14 +172,18 @@ function readQuoted(source, index) {
   return null
 }
 
+// Token kind for the `default` of a top-level `export default` clause, which is
+// followed by an expression (unlike `obj.default` or a `default` member name).
+const EXPORT_DEFAULT_KIND = 'export-default'
+
 function canStartRegexLiteral(prevKind, prevText) {
-  if (prevKind === 'start') return true
+  if (prevKind === 'start' || prevKind === EXPORT_DEFAULT_KIND) return true
   if (prevKind === 'punct' && EXPR_PREFIX_PUNCT.has(prevText)) return true
   return prevKind === 'keyword' && EXPR_PREFIX_KEYWORDS.has(prevText)
 }
 
 function canStartJsxElement(prevKind, prevText) {
-  if (prevKind === 'start') return true
+  if (prevKind === 'start' || prevKind === EXPORT_DEFAULT_KIND) return true
   if (prevKind === 'punct' && JSX_PREFIX_PUNCT.has(prevText)) return true
   return prevKind === 'keyword' && JSX_PREFIX_KEYWORDS.has(prevText)
 }
@@ -234,9 +251,13 @@ function looksLikeJsxOpenAtExpr(source, index) {
   const afterName = skipTrivia(source, nameEnd)
   if (afterName >= source.length) return false
   if (source[afterName] === ',' || source[afterName] === '=') return false
+  // Like the TypeScript parser, `extends` followed by `=`, `>` or `/` is a JSX
+  // attribute (`extends="x"`, boolean `<W extends>` / `<W extends/>`); anything
+  // else after `extends` is a generic constraint (`<T extends Foo>(...) => ...`).
   if (matchesKeyword(source, afterName, 'extends')) {
     const afterExtends = skipTrivia(source, afterName + 'extends'.length)
-    if (source[afterExtends] !== '=') return false
+    const next = source[afterExtends]
+    if (next !== '=' && next !== '>' && next !== '/') return false
   }
   return true
 }
@@ -277,6 +298,56 @@ function skipTypeAngleArgs(source, index) {
     cursor += 1
   }
   return cursor
+}
+
+// In an initializer, `name<...>(` / `name<...>\`` is an explicit generic call
+// (`pair<string, number>('x', 1)`). Return the index just past the closing `>`
+// if `<` at `index` opens such type arguments, else -1 (a comparison). Bails on
+// tokens that cannot appear inside type arguments at depth 0.
+function matchTypeArgumentsBeforeCall(source, index) {
+  let angleDepth = 1
+  let parenDepth = 0
+  let cursor = index + 1
+  while (cursor < source.length) {
+    const char = source[cursor]
+    if (char === '/' && source[cursor + 1] === '/') {
+      cursor = skipLineComment(source, cursor)
+      continue
+    }
+    if (char === '/' && source[cursor + 1] === '*') {
+      cursor = skipBlockComment(source, cursor).end
+      continue
+    }
+    if (char === '"' || char === "'") {
+      cursor = skipQuoted(source, cursor)
+      continue
+    }
+    if (char === '`') {
+      cursor = skipTemplate(source, cursor, { allowJsx: false })
+      continue
+    }
+    if (char === '(' || char === '[' || char === '{') {
+      parenDepth += 1
+    } else if (char === ')' || char === ']' || char === '}') {
+      if (parenDepth === 0) return -1
+      parenDepth -= 1
+    } else if (parenDepth === 0) {
+      if (char === ';') return -1
+      if (char === '=' && source[cursor + 1] !== '>') return -1
+      if ((char === '&' || char === '|') && source[cursor + 1] === char) return -1
+      if (char === '<') {
+        angleDepth += 1
+      } else if (char === '>' && source[cursor - 1] !== '=') {
+        angleDepth -= 1
+        if (angleDepth === 0) {
+          const after = skipTrivia(source, cursor + 1)
+          return source[after] === '(' || source[after] === '`' ? cursor + 1 : -1
+        }
+      }
+    }
+    cursor += 1
+  }
+  return -1
 }
 
 function skipJsxTag(source, index, options) {
@@ -813,6 +884,10 @@ function findClosingClauseBrace(source, openBrace) {
   return -1
 }
 
+// TypeScript's disambiguation of a leading `type` in a `{ ... }` specifier:
+//   `type` -> value `type`; `type as` -> type-only `as`; `type as X` -> value
+//   `type` as X; `type as as` -> value `type` as `as`; `type as as X` -> type-only
+//   `as` as X. Mirrors `_hosted_is_type_only_named_item` in ui_query_service.py.
 function isTypeOnlyNamedItem(rawItem) {
   const cursor = skipTrivia(rawItem, 0)
   if (!matchesKeyword(rawItem, cursor, 'type')) return false
@@ -821,9 +896,10 @@ function isTypeOnlyNamedItem(rawItem) {
   if (matchesKeyword(rawItem, afterType, 'as')) {
     const afterAs = skipTrivia(rawItem, afterType + 'as'.length)
     const ident = readIdentifier(rawItem, afterAs)
-    if (!ident) return false
+    if (!ident) return true
+    if (ident.value !== 'as') return false
     const trailing = skipTrivia(rawItem, ident.end)
-    return matchesKeyword(rawItem, trailing, 'as')
+    return readIdentifier(rawItem, trailing) !== null
   }
   return true
 }
@@ -1071,9 +1147,21 @@ function declarationHasMultipleDeclarators(source, afterVarKeyword, options = {}
       && (seenInitializer || char !== '=')
       && char !== ','
       && !CONTINUATION_OPERATORS.has(prevText)
-      && !'+-*%&|^?:.'.includes(char)
+      // A line starting with one of these never triggers ASI, so the
+      // initializer continues (`= 2\n/ 2, second = 3` is still one statement).
+      && !'+-*%&|^?:./([`'.includes(char)
     ) {
       return false
+    }
+
+    if (seenInitializer && char === '<' && prevKind === 'ident') {
+      const typeArgsEnd = matchTypeArgumentsBeforeCall(source, cursor)
+      if (typeArgsEnd >= 0) {
+        cursor = typeArgsEnd
+        prevKind = 'punct'
+        prevText = '>'
+        continue
+      }
     }
 
     if (char === '/' && canStartRegexLiteral(prevKind, prevText)) {
@@ -1499,7 +1587,12 @@ function scanHostedModule(source, { allowJsx = true, rejectDynamicImport = false
           pendingClassBody = true
         }
       }
-      prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+      if (ident.value === 'default' && prevKind === 'keyword' && prevText === 'export') {
+        // `export default <jsx/>` / `export default /re/`: expression position.
+        prevKind = EXPORT_DEFAULT_KIND
+      } else {
+        prevKind = prevText !== '.' && EXPR_PREFIX_KEYWORDS.has(ident.value) ? 'keyword' : 'ident'
+      }
       prevText = ident.value
       continue
     }
@@ -1670,9 +1763,18 @@ export function compileHostedTsxBundle(source, dependencies = [], entryPath = 'e
     const fallbackTail = isEntry
       ? '\n  if (exports.default === undefined && typeof Panel === "function") { exports.default = Panel; }'
       : ''
+    // The module body runs inside a nested block so a plugin top-level `const` /
+    // `let` / `class` binding named `module` (which Sucrase's output does not use
+    // unless the module writes `export =`) shadows the linker parameter instead
+    // of redeclaring it (a SyntaxError). Sucrase's
+    // own `"use strict"` prologue would stop being a directive inside the block,
+    // so it is repeated at function level to keep strict-mode semantics.
     return `/* hosted module: ${sourceCommentPath(modulePath)} */
 __factories[${JSON.stringify(modulePath)}] = function(exports, require, module) {
+"use strict";
+{
 ${compiled}${fallbackTail}
+}
 };`
   })
 

@@ -82,7 +82,7 @@ description: 改插件宿主和插件框架（`plugin/core`、`plugin/server`、
 - 整个插件子系统：`uv run pytest plugin/tests -q`；unit + integration：`uv run pytest -c plugin/tests/pytest.ini plugin/tests/unit plugin/tests/integration -q`
 - `plugin/tests` 下目前没有浏览器 e2e 用例（`plugin/tests/e2e` 已删除）；`--run-plugin-e2e` 开关和 `plugin_e2e` 标记还保留，以后新加的 e2e 用例默认跳过，要加这个开关才跑。
 - 对内置插件跑仓库规范脚本时要显式传路径，例如 `uv run python scripts/check_async_blocking.py plugin/plugins/<id>`。很多规范脚本默认排除 `plugin/plugins`，因为那里可能放第三方代码。
-- hosted UI 全套本地检查脚本（覆盖内置 Hosted TSX 插件与相关前后端测试）：`scripts/check-hosted-ui.sh`。
+- hosted UI 全套本地检查脚本（覆盖内置 Hosted TSX 插件与相关前后端测试）：`scripts/check-hosted-ui.sh`。前置条件是能 `import tomllib` 的 Python 3.11+：检查器在跑 `uv` 之前就要用它解析 `plugin.toml`，只装 `uv` 不够；先 `uv sync` 建好仓库 `.venv`，或用环境变量 `PYTHON` 指定解释器。
 
 ## 排查入口
 

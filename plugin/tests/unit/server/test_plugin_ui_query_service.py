@@ -758,6 +758,66 @@ def test_surface_source_keeps_value_import_named_type(tmp_path) -> None:
     ]
 
 
+@pytest.mark.parametrize("clause", ["{ type as as Alias }", "{ type as }"])
+def test_surface_source_skips_type_only_imports_of_a_type_named_as(tmp_path, clause) -> None:
+    # TypeScript erases both forms (a type named `as`), so no runtime file is needed.
+    payload = _run_single_surface(
+        tmp_path,
+        f"import {clause} from './types'\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {},
+    )
+    assert payload["dependencies"] == []
+
+
+def test_surface_source_keeps_value_import_type_as_as(tmp_path) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "import { type as as } from './helper'\n"
+        "export default function Panel() { return <strong>{as}</strong> }\n",
+        {"helper.ts": "export const type = 'value'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param(chr(0xFEFF), id="utf8-bom"),
+        pytest.param(f"const marker = 0{chr(0x2028)}", id="line-separator"),
+        pytest.param(f"const marker = 0{chr(0x2029)}", id="paragraph-separator"),
+        pytest.param("const view = <Widget extends>Don't</Widget>;\n", id="jsx-boolean-extends"),
+        pytest.param("export default <p>Don't</p>;\n", id="export-default-jsx"),
+    ],
+)
+def test_surface_source_keeps_import_after_js_trivia_and_jsx_edge_cases(tmp_path, prefix) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        f"{prefix}import './helper';\n"
+        "export function Panel() { return <strong>ok</strong> }\n",
+        {"helper.ts": "export const ready = true\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        pytest.param(chr(0x6587), id="cjk"),
+        pytest.param(f"cafe{chr(0x0301)}", id="combining-mark"),
+        pytest.param(f"* as ns{chr(0x0301)}", id="namespace-combining-mark"),
+    ],
+)
+def test_surface_source_reads_unicode_import_bindings(tmp_path, binding) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        f"import {binding} from './helper'\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {"helper.ts": "export default 'helper'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/helper.ts"]
+
+
 def test_surface_source_skips_fully_inline_type_only_imports(tmp_path) -> None:
     payload = _run_single_surface(
         tmp_path,

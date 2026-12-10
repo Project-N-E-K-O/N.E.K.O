@@ -994,6 +994,82 @@ export default function Fake() {}
       export namespace Ns { export const x = 1 }
       export default function Panel() { return <div>{Ns.x}</div> }
     `)).toThrow(/exported namespaces are not supported/)
+
+    expect(() => executeHostedDocument(`
+      export const first = 2
+        / 2, second = 3
+      export default function Panel() { return <div>{first + second}</div> }
+    `)).toThrow(/multiple declarators/)
+  })
+
+  it('accepts generic-call commas in a single export initializer', () => {
+    const { root } = executeHostedDocument(`
+      function pair<A, B>(a: A, b: B): string { return String(a) + String(b) }
+      export let label = pair<string, number>("x", 1)
+      export default function Panel() { return <strong id="label">{label}</strong> }
+    `)
+    expect(root.querySelector('#label')?.textContent).toBe('x1')
+  })
+
+  it('links Unicode default import names', () => {
+    const { root } = executeHostedDocument(`
+      import 文 from "./helper"
+      import café from "./other"
+      export default function Panel() { return <strong id="uni">{文 + café}</strong> }
+    `, baseContext(), baseContext(), [
+      { path: 'ui/helper.ts', source: 'export default "wen"' },
+      { path: 'ui/other.ts', source: 'export default "-cafe"' },
+    ])
+    expect(root.querySelector('#uni')?.textContent).toBe('wen-cafe')
+  })
+
+  it('lets a plugin top-level binding named module shadow the linker parameter', () => {
+    const { root } = executeHostedDocument(`
+      const module = 1
+      export default function View() { return <strong id="shadow">{module}</strong> }
+    `)
+    expect(root.querySelector('#shadow')?.textContent).toBe('1')
+  })
+
+  it('treats `type as` / `type as as Alias` specifiers as erased type-only imports', () => {
+    for (const clause of ['{ type as as Alias }', '{ type as }']) {
+      const { root } = executeHostedDocument(`
+        import ${clause} from "./types"
+        export default function Panel() { return <strong id="ok">ok</strong> }
+      `)
+      expect(root.querySelector('#ok')?.textContent).toBe('ok')
+    }
+  })
+
+  it('keeps scanning imports after export default JSX, boolean JSX extends, and LS/BOM trivia', () => {
+    const prefixes = [
+      String.fromCharCode(0xfeff),
+      `const marker = 0${String.fromCharCode(0x2028)}`,
+      "const viewA = <p extends>Don't</p>; void viewA;\n",
+    ]
+    for (const prefix of prefixes) {
+      const { root } = executeHostedDocument(`${prefix}import { tailValue } from "./after"
+        export default function Panel() { return <strong id="val">{tailValue}</strong> }
+      `, baseContext(), baseContext(), [{
+        path: 'ui/after.ts',
+        source: 'export const tailValue = "preserved"',
+      }])
+      expect(root.querySelector('#val')?.textContent).toBe('preserved')
+    }
+
+    const { root } = executeHostedDocument(`
+      import View from "./view"
+      export default function Panel() { return <strong id="val">{View}</strong> }
+    `, baseContext(), baseContext(), [{
+      path: 'ui/view.tsx',
+      source: `export default <p>Don't</p>;
+import { tailValue } from "./after"
+export const unused = tailValue`,
+    }, {
+      path: 'ui/after.ts',
+      source: 'export const tailValue = "preserved"',
+    }])
+    expect(root.querySelector('#val')).not.toBeNull()
   })
 
   it('does not swallow imports or contract violations after TSX type-context generic call signatures', () => {

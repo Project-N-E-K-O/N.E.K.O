@@ -28,10 +28,12 @@ hosted TSX surface 跑在沙箱 iframe 的 `srcdoc` 里，自包含，没有浏�
 
 - 只含类型的导入/重导出要擦掉、不进运行时依赖图：`import type …`、`import { type Foo }`、`export type …`、`export { type Foo } from './x'`。
 - 空的 `import {} from './x'`、`export {} from './x'` 和裸的 `import './x'` 不是只含类型，要进依赖图并保留副作用执行。
-- `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。
+- `import { type as kind }` 与 `import type from './x'` 导入的是名字叫 `type` 的**值**，属于运行时依赖。按 TypeScript 的消歧规则，`{ type as }` 和 `{ type as as Alias }` 是名字叫 `as` 的纯类型导入，会被擦除；`{ type as as }` 又是值 `type` 改名为 `as`。前后端扫描器两边要一起改。
 - 依赖图的上限：32 个文件、512 KiB（`_HOSTED_TSX_DEPENDENCIES_MAX_FILES` / `_MAX_BYTES`）。
 
-相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）：
+相关验证命令（Python 单测在 PR 上由 `plugin-tests.yml` 自动跑；`frontend/plugin-manager` 的前四条在 `unit-tests.yml` 中仅于合入 `main` 后及 `workflow_dispatch` 运行，PR 阶段改到时须在本地跑齐，Playwright hosted e2e 亦按需本地补跑）。
+
+前置条件：`test:hosted-script` 和 `check-hosted-tsx` 用 Python 标准库 `tomllib` 解析 `plugin.toml`，需要 Python 3.11+。脚本依次尝试环境变量 `PYTHON`、仓库 `.venv` 里的解释器、`PATH` 上的 `python3` / `python`，找不到能 `import tomllib` 的就直接失败；只有 Node、或系统只有 Python 3.10 时，先 `uv sync` 建好 `.venv`，或用 `PYTHON=/path/to/python3.11` 指定解释器。
 
 ```bash
 cd frontend/plugin-manager

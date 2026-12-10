@@ -222,7 +222,9 @@ import sys
 import tomllib
 
 results = {}
-for raw_path in json.loads(sys.stdin.read()):
+# Node writes the path list as UTF-8; do not depend on the locale stdin encoding.
+# The output stays ASCII because json.dumps escapes non-ASCII by default.
+for raw_path in json.loads(sys.stdin.buffer.read().decode("utf-8")):
     try:
         raw_bytes = pathlib.Path(raw_path).read_bytes()
         if raw_bytes.startswith(b"\\xef\\xbb\\xbf"):
@@ -1085,6 +1087,10 @@ function main() {
         skipLibCheck: true,
         esModuleInterop: true,
         allowSyntheticDefaultImports: true,
+        // A missing side-effect import (`import './setup'`) skips the smoke
+        // bundle above; without this flag TypeScript would not report it either,
+        // and the gate would pass a surface whose backend lookup 404s.
+        noUncheckedSideEffectImports: true,
         // The dependency resolver bundles .js/.jsx/.mjs helpers; include them in
         // the program so a syntactically broken JS helper is diagnosed here
         // instead of passing the check and failing in the iframe.
