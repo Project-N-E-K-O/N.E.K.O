@@ -698,3 +698,35 @@ test('PR4730: Live2D asset summary stays hidden on mapping load failure and sele
     assert.equal(doc.querySelector('.emotion-motion-select[data-emotion="sad"] .selected-text').textContent, 'en:emotionManager.selectMotion');
     assert.equal(doc.getElementById('status-message').textContent, 'en:emotionManager.configLoadSuccess');
 });
+
+test('PR4730: Live2D empty-hint shows common.loading while model list fetch is pending and survives localechange', async () => {
+    const modelsGate = deferred();
+    const { w, doc } = createEmotionManagerDom(async (url) => {
+        if (String(url) === '/api/live2d/models') {
+            await modelsGate.promise;
+            return { ok: true, status: 200, json: async () => ([{ name: 'ModelA', source: 'user_mods' }]) };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    await flushMicrotasks();
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'common.loading');
+    assert.equal(doc.querySelector('.emotion-empty-hint').getAttribute('data-i18n'), 'common.loading');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'common.loading');
+
+    // Switch language while /api/live2d/models is still in-flight.
+    w.t = (k) => `en:${k}`;
+    doc.querySelector('.emotion-empty-hint').textContent = 'en:emotionManager.pleaseSelectModel';
+    w.dispatchEvent(new w.Event('localechange'));
+
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'en:common.loading');
+    assert.equal(doc.querySelector('.emotion-empty-hint').getAttribute('data-i18n'), 'common.loading');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'en:common.loading');
+
+    // Once the model list resolves non-empty, both hint and placeholder switch to pleaseSelectModel.
+    modelsGate.resolve();
+    await flushMicrotasks();
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'en:emotionManager.pleaseSelectModel');
+    assert.equal(doc.querySelector('.emotion-empty-hint').getAttribute('data-i18n'), 'emotionManager.pleaseSelectModel');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'en:emotionManager.pleaseSelectModel');
+});

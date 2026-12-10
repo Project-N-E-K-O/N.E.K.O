@@ -76,7 +76,7 @@
                 <div id="status-message" class="status-message" role="status" aria-live="polite"></div>
 
                 <main class="emotion-main">
-                    <div class="emotion-empty-hint nk-card" data-i18n="emotionManager.pleaseSelectModel">请选择模型</div>
+                    <div class="emotion-empty-hint nk-card" data-i18n="common.loading">加载中...</div>
 
                     <div id="emotion-config" style="display: none;">
                         <div class="emotion-grid">
@@ -386,25 +386,34 @@
             return t('common.loading');
         }
 
-        function getEmptyHintText() {
+        function getEmptyHintKey() {
+            if (modelListState === 'loading') {
+                return 'common.loading';
+            }
             if (modelListState === 'empty') {
-                return t('emotionManager.noModelsFound');
+                return 'emotionManager.noModelsFound';
             }
             if (modelListState === 'error') {
-                return t('emotionManager.loadModelListFailed');
+                return 'emotionManager.loadModelListFailed';
             }
             if (selectionLoadState === 'loading') {
-                return t('common.loading');
+                return 'common.loading';
             }
             if (selectionLoadState === 'failed') {
-                return t('emotionManager.loadModelFilesFailed');
+                return 'emotionManager.loadModelFilesFailed';
             }
-            return t('emotionManager.pleaseSelectModel');
+            return 'emotionManager.pleaseSelectModel';
+        }
+
+        function getEmptyHintText() {
+            return t(getEmptyHintKey());
         }
 
         function syncEmptyHint() {
             if (emptyHint) {
-                emptyHint.textContent = getEmptyHintText();
+                const key = getEmptyHintKey();
+                emptyHint.setAttribute('data-i18n', key);
+                emptyHint.textContent = t(key);
             }
         }
 
@@ -445,6 +454,8 @@
 
         // 加载模型列表
         async function loadModelList() {
+            modelListState = 'loading';
+            refreshLocalizedLabels();
             try {
                 const response = await fetch('/api/live2d/models');
                 if (!response.ok) {

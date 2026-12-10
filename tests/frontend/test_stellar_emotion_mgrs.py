@@ -2201,3 +2201,113 @@ def test_emotion_mgrs_forced_colors_preserves_multiselect_plus_glyph(page: Page)
     assert after_styles["borderWidth"] == "1px", after_styles
     assert after_styles["bgImage"] == "none", after_styles
 
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_empty_hint_shows_loading_until_model_list_resolves_and_survives_localechange(
+    page: Page, page_key: str
+) -> None:
+    """While the model-list request is pending, the empty hint must display common.loading across init and localechange, then switch to pleaseSelectModel once resolved."""
+    spec = PAGE_SPECS[page_key]
+    models_url = {
+        "live2d": "/api/live2d/models",
+        "vrm": "/api/model/vrm/models",
+        "mmd": "/api/model/mmd/models",
+    }[page_key]
+    i18n_section = {
+        "live2d": "emotionManager",
+        "vrm": "vrmEmotionManager",
+        "mmd": "mmdEmotionManager",
+    }[page_key]
+    models_payload = {
+        "live2d": [{"name": "mao_pro", "source": "builtin"}],
+        "vrm": {"success": True, "models": [{"name": "vrm_stellar", "path": "/static/vrm/vrm_stellar.vrm"}]},
+        "mmd": {"success": True, "models": [{"name": "mmd_stellar", "path": "/static/mmd/mmd_stellar.pmx"}]},
+    }[page_key]
+    html = TEMPLATES.get_template(spec["template"]).render(static_asset_version="stellar-loading-hint")
+
+    def route_handler(route) -> None:
+        path = urlparse(route.request.url).path
+        if path == spec["path"]:
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
+            return
+        if path == models_url:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(models_payload))
+            return
+        if path.startswith("/static/"):
+            file_path = ROOT / path.lstrip("/")
+            if file_path.is_file():
+                ctype, _ = mimetypes.guess_type(str(file_path))
+                route.fulfill(status=200, content_type=ctype or "application/octet-stream", body=file_path.read_bytes())
+                return
+            route.fulfill(status=404, body="not found")
+            return
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True}))
+
+    page.add_init_script(
+        f"""
+        localStorage.setItem('neko-dark-mode', 'false');
+        localStorage.setItem('i18nextLng', 'zh-CN');
+        localStorage.setItem('neko_tutorial_emotion_manager', 'true');
+        (() => {{
+            const origFetch = window.fetch.bind(window);
+            window.__modelsFetchStarted = false;
+            window.__resolveModelsFetch = null;
+            window.fetch = (input, init) => {{
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (url.endsWith({json.dumps(models_url)})) {{
+                    window.__modelsFetchStarted = true;
+                    return new Promise((resolve, reject) => {{
+                        window.__resolveModelsFetch = () => origFetch(input, init).then(resolve, reject);
+                    }});
+                }}
+                return origFetch(input, init);
+            }};
+        }})();
+        """
+    )
+    page.route("**/*", route_handler)
+    page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
+    page.wait_for_function(
+        "() => Boolean(window.__modelsFetchStarted && window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
+
+    zh_locale = json.loads((ROOT / "static" / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    zh_loading = zh_locale["common"]["loading"]
+    en_loading = en_locale["common"]["loading"]
+    en_select = en_locale[i18n_section]["pleaseSelectModel"]
+
+    page.wait_for_function(
+        """(expected) => (
+            document.querySelector('.emotion-empty-hint')?.textContent === expected
+            && document.querySelector('#model-singleselect .selected-text')?.textContent === expected
+        )""",
+        arg=zh_loading,
+        timeout=5000,
+    )
+    assert page.evaluate("() => document.querySelector('.emotion-empty-hint')?.getAttribute('data-i18n')") == "common.loading"
+
+    # Switch language while model-list fetch is still pending -> must re-translate as common.loading.
+    page.evaluate("async () => { await window.changeLanguage('en'); }")
+    page.wait_for_function(
+        """(expected) => (
+            document.querySelector('.emotion-empty-hint')?.textContent === expected
+            && document.querySelector('#model-singleselect .selected-text')?.textContent === expected
+        )""",
+        arg=en_loading,
+        timeout=5000,
+    )
+
+    # Release model-list fetch -> must transition to pleaseSelectModel in English.
+    page.evaluate("() => window.__resolveModelsFetch()")
+    page.wait_for_function(
+        """(expected) => (
+            document.querySelector('.emotion-empty-hint')?.textContent === expected
+            && document.querySelector('#model-singleselect .selected-text')?.textContent === expected
+        )""",
+        arg=en_select,
+        timeout=5000,
+    )
+
