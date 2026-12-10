@@ -131,13 +131,14 @@ def test_home_and_chat_opt_in_and_the_rules_exist_once() -> None:
     assert not re.search(r"body\.nk-standalone-page \.modal-", library)
 
     # Standalone pages upgraded to Stellar Window opt in via nk-standalone-page and load neko-ui.css after common_dialogs.js.
-    card_maker_tpl = (ROOT / "templates" / "card_maker.html").read_text(encoding="utf-8")
-    assert "nk-standalone-page" in card_maker_tpl
-    assert card_maker_tpl.index("/static/common_dialogs.js") < card_maker_tpl.index("/static/css/neko-ui.css")
+    for name in ("avatar_tool_editor", "card_maker"):
+        upgraded_tpl = (ROOT / "templates" / f"{name}.html").read_text(encoding="utf-8")
+        upgraded_body_tag = re.search(r"<body class=\"([^\"]*)\"", upgraded_tpl)
+        assert upgraded_body_tag and "nk-standalone-page" in upgraded_body_tag.group(1).split()
+        assert upgraded_tpl.index("/static/common_dialogs.js") < upgraded_tpl.index("/static/css/neko-ui.css")
 
     # Pages that use the shared dialogs without the library keep the legacy look: they must not carry the class.
-    for name in ("model_manager", "viewer", "character_card_manager",
-                 "live2d_parameter_editor", "avatar_tool_editor"):
+    for name in ("model_manager", "viewer", "character_card_manager", "live2d_parameter_editor"):
         template = (ROOT / "templates" / f"{name}.html").read_text(encoding="utf-8")
         assert "common_dialogs.js" in template
         assert "neko-ui.css" not in template
