@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from plugin.core.rpc import RpcClosedError
 from plugin.core.shared_host import SharedHostManager, SharedPluginHost
 from plugin.server.application.monitoring.query_service import MetricsQueryService
 from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
@@ -311,7 +312,6 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
 
     try:
         await host_blocker.start(startup_timeout=25.0)
-        await host_zombie.start(startup_timeout=25.0)
         pool = manager.get_pool("wd_pool")
         assert pool is not None
 
@@ -323,7 +323,12 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
         assert store.get_active_demotion("wd_blocker", "1.0.0") is None
 
         # 2. Catastrophic blocking (~700ms > strict catastrophic=600ms) -> immediate auto-demotion + fault event!
-        await host_blocker.trigger("sync_block", {"ms": 700}, timeout=10.0)
+        # Either the in-loop severe_blocking(catastrophic=True) fires on return or the out-of-loop
+        # stall monitor recycles the hung worker mid-block (raising RpcClosedError); both must demote.
+        try:
+            await host_blocker.trigger("sync_block", {"ms": 700}, timeout=10.0)
+        except RpcClosedError:
+            pass
         await asyncio.wait_for(migration_event.wait(), timeout=5.0)
         demotion = store.get_active_demotion("wd_blocker", "1.0.0")
         assert demotion is not None
@@ -332,14 +337,16 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
         fault_codes = {ev.event_code for ev in store.list_fault_events(plugin_id="wd_blocker")}
         assert "event_loop_blocking_demotion" in fault_codes
 
+        await host_blocker.shutdown(timeout=5.0)
+
         # 3. Lingering zombie thread on unload -> unclean_stop_threads demotion!
+        # Start host_zombie after step 2 so an out-of-loop stall recycle in step 2 cannot detach it early.
+        await host_zombie.start(startup_timeout=25.0)
         await host_zombie.trigger("spawn_zombie", {}, timeout=10.0)
         await host_zombie.shutdown(timeout=5.0)
         z_demotion = store.get_active_demotion("wd_zombie", "1.0.0")
         assert z_demotion is not None
         assert z_demotion.reason_code == "unclean_stop_threads"
-
-        await host_blocker.shutdown(timeout=5.0)
 
         # 4. Unexpected worker crash (sole tenant calls os._exit(42)) -> crash_suspect demotion & recovery hook!
         migration_event.clear()

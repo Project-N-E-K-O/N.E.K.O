@@ -72,6 +72,7 @@ from __future__ import annotations
 import collections
 import contextvars
 import functools
+import inspect
 import ipaddress
 import os
 import re
@@ -1143,11 +1144,14 @@ class MultiPluginSystemAuditor:
         max_unwraps = 8
         while target is not None:
             if isinstance(target, functools.partial):
-                subclass_call = getattr(type(target), "__call__", None)
+                subclass_call = inspect.getattr_static(type(target), "__call__", None)
                 call_code = getattr(subclass_call, "__code__", None)
                 if call_code is None:
                     call_func = getattr(subclass_call, "__func__", None)
                     call_code = getattr(call_func, "__code__", None) if call_func is not None else None
+                if call_code is None and subclass_call is not None:
+                    desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
+                    call_code = getattr(desc_get, "__code__", None)
                 owner = self._match_code_owner(call_code)
                 if owner is not None:
                     return owner
