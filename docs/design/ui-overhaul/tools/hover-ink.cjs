@@ -32,7 +32,9 @@ const DROP = 2;   // 色差小到人眼分不出的那一截不算
 // 冰晶和卡片上平时的名字是正文的深海军蓝（--nk-ink），比主色的字还深，悬停以后色差会小一截（对比度 11 左右变成 6 左右）：
 // 这是定过的，记成已知例外，只打印数。只认这几样都对上的：晴窗；平时是冰晶、卡片上的正文字色（所在底的 --nk-ink
 // 就是 --nk-ink-ice。晴空玻璃把 --nk-ink 换成了 --nk-ink-sky，不算）；悬停正好是 --nk-hover-ink，而且它就是定下来的
-// 主色字 --nk-primary-ink-base（以后谁把晴窗的悬停色改成别的，这里不再放过）。只豁免「比平时更不显眼」这一条，4.5 的底线照常判
+// 主色字 --nk-primary-ink-base，颜色也正是负责人看过实测定的 #215f97（以后谁把悬停色、或者主色字本身改成别的颜色，
+// 这里不再放过，要重新看图再定）。只豁免「比平时更不显眼」这一条，4.5 的底线照常判
+const BRAND_APPROVED = '#215f97';
 
 // ── 颜色 ───────────────────────────────────────────────────
 function decodePng(buf) {
@@ -197,6 +199,11 @@ const sameColor = (x, y) => {
   const q = parseColor(y);
   return !!(p && q && hex(p.rgb) === hex(q.rgb) && Math.abs(p.a - q.a) < 0.01);
 };
+// 算出来的颜色（rgb() 写法）是不是这个不透明的 #rrggbb
+const isHex = (colorText, want) => {
+  const p = parseColor(colorText);
+  return !!(p && p.a >= 0.99 && hex(p.rgb) === want.toLowerCase());
+};
 // 底色落在点亮渐变（a 到 b 那一条线）上：沿线取点，最近的一点色差在 12 以内
 function onLitGradient(bg, lit) {
   const a = parseColor(lit.a);
@@ -260,7 +267,7 @@ async function auditHover(page, label, rootSelector, restInside) {
         const inks = await inkVars(page, textId);
         const on = parseColor(inks.on);
         const restIsIceBody = sameColor(rest[i], inks.body) && sameColor(inks.body, inks.ice);
-        const hoverIsBrand = sameColor(hover[i], inks.hover) && sameColor(inks.hover, inks.brand);
+        const hoverIsBrand = sameColor(hover[i], inks.hover) && sameColor(inks.hover, inks.brand) && isHex(inks.brand, BRAND_APPROVED);
         if (on && hex(on.rgb) === b.ink && onLitGradient(hoverBg, inks)) known = 'lit';
         else if (problems.length === 1 && problems[0] === '比平时更不显眼' && restIsIceBody && hoverIsBrand) known = 'brand';
       }
