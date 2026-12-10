@@ -655,11 +655,6 @@
         return dictionary[key] || UI_FALLBACK[DEFAULT_UI_LOCALE][key] || key;
     }
 
-    function renderSettingsLabelText(container, text) {
-        if (!container) return;
-        container.textContent = typeof text === 'string' ? text : String(text || '');
-    }
-
     function query(root, selector) {
         if (!root) return null;
         if (typeof root.querySelector === 'function') {
@@ -1193,7 +1188,7 @@
                 if (!text) return;
                 var textNode = label.querySelector ? label.querySelector('.subtitle-settings-label-text') : null;
                 if (textNode) {
-                    renderSettingsLabelText(textNode, text);
+                    textNode.textContent = text;
                 } else {
                     label.textContent = text;
                 }
