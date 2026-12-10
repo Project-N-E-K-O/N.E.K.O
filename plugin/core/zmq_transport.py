@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import concurrent.futures
 import math
 import json
 import os
@@ -488,7 +489,10 @@ class HostTransport:
         self.image_uplink_endpoint: str = self._img_sock.getsockopt(zmq.LAST_ENDPOINT).decode()
 
         self._closed = False
-        self._resources_closed = False
+        self._sockets_closed = False
+        self._pending_closed = False
+        self._downlink_state_lock = threading.Lock()
+        self._pending_close_future: concurrent.futures.Future[None] | None = None
         self._downlink_priority = deque()
         self._downlink_bulk = deque()
         self._downlink_bytes = 0
@@ -514,13 +518,19 @@ class HostTransport:
     async def send_response(self, msg: dict, *, bounded: bool = False) -> None:
         await self._enqueue_downlink(CH_RESP, msg, bounded=bounded)
 
+    @property
+    def _resources_closed(self) -> bool:
+        return self._sockets_closed and self._pending_closed
+
     def _release_downlink(self, item) -> None:
         global _downlink_global_bytes, _downlink_global_items
-        if not item['bounded'] or item['released']:
+        if not item['bounded']:
             return
-        item['released'] = True
         size = len(item['frame'])
         with _downlink_credit_lock:
+            if item['released']:
+                return
+            item['released'] = True
             self._downlink_bytes -= size
             self._downlink_items -= 1
             _downlink_global_bytes -= size
@@ -575,9 +585,13 @@ class HostTransport:
                 if not old['future'].done():
                     old['future'].set_exception(DownlinkCapacityError("Observation evicted"))
         queue = self._downlink_bulk if bounded else self._downlink_priority
-        queue.append(item)
-        if self._downlink_drain_task is None or self._downlink_drain_task.done():
-            self._downlink_drain_task = asyncio.create_task(self._drain_downlink())
+        with self._downlink_state_lock:
+            if self._closed:
+                self._release_downlink(item)
+                raise RuntimeError("Downlink is closed")
+            queue.append(item)
+            if self._downlink_drain_task is None or self._downlink_drain_task.done():
+                self._downlink_drain_task = asyncio.create_task(self._drain_downlink())
         try:
             await future
         finally:
@@ -684,55 +698,116 @@ class HostTransport:
     # ── lifecycle ────────────────────────────────────────────────
 
     def close(self) -> None:
-        self._closed = True
-        if self._resources_closed:
-            return
+        with self._downlink_state_lock:
+            self._closed = True
+            if self._sockets_closed and self._pending_closed:
+                return
+            drain_task = self._downlink_drain_task
+            has_pending = bool(
+                self._downlink_priority
+                or self._downlink_bulk
+                or (drain_task is not None and not drain_task.done())
+            )
+            if not has_pending:
+                self._pending_closed = True
+                if self._pending_close_future is not None and not self._pending_close_future.done():
+                    self._pending_close_future.set_result(None)
 
-        def close_pending():
-            task = self._downlink_drain_task
+        def close_pending() -> None:
+            with self._downlink_state_lock:
+                if self._pending_closed:
+                    return
+                task = self._downlink_drain_task
+                items = list(self._downlink_priority) + list(self._downlink_bulk)
+                self._downlink_priority.clear()
+                self._downlink_bulk.clear()
+                self._pending_closed = True
+                pending_fut = self._pending_close_future
             if task is not None and not task.done():
-                task.cancel()
-            for item in list(self._downlink_priority) + list(self._downlink_bulk):
+                try:
+                    task.cancel()
+                except RuntimeError:
+                    pass
+            for item in items:
                 self._release_downlink(item)
                 if not item['future'].done():
-                    item['future'].set_exception(RuntimeError("Downlink is closed"))
-            self._downlink_priority.clear()
-            self._downlink_bulk.clear()
+                    try:
+                        item['future'].set_exception(RuntimeError("Downlink is closed"))
+                    except RuntimeError:
+                        pass
+            if pending_fut is not None and not pending_fut.done():
+                pending_fut.set_result(None)
 
         owner = self._downlink_owner_loop
         try:
             current = asyncio.get_running_loop()
         except RuntimeError:
             current = None
+        scheduled_on_owner = False
+        pending_cf: concurrent.futures.Future[None] | None = None
         try:
-            if owner is not None and owner is not current and owner.is_running():
-                try:
-                    owner.call_soon_threadsafe(close_pending)
-                except RuntimeError:
+            if not self._pending_closed:
+                if owner is not None and owner is not current and owner.is_running():
+                    with self._downlink_state_lock:
+                        if not self._pending_closed:
+                            if self._pending_close_future is None or self._pending_close_future.done():
+                                self._pending_close_future = concurrent.futures.Future()
+                            pending_cf = self._pending_close_future
+                    if pending_cf is not None:
+                        try:
+                            owner.call_soon_threadsafe(close_pending)
+                            scheduled_on_owner = True
+                        except RuntimeError:
+                            close_pending()
+                else:
                     close_pending()
-            else:
-                close_pending()
         finally:
-            sockets_closed = True
-            for sock in (
-                self._dl_sock,
-                self._ul_sock,
-                self._msg_sock,
-                self._img_sock,
-            ):
-                if getattr(sock, "closed", False):
-                    continue
-                try:
-                    sock.close(linger=0)
-                except Exception:
-                    sockets_closed = False
-            if sockets_closed and not getattr(self._ctx, "closed", False):
-                try:
-                    self._ctx.term()
-                except Exception:
-                    sockets_closed = False
-            if sockets_closed:
-                self._resources_closed = True
+            if not self._sockets_closed:
+                sockets_closed = True
+                for sock in (
+                    self._dl_sock,
+                    self._ul_sock,
+                    self._msg_sock,
+                    self._img_sock,
+                ):
+                    if getattr(sock, "closed", False):
+                        continue
+                    try:
+                        sock.close(linger=0)
+                    except Exception:
+                        sockets_closed = False
+                if sockets_closed and not getattr(self._ctx, "closed", False):
+                    try:
+                        self._ctx.term()
+                    except Exception:
+                        sockets_closed = False
+                if sockets_closed:
+                    self._sockets_closed = True
+            if scheduled_on_owner and not self._pending_closed:
+                if current is None and pending_cf is not None:
+                    try:
+                        pending_cf.result(timeout=0.05)
+                    except Exception:
+                        pass
+                if not self._pending_closed and (owner is None or not owner.is_running()):
+                    close_pending()
+
+    async def _await_pending_close(self, *, timeout: float = 1.0) -> None:
+        """Await cross-loop downlink cleanup without blocking the caller event loop."""
+        if self._pending_closed:
+            return
+        pending_cf = self._pending_close_future
+        owner = self._downlink_owner_loop
+        if pending_cf is not None and not pending_cf.done():
+            try:
+                await asyncio.wait_for(
+                    asyncio.wrap_future(pending_cf),
+                    timeout=max(0.05, float(timeout)),
+                )
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+        if not self._pending_closed and (owner is None or not owner.is_running()):
+            self.close()
 
 
 # ═══════════════════════════════════════════════════════════════════

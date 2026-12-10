@@ -1772,10 +1772,20 @@ class PluginLifecycleService:
                     startup_failure=startup_failure_policy,
                 )
             except PluginLifecycleError as exc:
-                from plugin.core.shared_host import PoolCapacityFullError, PoolUnavailableError
+                from plugin.core.shared_host import (
+                    PoolCapacityFullError,
+                    PoolUnavailableError,
+                    SharedPluginHost,
+                )
 
                 if not isinstance(exc, (PoolCapacityFullError, PoolUnavailableError)):
                     raise
+                if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                    try:
+                        await host_obj._shutdown_with_result(timeout=1.0)
+                    except Exception:
+                        # Retained in SharedHostManager._pending_cleanup_hosts for retry.
+                        pass
                 if isinstance(exc, PoolCapacityFullError):
                     logger.info(
                         "Shared pool '{}' reached capacity during concurrent startup; "
@@ -1837,6 +1847,11 @@ class PluginLifecycleService:
                     except PluginLifecycleError as replan_exc:
                         if not isinstance(replan_exc, (PoolCapacityFullError, PoolUnavailableError)):
                             raise
+                        if isinstance(host_obj, SharedPluginHost) and not host_obj._local_resources_cleaned:
+                            try:
+                                await host_obj._shutdown_with_result(timeout=1.0)
+                            except Exception:
+                                pass
                         replanned_host = None
                 if replanned_host is None:
                     fallback_host: PluginHostContract = PluginProcessHost(

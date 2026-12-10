@@ -6962,6 +6962,20 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     class _HostPartialThrowingStaticPluginFunc(functools.partial):
         __call__ = _HostThrowingFuncStaticSub(plug_mod.plain_plugin_fn)
 
+    class _HostDelegatingStaticSub(staticmethod):
+        def __get__(self, inst: Any, owner: Any = None) -> Any:
+            return super().__get__(inst, owner)
+
+    class _HostPartialDelegatingStaticPlugin(functools.partial):
+        __call__ = _HostDelegatingStaticSub(plug_mod.plain_plugin_fn)
+
+    class _HostDelegatingClassSub(classmethod):
+        def __get__(self, inst: Any, owner: Any = None) -> Any:
+            return super().__get__(inst, owner)
+
+    class _HostPartialDelegatingClassPlugin(functools.partial):
+        __call__ = _HostDelegatingClassSub(plug_mod.plain_plugin_fn)
+
     @functools.wraps(plug_mod.plain_plugin_fn)
     def _host_wrapping_plugin() -> Any:
         return plug_mod.plain_plugin_fn()
@@ -7010,6 +7024,16 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         assert aud_call.match_plugin_callable(_HostPartialThrowingStaticFunc(time.sleep, 0)) is None
         assert (
             aud_call.match_plugin_callable(_HostPartialThrowingStaticPluginFunc(time.sleep, 0))
+            == "plug_call_owner"
+        )
+        # Review 6288367425 (4879300294): host staticmethod/classmethod subclass with custom __get__
+        # whose getter has no plugin owner falls through to built-in C slot for wrapped plugin fn.
+        assert (
+            aud_call.match_plugin_callable(_HostPartialDelegatingStaticPlugin(time.sleep, 0))
+            == "plug_call_owner"
+        )
+        assert (
+            aud_call.match_plugin_callable(_HostPartialDelegatingClassPlugin(time.sleep, 0))
             == "plug_call_owner"
         )
         # Review 6286830174 (4878018213): 8 layers of host @functools.wraps still check final target.
@@ -7822,13 +7846,17 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     # and late worker completion still leaves _pending_admissions cleanly rolled back.
     admit_entered_ev = threading.Event()
     admit_release_ev = threading.Event()
+    admit_finished_ev = threading.Event()
     orig_run_policy = store.run_with_policy_lock
 
     def _blocking_policy_lock(fn: Any) -> Any:
         def _wrapped(snap: Any) -> Any:
             admit_entered_ev.set()
             admit_release_ev.wait(timeout=5.0)
-            return fn(snap)
+            try:
+                return fn(snap)
+            finally:
+                admit_finished_ev.set()
 
         return orig_run_policy(_wrapped)
 
@@ -7846,11 +7874,16 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             # Event loop returned promptly while worker thread is still blocked on admit_release_ev!
             assert elapsed < 1.0
             admit_release_ev.set()
-            # Let admit_task settle and verify no reservation leaked.
-            for _ in range(100):
-                if not pool_lo._background_tasks:
-                    break
-                await asyncio.sleep(0.01)
+            # Review 6288367425 (4879300312): wait deterministically for both worker callback
+            # completion AND background admit task settlement (fail on timeout!).
+            assert await asyncio.to_thread(admit_finished_ev.wait, 2.0) is True
+            pending_bg = list(pool_lo._background_tasks)
+            if pending_bg:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending_bg, return_exceptions=True),
+                    timeout=2.0,
+                )
+            assert not pool_lo._background_tasks
             assert pool_lo.member_plugin_ids() == []
             assert host_nb._admission_rolled_back is True
     finally:
@@ -7927,3 +7960,261 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
                 _plugin_state.plugin_hosts.pop("comm_retry_pool_plug", None)
         host_cr.transport.close()
         await mgr.shutdown_pool("r14_comm_retry_pool", timeout=1.0)
+
+    # 10. Review 6288367425 (4879300232 + 4879300247 + 4879300263 + 4879300281 + 4879300303):
+    # 10a. Unconfirmed remote unload (unloaded=False, worker_exited=False) causes host.shutdown()
+    #      to raise PluginLifecycleError, keeps host in state.plugin_hosts and pool pending
+    #      cleanup, and completes cleanly on retry once the old worker exits.
+    from plugin._types.exceptions import PluginLifecycleError
+
+    store.create_pool(pool_id="r14_unconf_unload_pool", max_plugins=4)
+    pool_uu = mgr.get_or_create_pool("r14_unconf_unload_pool")
+    pool_uu._owner_loop = asyncio.get_running_loop()
+
+    class _StickyWorkerProc:
+        def __init__(self) -> None:
+            self.alive = True
+            self.exitcode: int | None = None
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+    sticky_proc = _StickyWorkerProc()
+    pool_uu._process = sticky_proc
+    host_uu = SharedPluginHost(
+        "unconf_unload_plug", "x:Y", cfg, pool_id="r14_unconf_unload_pool", pool_manager=mgr
+    )
+    host_uu._pool = pool_uu
+    host_uu._loaded = True
+    host_uu._stopped = False
+    uu_unload_calls = 0
+
+    async def _uu_unload(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        nonlocal uu_unload_calls
+        uu_unload_calls += 1
+        return {
+            "success": False,
+            "error": "UNLOAD_PLUGIN timed out and worker alive",
+            "data": {"unloaded": False, "worker_exited": False, "clean": False},
+        }
+
+    with _plugin_state.acquire_plugin_hosts_write_lock():
+        _plugin_state.plugin_hosts["unconf_unload_plug"] = host_uu
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(pool_uu, "unload_tenant", _uu_unload)
+            mp.setattr(host_uu.comm_manager, "shutdown", AsyncMock())
+            with pytest.raises(PluginLifecycleError, match="worker alive"):
+                await host_uu.shutdown(timeout=1.0)
+            assert uu_unload_calls == 1
+            assert host_uu._remote_unload_pending is True
+            assert host_uu._host_table_cleaned is False
+            assert host_uu._shutdown_completed is False
+            assert _plugin_state.plugin_hosts.get("unconf_unload_plug") is host_uu
+            assert host_uu in pool_uu._pending_cleanup_hosts
+            # Once the old worker actually exits, retry confirms exit without re-sending unload
+            # and removes the host from plugin_hosts + pool pending cleanup.
+            sticky_proc.alive = False
+            sticky_proc.exitcode = 0
+            await host_uu.shutdown(timeout=1.0)
+            assert uu_unload_calls == 1
+            assert host_uu._remote_unload_pending is False
+            assert host_uu._host_table_cleaned is True
+            assert host_uu._shutdown_completed is True
+            assert "unconf_unload_plug" not in _plugin_state.plugin_hosts
+            assert host_uu not in pool_uu._pending_cleanup_hosts
+    finally:
+        sticky_proc.alive = False
+        sticky_proc.exitcode = 0
+        pool_uu._process = None
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            if _plugin_state.plugin_hosts.get("unconf_unload_plug") is host_uu:
+                _plugin_state.plugin_hosts.pop("unconf_unload_plug", None)
+        host_uu.transport.close()
+        await mgr.shutdown_pool("r14_unconf_unload_pool", timeout=1.0)
+
+    # 10b. Unattached failed startup (pool_policy_deleted before self._pool is set) whose socket
+    #      close fails is tracked on SharedHostManager and cleaned on retry_pending_host_cleanups().
+    host_unatt = SharedPluginHost(
+        "unattached_fail_plug", "x:Y", cfg, pool_id="deleted_before_attach_pool", pool_manager=mgr
+    )
+    orig_unatt_dl_close = host_unatt.transport._dl_sock.close
+    unatt_close_calls = 0
+
+    def _flaky_unatt_dl_close(linger: int | None = None) -> None:
+        nonlocal unatt_close_calls
+        unatt_close_calls += 1
+        if unatt_close_calls == 1:
+            raise RuntimeError("transient unattached socket close failure")
+        orig_unatt_dl_close(linger=linger)
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(host_unatt.transport._dl_sock, "close", _flaky_unatt_dl_close)
+            with pytest.raises(PoolUnavailableError) as exc_unatt:
+                await host_unatt.start(startup_timeout=2.0)
+            assert exc_unatt.value.unavailable_reason == "pool_policy_deleted"
+            assert host_unatt._pool is None
+            assert host_unatt._local_resources_cleaned is False
+            assert host_unatt in mgr._pending_cleanup_hosts
+            assert await mgr.retry_pending_host_cleanups(timeout=1.0) is True
+            assert unatt_close_calls == 2
+            assert host_unatt._transport_closed is True
+            assert host_unatt._local_resources_cleaned is True
+            assert host_unatt not in mgr._pending_cleanup_hosts
+    finally:
+        host_unatt.transport.close()
+        mgr._clear_pending_host_cleanup(host_unatt)
+
+    # 10c. Pool retry of host-table cleanup runs off the event loop and honors remaining budget
+    #      when plugin_hosts write lock is held by another thread.
+    store.create_pool(pool_id="r14_lock_budget_pool", max_plugins=4)
+    pool_lb = mgr.get_or_create_pool("r14_lock_budget_pool")
+    pool_lb._owner_loop = asyncio.get_running_loop()
+    host_lb = SharedPluginHost(
+        "lock_budget_plug", "x:Y", cfg, pool_id="r14_lock_budget_pool", pool_manager=mgr
+    )
+    host_lb._pool = pool_lb
+    host_lb._comm_cleaned = True
+    host_lb._transport_closed = True
+    host_lb._local_resources_cleaned = True
+    host_lb._host_table_cleaned = False
+    host_lb._shutdown_completed = False
+    host_lb.transport.close()
+    pool_lb._track_pending_host_cleanup(host_lb)
+    with _plugin_state.acquire_plugin_hosts_write_lock():
+        _plugin_state.plugin_hosts["lock_budget_plug"] = host_lb
+
+    lock_held_ev = threading.Event()
+    lock_release_ev = threading.Event()
+
+    def _hold_hosts_write_lock() -> None:
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            lock_held_ev.set()
+            lock_release_ev.wait(timeout=5.0)
+
+    holder_thread = threading.Thread(target=_hold_hosts_write_lock, daemon=True)
+    holder_thread.start()
+    try:
+        assert await asyncio.to_thread(lock_held_ev.wait, 2.0) is True
+        t_lb0 = time.monotonic()
+        settled_lb = await mgr.shutdown_pool("r14_lock_budget_pool", timeout=0.2)
+        lb_elapsed = time.monotonic() - t_lb0
+        assert settled_lb is False
+        # Must NOT block for DEFAULT_LOCK_TIMEOUT (10s) and must keep retry state intact.
+        assert lb_elapsed < 1.2
+        assert host_lb in pool_lb._pending_cleanup_hosts
+        assert _plugin_state.plugin_hosts.get("lock_budget_plug") is host_lb
+        lock_release_ev.set()
+        await asyncio.to_thread(holder_thread.join, 2.0)
+        assert await mgr.shutdown_pool("r14_lock_budget_pool", timeout=1.0) is True
+        assert "lock_budget_plug" not in _plugin_state.plugin_hosts
+        assert pool_lb._retired is True
+        assert mgr.get_pool("r14_lock_budget_pool") is None
+    finally:
+        lock_release_ev.set()
+        if holder_thread.is_alive():
+            await asyncio.to_thread(holder_thread.join, 2.0)
+        with _plugin_state.acquire_plugin_hosts_write_lock():
+            if _plugin_state.plugin_hosts.get("lock_budget_plug") is host_lb:
+                _plugin_state.plugin_hosts.pop("lock_budget_plug", None)
+
+    # 10d. Unclosed pool _control_transport is retained (not dropped) when close fails partially
+    #      and retried on subsequent shutdown_pool() before retiring/evicting the pool.
+    store.create_pool(pool_id="r14_ctrl_tr_pool", max_plugins=4)
+    pool_ct = mgr.get_or_create_pool("r14_ctrl_tr_pool")
+    pool_ct._owner_loop = asyncio.get_running_loop()
+    ctrl_tr = HostTransport()
+    pool_ct._control_transport = ctrl_tr
+    orig_ct_dl_close = ctrl_tr._dl_sock.close
+    ct_close_calls = 0
+
+    def _flaky_ct_dl_close(linger: int | None = None) -> None:
+        nonlocal ct_close_calls
+        ct_close_calls += 1
+        if ct_close_calls == 1:
+            raise RuntimeError("transient control transport socket failure")
+        orig_ct_dl_close(linger=linger)
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(ctrl_tr._dl_sock, "close", _flaky_ct_dl_close)
+            assert await mgr.shutdown_pool("r14_ctrl_tr_pool", timeout=0.5) is False
+            assert ct_close_calls == 1
+            assert ctrl_tr._resources_closed is False
+            assert pool_ct._control_transport is ctrl_tr
+            assert pool_ct._retired is False
+            assert mgr.get_pool("r14_ctrl_tr_pool") is pool_ct
+            assert await mgr.shutdown_pool("r14_ctrl_tr_pool", timeout=1.0) is True
+            assert ct_close_calls == 2
+            assert ctrl_tr._resources_closed is True
+            assert pool_ct._control_transport is None
+            assert pool_ct._retired is True
+            assert mgr.get_pool("r14_ctrl_tr_pool") is None
+    finally:
+        ctrl_tr.close()
+        await mgr.shutdown_pool("r14_ctrl_tr_pool", timeout=1.0)
+
+    # 10e. Review 6288367425 (4879300303): if owner loop stops before scheduled close_pending()
+    #      runs, _resources_closed stays False until subsequent close() runs close_pending(),
+    #      releasing bounded downlink global credits and settling pending futures.
+    import plugin.core.zmq_transport as zmq_tr_mod
+
+    tr_cred = HostTransport()
+    baseline_g_bytes = zmq_tr_mod._downlink_global_bytes
+    baseline_g_items = zmq_tr_mod._downlink_global_items
+    try:
+        owner_loop = asyncio.new_event_loop()
+        pend_fut = owner_loop.create_future()
+        fake_frame = b"x" * 128
+        fake_item = {
+            "frame": fake_frame,
+            "future": pend_fut,
+            "bounded": True,
+            "observation": False,
+            "released": False,
+            "sending": False,
+        }
+        with zmq_tr_mod._downlink_credit_lock:
+            tr_cred._downlink_bytes += len(fake_frame)
+            tr_cred._downlink_items += 1
+            zmq_tr_mod._downlink_global_bytes += len(fake_frame)
+            zmq_tr_mod._downlink_global_items += 1
+        tr_cred._downlink_bulk.append(fake_item)
+
+        class _StoppingOwnerLoop:
+            def __init__(self) -> None:
+                self.running = True
+                self.scheduled: list[Any] = []
+
+            def is_running(self) -> bool:
+                return self.running
+
+            def call_soon_threadsafe(self, cb: Any, *_a: Any) -> None:
+                # Accept callback then simulate loop exiting before executing it.
+                self.scheduled.append(cb)
+
+        stub_owner = _StoppingOwnerLoop()
+        tr_cred._downlink_owner_loop = stub_owner  # type: ignore[assignment]
+        tr_cred.close()
+        # Callback was queued but never executed while stub_owner still reports running ->
+        # sockets closed, but _pending_closed / _resources_closed MUST remain False!
+        assert tr_cred._sockets_closed is True
+        assert tr_cred._pending_closed is False
+        assert tr_cred._resources_closed is False
+        assert len(stub_owner.scheduled) == 1
+        assert not pend_fut.done()
+        # Now owner loop stops without having executed the queued callback; retry close()
+        # must NOT early-return and MUST release global credits + settle pending future!
+        stub_owner.running = False
+        tr_cred.close()
+        assert tr_cred._pending_closed is True
+        assert tr_cred._resources_closed is True
+        assert pend_fut.done()
+        with pytest.raises(RuntimeError, match="Downlink is closed"):
+            pend_fut.result()
+        assert zmq_tr_mod._downlink_global_bytes == baseline_g_bytes
+        assert zmq_tr_mod._downlink_global_items == baseline_g_items
+        owner_loop.close()
+    finally:
+        tr_cred.close()

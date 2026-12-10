@@ -1146,26 +1146,25 @@ class MultiPluginSystemAuditor:
         while target is not None:
             if isinstance(target, functools.partial):
                 subclass_call = inspect.getattr_static(type(target), "__call__", None)
-                call_code = None
+                owner = None
                 if isinstance(subclass_call, (types.FunctionType, types.MethodType)):
-                    call_code = subclass_call.__code__
+                    owner = self._match_code_owner(subclass_call.__code__)
                 elif type(subclass_call) in (staticmethod, classmethod):
                     inner_call = subclass_call.__func__
                     if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                        call_code = inner_call.__code__
+                        owner = self._match_code_owner(inner_call.__code__)
                 elif subclass_call is not None:
                     desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
                     if isinstance(desc_get, (types.FunctionType, types.MethodType)):
-                        call_code = desc_get.__code__
-                    elif isinstance(subclass_call, staticmethod):
+                        owner = self._match_code_owner(desc_get.__code__)
+                    if owner is None and isinstance(subclass_call, staticmethod):
                         inner_call = staticmethod.__func__.__get__(subclass_call, staticmethod)
                         if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                            call_code = inner_call.__code__
-                    elif isinstance(subclass_call, classmethod):
+                            owner = self._match_code_owner(inner_call.__code__)
+                    elif owner is None and isinstance(subclass_call, classmethod):
                         inner_call = classmethod.__func__.__get__(subclass_call, classmethod)
                         if isinstance(inner_call, (types.FunctionType, types.MethodType)):
-                            call_code = inner_call.__code__
-                owner = self._match_code_owner(call_code)
+                            owner = self._match_code_owner(inner_call.__code__)
                 if owner is not None:
                     return owner
                 if unwraps >= max_unwraps:

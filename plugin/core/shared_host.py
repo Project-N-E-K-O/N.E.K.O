@@ -265,6 +265,8 @@ class SharedPluginHost(PluginHostBase):
         self._comm_cleaned: bool = False
         self._transport_closed: bool = False
         self._remote_unload_attempted: bool = False
+        self._remote_unload_pending: bool = False
+        self._remote_unload_proc: Any = None
         self._local_resources_cleaned: bool = False
         self._host_table_cleaned: bool = False
         self._shutdown_completed: bool = False
@@ -597,8 +599,7 @@ class SharedPluginHost(PluginHostBase):
             transport_closed = self._transport_closed
             try:
                 if not transport_closed:
-                    self.transport.close()
-                    transport_closed = bool(getattr(self.transport, "_resources_closed", True))
+                    transport_closed = await self._close_transport_async(timeout=timeout)
             except Exception:
                 # Best-effort transport close during failed-startup rollback.
                 transport_closed = bool(getattr(self.transport, "_resources_closed", False))
@@ -608,15 +609,14 @@ class SharedPluginHost(PluginHostBase):
                 if transport_closed:
                     self._transport_closed = True
                 self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
-                self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
+                self._shutdown_completed = (
+                    self._local_resources_cleaned
+                    and self._host_table_cleaned
+                    and not self._remote_unload_pending
+                )
                 if self._shutdown_task is cur_task:
                     self._shutdown_task = None
-            cleanup_pool = self._pool
-            if cleanup_pool is not None:
-                if self._local_resources_cleaned:
-                    cleanup_pool._clear_pending_host_cleanup(self)
-                else:
-                    cleanup_pool._track_pending_host_cleanup(self)
+            self._sync_pending_cleanup_tracking(cleaned=self._local_resources_cleaned)
 
     async def _abort_startup_after_failure(
         self,
@@ -752,6 +752,66 @@ class SharedPluginHost(PluginHostBase):
             return await self._await_unload_future(cf_bridge)
         return None
 
+    @staticmethod
+    def _is_remote_unload_confirmed(unload_res: dict[str, Any] | None) -> bool:
+        if not isinstance(unload_res, Mapping):
+            return False
+        unload_data = unload_res.get("data")
+        worker_exited = bool(
+            isinstance(unload_data, Mapping) and unload_data.get("worker_exited") is True
+        )
+        unloaded_ok = (
+            unload_res.get("success") is True
+            and (not isinstance(unload_data, Mapping) or unload_data.get("unloaded") is not False)
+        )
+        return unloaded_ok or worker_exited
+
+    def _sync_pending_cleanup_tracking(self, *, cleaned: bool) -> None:
+        cleanup_pool = self._pool
+        if cleaned:
+            if cleanup_pool is not None:
+                cleanup_pool._clear_pending_host_cleanup(self)
+            self._pool_manager._clear_pending_host_cleanup(self)
+        elif cleanup_pool is not None:
+            cleanup_pool._track_pending_host_cleanup(self)
+        else:
+            self._pool_manager._track_pending_host_cleanup(self)
+
+    def _pop_host_table_entry_sync(self, *, lock_timeout: float) -> None:
+        try:
+            lock_cm = state.acquire_plugin_hosts_write_lock(timeout=lock_timeout)
+        except TypeError:
+            # Test fakes may patch acquire_plugin_hosts_write_lock with a 0-arg callable.
+            lock_cm = state.acquire_plugin_hosts_write_lock()
+        with lock_cm:
+            if state.plugin_hosts.get(self.plugin_id) is self:
+                state.plugin_hosts.pop(self.plugin_id, None)
+            state.remove_downlink_sender(
+                self.plugin_id,
+                expected_sender=self.comm_manager.send_plugin_response,
+                host_instance_id=self._host_instance_id,
+            )
+
+    async def _cleanup_host_table_async(self, *, timeout: float) -> None:
+        lock_timeout = max(0.01, float(timeout))
+        await asyncio.to_thread(self._pop_host_table_entry_sync, lock_timeout=lock_timeout)
+
+    async def _close_transport_async(self, *, timeout: float) -> bool:
+        if self._transport_closed:
+            return True
+        self.transport.close()
+        closed = bool(getattr(self.transport, "_resources_closed", True))
+        if (
+            not closed
+            and bool(getattr(self.transport, "_sockets_closed", False))
+            and not bool(getattr(self.transport, "_pending_closed", True))
+        ):
+            await_pending = getattr(self.transport, "_await_pending_close", None)
+            if callable(await_pending):
+                await await_pending(timeout=min(1.0, max(0.05, float(timeout))))
+                closed = bool(getattr(self.transport, "_resources_closed", True))
+        return closed
+
     async def _run_shutdown_body(
         self,
         *,
@@ -761,39 +821,53 @@ class SharedPluginHost(PluginHostBase):
         retry_host_table_only: bool = False,
     ) -> dict[str, Any] | None:
         cur_task = asyncio.current_task()
+        shutdown_deadline = time.monotonic() + max(0.0, float(timeout))
         if retry_host_table_only:
             host_table_cleaned = False
             try:
-                with state.acquire_plugin_hosts_write_lock():
-                    if state.plugin_hosts.get(self.plugin_id) is self:
-                        state.plugin_hosts.pop(self.plugin_id, None)
-                    state.remove_downlink_sender(
-                        self.plugin_id,
-                        expected_sender=self.comm_manager.send_plugin_response,
-                        host_instance_id=self._host_instance_id,
-                    )
-                    host_table_cleaned = True
+                await self._cleanup_host_table_async(timeout=timeout)
+                host_table_cleaned = True
             finally:
                 with self._state_lock:
                     if host_table_cleaned:
                         self._host_table_cleaned = True
                     self._shutdown_completed = (
-                        self._local_resources_cleaned and self._host_table_cleaned
+                        self._local_resources_cleaned
+                        and self._host_table_cleaned
+                        and not self._remote_unload_pending
                     )
                     if self._shutdown_task is cur_task:
                         self._shutdown_task = None
-                cleanup_pool = self._pool
-                if cleanup_pool is not None:
-                    if self._shutdown_completed:
-                        cleanup_pool._clear_pending_host_cleanup(self)
-                    else:
-                        cleanup_pool._track_pending_host_cleanup(self)
+                self._sync_pending_cleanup_tracking(cleaned=self._shutdown_completed)
             return None
 
         unload_result: dict[str, Any] | None = None
+        remote_unload_pending = self._remote_unload_pending
         try:
             if pool is not None and was_loaded:
-                unload_result = await pool.unload_tenant(self, timeout=timeout)
+                if (
+                    remote_unload_pending
+                    and self._remote_unload_proc is not None
+                    and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
+                ):
+                    unload_result = {
+                        "success": True,
+                        "data": {
+                            "unloaded": True,
+                            "plugin_id": self.plugin_id,
+                            "pool_id": pool.pool_id,
+                            "worker_exited": True,
+                        },
+                    }
+                    remote_unload_pending = False
+                else:
+                    if self._remote_unload_proc is None:
+                        self._remote_unload_proc = getattr(pool, "_process", None)
+                    unload_result = await pool.unload_tenant(self, timeout=timeout)
+                    if self._is_remote_unload_confirmed(unload_result):
+                        remote_unload_pending = False
+                    else:
+                        remote_unload_pending = True
             elif pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id)
                 pool.detach_tenant(self.plugin_id)
@@ -815,18 +889,20 @@ class SharedPluginHost(PluginHostBase):
                 self._clear_host_bus_subscriptions()
                 try:
                     if not transport_closed:
-                        self.transport.close()
-                        transport_closed = bool(getattr(self.transport, "_resources_closed", True))
-                    if comm_cleaned and transport_closed and not host_table_cleaned:
-                        with state.acquire_plugin_hosts_write_lock():
-                            if state.plugin_hosts.get(self.plugin_id) is self:
-                                state.plugin_hosts.pop(self.plugin_id, None)
-                            state.remove_downlink_sender(
-                                self.plugin_id,
-                                expected_sender=self.comm_manager.send_plugin_response,
-                                host_instance_id=self._host_instance_id,
-                            )
-                            host_table_cleaned = True
+                        remaining_tr = max(0.05, shutdown_deadline - time.monotonic())
+                        transport_closed = await self._close_transport_async(timeout=remaining_tr)
+                    if (
+                        comm_cleaned
+                        and transport_closed
+                        and not remote_unload_pending
+                        and not host_table_cleaned
+                    ):
+                        remaining_lock = max(
+                            0.01,
+                            min(float(timeout), shutdown_deadline - time.monotonic()),
+                        )
+                        await self._cleanup_host_table_async(timeout=remaining_lock)
+                        host_table_cleaned = True
                     elif comm_cleaned and not transport_closed:
                         raise RuntimeError(
                             f"Failed to close transport resources for shared plugin '{self.plugin_id}'"
@@ -837,22 +913,20 @@ class SharedPluginHost(PluginHostBase):
                             self._comm_cleaned = True
                         if transport_closed:
                             self._transport_closed = True
+                        self._remote_unload_pending = remote_unload_pending
                         self._local_resources_cleaned = (
                             self._comm_cleaned and self._transport_closed
                         )
                         if host_table_cleaned:
                             self._host_table_cleaned = True
                         self._shutdown_completed = (
-                            self._local_resources_cleaned and self._host_table_cleaned
+                            self._local_resources_cleaned
+                            and self._host_table_cleaned
+                            and not self._remote_unload_pending
                         )
                         if self._shutdown_task is cur_task:
                             self._shutdown_task = None
-                    cleanup_pool = self._pool
-                    if cleanup_pool is not None:
-                        if self._shutdown_completed:
-                            cleanup_pool._clear_pending_host_cleanup(self)
-                        else:
-                            cleanup_pool._track_pending_host_cleanup(self)
+                    self._sync_pending_cleanup_tracking(cleaned=self._shutdown_completed)
         return unload_result
 
     async def _shutdown_with_result(
@@ -886,6 +960,7 @@ class SharedPluginHost(PluginHostBase):
                 retry_host_table_only = (
                     self._comm_cleaned
                     and self._transport_closed
+                    and not self._remote_unload_pending
                     and not self._host_table_cleaned
                 )
                 if retry_host_table_only:
@@ -905,19 +980,24 @@ class SharedPluginHost(PluginHostBase):
                 else:
                     self._unreported_exit_handling = True
                     self._startup_aborted = True
-                    # If remote unload was already attempted (or shutdown_sync() local
-                    # fallback already detached & closed transport), skip remote
-                    # unload/pool detach while retrying only unfinished local cleanup
-                    # (comm_manager.shutdown, transport.close, host-table removal).
-                    pool = (
-                        None
-                        if (self._remote_unload_attempted or self._transport_closed)
-                        else self._pool
-                    )
-                    was_loaded = False if pool is None else self._loaded
+                    # If an earlier remote unload was unconfirmed and the worker had
+                    # not exited, retry remote unload/exit confirmation; otherwise skip
+                    # remote unload once already attempted or after shutdown_sync fallback.
+                    if self._remote_unload_pending:
+                        pool = self._pool
+                        was_loaded = pool is not None
+                    else:
+                        pool = (
+                            None
+                            if (self._remote_unload_attempted or self._transport_closed)
+                            else self._pool
+                        )
+                        was_loaded = False if pool is None else self._loaded
                     if pool is not None:
                         self._remote_unload_attempted = True
-                    if pool is not None and was_loaded:
+                        if was_loaded:
+                            self._remote_unload_pending = True
+                    if pool is not None and was_loaded and not self._comm_cleaned:
                         # Keep CH_COMM RPCs (e.g. self.config.base_dump()) open while UNLOAD_PLUGIN
                         # runs lifecycle.shutdown, while immediately revoking is_alive() and trigger().
                         self._draining_shutdown_rpc = True
@@ -965,7 +1045,14 @@ class SharedPluginHost(PluginHostBase):
 
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         """Unload only this tenant from the shared worker without disturbing roommates."""
-        await self._shutdown_with_result(timeout=timeout)
+        unload_res = await self._shutdown_with_result(timeout=timeout)
+        if self._remote_unload_pending:
+            err_msg = (
+                str(unload_res.get("error") or "")
+                if isinstance(unload_res, Mapping)
+                else ""
+            ) or f"Remote unload not confirmed for shared plugin '{self.plugin_id}'"
+            raise PluginLifecycleError(self.plugin_id, "shutdown", err_msg)
 
     def _create_sync_unload_task_locked(
         self,
@@ -1216,10 +1303,12 @@ class SharedPluginHost(PluginHostBase):
                 if transport_closed:
                     self._transport_closed = True
                 self._local_resources_cleaned = self._comm_cleaned and self._transport_closed
-                self._shutdown_completed = self._local_resources_cleaned and self._host_table_cleaned
-            cleanup_pool = self._pool
-            if cleanup_pool is not None and not self._shutdown_completed:
-                cleanup_pool._track_pending_host_cleanup(self)
+                self._shutdown_completed = (
+                    self._local_resources_cleaned
+                    and self._host_table_cleaned
+                    and not self._remote_unload_pending
+                )
+            self._sync_pending_cleanup_tracking(cleaned=self._shutdown_completed)
 
     async def trigger(
         self,
@@ -1262,19 +1351,11 @@ class SharedPluginHost(PluginHostBase):
         if payload.get("success"):
             was_loaded_before = self._loaded and self._pool is not None
             unload_res = await self._shutdown_with_result(timeout=timeout)
-            confirmed = False
-            if not was_loaded_before:
-                confirmed = True
-            elif isinstance(unload_res, Mapping):
-                unload_data = unload_res.get("data")
-                worker_exited = bool(
-                    isinstance(unload_data, Mapping) and unload_data.get("worker_exited") is True
-                )
-                unloaded_ok = (
-                    unload_res.get("success") is True
-                    and (not isinstance(unload_data, Mapping) or unload_data.get("unloaded") is not False)
-                )
-                confirmed = unloaded_ok or worker_exited
+            confirmed = (
+                True
+                if not was_loaded_before
+                else self._is_remote_unload_confirmed(unload_res)
+            )
             if not confirmed:
                 payload["success"] = False
                 payload["unloaded"] = False
@@ -1880,10 +1961,7 @@ class SharedWorkerPool:
             self._starting_worker = False
             self._pending_control.pop(WORKER_READY_REQ_ID, None)
             if self._control_transport is None and transport is not None:
-                try:
-                    transport.close()
-                except Exception:
-                    pass
+                self._control_transport = transport
             await self._cleanup_worker_resources_locked(join_timeout=2.0)
             raise
         finally:
@@ -2799,6 +2877,7 @@ class SharedWorkerPool:
                     and self._active_unloads == 0
                     and self._active_unload_ops == 0
                     and not self.is_alive()
+                    and self._control_transport is None
                     and not self._starting_worker
                 ):
                     self._retired = True
@@ -3865,7 +3944,7 @@ class SharedWorkerPool:
                 if remaining_cleanup <= 0:
                     pending_cleanup_settled = False
                     break
-                inner_timeout = min(remaining_cleanup, max(0.05, remaining_cleanup * 0.8))
+                inner_timeout = min(remaining_cleanup, max(0.01, remaining_cleanup * 0.8))
                 try:
                     await asyncio.wait_for(
                         pending_host._shutdown_with_result(timeout=inner_timeout),
@@ -3895,6 +3974,7 @@ class SharedWorkerPool:
                 and bg_settled
                 and pending_cleanup_settled
                 and self._is_process_exited(self._process)
+                and self._control_transport is None
                 and not self._starting_worker
             )
             if settled and retire:
@@ -3965,15 +4045,28 @@ class SharedWorkerPool:
                 self._process = None
 
         transport = self._control_transport
-        self._control_transport = None
-        self._owner_loop = None
+        transport_closed = True
         if transport is not None:
             try:
                 transport.close()
+                transport_closed = bool(getattr(transport, "_resources_closed", True))
+                if (
+                    not transport_closed
+                    and bool(getattr(transport, "_sockets_closed", False))
+                    and not bool(getattr(transport, "_pending_closed", True))
+                ):
+                    await_pending = getattr(transport, "_await_pending_close", None)
+                    if callable(await_pending):
+                        await await_pending(timeout=min(1.0, max(0.05, float(join_timeout))))
+                        transport_closed = bool(getattr(transport, "_resources_closed", True))
             except Exception:
-                pass
-        self._stop_event = None
-        return proc_exited
+                transport_closed = bool(getattr(transport, "_resources_closed", False))
+            if transport_closed and self._control_transport is transport:
+                self._control_transport = None
+        if transport_closed:
+            self._owner_loop = None
+            self._stop_event = None
+        return bool(proc_exited and transport_closed)
 
     def _terminate_process_sync(self, proc: Any, timeout: float) -> bool:
         try:
@@ -4005,6 +4098,47 @@ class SharedHostManager:
         self._pools: dict[str, SharedWorkerPool] = {}
         self._migration_handler: MigrationHandler | None = None
         self._recovery_tasks: set[asyncio.Task[Any]] = set()
+        self._pending_cleanup_hosts: set[SharedPluginHost] = set()
+
+    def _track_pending_host_cleanup(self, host: SharedPluginHost) -> None:
+        with self._lock:
+            self._pending_cleanup_hosts.add(host)
+
+    def _clear_pending_host_cleanup(self, host: SharedPluginHost) -> None:
+        with self._lock:
+            self._pending_cleanup_hosts.discard(host)
+
+    async def retry_pending_host_cleanups(
+        self,
+        *,
+        timeout: float = 2.0,
+    ) -> bool:
+        """Retry local cleanup for unattached shared hosts whose startup rollback did not finish."""
+        with self._lock:
+            pending_hosts = list(self._pending_cleanup_hosts)
+        if not pending_hosts:
+            return True
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        all_cleaned = True
+        for host in pending_hosts:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                all_cleaned = False
+                break
+            inner_timeout = min(remaining, max(0.01, remaining * 0.8))
+            try:
+                await asyncio.wait_for(
+                    host._shutdown_with_result(timeout=inner_timeout),
+                    timeout=remaining,
+                )
+            except Exception:
+                all_cleaned = False
+            if not host._shutdown_completed:
+                all_cleaned = False
+        with self._lock:
+            if self._pending_cleanup_hosts:
+                all_cleaned = False
+        return all_cleaned
 
     def spawn_recovery_task(
         self,
@@ -4260,6 +4394,8 @@ class SharedHostManager:
                     len(unsettled_names),
                     ", ".join(sorted(unsettled_names)),
                 )
+        if not await self.retry_pending_host_cleanups(timeout=min(max(0.2, float(timeout)), 2.0)):
+            all_settled = False
         return all_settled
 
     def clear_inherited_references_after_fork(self) -> None:
@@ -4268,6 +4404,7 @@ class SharedHostManager:
         pools = list(self._pools.values())
         self._pools.clear()
         self._recovery_tasks.clear()
+        self._pending_cleanup_hosts.clear()
         self._migration_handler = None
         for pool in pools:
             for host in list(pool._tenants.values()):
@@ -4284,6 +4421,7 @@ class SharedHostManager:
         with self._lock:
             self._pools.clear()
             self._recovery_tasks.clear()
+            self._pending_cleanup_hosts.clear()
             self._migration_handler = None
 
 
