@@ -1,174 +1,242 @@
+/* =====================================================================
+   串门猫场景覆盖层（#neko-visit-cat-scene）— 晴窗与星辉设计语言
+   ---------------------------------------------------------------------
+   - 外层与世界层保持 pointer-events: none，不拦截无关桌面点击；
+     猫卡与底部停靠栏显式 pointer-events: auto。
+   - 底部停靠栏采用紧凑单行 .nk-glass--sky 晴空/夜空玻璃胶囊（微弱折光），
+     单行水平严格中线对齐：精致 7px 静止状态圆点 + 标题(.nk-capbox) +
+     竖向轻细线 + 状态(.nk-capbox) + 带返回线标的小号次要胶囊钮。
+   - 猫身标识牌采用轻柔半透小胶囊 + 微点区分主客，摒弃厚重白盒与粗描边；
+     零 [data-theme="dark"] 颜色覆写与硬编码色值，字号七档、字重 <= 500。
+   ===================================================================== */
+
 #neko-visit-cat-scene[hidden],
 .neko-visit-cat-card[hidden],
 .neko-visit-cat-card-heading[hidden],
 .neko-visit-cat-native-label[hidden] {
-    display: none !important;
+  display: none !important;
 }
 
 .neko-visit-cat-scene {
-    position: fixed;
-    inset: 0;
-    z-index: 100040;
-    color: #17334b;
-    pointer-events: none;
-    user-select: none;
-    -webkit-user-select: none;
+  --vc-refract: var(--nk-menu-refract-opacity, calc(var(--nk-refract-opacity, 0) * .26));
+  --vc-return-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14L4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E");
+  position: fixed;
+  inset: 0;
+  z-index: 100040;
+  color: var(--nk-ink);
+  font-family: var(--nk-font);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .neko-visit-cat-world-layer {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-    pointer-events: none;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .neko-visit-cat-card {
-    position: absolute;
-    left: var(--neko-visit-cat-x, 50%);
-    top: var(--neko-visit-cat-y, 55%);
-    z-index: var(--neko-visit-cat-layer, 1);
-    width: clamp(96px, 14vw, 122px);
-    min-width: 0;
-    transform: translate(-50%, -50%);
-    transition:
-        left var(--neko-visit-cat-move-duration, 280ms) ease,
-        top var(--neko-visit-cat-move-duration, 280ms) ease;
-    pointer-events: auto;
+  position: absolute;
+  left: var(--neko-visit-cat-x, 50%);
+  top: var(--neko-visit-cat-y, 55%);
+  z-index: var(--neko-visit-cat-layer, 1);
+  width: clamp(96px, 14vw, 122px);
+  min-width: 0;
+  transform: translate(-50%, -50%);
+  transition:
+    left var(--neko-visit-cat-move-duration, 280ms) ease,
+    top var(--neko-visit-cat-move-duration, 280ms) ease;
+  pointer-events: auto;
 }
 
 .neko-visit-cat-card-heading {
-    position: absolute;
-    z-index: 5;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transform: translateX(-50%);
-    pointer-events: none;
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
+/* 猫身归属浮标：轻柔雾面微胶囊 + 细微归属色点 */
 .neko-visit-cat-owner,
 .neko-visit-cat-native-label {
-    display: block;
-    padding: 3px 9px;
-    border: 1px solid rgba(83, 149, 196, 0.28);
-    border-radius: 999px;
-    color: #315f7e;
-    background: rgba(255, 255, 255, 0.90);
-    box-shadow: 0 3px 10px rgba(36, 91, 130, 0.12);
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 1.25;
-    white-space: nowrap;
-    pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-ink-2);
+  background: color-mix(in srgb, var(--nk-surface-solid) 86%, transparent);
+  box-shadow: var(--nk-shadow-1);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .06em);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.neko-visit-cat-owner::before,
+.neko-visit-cat-native-label::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--nk-primary);
+}
+
+.neko-visit-cat-card-heading[data-visit-cat-owner-label="peer"] .neko-visit-cat-owner::before {
+  background: var(--nk-dot-ok);
 }
 
 .neko-visit-cat-native-label {
-    position: absolute;
-    z-index: 5;
-    transform: translate(-50%, calc(-100% - 4px));
+  position: absolute;
+  z-index: 5;
+  transform: translate(-50%, calc(-100% - 4px));
 }
 
 .neko-visit-cat-art-stage {
-    display: grid;
-    place-items: center;
-    height: clamp(96px, 14vw, 122px);
-    overflow: visible;
-    pointer-events: none;
+  display: grid;
+  place-items: center;
+  height: clamp(96px, 14vw, 122px);
+  overflow: visible;
+  pointer-events: none;
 }
 
 .neko-visit-cat-art {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    image-rendering: auto;
-    pointer-events: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: auto;
+  pointer-events: none;
 }
 
 .neko-visit-cat-card[data-visit-cat-action-state="action.cat1.play_yarn"] .neko-visit-cat-art {
-    width: 100%;
-    min-width: 100%;
-    max-width: none;
+  width: 100%;
+  min-width: 100%;
+  max-width: none;
 }
 
 .neko-visit-cat-card[data-visit-cat-action-state="action.cat1.play_yarn"] {
-    width: clamp(168px, 24.5vw, 213.5px);
+  width: clamp(168px, 24.5vw, 213.5px);
 }
 
 .neko-visit-cat-card[data-visit-cat-facing="right"] .neko-visit-cat-art {
-    transform: scaleX(-1);
+  transform: scaleX(-1);
 }
 
 .neko-visit-cat-collision {
-    filter: brightness(1.24) drop-shadow(0 0 8px rgba(91, 188, 238, 0.62));
-    scale: 1.04;
+  filter: brightness(1.18) drop-shadow(0 0 8px color-mix(in srgb, var(--nk-primary) 65%, transparent));
+  scale: 1.04;
 }
 
+/* 底部停靠控制胶囊：紧凑单行 .nk-glass--sky，柔和折光，同心圆角 */
 .neko-visit-cat-toolbar {
-    position: absolute;
-    left: 50%;
-    bottom: clamp(12px, 3vh, 28px);
-    z-index: 20;
-    width: min(420px, calc(100vw - 24px));
-    box-sizing: border-box;
-    padding: 10px 12px;
-    border: 1px solid rgba(177, 221, 255, 0.48);
-    border-radius: 20px;
-    background:
-        radial-gradient(circle at 18% 8%, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0) 36%),
-        linear-gradient(145deg, rgba(239, 249, 255, 0.94), rgba(217, 237, 251, 0.90));
-    box-shadow: 0 14px 34px rgba(13, 44, 72, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.88);
-    transform: translateX(-50%);
-    pointer-events: auto;
+  --nk-refract-opacity: var(--vc-refract);
+  position: absolute;
+  left: 50%;
+  bottom: clamp(14px, 3vh, 28px);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  max-width: calc(100vw - 24px);
+  min-height: 46px;
+  box-sizing: border-box;
+  padding: 6px 7px 6px 16px;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-sky);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-2);
+  transform: translateX(-50%);
+  pointer-events: auto;
 }
 
 .neko-visit-cat-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
 }
 
-.neko-visit-cat-title-group {
-    display: grid;
-    gap: 2px;
+.neko-visit-cat-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* 精致克制的静止状态指示点 */
+.neko-visit-cat-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nk-dot-ok);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--nk-dot-ok) 22%, transparent);
+  transition: background-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease;
 }
 
 .neko-visit-cat-title {
-    font-size: 16px;
-    line-height: 1.2;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-md)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .08em);
+  white-space: nowrap;
+}
+
+.neko-visit-cat-sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--nk-line-strong);
+  opacity: .72;
 }
 
 .neko-visit-cat-status {
-    color: #55738d;
-    font-size: 12px;
+  min-width: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * .04em);
+  white-space: nowrap;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
 }
 
-.neko-visit-cat-return {
-    border: 1px solid rgba(65, 134, 184, 0.32);
-    border-radius: 999px;
-    color: #23577b;
-    background: rgba(255, 255, 255, 0.76);
-    box-shadow: 0 4px 12px rgba(36, 91, 130, 0.12);
-    cursor: pointer;
-    font: inherit;
-    padding: 7px 13px;
-    font-size: 13px;
+/* 返回模型按钮：小号次要胶囊 + 细线返回箭头 */
+:root .neko-visit-cat-return {
+  flex: none;
+  gap: 6px;
+  padding: 0 13px 0 11px;
+  cursor: pointer;
+  pointer-events: auto;
 }
 
-.neko-visit-cat-return:hover:not(:disabled) {
-    border-color: rgba(52, 148, 207, 0.62);
-    background: rgba(255, 255, 255, 0.98);
+:root .neko-visit-cat-return-icon {
+  flex: none;
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  background: currentColor;
+  -webkit-mask: var(--vc-return-mask) center / contain no-repeat;
+          mask: var(--vc-return-mask) center / contain no-repeat;
 }
 
-.neko-visit-cat-return:focus-visible {
-    outline: 3px solid rgba(50, 158, 222, 0.28);
-    outline-offset: 2px;
-}
-
-.neko-visit-cat-return:disabled {
-    opacity: 0.48;
-    cursor: default;
+:root .neko-visit-cat-return:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 
 body.neko-visit-cat-scene-active #live2d-container,
@@ -177,65 +245,45 @@ body.neko-visit-cat-scene-active #mmd-container,
 body.neko-visit-cat-scene-active #pngtuber-container,
 body.neko-visit-cat-scene-active [id$="-floating-buttons"],
 body.neko-visit-cat-scene-active [id$="-lock-icon"] {
-    visibility: hidden !important;
-    pointer-events: none !important;
-}
-
-[data-theme="dark"] .neko-visit-cat-toolbar {
-    border-color: rgba(133, 194, 235, 0.30);
-    color: #e4f2ff;
-    background:
-        radial-gradient(circle at 18% 8%, rgba(74, 111, 145, 0.34), rgba(24, 39, 57, 0) 38%),
-        linear-gradient(145deg, rgba(26, 43, 61, 0.95), rgba(16, 29, 43, 0.94));
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-[data-theme="dark"] .neko-visit-cat-status {
-    color: #a9c7dd;
-}
-
-[data-theme="dark"] .neko-visit-cat-owner,
-[data-theme="dark"] .neko-visit-cat-native-label {
-    border-color: rgba(132, 193, 233, 0.26);
-    color: #d8efff;
-    background: rgba(24, 43, 60, 0.90);
-}
-
-[data-theme="dark"] .neko-visit-cat-return {
-    border-color: rgba(132, 193, 233, 0.24);
-    color: #d8efff;
-    background: rgba(76, 125, 160, 0.16);
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 @media (max-width: 560px) {
-    .neko-visit-cat-card {
-        width: clamp(92px, 28vw, 118px);
-    }
+  .neko-visit-cat-card {
+    width: clamp(92px, 28vw, 118px);
+  }
 
-    .neko-visit-cat-card[data-visit-cat-action-state="action.cat1.play_yarn"] {
-        width: clamp(161px, 49vw, 206.5px);
-    }
+  .neko-visit-cat-card[data-visit-cat-action-state="action.cat1.play_yarn"] {
+    width: clamp(161px, 49vw, 206.5px);
+  }
 
-    .neko-visit-cat-art-stage {
-        height: clamp(92px, 28vw, 118px);
-    }
+  .neko-visit-cat-art-stage {
+    height: clamp(92px, 28vw, 118px);
+  }
 
-    .neko-visit-cat-toolbar {
-        bottom: 8px;
-        width: calc(100vw - 16px);
-        padding: 9px;
-        border-radius: 17px;
-    }
+  .neko-visit-cat-toolbar {
+    bottom: 10px;
+    padding: 5px 6px 5px 13px;
+  }
+
+  .neko-visit-cat-header {
+    gap: 10px;
+  }
+
+  .neko-visit-cat-meta {
+    gap: 7px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .neko-visit-cat-card,
-    .neko-visit-cat-toolbar,
-    .neko-visit-cat-return {
-        transition: none !important;
-    }
+  .neko-visit-cat-card,
+  .neko-visit-cat-toolbar,
+  .neko-visit-cat-return {
+    transition: none !important;
+  }
 
-    .neko-visit-cat-collision {
-        scale: 1;
-    }
+  .neko-visit-cat-collision {
+    scale: 1;
+  }
 }
