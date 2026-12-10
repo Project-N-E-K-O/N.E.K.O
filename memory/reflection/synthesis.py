@@ -427,7 +427,7 @@ class SynthesisMixin:
             return []
         from config.prompts.prompts_memory import get_reflection_prompt
 
-        from memory.scopes import coerce_subject
+        from memory.scopes import coerce_subject, entry_matches_subject
         memory_subject = coerce_subject(subject)
         forget_epoch = (
             self._subject_forget_epoch(lanlan_name, memory_subject)
@@ -445,9 +445,14 @@ class SynthesisMixin:
         stored = await self.aload_reflections(lanlan_name, include_archived=True)
         existing_reflections = [row for row in stored if row.get('status') not in REFLECTION_TERMINAL_STATUSES]
         pending_sources = {(f.get('entity') or '', f['id']) for f in unabsorbed}
+
+        def scoped_receipts(rows):
+            return [row for row in rows if entry_matches_subject(row, memory_subject)]
+
         async def recover_saved_locked(rows):
-            incomplete = incomplete_synthesis_topics(rows)
-            for row, ids, marker, proof in _saved_receipts(rows, pending_sources):
+            scoped = scoped_receipts(rows)
+            incomplete = incomplete_synthesis_topics(scoped)
+            for row, ids, marker, proof in _saved_receipts(scoped, pending_sources):
                 if marker:
                     if await self._fact_store.amark_partial_synthesis_locked(lanlan_name, ids, marker, memory_subject):
                         return True
@@ -468,7 +473,6 @@ class SynthesisMixin:
                         continue
                     if not await self._fact_store.acheck_synthesis_sources_locked(lanlan_name, proof, memory_subject):
                         continue
-                    from memory.scopes import entry_matches_subject
                     owners = {fid: owner for owner, fid, _ in proof}
                     facts = {f['id']: f for f in await self._fact_store.aload_facts(lanlan_name)
                              if isinstance(f, dict) and f.get('id') and owners.get(f['id']) == (f.get('entity') or '')
@@ -481,11 +485,10 @@ class SynthesisMixin:
                     ):
                         continue
                     changed = False
-                    for sibling in rows:
+                    for sibling in scoped:
                         if (synthesis_sources(sibling) != synthesis_sources(row)
                                 or sibling.get('voided_at') or is_permanently_suppressed(sibling)
-                                or sibling.get('status') not in ('pending', 'confirmed', 'promoted')
-                                or not entry_matches_subject(sibling, memory_subject)):
+                                or sibling.get('status') not in ('pending', 'confirmed', 'promoted')):
                             continue
                         patch = recovered_synthesis_evidence(sibling, facts)
                         if patch:
@@ -500,7 +503,7 @@ class SynthesisMixin:
             return False
 
         # The first read is advisory. Hold both stores in sync order for the live receipt and fact check.
-        if any(_saved_receipts(stored, pending_sources)):
+        if any(_saved_receipts(scoped_receipts(stored), pending_sources)):
             async with self._fact_store._get_persist_alock(lanlan_name), self._get_alock(lanlan_name):
                 if await recover_saved_locked(await self.aload_reflections(lanlan_name, include_archived=True)):
                     return []
@@ -553,6 +556,7 @@ class SynthesisMixin:
         # Unlocked advisory checks avoid unnecessary inference; final
         # locked dedup repeats against concurrent writes during LLM calls.
         def saved_batch_rows(reflections):
+            reflections = scoped_receipts(reflections)
             incomplete = incomplete_synthesis_topics(reflections)
             return [r for r in reflections if '_synthesis_sources' not in r and '_mobile_batch_sources' not in r
                     and (r.get('entity'), r['id']) not in incomplete and _from_batch(r, rid, mobile_id, sources)]

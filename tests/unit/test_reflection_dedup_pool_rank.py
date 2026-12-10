@@ -2105,3 +2105,32 @@ async def test_synthesis_alias_keeps_prior_wording_in_recall(tmp_path, monkeypat
     portable_old['metadata']['permanentSuppression']['reason'] = 'A separate retirement'
     replaced = import_document(replay, refreshed, merged=True)
     assert prior_wordings(replaced, ordinary) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('receipt_kind', ['full', 'legacy'])
+@pytest.mark.parametrize('private_target', [True, False])
+async def test_synthesis_recovery_only_uses_receipts_from_the_current_scope(tmp_path, receipt_kind, private_target):
+    from memory._reflection.schema import mobile_batch_sources, reflection_id_from_facts
+    from memory.scopes import MemorySubject, entry_matches_subject
+
+    group = MemorySubject.group_chat('qq', 'paper')
+    target, foreign = (None, group) if private_target else (group, None)
+    facts = _facts(6, **(target.as_entry_fields() if target else {}))
+    cited = facts[:5] if receipt_kind == 'full' else facts
+    old = _reflection(reflection_id_from_facts([f['id'] for f in cited]), 'Foreign receipt',
+                      status='pending', source_fact_ids=[f['id'] for f in cited],
+                      **(foreign.as_entry_fields() if foreign else {}))
+    if receipt_kind == 'full':
+        old['_synthesis_sources'] = mobile_batch_sources((f['entity'], f['id'], f['text']) for f in cited)
+    _write_json(str(tmp_path), 'facts.json', facts)
+    _write_json(str(tmp_path), 'reflections.json', [old])
+    _, _, engine = _install(str(tmp_path))
+    calls = []
+    with _patch_vectors(_FakeEmbeddingService()), _llm({'reflection': 'New local impression', 'entity': 'relationship'}, calls):
+        created = await engine.synthesize_reflections(CHAR, subject=target)
+    assert len(calls) == 1
+    assert len(created) == 1 and entry_matches_subject(created[0], target)
+    assert created[0]['id'] != old['id']
+    retained = next(row for row in await engine.aload_reflections(CHAR) if row['id'] == old['id'])
+    assert retained['text'] == old['text'] and entry_matches_subject(retained, foreign)
