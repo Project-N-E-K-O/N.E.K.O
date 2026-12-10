@@ -177,6 +177,12 @@ interface ByteSample {
  * mid-way that a resumed poll could not give.
  */
 const STORED_TASK_KEY = 'neko_market_install_task'
+/**
+ * How long a kept task is worth picking up: the server forgets a finished task an hour after it
+ * ended (plugin/server/routes/market_bridge.py `_TASK_TTL_SECONDS`). Picked up later, the poll would
+ * only find it gone and tell of a lost install that most likely finished; the list says how it went.
+ */
+const STORED_TASK_MAX_AGE_MS = 60 * 60 * 1000
 
 export interface StoredMarketTask {
   taskId: string
@@ -185,7 +191,7 @@ export interface StoredMarketTask {
 
 function rememberTask(taskId: string, context: MarketInstallContext): void {
   try {
-    sessionStorage.setItem(STORED_TASK_KEY, JSON.stringify({ taskId, context }))
+    sessionStorage.setItem(STORED_TASK_KEY, JSON.stringify({ taskId, context, savedAt: Date.now() }))
   } catch {
     // Without sessionStorage the task is simply not resumed after a reload.
   }
@@ -208,11 +214,15 @@ export function storedMarketTask(): StoredMarketTask | null {
   try {
     const raw = sessionStorage.getItem(STORED_TASK_KEY)
     if (!raw) return null
-    const value = JSON.parse(raw) as Partial<StoredMarketTask> | null
+    const value = JSON.parse(raw) as (Partial<StoredMarketTask> & { savedAt?: unknown }) | null
     const context = value?.context
     if (!value || typeof value.taskId !== 'string' || !value.taskId || !context
       || typeof context.pluginId !== 'string' || typeof context.name !== 'string'
       || !['install', 'upgrade', 'reinstall', 'override_builtin'].includes(String(context.mode))) return null
+    if (typeof value.savedAt !== 'number' || !(Date.now() - value.savedAt < STORED_TASK_MAX_AGE_MS)) {
+      sessionStorage.removeItem(STORED_TASK_KEY)
+      return null
+    }
     return { taskId: value.taskId, context }
   } catch {
     return null

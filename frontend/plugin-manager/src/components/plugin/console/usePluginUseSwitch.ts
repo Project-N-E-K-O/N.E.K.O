@@ -23,17 +23,28 @@ export interface SwitchablePlugin {
   autoStart?: boolean
   /** Set to start with N.E.K.O, but the user's approval of that is still awaited (a new install). */
   autostart_pending?: boolean
+  /** False when the plugin is turned off (an older stop left that): it does not start with N.E.K.O either. */
+  runtime_enabled?: boolean
 }
 
 /**
- * Whether the plugin is in use, as its switch shows it: running now, or set to start with N.E.K.O
- * (stopped from its menu, or stopped by an error, it is still in use and comes back next time).
- * Set to start but not yet approved, it does not start next time, so it is not in use: turning it
- * on gives the approval.
+ * Whether the plugin starts with N.E.K.O next time: set to, and nothing holding that back (the
+ * approval of a new install still awaited, or the plugin turned off). Turning auto-start on lifts
+ * both, so the switch sends it whenever this is not so. A workbench project never starts by itself.
+ */
+export function startsWithNeko(plugin: SwitchablePlugin): boolean {
+  return plugin.autoStart === true
+    && plugin.autostart_pending !== true
+    && plugin.runtime_enabled !== false
+    && plugin.source !== 'project'
+}
+
+/**
+ * Whether the plugin is in use, as its switch shows it: running now, or starting with N.E.K.O next
+ * time (stopped from its menu, or stopped by an error, it is still in use and comes back then).
  */
 export function inUse(plugin: SwitchablePlugin): boolean {
-  return plugin.status === 'running'
-    || (plugin.autoStart === true && plugin.autostart_pending !== true && plugin.source !== 'project')
+  return plugin.status === 'running' || startsWithNeko(plugin)
 }
 
 /** Plugins whose switch is under way, shared by every card: a second flip waits for the first. */
@@ -67,9 +78,9 @@ export function usePluginUseSwitch() {
       ElMessage.success(w('installed.switchedOnOnce', { name }))
       return true
     }
-    // A new install can be set to start with N.E.K.O and still wait for the user's approval of it:
-    // turning the switch on is that approval, so it is sent then too.
-    if (plugin.autoStart !== true || plugin.autostart_pending === true) {
+    // Set to start with N.E.K.O can still be held back (a new install's approval awaited, the plugin
+    // turned off): turning the switch on lifts that, so auto-start is sent then too.
+    if (!startsWithNeko(plugin)) {
       try {
         await pluginStore.setAutoStart(plugin.id, true)
       } catch (error) {

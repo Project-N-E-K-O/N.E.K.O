@@ -1015,4 +1015,19 @@ describe('market install task store — kept across a reload of the window', () 
     sessionStorage.setItem('neko_market_install_task', JSON.stringify({ taskId: '', context: context() }))
     expect(storedMarketTask()).toBeNull()
   })
+
+  it('lets a task go once the server would have forgotten it (an hour), instead of telling of a lost install', () => {
+    const minute = 60 * 1000
+    const kept = (savedAt: unknown) => JSON.stringify({ taskId: 't', context: context(), savedAt })
+    sessionStorage.setItem('neko_market_install_task', kept(Date.now() - 59 * minute))
+    expect(storedMarketTask()?.taskId).toBe('t')
+    sessionStorage.setItem('neko_market_install_task', kept(Date.now() - 61 * minute))
+    expect(storedMarketTask()).toBeNull()
+    expect(sessionStorage.getItem('neko_market_install_task')).toBeNull()
+    // Kept without a time (or a broken one): its age is unknown, so it is not picked up either.
+    sessionStorage.setItem('neko_market_install_task', kept(undefined))
+    expect(storedMarketTask()).toBeNull()
+    sessionStorage.setItem('neko_market_install_task', kept('soon'))
+    expect(storedMarketTask()).toBeNull()
+  })
 })

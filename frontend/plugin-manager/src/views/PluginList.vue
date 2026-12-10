@@ -70,7 +70,7 @@
           <span class="installed__source-sep" aria-hidden="true">·</span>
           <span class="installed__source-num">v{{ sourceOf.version }}</span>
           <span class="installed__source-sep" aria-hidden="true">·</span>
-          <span>{{ sourceOf.autoStart ? t('plugins.autoStart') : t('plugins.manualStart') }}</span>
+          <span>{{ startsWithNeko(sourceOf) ? t('plugins.autoStart') : t('plugins.manualStart') }}</span>
         </p>
         <SourceDetailRow :install-source="sourceOf.install_source" />
       </div>
@@ -139,7 +139,7 @@ import PluginDangerConfirmDialog from '@/components/plugin/PluginDangerConfirmDi
 import PluginImportDialog from '@/components/plugin/PluginImportDialog.vue'
 import PluginTile from '@/components/plugin/console/PluginTile.vue'
 import { claimInstalledView, ERROR_STATUSES, installedView, refreshInstalled, releaseInstalledView, type RefreshMode } from '@/components/plugin/console/installedView'
-import { usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
+import { startsWithNeko, usePluginUseSwitch } from '@/components/plugin/console/usePluginUseSwitch'
 import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import { isRequestTimeout } from '@/utils/request'
 import { resolveLocalizedText } from '@/utils/i18nLabel'

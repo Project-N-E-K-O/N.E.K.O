@@ -133,6 +133,10 @@ describe('the "use this plugin" switch', () => {
     await flip(plugin({ autoStart: true, autostart_pending: true }), true)
     expect(store.setAutoStart).toHaveBeenCalledWith('mail', true)
     store.setAutoStart.mockClear()
+    // Turned off by an older stop, set to start and running now: auto-start lifts that too.
+    await flip(plugin({ status: 'running', autoStart: true, runtime_enabled: false }), true)
+    expect(store.setAutoStart).toHaveBeenCalledWith('mail', true)
+    store.setAutoStart.mockClear()
     await flip(plugin({ autoStart: true, autostart_pending: false }), true)
     expect(store.setAutoStart).not.toHaveBeenCalled()
   })
@@ -168,6 +172,9 @@ describe('whether a plugin is in use', () => {
     // Set to start, but the approval of a new install is still awaited: it would not start next time.
     expect(inUse(plugin({ status: 'stopped', autoStart: true, autostart_pending: true }))).toBe(false)
     expect(inUse(plugin({ status: 'running', autoStart: true, autostart_pending: true }))).toBe(true)
+    // Set to start, but turned off (an older stop left that): it would not start next time either.
+    expect(inUse(plugin({ status: 'stopped', autoStart: true, runtime_enabled: false }))).toBe(false)
+    expect(inUse(plugin({ status: 'running', autoStart: true, runtime_enabled: false }))).toBe(true)
   })
 })
 

@@ -314,6 +314,26 @@ describe('the Installed tab through its real store and search', () => {
     expect(items).toEqual(['open_detail', 'open_config', 'open_logs', 'stop', 'reload', 'build', 'delete'])
   })
 
+  it('says in the source drawer whether the plugin starts by itself, as its switch shows it', async () => {
+    const market = { source: 'market' }
+    vi.mocked(getPluginSummaries).mockResolvedValue({ plugins: [
+      { ...demo, install_source: market, runtime_auto_start: true },
+      { ...helper, type: 'plugin', install_source: market, runtime_auto_start: true, autostart_pending: true },
+      { ...broken, id: 'off', name: 'Off', status: 'stopped', install_source: market, runtime_auto_start: true, runtime_enabled: false },
+    ], message: '' } as never)
+    vi.mocked(getPluginStatus).mockResolvedValue({ plugins: { demo: { status: 'running' }, helper: { status: 'stopped' }, off: { status: 'stopped' } } } as never)
+    const { root } = await mount()
+    const startsBy = async (id: string) => {
+      ;(root.querySelector(`[data-plugin-id="${id}"] [data-action="__source"]`) as HTMLButtonElement).click()
+      await flush()
+      return root.querySelector('[data-testid="installed-source"]')?.textContent ?? ''
+    }
+    expect(await startsBy('demo')).toContain('plugins.autoStart')
+    // Set to start, but held back (approval awaited, turned off): it does not start by itself.
+    expect(await startsBy('helper')).toContain('plugins.manualStart')
+    expect(await startsBy('off')).toContain('plugins.manualStart')
+  })
+
   it('does not keep importing refused after the page went away mid-upload', async () => {
     const { root } = await mount()
     ;(root.querySelector('[data-testid="import-busy-start"]') as HTMLButtonElement).click()
