@@ -2313,6 +2313,8 @@
         root.setAttribute('data-nk-owner', prefix);
         // 下拉列表挂在这一层里：跟着窗口一起摘掉，桌面端的透明窗口也认它是能点的区域
         root.setAttribute('data-nk-menu-host', '');
+        // 整扇窗（连同挂在这一层里的下拉列表）用浮动滚动条：自带的藏掉，换成浮在内容上、不占宽度的一条（样式库「浮动滚动条」）
+        root.setAttribute('data-nk-scrollbar', 'float');
 
         const panel = el('section', 'nk-panel nk-panel--solid nk-set');
         panel.setAttribute('role', 'dialog');
@@ -2336,9 +2338,9 @@
         panel.appendChild(bar);
 
         const body = el('div', 'nk-set__body');
-        const nav = el('nav', 'nk-set__nav nk-scrollbar');
+        const nav = el('nav', 'nk-set__nav');
         nav.setAttribute('aria-label', tr('avatarMenu.quick.tiles.settings', '设置'));
-        const pane = el('div', 'nk-set__pane nk-scrollbar');
+        const pane = el('div', 'nk-set__pane');
         body.appendChild(nav);
         body.appendChild(pane);
         panel.appendChild(body);

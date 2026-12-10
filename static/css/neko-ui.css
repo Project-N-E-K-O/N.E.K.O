@@ -24,6 +24,7 @@
    - 动效：两个主题是两种动作，不是同一种动作调参数。晴窗是「漫」（光从窗外漫进来：铺过去、浮上来、斜光横穿玻璃，慢、不闪）；
      星辉是「点」（光从她身上点起来：一下就亮、过曝、金光散开、星迸星芒，余辉慢慢收）。变量在第 1 节，动画在第 8.5 节。
    - 会滚动的容器加 .nk-scrollbar：细的圆头滑块，日夜一样宽（见「滚动条」那一节）。
+   - 浮动滚动条：范围上标 data-nk-scrollbar="float"，里面自带的滚动条全藏掉，换成浮在内容上、不占宽度的一条（见「浮动滚动条」那一段）。
    - 组件都挂在 .nk 容器下面；变量 (--nk-*) 是全局的，别处也能用。
    - 界面文字用系统里的思源系列（没有就回退到系统黑体、宋体），本文件不打包字体。
    ===================================================================== */
@@ -2303,6 +2304,58 @@ html :is(.nk-scrollbar, .nk-select__menu, textarea.nk-textarea) {
        只改颜色的话悬停时滑块会铺满 10px、留白没了 */
     background: var(--nk-line-strong) padding-box !important;
   }
+}
+
+/* 浮动滚动条：自带的滚动条要占版面的宽度，长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳
+   （居中的内容跳半个滚动条宽，贴右的跳一整个），来回切几次就晕。
+   所以在标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉：滚轮、键盘、触摸板、读屏照常能滚，
+   换成 neko-ui.js 画的一条细圆头（.nk-floatbar）：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳。
+   整页只有一条竖的、一条横的，鼠标在哪一块里、哪一块正在滚、正在拖哪一块，就画在哪一块的边上；内容放得下就不显示。
+   平时（鼠标在里面）很淡，滚的时候深一点，鼠标移到滑块上、拖着的时候是主色、宽一点。颜色只用变量，所有配色都成立。
+   范围里想留着自带滚动条的标 data-nk-scrollbar="native"；原生下拉 <select> 和 Element Plus 自己画了滚动条的 el-scrollbar 不动。
+   藏的那几条要压过夜间 dark-mode.css 给所有元素设的 scrollbar-color（带 !important），也要压过上面 .nk-scrollbar 名单
+   （html :is(…, textarea.nk-textarea) 的权重是一个类加两个元素）：这里是两个属性加一个元素，写在它后面 */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select) {
+  scrollbar-width: none !important;
+}
+html[data-nk-scrollbar="float"] { scrollbar-width: none !important; }
+/* 不认 scrollbar-width 的旧内核（Chromium 121 以前）认这个 */
+html :is([data-nk-scrollbar="float"], [data-nk-scrollbar="float"] *):not([data-nk-scrollbar="native"], [data-nk-scrollbar="native"] *, select)::-webkit-scrollbar,
+html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+/* 滚动条本身：脚本把它挂在可滚动元素所在的那一层浮层里（没有就挂 body），position: fixed，位置、长短、z-index 由脚本写。
+   那一溜 14px 宽，自己不接鼠标；只有显示着的滑块接（藏起来时不能只靠透明：透明的东西照样挡住下面的点击，
+   桌面壳的透明窗口也会把它当成「这里能点」）。
+   滑块 6px 宽、离外边 4px；颜色取它所在那块玻璃上「字的第二档」（--nk-floatbar-ink，脚本从那一块上抄过来；没有就用 --nk-ink-2），
+   平时 26%、滚的时候 50%，悬停和拖着时是那一块上的主色（--nk-floatbar-hot / --nk-primary），宽到 8px */
+.nk-floatbar {
+  position: fixed; left: 0; top: 0; z-index: 1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none;
+  opacity: 0; visibility: hidden;
+  transition: opacity var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+.nk-floatbar--y { width: 14px; }
+.nk-floatbar--x { height: 14px; }
+.nk-floatbar.is-on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.nk-floatbar__thumb {
+  position: absolute; box-sizing: border-box; border-radius: var(--nk-r-pill); pointer-events: none; cursor: default; touch-action: none;
+  background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 26%, transparent);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), width var(--nk-t-fast) var(--nk-ease), height var(--nk-t-fast) var(--nk-ease),
+    right var(--nk-t-fast) var(--nk-ease), bottom var(--nk-t-fast) var(--nk-ease);
+}
+.nk-floatbar--y .nk-floatbar__thumb { top: 0; right: 4px; width: 6px; }
+.nk-floatbar--x .nk-floatbar__thumb { left: 0; bottom: 4px; height: 6px; }
+.nk-floatbar.is-on .nk-floatbar__thumb { pointer-events: auto; }
+/* 好抓一点：能按住的范围比看得见的宽，往里多 6px、往外到边 */
+.nk-floatbar__thumb::before { content: ""; position: absolute; }
+.nk-floatbar--y .nk-floatbar__thumb::before { inset: 0 -4px 0 -6px; }
+.nk-floatbar--x .nk-floatbar__thumb::before { inset: -6px 0 -4px 0; }
+.nk-floatbar.is-active .nk-floatbar__thumb { background: color-mix(in srgb, var(--nk-floatbar-ink, var(--nk-ink-2)) 50%, transparent); }
+.nk-floatbar.is-on .nk-floatbar__thumb:hover,
+.nk-floatbar.is-dragging .nk-floatbar__thumb { background: var(--nk-floatbar-hot, var(--nk-primary)); }
+.nk-floatbar--y.is-on .nk-floatbar__thumb:hover, .nk-floatbar--y.is-dragging .nk-floatbar__thumb { right: 3px; width: 8px; }
+.nk-floatbar--x.is-on .nk-floatbar__thumb:hover, .nk-floatbar--x.is-dragging .nk-floatbar__thumb { bottom: 3px; height: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .nk-floatbar, .nk-floatbar__thumb { transition: none !important; }
 }
 
 /* 没滚到底的提示：滚动区域底部一层渐隐，中间一个往下指的小三角，滚到底就消失。

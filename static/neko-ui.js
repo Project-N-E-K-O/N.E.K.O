@@ -19,6 +19,7 @@
  *   NekoUI.createEars()                                   面板顶边上的一对猫耳
  *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
  *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
+ *   NekoUI.updateScrollbars()                             浮动滚动条马上重量一次（范围用 data-nk-scrollbar="float" 标，平时不用调）
  *   NekoUI.playLeave(element, done, options)              收起动效播完再做 done，返回可取消句柄 { cancel, done }
  *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
  *   NekoUI.beginSwapLeave(target)                         异步刷新/切换前淡出旧内容并锁住交互，返回 { done, cancel }
@@ -1346,6 +1347,458 @@
         return hint;
     }
 
+    // ── 浮动滚动条 ──────────────────────────────────────────
+    // 自带的滚动条要占版面的宽度：长短不一的内容来回切换时它一会儿有一会儿没有，整个版面跟着横跳半个到一个滚动条宽。
+    // 所以标了 data-nk-scrollbar="float" 的范围里（它自己和里面所有的元素），自带的滚动条全部藏掉（neko-ui.css「浮动滚动条」一节），
+    // 换成这里画的一条细圆头：浮在可滚动元素的右边（横着滚的在底边），不占宽度，版面就不会跳；颜色跟着主题走。
+    // 不用每个容器各接一遍：整页只有一条竖的、一条横的，在文档上听指针和滚动，
+    // 鼠标在哪个可滚动元素里、哪个正在滚、正在拖哪一个，就画在哪一个的边上。
+    // 鼠标在里面时很淡；滚的时候深一点；移到滑块上、拖着的时候是主色、稍微宽一点；内容放得下就不显示。
+    // 只换样子不接管滚动：滚轮、键盘、触摸板、读屏照常由浏览器处理；滑块能拖，在滑块上滚滚轮照样滚它下面那一块。
+    // 范围里想留着自带滚动条的（自己画了滚动条的编辑器之类）标 data-nk-scrollbar="native"。原生下拉 <select> 不处理。
+    const FLOATBAR = {
+        minThumb: 32,     // 滑块最短
+        edge: 3,          // 两头离开容器边缘
+        strip: 14,        // 滚动条那一溜的宽度（滑块本身 6px，悬停 8px，靠外边）
+        grip: 14,         // 能拖大小的多行输入框：右下角让出拖柄
+        idleMs: 900,      // 停止滚动多久以后回到「很淡」
+        pollMs: 500,      // 显示着、或者指针停在范围里的时候，隔这么久重新看一次（兜底：指针没动而底下的内容变长了、祖先挪了位置）
+        settleFrames: 4,  // 连续这么多帧位置不变就不再逐帧量
+        maxFrames: 180    // 一次最多逐帧量这么多帧（祖先在播很长的动画时）
+    };
+    // 范围里也不画的：原生下拉；Element Plus 的 el-scrollbar 自己画了一条
+    const FLOATBAR_SKIP = 'select, .el-scrollbar__wrap';
+    const FLOATBAR_AXES = ['y', 'x'];
+    const floatbars = { y: null, x: null, pointer: null, pointerAt: null, pointerRaf: 0, frame: 0, still: 0, frames: 0, sig: '', poll: 0, watched: [], ro: null, mo: null, last: new WeakMap() };
+
+    function floatbarViewport() {
+        return document.scrollingElement || document.documentElement;
+    }
+
+    function floatbarServes(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const mark = el.closest('[data-nk-scrollbar]');
+        return !!mark && mark.getAttribute('data-nk-scrollbar') === 'float' && !el.matches(FLOATBAR_SKIP);
+    }
+
+    // el 在这个方向上能不能滚（axis：'y' 竖着、'x' 横着）
+    function floatbarCanScroll(el, axis) {
+        const y = axis === 'y';
+        if ((y ? el.scrollHeight - el.clientHeight : el.scrollWidth - el.clientWidth) <= 1) return false;
+        const html = document.documentElement;
+        const style = getComputedStyle(el);
+        let value = y ? style.overflowY : style.overflowX;
+        if (el === floatbarViewport()) {
+            // 整页：html 的 overflow 是 visible 时，浏览器用的是 body 的
+            if (value === 'visible' && document.body) {
+                const body = getComputedStyle(document.body);
+                value = y ? body.overflowY : body.overflowX;
+            }
+            return value !== 'hidden' && value !== 'clip';
+        }
+        if (el === document.body) {
+            // html 两个方向都是 visible 时，body 的 overflow 交给了视口，它自己不滚
+            const root = getComputedStyle(html);
+            if (root.overflowX === 'visible' && root.overflowY === 'visible') return false;
+        }
+        return value === 'auto' || value === 'scroll' || value === 'overlay';
+    }
+
+    // 从指针下面的元素往外找最近的能滚的。碰到 position: fixed 的一层就停：在浮层上面不显示它底下整页的滚动条
+    function floatbarTargetFrom(node, axis) {
+        let el = node && node.nodeType === 1 ? node : (node && node.parentElement);
+        if (!el || !el.closest('[data-nk-scrollbar="float"]')) return null;
+        for (; el; el = el.parentElement) {
+            if (floatbarCanScroll(el, axis)) return floatbarServes(el) ? el : null;
+            if (el !== document.documentElement && el !== document.body && getComputedStyle(el).position === 'fixed') return null;
+        }
+        return null;
+    }
+
+    // 滚动条挂在哪：可滚动元素所在的那一层浮层（离它最近的 position: fixed 的祖先；<dialog>、popover 也是），没有就挂在 body 上。
+    // 挂在同一层里，层叠顺序跟着那一层走：盖在它上面的浮层照样盖住滚动条；
+    // 桌面壳的透明窗口按浮层判断「这里能点」（.neko-dialog-overlay、*-popup-* 之类），滚动条在浮层里面也就算在里面。
+    function floatbarHost(target) {
+        if (target === floatbarViewport() || target === document.body) return document.body;
+        for (let el = target.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+            if (getComputedStyle(el).position === 'fixed') return el;
+        }
+        return document.body;
+    }
+
+    // 在那一层里压过可滚动元素自己：比它和它到那一层之间的祖先里最大的 z-index 再高一点
+    function floatbarLayer(target, host) {
+        let z = 0;
+        for (let el = target; el && el !== host && el !== document.documentElement; el = el.parentElement) {
+            const value = parseInt(getComputedStyle(el).zIndex, 10);
+            if (!Number.isNaN(value) && value > z) z = value;
+        }
+        return z + 1;
+    }
+
+    // 会裁切它的祖先（overflow 不是 visible 的）：滚动条只画在看得见的那一块里（嵌在别的滚动区里、被卷出去一半的时候）
+    function floatbarClippers(target) {
+        const list = [];
+        if (target === floatbarViewport()) return list;
+        for (let el = target.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+            const style = getComputedStyle(el);
+            if (style.overflowX !== 'visible' || style.overflowY !== 'visible') list.push(el);
+            if (style.position === 'fixed') break;
+        }
+        return list;
+    }
+
+    // 能滚的那一块（边框里面）在视口上的位置
+    function floatbarBox(el) {
+        if (el === floatbarViewport()) return { left: 0, top: 0, right: el.clientWidth, bottom: el.clientHeight };
+        const rect = el.getBoundingClientRect();
+        const sx = el.offsetWidth ? rect.width / el.offsetWidth : 1;
+        const sy = el.offsetHeight ? rect.height / el.offsetHeight : 1;
+        return {
+            left: rect.left + el.clientLeft * sx,
+            top: rect.top + el.clientTop * sy,
+            right: rect.left + (el.clientLeft + el.clientWidth) * sx,
+            bottom: rect.top + (el.clientTop + el.clientHeight) * sy
+        };
+    }
+
+    function floatbarOwns(node) {
+        return !!(node && node.nodeType === 1 && node.closest('.nk-floatbar'));
+    }
+
+    function floatbarGet(axis) {
+        if (floatbars[axis]) return floatbars[axis];
+        const root = document.createElement('div');
+        root.className = `nk-floatbar nk-floatbar--${axis}`;
+        root.setAttribute('aria-hidden', 'true');
+        const thumb = document.createElement('div');
+        thumb.className = 'nk-floatbar__thumb';
+        root.appendChild(thumb);
+        const bar = { axis, root, thumb, hover: null, active: null, drag: null, target: null, geo: null, host: null, idle: 0, unmount: 0, shown: false, meta: null };
+        // 在滑块上滚滚轮：滑块不在那一块里面，浏览器不会把这一下交给它，这里转过去（只在滑块上，别处的滚轮不经过这里）
+        root.addEventListener('wheel', (event) => {
+            const target = bar.target;
+            if (!target || event.ctrlKey) return;
+            event.preventDefault();
+            const unit = event.deltaMode === 1 ? 20 : (event.deltaMode === 2 ? (axis === 'y' ? target.clientHeight : target.clientWidth) : 1);
+            let dx = event.deltaX * unit;
+            let dy = event.deltaY * unit;
+            // 横着的那条上竖着滚，当成横着滚
+            if (axis === 'x' && !dx) { dx = dy; dy = 0; }
+            target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+        }, { passive: false });
+        // 拖着的时候指针被滑块捕获；移动和松开在 window 的捕获阶段听（见 installFloatbars），这里只管捕获丢了的情况
+        thumb.addEventListener('lostpointercapture', () => floatbarEndDrag(bar));
+        floatbars[axis] = bar;
+        return bar;
+    }
+
+    // 不在 pointerdown 上 preventDefault：那样浏览器就不再发按着键的 mousemove，
+    // 桌面壳靠它认出「正在拖」，拖出面板时才不会半路把窗口切成鼠标穿透。不选中文字、不抢焦点由 mousedown 上的 preventDefault 管
+    function floatbarStartDrag(bar, event) {
+        const target = bar.target;
+        if (!target || !bar.geo || event.button !== 0) return;
+        try { bar.thumb.setPointerCapture(event.pointerId); } catch (_) {}
+        const y = bar.axis === 'y';
+        const from = y ? target.scrollTop : target.scrollLeft;
+        const ratio = bar.geo.span > 0 ? bar.geo.range / bar.geo.span : 0;
+        bar.drag = target;
+        bar.dragFrom = { pointer: y ? event.clientY : event.clientX, scroll: from, ratio, id: event.pointerId };
+        floatbarKick();
+    }
+
+    function floatbarMoveDrag(bar, event) {
+        const drag = bar.dragFrom;
+        if (!bar.drag || !drag || event.pointerId !== drag.id) return;
+        const y = bar.axis === 'y';
+        const to = drag.scroll + ((y ? event.clientY : event.clientX) - drag.pointer) * drag.ratio;
+        bar.drag.scrollTo(y ? { top: to, behavior: 'instant' } : { left: to, behavior: 'instant' });
+    }
+
+    function floatbarEndDrag(bar) {
+        if (!bar.drag) return;
+        bar.drag = null;
+        bar.dragFrom = null;
+        floatbarKick();
+    }
+
+    // 量一条：返回要画的样子，不画就返回 null。只读不写（两条都量完再一起写，一帧只排一次版）
+    function floatbarMeasure(bar) {
+        const target = bar.drag || bar.active || bar.hover;
+        if (!target || !target.isConnected || !floatbarCanScroll(target, bar.axis)) return null;
+        if (bar.target !== target || !bar.meta) {
+            const host = floatbarHost(target);
+            const style = getComputedStyle(target);
+            bar.meta = {
+                host,
+                z: floatbarLayer(target, host),
+                clippers: floatbarClippers(target),
+                grip: target.tagName === 'TEXTAREA' && style.resize !== 'none'
+            };
+        }
+        // 颜色取它所在的那块玻璃上的：导航栏、内容区的「字的第二档」不一样。每次都重读：在设置里换了日夜，滚动条跟着换
+        const style = getComputedStyle(target);
+        const ink = style.getPropertyValue('--nk-ink-2').trim();
+        const hot = style.getPropertyValue('--nk-primary').trim();
+        const y = bar.axis === 'y';
+        const box = floatbarBox(target);
+        const clip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+        bar.meta.clippers.forEach((el) => {
+            const b = floatbarBox(el);
+            clip.left = Math.max(clip.left, b.left); clip.top = Math.max(clip.top, b.top);
+            clip.right = Math.min(clip.right, b.right); clip.bottom = Math.min(clip.bottom, b.bottom);
+        });
+        clip.left = Math.max(clip.left, box.left); clip.top = Math.max(clip.top, box.top);
+        clip.right = Math.min(clip.right, box.right); clip.bottom = Math.min(clip.bottom, box.bottom);
+        if (clip.right - clip.left < 1 || clip.bottom - clip.top < 1) return null;
+        const view = y ? target.clientHeight : target.clientWidth;
+        const full = y ? target.scrollHeight : target.scrollWidth;
+        const pos = y ? target.scrollTop : target.scrollLeft;
+        return {
+            target, box, clip, view, full, pos, ink, hot,
+            start: (y ? box.top : box.left) + FLOATBAR.edge,
+            end: (y ? box.bottom : box.right) - FLOATBAR.edge - (y && bar.meta.grip ? FLOATBAR.grip : 0),
+            // 滚动条现在实际在哪（它挂的那一层要是有 transform，position: fixed 就以那一层为准，量出来补上）
+            placed: bar.root.isConnected && bar.root.parentNode === bar.meta.host ? bar.root.getBoundingClientRect() : null
+        };
+    }
+
+    function floatbarApply(bar, m) {
+        const root = bar.root;
+        if (!m) {
+            bar.target = null;
+            bar.geo = null;
+            bar.meta = null;
+            bar.lastCss = null;
+            if (bar.shown) {
+                bar.shown = false;
+                root.classList.remove('is-on', 'is-active', 'is-dragging');
+                // 淡出播完再从那一层里摘下来，平时不留在别人的元素里
+                clearTimeout(bar.unmount);
+                bar.unmount = setTimeout(() => { if (!bar.shown) root.remove(); }, 800);
+            }
+            return '';
+        }
+        const y = bar.axis === 'y';
+        const track = Math.round(m.end - m.start);
+        if (track < FLOATBAR.minThumb + 8) return floatbarApply(bar, null);
+        const size = Math.max(FLOATBAR.minThumb, Math.round(track * m.view / m.full));
+        const span = track - size;
+        const range = m.full - m.view;
+        const offset = range > 0 ? Math.round(span * Math.min(1, Math.max(0, m.pos / range))) : 0;
+        bar.target = m.target;
+        bar.geo = { span, range };
+        const meta = bar.meta;
+        clearTimeout(bar.unmount);
+        if (root.parentNode !== meta.host) {
+            meta.host.appendChild(root);
+            m.placed = null;
+            bar.lastCss = null;
+        }
+        root.style.zIndex = String(meta.z);
+        if (m.ink) root.style.setProperty('--nk-floatbar-ink', m.ink); else root.style.removeProperty('--nk-floatbar-ink');
+        if (m.hot) root.style.setProperty('--nk-floatbar-hot', m.hot); else root.style.removeProperty('--nk-floatbar-hot');
+        // 它挂的那一层要是有 transform（圆钮栏一直带着 scale，面板进场时在挪），position: fixed 就以那一层为准、跟着缩放。
+        // 所以先量出那一层的原点和缩放：上一帧写下的位置是 last，实际量到的是 placed；刚挂上去的先放到 0,0 量一次
+        let placed = m.placed;
+        let last = bar.lastCss;
+        if (!placed || !last) {
+            root.style.left = '0px';
+            root.style.top = '0px';
+            placed = root.getBoundingClientRect();
+            last = { left: 0, top: 0 };
+        }
+        let scale = (y ? placed.width : placed.height) / FLOATBAR.strip;
+        if (!(scale > 0.05)) scale = 1;
+        const originX = placed.left - last.left * scale;
+        const originY = placed.top - last.top * scale;
+        // 下面先按屏幕上的像素算，写的时候换回那一层里的像素
+        const thick = FLOATBAR.strip * scale;
+        const left = y ? m.box.right - thick : m.start;
+        const top = y ? m.start : m.box.bottom - thick;
+        const css = (v) => Math.round(v / scale * 100) / 100;
+        bar.lastCss = { left: css(left - originX), top: css(top - originY) };
+        root.style.left = `${bar.lastCss.left}px`;
+        root.style.top = `${bar.lastCss.top}px`;
+        root.style[y ? 'height' : 'width'] = `${css(track)}px`;
+        root.style[y ? 'width' : 'height'] = '';
+        // 只画看得见的那一块
+        const width = y ? thick : track;
+        const height = y ? track : thick;
+        const cut = [
+            Math.max(0, m.clip.top - top), Math.max(0, left + width - m.clip.right),
+            Math.max(0, top + height - m.clip.bottom), Math.max(0, m.clip.left - left)
+        ].map(css);
+        root.style.clipPath = cut.some((v) => v > 0.5) ? `inset(${cut.map((v) => `${v}px`).join(' ')})` : '';
+        bar.thumb.style[y ? 'height' : 'width'] = `${css(size)}px`;
+        bar.thumb.style[y ? 'width' : 'height'] = '';
+        bar.thumb.style.transform = y ? `translateY(${css(offset)}px)` : `translateX(${css(offset)}px)`;
+        root.classList.toggle('is-active', !!bar.active && bar.active === m.target);
+        root.classList.toggle('is-dragging', !!bar.drag);
+        if (!bar.shown) {
+            bar.shown = true;
+            void root.offsetWidth;   // 先按「没显示」排一次，再亮出来：这样有淡入
+            root.classList.add('is-on');
+        }
+        return `${bar.lastCss.left},${bar.lastCss.top},${track},${size},${offset},${cut.join(',')}`;
+    }
+
+    function floatbarFrame() {
+        floatbars.frame = 0;
+        const bars = FLOATBAR_AXES.map((axis) => floatbars[axis]).filter(Boolean);
+        const measured = bars.map((bar) => floatbarMeasure(bar));
+        // 同一块里两条都有：竖的那条在底下让开横的那一溜
+        if (measured.length === 2 && measured[0] && measured[1] && measured[0].target === measured[1].target) {
+            measured[0].end -= FLOATBAR.strip - FLOATBAR.edge;
+            measured[1].end -= FLOATBAR.strip - FLOATBAR.edge;
+        }
+        const sig = bars.map((bar, i) => floatbarApply(bar, measured[i])).join('|');
+        // 指针所在的那一块就算现在放得下也盯着：内容一变长，马上画出来
+        floatbarWatch(bars.map((bar) => bar.drag || bar.active || bar.hover));
+        floatbarPolling();
+        if (!bars.some((bar) => bar.shown)) return;
+        floatbars.still = sig === floatbars.sig ? floatbars.still + 1 : 0;
+        floatbars.sig = sig;
+        floatbars.frames += 1;
+        if (floatbars.still < FLOATBAR.settleFrames && floatbars.frames < FLOATBAR.maxFrames) {
+            floatbars.frame = requestAnimationFrame(floatbarFrame);
+        }
+    }
+
+    // 有动静就从下一帧起逐帧量，直到连续几帧不再变
+    function floatbarKick() {
+        floatbars.still = 0;
+        floatbars.frames = 0;
+        if (!floatbars.frame && typeof requestAnimationFrame === 'function') floatbars.frame = requestAnimationFrame(floatbarFrame);
+    }
+
+    // 显示着、或者指针停在范围里的时候慢慢地再看：指针没动的话浏览器不会再告诉我们它底下是谁
+    function floatbarPolling() {
+        const pointerIn = !!floatbars.pointerAt && !!document.querySelector('[data-nk-scrollbar="float"]');
+        const needed = FLOATBAR_AXES.some((axis) => floatbars[axis] && floatbars[axis].shown) || pointerIn;
+        if (needed && !floatbars.poll) {
+            floatbars.poll = setInterval(() => {
+                if (floatbars.pointerAt) floatbarResolvePointer(); else floatbarKick();
+            }, FLOATBAR.pollMs);
+        } else if (!needed && floatbars.poll) {
+            clearInterval(floatbars.poll);
+            floatbars.poll = 0;
+        }
+    }
+
+    // 盯住正在画的那一块：它和它的直接子元素变大变小、子元素增减，都重量
+    function floatbarWatch(targets) {
+        const list = targets.filter((el, i) => el && targets.indexOf(el) === i);
+        if (list.length === floatbars.watched.length && list.every((el, i) => el === floatbars.watched[i])) return;
+        floatbars.watched = list;
+        if (!floatbars.ro && typeof ResizeObserver === 'function') floatbars.ro = new ResizeObserver(floatbarKick);
+        if (!floatbars.mo && typeof MutationObserver === 'function') {
+            floatbars.mo = new MutationObserver(() => {
+                if (floatbars.ro) floatbars.ro.disconnect();
+                floatbars.watched.forEach(floatbarObserve);
+                floatbarKick();
+            });
+        }
+        if (floatbars.ro) floatbars.ro.disconnect();
+        if (floatbars.mo) floatbars.mo.disconnect();
+        list.forEach((el) => {
+            floatbarObserve(el);
+            if (floatbars.mo) floatbars.mo.observe(el === floatbarViewport() ? document.body : el, { childList: true });
+        });
+    }
+
+    function floatbarObserve(el) {
+        if (!floatbars.ro) return;
+        const box = el === floatbarViewport() ? document.body : el;
+        if (!box) return;
+        floatbars.ro.observe(box);
+        Array.prototype.forEach.call(box.children, (child) => { if (!child.classList.contains('nk-floatbar')) floatbars.ro.observe(child); });
+    }
+
+    function floatbarResolvePointer() {
+        floatbars.pointerRaf = 0;
+        let node = floatbars.pointer && floatbars.pointer.isConnected ? floatbars.pointer : null;
+        if (!node && floatbars.pointerAt) {
+            // 指针底下原来那个元素被换掉了：按指针最后的位置重新找
+            node = document.elementFromPoint(floatbars.pointerAt.x, floatbars.pointerAt.y);
+            if (floatbarOwns(node)) return floatbarKick();
+            floatbars.pointer = node;
+        }
+        FLOATBAR_AXES.forEach((axis) => {
+            const target = node ? floatbarTargetFrom(node, axis) : null;
+            if (target || floatbars[axis]) floatbarGet(axis).hover = target;
+        });
+        floatbarKick();
+    }
+
+    function floatbarOnScroll(event) {
+        let el = event.target;
+        if (el === document || el === window) el = floatbarViewport();
+        if (!el || el.nodeType !== 1 || !floatbarServes(el)) return;
+        const before = floatbars.last.get(el) || { x: 0, y: 0 };
+        const now = { x: el.scrollLeft, y: el.scrollTop };
+        floatbars.last.set(el, now);
+        let moved = FLOATBAR_AXES.filter((axis) => before[axis] !== now[axis]);
+        if (!moved.length) moved = FLOATBAR_AXES.filter((axis) => floatbarCanScroll(el, axis));
+        moved.forEach((axis) => {
+            const bar = floatbarGet(axis);
+            bar.active = el;
+            clearTimeout(bar.idle);
+            bar.idle = setTimeout(() => {
+                if (bar.active === el) bar.active = null;
+                floatbarKick();
+            }, FLOATBAR.idleMs);
+        });
+        floatbarKick();
+    }
+
+    function installFloatbars() {
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+        const listen = { capture: true, passive: true };
+        document.addEventListener('scroll', floatbarOnScroll, listen);
+        document.addEventListener('pointerover', (event) => {
+            if (event.pointerType === 'touch' || floatbarOwns(event.target)) return;   // 指针在滚动条自己身上：还是原来那一块
+            floatbars.pointer = event.target;
+            floatbars.pointerAt = { x: event.clientX, y: event.clientY };
+            if (!floatbars.pointerRaf && typeof requestAnimationFrame === 'function') floatbars.pointerRaf = requestAnimationFrame(floatbarResolvePointer);
+        }, listen);
+        document.addEventListener('pointerout', (event) => {
+            if (event.pointerType === 'touch' || event.relatedTarget) return;
+            floatbars.pointer = null;   // 指针离开了页面
+            floatbars.pointerAt = null;
+            if (!floatbars.pointerRaf && typeof requestAnimationFrame === 'function') floatbars.pointerRaf = requestAnimationFrame(floatbarResolvePointer);
+        }, listen);
+        // 滚动条是页面上额外的东西：按下、点击不让页面上别的监听看到（不然「点了浮层外面就收起」会把正要拖它的那个浮层收掉）。
+        // 在 window 的捕获阶段拦，比挂在 document 上的那些都早。
+        // 移动、松开不拦：桌面壳靠按着键的 mousemove 认出「正在拖」、靠松开解除，拦了会让它的穿透判断卡住
+        ['pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'contextmenu'].forEach((type) => {
+            window.addEventListener(type, (event) => {
+                if (!floatbarOwns(event.target)) return;
+                const bar = FLOATBAR_AXES.map((axis) => floatbars[axis]).find((candidate) => candidate && candidate.root.contains(event.target));
+                if (bar && type === 'pointerdown') floatbarStartDrag(bar, event);
+                if (type === 'mousedown' || type === 'contextmenu') event.preventDefault();
+                event.stopPropagation();
+            }, true);
+        });
+        // 拖着的时候：移动、松开在 window 的捕获阶段听，只看不拦。
+        // 弹窗会在自己的捕获阶段拦掉 pointermove / pointerup（底下是她的模型），挂在弹窗里的滑块自己收不到
+        window.addEventListener('pointermove', (event) => {
+            FLOATBAR_AXES.forEach((axis) => { const bar = floatbars[axis]; if (bar && bar.drag) floatbarMoveDrag(bar, event); });
+        }, listen);
+        ['pointerup', 'pointercancel'].forEach((type) => window.addEventListener(type, (event) => {
+            FLOATBAR_AXES.forEach((axis) => {
+                const bar = floatbars[axis];
+                if (bar && bar.drag && bar.dragFrom && bar.dragFrom.id === event.pointerId) floatbarEndDrag(bar);
+            });
+        }, listen));
+        window.addEventListener('resize', floatbarKick, { passive: true });
+        // 祖先在播进场、收起这类动画时滚动条要跟着挪：动画开始、结束都重量
+        ['animationstart', 'animationend', 'transitionrun', 'transitionend'].forEach((type) => {
+            document.addEventListener(type, () => { if (floatbars.y && floatbars.y.shown || floatbars.x && floatbars.x.shown) floatbarKick(); }, listen);
+        });
+    }
+    installFloatbars();
+
     // ── 弹层的离场 ──────────────────────────────────────────
     // 进场只要加类名 nk-surface-enter；离场要等动效播完才能摘元素，所以包成两个函数。
     function prefersReducedMotion() {
@@ -2289,6 +2742,7 @@
         createEars,
         attachMarquee,
         attachScrollHint,
+        updateScrollbars: floatbarKick,
         highlightActionRefs,
         flash,
         flashOff,

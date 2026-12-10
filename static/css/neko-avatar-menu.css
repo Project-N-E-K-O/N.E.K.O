@@ -773,11 +773,13 @@
   color: var(--nk-on-lit, var(--nk-on-primary)); background: var(--nk-lit, var(--nk-primary)) border-box; filter: var(--nk-hover, brightness(1.04));
   box-shadow: var(--nk-hover-ring, 0 0 0 0 transparent), var(--nk-lit-shadow, var(--nk-shadow-1)), var(--nk-lit-glow, 0 0 0 0 transparent);
 }
-.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 28px 16px 14px; scrollbar-gutter: stable; }
+/* 右边 38px：滚动条浮在内容上、不再占宽度，原来给它留的 10px 槽并进右内边距，内容的位置和宽度和以前一样 */
+.nk-set__pane { grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; overflow: hidden auto; padding: 12px 38px 16px 14px; }
 /* 内容区是冰晶玻璃；上面的卡片（.nk-groupcard）是六成白、一圈淡边、一道淡影子，样子在样式库里 */
 .nk-set__pane .nk-groupcard + .nk-groupcard { margin-top: 12px; }
 .nk-set__pane .nk-groupcard__head { min-height: 46px; }
-/* 内容区、导航、快捷面板的滚动条：脚本建它们时加了 .nk-scrollbar，样子在样式库（neko-ui.css「滚动条」那一节），日夜一样宽 */
+/* 设置窗口的滚动条是浮动的（脚本在整扇窗上标了 data-nk-scrollbar="float"，样子在样式库「浮动滚动条」那一段）；
+   快捷面板的还是 .nk-scrollbar（样式库「滚动条」那一节） */
 /* 内容区顶上的大标题：这一屏唯一的大字。规范原则 8「大字轻，小字清楚」：细的宋体、30px，和 15px 的设置名差一倍 */
 .nk-set__title {
   margin: 2px 20px 14px; color: var(--nk-ink);   /* 左边和卡片里的字对在同一条线上 */
@@ -1050,7 +1052,7 @@
   .nk-set__nav { grid-row: 2; width: 100%; max-width: none; flex-direction: row; padding: 0 12px 10px; overflow: auto hidden; }
   .nk-set__pane { grid-column: 1; grid-row: 3; }
   .nk-set__navsep { width: 1px; height: auto; margin: 8px 4px; }
-  .nk-set__pane { padding: 0 16px 24px; }
+  .nk-set__pane { padding: 0 26px 24px 16px; }   /* 右边同样并进原来那 10px 槽 */
   .nk-set__cards { grid-template-columns: minmax(0, 1fr); }
   .nk-set .nk-setrow__ctl input[type="range"].nk-slider { width: 120px; }
 }
