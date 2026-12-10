@@ -767,7 +767,7 @@ def test_persona_panel_keeps_actions_outside_its_scrollable_body():
     actions = re.search(r"\.visit-persona-actions\s*\{([^}]*)\}", css, re.S)
     assert root and "overflow-y: auto" in root.group(1)
     assert "#visit-persona-window-root::-webkit-scrollbar" in css
-    assert "width: 8px" in css and "rgba(64, 197, 241, 0.55)" in css
+    assert "width: 8px" in css and "var(--nk-line-strong)" in css
     assert actions and "flex: 0 0 auto" in actions.group(1)
     assert actions and "position: sticky" in actions.group(1) and "bottom: 0" in actions.group(1)
 
