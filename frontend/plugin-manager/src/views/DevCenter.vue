@@ -126,14 +126,15 @@ onMounted(() => {
 .dev-group__title { margin: 0 4px var(--nk-s-3); color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .dev-list { display: flex; flex-direction: column; padding: var(--nk-s-2) var(--nk-s-3); }
 .dev-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--nk-s-5);
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--nk-s-5);
   min-height: 64px; padding: 12px var(--nk-s-4); box-sizing: border-box; border-radius: var(--nk-r-row);
   color: var(--nk-ink); text-decoration: none; cursor: pointer;
   transition: background-color var(--nk-t-base), transform var(--nk-t-fast) var(--nk-ease);
 }
-.dev-row + .dev-row { box-shadow: 0 -1px 0 var(--nk-line); }
+/* A straight hairline between rows, inset from the rounded ends; gone around the row under the pointer. */
+.dev-row + .dev-row::before { content: ""; position: absolute; top: 0; left: var(--nk-s-4); right: var(--nk-s-4); height: 1px; background: var(--nk-line); pointer-events: none; }
 .dev-row:hover { background: var(--nk-primary-soft); }
-.dev-row:hover + .dev-row { box-shadow: none; }
+.dev-row:hover::before, .dev-row:hover + .dev-row::before { opacity: 0; }
 .dev-row:active { transform: scale(.995); }
 .dev-row:focus-visible { outline: 2px solid var(--nk-primary); outline-offset: -2px; }
 .dev-row__lead { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--nk-r-ctl); background: var(--nk-primary-soft); color: var(--nk-icon); }

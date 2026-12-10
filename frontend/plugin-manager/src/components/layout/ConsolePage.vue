@@ -1,5 +1,9 @@
 <template>
-  <div class="console-page" :class="{ 'console-page--fill': fill, 'console-page--staged': staged }" :data-section="place.section ?? undefined">
+  <div
+    class="console-page"
+    :class="{ 'console-page--fill': fill, 'console-page--staged': staged, 'console-page--wide': staged && wide }"
+    :data-section="place.section ?? undefined"
+  >
     <template v-if="staged && section">
       <!-- The entry's head: its name and one line on where it stands. Stays while its tabs change. -->
       <header class="console-head">
@@ -42,6 +46,10 @@ const section = computed(() => (place.value.section ? sectionById(place.value.se
 const staged = computed(() => !!place.value.tab)
 // Pages bound to the height of the window (lists and logs scrolling on their own).
 const fill = computed(() => props.route.meta.fill === true)
+// The plugins keep the whole width for now: their list is a workbench with side drawers that would
+// be squeezed on the stage. All three tabs alike, so the head stays put between them; the stage
+// width comes with the plugins' own redesign.
+const wide = computed(() => place.value.section === 'plugins')
 
 const status = computed(() => {
   switch (place.value.section) {
@@ -71,9 +79,7 @@ const status = computed(() => {
 
 /* The stage: the entries' pages share one width and one left edge with their head. */
 .console-page--staged { width: 100%; max-width: var(--console-stage-w); margin-inline: auto; padding: var(--nk-s-6) var(--console-gutter) 0; }
-/* A workbench bound to the window's height (the plugin list, with its side drawers) keeps the whole
-   width it had: its head and tabs line up with it instead. Its own page gets the stage width later. */
-.console-page--staged.console-page--fill { max-width: none; }
+.console-page--wide { max-width: none; }
 .console-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px var(--nk-s-5); min-height: 48px; margin: 0 0 var(--nk-s-3); }
 .console-head__title { margin: 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl) / 1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .22em); white-space: nowrap; }
 .console-head__status { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); }

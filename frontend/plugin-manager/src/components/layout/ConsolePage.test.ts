@@ -65,6 +65,7 @@ describe('the console page', () => {
     expect(embeddedSeen.value).toBe(true)
     expect(root.querySelector('.old-page h1')).toBeNull()
     expect(root.querySelector('.console-page--staged')).not.toBeNull()
+    expect(root.querySelector('.console-page--wide')).toBeNull()
   })
 
   it('says the familiars sleep while NekoPower is off', async () => {
@@ -87,6 +88,8 @@ describe('the console page', () => {
     })
     expect(root.querySelector('[data-testid="console-status"]')?.textContent).toBe('console.pluginsStatus {"count":3,"running":2}')
     expect(root.querySelector('[aria-current="page"]')?.getAttribute('data-tab')).toBe('privacy')
+    // The plugins keep the whole width on every tab, so their head does not move between them.
+    expect(root.querySelector('.console-page--wide')).not.toBeNull()
   })
 
   it('shows no row of tabs for an entry of one page', async () => {
