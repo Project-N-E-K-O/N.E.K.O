@@ -23,7 +23,7 @@
 | 私自新造按钮样式、魔改悬停亮青细框/外环蓝晕/点击波纹，或把所有按钮滥用成 `secondary` / `tonal` | 悬停出现廉价双层焦点蓝框、外扩波纹与满屏线框，彻底违背「主色不做细线」「晴窗不发光」 | 禁止私造新按钮样式与山寨动效；严格只用 `neko-ui.css` 原版 5 档（`primary` / 仅列表行用的 `tonal` / 克制使用的 `secondary` / 轻量辅助 `ghost` / 无描边 `danger`），不加外环与波纹 |
 | 用静态 `:has(已启用)` 屏蔽修复引导，或给 `.nk-nudge` 堆砌晴窗蓝光环、斜扫光与歪晃星 | 故障时缺引导，或待办按钮变成日夜不分的廉价页游斜光闪烁按钮 | 由真实状态机驱动唯一 `.nk-btn--primary.nk-nudge`（故障修复 > 资源加载 > 试录 > 开始录入）；晴窗走 90° 水平柔光慢漫过 + 轻转 90° 四芒星（零发光零外环），星辉走原位暖金柔光呼吸 + 星芒轻闪 |
 | 向下展开的下拉菜单套用 `nk-rise`（自下而上浮起） | 下拉框莫名其妙从下面往上冒出来 | 向下展开的菜单与折叠内容一律用 `nk-dropdown-in`（负 Y 从触发器下沿垂落），仅向上弹出时用 `nk-rise` |
-| 列表切换时 `list.textContent = ''` 全量重建节点；面板/弹窗只切 `[hidden]` 无动效 | 切剧本、开折叠、弹说明全是 0ms 瞬切，生硬割裂 | 列表切换原地复用节点并调 `NekoUI.flash` + 详情 `nk-content-swap`；`<dialog>` 用 `@starting-style` + `allow-discrete`（`flex-direction` 写基础类防关闭中途爆版），`<details>` 用 `::details-content`，子面板挂 `nk-dropdown-in` / `nk-panel-reveal`。页签下面的内容切换不照这一格：这几种进场都从全透明开始，用在页签上会留空白帧，要新旧重叠、横向换，见 `pr-pitfalls.md`「切页签时整块内容消失，再重新进场」 |
+| 列表切换时 `list.textContent = ''` 全量重建节点；面板/弹窗只切 `[hidden]` 无动效 | 切剧本、开折叠、弹说明全是 0ms 瞬切，生硬割裂 | 列表切换原地复用节点并调 `NekoUI.flash` + 详情 `nk-content-swap`；`<dialog>` 用 `@starting-style` + `allow-discrete`（`flex-direction` 写基础类防关闭中途爆版），`<details>` 用 `::details-content`，子面板挂 `nk-dropdown-in` / `nk-panel-reveal`。页签或子面板之间的切换（一块换成另一块）不照这一格：这几种进场都从全透明开始，用在切换上会留空白帧，要新旧重叠、横向换，见 `pr-pitfalls.md`「切页签时整块内容消失，再重新进场」；单纯展开一个子面板仍照这一格 |
 | 一页长到望不到头（1440×900 下超过大约一屏半，或分成四节以上），没有页内导航 | 不知道这页有几块、自己在哪一块，找一项只能来回滚 | 加吸顶的页内导航：跟着滚动高亮当前节，点了平滑滚过去并让出吸顶区的高度；窄屏收成正文顶上一行；纯文字加主色细指示线，比外壳的一级导航轻，不用胶囊。设置类页面默认要有；同一批里所有长页一起查（写法见第二节第 5 条） |
 | 不挂 `.nk-btn` / `.nk-groupcard` / `.nk-kv`，每页各自手写按钮与四层套娃列表盒 | 按钮全缺晴窗/星辉标准点亮动效；展开箭头与两行文案高度错位，满屏框套框 | 页面必须加载 `neko-ui.js`，按钮统一挂 `.nk-btn` + 变体类、分段挂 `.nk-seg`、分组列表用 `.nk-groupcard` + 细线行 + `.nk-kv` 键值表、运行态圆点用 `.nk-status-dot`，并强制走真机交互实测循环（含关闭中途帧） |
 | 给行内引用的按钮名（如「修复资源」）外层套带描边白底圆角框 | 中文全角引号自带留白再套硬边框，像个点不动的丑陋假按钮，把整句话行高节奏打碎 | 行内操作名（`.nk-action-ref`）坚持纯排版强调：主色字 + 500 字重 + 轻柔淡化引号，零边框、零方盒、零多余内边距 |
@@ -129,14 +129,15 @@
   position: sticky;                    /* 和真正滚动的容器之间不能隔着设了 overflow: hidden / auto 的祖先，否则吸不住 */
   top: var(--toc-top);
   align-self: start;
+  max-block-size: calc(100vh - var(--toc-top));   /* 节多时导航自己滚，最下面几项够得着；在内层容器里滚就换成那个容器的高度 */
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  border-inline-start: 1px solid var(--nk-line);
+  box-shadow: inset 1px 0 var(--nk-line);         /* 左边一条细线，当前项的指示线压在它上面 */
 }
 .page-toc a {
   padding: 4px 12px;
-  margin-inline-start: -1px;
-  border-inline-start: var(--nk-lit-stroke) solid transparent;   /* 主色的线最细 3px（总纲 2.1） */
+  border-inline-start: var(--nk-lit-stroke) solid transparent;   /* 主色的细线（总纲 2.1 第 3 条），最细 3px，和 .nk-tabs 的当前页签同一种画法 */
   color: var(--nk-ink-2);
   text-decoration: none;
 }
@@ -150,14 +151,16 @@
   .page-split { grid-template-columns: minmax(0, 1fr); }
   .page-toc {
     z-index: 1;
+    max-block-size: none;
     flex-direction: row;
-    overflow-x: auto;
+    overflow: auto hidden;             /* 只横着滚 */
     white-space: nowrap;
-    border-inline-start: 0;
-    border-block-end: 1px solid var(--nk-line);
-    background: var(--nk-surface-2);   /* 吸顶时盖住滚上去的正文 */
+    box-shadow: inset 0 -1px var(--nk-line);
+    /* 吸顶时要盖住滚上去的正文，三套配色都得是不透明的底：--nk-surface-solid 可以，
+       或者用这一页所在那一层的不透明底；--nk-surface-2 不行，它在星辉、黑金里只有 6% */
+    background: var(--nk-surface-solid);
   }
-  .page-toc a { margin: 0 0 -1px; border-inline-start: 0; border-block-end: var(--nk-lit-stroke) solid transparent; }
+  .page-toc a { border-inline-start: 0; border-block-end: var(--nk-lit-stroke) solid transparent; }
   .page-toc a[aria-current="true"] { border-block-end-color: var(--nk-primary); }
   .page-toc .page-toc__sub { display: none; }                          /* 一行里只放一级 */
   .page-main section { scroll-margin-top: calc(var(--toc-top) + 3em); } /* 再让出这一行 */
@@ -166,13 +169,19 @@
 
 ```js
 // 只管两件事：高亮当前节、筛空的节在导航里一起收。scroller 是真正在滚的容器（整页滚就是 document.scrollingElement）。
-function syncToc(toc, scroller, stickyBottom /* 吸顶区下沿在视口里的 y */) {
+function syncToc(toc, scroller) {
   const items = [...toc.querySelectorAll('a[href^="#"]')]
-    .map((a) => ({ a, sec: document.getElementById(a.hash.slice(1)) }));
+    // 不用 a.hash：节的 id 带中文时它是百分号编码的，getElementById 拿不到
+    .map((a) => ({ a, sec: document.getElementById(a.getAttribute('href').slice(1)) }));
   for (const { a, sec } of items) a.hidden = !sec || !sec.getClientRects().length;  // 节被筛空（页面给它设了 hidden）
   const shown = items.filter(({ a }) => a.getClientRects().length);               // 窄屏藏起来的二级也不算
+  const top0 = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
   let current = shown[0];
-  for (const it of shown) if (it.sec.getBoundingClientRect().top <= stickyBottom() + 1) current = it;
+  for (const it of shown) {
+    // 判断线和点了以后停靠的位置用同一个偏移（节的 scroll-margin-top），不然点完高亮会退回上一节
+    const margin = parseFloat(getComputedStyle(it.sec).scrollMarginTop) || 0;
+    if (it.sec.getBoundingClientRect().top <= top0 + margin + 1) current = it;
+  }
   const atBottom = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
   if (atBottom) current = shown.at(-1);   // 滚到底：最后一节可能顶不到线
   for (const { a } of items) {
@@ -187,6 +196,7 @@ function syncToc(toc, scroller, stickyBottom /* 吸顶区下沿在视口里的 y
 - 点了的那一项马上高亮；平滑滚动这一段里不让滚动去改高亮，等滚动停下（`scrollend`，配一个定时器兜底，见 `pr-pitfalls.md`「靠 `transitionend`…没有定时器兜底」）再交还，不然高亮会从中间几节一路扫过去。
 - 窄屏一行放不下时，高亮换了要把当前项挪进视野：用 `toc.scrollTo({ left })` 只横着滚，不用 `a.scrollIntoView()`，它会连页面一起竖着滚。
 - 高亮跟着滚动换不算「刚刚被点亮」，不播点亮的那一下（总纲 3.4 第 3 条、3.5）。
+- 当前项只用主色细线加深一档的字标出来，不用 `--nk-lit` 的实心底：总纲 2.1 第 1 条「当前的导航项」用实心点亮，说的是外壳那一级导航；页内导航要比它轻，和 `.nk-tabs` 的当前页签一样归 2.1 第 3 条「主色的细线」。
 
 ---
 
@@ -204,7 +214,7 @@ function syncToc(toc, scroller, stickyBottom /* 吸顶区下沿在视口里的 y
    - 向下展开的自定义下拉菜单动画名为 `nk-dropdown-in`（而非向上浮起的 `nk-rise`）；
    - 状态驱动的 `.nk-btn--primary.nk-nudge` 在待加载、资源损坏待修复、全部就绪三态下精准挂到对应唯一主按钮（全部就绪时归零），且晴窗走 `nk-nudge-wash` + `nk-nudge-twinkle`（零外环零发光）、星辉走 `nk-nudge-glow` + `nk-nudge-blink`（原位暖金柔光呼吸 + 星芒轻闪）；
    - 列表项切换复用既有 DOM 按钮、触发 `is-just-lit` 与详情区 `is-switching` 过渡。
-7. **长页有页内导航，滚动后高亮跟着换**：在 `1440×900` 下，内容超过视口高度大约 1.5 倍、或分成四节以上的页面（每个页签单独算）都有带 `aria-label` 的页内 `nav`，可见的条目数等于可见的节数；把滚动容器滚到中间某一节、再滚到底，每次恰好一个条目带 `aria-current`，而且是对应的那一节（滚到底时是最后一节）；滚动前后导航的 `top` 不变（吸顶）；点一个中间的条目，等滚动停下，那一节的 `top` 不在吸顶区下沿以上（没被挡住）；窄视口（如 `760px` 宽）下所有条目的 `top` 相同（收成一行），页面本身没有横向滚动条；有搜索或筛选的，把一节筛空后对应条目不可见，`aria-current` 不在它上面。
+7. **长页有页内导航，滚动后高亮跟着换**：在 `1440×900` 下，内容超过视口高度大约 1.5 倍、或分成四节以上的页面（每个页签单独算）都有带 `aria-label` 的页内 `nav`，可见的条目数等于可见的节数；把滚动容器滚到中间某一节、再滚到底，每次恰好一个条目带 `aria-current`，而且是对应的那一节（滚到底时是最后一节）；滚动前后导航的 `top` 不变（吸顶）；点一个中间的条目，等滚动停下，那一节的 `top` 不在吸顶区下沿以上（没被挡住），`aria-current` 在被点的那一项上（不会退回上一节）；窄视口（如 `760px` 宽）下所有可见条目的 `top` 相同（收成一行），页面本身没有横向滚动条，导航行计算出的背景色不透明（日夜都测，正文滚过去时不透出来）；有搜索或筛选的，把一节筛空后对应条目不可见，`aria-current` 不在它上面。
 8. **切页签全过程内容区没有空白帧，页头和页签条的节点没被换掉**：切之前拿住页头、页签条的节点引用，切完断言还是同一个节点（`===`）、仍 `isConnected`，切的过程中它们的 `getAnimations()` 里没有进场动画；从点下去那一刻起按 20ms 一格取样到过渡结束，每一格内容区里都至少有一份内容可见，「可见」按它自己和祖先的 `opacity` 乘起来算，下限取一个明确的数（比如 0.5），不要只判大于 0；第一格里新内容已经在 DOM 里、不是全透明；切到右边的页签时，新内容第一格的横向位移为正、旧内容退场时为负；页面的滚动位置不变；整个过程在 `--nk-t-base` 加一点余量之内结束；模拟「减少动效」（Playwright 的 `reducedMotion: 'reduce'`）时一次换完、没有动画。写完把实现改回「先淡出再进场」，确认这条变红（见 `pr-pitfalls.md`「断言太弱，把修复撤掉照样通过」）。
 
 第 7、8 条不只独立页要写：插件管理页这类单独的前端工程，写进它自己的 e2e（`frontend/plugin-manager/src/e2e/`）。
