@@ -1037,6 +1037,62 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     (state_dir / "plugin.toml").write_text("", encoding="utf-8")
     with pytest.raises(FileNotFoundError):
         resolve_effective_plugin_config_sync("prof_vanish", install_manifest)
+
+    # Also verify transient PermissionError on first open followed by disappearance on retry still
+    # pins state_dir instead of falling back to install_dir/profiles.toml!
+    state_profiles.write_text(
+        '[config_profiles]\nactive = "isolated"\n\n[config_profiles.files]\nisolated = "isolated.toml"\n',
+        encoding="utf-8",
+    )
+    perm_calls = [0]
+
+    def _perm_then_unlink(
+        plugin_id: str,
+        base_dir: _Path,
+        *,
+        strict: bool = False,
+        require_exists: bool = False,
+    ):
+        if base_dir == state_dir and perm_calls[0] == 0:
+            perm_calls[0] += 1
+            if state_profiles.exists():
+                state_profiles.unlink()
+            raise PermissionError("transient lock on state profiles.toml")
+        return real_load_from_dir(
+            plugin_id,
+            base_dir,
+            strict=strict,
+            require_exists=require_exists,
+        )
+
+    monkeypatch.setattr(cp_mod, "_load_profiles_cfg_from_dir", _perm_then_unlink)
+    with pytest.raises(FileNotFoundError):
+        resolve_effective_plugin_config_sync("prof_vanish", install_manifest)
+
+    # Also verify pinned-dir retry rejects invalid/non-table config_profiles instead of returning auto!
+    state_profiles.write_text('config_profiles = "invalid"\n', encoding="utf-8")
+    monkeypatch.setattr(cp_mod, "_load_profiles_cfg_from_dir", real_load_from_dir)
+    with pytest.raises(ValueError, match="config_profiles"):
+        cp_mod._resolve_profiles_source(
+            plugin_id="prof_vanish",
+            config_path=install_manifest,
+            base_config={},
+            state_config_dir=state_dir,
+            strict_profile_read=True,
+            required_profiles_dir=state_dir,
+        )
+    # Valid [config_profiles] table with no active profile still resolves cleanly to base config.
+    state_profiles.write_text("[config_profiles]\n", encoding="utf-8")
+    cfg_empty_active, base_ea, _p_ea, _e_ea = cp_mod._resolve_profiles_source(
+        plugin_id="prof_vanish",
+        config_path=install_manifest,
+        base_config={},
+        state_config_dir=state_dir,
+        strict_profile_read=True,
+        required_profiles_dir=state_dir,
+    )
+    assert base_ea == state_dir and cfg_empty_active == {}
+    state_profiles.unlink()
     monkeypatch.undo()
 
     # Control: when state-dir profiles.toml is absent from the start, install-dir registry is selected.
@@ -1052,7 +1108,9 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     assert cfg_ctrl is not None and cfg_ctrl.get("active") == "base"
 
     # 7. Pool generation / instance id: deleting and recreating a same-named custom pool invalidates
-    #    stale placements captured against the old pool instance!
+    #    stale placements BOTH before start() AND when recreated between start()'s initial check and
+    #    atomic admission under TenantPolicyStore._lock (zero slot occupied, zero LOAD_PLUGIN sent)!
+    import asyncio
     from plugin.core.shared_host import PoolUnavailableError, SharedHostManager, SharedPluginHost
 
     gen_store = TenantPolicyStore(path=tmp_path / "gen_policy.json")
@@ -1070,11 +1128,44 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
     assert dec_old.pool_id == "recreated_pool"
     assert dec_old.pool_instance_id == gen_old.pool_instance_id and dec_old.pool_instance_id
 
-    # Admin deletes empty pool and creates a new same-named custom pool.
-    gen_store.delete_pool("recreated_pool")
-    gen_new = gen_store.create_pool(pool_id="recreated_pool", max_plugins=4)
-    assert gen_new.pool_instance_id != gen_old.pool_instance_id
+    # 7a. Recreate pool AFTER start()'s initial get_pool() check passes and BEFORE _admit_tenant_locked!
+    recreated_in_flight = [False]
+    load_plugin_sent: list[str] = []
+    stale_mid = SharedPluginHost(
+        "manual_plug",
+        "plugins.manual_plug:Demo",
+        gen_toml,
+        pool_id="recreated_pool",
+        pool_instance_id=dec_old.pool_instance_id,
+        pool_manager=gen_mgr,
+    )
+    pool_mid = gen_mgr.get_or_create_pool("recreated_pool")
 
+    def _recreate_mid_start():
+        if not recreated_in_flight[0]:
+            recreated_in_flight[0] = True
+            gen_store.delete_pool("recreated_pool")
+            gen_new_mid = gen_store.create_pool(pool_id="recreated_pool", max_plugins=4)
+            assert gen_new_mid.pool_instance_id != gen_old.pool_instance_id
+        return ({"plugin_runtime": {}}, 1, "fp-mid")
+
+    monkeypatch.setattr(stale_mid, "_prepare_startup_config_snapshot", _recreate_mid_start)
+    monkeypatch.setattr(
+        pool_mid,
+        "_send_control_request",
+        lambda cmd, *a, **k: load_plugin_sent.append(cmd),
+    )
+    try:
+        with pytest.raises(PoolUnavailableError) as gen_mid_exc:
+            asyncio.run(stale_mid.start(startup_timeout=2.0))
+        assert gen_mid_exc.value.unavailable_reason == "pool_generation_changed"
+        assert recreated_in_flight[0] is True
+        assert pool_mid.member_plugin_ids() == []
+        assert load_plugin_sent == []
+    finally:
+        stale_mid.transport.close()
+
+    # 7b. Stale placement also fails fast at start()'s pre-check when already recreated beforehand.
     stale_host = SharedPluginHost(
         "manual_plug",
         "plugins.manual_plug:Demo",
@@ -1084,8 +1175,6 @@ def test_manifest_reread_failure_and_active_profile_read_failure_fail_closed_rea
         pool_manager=gen_mgr,
     )
     try:
-        import asyncio
-
         with pytest.raises(PoolUnavailableError) as gen_exc:
             asyncio.run(stale_host.start(startup_timeout=2.0))
         assert gen_exc.value.unavailable_reason == "pool_generation_changed"

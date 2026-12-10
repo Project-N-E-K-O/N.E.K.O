@@ -797,6 +797,9 @@ def resolve_effective_plugin_config_sync(
             raise
         except OSError as exc:
             last_os_err = exc
+            reg_path = getattr(exc, "profile_registry_path", None) or getattr(exc, "registry_path", None)
+            if reg_path is not None:
+                required_profiles_dir = Path(reg_path).parent
             if attempt == 0:
                 continue
             raise

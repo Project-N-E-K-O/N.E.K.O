@@ -2331,6 +2331,7 @@ class PluginLifecycleService:
         *,
         only_if_running: bool = False,
         skip_in_development: bool = False,
+        only_if_in_pool: str | None = None,
     ) -> dict[str, object]:
         """Restart a plugin (stop + start). When ``only_if_running`` is set, a
         plugin that is no longer running is left stopped instead of started.
@@ -2343,6 +2344,10 @@ class PluginLifecycleService:
         but a user may have stopped the plugin before this recheck. Without the parameter,
         reload's start phase would restart it and persist autostart intent, silently turning a code change into
         a change to the user's startup intent.
+
+        ``only_if_in_pool`` serves shared-pool deletion: re-verifies under the
+        plugin lifecycle lock that the running plugin is still hosted in the
+        deleted pool, skipping reload if a concurrent migration already moved it.
         """
         from plugin.server.application.plugin_project_commands import require_plugin_project_available
 
@@ -2364,6 +2369,26 @@ class PluginLifecycleService:
         await _preflight_project_source(plugin_id)
 
         is_running = await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
+        if only_if_in_pool is not None and is_running:
+            def _host_in_pool_sync() -> bool:
+                with state.acquire_plugin_hosts_read_lock():
+                    cur_host = state.plugin_hosts.get(plugin_id)
+                if cur_host is None:
+                    return True
+                return (
+                    getattr(cur_host, "isolation_mode", None) == "shared"
+                    and getattr(cur_host, "pool_id", None) == only_if_in_pool
+                )
+
+            if not await asyncio.to_thread(_host_in_pool_sync):
+                _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
+                return {
+                    "success": True,
+                    "plugin_id": plugin_id,
+                    "skipped": True,
+                    "reason": "pool_changed",
+                    "message": f"Plugin is no longer hosted in pool '{only_if_in_pool}'",
+                }
         if is_running:
             try:
                 await self.stop_plugin(plugin_id)

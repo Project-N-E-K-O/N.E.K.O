@@ -1036,10 +1036,12 @@ async def test_startup_cancel_before_ready_cross_loop_and_deadline_enforcement(
 
     task = asyncio.create_task(host1.start(startup_timeout=5.0))
     await asyncio.wait_for(ready_entered.wait(), timeout=2.0)
-    assert "c1" in pool._tenants
+    assert "c1" in pool._pending_admissions
+    assert "c1" in pool.member_plugin_ids()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert "c1" not in pool._pending_admissions
     assert "c1" not in pool._tenants
     assert stopped_workers  # Empty unready worker was stopped.
     assert "UNLOAD_PLUGIN" not in sent_commands
@@ -2651,8 +2653,9 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             runtime4._reserved_package_keys.pop("plugin.plugins.demo_plugin", None)
             sys.modules.pop("plugins.demo_plugin", None)
 
-        # 19. In-flight policy sync is NOT duplicated by /overview refresh, and a late failure
-        #     after an already-acked same version never re-arms pending_policy_sync.
+        # 19. Deferred startup policy sync in-flight is NOT duplicated by /overview refresh (directly
+        #     exercising _inflight_policy_version while _pending_policy is still populated), and a
+        #     late failure after an already-acked same version never re-arms pending_policy_sync.
         store.create_pool(pool_id="inflight_pol_pool", max_plugins=4)
         pool_ip = mgr.get_or_create_pool("inflight_pol_pool")
         pool_ip._process = MagicMock(is_alive=lambda: True, exitcode=None)
@@ -2674,13 +2677,27 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
 
         monkeypatch.setattr(pool_ip, "_send_control_request", _fake_ctrl_ip)
         relaxed_pol = PoolPolicy(pool_id="inflight_pol_pool", watchdog_sensitivity="relaxed")
-        t_pol_push = asyncio.create_task(pool_ip.apply_policy_update(relaxed_pol))
+        # Step A: register pending policy while worker is starting so _pending_policy_sync stays True.
+        pool_ip._starting_worker = True
+        defer_res = await pool_ip.apply_policy_update(relaxed_pol)
+        assert defer_res["applied"] is False
+        assert defer_res["pending_sync"] is True
+        assert pool_ip._pending_policy is not None
+        pending_ver, pending_pol = pool_ip._pending_policy
+        # Step B: worker becomes ready and starts background sync for pending_ver (leaving _pending_policy set).
+        pool_ip._starting_worker = False
+        t_pol_push = asyncio.create_task(
+            pool_ip._apply_policy_update_on_owner_loop(pending_pol, sync_version=pending_ver)
+        )
         await asyncio.wait_for(first_wd_entered.wait(), timeout=2.0)
-        # Telemetry refresh while first push is in-flight must NOT send a duplicate SET_WATCHDOG_CONFIG!
+        assert pool_ip._pending_policy_sync is True
+        # Telemetry refresh while deferred sync is in-flight must NOT send a duplicate SET_WATCHDOG_CONFIG!
         await pool_ip.refresh_telemetry(timeout=1.0)
         assert len(set_wd_calls) == 1
-        # Simulate that version 1 was already confirmed by another path before the late timeout lands.
+        # Simulate that this version was already confirmed before the late timeout lands.
         pool_ip._applied_policy_version = pool_ip._policy_sync_version
+        pool_ip._pending_policy_sync = False
+        pool_ip._pending_policy = None
         first_wd_release.set()
         late_res = await asyncio.wait_for(t_pol_push, timeout=2.0)
         assert late_res["applied"] is True
@@ -2768,6 +2785,129 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             assert fence_res["clean"] is True
         finally:
             monkeypatch.setattr(sw_mod.asyncio, "wait_for", real_wait_for)
+
+        # 22. SharedPluginHost.start() rejects startup config snapshots requiring dedicated isolation
+        #     with PoolUnavailableError BEFORE calling pool.load_tenant.
+        store.create_pool(pool_id="ded_snap_pool", max_plugins=4)
+        host_ded = SharedPluginHost("ded_snap_plug", "x:Y", cfg_r, pool_id="ded_snap_pool", pool_manager=mgr)
+        monkeypatch.setattr(
+            host_ded,
+            "_prepare_startup_config_snapshot",
+            lambda: ({"plugin_runtime": {"isolation": "dedicated"}}, 1, "fp-ded"),
+        )
+        try:
+            with pytest.raises(PoolUnavailableError) as ded_exc:
+                await host_ded.start(startup_timeout=2.0)
+            assert ded_exc.value.unavailable_reason == "runtime_config_requires_dedicated"
+        finally:
+            host_ded.transport.close()
+
+        # 23. wait_for_active_unloads() stays False/blocked until post-reply demotion & report complete,
+        #     not merely when the remote UNLOAD_PLUGIN RPC finishes.
+        store.create_pool(pool_id="unload_op_pool", max_plugins=4)
+        pool_uo = mgr.get_or_create_pool("unload_op_pool")
+        host_uo = SharedPluginHost("uo_plug", "x:Y", cfg_r, pool_id="unload_op_pool", pool_manager=mgr)
+        demote_entered = asyncio.Event()
+        demote_release = asyncio.Event()
+        pool_uo._worker_gen = 3
+        pool_uo._process = MagicMock(is_alive=lambda: True, exitcode=None)
+        pool_uo._control_transport = MagicMock()
+        pool_uo._tenants["uo_plug"] = host_uo
+
+        async def _unclean_reply(cmd_type: str, payload: dict, *, timeout: float = 5.0) -> dict:
+            del cmd_type, payload, timeout
+            return {"success": True, "data": {"unloaded": True, "clean": False, "lingering_threads": ["t1"]}}
+
+        async def _slow_demote(*args, **kwargs):
+            del args, kwargs
+            demote_entered.set()
+            await demote_release.wait()
+
+        monkeypatch.setattr(pool_uo, "_send_control_request", _unclean_reply)
+        monkeypatch.setattr(pool_uo, "_stop_worker_locked", AsyncMock(return_value=True))
+        monkeypatch.setattr(pool_uo._policy_store, "arecord_demotion", _slow_demote)
+        try:
+            t_uo = asyncio.create_task(pool_uo.unload_tenant(host_uo, timeout=1.0))
+            await asyncio.wait_for(demote_entered.wait(), timeout=2.0)
+            # Remote RPC finished (_active_unloads == 0), but unload op is still in demotion!
+            assert pool_uo._active_unloads == 0
+            assert pool_uo.active_unload_count() == 1
+            assert await pool_uo.wait_for_active_unloads(timeout=0.05) is False
+            demote_release.set()
+            await asyncio.wait_for(t_uo, timeout=2.0)
+            assert pool_uo.active_unload_count() == 0
+            assert await pool_uo.wait_for_active_unloads(timeout=0.5) is True
+        finally:
+            demote_release.set()
+            host_uo.transport.close()
+
+        # 24. When B times out during admission while A holds pool._get_lock(), B's start() does NOT
+        #     block on release_reserved_slot() / pool._get_lock()!
+        store.create_pool(pool_id="admit_noblock_pool", max_plugins=4)
+        pool_nb = mgr.get_or_create_pool("admit_noblock_pool")
+        host_nb = SharedPluginHost("nb_plug", "x:Y", cfg_r, pool_id="admit_noblock_pool", pool_manager=mgr)
+        release_slot_called: list[bool] = []
+        orig_release_slot = pool_nb.release_reserved_slot
+
+        async def _spy_release_slot(*args, **kwargs):
+            release_slot_called.append(True)
+            return await orig_release_slot(*args, **kwargs)
+
+        monkeypatch.setattr(pool_nb, "release_reserved_slot", _spy_release_slot)
+        nb_lock_entered = threading.Event()
+        nb_lock_release = threading.Event()
+
+        def _hold_store_lock_nb() -> None:
+            with store._lock:
+                nb_lock_entered.set()
+                nb_lock_release.wait(timeout=3.0)
+
+        from plugin._types.exceptions import PluginLifecycleError
+
+        nb_holder = threading.Thread(target=_hold_store_lock_nb, daemon=True)
+
+        def _prep_and_lock_store() -> tuple[dict, int, str]:
+            # Start holding TenantPolicyStore._lock AFTER start()'s initial get_pool() check
+            # so start() enters pool.load_tenant() and times out specifically inside admission!
+            nb_holder.start()
+            assert nb_lock_entered.wait(timeout=2.0)
+            return ({"plugin_runtime": {}}, 1, "fp")
+
+        monkeypatch.setattr(host_nb, "_prepare_startup_config_snapshot", _prep_and_lock_store)
+        await pool_nb._get_lock().acquire()
+        try:
+            t_nb0 = time.monotonic()
+            with pytest.raises(PluginLifecycleError):
+                await asyncio.wait_for(host_nb.start(startup_timeout=0.08), timeout=1.0)
+            assert (time.monotonic() - t_nb0) < 0.6
+            assert release_slot_called == []  # Never waited on pool._get_lock()!
+        finally:
+            pool_nb._get_lock().release()
+            nb_lock_release.set()
+            if nb_holder.is_alive():
+                await asyncio.to_thread(nb_holder.join, 2.0)
+            await asyncio.sleep(0.05)
+            host_nb.transport.close()
+
+        # 25. Crash handoff for an older dead worker detaches only bound old-gen tenants and NEVER
+        #     detaches an unbound pending admission reservation waiting on _get_lock().
+        store.create_pool(pool_id="pending_safe_pool", max_plugins=4)
+        pool_ps = mgr.get_or_create_pool("pending_safe_pool")
+        host_old_bound = SharedPluginHost("old_bound", "x:Y", cfg_r, pool_id="pending_safe_pool", pool_manager=mgr)
+        host_old_bound._worker_gen = 5
+        host_pending_b = SharedPluginHost("pending_b", "x:Y", cfg_r, pool_id="pending_safe_pool", pool_manager=mgr)
+        pool_ps._worker_gen = 5
+        pool_ps._tenants["old_bound"] = host_old_bound
+        pool_ps._pending_admissions["pending_b"] = host_pending_b
+        try:
+            detached = pool_ps._detach_dead_tenants_locked(exitcode=-1, only_worker_gen=5)
+            assert [h.plugin_id for h in detached] == ["old_bound"]
+            assert pool_ps._pending_admissions.get("pending_b") is host_pending_b
+            assert host_pending_b._crashed_exitcode is None
+        finally:
+            pool_ps._pending_admissions.pop("pending_b", None)
+            host_old_bound.transport.close()
+            host_pending_b.transport.close()
     finally:
         b_refresh_release.set()
         if b_refresh_tasks:

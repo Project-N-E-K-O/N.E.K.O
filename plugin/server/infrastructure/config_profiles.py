@@ -208,6 +208,10 @@ def _load_profiles_cfg_from_dir(
             plugin_id,
             profiles_path,
         )
+        if strict:
+            raise ValueError(
+                f"profiles.toml at {profiles_path} is missing a valid [config_profiles] table"
+            )
         return None
 
     # Every plugin rescan re-resolves profiles; report each source once per process.
@@ -295,9 +299,14 @@ def _resolve_profiles_source(
             )
         except FileNotFoundError as exc:
             raise ProfileRegistryVanishedError(req_profiles_path, str(exc)) from exc
-        if req_cfg is not None:
-            return req_cfg, req_dir, req_profiles_path, True
-        return None, req_dir, req_profiles_path, True
+        except OSError as exc:
+            exc.profile_registry_path = req_profiles_path  # type: ignore[attr-defined]
+            raise
+        if req_cfg is None:
+            raise ValueError(
+                f"profiles.toml at {req_profiles_path} is missing a valid [config_profiles] table"
+            )
+        return req_cfg, req_dir, req_profiles_path, True
 
     resolved_state_dir = _resolve_state_config_dir(
         plugin_id,
@@ -323,6 +332,10 @@ def _resolve_profiles_source(
                 )
             except FileNotFoundError as exc:
                 raise ProfileRegistryVanishedError(state_profiles_path, str(exc)) from exc
+            except OSError as exc:
+                if strict_profile_read:
+                    exc.profile_registry_path = state_profiles_path  # type: ignore[attr-defined]
+                raise
             if state_cfg is not None:
                 return state_cfg, resolved_state_dir, state_profiles_path, True
 
@@ -342,6 +355,10 @@ def _resolve_profiles_source(
             )
         except FileNotFoundError as exc:
             raise ProfileRegistryVanishedError(installed_profiles_path, str(exc)) from exc
+        except OSError as exc:
+            if strict_profile_read:
+                exc.profile_registry_path = installed_profiles_path  # type: ignore[attr-defined]
+            raise
         if installed_cfg is not None:
             return installed_cfg, installed_dir, installed_profiles_path, True
 
@@ -469,11 +486,16 @@ def apply_user_config_profiles(
             )
         return base_config
 
-    profile_exists = (
-        _path_exists_strict(profile_path)
-        if strict_profile_read
-        else profile_path.exists()
-    )
+    try:
+        profile_exists = (
+            _path_exists_strict(profile_path)
+            if strict_profile_read
+            else profile_path.exists()
+        )
+    except OSError as exc:
+        if strict_profile_read and _exists:
+            exc.profile_registry_path = _profiles_path  # type: ignore[attr-defined]
+        raise
     if not profile_exists:
         logger.warning(
             "Plugin {}: user profile file '{}' (resolved: {}) does not exist; using base config only",
@@ -482,9 +504,12 @@ def apply_user_config_profiles(
             profile_path,
         )
         if strict_profile_read:
-            raise FileNotFoundError(
+            err = FileNotFoundError(
                 f"Active user profile '{raw_path}' (resolved: {profile_path}) does not exist"
             )
+            if _exists:
+                err.profile_registry_path = _profiles_path  # type: ignore[attr-defined]
+            raise err
         return base_config
 
     if tomllib is None:
@@ -508,6 +533,8 @@ def apply_user_config_profiles(
             exc,
         )
         if strict_profile_read:
+            if isinstance(exc, OSError) and _exists:
+                exc.profile_registry_path = _profiles_path  # type: ignore[attr-defined]
             raise
         return base_config
 
