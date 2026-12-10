@@ -10,7 +10,7 @@
  * something. Every number of how it feels is in `feel.ts`.
  */
 import { FEEL, type BodyKind } from './feel'
-import { PAD_R, clamp, dist, keepInside, seeded, toWorld, type Layout, type Memory, type Mood, type Pt } from './arrange'
+import { PAD_R, clamp, dist, keepInside, seeded, toPx, toWorld, type Layout, type Memory, type Mood, type Pt } from './arrange'
 import { ANG, COS, PAD_N, SIN, integrate, padShape, padTarget, ringPath, topIn } from './pad'
 import { gapBetween, gatherAt, sayWeights, snapShift } from './drag'
 import { catTransform, hangTransform, padCircles, padRest, r1, tagTransform } from './paint'
@@ -370,6 +370,10 @@ export class ColonyEngine {
       s: L?.s ?? 0, W: L?.W ?? 0, H: L?.H ?? 0, settled: JSON.parse(JSON.stringify(this.settled)) as typeof this.settled, lastSnap: this.lastSnap,
       // Where each group is laid out to stand (bodies), as the layout has it now.
       pos: JSON.parse(JSON.stringify(this.host.memory.pos)) as Record<string, { x: number; y: number }>,
+      // Where each familiar is to stand (pixels of the canvas), as the layout has it now: they walk there.
+      targets: Object.fromEntries((L?.cats ?? []).map(c => [c.id, { x: c.x, y: c.y }])) as Record<string, { x: number; y: number }>,
+      // The middle of each group (pixels of the canvas), as its place is kept by the host.
+      middles: Object.fromEntries((L?.clusters ?? []).map(c => [c.key, toPx(L!, { x: c.o.x + c.cen.x, y: c.o.y + c.cen.y })])) as Record<string, { x: number; y: number }>,
     }
   }
 

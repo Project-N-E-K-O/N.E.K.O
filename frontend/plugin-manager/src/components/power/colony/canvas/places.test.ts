@@ -202,13 +202,38 @@ describe('the places of the groups, kept by the host', () => {
     expect(api.saveColonyLayout).not.toHaveBeenCalled()
   })
 
-  it('leaves what another tab keeps waiting in this browser when a move of this one is taken', async () => {
-    localStorage.setItem('nk.colony.places.waiting', JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:project:Blog': { x: 9, y: 9 } }))
-    api.saveColonyLayout.mockResolvedValue({ positions: {} })
+  it('keeps what waits in a record of this page alone: another page’s record is never written by it', async () => {
+    const other = JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:project:Blog': { x: 9, y: 9 } })
+    localStorage.setItem('nk.colony.places.waiting:other', other)
+    api.saveColonyLayout.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ success: true })
     putPlaces({ 'colony.group:project:Blog': { x: 20, y: 30 } })
     await flushPlaces()
-    // This tab's move was taken: its record goes; the other tab's stays.
-    expect(JSON.parse(localStorage.getItem('nk.colony.places.waiting')!)).toEqual({ 'colony.group:loose': { x: 1, y: 2 } })
+    // Not taken yet: in this page's own record; the other page's as it was.
+    const own = () => Object.keys(localStorage).filter(key => key.startsWith('nk.colony.places.waiting:') && !key.endsWith(':other'))
+    expect(own()).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(own()[0]!)!)).toEqual({ 'colony.group:project:Blog': { x: 20, y: 30 } })
+    expect(localStorage.getItem('nk.colony.places.waiting:other')).toBe(other)
+    await flushPlaces()
+    // Taken: this page's record goes; the other page's stays as it was.
+    expect(own()).toHaveLength(0)
+    expect(localStorage.getItem('nk.colony.places.waiting:other')).toBe(other)
+  })
+
+  it('takes over what other pages left waiting once it reads, sends it, and their records go', async () => {
+    localStorage.setItem('nk.colony.places.waiting:a', JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
+    localStorage.setItem('nk.colony.places.waiting:b', JSON.stringify({ 'colony.group:channels': null }))
+    localStorage.setItem('nk.colony.places.waiting', JSON.stringify({ 'colony.group:project:Old': { x: 5, y: 5 } }))
+    localStorage.setItem('unrelated', 'kept')
+    api.getColonyLayout.mockResolvedValue({ positions: {} })
+    api.saveColonyLayout.mockResolvedValue({ success: true })
+    await loadPlaces()
+    expect(Object.keys(localStorage).filter(key => key === 'nk.colony.places.waiting' || key.endsWith(':a') || key.endsWith(':b'))).toEqual([])
+    expect(localStorage.getItem('unrelated')).toBe('kept')
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(api.saveColonyLayout).toHaveBeenCalledWith(
+      { 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:channels': null, 'colony.group:project:Old': { x: 5, y: 5 } }, { merge: true },
+    )
   })
 
   it('starts from nothing again once reset', async () => {

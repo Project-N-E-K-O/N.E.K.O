@@ -98,7 +98,7 @@ import type { GivenAnswer } from '../ask'
 import FamiliarAvatar from './FamiliarAvatar.vue'
 import ColonyAsk from './ColonyAsk.vue'
 import { BASE_PX, MIN_PX, arrange, clamp, placeBubble, rankOf, toPx, toWorld } from './canvas/arrange'
-import type { ArrangeInput, Group, Layout, Memory } from './canvas/arrange'
+import type { ArrangeInput, Group, Layout, Memory, Pt } from './canvas/arrange'
 import type { CatFacts, ColonyEngine, EngineHost, Scene } from './canvas/engine'
 import { catTransform, hangTransform, stillPads, tagTransform } from './canvas/paint'
 import { fromPercent, movedPlace, placeKey, toPercent } from './canvas/persist'
@@ -324,38 +324,34 @@ function workedOut(groups: Group[], W: number, ask: ArrangeInput['ask']): Layout
 }
 
 /** Where the user put the groups before, from the host: taken once the colony is laid out the worked-out way first. */
-function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
-  if (!placesLoaded.value) return
+/**
+ * Where the user put the groups before, from the host. Before anything was moved here: taken at once. Read late
+ * (after the user moved a group here): returned, to be put on the canvas as it is finally drawn (`relayout`).
+ */
+function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']): Array<[string, Pt]> {
+  const late: Array<[string, Pt]> = []
+  if (!placesLoaded.value) return late
   // A group in the user's hand when the host is read keeps where it is (a drag adds to that); it takes the host's
   // place once let go, unless the user moved it (`keepPlaces`).
   const inHand = engine?.inHand() ?? new Set<string>()
   if (memory.manual) {
     // Read only after the user moved a group here: the others stand where the host kept them
     // (the scale and the height stay as they are now). And those held back while in hand.
-    if (!movedEarly.size && !adoptLater.size) return
-    const L = scene?.layout
-    const m = memory.manual
-    // The height it is drawn at now (as below): the window may have grown since the user moved a group.
-    const H = Math.max(roomHeight, m.h ?? roomHeight)
+    if (!movedEarly.size && !adoptLater.size) return late
     const wanted = new Set([...(movedEarly.size ? groups.map(g => g.key).filter(key => !movedEarly.has(key)) : []), ...adoptLater])
-    if (L) {
-      for (const key of wanted) {
-        if (inHand.has(key)) { adoptLater.add(key); continue }
-        adoptLater.delete(key)
-        // Just put down by the user (laid out before it is sent): where it is now is theirs.
-        if (key === memory.hot) continue
-        const at = places.value[placeKey(key)]
-        const c = L.clusters.find(each => each.key === key)
-        if (!at || !c) continue
-        const w = toWorld({ s: m.s, mx: m.mx, my: m.my, W, H }, fromPercent(at, W, H))
-        memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
-      }
+    for (const key of wanted) {
+      if (inHand.has(key)) { adoptLater.add(key); continue }
+      adoptLater.delete(key)
+      // Just put down by the user (laid out before it is sent): where it is now is theirs.
+      if (key === memory.hot) continue
+      const at = places.value[placeKey(key)]
+      if (at) late.push([key, at])
     }
     movedEarly.clear()
-    return
+    return late
   }
   const saved = groups.map(g => [g, places.value[placeKey(g.key)]] as const).filter(([, at]) => !!at)
-  if (!saved.length) return
+  if (!saved.length) return late
   const L0 = workedOut(groups, W, ask)
   memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: L0.H }
   for (const [group, at] of saved) {
@@ -365,6 +361,7 @@ function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']) {
     const w = toWorld(L0, fromPercent(at, W, L0.H))
     memory.pos[group.key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
   }
+  return late
 }
 
 function relayout() {
@@ -382,11 +379,21 @@ function relayout() {
   const ask = asker.value && frame
     ? { id: asker.value.id, w: bubbleW, h: frame.offsetHeight || 150, place: bubbleW <= W * BUBBLE_SHARE ? 'side' as const : 'below' as const }
     : null
-  adoptPlaces(groups, W, ask)
+  const late = adoptPlaces(groups, W, ask)
   // Once the user moved a group, the scale, the middle and the canvas's height stay.
-  const L = memory.manual
-    ? arrange({ groups, W, H: Math.max(roomHeight, memory.manual.h ?? roomHeight), ask }, memory)
-    : workedOut(groups, W, ask)
+  const manualH = () => Math.max(roomHeight, memory.manual?.h ?? roomHeight)
+  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask }, memory) : workedOut(groups, W, ask)
+  // Places read late: where the host keeps them on the canvas as it is drawn now (its scale and height), laid out
+  // again; twice, as being put there may change how small the colony is drawn.
+  for (let pass = 0; pass < 2 && late.length && memory.manual; pass += 1) {
+    for (const [key, at] of late) {
+      const c = L.clusters.find(each => each.key === key)
+      if (!c) continue
+      const w = toWorld(L, fromPercent(at, L.W, L.H))
+      memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
+    }
+    L = arrange({ groups, W, H: manualH(), ask }, memory)
+  }
   const H = L.H
   height.value = H
   arranged.value = !!memory.manual

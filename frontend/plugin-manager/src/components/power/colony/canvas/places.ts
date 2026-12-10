@@ -8,7 +8,8 @@
  * (`merge`), so what another window sent for other groups stays. What was not taken is sent again
  * on the next tick or once the network is back; what was changed here and not yet taken wins
  * over what the host answers meanwhile. It is kept in this browser as well until it is taken, so
- * a reload before then (offline, say) sends it again.
+ * a reload before then (offline, say) sends it again: each page in a record of its own, which the
+ * next page to load takes over.
  */
 import { ref, shallowRef } from 'vue'
 import { getColonyLayout, saveColonyLayout } from '@/api/console'
@@ -36,34 +37,39 @@ let forgetOnRead = false
 /** Whether what was left waiting in this browser (by an earlier page) was taken up. */
 let tookUpWaiting = false
 const WAITING_KEY = 'nk.colony.places.waiting'
+/** This page's own record of what waits to be taken: written by this page alone, so no other page's write is lost. */
+const ownRecord = () => `${WAITING_KEY}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+let ownKey = ownRecord()
 
-/**
- * Keep what waits to be taken in this browser too, key by key: what waits here is written; what was
- * taken here (`taken`) is taken out where it is still what was sent; what another tab keeps stays.
- */
-function keepWaiting(taken: Array<[string, Pt | null]> = []) {
+/** Keep what waits to be taken in this browser too (this page's own record; nothing, once all was taken). */
+function keepWaiting() {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? 'null')
-    const kept: Record<string, unknown> = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
-    for (const [key, value] of taken) {
-      if (!pending.has(key) && JSON.stringify(kept[key] ?? null) === JSON.stringify(value)) delete kept[key]
-    }
-    pending.forEach((value, key) => { kept[key] = value })
-    if (Object.keys(kept).length) localStorage.setItem(WAITING_KEY, JSON.stringify(kept))
-    else localStorage.removeItem(WAITING_KEY)
+    if (pending.size) localStorage.setItem(ownKey, JSON.stringify(Object.fromEntries(pending)))
+    else localStorage.removeItem(ownKey)
   } catch {
     // Not kept: sent again only for as long as this page stays open.
   }
 }
 
-/** What an earlier page left waiting to be taken: sent again, unless changed here since. */
+/**
+ * What other pages left waiting to be taken (closed or reloaded before it was): this page takes it over and
+ * sends it, unless changed here since, and their records go (this page's own keeps it from now on).
+ */
 function takeUpWaiting(onError?: (failure: unknown) => void) {
   if (tookUpWaiting) return
   tookUpWaiting = true
-  let left: Record<string, unknown> = {}
+  const left: Record<string, unknown> = {}
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(WAITING_KEY) ?? 'null')
-    if (raw && typeof raw === 'object') left = raw as Record<string, unknown>
+    const records: string[] = []
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (key && key !== ownKey && (key === WAITING_KEY || key.startsWith(`${WAITING_KEY}:`))) records.push(key)
+    }
+    for (const key of records) {
+      const raw: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
+      if (raw && typeof raw === 'object') Object.assign(left, raw)
+      localStorage.removeItem(key)
+    }
   } catch {
     return
   }
@@ -133,7 +139,7 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
         if (pending.get(key) === value) pending.delete(key)
         confirmedDuringRead?.set(key, value)
       }
-      keepWaiting(sending)
+      keepWaiting()
       dirty.value = pending.size > 0
       if (res?.positions && typeof res.positions === 'object') known.value = overlay(placesOf(res.positions))
     } catch (failure) {
@@ -186,4 +192,6 @@ export function resetColonyPlaces() {
   confirmedDuringRead = null
   forgetOnRead = false
   tookUpWaiting = false
+  // A page loaded anew (tests): a record of its own.
+  ownKey = ownRecord()
 }

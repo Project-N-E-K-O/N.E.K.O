@@ -55,7 +55,11 @@ export interface Memory {
   /** The scale the last layout came to, as the guess for the next. */
   sEst: number
   /** Set once the user moved a group: the scale, the middle and the canvas's height stay, nothing is laid out anew. */
-  manual: { s: number; mx: number; my: number; h?: number } | null
+  manual: {
+    s: number; mx: number; my: number; h?: number
+    /** The scale the canvas of this size can hold the groups at, as they stood when it got this size: kept while it does. */
+    fit?: { W: number; H: number; s: number }
+  } | null
   /** The group the user moved last: the others make room for it. */
   hot: string | null
   posKnown: boolean
@@ -549,8 +553,12 @@ export function arrange(input: ArrangeInput, memory: Memory): Layout {
   if (memory.manual) {
     s = memory.manual.s; mx = memory.manual.mx; my = memory.manual.my
     clusters = buildClusters(groups, placed, s, ask)
-    // The canvas got smaller than the groups as they stand: drawn smaller (where they stand, kept), never below the floor.
-    const fit = fitsIn(clusters, memory, W, H)
+    // The canvas got smaller than the groups as they stand: drawn smaller (where they stand, kept), never below the
+    // floor. Worked out when the canvas gets another size only: moving a group does not draw the others another size
+    // (nor make them stand elsewhere on the canvas); one taken past an edge is kept inside instead.
+    const m = memory.manual
+    if (!m.fit || m.fit.W !== W || m.fit.H !== H) m.fit = { W, H, s: fitsIn(clusters, memory, W, H) }
+    const fit = m.fit.s
     if (fit < s) {
       s = Math.max(FLOOR_PX, fit)
       clusters = buildClusters(groups, placed, s, ask)
