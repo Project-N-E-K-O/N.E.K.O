@@ -133,7 +133,26 @@ def create_plugin_host(
     *, plugin_id: str, entry_point: str, config_path: Path, source_only: bool = False
 ) -> PluginHostContract:
     from plugin.core.host import PluginProcessHost
+    from plugin.core.shared_host import SharedPluginHost, get_shared_host_manager
+    from plugin.server.application.runtime.tenant_planner import get_tenant_planner
 
+    bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+    placement = get_tenant_planner().resolve_placement(
+        plugin_id,
+        config_path,
+        source_only=source_only,
+        vendor_key=bound_vendor_key,
+        pool_member_counts=get_shared_host_manager().pool_member_counts(),
+    )
+    if placement.isolation_mode == "shared" and placement.pool_id:
+        return SharedPluginHost(
+            plugin_id,
+            entry_point,
+            config_path,
+            pool_id=placement.pool_id,
+            plugin_version=placement.eligibility.plugin_version,
+            install_channel=placement.eligibility.install_channel,
+        )
     return PluginProcessHost(
         plugin_id, entry_point, config_path, source_only=source_only
     )

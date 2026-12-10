@@ -744,9 +744,12 @@ class ChildTransport:
         *,
         message_uplink_endpoint: str,
         image_uplink_endpoint: str | None = None,
+        sync_ctx: zmq.Context | None = None,
+        async_ctx: zmq.asyncio.Context | None = None,
     ) -> None:
         # Sync context — used for the uplink PUSH socket (thread-safe via lock)
-        self._sync_ctx = zmq.Context()
+        self._owns_sync_ctx = sync_ctx is None
+        self._sync_ctx = sync_ctx if sync_ctx is not None else zmq.Context()
 
         self._ul_sock = self._sync_ctx.socket(zmq.PUSH)
         self._ul_sock.setsockopt(zmq.LINGER, _LINGER_MS)
@@ -763,7 +766,8 @@ class ChildTransport:
         self._message_batcher_init_lock = threading.Lock()
 
         # Async context — used for the downlink PULL socket (event-loop only)
-        self._async_ctx = zmq.asyncio.Context()
+        self._owns_async_ctx = async_ctx is None
+        self._async_ctx = async_ctx if async_ctx is not None else zmq.asyncio.Context()
         self._dl_sock = self._async_ctx.socket(zmq.PULL)
         self._dl_sock.setsockopt(zmq.LINGER, 0)
         self._dl_sock.connect(downlink_endpoint)
@@ -1088,11 +1092,20 @@ class ChildTransport:
         # inside it, so a sender that finished first read a stale False and
         # nobody terminated the context -- and the designated hand-off thread
         # is a daemon the process never joins.
-        for ctx in (self._async_ctx, self._sync_ctx):
-            try:
-                ctx.term()
-            except Exception:
-                pass
+        if getattr(self, "_owns_async_ctx", True):
+            async_ctx = getattr(self, "_async_ctx", None)
+            if async_ctx is not None:
+                try:
+                    async_ctx.term()
+                except Exception:
+                    pass
+        if getattr(self, "_owns_sync_ctx", True):
+            sync_ctx = getattr(self, "_sync_ctx", None)
+            if sync_ctx is not None:
+                try:
+                    sync_ctx.term()
+                except Exception:
+                    pass
 
 
 # ═══════════════════════════════════════════════════════════════════

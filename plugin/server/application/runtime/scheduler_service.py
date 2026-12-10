@@ -1,0 +1,431 @@
+"""Application service for shared extension host pools, assignments, and watchdog telemetry."""
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from plugin.core.shared_host import SharedHostManager, get_shared_host_manager
+from plugin.core.state import state
+from plugin.logging_config import get_logger
+from plugin.server.application.monitoring import MetricsQueryService
+from plugin.server.application.plugins.lifecycle_service import (
+    PluginLifecycleService,
+    _resolve_bound_vendor_key_sync,
+    plugin_in_development,
+)
+from plugin.server.application.runtime.tenant_planner import TenantPlanner, get_tenant_planner
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.tenant_policy import (
+    TargetIsolationMode,
+    TenantPolicyStore,
+    WatchdogSensitivity,
+    get_tenant_policy_store,
+)
+
+logger = get_logger("server.application.runtime.scheduler")
+
+
+def _snapshot_plugins_and_hosts_sync() -> tuple[dict[str, dict[str, Any]], dict[str, object]]:
+    with state.acquire_plugins_read_lock():
+        plugins_copy = {
+            str(pid): dict(meta)
+            for pid, meta in state.plugins.items()
+            if isinstance(pid, str) and isinstance(meta, dict)
+        }
+    with state.acquire_plugin_hosts_read_lock():
+        hosts_copy = dict(state.plugin_hosts)
+    return plugins_copy, hosts_copy
+
+
+def _get_plugin_meta_sync(plugin_id: str) -> dict[str, Any] | None:
+    with state.acquire_plugins_read_lock():
+        meta = state.plugins.get(plugin_id)
+        return dict(meta) if isinstance(meta, dict) else None
+
+
+def _get_cached_capability_report_sync(plugin_id: str) -> dict[str, Any] | None:
+    try:
+        from plugin.server.application.plugins.capability_analysis_service import analysis_service
+
+        report = analysis_service.get_report(plugin_id)
+        return dict(report) if isinstance(report, dict) else None
+    except Exception:
+        return None
+
+
+class RuntimeSchedulerService:
+    """Coordinate tenant policy mutations, eligibility queries, and live pool migrations."""
+
+    def __init__(
+        self,
+        *,
+        policy_store: TenantPolicyStore | None = None,
+        planner: TenantPlanner | None = None,
+        shared_manager: SharedHostManager | None = None,
+        metrics_service: MetricsQueryService | None = None,
+        lifecycle_service: PluginLifecycleService | None = None,
+    ) -> None:
+        self._policy_store = policy_store
+        self._planner = planner
+        self._shared_manager = shared_manager
+        self._metrics_service = metrics_service or MetricsQueryService()
+        self._lifecycle_service = lifecycle_service or PluginLifecycleService()
+
+    @property
+    def policy_store(self) -> TenantPolicyStore:
+        return self._policy_store or get_tenant_policy_store()
+
+    @property
+    def planner(self) -> TenantPlanner:
+        return self._planner or get_tenant_planner()
+
+    @property
+    def shared_manager(self) -> SharedHostManager:
+        return self._shared_manager or get_shared_host_manager()
+
+    def _evaluate_plugin_sync(
+        self,
+        plugin_id: str,
+        meta: dict[str, Any],
+        *,
+        member_counts: dict[str, int],
+    ) -> dict[str, Any]:
+        raw_cfg = meta.get("config_path")
+        config_path = Path(str(raw_cfg)) if raw_cfg else None
+        if config_path is None:
+            return {
+                "plugin_id": plugin_id,
+                "name": str(meta.get("name") or plugin_id),
+                "version": str(meta.get("version") or ""),
+                "placement": None,
+                "eligibility": None,
+            }
+        source_only = bool(plugin_in_development(plugin_id))
+        bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+        cap_report = _get_cached_capability_report_sync(plugin_id)
+        placement = self.planner.resolve_placement(
+            plugin_id,
+            config_path,
+            source_only=source_only,
+            vendor_key=bound_vendor_key,
+            capability_report=cap_report,
+            pool_member_counts=member_counts,
+        )
+        return {
+            "plugin_id": plugin_id,
+            "name": str(meta.get("name") or plugin_id),
+            "version": placement.eligibility.plugin_version or str(meta.get("version") or ""),
+            "placement": placement.to_dict(),
+            "eligibility": placement.eligibility.to_dict(),
+        }
+
+    async def get_overview(self, *, refresh_telemetry: bool = True) -> dict[str, Any]:
+        """Return deduplicated resource totals, live pools, and per-plugin scheduling state."""
+        metrics_payload = await self._metrics_service.get_all_plugin_metrics()
+        if refresh_telemetry:
+            pool_telemetry = await self.shared_manager.refresh_all_telemetry(timeout=1.5)
+        else:
+            pool_telemetry = self.shared_manager.get_runtime_telemetry_snapshot()
+
+        snap = await self.policy_store.asnapshot()
+        plugins_map, hosts_map = await asyncio.to_thread(_snapshot_plugins_and_hosts_sync)
+        member_counts = self.shared_manager.pool_member_counts()
+
+        # Index per-process metrics by pool_id and pid for pool-card enrichment.
+        processes = metrics_payload.get("processes", [])
+        process_by_pool: dict[str, dict[str, Any]] = {}
+        if isinstance(processes, list):
+            for proc in processes:
+                if isinstance(proc, dict) and proc.get("pool_id"):
+                    process_by_pool[str(proc["pool_id"])] = proc
+
+        pools_view: list[dict[str, Any]] = []
+        for pool_id in sorted(snap.pools):
+            policy = snap.pools[pool_id]
+            live = pool_telemetry.get(pool_id) or {}
+            proc_metrics = process_by_pool.get(pool_id)
+            pools_view.append(
+                {
+                    **policy.to_dict(),
+                    "alive": bool(live.get("alive", False)),
+                    "pid": live.get("pid"),
+                    "plugin_ids": list(live.get("plugin_ids") or []),
+                    "plugin_count": int(live.get("plugin_count") or 0),
+                    "event_loop_lag_ms_p95": float(live.get("event_loop_lag_ms_p95") or 0.0),
+                    "metrics": proc_metrics,
+                }
+            )
+
+        def _evaluate_all_sync() -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            for pid in sorted(plugins_map):
+                info = self._evaluate_plugin_sync(pid, plugins_map[pid], member_counts=member_counts)
+                host = hosts_map.get(pid)
+                running = host is not None and bool(getattr(host, "is_alive", lambda: False)())
+                override = snap.user_overrides.get(pid)
+                info.update(
+                    {
+                        "running": running,
+                        "running_isolation_mode": (
+                            str(getattr(host, "isolation_mode", "dedicated")) if running else None
+                        ),
+                        "running_pool_id": getattr(host, "pool_id", None) if running else None,
+                        "startup_ms": getattr(host, "last_startup_ms", None) if running else None,
+                        "user_override": override.to_dict() if override is not None else None,
+                        "watchdog_profile": self.shared_manager.get_tenant_profile(pid),
+                    }
+                )
+                rows.append(info)
+            return rows
+
+        plugin_rows = await asyncio.to_thread(_evaluate_all_sync)
+        return {
+            "shared_host_enabled": self.policy_store.effective_shared_host_enabled(),
+            "policy_shared_host_enabled": snap.shared_host_enabled,
+            "min_market_reputation_score": snap.min_market_reputation_score,
+            "marketplace_fault_reporting_enabled": snap.marketplace_fault_reporting_enabled,
+            "global": metrics_payload.get("global", {}),
+            "processes": processes,
+            "pools": pools_view,
+            "plugins": plugin_rows,
+            "watchdog_demotions": {
+                pid: rec.to_dict() for pid, rec in sorted(snap.watchdog_demotions.items())
+            },
+            "fault_events_count": len(snap.fault_events),
+        }
+
+    async def list_pools(self) -> dict[str, Any]:
+        pools = await self.policy_store.alist_pools()
+        telemetry = self.shared_manager.get_runtime_telemetry_snapshot()
+        items = []
+        for pool in pools:
+            live = telemetry.get(pool.pool_id) or {}
+            items.append(
+                {
+                    **pool.to_dict(),
+                    "alive": bool(live.get("alive", False)),
+                    "pid": live.get("pid"),
+                    "plugin_ids": list(live.get("plugin_ids") or []),
+                    "plugin_count": int(live.get("plugin_count") or 0),
+                    "event_loop_lag_ms_p95": float(live.get("event_loop_lag_ms_p95") or 0.0),
+                }
+            )
+        return {"pools": items}
+
+    async def create_pool(
+        self,
+        *,
+        pool_id: str,
+        max_plugins: int = 16,
+        watchdog_sensitivity: WatchdogSensitivity = "standard",
+        auto_demote: bool = True,
+        description: str = "",
+    ) -> dict[str, Any]:
+        try:
+            pool = await self.policy_store.acreate_pool(
+                pool_id=pool_id,
+                max_plugins=max_plugins,
+                watchdog_sensitivity=watchdog_sensitivity,
+                auto_demote=auto_demote,
+                description=description,
+            )
+        except FileExistsError as exc:
+            raise ServerDomainError(
+                code="POOL_ALREADY_EXISTS",
+                message=str(exc),
+                status_code=409,
+                details={"pool_id": pool_id},
+            ) from exc
+        except ValueError as exc:
+            raise ServerDomainError(
+                code="INVALID_POOL_CONFIG",
+                message=str(exc),
+                status_code=400,
+                details={"pool_id": pool_id},
+            ) from exc
+        return {"success": True, "pool": pool.to_dict()}
+
+    async def update_pool(
+        self,
+        pool_id: str,
+        *,
+        max_plugins: int | None = None,
+        watchdog_sensitivity: WatchdogSensitivity | None = None,
+        auto_demote: bool | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            pool = await self.policy_store.aupdate_pool(
+                pool_id,
+                max_plugins=max_plugins,
+                watchdog_sensitivity=watchdog_sensitivity,
+                auto_demote=auto_demote,
+                description=description,
+            )
+        except KeyError as exc:
+            raise ServerDomainError(
+                code="POOL_NOT_FOUND",
+                message=str(exc),
+                status_code=404,
+                details={"pool_id": pool_id},
+            ) from exc
+        except ValueError as exc:
+            raise ServerDomainError(
+                code="INVALID_POOL_CONFIG",
+                message=str(exc),
+                status_code=400,
+                details={"pool_id": pool_id},
+            ) from exc
+        await self.shared_manager.sync_pool_policy(pool)
+        return {"success": True, "pool": pool.to_dict()}
+
+    async def delete_pool(self, pool_id: str, *, apply_now: bool = False) -> dict[str, Any]:
+        live_pool = self.shared_manager.get_pool(pool_id)
+        live_members = live_pool.member_plugin_ids() if live_pool is not None else []
+        try:
+            affected = await self.policy_store.adelete_pool(pool_id)
+        except KeyError as exc:
+            raise ServerDomainError(
+                code="POOL_NOT_FOUND",
+                message=str(exc),
+                status_code=404,
+                details={"pool_id": pool_id},
+            ) from exc
+        except ValueError as exc:
+            raise ServerDomainError(
+                code="POOL_DELETE_FORBIDDEN",
+                message=str(exc),
+                status_code=400,
+                details={"pool_id": pool_id},
+            ) from exc
+
+        migrated: list[str] = []
+        if apply_now:
+            targets = sorted(set(affected) | set(live_members))
+            for pid in targets:
+                try:
+                    res = await self._lifecycle_service.reload_plugin(pid, only_if_running=True)
+                    if not res.get("skipped"):
+                        migrated.append(pid)
+                except Exception as exc:
+                    logger.warning("Failed to migrate '{}' after deleting pool '{}': {}", pid, pool_id, exc)
+            await self.shared_manager.shutdown_pool(pool_id)
+
+        return {
+            "success": True,
+            "pool_id": pool_id,
+            "affected_plugins": affected,
+            "migrated_plugins": migrated,
+        }
+
+    async def set_assignment(
+        self,
+        plugin_id: str,
+        *,
+        target_mode: TargetIsolationMode,
+        pool_id: str | None = None,
+        lock_assignment: bool = False,
+        apply_now: bool = False,
+    ) -> dict[str, Any]:
+        meta = await asyncio.to_thread(_get_plugin_meta_sync, plugin_id)
+        if meta is None:
+            raise ServerDomainError(
+                code="PLUGIN_NOT_FOUND",
+                message=f"Plugin '{plugin_id}' not found",
+                status_code=404,
+                details={"plugin_id": plugin_id},
+            )
+
+        if target_mode == "shared":
+            member_counts = self.shared_manager.pool_member_counts()
+            evaluated = await asyncio.to_thread(
+                self._evaluate_plugin_sync,
+                plugin_id,
+                meta,
+                member_counts=member_counts,
+            )
+            elig = evaluated.get("eligibility")
+            if isinstance(elig, dict) and not elig.get("technically_eligible", False):
+                raise ServerDomainError(
+                    code="PLUGIN_SHARED_HOST_INELIGIBLE",
+                    message=f"Plugin '{plugin_id}' failed 1B shared-host eligibility checks",
+                    status_code=400,
+                    details={
+                        "plugin_id": plugin_id,
+                        "hard_blocked_reasons": list(elig.get("hard_blocked_reasons") or []),
+                        "findings": list(elig.get("findings") or []),
+                    },
+                )
+
+        try:
+            override = await self.policy_store.aset_assignment(
+                plugin_id,
+                target_mode=target_mode,
+                pool_id=pool_id,
+                lock_assignment=lock_assignment,
+            )
+        except KeyError as exc:
+            raise ServerDomainError(
+                code="POOL_NOT_FOUND",
+                message=str(exc),
+                status_code=404,
+                details={"plugin_id": plugin_id, "pool_id": pool_id},
+            ) from exc
+        except ValueError as exc:
+            raise ServerDomainError(
+                code="INVALID_ASSIGNMENT",
+                message=str(exc),
+                status_code=400,
+                details={"plugin_id": plugin_id, "pool_id": pool_id},
+            ) from exc
+
+        migrated = False
+        if apply_now:
+            res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
+            migrated = not bool(res.get("skipped"))
+
+        return {
+            "success": True,
+            "plugin_id": plugin_id,
+            "override": override.to_dict() if override is not None else None,
+            "migrated": migrated,
+        }
+
+    async def clear_demotion(self, plugin_id: str, *, apply_now: bool = False) -> dict[str, Any]:
+        cleared = await self.policy_store.aclear_demotion(plugin_id)
+        migrated = False
+        if apply_now and cleared:
+            res = await self._lifecycle_service.reload_plugin(plugin_id, only_if_running=True)
+            migrated = not bool(res.get("skipped"))
+        return {
+            "success": True,
+            "plugin_id": plugin_id,
+            "cleared": cleared,
+            "migrated": migrated,
+        }
+
+    async def list_fault_events(self, *, plugin_id: str | None = None) -> dict[str, Any]:
+        snap = await self.policy_store.asnapshot()
+        events = await self.policy_store.alist_fault_events(plugin_id=plugin_id)
+        return {
+            "marketplace_fault_reporting_enabled": snap.marketplace_fault_reporting_enabled,
+            "events": [ev.to_dict() for ev in events],
+        }
+
+    async def set_fault_reporting_enabled(self, enabled: bool) -> dict[str, Any]:
+        new_value = await self.policy_store.aset_fault_reporting_enabled(bool(enabled))
+        return {"success": True, "marketplace_fault_reporting_enabled": new_value}
+
+    async def set_shared_host_enabled(self, enabled: bool) -> dict[str, Any]:
+        snap = await self.policy_store.aset_shared_host_enabled(bool(enabled))
+        return {
+            "success": True,
+            "shared_host_enabled": self.policy_store.effective_shared_host_enabled(),
+            "policy_shared_host_enabled": snap.shared_host_enabled,
+        }
+
+
+runtime_scheduler_service = RuntimeSchedulerService()
+
+__all__ = ["RuntimeSchedulerService", "runtime_scheduler_service"]

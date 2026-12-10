@@ -720,6 +720,8 @@ class ServerLifecycleService:
 
         await self.ensure_delivery_path_started()
 
+        self._install_shared_host_migration_handler()
+
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
 
@@ -988,6 +990,35 @@ class ServerLifecycleService:
 
         return failed
 
+    def _install_shared_host_migration_handler(self) -> None:
+        """Connect shared-worker watchdog demotion & crash recovery to PluginLifecycleService."""
+        from plugin.core.shared_host import get_shared_host_manager
+
+        async def _migrate_plugin(plugin_id: str, reason: str) -> None:
+            from plugin.server.application.plugins import lifecycle_service as _lifecycle_mod
+
+            if getattr(_lifecycle_mod, "_operations_shutting_down", False):
+                return
+            logger.warning(
+                "Migrating/recovering shared plugin '{}' due to '{}'",
+                plugin_id,
+                reason,
+            )
+            try:
+                await self._plugin_lifecycle_service.reload_plugin(
+                    plugin_id,
+                    only_if_running=True,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Shared plugin migration failed for '{}' ({}): {}",
+                    plugin_id,
+                    reason,
+                    exc,
+                )
+
+        get_shared_host_manager().set_migration_handler(_migrate_plugin)
+
     async def _shutdown_hosts(self) -> bool:
         hosts_snapshot = self._get_plugin_hosts_snapshot()
         if not hosts_snapshot:
@@ -1112,9 +1143,18 @@ class ServerLifecycleService:
 
         async def _stop_hosts():
             try:
-                return await self._shutdown_hosts()
+                had_host_errors = await self._shutdown_hosts()
             finally:
+                try:
+                    from plugin.core.shared_host import get_shared_host_manager
+
+                    mgr = get_shared_host_manager()
+                    mgr.set_migration_handler(None)
+                    await mgr.shutdown_all(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                except Exception as exc:
+                    logger.warning("failed to stop shared worker pools: {}", exc)
                 hosts_stopped.set()
+            return had_host_errors
 
         parallel_tasks = {
             "metrics": asyncio.create_task(_stop_metrics()),

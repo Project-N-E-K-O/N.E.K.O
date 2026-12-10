@@ -6,11 +6,13 @@ here, so plugins keep one public interface and one persistence implementation.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import io
 import logging
 import logging.handlers
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 import os
 import re
 import sys
@@ -832,6 +834,21 @@ _runtime_result: Any = None
 _runtime_owns_root = False
 _runtime_lock = threading.RLock()
 _runtime_lock_pid = os.getpid()
+_PLUGIN_LOG_SERVICE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_neko_plugin_log_service",
+    default=None,
+)
+
+
+@contextmanager
+def plugin_log_service_scope(service_name: str | None) -> Iterator[None]:
+    """Bind the active plugin log service name for the current task/thread context."""
+    normalized = service_name.strip() if isinstance(service_name, str) and service_name.strip() else None
+    token = _PLUGIN_LOG_SERVICE.set(normalized)
+    try:
+        yield
+    finally:
+        _PLUGIN_LOG_SERVICE.reset(token)
 
 
 def _process_lock():
@@ -1028,7 +1045,90 @@ def resolve_plugin_log_directory(*, log_subdir: str | None = None) -> Path:
     return resolve_log_directory(log_subdir=log_subdir)
 
 
+def setup_tenant_plugin_logging(
+    plugin_id: str,
+    *,
+    log_level: int = logging.INFO,
+) -> tuple["PluginLoggerAdapter", Any]:
+    """Configure an isolated per-plugin log namespace inside a shared worker process.
+
+    Unlike ``setup_plugin_logging(..., own_root=True)``, this installs file/stderr
+    handlers solely on ``<APP_NAME>.Plugin_<plugin_id>`` without taking over the
+    root logger or overwriting process-global ``_runtime_service`` / env state.
+    """
+    from config import APP_NAME
+    from plugin._logging_runtime import install_namespace_handlers
+    from plugin.logging_layout import plugin_log_service_name
+    from utils.logger_config import (
+        RobustLoggerConfig,
+        create_console_stream_handler,
+        create_log_formatter,
+        install_httpx_filter,
+        install_message_formatting,
+        mark_project_handler,
+    )
+
+    service_name = plugin_log_service_name(plugin_id)
+    with _process_lock():
+        install_message_formatting()
+        config = None
+        base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
+        try:
+            config = RobustLoggerConfig(
+                service_name=service_name,
+                log_level=log_level,
+                log_subdir="plugin",
+            )
+            handlers = list(config.iter_handlers(delay=True))
+            for handler in handlers:
+                _wrap_handler_formatter(handler)
+                _ensure_handler_output_redaction(handler)
+            install_namespace_handlers(base_logger, handlers, log_level)
+            if _active_log_file(service_name) != config.log_file.absolute():
+                raise OSError("Primary plugin log file could not be opened")
+        except Exception as error:
+            config = None
+            handler = create_console_stream_handler("stderr")
+            handler.setFormatter(_RedactingLogFormatter(create_log_formatter()))
+            mark_project_handler(handler)
+            _ensure_handler_output_redaction(handler)
+            install_namespace_handlers(base_logger, [handler], log_level)
+            base_logger.warning("Plugin file logging unavailable (%s); using stderr", type(error).__name__)
+        if _REDACTING_FILTER not in base_logger.filters:
+            base_logger.addFilter(_REDACTING_FILTER)
+        for existing_handler in list(base_logger.handlers):
+            _ensure_handler_output_redaction(existing_handler)
+        _install_redacting_log_record_factory()
+        install_httpx_filter()
+
+    adapter = PluginLoggerAdapter(
+        f"plugin.{plugin_id}",
+        extra={"plugin_id": plugin_id},
+        service_name=service_name,
+    )
+    return adapter, config
+
+
+def close_tenant_plugin_logging(plugin_id: str) -> None:
+    """Close and detach owned handlers for one tenant plugin namespace."""
+    from config import APP_NAME
+    from plugin._logging_runtime import close_unbound_handlers
+    from plugin.logging_layout import plugin_log_service_name
+
+    service_name = plugin_log_service_name(plugin_id)
+    with _process_lock():
+        base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
+        owned = [h for h in list(base_logger.handlers) if getattr(h, "_neko_owned", False)]
+        for handler in owned:
+            base_logger.removeHandler(handler)
+        if owned:
+            close_unbound_handlers(owned)
+
+
 def _service_name() -> str:
+    scoped = _PLUGIN_LOG_SERVICE.get()
+    if scoped:
+        return scoped
     if _runtime_pid == os.getpid() and _runtime_service:
         return _runtime_service
     return os.getenv("NEKO_PLUGIN_SERVICE_NAME") or "Plugin"
@@ -1063,17 +1163,23 @@ class PluginLoggerAdapter:
     when used, so module-level SDK loggers follow child-process initialization.
     """
 
-    __slots__ = ("_component", "_extra", "_opt_exc_info")
+    __slots__ = ("_component", "_extra", "_opt_exc_info", "_service_name")
 
     def __init__(
         self,
         component: str,
         extra: Optional[dict] = None,
         opt_exc_info: Any = None,
+        service_name: Optional[str] = None,
     ):
         self._component = component
         self._extra: dict = dict(extra) if extra else {}
         self._opt_exc_info = opt_exc_info  # Set only by opt(exception=...), effective once.
+        self._service_name = (
+            service_name.strip()
+            if isinstance(service_name, str) and service_name.strip()
+            else None
+        )
 
     # -- Lazy underlying stdlib logger resolution --
     def _resolve_logger(self) -> logging.Logger:
@@ -1081,7 +1187,7 @@ class PluginLoggerAdapter:
             from config import APP_NAME as _app_name
         except Exception:
             _app_name = "N.E.K.O"
-        service_name = _service_name()
+        service_name = self._service_name or _service_name()
         return logging.getLogger(f"{_app_name}.{service_name}.{self._component}")
 
     # -- Internal dispatch --
@@ -1182,7 +1288,11 @@ class PluginLoggerAdapter:
     def bind(self, **extra: Any) -> "PluginLoggerAdapter":
         merged = dict(self._extra)
         merged.update(extra)
-        return PluginLoggerAdapter(self._component, extra=merged)
+        return PluginLoggerAdapter(
+            self._component,
+            extra=merged,
+            service_name=self._service_name,
+        )
 
     def opt(self, *, exception: Any = None, depth: int = 0, lazy: bool = False,
             colors: bool = False, raw: bool = False, capture: bool = True) -> "PluginLoggerAdapter":
@@ -1192,6 +1302,7 @@ class PluginLoggerAdapter:
             self._component,
             extra=self._extra,
             opt_exc_info=True if exception is True else exception if exception else None,
+            service_name=self._service_name,
         )
 
     def add(self, *args, **kwargs) -> int:  # noqa: ARG002 — Loguru API compatibility.
@@ -1339,6 +1450,9 @@ __all__ = [
     "logger",
     "get_logger",
     "setup_logging",
+    "setup_tenant_plugin_logging",
+    "close_tenant_plugin_logging",
+    "plugin_log_service_scope",
     "configure_default_logger",
     "intercept_standard_logging",
     "format_log_text",

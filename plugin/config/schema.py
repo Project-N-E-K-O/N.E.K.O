@@ -322,6 +322,18 @@ class PluginRuntimeSchema(BaseModel):
     priority: Optional[int] = None
     timeout: Optional[float] = None
     startup_failure: Literal["warn", "fail", "ignore"] = "warn"
+    isolation: Literal["auto", "shared", "dedicated"] = "auto"
+
+    @field_validator("isolation", mode="before")
+    @classmethod
+    def validate_isolation(cls, value: object) -> object:
+        if value is None:
+            return "auto"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"auto", "shared", "dedicated"}:
+                return normalized
+        raise ValueError("plugin_runtime.isolation must be one of: auto, shared, dedicated")
 
     @field_validator("timeout", mode="before")
     @classmethod

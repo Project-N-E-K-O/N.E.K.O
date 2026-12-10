@@ -612,7 +612,7 @@ class PluginContext:
         with self._runtime_lock:
             if self._rpc_closed:
                 raise RuntimeError("Plugin context is closed")
-            _watcher_set(sub_id, watcher)
+            _watcher_set(sub_id, watcher, plugin_id=self.plugin_id)
             self._conversation_watchers[sub_id] = watcher
 
     def _unregister_conversation_watcher(self, sub_id: str) -> None:

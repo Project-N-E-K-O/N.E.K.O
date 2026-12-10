@@ -1,0 +1,641 @@
+"""Static 1B eligibility screening and multi-tenant pool placement planner.
+
+Implements the approved ``1B + market channel + marketplace reputation (#4698)``
+admission policy:
+
+- **Hard technical gates (1B)**: ``source_only`` dev projects, manifest
+  ``isolation = "dedicated"``, private ``vendor/`` or external ``vendor_key``
+  / ``uv.lock``, native extensions (``.pyd`` / ``.so`` / ``.dll`` / ``.dylib``),
+  native loaders (``ctypes`` / ``cffi``), managed local services
+  (``[plugin.service] enabled = true``), process-global state mutation
+  (``sys.path`` / ``sys.modules`` / ``os.environ`` writes, ``os.chdir``,
+  ``signal.signal``, etc.), and dynamic execution blind spots (``exec`` /
+  ``eval`` / ``compile`` / ``__import__``).  Plugins failing any hard gate
+  always run in a dedicated subprocess.
+- **Trust & reputation gate**: only ``builtin`` plugins and ``market`` plugins
+  (whose optional marketplace reputation metadata passes threshold / is not
+  restricted) enter shared pools automatically (``builtin_shared`` /
+  ``market_shared``).  ``manual`` / ``imported`` / unknown plugins default to
+  ``dedicated``, while remaining assignable by an explicit user override if
+  they pass every hard technical gate.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import tomllib
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from plugin.logging_config import get_logger
+from plugin.server.infrastructure.tenant_policy import (
+    BUILTIN_SHARED_POOL_ID,
+    DEDICATED_MODE,
+    MARKET_SHARED_POOL_ID,
+    SHARED_MODE,
+    MarketReputationRecord,
+    TenantPolicyStore,
+    get_tenant_policy_store,
+)
+from plugin.utils.source_paths import iter_plugin_python_files
+
+logger = get_logger("server.application.runtime.tenant_planner")
+
+_NATIVE_EXTENSION_SUFFIXES = frozenset({".pyd", ".so", ".dll", ".dylib"})
+_SKIP_SCAN_DIRS = frozenset({"__pycache__", ".git", ".venv", "venv", "node_modules", "tests", "test"})
+_NATIVE_LOADER_MODULES = frozenset({"ctypes", "_ctypes", "cffi", "_cffi_backend", "cython"})
+_DYNAMIC_EXEC_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
+_ENVIRON_MUTATING_METHODS = frozenset({"setdefault", "update", "pop", "popitem", "clear"})
+_SEQ_MUTATING_METHODS = frozenset({"insert", "append", "extend", "remove", "pop", "clear", "sort", "reverse"})
+_GLOBAL_MUTATING_CALLS = frozenset(
+    {
+        "os.putenv",
+        "os.unsetenv",
+        "os.chdir",
+        "os.fchdir",
+        "signal.signal",
+        "sys.setrecursionlimit",
+        "sys.settrace",
+        "sys.setprofile",
+        "sys.addaudithook",
+        "threading.settrace",
+        "threading.setprofile",
+        "logging.disable",
+    }
+)
+_MAX_AST_FILES = 200
+_MAX_AST_FILE_BYTES = 1024 * 1024
+_MAX_FINDINGS = 40
+
+
+@dataclass(frozen=True)
+class EligibilityDecision:
+    """Structured static + trust eligibility verdict for one plugin."""
+
+    plugin_id: str
+    plugin_version: str
+    install_channel: str
+    manifest_isolation: str
+    technically_eligible: bool
+    auto_shared_eligible: bool
+    hard_blocked_reasons: tuple[str, ...]
+    trust_blocked_reasons: tuple[str, ...]
+    findings: tuple[dict[str, Any], ...]
+    default_pool_id: str | None
+    market_reputation: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload["hard_blocked_reasons"] = list(self.hard_blocked_reasons)
+        payload["trust_blocked_reasons"] = list(self.trust_blocked_reasons)
+        payload["findings"] = list(self.findings)
+        return payload
+
+
+@dataclass(frozen=True)
+class PlacementDecision:
+    """Effective host placement decision for starting a plugin."""
+
+    plugin_id: str
+    isolation_mode: Literal["shared", "dedicated"]
+    pool_id: str | None
+    reason_code: str
+    locked: bool
+    eligibility: EligibilityDecision
+    active_demotion: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plugin_id": self.plugin_id,
+            "isolation_mode": self.isolation_mode,
+            "pool_id": self.pool_id,
+            "reason_code": self.reason_code,
+            "locked": self.locked,
+            "eligibility": self.eligibility.to_dict(),
+            "active_demotion": self.active_demotion,
+        }
+
+
+def _load_manifest_dict(config_path: Path) -> dict[str, Any]:
+    try:
+        with config_path.open("rb") as handle:
+            parsed = tomllib.load(handle)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _has_bundled_vendor(plugin_dir: Path) -> bool:
+    vendor_dir = plugin_dir / "vendor"
+    if not vendor_dir.is_dir():
+        return False
+    try:
+        for _root, _dirs, files in os.walk(vendor_dir):
+            if files:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _find_native_extensions(plugin_dir: Path) -> list[str]:
+    hits: list[str] = []
+    try:
+        for root, dirs, files in os.walk(plugin_dir):
+            dirs[:] = [d for d in dirs if d not in _SKIP_SCAN_DIRS and not d.startswith(".")]
+            for name in files:
+                lower = name.lower()
+                if any(lower.endswith(ext) for ext in _NATIVE_EXTENSION_SUFFIXES):
+                    rel = (Path(root) / name).relative_to(plugin_dir).as_posix()
+                    hits.append(rel)
+                    if len(hits) >= 10:
+                        return sorted(hits)
+    except OSError:
+        return hits
+    return sorted(hits)
+
+
+def _resolve_attr_chain(node: ast.AST, aliases: Mapping[str, str]) -> str:
+    parts: list[str] = []
+    cur: ast.AST | None = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        root = aliases.get(cur.id, cur.id)
+        parts.append(root)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]]]:
+    """Bounded AST scan for native loaders, process-global mutations, and dynamic exec."""
+    reasons: set[str] = set()
+    findings: list[dict[str, Any]] = []
+
+    def _add(code: str, rel_file: str, lineno: int, symbol: str) -> None:
+        reasons.add(code)
+        if len(findings) < _MAX_FINDINGS:
+            findings.append(
+                {
+                    "code": code,
+                    "file": rel_file,
+                    "line": int(lineno),
+                    "symbol": symbol,
+                }
+            )
+
+    scanned = 0
+    for py_path in iter_plugin_python_files(plugin_dir):
+        if scanned >= _MAX_AST_FILES:
+            break
+        try:
+            rel = py_path.relative_to(plugin_dir)
+        except ValueError:
+            continue
+        if any(part in _SKIP_SCAN_DIRS for part in rel.parts[:-1]):
+            continue
+        rel_posix = rel.as_posix()
+        try:
+            if py_path.stat().st_size > _MAX_AST_FILE_BYTES:
+                continue
+            source = py_path.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(source, filename=rel_posix)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        scanned += 1
+
+        aliases: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".", 1)[0]
+                    bound = alias.asname or top
+                    aliases[bound] = alias.name
+                    if top in _NATIVE_LOADER_MODULES:
+                        _add("native_loader", rel_posix, node.lineno, alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                top = mod.split(".", 1)[0]
+                if top in _NATIVE_LOADER_MODULES:
+                    _add("native_loader", rel_posix, node.lineno, mod)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name
+                    if mod:
+                        aliases[bound] = f"{mod}.{alias.name}"
+                        if f"{mod}.{alias.name}".split(".", 1)[0] in _NATIVE_LOADER_MODULES:
+                            _add("native_loader", rel_posix, node.lineno, f"{mod}.{alias.name}")
+
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = (
+                    list(node.targets)
+                    if isinstance(node, ast.Assign)
+                    else [node.target]
+                )
+                for target in targets:
+                    if isinstance(target, ast.Subscript):
+                        chain = _resolve_attr_chain(target.value, aliases)
+                        if chain in {"os.environ", "sys.modules", "sys.path"}:
+                            _add("global_state_mutation", rel_posix, node.lineno, f"{chain}[]=")
+                    elif isinstance(target, ast.Attribute):
+                        chain = _resolve_attr_chain(target, aliases)
+                        if chain in {"sys.path", "sys.stdout", "sys.stderr", "sys.stdin", "sys.meta_path", "os.environ"}:
+                            _add("global_state_mutation", rel_posix, node.lineno, f"{chain}=")
+            elif isinstance(node, ast.Delete):
+                for target in node.targets:
+                    if isinstance(target, ast.Subscript):
+                        chain = _resolve_attr_chain(target.value, aliases)
+                        if chain in {"os.environ", "sys.modules", "sys.path"}:
+                            _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
+            elif isinstance(node, ast.Call):
+                chain = _resolve_attr_chain(node.func, aliases)
+                if not chain:
+                    continue
+                if chain in _DYNAMIC_EXEC_BUILTINS or chain in {
+                    "builtins.exec",
+                    "builtins.eval",
+                    "builtins.compile",
+                    "builtins.__import__",
+                }:
+                    _add("dynamic_blind_spot", rel_posix, node.lineno, chain)
+                elif chain in _GLOBAL_MUTATING_CALLS:
+                    _add("global_state_mutation", rel_posix, node.lineno, chain)
+                elif isinstance(node.func, ast.Attribute):
+                    owner = _resolve_attr_chain(node.func.value, aliases)
+                    method = node.func.attr
+                    if owner in {"os.environ", "sys.modules"} and method in _ENVIRON_MUTATING_METHODS:
+                        _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
+                    elif owner in {"sys.path", "sys.meta_path"} and method in _SEQ_MUTATING_METHODS:
+                        _add("global_state_mutation", rel_posix, node.lineno, f"{owner}.{method}")
+
+    return reasons, findings
+
+
+def _resolve_install_provenance(
+    plugin_id: str,
+    config_path: Path,
+) -> tuple[str, str | None]:
+    """Return ``(install_channel, package_sha256)`` using InstallSourceManager with safe fallback."""
+    resolved_dir = config_path.expanduser().resolve(strict=False).parent
+    try:
+        from plugin.server.application.install_source import get_install_source_manager
+
+        mgr = get_install_source_manager()
+        if mgr is not None:
+            lock = mgr.get_snapshot()
+            for entry in lock.entries:
+                if entry.removed:
+                    continue
+                if entry.plugin_id == plugin_id:
+                    sha = ""
+                    detail = entry.source_detail
+                    if detail is not None:
+                        sha = str(getattr(detail, "package_sha256", "") or "")
+                    return str(entry.channel), (sha or None)
+    except Exception:
+        pass
+
+    try:
+        from plugin.core.child_settings import get_builtin_plugin_config_root
+
+        builtin_root = get_builtin_plugin_config_root().resolve(strict=False)
+        if resolved_dir == builtin_root or resolved_dir.is_relative_to(builtin_root):
+            return "builtin", None
+    except Exception:
+        pass
+    return "manual", None
+
+
+def _evaluate_market_reputation(
+    reputation: MarketReputationRecord | None,
+    *,
+    min_score: float,
+) -> bool:
+    """Return True when marketplace reputation allows auto-shared hosting.
+
+    When ``reputation`` is ``None`` (marketplace reputation service not yet
+    configured per Issue #4698), preserves compatibility and returns ``True``.
+    """
+    if reputation is None:
+        return True
+    if reputation.shared_host_eligible is False:
+        return False
+    if reputation.reputation_tier == "restricted":
+        return False
+    if reputation.reputation_score is not None and reputation.reputation_score < min_score:
+        return False
+    return True
+
+
+def evaluate_shared_host_eligibility(
+    plugin_id: str,
+    config_path: Path,
+    *,
+    source_only: bool = False,
+    conf: Mapping[str, Any] | None = None,
+    install_channel: str | None = None,
+    package_sha256: str | None = None,
+    vendor_key: str | None = None,
+    reputation: MarketReputationRecord | None = None,
+    capability_report: Mapping[str, Any] | None = None,
+    policy_store: TenantPolicyStore | None = None,
+) -> EligibilityDecision:
+    """Evaluate 1B technical eligibility and trust/reputation admission for ``plugin_id``."""
+    cfg_path = Path(config_path).expanduser().resolve(strict=False)
+    plugin_dir = cfg_path.parent
+    manifest = dict(conf) if isinstance(conf, Mapping) else _load_manifest_dict(cfg_path)
+    pdata = manifest.get("plugin") if isinstance(manifest.get("plugin"), Mapping) else {}
+    runtime_sec = (
+        manifest.get("plugin_runtime")
+        if isinstance(manifest.get("plugin_runtime"), Mapping)
+        else {}
+    )
+    plugin_version = str(pdata.get("version") or "").strip()
+    raw_isolation = str(runtime_sec.get("isolation") or "auto").strip().lower()
+    manifest_isolation = (
+        raw_isolation if raw_isolation in {"auto", "shared", "dedicated"} else "auto"
+    )
+
+    hard_reasons: list[str] = []
+    findings: list[dict[str, Any]] = []
+
+    if source_only:
+        hard_reasons.append("dev_source_only")
+    if manifest_isolation == "dedicated":
+        hard_reasons.append("manifest_dedicated")
+
+    svc_sec = pdata.get("service") if isinstance(pdata.get("service"), Mapping) else {}
+    if bool(svc_sec.get("enabled", False)):
+        hard_reasons.append("managed_service")
+
+    if (
+        (isinstance(vendor_key, str) and bool(vendor_key.strip()))
+        or _has_bundled_vendor(plugin_dir)
+        or (plugin_dir / "uv.lock").is_file()
+    ):
+        hard_reasons.append("private_vendor")
+
+    native_hits = _find_native_extensions(plugin_dir)
+    if native_hits:
+        hard_reasons.append("native_extension")
+        for rel in native_hits[:5]:
+            findings.append({"code": "native_extension", "file": rel, "line": 0, "symbol": rel})
+
+    ast_reasons, ast_findings = _scan_python_ast_1b(plugin_dir)
+    for reason in sorted(ast_reasons):
+        if reason not in hard_reasons:
+            hard_reasons.append(reason)
+    findings.extend(ast_findings)
+
+    if isinstance(capability_report, Mapping):
+        blind_spots = capability_report.get("blind_spots")
+        if isinstance(blind_spots, list):
+            for spot in blind_spots:
+                if isinstance(spot, Mapping) and str(spot.get("tier") or "").lower() == "high":
+                    if "dynamic_blind_spot" not in hard_reasons:
+                        hard_reasons.append("dynamic_blind_spot")
+                    if len(findings) < _MAX_FINDINGS:
+                        findings.append(
+                            {
+                                "code": "dynamic_blind_spot",
+                                "file": str(spot.get("file") or ""),
+                                "line": int(spot.get("line") or 0),
+                                "symbol": str(spot.get("kind") or "blind_spot"),
+                            }
+                        )
+
+    resolved_channel = install_channel
+    resolved_sha = package_sha256
+    if not resolved_channel:
+        resolved_channel, discovered_sha = _resolve_install_provenance(plugin_id, cfg_path)
+        if not resolved_sha:
+            resolved_sha = discovered_sha
+    channel = str(resolved_channel or "manual").strip().lower()
+
+    store = policy_store or get_tenant_policy_store()
+    snap = store.snapshot()
+    resolved_rep = reputation
+    if resolved_rep is None and channel == "market":
+        resolved_rep = store.resolve_market_reputation(
+            plugin_id,
+            version=plugin_version or None,
+            package_sha256=resolved_sha,
+        )
+
+    trust_reasons: list[str] = []
+    default_pool_id: str | None = None
+    if channel == "builtin":
+        default_pool_id = BUILTIN_SHARED_POOL_ID
+    elif channel == "market":
+        if _evaluate_market_reputation(resolved_rep, min_score=snap.min_market_reputation_score):
+            default_pool_id = MARKET_SHARED_POOL_ID
+        else:
+            trust_reasons.append("market_reputation_restricted")
+    else:
+        trust_reasons.append("untrusted_install_channel")
+
+    technically_eligible = len(hard_reasons) == 0
+    auto_shared_eligible = technically_eligible and len(trust_reasons) == 0
+
+    return EligibilityDecision(
+        plugin_id=plugin_id,
+        plugin_version=plugin_version,
+        install_channel=channel,
+        manifest_isolation=manifest_isolation,
+        technically_eligible=technically_eligible,
+        auto_shared_eligible=auto_shared_eligible,
+        hard_blocked_reasons=tuple(hard_reasons),
+        trust_blocked_reasons=tuple(trust_reasons),
+        findings=tuple(findings[:_MAX_FINDINGS]),
+        default_pool_id=default_pool_id,
+        market_reputation=resolved_rep.to_dict() if resolved_rep is not None else None,
+    )
+
+
+class TenantPlanner:
+    """Resolve effective shared-pool vs dedicated placement for plugins."""
+
+    def __init__(self, policy_store: TenantPolicyStore | None = None) -> None:
+        self._policy_store = policy_store
+
+    @property
+    def policy_store(self) -> TenantPolicyStore:
+        return self._policy_store or get_tenant_policy_store()
+
+    def resolve_placement(
+        self,
+        plugin_id: str,
+        config_path: Path,
+        *,
+        source_only: bool = False,
+        conf: Mapping[str, Any] | None = None,
+        install_channel: str | None = None,
+        package_sha256: str | None = None,
+        vendor_key: str | None = None,
+        reputation: MarketReputationRecord | None = None,
+        capability_report: Mapping[str, Any] | None = None,
+        pool_member_counts: Mapping[str, int] | None = None,
+    ) -> PlacementDecision:
+        store = self.policy_store
+        snap = store.snapshot()
+        eligibility = evaluate_shared_host_eligibility(
+            plugin_id,
+            config_path,
+            source_only=source_only,
+            conf=conf,
+            install_channel=install_channel,
+            package_sha256=package_sha256,
+            vendor_key=vendor_key,
+            reputation=reputation,
+            capability_report=capability_report,
+            policy_store=store,
+        )
+        active_demotion = store.get_active_demotion(
+            plugin_id,
+            current_version=eligibility.plugin_version or None,
+        )
+        demotion_dict = active_demotion.to_dict() if active_demotion is not None else None
+
+        if not store.effective_shared_host_enabled():
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code="shared_host_disabled",
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+
+        # Priority 1: Hard 1B technical barriers cannot be bypassed into a shared pool.
+        if not eligibility.technically_eligible:
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code=f"hard_blocked:{eligibility.hard_blocked_reasons[0]}",
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+
+        # Priority 2: Explicit user override.
+        override = snap.user_overrides.get(plugin_id)
+        if override is not None:
+            if override.target_mode == DEDICATED_MODE:
+                return PlacementDecision(
+                    plugin_id=plugin_id,
+                    isolation_mode=DEDICATED_MODE,
+                    pool_id=None,
+                    reason_code="user_override_dedicated",
+                    locked=override.lock_assignment,
+                    eligibility=eligibility,
+                    active_demotion=demotion_dict,
+                )
+            if override.target_mode == SHARED_MODE and override.pool_id in snap.pools:
+                if active_demotion is not None and not override.lock_assignment:
+                    return PlacementDecision(
+                        plugin_id=plugin_id,
+                        isolation_mode=DEDICATED_MODE,
+                        pool_id=None,
+                        reason_code=f"watchdog_demoted:{active_demotion.reason_code}",
+                        locked=False,
+                        eligibility=eligibility,
+                        active_demotion=demotion_dict,
+                    )
+                target_pool = snap.pools[override.pool_id]
+                current_members = int((pool_member_counts or {}).get(target_pool.pool_id, 0))
+                if current_members >= target_pool.max_plugins:
+                    return PlacementDecision(
+                        plugin_id=plugin_id,
+                        isolation_mode=DEDICATED_MODE,
+                        pool_id=None,
+                        reason_code="pool_capacity_reached",
+                        locked=override.lock_assignment,
+                        eligibility=eligibility,
+                        active_demotion=demotion_dict,
+                    )
+                return PlacementDecision(
+                    plugin_id=plugin_id,
+                    isolation_mode=SHARED_MODE,
+                    pool_id=target_pool.pool_id,
+                    reason_code="user_override_shared",
+                    locked=override.lock_assignment,
+                    eligibility=eligibility,
+                    active_demotion=demotion_dict,
+                )
+
+        # Priority 3: Active version-bound watchdog demotion.
+        if active_demotion is not None:
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code=f"watchdog_demoted:{active_demotion.reason_code}",
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+
+        # Priority 4: Trust & marketplace reputation gate.
+        if not eligibility.auto_shared_eligible or eligibility.default_pool_id is None:
+            trust_reason = (
+                eligibility.trust_blocked_reasons[0]
+                if eligibility.trust_blocked_reasons
+                else "untrusted_install_channel"
+            )
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code=trust_reason,
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+
+        # Priority 5: Default shared pool capacity check.
+        default_pool = snap.pools.get(eligibility.default_pool_id)
+        if default_pool is None:
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code="pool_not_found",
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+        current_members = int((pool_member_counts or {}).get(default_pool.pool_id, 0))
+        if current_members >= default_pool.max_plugins:
+            return PlacementDecision(
+                plugin_id=plugin_id,
+                isolation_mode=DEDICATED_MODE,
+                pool_id=None,
+                reason_code="pool_capacity_reached",
+                locked=False,
+                eligibility=eligibility,
+                active_demotion=demotion_dict,
+            )
+
+        return PlacementDecision(
+            plugin_id=plugin_id,
+            isolation_mode=SHARED_MODE,
+            pool_id=default_pool.pool_id,
+            reason_code=f"default_{default_pool.pool_id}",
+            locked=False,
+            eligibility=eligibility,
+            active_demotion=demotion_dict,
+        )
+
+
+_GLOBAL_PLANNER = TenantPlanner()
+
+
+def get_tenant_planner() -> TenantPlanner:
+    return _GLOBAL_PLANNER

@@ -8,7 +8,9 @@ from typing import Dict, Optional, Protocol
 __all__ = [
     "_watcher_set",
     "_watcher_pop",
+    "active_watcher_count",
     "dispatch_bus_change",
+    "unregister_plugin_watchers",
 ]
 
 
@@ -17,6 +19,7 @@ class _WatcherSink(Protocol):
 
 
 _WATCHER_REGISTRY: Dict[str, _WatcherSink] = {}
+_WATCHER_OWNERS: Dict[str, str] = {}
 _WATCHER_REGISTRY_LOCK = Lock()
 _RECEIVER_LOOP: asyncio.AbstractEventLoop | None = None
 _READ_CAPACITY_NOTIFY_PENDING = False
@@ -27,14 +30,55 @@ def _watcher_get(sub_id: str) -> Optional[_WatcherSink]:
         return _WATCHER_REGISTRY.get(sub_id)
 
 
-def _watcher_set(sub_id: str, watcher: _WatcherSink) -> None:
+def _watcher_set(
+    sub_id: str,
+    watcher: _WatcherSink,
+    *,
+    plugin_id: str | None = None,
+) -> None:
+    owner = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
     with _WATCHER_REGISTRY_LOCK:
         _WATCHER_REGISTRY[sub_id] = watcher
+        if owner is not None:
+            _WATCHER_OWNERS[sub_id] = owner
+        else:
+            _WATCHER_OWNERS.pop(sub_id, None)
 
 
 def _watcher_pop(sub_id: str) -> None:
     with _WATCHER_REGISTRY_LOCK:
         _WATCHER_REGISTRY.pop(sub_id, None)
+        _WATCHER_OWNERS.pop(sub_id, None)
+
+
+def unregister_plugin_watchers(plugin_id: str) -> int:
+    """Remove every bus watcher registered by ``plugin_id`` in a shared worker."""
+    target = str(plugin_id or "").strip()
+    if not target:
+        return 0
+    removed: list[_WatcherSink] = []
+    with _WATCHER_REGISTRY_LOCK:
+        owned_ids = [sid for sid, owner in _WATCHER_OWNERS.items() if owner == target]
+        for sid in owned_ids:
+            _WATCHER_OWNERS.pop(sid, None)
+            sink = _WATCHER_REGISTRY.pop(sid, None)
+            if sink is not None:
+                removed.append(sink)
+    for sink in removed:
+        on_closed = getattr(sink, "_on_host_closed", None)
+        if callable(on_closed):
+            with suppress(Exception):
+                on_closed()
+    return len(removed)
+
+
+def active_watcher_count(plugin_id: str | None = None) -> int:
+    """Return active watcher count globally or for one tenant ``plugin_id``."""
+    with _WATCHER_REGISTRY_LOCK:
+        if plugin_id is None:
+            return len(_WATCHER_REGISTRY)
+        target = str(plugin_id).strip()
+        return sum(1 for sid, owner in _WATCHER_OWNERS.items() if owner == target and sid in _WATCHER_REGISTRY)
 
 
 def dispatch_bus_change(
@@ -54,13 +98,25 @@ def dispatch_bus_change(
         watcher._on_remote_change(bus=str(bus), op=str(op), delta=dict(delta or {}))
 
 
-def notify_receiver_ready() -> None:
-    """Hand newly registered async sinks to the persistent receive loop."""
+def notify_receiver_ready(*, plugin_id: str | None = None) -> None:
+    """Hand newly registered async sinks to the persistent receive loop.
+
+    When ``plugin_id`` is provided (shared worker mode), only watchers owned by
+    that plugin are notified so already-active roommates are not triggered twice.
+    """
     global _RECEIVER_LOOP, _READ_CAPACITY_NOTIFY_PENDING
+    target = plugin_id.strip() if isinstance(plugin_id, str) and plugin_id.strip() else None
     with _WATCHER_REGISTRY_LOCK:
         _RECEIVER_LOOP = asyncio.get_running_loop()
         _READ_CAPACITY_NOTIFY_PENDING = False
-        watchers = tuple(_WATCHER_REGISTRY.values())
+        if target is None:
+            watchers = tuple(_WATCHER_REGISTRY.values())
+        else:
+            watchers = tuple(
+                sink
+                for sid, sink in _WATCHER_REGISTRY.items()
+                if _WATCHER_OWNERS.get(sid) == target
+            )
     for watcher in watchers:
         ready = getattr(watcher, "_on_receiver_ready", None)
         if callable(ready):

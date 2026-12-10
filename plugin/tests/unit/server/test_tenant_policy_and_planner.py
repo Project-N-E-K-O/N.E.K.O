@@ -1,0 +1,300 @@
+"""Unit tests for TenantPolicyStore, 1B + marketplace reputation eligibility, and TenantPlanner."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from plugin.config.schema import PluginRuntimeSchema
+from plugin.server.application.runtime.tenant_planner import (
+    TenantPlanner,
+    evaluate_shared_host_eligibility,
+)
+from plugin.server.infrastructure.tenant_policy import (
+    BUILTIN_SHARED_POOL_ID,
+    MARKET_SHARED_POOL_ID,
+    ENV_SHARED_HOST_ENABLED,
+    MarketReputationRecord,
+    MarketplaceFaultEvent,
+    TenantPolicyStore,
+)
+
+pytestmark = pytest.mark.plugin_unit
+
+
+def _make_plugin(
+    root: Path,
+    plugin_id: str,
+    *,
+    version: str = "1.0.0",
+    extra_toml: str = "",
+    code: str = "class Demo:\n    pass\n",
+) -> Path:
+    pdir = root / plugin_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    toml_path = pdir / "plugin.toml"
+    toml_path.write_text(
+        f'[plugin]\nid = "{plugin_id}"\nname = "{plugin_id}"\nversion = "{version}"\n'
+        f'entry = "plugins.{plugin_id}:Demo"\n{extra_toml}\n',
+        encoding="utf-8",
+    )
+    (pdir / "__init__.py").write_text(code, encoding="utf-8")
+    return toml_path
+
+
+def test_plugin_runtime_schema_accepts_isolation_and_defaults_to_auto() -> None:
+    assert PluginRuntimeSchema().isolation == "auto"
+    assert PluginRuntimeSchema(isolation="shared").isolation == "shared"
+    assert PluginRuntimeSchema(isolation="DEDICATED").isolation == "dedicated"
+    with pytest.raises(ValueError):
+        PluginRuntimeSchema(isolation="invalid_mode")
+
+
+def test_policy_store_pool_crud_and_persistence(tmp_path: Path) -> None:
+    policy_file = tmp_path / "policy.json"
+    store = TenantPolicyStore(path=policy_file)
+
+    pools = {p.pool_id: p for p in store.list_pools()}
+    assert BUILTIN_SHARED_POOL_ID in pools
+    assert MARKET_SHARED_POOL_ID in pools
+    assert pools[BUILTIN_SHARED_POOL_ID].builtin is True
+
+    # Built-in pools cannot be deleted.
+    with pytest.raises(ValueError):
+        store.delete_pool(BUILTIN_SHARED_POOL_ID)
+
+    # Reserved names rejected.
+    with pytest.raises(ValueError):
+        store.create_pool(pool_id="dedicated")
+
+    created = store.create_pool(
+        pool_id="im_bridges",
+        max_plugins=6,
+        watchdog_sensitivity="strict",
+        auto_demote=True,
+        description="Chat bridges",
+    )
+    assert created.pool_id == "im_bridges"
+    assert created.builtin is False
+
+    # Re-loading from disk preserves custom pool.
+    reloaded = TenantPolicyStore(path=policy_file)
+    assert reloaded.get_pool("im_bridges") == created
+
+    updated = reloaded.update_pool("im_bridges", max_plugins=8, auto_demote=False)
+    assert updated.max_plugins == 8
+    assert updated.auto_demote is False
+
+    # Assign plugin to custom pool, then delete pool -> assignment cleared.
+    reloaded.set_assignment("qq_bridge", target_mode="shared", pool_id="im_bridges")
+    affected = reloaded.delete_pool("im_bridges")
+    assert affected == ["qq_bridge"]
+    assert reloaded.get_pool("im_bridges") is None
+    assert "qq_bridge" not in reloaded.snapshot().user_overrides
+
+
+def test_1b_hard_technical_blockers_force_dedicated_even_with_user_override(
+    tmp_path: Path,
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    planner = TenantPlanner(policy_store=store)
+
+    cases: list[tuple[str, dict]] = [
+        ("dev_plugin", {"source_only": True, "expected": "dev_source_only"}),
+        ("manifest_ded", {"extra_toml": '[plugin_runtime]\nisolation = "dedicated"', "expected": "manifest_dedicated"}),
+        ("svc_plugin", {"extra_toml": "[plugin.service]\nenabled = true", "expected": "managed_service"}),
+        ("ctypes_plugin", {"code": "import ctypes\nclass Demo: pass\n", "expected": "native_loader"}),
+        ("env_mut_plugin", {"code": "import os\nos.environ['FOO'] = 'bar'\nclass Demo: pass\n", "expected": "global_state_mutation"}),
+        ("syspath_plugin", {"code": "import sys\nsys.path.insert(0, '/tmp')\nclass Demo: pass\n", "expected": "global_state_mutation"}),
+        ("eval_plugin", {"code": "def f(x): return eval(x)\nclass Demo: pass\n", "expected": "dynamic_blind_spot"}),
+    ]
+
+    for pid, spec in cases:
+        cfg = _make_plugin(
+            tmp_path,
+            pid,
+            extra_toml=spec.get("extra_toml", ""),
+            code=spec.get("code", "class Demo:\n    pass\n"),
+        )
+        store.set_assignment(pid, target_mode="shared", pool_id=BUILTIN_SHARED_POOL_ID, lock_assignment=True)
+        decision = planner.resolve_placement(
+            pid,
+            cfg,
+            source_only=bool(spec.get("source_only", False)),
+            install_channel="builtin",
+        )
+        assert decision.isolation_mode == "dedicated", f"{pid} should be forced dedicated"
+        assert spec["expected"] in decision.eligibility.hard_blocked_reasons
+
+    # Bundled vendor/ and native .pyd binary checks.
+    vendor_cfg = _make_plugin(tmp_path, "vendor_plugin")
+    (vendor_cfg.parent / "vendor").mkdir()
+    (vendor_cfg.parent / "vendor" / "dep.py").write_text("x = 1\n", encoding="utf-8")
+    vendor_dec = planner.resolve_placement("vendor_plugin", vendor_cfg, install_channel="builtin")
+    assert "private_vendor" in vendor_dec.eligibility.hard_blocked_reasons
+    assert vendor_dec.isolation_mode == "dedicated"
+
+    native_cfg = _make_plugin(tmp_path, "native_plugin")
+    (native_cfg.parent / "ext.pyd").write_bytes(b"MZ")
+    native_dec = planner.resolve_placement("native_plugin", native_cfg, install_channel="builtin")
+    assert "native_extension" in native_dec.eligibility.hard_blocked_reasons
+    assert native_dec.isolation_mode == "dedicated"
+
+
+def test_1b_plus_market_channel_and_reputation_admission(tmp_path: Path) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    planner = TenantPlanner(policy_store=store)
+    cfg = _make_plugin(tmp_path, "clean_plugin", version="1.2.0")
+
+    # Builtin -> builtin_shared.
+    dec_builtin = planner.resolve_placement("clean_plugin", cfg, install_channel="builtin")
+    assert dec_builtin.isolation_mode == "shared"
+    assert dec_builtin.pool_id == BUILTIN_SHARED_POOL_ID
+
+    # Market without reputation metadata yet (#4698 compatible) -> market_shared.
+    dec_market_default = planner.resolve_placement("clean_plugin", cfg, install_channel="market")
+    assert dec_market_default.isolation_mode == "shared"
+    assert dec_market_default.pool_id == MARKET_SHARED_POOL_ID
+
+    # Market with low reputation score -> dedicated.
+    store.set_market_reputation("clean_plugin", version="1.2.0", reputation_score=45.0, reputation_tier="standard")
+    dec_low_score = planner.resolve_placement("clean_plugin", cfg, install_channel="market")
+    assert dec_low_score.isolation_mode == "dedicated"
+    assert "market_reputation_restricted" in dec_low_score.eligibility.trust_blocked_reasons
+
+    # Market with restricted tier or explicit shared_host_eligible=False -> dedicated.
+    store.set_market_reputation(
+        "clean_plugin",
+        version="1.2.0",
+        reputation_score=95.0,
+        reputation_tier="verified",
+        shared_host_eligible=False,
+    )
+    dec_explicit_block = planner.resolve_placement("clean_plugin", cfg, install_channel="market")
+    assert dec_explicit_block.isolation_mode == "dedicated"
+
+    # Market with high score via pluggable provider (#4698 hook) -> market_shared.
+    store.register_market_reputation_provider(
+        lambda pid, ver, sha: MarketReputationRecord(
+            plugin_id=pid,
+            version=ver or "",
+            reputation_score=88.0,
+            reputation_tier="trusted",
+            shared_host_eligible=True,
+        )
+    )
+    dec_trusted = planner.resolve_placement("clean_plugin", cfg, install_channel="market")
+    assert dec_trusted.isolation_mode == "shared"
+    assert dec_trusted.pool_id == MARKET_SHARED_POOL_ID
+
+    # Manual / imported defaults to dedicated, but eligible manual plugin can be overridden by user.
+    dec_manual = planner.resolve_placement("clean_plugin", cfg, install_channel="manual")
+    assert dec_manual.isolation_mode == "dedicated"
+    assert "untrusted_install_channel" in dec_manual.eligibility.trust_blocked_reasons
+
+    store.create_pool(pool_id="custom_pool")
+    store.set_assignment("clean_plugin", target_mode="shared", pool_id="custom_pool")
+    dec_override = planner.resolve_placement("clean_plugin", cfg, install_channel="manual")
+    assert dec_override.isolation_mode == "shared"
+    assert dec_override.pool_id == "custom_pool"
+    assert dec_override.reason_code == "user_override_shared"
+
+
+def test_watchdog_demotion_is_version_bound_and_respects_lock_and_env_toggle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    planner = TenantPlanner(policy_store=store)
+    cfg_v1 = _make_plugin(tmp_path, "flaky", version="1.0.0")
+
+    store.record_demotion(
+        "flaky",
+        plugin_version="1.0.0",
+        reason_code="event_loop_blocking_demotion",
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        evidence={"duration_ms": 420.5},
+    )
+    dec_v1 = planner.resolve_placement("flaky", cfg_v1, install_channel="builtin")
+    assert dec_v1.isolation_mode == "dedicated"
+    assert dec_v1.reason_code == "watchdog_demoted:event_loop_blocking_demotion"
+
+    # Upgrading to 1.0.1 automatically resets the version-bound demotion.
+    cfg_v2 = _make_plugin(tmp_path, "flaky", version="1.0.1")
+    dec_v2 = planner.resolve_placement("flaky", cfg_v2, install_channel="builtin")
+    assert dec_v2.isolation_mode == "shared"
+    assert dec_v2.pool_id == BUILTIN_SHARED_POOL_ID
+    assert store.get_active_demotion("flaky", "1.0.1") is None
+
+    # Env kill-switch forces dedicated globally.
+    monkeypatch.setenv(ENV_SHARED_HOST_ENABLED, "0")
+    dec_disabled = planner.resolve_placement("flaky", cfg_v2, install_channel="builtin")
+    assert dec_disabled.isolation_mode == "dedicated"
+    assert dec_disabled.reason_code == "shared_host_disabled"
+
+
+def test_fault_events_are_strictly_desensitized_deduplicated_and_opt_in(tmp_path: Path) -> None:
+    dispatched: list[MarketplaceFaultEvent] = []
+    store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=3600.0)
+    store.register_marketplace_fault_reporter(dispatched.append)
+
+    # Default opt-in switch is False: recorded locally, never dispatched externally.
+    ev1 = store.record_fault_event(
+        plugin_id="market_demo",
+        plugin_version="0.2.0",
+        event_code="event_loop_blocking_demotion",
+        metrics_summary={
+            "duration_ms": 312.4567,
+            "severe_count": 3,
+            "secret_path": "C:/Users/alice/secret.txt",
+            "host_url": "https://internal.corp:8080/api",
+            "bad key with spaces": "nope",
+            "enum_tag": "blocking_loop",
+        },
+    )
+    assert ev1 is not None
+    assert ev1.dispatched is False
+    assert dispatched == []
+    # Path/URL/unsafe keys must be stripped completely.
+    assert ev1.metrics_summary == {
+        "duration_ms": 312.457,
+        "severe_count": 3,
+        "enum_tag": "blocking_loop",
+    }
+
+    # Same (plugin_id, version, event_code) within dedup window is dropped.
+    dup = store.record_fault_event(
+        plugin_id="market_demo",
+        plugin_version="0.2.0",
+        event_code="event_loop_blocking_demotion",
+        metrics_summary={"duration_ms": 500.0},
+    )
+    assert dup is None
+
+    # Enabling opt-in switch dispatches new fault codes to registered reporter.
+    store.set_fault_reporting_enabled(True)
+    ev2 = store.record_fault_event(
+        plugin_id="market_demo",
+        plugin_version="0.2.0",
+        event_code="crash_suspect",
+        metrics_summary={"exitcode": 139, "strikes": 2},
+    )
+    assert ev2 is not None
+    assert ev2.dispatched is True
+    assert len(dispatched) == 1
+    assert dispatched[0].event_code == "crash_suspect"
+
+
+def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> None:
+    from plugin.core.child_settings import get_builtin_plugin_config_root
+
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    builtin_root = get_builtin_plugin_config_root()
+    for plugin_id in ("memo_reminder", "web_search", "lifekit", "mcp_adapter"):
+        toml_path = builtin_root / plugin_id / "plugin.toml"
+        assert toml_path.is_file(), f"missing built-in plugin manifest: {toml_path}"
+        elig = evaluate_shared_host_eligibility(plugin_id, toml_path, policy_store=store)
+        assert elig.install_channel == "builtin"
+        assert elig.technically_eligible is True, f"{plugin_id} failed 1B: {elig.hard_blocked_reasons} {elig.findings}"
+        assert elig.auto_shared_eligible is True
+        assert elig.default_pool_id == BUILTIN_SHARED_POOL_ID
