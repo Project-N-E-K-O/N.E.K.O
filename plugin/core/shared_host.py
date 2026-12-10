@@ -879,6 +879,13 @@ class SharedPluginHost(PluginHostBase):
             and SharedWorkerPool._is_process_exited(self._remote_unload_proc)
         ):
             pool.detach_tenant(self.plugin_id, expected_host=self)
+            cleanup_idle = getattr(pool, "cleanup_exited_worker_if_idle", None)
+            if callable(cleanup_idle):
+                await cleanup_idle(
+                    expected_proc=self._remote_unload_proc,
+                    expected_gen=self._loaded_worker_gen,
+                    timeout=timeout,
+                )
             return (
                 {
                     "success": True,
@@ -3458,6 +3465,25 @@ class SharedWorkerPool:
             host._worker_gen = None
             if target_proc is not None and self._is_process_exited(target_proc):
                 stale_target_exited = True
+                same_worker = (
+                    (
+                        self._process is target_proc
+                        or (
+                            self._process is None
+                            and self._control_transport is not None
+                        )
+                    )
+                    and (target_gen is None or target_gen == self._worker_gen)
+                )
+                if same_worker and self._active_unloads == 0:
+                    with self._tenants_lock:
+                        no_tenants_exited = (
+                            not self._tenants and not self._pending_admissions
+                        )
+                    if no_tenants_exited:
+                        await self._stop_worker_locked(
+                            timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT)
+                        )
             elif (
                 (target_gen is not None and target_gen != self._worker_gen)
                 or (target_proc is not None and target_proc is not self._process)
@@ -3767,6 +3793,59 @@ class SharedWorkerPool:
                     self._pending_admissions.pop(plugin_id, None)
                 if self._tenants.get(plugin_id) is expected_host:
                     self._tenants.pop(plugin_id, None)
+
+    async def cleanup_exited_worker_if_idle(
+        self,
+        *,
+        expected_proc: Any,
+        expected_gen: int | None = None,
+        timeout: float = PROCESS_SHUTDOWN_TIMEOUT,
+    ) -> None:
+        """Close control transport and clear exited worker if pool is empty and still on ``expected_proc``."""
+        if expected_proc is None or not self._is_process_exited(expected_proc):
+            return
+        with self._tenants_lock:
+            if self._tenants or self._pending_admissions:
+                return
+        if self._process is not expected_proc and self._control_transport is None:
+            return
+        await self._run_on_owner_loop(
+            lambda: self._cleanup_exited_worker_if_idle_on_owner_loop(
+                expected_proc=expected_proc,
+                expected_gen=expected_gen,
+                timeout=timeout,
+            )
+        )
+
+    async def _cleanup_exited_worker_if_idle_on_owner_loop(
+        self,
+        *,
+        expected_proc: Any,
+        expected_gen: int | None = None,
+        timeout: float = PROCESS_SHUTDOWN_TIMEOUT,
+    ) -> None:
+        async with self._get_lock():
+            with self._tenants_lock:
+                if self._tenants or self._pending_admissions:
+                    return
+            same_worker = (
+                (
+                    self._process is expected_proc
+                    or (
+                        self._process is None
+                        and self._control_transport is not None
+                    )
+                )
+                and (expected_gen is None or expected_gen == self._worker_gen)
+            )
+            if (
+                self._active_unloads == 0
+                and same_worker
+                and self._is_process_exited(expected_proc)
+            ):
+                await self._stop_worker_locked(
+                    timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT)
+                )
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
         return await self._run_on_owner_loop(

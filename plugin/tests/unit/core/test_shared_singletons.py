@@ -8712,6 +8712,33 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             assert gp_stopped_gens == []
             assert pool_gp._tenants.get("gp_b") is host_gp_b
 
+            # Same plugin_id, different host object: rolling back old host on exited gen 1
+            # must NOT detach replacement host for the same plugin_id on gen 2 or send unload.
+            host_gp_same_old = SharedPluginHost(
+                "gp_same", "x:Y", cfg, pool_id="r14_gen_pin_pool", pool_manager=mgr
+            )
+            host_gp_same_new = SharedPluginHost(
+                "gp_same", "x:Y", cfg, pool_id="r14_gen_pin_pool", pool_manager=mgr
+            )
+            host_gp_same_old._pool = pool_gp
+            host_gp_same_old._loaded_worker_gen = 1
+            host_gp_same_old._remote_unload_proc = proc_gen1
+            host_gp_same_new._pool = pool_gp
+            host_gp_same_new._worker_gen = 2
+            host_gp_same_new._loaded_worker_gen = 2
+            host_gp_same_new._remote_unload_proc = proc_gen2
+            pool_gp._tenants["gp_same"] = host_gp_same_new
+            mp.setattr(host_gp_same_old.comm_manager, "shutdown", AsyncMock())
+            try:
+                await host_gp_same_old._abort_startup_after_failure(timeout=1.0, unload_remote=True)
+                assert pool_gp._tenants.get("gp_same") is host_gp_same_new
+                assert [c for c in gp_ctrl_calls if c[0] == "UNLOAD_PLUGIN"] == []
+                assert gp_stopped_gens == []
+            finally:
+                pool_gp._tenants.pop("gp_same", None)
+                host_gp_same_old.transport.close()
+                host_gp_same_new.transport.close()
+
             # Stubborn gen 1 still alive while pool is on gen 2: must not send UNLOAD_PLUGIN
             # to gen 2 and must not falsely confirm worker_exited=True.
             proc_stubborn = _GenProc(alive=True)
@@ -8724,6 +8751,48 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             assert stub_res["data"]["worker_exited"] is False
             assert [c for c in gp_ctrl_calls if c[0] == "UNLOAD_PLUGIN"] == []
             assert gp_stopped_gens == []
+
+        # Last tenant shutting down after its saved worker exited (still the pool's current
+        # worker) must close the empty pool's control transport and clear _process.
+        store.create_pool(pool_id="r14_last_exit_pool", max_plugins=4)
+        pool_le = mgr.get_or_create_pool("r14_last_exit_pool")
+        proc_le = _GenProc(alive=False)
+        ctrl_le = HostTransport()
+        host_le = SharedPluginHost(
+            "gp_last_exit", "x:Y", cfg, pool_id="r14_last_exit_pool", pool_manager=mgr
+        )
+        host_le._pool = pool_le
+        host_le._loaded = True
+        host_le._worker_gen = 1
+        host_le._loaded_worker_gen = 1
+        host_le._remote_unload_proc = proc_le
+        pool_le._worker_gen = 1
+        pool_le._process = proc_le
+        pool_le._control_transport = ctrl_le
+        pool_le._tenants["gp_last_exit"] = host_le
+        le_unloads: list[str] = []
+
+        async def _le_ctrl(cmd: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+            del payload, timeout
+            le_unloads.append(cmd)
+            return {"success": True, "data": {"unloaded": True}}
+
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(pool_le, "_send_control_request", _le_ctrl)
+                mp.setattr(host_le.comm_manager, "shutdown", AsyncMock())
+                await host_le.shutdown(timeout=1.0)
+                assert le_unloads == []
+                assert pool_le._tenants == {}
+                assert pool_le._process is None
+                assert pool_le._control_transport is None
+                assert ctrl_le._resources_closed is True
+        finally:
+            pool_le._tenants.clear()
+            pool_le._process = None
+            pool_le._control_transport = None
+            ctrl_le.close()
+            host_le.transport.close()
     finally:
         pool_gp._tenants.clear()
         pool_gp._pending_admissions.clear()
