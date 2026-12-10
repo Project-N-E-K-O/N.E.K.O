@@ -262,6 +262,7 @@ async def test_shared_worker_colocates_tenants_preserves_host_ssot_and_deduplica
             try:
                 await h.shutdown(timeout=5.0)
             except Exception:
+                # Best-effort cleanup of already-stopped test hosts.
                 pass
         await manager.shutdown_all(timeout=5.0)
 
@@ -364,6 +365,7 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
             try:
                 await h.shutdown(timeout=5.0)
             except Exception:
+                # Best-effort cleanup of already-stopped test hosts.
                 pass
         await manager.shutdown_all(timeout=5.0)
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 import os
 import platform
 import re
@@ -138,7 +139,7 @@ def sanitize_desensitized_metrics(raw: Mapping[str, Any] | None) -> dict[str, in
         elif isinstance(value, int):
             clean[key] = value
         elif isinstance(value, float):
-            if value == value and abs(value) != float("inf"):
+            if math.isfinite(value):
                 clean[key] = round(value, 3)
         elif isinstance(value, str):
             trimmed = value.strip()
@@ -275,7 +276,7 @@ class MarketReputationRecord:
         score: float | None = None
         if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
             val = float(raw_score)
-            if val == val and 0.0 <= val <= 100.0:
+            if math.isfinite(val) and 0.0 <= val <= 100.0:
                 score = round(val, 2)
         raw_tier = data.get("reputation_tier")
         tier: ReputationTier | None = None
@@ -453,7 +454,7 @@ class TenantPolicySnapshot:
         raw_min = raw.get("min_market_reputation_score", _DEFAULT_MIN_MARKET_REPUTATION_SCORE)
         if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool):
             val = float(raw_min)
-            if val == val and 0.0 <= val <= 100.0:
+            if math.isfinite(val) and 0.0 <= val <= 100.0:
                 snap.min_market_reputation_score = round(val, 2)
         snap.marketplace_fault_reporting_enabled = bool(
             raw.get("marketplace_fault_reporting_enabled", False)
@@ -590,13 +591,27 @@ class TenantPolicyStore:
     def _file_sig(self, target: Path) -> tuple[int, int, int] | None:
         try:
             st = target.stat()
-        except OSError:
+        except FileNotFoundError:
             return None
         return (st.st_mtime_ns, st.st_size, st.st_ino)
 
     def _load_locked(self, *, for_write: bool = False) -> TenantPolicySnapshot:
         target = self.path
-        sig = self._file_sig(target)
+        try:
+            sig = self._file_sig(target)
+        except OSError as exc:
+            if for_write:
+                raise OSError(
+                    f"Refusing to mutate tenant policy while {target} cannot be stat'd: {type(exc).__name__}"
+                ) from exc
+            logger.warning(
+                "Failed to stat tenant policy at {}; retaining last good snapshot or failing closed without caching: {}",
+                target,
+                type(exc).__name__,
+            )
+            if self._last_good_snapshot is not None and self._last_good_path == target:
+                return self._last_good_snapshot
+            return TenantPolicySnapshot(shared_host_enabled=False)
         if self._snapshot is not None and self._cached_path == target and self._cached_sig == sig:
             return self._snapshot
         if sig is None:

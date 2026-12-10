@@ -536,20 +536,26 @@ class SharedPluginHost:
                 try:
                     await pool.unload_tenant(self, timeout=timeout)
                 except Exception:
+                    # Best-effort remote unload during failed-startup rollback.
                     pass
         state.remove_downlink_sender(self.plugin_id)
         self._clear_host_bus_subscriptions()
         try:
             await self.comm_manager.shutdown(timeout=timeout)
         except Exception:
+            # Best-effort comm manager teardown during failed-startup rollback.
             pass
         try:
             self.transport.close()
         except Exception:
+            # Best-effort transport close during failed-startup rollback.
             pass
 
-    async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
-        """Unload only this tenant from the shared worker without disturbing roommates."""
+    async def _shutdown_with_result(
+        self,
+        timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+    ) -> dict[str, Any] | None:
+        """Unload only this tenant from the shared worker and return the unload report."""
         self.logger.info("Shutting down shared plugin {}", self.plugin_id)
         self._revoke_model_gateway_access()
         self._revoke_service_access()
@@ -558,9 +564,10 @@ class SharedPluginHost:
         self._loaded = False
 
         pool = self._pool
+        unload_result: dict[str, Any] | None = None
         try:
             if pool is not None and was_loaded:
-                await pool.unload_tenant(self, timeout=timeout)
+                unload_result = await pool.unload_tenant(self, timeout=timeout)
             elif pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id)
                 pool.detach_tenant(self.plugin_id)
@@ -571,6 +578,11 @@ class SharedPluginHost:
                 state.remove_downlink_sender(self.plugin_id)
                 self._clear_host_bus_subscriptions()
                 self.transport.close()
+        return unload_result
+
+    async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
+        """Unload only this tenant from the shared worker without disturbing roommates."""
+        await self._shutdown_with_result(timeout=timeout)
 
     def shutdown_sync(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         self._mark_locally_stopped()
@@ -583,6 +595,7 @@ class SharedPluginHost:
                 try:
                     ev.set()
                 except Exception:
+                    # Best-effort sync shutdown signal; comm manager may already be closed.
                     pass
         state.remove_downlink_sender(self.plugin_id)
         self._clear_host_bus_subscriptions()
@@ -881,9 +894,25 @@ class SharedPluginHost:
 
     async def freeze(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> dict[str, Any]:
         result = await self.comm_manager.send_freeze_command(timeout=timeout)
-        if isinstance(result, Mapping) and result.get("success"):
-            await self.shutdown(timeout=timeout)
-        return dict(result) if isinstance(result, Mapping) else {"success": False, "error": "invalid freeze result"}
+        if not isinstance(result, Mapping):
+            return {"success": False, "error": "invalid freeze result"}
+        payload = dict(result)
+        if payload.get("success"):
+            unload_res = await self._shutdown_with_result(timeout=timeout)
+            if isinstance(unload_res, Mapping):
+                unload_data = unload_res.get("data")
+                incomplete = unload_res.get("success") is False or (
+                    isinstance(unload_data, Mapping) and unload_data.get("unloaded") is False
+                )
+                if incomplete:
+                    payload["success"] = False
+                    payload["unloaded"] = False
+                    payload["clean"] = False
+                    payload["error"] = (
+                        payload.get("error")
+                        or "Freeze cleanup did not finish within shutdown timeout"
+                    )
+        return payload
 
 
 class SharedWorkerPool:
@@ -1161,14 +1190,17 @@ class SharedWorkerPool:
                 self._consume_control_uplink(transport),
                 name=f"shared-pool-uplink:{self.pool_id}",
             )
-            self._monitor_task = asyncio.create_task(
-                self._monitor_worker_process(proc, worker_gen=cur_gen),
-                name=f"shared-pool-monitor:{self.pool_id}",
-            )
 
             _refresh_child_storage_layout_env(self.logger)
             deadline = time.monotonic() + max(1.0, float(timeout))
             await asyncio.to_thread(process_creation.start, proc, deadline=deadline)
+            # Start process liveness monitoring only AFTER process_creation.start()
+            # returns so lock wait time before proc.start() cannot falsely report a crash.
+            self._last_worker_heartbeat = time.monotonic()
+            self._monitor_task = asyncio.create_task(
+                self._monitor_worker_process(proc, worker_gen=cur_gen),
+                name=f"shared-pool-monitor:{self.pool_id}",
+            )
             remaining = max(0.5, deadline - time.monotonic())
             ready = await asyncio.wait_for(ready_future, timeout=remaining)
             if not isinstance(ready, Mapping) or not ready.get("success", False):
@@ -1832,6 +1864,19 @@ class SharedWorkerPool:
                             handler(roommate.plugin_id, "worker_recycle_recovery"),
                             name=f"shared-recycle-roommate:{self.pool_id}:{roommate.plugin_id}",
                         )
+        if unload_timed_out and result is None:
+            result = {
+                "success": False,
+                "data": {
+                    "unloaded": False,
+                    "plugin_id": host.plugin_id,
+                    "pool_id": self.pool_id,
+                    "lingering_threads": [],
+                    "unclean_tasks_count": 0,
+                    "clean": False,
+                    "unload_timed_out": True,
+                },
+            }
         return result
 
     def detach_tenant(self, plugin_id: str) -> None:

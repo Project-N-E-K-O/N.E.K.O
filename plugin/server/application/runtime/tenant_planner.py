@@ -706,6 +706,29 @@ class TenantPlanner:
         )
 
 
+def resolve_effective_plugin_config_sync(
+    plugin_id: str,
+    config_path: Path,
+) -> dict[str, Any] | None:
+    """Resolve merged runtime config (manifest + user runtime overrides + active profile)."""
+    try:
+        from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
+
+        resolved = resolve_plugin_config_from_path(
+            plugin_id,
+            config_path=Path(config_path).expanduser().resolve(strict=False),
+            include_effective_config=True,
+            validate_schema=False,
+        )
+        effective = resolved.get("effective_config")
+        if isinstance(effective, Mapping):
+            return dict(effective)
+    except Exception:
+        # Fall back to raw manifest loading inside TenantPlanner when runtime config resolution fails.
+        return None
+    return None
+
+
 def get_cached_capability_report_sync(
     plugin_id: str,
     config_path: Path,

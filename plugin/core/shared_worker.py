@@ -129,12 +129,22 @@ _ACTIVE_TENANT_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "_neko_shared_worker_tenant_id",
     default=None,
 )
+_ACTIVE_COLD_START: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_neko_shared_worker_cold_start",
+    default=False,
+)
 
 
 @contextmanager
-def _tenant_execution_scope(plugin_id: str, service_name: str):
-    """Combine tenant ID, log namespace, audit, and bus-watcher contextvars."""
+def _tenant_execution_scope(
+    plugin_id: str,
+    service_name: str,
+    *,
+    cold_start: bool | None = None,
+):
+    """Combine tenant ID, log namespace, audit, bus-watcher, and cold-start contextvars."""
     token = _ACTIVE_TENANT_ID.set(plugin_id)
+    cold_token = _ACTIVE_COLD_START.set(bool(cold_start)) if cold_start is not None else None
     try:
         with (
             plugin_log_service_scope(service_name),
@@ -143,6 +153,8 @@ def _tenant_execution_scope(plugin_id: str, service_name: str):
         ):
             yield
     finally:
+        if cold_token is not None:
+            _ACTIVE_COLD_START.reset(cold_token)
         _ACTIVE_TENANT_ID.reset(token)
 
 
@@ -384,6 +396,8 @@ class _SharedWorkerRuntime:
         self._cancelled_load_gens: dict[str, int] = {}
         self._unloading_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._completed_unload_results: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._provisional_bg_tasks: dict[str, weakref.WeakSet[asyncio.Task[Any]]] = {}
+        self._provisional_service_names: dict[str, str] = {}
 
     def install_task_factory(self, loop: asyncio.AbstractEventLoop) -> None:
         """Tag and instrument any task spawned while a tenant contextvar is active."""
@@ -396,25 +410,40 @@ class _SharedWorkerRuntime:
             tenant_id = _ACTIVE_TENANT_ID.get()
             task_name = str(kwargs.get("name") or "")
             is_internal = task_name.startswith("shared-")
+            tenant = self.tenants.get(tenant_id) if tenant_id else None
+            provisional_tasks = (
+                self._provisional_bg_tasks.get(tenant_id)
+                if tenant is None and tenant_id
+                else None
+            )
+            service_name = (
+                tenant.service_name
+                if tenant is not None
+                else (self._provisional_service_names.get(tenant_id) if tenant_id else None)
+            )
             if (
                 tenant_id
-                and tenant_id in self.tenants
+                and (tenant is not None or provisional_tasks is not None)
+                and service_name
                 and not is_internal
                 and not isinstance(coro, _TimedTenantCoroutine)
             ):
-                tenant = self.tenants[tenant_id]
                 handler_name = getattr(coro, "__qualname__", None) or getattr(coro, "__name__", "task")
                 if handler_name != "_drive_timed_coro" and not str(handler_name).endswith("._pump"):
                     coro = _drive_timed_coro(
                         coro,
                         tenant_id,
-                        tenant.service_name,
+                        service_name,
                         str(handler_name),
                         self,
+                        cold_start=bool(_ACTIVE_COLD_START.get()),
                     )
             task = asyncio.Task(coro, loop=target_loop, **kwargs)
-            if tenant_id and tenant_id in self.tenants and not is_internal:
-                self.tenants[tenant_id].bg_tasks.add(task)
+            if tenant_id and not is_internal:
+                if tenant is not None:
+                    tenant.bg_tasks.add(task)
+                elif provisional_tasks is not None:
+                    provisional_tasks.add(task)
             return task
 
         loop.set_task_factory(_factory)
@@ -813,8 +842,24 @@ class _SharedWorkerRuntime:
                 return True
             return False
 
+        provisional_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
+        self._provisional_bg_tasks[plugin_id] = provisional_tasks
+        self._provisional_service_names[plugin_id] = service_name
+
+        async def _cancel_provisional_tasks() -> None:
+            self._provisional_service_names.pop(plugin_id, None)
+            tracked = self._provisional_bg_tasks.pop(plugin_id, None)
+            if not tracked:
+                return
+            current = asyncio.current_task()
+            pending_tasks = [t for t in list(tracked) if t is not current and not t.done()]
+            for task in pending_tasks:
+                task.cancel()
+            if pending_tasks:
+                await asyncio.wait(pending_tasks, timeout=1.0)
+
         try:
-            with _tenant_execution_scope(plugin_id, service_name):
+            with _tenant_execution_scope(plugin_id, service_name, cold_start=True):
                 _prepare_child_current_plugin_import_root(config_path, tenant_logger)
                 try:
                     entry_point = normalize_plugin_entry_point(
@@ -998,6 +1043,11 @@ class _SharedWorkerRuntime:
                 self._rebuild_ui_context_map(tenant)
                 if _load_is_cancelled():
                     raise asyncio.CancelledError("LOAD_PLUGIN cancelled before activation")
+                transferred = self._provisional_bg_tasks.pop(plugin_id, None)
+                self._provisional_service_names.pop(plugin_id, None)
+                if transferred:
+                    for bg_task in list(transferred):
+                        tenant.bg_tasks.add(bg_task)
                 self.tenants[plugin_id] = tenant
 
             # Launch lifecycle.startup / unfreeze + command loop asynchronously so
@@ -1027,6 +1077,7 @@ class _SharedWorkerRuntime:
             if existing is not None:
                 await self._cleanup_tenant(existing, run_shutdown_hook=False, timeout=2.0)
             else:
+                await _cancel_provisional_tasks()
                 unregister_plugin_watchers(plugin_id)
                 self.multi_auditor.unregister(plugin_id, timeout=1.0, expected_auditor=auditor)
                 if ctx is not None:
@@ -1036,14 +1087,17 @@ class _SharedWorkerRuntime:
                         try:
                             await aclose()
                         except Exception:
+                            # Best-effort teardown of tenant model client on cancelled load.
                             pass
                     try:
                         ctx.close()
                     except Exception:
+                        # Best-effort teardown of tenant context on cancelled load.
                         pass
                 try:
                     child_transport.close()
                 except Exception:
+                    # Best-effort transport close on cancelled load.
                     pass
                 close_tenant_plugin_logging(plugin_id)
                 evict_cached_plugin_modules(plugin_id)
@@ -1061,11 +1115,13 @@ class _SharedWorkerRuntime:
                     timeout=5.0,
                 )
             except Exception:
+                # Best-effort failure report; host still observes LOAD_PLUGIN error reply.
                 pass
             existing = self.tenants.get(plugin_id)
             if existing is not None:
                 await self._cleanup_tenant(existing, run_shutdown_hook=False, timeout=2.0)
             else:
+                await _cancel_provisional_tasks()
                 unregister_plugin_watchers(plugin_id)
                 self.multi_auditor.unregister(plugin_id, timeout=1.0, expected_auditor=auditor)
                 if ctx is not None:
@@ -1088,6 +1144,8 @@ class _SharedWorkerRuntime:
                 evict_cached_plugin_modules(plugin_id)
             return {"success": False, "error": str(exc)}
         finally:
+            self._provisional_bg_tasks.pop(plugin_id, None)
+            self._provisional_service_names.pop(plugin_id, None)
             cur_entry = self._loading_tasks.get(plugin_id)
             if cur_entry is not None and cur_entry[0] == load_gen:
                 self._loading_tasks.pop(plugin_id, None)
@@ -1115,7 +1173,7 @@ class _SharedWorkerRuntime:
 
         startup_error: str | None = None
         try:
-            with _tenant_execution_scope(plugin_id, tenant.service_name):
+            with _tenant_execution_scope(plugin_id, tenant.service_name, cold_start=True):
                 lifecycle_events = events_by_type.get("lifecycle", {})
                 startup_fn = lifecycle_events.get("startup")
                 if startup_fn is not None:

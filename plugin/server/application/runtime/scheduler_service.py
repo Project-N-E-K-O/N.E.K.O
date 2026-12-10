@@ -18,6 +18,7 @@ from plugin.server.application.runtime.tenant_planner import (
     TenantPlanner,
     get_cached_capability_report_sync,
     get_tenant_planner,
+    resolve_effective_plugin_config_sync,
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.tenant_policy import (
@@ -118,6 +119,7 @@ class RuntimeSchedulerService:
             }
         source_only = bool(plugin_in_development(plugin_id))
         bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+        effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
         cap_report = _get_cached_capability_report_sync(
             plugin_id,
             config_path,
@@ -127,6 +129,7 @@ class RuntimeSchedulerService:
             plugin_id,
             config_path,
             source_only=source_only,
+            conf=effective_conf,
             vendor_key=bound_vendor_key,
             capability_report=cap_report,
             pool_member_counts=member_counts,

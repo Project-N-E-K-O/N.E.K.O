@@ -710,3 +710,65 @@ def test_static_scan_unreadable_subdir_file_cap_and_lossy_plugin_id(
     )
     assert lossy_dec.isolation_mode == "dedicated"
     assert "lossy_log_identifier" in lossy_dec.eligibility.hard_blocked_reasons
+
+
+def test_policy_store_stat_oserror_refuses_write_and_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policy_path = tmp_path / "stat_err.json"
+    writer = TenantPolicyStore(path=policy_path)
+    writer.set_shared_host_enabled(False)
+
+    reader = TenantPolicyStore(path=policy_path)
+
+    def _boom_stat(_target: Path):
+        raise PermissionError("transient stat error")
+
+    monkeypatch.setattr(reader, "_file_sig", _boom_stat)
+    # Cold-start stat failure must fail closed (never treat as missing file) AND refuse mutations!
+    assert reader.snapshot().shared_host_enabled is False
+    with pytest.raises(OSError):
+        reader.set_shared_host_enabled(True)
+    # Original persisted file must remain completely untouched.
+    assert TenantPolicyStore(path=policy_path).snapshot().shared_host_enabled is False
+
+
+def test_create_plugin_host_honors_effective_runtime_isolation_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """User runtime config/profile setting [plugin_runtime].isolation='dedicated' overrides manifest auto."""
+    import plugin.server.application.plugins.lifecycle_service as lc_mod
+    import plugin.server.application.runtime.tenant_planner as tp_mod
+    from plugin.core.host import PluginProcessHost
+
+    toml_path = _make_plugin(tmp_path, "eff_demo")
+    store = TenantPolicyStore(path=tmp_path / "eff_policy.json")
+    planner = TenantPlanner(policy_store=store)
+
+    # Simulate user runtime override / active profile setting isolation = "dedicated"
+    # while the raw installation manifest still omits [plugin_runtime].isolation.
+    effective_override = {
+        "plugin": {"id": "eff_demo", "version": "1.0.0", "entry": "plugins.eff_demo:Demo"},
+        "plugin_runtime": {"isolation": "dedicated"},
+    }
+    monkeypatch.setattr(tp_mod, "resolve_effective_plugin_config_sync", lambda _pid, _p: effective_override)
+    monkeypatch.setattr(tp_mod, "get_cached_capability_report_sync", lambda *a, **k: None)
+    monkeypatch.setattr(tp_mod, "get_tenant_planner", lambda: planner)
+    monkeypatch.setattr(lc_mod, "_resolve_bound_vendor_key_sync", lambda _pid, _p: None)
+    monkeypatch.setattr(
+        tp_mod,
+        "_resolve_install_provenance",
+        lambda _pid, _p: ("builtin", None),
+    )
+
+    host = lc_mod.create_plugin_host(
+        plugin_id="eff_demo",
+        entry_point="plugins.eff_demo:Demo",
+        config_path=toml_path,
+    )
+    try:
+        assert isinstance(host, PluginProcessHost)
+    finally:
+        host.transport.close()

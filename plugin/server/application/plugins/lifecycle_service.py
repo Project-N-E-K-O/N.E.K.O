@@ -137,9 +137,11 @@ def create_plugin_host(
     from plugin.server.application.runtime.tenant_planner import (
         get_cached_capability_report_sync,
         get_tenant_planner,
+        resolve_effective_plugin_config_sync,
     )
 
     bound_vendor_key = _resolve_bound_vendor_key_sync(plugin_id, config_path)
+    effective_conf = resolve_effective_plugin_config_sync(plugin_id, config_path)
     capability_report = get_cached_capability_report_sync(
         plugin_id,
         config_path,
@@ -149,6 +151,7 @@ def create_plugin_host(
         plugin_id,
         config_path,
         source_only=source_only,
+        conf=effective_conf,
         vendor_key=bound_vendor_key,
         capability_report=capability_report,
         pool_member_counts=get_shared_host_manager().pool_member_counts(),

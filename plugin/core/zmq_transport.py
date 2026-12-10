@@ -1098,6 +1098,7 @@ class ChildTransport:
                 try:
                     async_ctx.term()
                 except Exception:
+                    # Best-effort ZMQ context teardown during shutdown.
                     pass
         if getattr(self, "_owns_sync_ctx", True):
             sync_ctx = getattr(self, "_sync_ctx", None)
@@ -1105,6 +1106,7 @@ class ChildTransport:
                 try:
                     sync_ctx.term()
                 except Exception:
+                    # Best-effort ZMQ context teardown during shutdown.
                     pass
 
 
