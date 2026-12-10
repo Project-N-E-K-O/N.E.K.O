@@ -187,6 +187,34 @@ describe('the frame loop', () => {
     expect(Math.hypot(x2! - xf!, y2! - yf!)).toBeLessThan(Math.hypot(x0! - xf!, y0! - yf!))
   })
 
+  it('draws the pad of a group that came back while it was still shrinking away, and comes to rest', () => {
+    const { engine, host, world, scene } = colony(TWO)
+    const paths = new Map(TWO.map((g) => {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path') as unknown as SVGPathElement
+      world.append(path)
+      return [g.key, path] as const
+    }))
+    host.padEl = key => paths.get(key) ?? null
+    engine.setFrozen(true)
+    host.relayout()
+    run(600)
+    const wide = () => {
+      const xs = [...(paths.get('q')!.getAttribute('d') ?? '').matchAll(/(-?[\d.]+)[ ,](-?[\d.]+)/g)].map(m => Number(m[1]))
+      return Math.max(...xs) - Math.min(...xs)
+    }
+    const was = wide()
+    expect(was).toBeGreaterThan(50)
+    // Gone from what is replayed (the page keeps the pad's element a while), and back before it is out.
+    engine.setScene(scene(ONE))
+    run(6)
+    expect(wide()).toBeLessThan(was)
+    host.relayout()
+    run(600)
+    expect(wide()).toBeGreaterThan(was * 0.8)
+    // Nothing is left that asks for frames.
+    expect(engine.running).toBe(false)
+  })
+
   it('lets a group be dropped anywhere in the canvas as drawn now, though drawn smaller since the window got narrower', () => {
     const { engine, memory, host, size } = colony()
     run(2)

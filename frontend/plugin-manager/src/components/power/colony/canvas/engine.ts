@@ -685,6 +685,16 @@ export class ColonyEngine {
       let pad = this.pads.get(g.key)
       const { cx, cy, base } = padRest(g.cats, L.s)
       if (!pad) {
+        // Its group back while it was still shrinking away (the same path): it grows again from how it is, or both would draw it.
+        pad = [...this.padsGone].find(gone => gone.key === g.key)
+        if (pad) {
+          this.padsGone.delete(pad)
+          pad.leaving = false
+          pad.lastD = ''; pad.tt = ''
+          this.pads.set(g.key, pad)
+        }
+      }
+      if (!pad) {
         const rnd = seeded(`${g.key}:wobble`)
         const T = range(rnd, FEEL.WOBBLE_T)
         pad = {
