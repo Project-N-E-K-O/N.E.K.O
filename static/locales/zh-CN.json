@@ -8524,6 +8524,32 @@
     "previewRequested": "已请求预览。请确认模型显示正常后，使用原有保存按钮应用。",
     "stateUnavailable": "模型安装状态暂不可用，请稍后重试。"
   },
+    "terminalControl": {
+        "lockedHint": "可通过语音按钮或聊天栏获取焦点",
+        "clickAgainToRequest": "焦点在其他终端，再点一次获取焦点",
+        "childWindowRefused": "有窗口还有未保存的修改或正在进行的任务，处理后才能切换",
+        "requestControl": "获取焦点",
+        "queued": "排队中，对方说完这一轮就交给你",
+        "confirming": "等待对方确认（对方有未保存的修改，需要对方处理后才能交接）",
+        "cancelQueue": "取消排队",
+        "takeNow": "立即获取",
+        "hideCard": "收起",
+        "deniedBusy": "对方终端正在进行任务，暂时不能切换",
+        "deniedDeclined": "对方暂不切换",
+        "deniedTheater": "对方正在进行小剧场，结束后再申请",
+        "deniedGame": "对方正在进行小游戏，结束后再申请",
+        "deniedVisit": "对方正在串门，结束后再申请",
+        "deniedAnotherRequest": "已有其他终端在申请，请稍后再试",
+        "handoverPending": "有其他终端在等待，这一轮说完后将交出焦点",
+        "handoverBlocked": "即将交给其他终端",
+        "becameReadonly": "焦点在其他终端，此终端只读",
+        "gainedControl": "已获取焦点",
+        "unsavedPrompt": "有其他终端申请焦点，有未保存的设置。保存后切换吗？",
+        "unsavedTitle": "切换终端",
+        "save": "保存并切换",
+        "dontSave": "暂不切换",
+        "saveFailed": "保存未完成，暂不切换"
+    },
     "avatarMenu": {
         "volume": {
             "mute": "静音",

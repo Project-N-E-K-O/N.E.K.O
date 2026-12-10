@@ -34,6 +34,7 @@ const PAGE_CSS = [
   'static/css/agent-plugin-views.css',
   'static/css/minimized-chat-message.css',
   'static/css/visit_persona_window.css',
+  'static/css/card_maker.css',
   'static/css/subtitle.css',
   'static/css/toast_window.css',
 ].map((f) => path.join(ROOT, f));
