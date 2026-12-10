@@ -37,9 +37,11 @@ _prominent_notice_seq: int = 0  # Monotonically increasing; assigned when each n
 
 def enqueue_prominent_notice(notice: "str | dict"):
     """Put a prominent notice into the buffer pool, awaiting frontend pickup.
-    
+
     Accepts a string (automatically wrapped as {"message": ...}) or a structured
-    dict (recommended fields: "code", "message", "message_en", "details").
+    dict (recommended fields: "code", "message", "details", where "code" maps to
+    a frontend locale key and "message" is an optional single-language English
+    fallback).
     """
     global _prominent_notice_seq
     if isinstance(notice, str):
@@ -99,7 +101,6 @@ def enqueue_voice_migration_notice(legacy_names: list) -> None:
     _notified_legacy_voices.update(new_names)
     enqueue_prominent_notice({
         "code": "notice.voiceMigration.legacyDetected",
-        "message": "检测到旧版 CosyVoice 音色可能已失效，建议重新克隆语音。",
-        "message_en": "Legacy CosyVoice voices detected that may no longer work. Consider re-cloning your voices.",
+        "message": "Legacy CosyVoice voices detected that may no longer work. Consider re-cloning your voices.",
         "details": {"voices": new_names},
     })

@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "現在使用中のモデルは削除できません",
         "deleteSkippedBound": "使用中のモデル {{count}} 件をスキップしました",
         "modelInUse": "使用中",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "発話をテスト",
         "pngtuberStatePreview": "状態プレビュー",
         "pngtuberImportProjectFile": "プロジェクトファイルをインポート",
@@ -4225,6 +4226,10 @@
         "activeRecordingBody": "普段の音量と速さで下の文を最後まで読んでください",
         "recordingHints": "録音のヒント",
         "progressLabel": "声紋登録の進行状況",
+        "step1Aria": "第 1 区間",
+        "step2Aria": "第 2 区間",
+        "step3Aria": "第 3 区間",
+        "step4Aria": "第 4 区間",
         "hintSameMicrophone": "同じマイクを使い続ける",
         "hintNormalVolume": "普段の音量で話す",
         "hintDifferentSentence": "各区間で異なる完全な文を話す",
@@ -4925,7 +4930,13 @@
         "partSettings": "テンプレート設定",
         "transparentBackground": "透明な背景",
         "exportSuccess": "スタンプを書き出しました。",
-        "reset": "リセット"
+        "reset": "リセット",
+        "canvasToolsAria": "キャンバスツール",
+        "previewCanvasAria": "スタンプのプレビュー",
+        "animatedPreviewCanvasAria": "アニメーションスタンプのプレビュー",
+        "zoomOut": "縮小",
+        "zoomIn": "拡大",
+        "newGroupHelpAria": "現在の設定でグループを作成するとはどういう意味ですか"
     },
     "subtitle": {
         "title": "リアルタイム字幕",
@@ -7531,7 +7542,10 @@
             "voicePlaceholder": "デバッグ：最終書き起こしを入力して Enter",
             "send": "送信",
             "voiceStatusHidden": "デバッグ STT：非表示",
-            "voiceVolumeHint": "クリックでミュートまたは元の音量に戻します。再生中の音声の音量は調整できません。"
+            "voiceVolumeHint": "クリックでミュートまたは元の音量に戻します。再生中の音声の音量は調整できません。",
+            "moodRow": "気分",
+            "difficultyRow": "難易度",
+            "controlRow": "操作"
         },
         "voiceChat": {
             "label": "音声会話",

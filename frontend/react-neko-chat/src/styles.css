@@ -4545,7 +4545,9 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   pointer-events: none;
 }
 
-/* ---------- 毛线球（这一版只换位置：钉在文字那一行左端；样子和动画在下一个 PR） ---------- */
+/* ---------- 毛线球：钉在文字那一行左端 ----------
+   和收起后的小球是同一颗（球身是不带线头的那张图，线头是矢量，见 static/app/app-react-chat-window/yarn-ball.js）。
+   球在条里时没有垂着的线头；收放、悬停滚、按住捏、拖着倾都由 compactYarnFold.ts 每帧写 transform。 */
 .compact-chat-minimize-ball {
   position: absolute;
   left: calc(4px - var(--nk-stroke));
@@ -4559,8 +4561,7 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   padding: 0;
   border: 0;
   border-radius: 999px;
-  overflow: hidden;
-  contain: paint;
+  overflow: visible;
   background: transparent;
   appearance: none;
   -webkit-appearance: none;
@@ -4589,27 +4590,31 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   cursor: default;
 }
 
+/* 球身：38px 的图（含图里 2% 的留白，看得见的球约 36.5px），整张转 */
 .compact-chat-minimize-ball-icon {
   display: block;
-  width: 46px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   flex: 0 0 auto;
-  opacity: 0.8;
-  transition: opacity var(--nk-t-fast) var(--compact-ease), transform var(--nk-t-fast) var(--compact-ease);
+  border-radius: 50%;
   pointer-events: none;
-  background-image: -webkit-image-set(url('/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-1x.png') 1x, url('/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-2x.png') 2x);
-  background-image: image-set(url('/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-1x.png') 1x, url('/static/assets/neko-idle/chat-minimized-yarn-ball-compact-press-2x.png') 2x);
-  background-position: 0 0;
-  background-repeat: no-repeat;
-  background-size: 1104px 40px;
-  image-rendering: auto;
+  background: url('/static/assets/neko-idle/chat-minimized-yarn-ball-body.png') center / 100% 100% no-repeat;
+  transform-origin: 50% 50%;
 }
 
-.compact-chat-surface-shell:hover .compact-chat-minimize-ball-icon,
-.compact-chat-minimize-ball:hover .compact-chat-minimize-ball-icon,
-.compact-chat-minimize-ball:active .compact-chat-minimize-ball-icon {
-  opacity: 1;
-  transform: translateY(0);
+/* 球不分主题：dark-mode.css 给所有 *-icon 压的那层 brightness（[data-theme] [class*="-icon"]）不压在球上。
+   这里不写主题名，只靠多一层类名压过它 */
+.compact-chat-surface-frame .compact-chat-minimize-ball .compact-chat-minimize-ball-icon {
+  filter: none;
+}
+
+/* 垂着的线头（收成小球的那一刻才有）：画在球身上面，坐标原点是球这颗按钮的左上角 */
+.compact-chat-minimize-ball-tail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
 }
 
 /* ---------- 「点进去打字」：盖在她那一行上的透明按钮（她的话画在玻璃外面那一层） ---------- */
@@ -5870,22 +5875,6 @@ body.electron-chat-window.subtitle-web-host .compact-chat-surface-shell {
   background-color: transparent;
 }
 
-/* 防误触的挡板：透明、盖住整页，鼠标动过就撤（见 compactPointerGuard.ts） */
-.compact-pointer-shield {
-  position: fixed;
-  inset: 0;
-  /* 要盖在所有东西上面：首页的聊天窗、选项层、历史都在 100000 以上（老的层级），样式库的 --nk-z-toast（500）压不住它们 */
-  z-index: 2147483000;
-  display: none;
-  background: transparent;
-}
-
-.compact-pointer-shield.is-on {
-  display: block;
-  /* 首页 body 是点击穿透的（pointer-events: none），挡板自己要接鼠标 */
-  pointer-events: auto;
-}
-
 /* ---------- 被锁住：整条半透明，不响应悬停，光标是禁止 ---------- */
 .compact-chat-surface-shell[data-compact-locked="true"] > .compact-chat-surface-frame {
   opacity: .5;
@@ -7055,68 +7044,119 @@ body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-th
   min-width: 0;
 }
 
-/* 折叠/展开方向性擦除 + 毛绒球按下挤压动画。这些 class 由 React 组件（App.tsx）发出，
-   但动画规则原本只在 host 的 static/css/index.css。Vite dev / 独立 React bundle 路径下没有
-   index.css，class 会失效、擦除/挤压不跑（Codex P2）。这里在 bundle 自带的 styles.css 里镜像
-   同一套规则，保证组件自带动画 CSS。两份保持一致。 */
-@keyframes neko-compact-minimize-press-frame {
-  from { background-position: 0 0; }
-  to { background-position: -1058px 0; }
-}
-@keyframes neko-compact-minimize-press-move {
-  0%   { transform: translateY(0); opacity: 1; }
-  30%  { transform: translateY(3px); opacity: 1; }
-  58%  { transform: translateY(-1px); opacity: 1; }
-  80%  { transform: translateY(0); opacity: 1; }
-  100% { transform: translateY(0); opacity: 1; }
-}
-.compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-  transform-origin: center bottom;
-  animation: neko-compact-minimize-press-frame 420ms steps(23, end) both, neko-compact-minimize-press-move 420ms cubic-bezier(0.3, 0.8, 0.4, 1) both;
-}
-@keyframes neko-compact-collapse-wipe {
-  from { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-  to   { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-}
-@keyframes neko-compact-expand-wipe {
-  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
-  to   { -webkit-mask-position: 0% 0;   mask-position: 0% 0; }
-}
-.compact-chat-surface-shell.neko-compact-collapsing,
-.compact-chat-surface-shell.neko-compact-expanding {
-  -webkit-mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-  mask-image: linear-gradient(to right, #000 33%, transparent 50%);
-  -webkit-mask-size: 300% 100%; mask-size: 300% 100%;
-  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+/* ---------- 收放（拉线头）：compactYarnFold.ts 每帧写下面这些变量 ----------
+   data-compact-yarn-rolling  正在收放：玻璃的几层底按 --compact-fold-clip 裁成「一根线 → 鼓开的胶囊」，透明度 --compact-fold-glass-a；
+                              外框自己的描边、阴影先撤掉，描边由 .compact-chat-yarn-fold 那层 SVG 按同一个形状画（到头时和原来的描边重合）；
+                              右边圆钮、加号跟着线头末端的小圈缩放、淡进淡出，星辉里圆钮角上的星闪一下。
+   data-compact-yarn-folded   字、把手、小麦克风这些藏起来（往小球收的一路，和放线还没放到头的一路）。
+   只动 clip-path、透明度、transform，不引起重排；「减少动效」下控制器直接跳到那一头。 */
+.compact-chat-surface-shell {
+  --compact-yarn-fold-scale: .75;   /* 一行的条收成小球用 --nk-t-shell 的几成（晴窗约 0.98 秒、星辉约 0.57 秒）；多行时再加 --nk-t-base 先收成一行 */
 }
 
-/* Clip the promoted backdrop to the frame's current corners while the mask animates. */
-.compact-chat-surface-shell.neko-compact-collapsing > .compact-chat-surface-frame,
-.compact-chat-surface-shell.neko-compact-expanding > .compact-chat-surface-frame {
-  -webkit-clip-path: border-box;
-  clip-path: border-box;
-}
-
-.compact-chat-surface-shell.neko-compact-collapsing .audio-message-composer {
+.compact-chat-yarn-fold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  overflow: visible;
   pointer-events: none;
 }
 
-.compact-chat-surface-shell.neko-compact-collapsing {
-  animation: neko-compact-collapse-wipe 280ms ease forwards;
+.compact-chat-yarn-fold-edge {
+  stroke: var(--chat-theme-composer-edge, var(--nk-line-strong));
+  stroke-opacity: 0;
 }
-.compact-chat-surface-shell.neko-compact-expanding {
-  animation: neko-compact-expand-wipe 300ms ease forwards;
+
+.compact-chat-fold-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  display: none;
 }
-/* reduced-motion 禁用上面这些动画。必须放在动画规则之后：同特异性下 CSS 后定义者胜、
-   media query 不加特异性（与 index.css 同样处理，Codex P2）。 */
-@media (prefers-reduced-motion: reduce) {
-  .compact-chat-minimize-ball-icon.neko-minimize-ball-pressing {
-    animation: none;
-  }
-  .compact-chat-surface-shell.neko-compact-collapsing,
-  .compact-chat-surface-shell.neko-compact-expanding {
-    animation: none;
-  }
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame {
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: none;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame::before,
+.compact-chat-surface-shell[data-compact-yarn-rolling] > .compact-chat-surface-frame::after,
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-fold-sheen {
+  clip-path: var(--compact-fold-clip, none);
+  opacity: var(--compact-fold-glass-a, 1);
+}
+
+/* 晴窗鼓开时一道很淡的斜光扫过（亮度是样式库面板外壳那道斜光的 --nk-sheen-a，星辉里是 0） */
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-fold-sheen {
+  display: block;
+  background: linear-gradient(105deg,
+    transparent calc(var(--compact-fold-sheen-x, 0%) - 18%),
+    rgb(255 255 255 / calc(var(--nk-sheen-a, 0) * var(--compact-fold-sheen-a, 0))) var(--compact-fold-sheen-x, 0%),
+    transparent calc(var(--compact-fold-sheen-x, 0%) + 18%));
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-surface-refract {
+  opacity: 0;
+  animation: none;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-chat-surface-frame .send-button-circle.compact-input-tool-toggle {
+  opacity: var(--compact-fold-orb-a, 1) !important;
+  transform: var(--compact-fold-orb-t, none) !important;
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-input-tool-plus {
+  opacity: var(--compact-fold-plus-a, 1) !important;
+  transform: var(--compact-fold-plus-t, none);
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-rolling] .compact-input-tool-toggle .compact-orb-star {
+  opacity: var(--compact-fold-ostar-a, 0) !important;
+  scale: calc(var(--nk-star-scale, 1) * var(--compact-fold-ostar-s, 1));
+  animation: none !important;
+  transition: none !important;
+}
+
+/* 收放途中、收着时藏起来的那几层连同里面的东西都不接指针（首页 index.css 给条里所有子元素写了 pointer-events: auto，
+   只关外壳的话，看着空了的地方还点得到藏着的输入框、附件钮）；球不在这几层里，照常能点来掉头 */
+.compact-chat-surface-shell[data-compact-yarn-rolling] :is(.compact-chat-resize-handle, .compact-chat-resize-handle *) {
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell :is(.compact-chat-surface-clip, .compact-chat-ball-divider) {
+  transition: opacity var(--nk-t-base) var(--compact-ease);
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) * {
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded][data-compact-yarn-from-ball] :is(.compact-chat-surface-clip, .compact-chat-ball-divider, .compact-chat-speech, .audio-message-composer, .compact-voice-listen, .compact-chat-resize-handle) {
+  transition: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-plus,
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) .compact-input-tool-toggle {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.compact-chat-surface-shell[data-compact-yarn-folded]:not([data-compact-yarn-rolling]) :is(.compact-input-tool-plus, .compact-input-tool-toggle) * {
+  pointer-events: none !important;
 }
 
 .compact-export-history-count {

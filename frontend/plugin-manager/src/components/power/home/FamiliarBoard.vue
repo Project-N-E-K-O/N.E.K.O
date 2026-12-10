@@ -17,7 +17,7 @@
         <header>
           <h2>{{ hive.name }}</h2>
           <p class="muted">
-            {{ hive.key === 'channels' ? t('power.roleModels.advice.messenger') : hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
+            {{ hive.key === 'channels' ? t('power.roles.advice.messenger') : hive.loose ? t('power.home.looseHint') : hive.workdir || t('power.home.defaultWorkdir') }}
             <template v-if="!hive.loose && hive.doneToday"> · {{ t('power.home.doneToday', { count: hive.doneToday }) }}</template>
           </p>
         </header>

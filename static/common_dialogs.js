@@ -10,6 +10,8 @@
     const _decisionPromptQueue = [];
     let _decisionPromptActive = false;
     const NO_IMPLICIT_CLOSE = Symbol('NO_IMPLICIT_CLOSE');
+    // 开机自启询问（autostart-retention 皮肤）卡片上方那张 Yui 托腮的贴纸
+    const AUTOSTART_RETENTION_PEEK_SRC = '/static/assets/ui/yui-lean.png';
 
     function safeT(key, fallback) {
         if (typeof window.safeT === 'function') {
@@ -237,190 +239,6 @@
             box-shadow: 0 24px 58px rgba(95, 135, 190, 0.24), inset 0 1px 0 rgba(255,255,255,0.9);
         }
 
-        .autostart-retention-bunny {
-            position: absolute;
-            top: -84px;
-            left: 50%;
-            width: 160px;
-            height: 146px;
-            transform: translateX(-50%);
-            transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
-            pointer-events: none !important;
-        }
-
-        .autostart-retention-bunny-heart {
-            position: absolute;
-            top: 48px;
-            left: 50%;
-            z-index: 4;
-            color: #ff8fb2;
-            font-size: 24px;
-            font-weight: 900;
-            opacity: 0;
-            transform: translateX(-50%) translateY(12px) scale(0.4);
-            transition: opacity 0.3s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-        }
-
-        .autostart-retention-bunny-glow {
-            position: absolute;
-            left: 50%;
-            bottom: 3px;
-            width: 190px;
-            height: 80px;
-            border-radius: 999px;
-            background: rgba(163, 217, 255, 0.34);
-            filter: blur(18px);
-            transform: translateX(-50%);
-        }
-
-        .autostart-retention-bunny-ear {
-            position: absolute;
-            top: 0;
-            z-index: 1;
-            width: 42px;
-            height: 92px;
-            border-radius: 999px 999px 24px 24px;
-            background: linear-gradient(160deg, #ffffff, #dcefff);
-            box-shadow: inset -5px -8px 14px rgba(125, 169, 212, 0.18), inset 4px 5px 10px rgba(255,255,255,0.9);
-            transform-origin: bottom center;
-            transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
-        }
-
-        .autostart-retention-bunny-ear::after {
-            content: '';
-            position: absolute;
-            left: 10px;
-            top: 16px;
-            width: 22px;
-            height: 58px;
-            border-radius: 999px;
-            background: linear-gradient(180deg, #ffd5e3, #ffc2d4);
-            opacity: 0.82;
-        }
-
-        .autostart-retention-bunny-ear-left {
-            left: 31px;
-            transform: rotate(-18deg);
-        }
-
-        .autostart-retention-bunny-ear-right {
-            right: 31px;
-            transform: rotate(18deg);
-        }
-
-        .autostart-retention-bunny-head {
-            position: absolute;
-            left: 50%;
-            bottom: 0;
-            z-index: 2;
-            width: 126px;
-            height: 102px;
-            border-radius: 58px 58px 48px 48px;
-            background: linear-gradient(145deg, #ffffff, #e4f2ff);
-            box-shadow: 0 15px 28px rgba(93, 131, 180, 0.20), inset -8px -10px 18px rgba(142, 187, 230, 0.16), inset 8px 8px 18px rgba(255,255,255,0.95);
-            transform: translateX(-50%);
-            transform-origin: bottom center;
-            transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
-            animation: autostartRetentionBreathe 2.6s ease-in-out infinite;
-        }
-
-        .autostart-retention-bunny-eye {
-            position: absolute;
-            top: 40px;
-            width: 14px;
-            height: 14px;
-            border-radius: 50%;
-            background: #2c3a4a;
-            transition: all 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
-        }
-
-        .autostart-retention-bunny-eye::after {
-            content: '';
-            position: absolute;
-            top: 2px;
-            right: 3px;
-            width: 5px;
-            height: 5px;
-            border-radius: 50%;
-            background: #ffffff;
-            transition: all 0.3s ease;
-        }
-
-        .autostart-retention-bunny-eye-left { left: 35px; }
-        .autostart-retention-bunny-eye-right { right: 35px; }
-
-        .autostart-retention-bunny-blush {
-            position: absolute;
-            top: 56px;
-            width: 24px;
-            height: 12px;
-            border-radius: 50%;
-            background: #ffc2d4;
-            filter: blur(4px);
-            opacity: 0.58;
-            transition: all 0.34s ease;
-        }
-
-        .autostart-retention-bunny-blush-left { left: 23px; }
-        .autostart-retention-bunny-blush-right { right: 23px; }
-
-        .autostart-retention-bunny-mouth {
-            position: absolute;
-            top: 58px;
-            left: 50%;
-            display: flex;
-            justify-content: center;
-            width: 22px;
-            height: 10px;
-            transform: translateX(-50%);
-            transition: all 0.34s ease;
-        }
-
-        .autostart-retention-bunny-mouth::before,
-        .autostart-retention-bunny-mouth::after {
-            content: '';
-            width: 11px;
-            height: 9px;
-            border-bottom: 3px solid #2c3a4a;
-            border-radius: 50%;
-            transition: all 0.34s ease;
-        }
-
-        .autostart-retention-bunny-mouth::before {
-            margin-right: -2px;
-            border-right: 3px solid #2c3a4a;
-            border-bottom-right-radius: 12px;
-            transform: rotate(15deg);
-        }
-
-        .autostart-retention-bunny-mouth::after {
-            margin-left: -2px;
-            border-left: 3px solid #2c3a4a;
-            border-bottom-left-radius: 12px;
-            transform: rotate(-15deg);
-        }
-
-        .autostart-retention-bunny-paw {
-            position: absolute;
-            bottom: -10px;
-            z-index: 3;
-            width: 34px;
-            height: 42px;
-            border-radius: 999px;
-            background: linear-gradient(145deg, #ffffff, #e4f2ff);
-            box-shadow: inset -4px -5px 10px rgba(142, 187, 230, 0.16), inset 4px 4px 10px rgba(255,255,255,0.9);
-        }
-
-        .autostart-retention-bunny-paw-left {
-            left: 34px;
-            transform: rotate(18deg);
-        }
-
-        .autostart-retention-bunny-paw-right {
-            right: 34px;
-            transform: rotate(-18deg);
-        }
-
         .modal-dialog-autostart-retention .modal-header {
             padding: 4px 36px 8px;
             border-bottom: 0;
@@ -488,11 +306,6 @@
         }
 
         .modal-dialog-autostart-retention {
-            --exit-yui-blue: #6bb0f2;
-            --exit-yui-pink: #ffc2d4;
-            --exit-cat-main: linear-gradient(145deg, #ffffff, #e4f2ff);
-            --exit-cat-shadow: rgba(142, 187, 230, 0.18);
-            --exit-cat-face: #2c3a4a;
             --exit-text-main: #26374d;
             --exit-text-sub: #61718a;
             --exit-card-border: rgba(255,255,255,0.88);
@@ -502,9 +315,13 @@
             --exit-button-leave: rgba(255, 255, 255, 0.78);
             width: min(620px, calc(100vw - 72px));
             max-width: min(620px, calc(100vw - 72px));
+            /* Yui 的托腮贴纸从卡片上沿探出来（标记见下面 createModal）：图高 215，底下 58 藏在卡片后面
+               （画面主体约 212 高、被盖住约 56，上下各有一圈约 1.5 像素的半透明边） */
+            --autostart-peek-art: 215px;
+            --autostart-peek-tuck: 58px;
             min-height: 220px;
-            margin-top: 120px;
-            padding: 46px 46px 32px;
+            margin-top: 0;
+            padding: 36px 46px 32px;
             border: 2px solid var(--exit-card-border);
             border-radius: 45px;
             background: var(--exit-card-bg);
@@ -514,115 +331,43 @@
             color: var(--exit-text-main);
         }
 
-        .modal-dialog-autostart-retention .exit-retention-cat-backglow {
+        /* 贴纸在的时候，卡片的 margin-top 等于露出来的高度，贴纸和卡片合起来在窗口里居中；
+           图没加载出来、贴纸被拿掉时（见 createModal），卡片照常居中，上面不留空白 */
+        .modal-dialog-autostart-retention:has(> .autostart-retention-peek) {
+            margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
+        }
+
+        /* 贴纸露在卡片上面的那一截：一个立在卡片上沿、只有露出部分那么高的框，图在框里顶对齐，
+           多出来的底边被框裁掉，看上去就是被卡片盖住。框的底边是一条和卡片描边一样粗的透明边
+           （宽度直接继承卡片的，晴窗星辉和旧样子的描边粗细不同也不用另写），裁掉图的那条线正好落在描边外沿。
+           不用负的层级把图压到卡片后面：卡片进场的动画期间它自己是一个层叠上下文，
+           压在后面的图会先盖在卡片上、动画播完才跳到后面。静态图，不跟鼠标换表情；不拦点击 */
+        .modal-dialog-autostart-retention .autostart-retention-peek {
             position: absolute;
-            top: -116px;
+            bottom: 100%;
             left: 50%;
-            z-index: 4;
-            width: 220px;
-            height: 150px;
-            border-radius: 50%;
-            background: rgba(255, 255, 255, 0.76);
-            filter: blur(30px);
+            box-sizing: content-box;
+            height: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
+            border-bottom-style: solid;
+            border-bottom-color: transparent;
+            border-bottom-width: inherit;
+            overflow: hidden;
             transform: translateX(-50%);
-            transition: opacity 0.6s ease, transform 0.72s cubic-bezier(0.23, 1, 0.32, 1), background 0.35s ease;
             pointer-events: none !important;
+            user-select: none;
         }
 
-        .modal-dialog-autostart-retention .exit-retention-cat-character {
-            position: absolute;
-            top: -132px;
-            left: 50%;
-            z-index: 22;
-            width: 190px;
-            height: 160px;
-            transform: translateX(-50%);
-            transition: opacity 0.54s ease, transform 0.56s cubic-bezier(0.34, 1.56, 0.64, 1);
+        .modal-dialog-autostart-retention .autostart-retention-peek-art {
+            display: block;
+            width: auto;
+            max-width: none;
+            height: var(--autostart-peek-art);
             pointer-events: none !important;
+            -webkit-user-drag: none;
         }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-heart {
-            position: absolute;
-            top: -16px;
-            left: 50%;
-            color: #ff85a2;
-            font-size: 24px;
-            font-weight: 900;
-            opacity: 0;
-            transform: translateX(-50%) translateY(10px) scale(0.4);
-            transition: opacity 0.3s ease, transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-            pointer-events: none !important;
-        }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-head-group {
-            position: relative;
-            width: 100%;
-            height: 100%;
-            animation: exitRetentionCatBreathe 3.5s infinite ease-in-out;
-            transform-origin: bottom center;
-            transition: transform 0.46s cubic-bezier(0.34, 1.56, 0.64, 1);
-            pointer-events: none !important;
-        }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-head {
-            position: absolute;
-            bottom: 0;
-            z-index: 2;
-            width: 100%;
-            height: 140px;
-            border-radius: 45% 45% 40% 40% / 60% 60% 40% 40%;
-            background: var(--exit-cat-main);
-            box-shadow: inset -8px -12px 25px var(--exit-cat-shadow), inset 8px 8px 20px rgba(255,255,255,0.95), 0 -5px 20px rgba(163,217,255,0.15);
-            pointer-events: none !important;
-        }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-ear {
-            position: absolute;
-            top: -10px;
-            z-index: 1;
-            width: 55px;
-            height: 65px;
-            background: var(--exit-cat-main);
-            box-shadow: inset -4px -4px 10px var(--exit-cat-shadow), inset 4px 4px 10px rgba(255,255,255,0.95);
-            transition: transform 0.46s cubic-bezier(0.34, 1.56, 0.64, 1);
-            pointer-events: none !important;
-        }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-ear--left { left: 8px; border-radius: 12px 40px 10px 10px; transform: rotate(-22deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-ear--right { right: 8px; border-radius: 40px 12px 10px 10px; transform: rotate(22deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-ear::after {
-            content: '';
-            position: absolute;
-            bottom: 8px;
-            width: 32px;
-            height: 40px;
-            border-radius: inherit;
-            background: linear-gradient(180deg, #ffcce5, var(--exit-yui-pink));
-            box-shadow: inset 0 2px 6px rgba(0,0,0,0.05);
-            opacity: 0.9;
-        }
-
-        .modal-dialog-autostart-retention .exit-retention-cat-ear--left::after { left: 12px; transform: rotate(10deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-ear--right::after { right: 12px; transform: rotate(-10deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-face { position: absolute; top: 65px; left: 0; z-index: 3; width: 100%; height: 50px; transition: transform 0.35s ease; pointer-events: none !important; }
-        .modal-dialog-autostart-retention .exit-retention-cat-eye { position: absolute; top: 10px; width: 16px; height: 16px; border-radius: 50%; background: var(--exit-cat-face); transition: all 0.36s cubic-bezier(0.34, 1.56, 0.64, 1); }
-        .modal-dialog-autostart-retention .exit-retention-cat-eye--left { left: 48px; }
-        .modal-dialog-autostart-retention .exit-retention-cat-eye--right { right: 48px; }
-        .modal-dialog-autostart-retention .exit-retention-cat-eye::after { content: ''; position: absolute; top: 2px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: #ffffff; transition: all 0.3s ease; }
-        .modal-dialog-autostart-retention .exit-retention-cat-mouth { position: absolute; top: 22px; left: 50%; display: flex; justify-content: center; width: 22px; height: 10px; transform: translateX(-50%); transition: all 0.36s ease; }
-        .modal-dialog-autostart-retention .exit-retention-cat-mouth::before,
-        .modal-dialog-autostart-retention .exit-retention-cat-mouth::after { content: ''; width: 11px; height: 9px; border-bottom: 3.5px solid var(--exit-cat-face); border-radius: 50%; transition: all 0.36s ease; }
-        .modal-dialog-autostart-retention .exit-retention-cat-mouth::before { margin-right: -2px; border-right: 3.5px solid var(--exit-cat-face); border-bottom-right-radius: 12px; transform: rotate(15deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-mouth::after { margin-left: -2px; border-left: 3.5px solid var(--exit-cat-face); border-bottom-left-radius: 12px; transform: rotate(-15deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-blush { position: absolute; top: 20px; width: 24px; height: 12px; border-radius: 50%; background: var(--exit-yui-pink); filter: blur(4px); opacity: 0.72; transition: all 0.36s ease; }
-        .modal-dialog-autostart-retention .exit-retention-cat-blush--left { left: 25px; }
-        .modal-dialog-autostart-retention .exit-retention-cat-blush--right { right: 25px; }
-        .modal-dialog-autostart-retention .exit-retention-cat-paw { position: absolute; bottom: -15px; z-index: 25; width: 40px; height: 50px; border-radius: 25px; background: var(--exit-cat-main); box-shadow: 0 6px 10px rgba(0,0,0,0.06), inset -4px -4px 10px var(--exit-cat-shadow), inset 4px 4px 10px rgba(255,255,255,0.95); transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.36s ease; pointer-events: none !important; }
-        .modal-dialog-autostart-retention .exit-retention-cat-paw--left { left: 35px; transform: rotate(20deg); }
-        .modal-dialog-autostart-retention .exit-retention-cat-paw--right { right: 35px; transform: rotate(-20deg); }
 
         .modal-dialog-autostart-retention .modal-header {
-            padding: 22px 0 0;
+            padding: 0;
         }
 
         .modal-dialog-autostart-retention .modal-title {
@@ -748,126 +493,6 @@
             .modal-dialog-autostart-retention .modal-btn-link:active {
                 transform: translateX(50%);
             }
-        }
-
-        .modal-dialog-autostart-retention.state-curious .exit-retention-cat-head-group { transform: rotate(10deg) translateY(2px); }
-        .modal-dialog-autostart-retention.state-curious .exit-retention-cat-ear--left { transform: rotate(-8deg); }
-        .modal-dialog-autostart-retention.state-curious .exit-retention-cat-eye { transform: scale(1.13); }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-character { transform: translateX(-50%) translateY(18px); }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-eye { top: 16px; height: 5px; border-radius: 10px; transform: scaleX(1.2); }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-eye::after { opacity: 0; }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-mouth::before,
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-mouth::after { border-bottom: 0; border-top: 3.5px solid var(--exit-cat-face); }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-blush { background: #ff7e5f; transform: scale(1.4); opacity: 0.92; }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-paw { transform: translateY(-8px) rotate(0deg); }
-        .modal-dialog-autostart-retention.state-happy .exit-retention-cat-heart { opacity: 1; transform: translateX(-50%) translateY(-34px) scale(1); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-head-group { transform: translateY(12px); animation: exitRetentionSadTremble 0.3s infinite; }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-ear--left { transform: rotate(-65deg) translateY(8px) translateX(-5px); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-ear--right { transform: rotate(65deg) translateY(8px) translateX(5px); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-eye { transform: scale(1.2); background: #2c3a4a; box-shadow: inset 0 -4px 6px rgba(163,217,255,0.8); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-eye::after { top: 5px; right: 2px; width: 9px; height: 9px; box-shadow: -3px -3px 0 rgba(255,255,255,0.6); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-mouth::before,
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-mouth::after { border-bottom: 0; border-top: 3.5px solid var(--exit-cat-face); }
-        .modal-dialog-autostart-retention.state-sad .exit-retention-cat-backglow { background: rgba(163,217,255,0.45); }
-
-        .modal-dialog-autostart-retention.state-curious .autostart-retention-bunny-head {
-            animation: none;
-            transform: translateX(-50%) rotate(8deg) translateY(3px);
-        }
-
-        .modal-dialog-autostart-retention.state-curious .autostart-retention-bunny-ear-left {
-            transform: rotate(-8deg);
-        }
-
-        .modal-dialog-autostart-retention.state-curious .autostart-retention-bunny-eye {
-            transform: scale(1.12);
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny {
-            transform: translateX(-50%) translateY(14px);
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-eye {
-            top: 46px;
-            height: 5px;
-            border-radius: 10px;
-            transform: scaleX(1.2);
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-eye::after {
-            opacity: 0;
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-mouth::before,
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-mouth::after {
-            border-bottom: 0;
-            border-top: 3px solid #2c3a4a;
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-blush {
-            background: #ff8fb2;
-            opacity: 0.88;
-            transform: scale(1.25);
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-paw {
-            transform: translateY(-7px) rotate(0deg);
-        }
-
-        .modal-dialog-autostart-retention.state-happy .autostart-retention-bunny-heart {
-            opacity: 1;
-            transform: translateX(-50%) translateY(-34px) scale(1);
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-head {
-            animation: autostartRetentionSadTremble 0.3s infinite;
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-ear-left {
-            transform: rotate(-58deg) translateY(8px) translateX(-4px);
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-ear-right {
-            transform: rotate(58deg) translateY(8px) translateX(4px);
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-eye {
-            transform: scale(1.16);
-            box-shadow: inset 0 -4px 6px rgba(163,217,255,0.8);
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-eye::after {
-            top: 5px;
-            right: 2px;
-            width: 8px;
-            height: 8px;
-            box-shadow: -3px -3px 0 rgba(255,255,255,0.6);
-        }
-
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-mouth::before,
-        .modal-dialog-autostart-retention.state-sad .autostart-retention-bunny-mouth::after {
-            border-bottom: 0;
-            border-top: 3px solid #2c3a4a;
-        }
-
-        @keyframes autostartRetentionBreathe {
-            0%, 100% { transform: translateX(-50%) translateY(0); }
-            50% { transform: translateX(-50%) translateY(4px); }
-        }
-
-        @keyframes autostartRetentionSadTremble {
-            0%, 100% { transform: translateX(-50%) translateY(9px); }
-            50% { transform: translateX(calc(-50% + 1px)) translateY(9px); }
-        }
-
-        @keyframes exitRetentionCatBreathe {
-            0%, 100% { transform: scaleY(1); }
-            50% { transform: scaleY(0.97) translateY(3px); }
-        }
-
-        @keyframes exitRetentionSadTremble {
-            0%, 100% { transform: translateY(12px) translateX(0); }
-            50% { transform: translateY(12px) translateX(1px); }
         }
 
         [data-theme="dark"] .modal-overlay-autostart-retention {
@@ -1007,53 +632,23 @@
             }
 
             if (isAutostartRetentionSkin) {
-                const backglow = document.createElement('div');
-                backglow.className = 'exit-retention-cat-backglow';
-                backglow.setAttribute('aria-hidden', 'true');
-                dialog.appendChild(backglow);
-
-                const catCharacter = document.createElement('div');
-                catCharacter.className = 'exit-retention-cat-character';
-                catCharacter.setAttribute('aria-hidden', 'true');
-                catCharacter.innerHTML = [
-                    '<div class="exit-retention-cat-heart">♥</div>',
-                    '<div class="exit-retention-cat-head-group">',
-                    '  <div class="exit-retention-cat-ear exit-retention-cat-ear--left"></div>',
-                    '  <div class="exit-retention-cat-ear exit-retention-cat-ear--right"></div>',
-                    '  <div class="exit-retention-cat-head">',
-                    '    <div class="exit-retention-cat-face">',
-                    '      <div class="exit-retention-cat-blush exit-retention-cat-blush--left"></div>',
-                    '      <div class="exit-retention-cat-eye exit-retention-cat-eye--left"></div>',
-                    '      <div class="exit-retention-cat-mouth"></div>',
-                    '      <div class="exit-retention-cat-eye exit-retention-cat-eye--right"></div>',
-                    '      <div class="exit-retention-cat-blush exit-retention-cat-blush--right"></div>',
-                    '    </div>',
-                    '  </div>',
-                    '</div>',
-                    '<div class="exit-retention-cat-paw exit-retention-cat-paw--left"></div>',
-                    '<div class="exit-retention-cat-paw exit-retention-cat-paw--right"></div>',
-                ].join('');
-                dialog.appendChild(catCharacter);
-            }
-
-            function setAutostartRetentionState(nextState) {
-                if (!isAutostartRetentionSkin) {
-                    return;
-                }
-                dialog.classList.remove('state-curious', 'state-happy', 'state-sad');
-                if (nextState) {
-                    dialog.classList.add(nextState);
-                }
-            }
-
-            function bindAutostartRetentionState(target, nextState) {
-                if (!isAutostartRetentionSkin || !target) {
-                    return;
-                }
-                target.addEventListener('mouseenter', () => setAutostartRetentionState(nextState));
-                target.addEventListener('mouseleave', () => setAutostartRetentionState(''));
-                target.addEventListener('focus', () => setAutostartRetentionState(nextState));
-                target.addEventListener('blur', () => setAutostartRetentionState(''));
+                // Yui 托腮的贴纸，从卡片上沿探出来（样式见上面 .autostart-retention-peek）。只是装饰：读屏跳过，不拦点击
+                const peek = document.createElement('div');
+                peek.className = 'autostart-retention-peek';
+                peek.setAttribute('aria-hidden', 'true');
+                const peekArt = document.createElement('img');
+                peekArt.className = 'autostart-retention-peek-art';
+                // 图没加载出来就把贴纸整块拿掉：卡片让出的那截上边距跟着贴纸走，不会留一片空白
+                peekArt.addEventListener('error', () => {
+                    if (peek.parentNode) {
+                        peek.parentNode.removeChild(peek);
+                    }
+                });
+                peekArt.src = AUTOSTART_RETENTION_PEEK_SRC;
+                peekArt.alt = '';
+                peekArt.draggable = false;
+                peek.appendChild(peekArt);
+                dialog.appendChild(peek);
             }
 
             // 创建标题
@@ -1140,8 +735,6 @@
             }
 
             dialog.appendChild(body);
-            bindAutostartRetentionState(header, 'state-curious');
-            bindAutostartRetentionState(body, 'state-curious');
 
             let note = null;
             if (modalConfig.note) {
@@ -1150,7 +743,6 @@
                 note.style.cssText = 'padding:0 24px 20px;color:#64748b;font-size:13px;line-height:1.6;';
                 applyModalTextContent(note, modalConfig.note, modalConfig.noteFormat);
                 dialog.appendChild(note);
-                bindAutostartRetentionState(note, 'state-curious');
             }
 
             // 创建按钮区域
@@ -1339,13 +931,6 @@
                             : (buttonConfig.variant === 'link' ? 'modal-btn-link' : 'modal-btn-secondary'));
                     button.className = 'modal-btn ' + variant;
                     button.textContent = String(buttonConfig.text || ('Button ' + (index + 1)));
-                    if (isAutostartRetentionSkin) {
-                        if (buttonConfig.value === 'accept') {
-                            bindAutostartRetentionState(button, 'state-happy');
-                        } else if (buttonConfig.value === 'later' || buttonConfig.value === 'never') {
-                            bindAutostartRetentionState(button, 'state-sad');
-                        }
-                    }
                     button.onclick = () => {
                         finish(buttonConfig.value, buttons.length > 1 && variant === 'modal-btn-primary' ? button : null);
                     };

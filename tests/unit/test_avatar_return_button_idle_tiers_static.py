@@ -42,7 +42,12 @@ def test_cat1_playground_yarn_asset_is_centered_square_rgba():
     with Image.open(PLAYGROUND_YARN_ASSET_PATH) as asset:
         rgba = asset.convert("RGBA")
         assert rgba.size == (512, 512)
-        assert rgba.getchannel("A").getbbox() == (62, 62, 450, 450)
+        # 看得见的球是 512 画布四边各内缩 62 的那个圆（物理和桌面 Pet 都按它算）。新画的球比宽略高一点（约 3%），
+        # 左右边比 62 往里几像素；上下贴着 62 / 450，并且居中
+        left, top, right, bottom = rgba.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
+        assert abs(top - 62) <= 1 and abs(bottom - 450) <= 1
+        assert 62 <= left <= 68 and 444 <= right <= 450
+        assert abs((left + right) - 512) <= 2 and abs((top + bottom) - 512) <= 2
 
 
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"

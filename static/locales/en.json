@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "Cannot delete the model currently in use",
         "deleteSkippedBound": "Skipped {{count}} model(s) in use",
         "modelInUse": "In use",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "Test Talking",
         "pngtuberStatePreview": "State Preview",
         "pngtuberImportProjectFile": "Import Project File",
@@ -4225,6 +4226,10 @@
         "activeRecordingBody": "Read the complete sentence below at your normal volume and pace",
         "recordingHints": "Recording tips",
         "progressLabel": "Voice enrollment progress",
+        "step1Aria": "Segment 1",
+        "step2Aria": "Segment 2",
+        "step3Aria": "Segment 3",
+        "step4Aria": "Segment 4",
         "hintSameMicrophone": "Keep using the same microphone",
         "hintNormalVolume": "Speak at your normal volume",
         "hintDifferentSentence": "Say a different complete sentence in each segment",
@@ -4925,7 +4930,13 @@
         "partSettings": "Template Settings",
         "transparentBackground": "Transparent Background",
         "exportSuccess": "Emote exported successfully.",
-        "reset": "Reset"
+        "reset": "Reset",
+        "canvasToolsAria": "Canvas tools",
+        "previewCanvasAria": "Emote preview",
+        "animatedPreviewCanvasAria": "Animated emote preview",
+        "zoomOut": "Zoom out",
+        "zoomIn": "Zoom in",
+        "newGroupHelpAria": "What does creating a group from the current setup mean?"
     },
     "subtitle": {
         "title": "Real-time Subtitles",
@@ -7531,7 +7542,10 @@
             "voicePlaceholder": "Debug: type final transcript, press Enter",
             "send": "Send",
             "voiceStatusHidden": "Debug STT: hidden",
-            "voiceVolumeHint": "Click to mute or restore. This cannot adjust the volume of speech already playing."
+            "voiceVolumeHint": "Click to mute or restore. This cannot adjust the volume of speech already playing.",
+            "moodRow": "Mood",
+            "difficultyRow": "Difficulty",
+            "controlRow": "Controls"
         },
         "voiceChat": {
             "label": "Voice chat",

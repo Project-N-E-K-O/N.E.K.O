@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: '目标地址不安全，已拦截'
     },
     hostedUi: {
-      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。'
-    }
+      pluginNotRunning: '插件未运行。请先启动该插件，再执行这个操作。',
+      renderFailed: '插件界面渲染失败',
+      rerender: '重新渲染',
+      copyError: '复制错误',
+      openLogs: '查看日志'
+    },
+    argsJson: '参数 (JSON)',
+    invalidJsonArgs: '参数不是有效的 JSON 格式',
+    loadFailed: '加载插件失败'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: '内存占比',
     pendingRequests: '待处理请求',
     totalExecutions: '总执行次数',
-    noData: '暂无数据'
+    noData: '暂无数据',
+    memoryMb: '内存使用 (MB)',
+    updatedAt: '更新时间'
   },
   logs: {
     title: '日志',

@@ -897,8 +897,15 @@ export default {
       unsafeTargetBlocked: 'Se bloqueó una dirección de destino no segura'
     },
     hostedUi: {
-      pluginNotRunning: 'El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.'
-    }
+      pluginNotRunning: 'El plugin no está en ejecución. Inicia el plugin antes de usar esta acción.',
+      renderFailed: 'No se pudo renderizar la interfaz del plugin',
+      rerender: 'Volver a renderizar',
+      copyError: 'Copiar error',
+      openLogs: 'Ver registros'
+    },
+    argsJson: 'Argumentos (JSON)',
+    invalidJsonArgs: 'Los argumentos deben tener formato JSON válido',
+    loadFailed: 'No se pudo cargar el plugin'
   },
   package: {
     install: {
@@ -1122,7 +1129,9 @@ export default {
     memoryPercent: '% de memoria',
     pendingRequests: 'Solicitudes pendientes',
     totalExecutions: 'Ejecuciones totales',
-    noData: 'Sin datos'
+    noData: 'Sin datos',
+    memoryMb: 'Memoria (MB)',
+    updatedAt: 'Actualizado'
   },
   logs: {
     title: 'Registros',

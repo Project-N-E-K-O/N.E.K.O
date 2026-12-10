@@ -440,3 +440,72 @@ async def test_installed_ignores_hidden_override_staging(
     [installed] = response.installed
     assert installed.path == str(builtin)
     assert installed.effective_source == "builtin"
+
+
+@pytest.mark.asyncio
+async def test_installed_discovers_active_generation_install_and_skips_pending_gc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+    )
+    from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
+
+    builtin_root = tmp_path / "builtin"
+    user_root = tmp_path / "installations" / "plugins"
+    _write_plugin(builtin_root, "study_companion", "0.1.5")
+    active_gen = _write_plugin(user_root / ".g" / "1234abcd", "study_companion", "0.2.0")
+    _write_plugin(user_root / ".g" / "9999eeee", "study_companion", "0.1.9")
+    policy = SimpleNamespace(
+        builtin_plugins_root=builtin_root.resolve(),
+        user_plugins_root=user_root.resolve(),
+    )
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root.resolve(),
+        user_root=user_root.resolve(),
+        scanner=PluginDirectoryScanner(builtin_root.resolve(), user_root.resolve()),
+    )
+    manager.record_market_install(
+        root_id="user",
+        directory_name=".g/1234abcd/study_companion",
+        plugin_id="study_companion",
+        package_id="study_companion",
+        market_detail={
+            "plugin_market_id": "study_companion",
+            "version": "0.2.0",
+            "package_url": "https://example.invalid/study-companion-0.2.0.neko-plugin",
+            "package_sha256": "c" * 64,
+            "payload_hash": None,
+            "channel": "stable",
+            "published_at": "2026-08-30T00:00:00.000000Z",
+        },
+    )
+    manager.host_state_store.mutate(
+        lambda draft: enqueue_pending_gc_in_draft(
+            draft,
+            ".g/9999eeee/study_companion",
+            kind="code_gen",
+        )
+    )
+
+    monkeypatch.setattr(market_bridge, "_verify_token", lambda _token: None)
+    monkeypatch.setattr(
+        market_bridge.PluginCliPathPolicy,
+        "from_settings",
+        classmethod(lambda cls: policy),
+    )
+    monkeypatch.setattr(market_bridge, "get_install_source_manager", lambda: manager)
+
+    response = await market_bridge.market_installed(token="test")
+
+    assert response.count == 1
+    [installed] = response.installed
+    assert Path(installed.path) == active_gen.resolve()
+    assert installed.effective_source == "market"
+    assert installed.effective_version == "0.2.0"
+    assert installed.market_installed is True
+    assert installed.latest_install_source is not None
+    assert installed.latest_install_source["version"] == "0.2.0"

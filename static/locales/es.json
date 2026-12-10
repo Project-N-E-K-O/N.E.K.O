@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "No se puede eliminar el modelo en uso",
         "deleteSkippedBound": "Se omitieron {{count}} modelo(s) en uso",
         "modelInUse": "En uso",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "Probar habla",
         "pngtuberStatePreview": "Vista previa de estado",
         "pngtuberImportProjectFile": "Importar archivo de proyecto",
@@ -4225,6 +4226,10 @@
         "activeRecordingBody": "Lee la frase siguiente completa con tu volumen y ritmo habituales",
         "recordingHints": "Consejos de grabación",
         "progressLabel": "Progreso del registro de voz",
+        "step1Aria": "Segmento 1",
+        "step2Aria": "Segmento 2",
+        "step3Aria": "Segmento 3",
+        "step4Aria": "Segmento 4",
         "hintSameMicrophone": "Sigue usando el mismo micrófono",
         "hintNormalVolume": "Habla con tu volumen normal",
         "hintDifferentSentence": "Di una frase completa diferente en cada segmento",
@@ -4925,7 +4930,13 @@
         "partSettings": "Ajustes de la plantilla",
         "transparentBackground": "Fondo transparente",
         "exportSuccess": "Sticker exportado correctamente.",
-        "reset": "Restablecer"
+        "reset": "Restablecer",
+        "canvasToolsAria": "Herramientas del lienzo",
+        "previewCanvasAria": "Vista previa del sticker",
+        "animatedPreviewCanvasAria": "Vista previa del sticker animado",
+        "zoomOut": "Alejar",
+        "zoomIn": "Acercar",
+        "newGroupHelpAria": "¿Qué significa crear un grupo con la configuración actual?"
     },
     "subtitle": {
         "title": "Subtítulos en tiempo real",
@@ -7531,7 +7542,10 @@
             "voicePlaceholder": "Depuración: escribe la transcripción final y pulsa Enter",
             "send": "Enviar",
             "voiceStatusHidden": "STT de depuración: oculto",
-            "voiceVolumeHint": "Haz clic para silenciar o restaurar. No se puede ajustar el volumen de una voz que ya se está reproduciendo."
+            "voiceVolumeHint": "Haz clic para silenciar o restaurar. No se puede ajustar el volumen de una voz que ya se está reproduciendo.",
+            "moodRow": "Estado de ánimo",
+            "difficultyRow": "Dificultad",
+            "controlRow": "Controles"
         },
         "voiceChat": {
             "label": "Chat de voz",

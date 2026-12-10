@@ -2142,6 +2142,7 @@
         "cannotDeleteBoundModel": "Нельзя удалить модель, которая сейчас используется",
         "deleteSkippedBound": "Пропущено используемых моделей: {{count}}",
         "modelInUse": "Используется",
+        "pngtuber": "PNGTuber",
         "pngtuberTalkPreview": "Проверить речь",
         "pngtuberStatePreview": "Предпросмотр состояния",
         "pngtuberImportProjectFile": "Импорт файла проекта",
@@ -4225,6 +4226,10 @@
         "activeRecordingBody": "Прочитайте предложение ниже целиком в обычном темпе и с привычной громкостью",
         "recordingHints": "Советы по записи",
         "progressLabel": "Ход записи голосового профиля",
+        "step1Aria": "Фрагмент 1",
+        "step2Aria": "Фрагмент 2",
+        "step3Aria": "Фрагмент 3",
+        "step4Aria": "Фрагмент 4",
         "hintSameMicrophone": "Используйте один и тот же микрофон",
         "hintNormalVolume": "Говорите с обычной громкостью",
         "hintDifferentSentence": "В каждом фрагменте произносите новое полное предложение",
@@ -4925,7 +4930,13 @@
         "partSettings": "Настройки шаблона",
         "transparentBackground": "Прозрачный фон",
         "exportSuccess": "Стикер успешно экспортирован.",
-        "reset": "Сбросить"
+        "reset": "Сбросить",
+        "canvasToolsAria": "Инструменты холста",
+        "previewCanvasAria": "Предпросмотр стикера",
+        "animatedPreviewCanvasAria": "Предпросмотр анимированного стикера",
+        "zoomOut": "Уменьшить",
+        "zoomIn": "Увеличить",
+        "newGroupHelpAria": "Что означает создание группы из текущей конфигурации?"
     },
     "subtitle": {
         "title": "Субтитры в реальном времени",
@@ -7531,7 +7542,10 @@
             "voicePlaceholder": "Отладка: введите финальную расшифровку и нажмите Enter",
             "send": "Отправить",
             "voiceStatusHidden": "Отладка STT: скрыто",
-            "voiceVolumeHint": "Нажмите, чтобы выключить или восстановить звук. Громкость уже воспроизводимой речи изменить нельзя."
+            "voiceVolumeHint": "Нажмите, чтобы выключить или восстановить звук. Громкость уже воспроизводимой речи изменить нельзя.",
+            "moodRow": "Настроение",
+            "difficultyRow": "Сложность",
+            "controlRow": "Управление"
         },
         "voiceChat": {
             "label": "Голосовой чат",

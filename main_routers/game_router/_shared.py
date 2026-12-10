@@ -21,6 +21,7 @@ Split out of the former monolithic ``main_routers/game_router.py``.
 
 import json
 import math
+import os
 import re
 from typing import Any, Dict
 from urllib.parse import urlparse
@@ -56,7 +57,7 @@ def _log_game_debug_material(
     lanlan_name: str = "",
     source: str = "",
 ) -> None:
-    """Log test-visible game context/memory material with a bounded body."""
+    """Log game context/memory material metadata at INFO without writing raw bodies to logger."""
     if isinstance(material, str):
         text = material
     else:
@@ -66,23 +67,31 @@ def _log_game_debug_material(
             text = str(material)
     if not text.strip():
         return
-    truncated = ""
-    body = text
-    if len(body) > _GAME_DEBUG_MATERIAL_LOG_LIMIT:
-        omitted = len(body) - _GAME_DEBUG_MATERIAL_LOG_LIMIT
-        body = body[:_GAME_DEBUG_MATERIAL_LOG_LIMIT]
-        truncated = f" truncated=+{omitted}"
     logger.info(
-        "🎮 调试材料[%s]: game=%s session=%s lanlan=%s source=%s chars=%d%s\n%s",
+        "🎮 调试材料[%s]: game=%s session=%s lanlan=%s source=%s chars=%d",
         label,
         game_type or "-",
         session_id or "-",
         lanlan_name or "-",
         source or "-",
         len(text),
-        truncated,
-        body,
     )
+    if os.environ.get("NEKO_PRINT_GAME_DEBUG_MATERIAL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        truncated = ""
+        body = text
+        if len(body) > _GAME_DEBUG_MATERIAL_LOG_LIMIT:
+            omitted = len(body) - _GAME_DEBUG_MATERIAL_LOG_LIMIT
+            body = body[:_GAME_DEBUG_MATERIAL_LOG_LIMIT]
+            truncated = f" truncated=+{omitted}"
+        print(
+            f"🎮 调试材料[{label}]: game={game_type or '-'} session={session_id or '-'} "
+            f"lanlan={lanlan_name or '-'} source={source or '-'} chars={len(text)}{truncated}\n{body}"
+        )
 
 
 def _infer_service_source(

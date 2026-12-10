@@ -1116,6 +1116,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 if message.get("action") == "reviewed_input_activity":
                     # UI activity carries no authority and must not close an active recorder.
                     continue
+                if message.get("action") == "screen_inspection_response":
+                    # A late screen-read reply from a displaced window. Its
+                    # request belonged to this socket and is already
+                    # superseded; drop it instead of closing a live recorder.
+                    continue
                 if message.get("action") == "proactive_vision_invalidate":
                     # Every open window runs the switch sync, a superseded
                     # one included. Ending in-flight screen access only takes
@@ -1729,6 +1734,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
             elif action == "capture_bridge_region_response":
                 from utils.capture_bridge import resolve_capture_response
                 resolve_capture_response(lanlan_name, message)
+
+            elif action == "screen_inspection_response":
+                from main_logic.screen_inspection import resolve_response
+                resolve_response(session_manager[lanlan_name], websocket, message)
 
             elif action == "screenshot_response":
                 declined = message.get("declined") is True

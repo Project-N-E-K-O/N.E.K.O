@@ -870,6 +870,49 @@ import ghost from "./missing"
       '</SCRIPT><img src=x onerror=alert(1)>|</ScRiPt><!-- -->|</script><svg onload=alert(1)>|</SCRIPT><script>window.__xss=1</script>',
     )
   })
+
+  it('uses localized crash UI labels and neutral English defaults with no hardcoded Chinese copy', () => {
+    const crashingSource = `
+      export default function Panel() {
+        throw new Error('boom')
+      }
+    `
+    const defaultHtml = buildHostedTsxDocument({
+      source: crashingSource,
+      dependencies: [],
+      pluginId: 'demo',
+      surface: baseSurface(),
+      context: baseContext(),
+      locale: 'en-US',
+    })
+    expect(defaultHtml).not.toContain('插件界面渲染失败')
+    expect(defaultHtml).not.toContain('重新渲染')
+    expect(defaultHtml).not.toContain('复制错误')
+    expect(defaultHtml).not.toContain('查看日志')
+    expect(defaultHtml).toContain('Plugin UI failed to render')
+    expect(defaultHtml).toContain('Re-render')
+    expect(defaultHtml).toContain('Copy error')
+    expect(defaultHtml).toContain('View logs')
+
+    const jaHtml = buildHostedTsxDocument({
+      source: crashingSource,
+      dependencies: [],
+      pluginId: 'demo',
+      surface: baseSurface(),
+      context: baseContext(),
+      locale: 'ja',
+      errorLabels: {
+        renderFailed: 'プラグイン UI のレンダリングに失敗しました',
+        rerender: '再レンダリング',
+        copyError: 'エラーをコピー',
+        openLogs: 'ログを表示',
+      },
+    })
+    expect(jaHtml).toContain('プラグイン UI のレンダリングに失敗しました')
+    expect(jaHtml).toContain('再レンダリング')
+    expect(jaHtml).toContain('エラーをコピー')
+    expect(jaHtml).toContain('ログを表示')
+  })
 })
 
 describe('hosted markdown source helpers', () => {
