@@ -6687,6 +6687,7 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             outer_task = host_st_other_loop._unreported_exit_unload_task
             assert outer_task is not None
             assert outer_task in pool_sync._background_tasks
+            assert outer_task in pool_sync._host_teardown_tasks
             other_loop_release.set()
             await asyncio.wait_for(outer_task, timeout=2.0)
         finally:
@@ -6699,6 +6700,72 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             pool_sync._tenants.pop("sync_otherloop_plug", None)
             host_st_other_loop.transport.close()
     assert unload_calls_sync == ["sync_xthread_plug", "sync_sameloop_plug", "sync_otherloop_plug"]
+
+    # 5d. CodeRabbit follow-up (4877639702): When an outer host teardown task is still waiting
+    #     inside comm_manager.shutdown(), pool.shutdown() must NOT cancel it or falsely report
+    #     settled/evict the pool; once comm_manager.shutdown() finishes, retry succeeds cleanly.
+    store.create_pool(pool_id="r14_settle_pool", max_plugins=4)
+    pool_settle = mgr.get_or_create_pool("r14_settle_pool")
+    pool_settle._owner_loop = asyncio.get_running_loop()
+    comm_entered = asyncio.Event()
+    comm_release = asyncio.Event()
+    comm_cancelled = False
+    comm_completed = False
+    host_settle = SharedPluginHost(
+        "settle_plug", "x:Y", cfg, pool_id="r14_settle_pool", pool_manager=mgr
+    )
+    host_settle._pool = pool_settle
+    host_settle._loaded = True
+    host_settle._stopped = False
+    pool_settle._tenants["settle_plug"] = host_settle
+
+    async def _fast_unload_settle(h: SharedPluginHost, timeout: float = 5.0) -> dict[str, Any]:
+        pool_settle._tenants.pop(h.plugin_id, None)
+        return {"success": True, "data": {"clean": True}}
+
+    async def _slow_comm_shutdown(timeout: float = 5.0) -> None:
+        nonlocal comm_cancelled, comm_completed
+        comm_entered.set()
+        try:
+            await comm_release.wait()
+            comm_completed = True
+        except asyncio.CancelledError:
+            comm_cancelled = True
+            raise
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pool_settle, "unload_tenant", _fast_unload_settle)
+        mp.setattr(host_settle.comm_manager, "shutdown", _slow_comm_shutdown)
+        teardown_task: asyncio.Task[Any] | None = None
+        try:
+            host_settle.shutdown_sync(timeout=2.0)
+            teardown_task = host_settle._unreported_exit_unload_task
+            assert teardown_task is not None
+            await asyncio.wait_for(comm_entered.wait(), timeout=2.0)
+            # First pool shutdown times out while comm_manager.shutdown() is still running:
+            # must NOT cancel comm_manager.shutdown(), must return False, and must NOT evict pool.
+            settled_first = await mgr.shutdown_pool("r14_settle_pool", timeout=0.2)
+            assert settled_first is False
+            assert comm_cancelled is False
+            assert comm_completed is False
+            assert not teardown_task.done()
+            assert mgr.get_pool("r14_settle_pool") is pool_settle
+            assert pool_settle._retired is False
+            # Release comm_manager.shutdown(); it completes cleanly and retry settles & evicts pool.
+            comm_release.set()
+            await asyncio.wait_for(teardown_task, timeout=2.0)
+            assert comm_completed is True
+            assert comm_cancelled is False
+            settled_retry = await mgr.shutdown_pool("r14_settle_pool", timeout=2.0)
+            assert settled_retry is True
+            assert pool_settle._retired is True
+            assert mgr.get_pool("r14_settle_pool") is None
+        finally:
+            comm_release.set()
+            if teardown_task is not None and not teardown_task.done():
+                await asyncio.wait_for(teardown_task, timeout=2.0)
+            pool_settle._tenants.pop("settle_plug", None)
+            host_settle.transport.close()
 
     # 6. Review 6286026444 (4877342997 + 4877342989 + 4877343008 + 4877343025):
     # 6a. Concurrent host.shutdown() callers join the same host-owned shutdown task;

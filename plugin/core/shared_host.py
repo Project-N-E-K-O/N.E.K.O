@@ -713,8 +713,7 @@ class SharedPluginHost(PluginHostBase):
         )
         self._shutdown_task = task
         if pool is not None:
-            pool._background_tasks.add(task)
-            task.add_done_callback(pool._background_tasks.discard)
+            pool._register_host_teardown_task(task)
         return await asyncio.shield(task)
 
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
@@ -792,6 +791,7 @@ class SharedPluginHost(PluginHostBase):
                     task = pool._spawn_background_task(
                         _run_sync_unload(),
                         name=f"shared-sync-unload:{pool.pool_id}:{self.plugin_id}",
+                        teardown=True,
                     )
                     self._unreported_exit_unload_task = task
                     return task
@@ -996,6 +996,7 @@ class SharedWorkerPool:
         self._cold_start_lock = threading.Lock()
         self._cold_start_deadlines: dict[tuple[int, str], float] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._host_teardown_tasks: set[asyncio.Task[Any]] = set()
 
     def register_cold_start_deadline(
         self,
@@ -1682,12 +1683,27 @@ class SharedWorkerPool:
                     )
                     break
 
-    def _spawn_background_task(self, coro: Awaitable[Any], *, name: str) -> asyncio.Task[Any]:
+    def _register_host_teardown_task(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.add(task)
+        self._host_teardown_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(self._host_teardown_tasks.discard)
+
+    def _spawn_background_task(
+        self,
+        coro: Awaitable[Any],
+        *,
+        name: str,
+        teardown: bool = False,
+    ) -> asyncio.Task[Any]:
         # Use a clean Context so background pool tasks never inherit an HTTP
         # request's bounded_operation_wait budget.
         task = asyncio.create_task(coro, name=name, context=contextvars.Context())
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
+        if teardown:
+            self._register_host_teardown_task(task)
+        else:
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
         return task
 
     def _schedule_idle_worker_cleanup(self) -> None:
@@ -1838,6 +1854,7 @@ class SharedWorkerPool:
         host._unreported_exit_unload_task = self._spawn_background_task(
             _collect_unload_and_teardown(),
             name=f"shared-tenant-exit-unload:{self.pool_id}:{plugin_id}",
+            teardown=True,
         )
 
     def _match_watchdog_host(
@@ -3244,16 +3261,24 @@ class SharedWorkerPool:
                 grace = min(max(0.2, float(timeout)), 2.0)
                 _done, still_pending = await asyncio.wait(pending_bg, timeout=grace)
                 if still_pending:
-                    for task in still_pending:
-                        if not task.done():
-                            task.cancel()
-                    cancel_grace = min(max(0.2, float(timeout)), 1.0)
-                    _done2, remaining = await asyncio.wait(still_pending, timeout=cancel_grace)
-                    if remaining:
+                    # Never cancel host teardown tasks mid-comm_manager.shutdown(): cancelling
+                    # would abort consumer cleanup and make finally close transport prematurely
+                    # while falsely reporting the pool settled. Keep them running & retryable.
+                    cancellable = {t for t in still_pending if t not in self._host_teardown_tasks}
+                    if len(still_pending) > len(cancellable):
                         bg_settled = False
+                    if cancellable:
+                        for task in cancellable:
+                            if not task.done():
+                                task.cancel()
+                        cancel_grace = min(max(0.2, float(timeout)), 1.0)
+                        _done2, remaining = await asyncio.wait(cancellable, timeout=cancel_grace)
+                        if remaining:
+                            bg_settled = False
             for task in list(self._background_tasks):
                 if task.done():
                     self._background_tasks.discard(task)
+                    self._host_teardown_tasks.discard(task)
                     if not task.cancelled():
                         try:
                             task.exception()
