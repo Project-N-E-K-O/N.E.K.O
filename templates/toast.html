@@ -11,30 +11,19 @@
     </style>
     <script defer src="/static/avatar/avatar-multiscreen-drag-hint.js?v={{ static_asset_version }}"></script>
     {% else %}
-    <link rel="stylesheet" href="/static/css/index.css">
-    <link rel="stylesheet" href="/static/css/dark-mode.css">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version | default('0') }}">
+    <link rel="stylesheet" href="/static/css/toast_window.css?v={{ static_asset_version | default('0') }}">
+    <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}"></script>
     <!-- i18next 加载器（复用 index.html 的 i18n 基础设施） -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version | default('0') }}"></script>
-    <style>
-        html, body {
-            margin: 0; padding: 0;
-            width: 100%; height: 100%;
-            background: transparent !important;
-            overflow: hidden;
-            pointer-events: none;
-        }
-        /* prominent notice overlay 需要可交互 */
-        #prominent-notice-overlay {
-            pointer-events: auto;
-        }
-    </style>
     {% endif %}
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
-<body>
+<body{% if not is_avatar_drag_hint %} class="nk toast-window-host"{% endif %}>
     {% if not is_avatar_drag_hint %}
-    <!-- Status toast（复用 index.css 中的 #status-toast 样式） -->
-    <div id="status-toast"></div>
+    <!-- Status toast（晴窗与星辉晴空玻璃胶囊） -->
+    <div id="status-toast" class="nk-glass--sky"></div>
 
     <script>
     (function() {
@@ -450,7 +439,11 @@
             if (statusTimeout) { clearTimeout(statusTimeout); statusTimeout = null; }
             if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
             var textEl = statusToast.querySelector('#status-toast-text');
-            if (!textEl) { textEl=document.createElement('span'); textEl.id='status-toast-text'; textEl.style.cssText='position:relative;z-index:1;flex:1;min-width:0;overflow-wrap:anywhere;'; statusToast.appendChild(textEl); }
+            if (!textEl) {
+                textEl = document.createElement('span');
+                textEl.id = 'status-toast-text';
+                statusToast.appendChild(textEl);
+            }
             Array.from(statusToast.childNodes).forEach(function(n){ if(n!==textEl && n.nodeType===3) n.textContent=''; });
             if (cleanupTimer) { clearTimeout(cleanupTimer); cleanupTimer = null; }
             statusCopyRevision += 1;
@@ -486,21 +479,11 @@
                 closeBtn = document.createElement('button');
                 closeBtn.id = 'status-toast-close';
                 closeBtn.type = 'button';
-                closeBtn.setAttribute('aria-label','close');
-                if(!document.querySelector('style[data-toast-close]')){
-                    var cs=document.createElement('style');
-                    cs.setAttribute('data-toast-close','true');
-                    cs.textContent='#status-toast-close::before,#status-toast-close::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:2px;border-radius:999px;background:#fff;pointer-events:none}#status-toast-close::before{transform:translate(-50%,-50%) rotate(45deg)}#status-toast-close::after{transform:translate(-50%,-50%) rotate(-45deg)}#status-toast-close:focus-visible{outline:2px solid rgba(255,255,255,0.9);outline-offset:2px}';
-                    document.head.appendChild(cs);
-                }
-                closeBtn.style.cssText = 'position:absolute;top:6px;right:8px;z-index:2;width:22px;height:22px;border:none;border-radius:50%;background:rgba(255,255,255,0.22);cursor:pointer;padding:0;opacity:0.85;font-size:0;line-height:0;';
                 statusToast.appendChild(closeBtn);
             }
+            closeBtn.setAttribute('aria-label', translateText('common.close', 'Close'));
             closeBtn.disabled = false; closeBtn.tabIndex = 0; closeBtn.removeAttribute('aria-hidden');
             closeBtn.onclick = function(e){ e.stopPropagation(); hideStatusNow(); };
-            statusToast.style.display = 'block';
-            statusToast.style.visibility = 'visible';
-            statusToast.style.paddingRight = '36px';
             statusToast.classList.remove('hide');
             showTimer = setTimeout(function() {
                 statusToast.classList.add('show');
@@ -550,56 +533,30 @@
         }
 
         // ===== Voice Preparing Toast =====
-        var voiceAnimInjected = false;
-        var spinAnimInjected = false;
-
-        function injectVoiceAnimations() {
-            if (voiceAnimInjected) return;
-            voiceAnimInjected = true;
-            var s = document.createElement('style');
-            s.textContent = [
-                '@keyframes voiceToastFadeIn { from { opacity:0; transform:translateX(-50%) scale(0.8); } to { opacity:1; transform:translateX(-50%) scale(1); } }',
-                '@keyframes voiceToastPulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.1); } }',
-            ].join('\n');
-            document.head.appendChild(s);
-        }
-
-        function injectSpinAnimation() {
-            if (spinAnimInjected) return;
-            spinAnimInjected = true;
-            var s = document.createElement('style');
-            s.textContent = '@keyframes spin { to { transform: rotate(360deg); } }';
-            document.head.appendChild(s);
-        }
+        var voicePreparingTimer = null;
+        var voiceReadyHideTimer = null;
+        var voiceReadyLeaveTimer = null;
 
         function showVoicePreparing(message) {
-            injectVoiceAnimations();
-            injectSpinAnimation();
+            if (voicePreparingTimer) { clearTimeout(voicePreparingTimer); voicePreparingTimer = null; }
 
             var toast = document.getElementById('voice-preparing-toast');
             if (!toast) {
                 toast = document.createElement('div');
                 toast.id = 'voice-preparing-toast';
+                toast.className = 'nk-glass--sky voice-status-toast';
                 document.body.appendChild(toast);
             }
 
-            toast.style.cssText = [
-                'position:fixed', 'bottom:18%', 'left:50%', 'transform:translateX(-50%)',
-                "background-image:url('/static/icons/reminder_blue.png')",
-                'background-size:100% 100%', 'background-position:center',
-                'background-repeat:no-repeat', 'background-color:transparent',
-                'color:white', 'padding:20px 32px', 'border-radius:16px',
-                'font-size:16px', 'font-weight:600', 'z-index:10000',
-                'display:flex', 'align-items:center', 'gap:12px',
-                'animation:voiceToastFadeIn 0.3s ease',
-                'pointer-events:none', 'width:320px', 'box-sizing:border-box',
-                'justify-content:center',
-            ].join(';');
-
+            toast.classList.remove('is-leaving');
+            toast.classList.remove('is-hidden');
             toast.innerHTML = '';
+
             var spinner = document.createElement('div');
-            spinner.style.cssText = 'width:20px;height:20px;border:3px solid rgba(255,255,255,0.3);border-top-color:white;border-radius:50%;animation:spin 1s linear infinite;';
+            spinner.className = 'voice-status-spinner';
+            spinner.setAttribute('aria-hidden', 'true');
             var span = document.createElement('span');
+            span.className = 'voice-status-label';
             span.textContent = message || '';
             toast.appendChild(spinner);
             toast.appendChild(span);
@@ -607,10 +564,13 @@
 
         function hideVoicePreparing() {
             var toast = document.getElementById('voice-preparing-toast');
-            if (toast) {
-                toast.style.animation = 'voiceToastFadeIn 0.3s ease reverse';
-                setTimeout(function() { toast.style.display = 'none'; }, 300);
-            }
+            if (!toast) return;
+            if (voicePreparingTimer) { clearTimeout(voicePreparingTimer); voicePreparingTimer = null; }
+            toast.classList.add('is-leaving');
+            voicePreparingTimer = setTimeout(function() {
+                voicePreparingTimer = null;
+                toast.classList.add('is-hidden');
+            }, 300);
         }
 
         function translateText(key, fallback) {
@@ -633,47 +593,41 @@
 
         // ===== Voice Ready Toast =====
         function showReadyToSpeak(message) {
-            injectVoiceAnimations();
+            if (voiceReadyHideTimer) { clearTimeout(voiceReadyHideTimer); voiceReadyHideTimer = null; }
+            if (voiceReadyLeaveTimer) { clearTimeout(voiceReadyLeaveTimer); voiceReadyLeaveTimer = null; }
 
             var toast = document.getElementById('voice-ready-toast');
             if (!toast) {
                 toast = document.createElement('div');
                 toast.id = 'voice-ready-toast';
+                toast.className = 'nk-glass--sky voice-status-toast';
                 document.body.appendChild(toast);
             }
 
-            toast.style.cssText = [
-                'position:fixed', 'bottom:18%', 'left:50%', 'transform:translateX(-50%)',
-                "background-image:url('/static/icons/reminder_midori.png')",
-                'background-size:100% 100%', 'background-position:center',
-                'background-repeat:no-repeat', 'background-color:transparent',
-                'color:white', 'padding:20px 32px', 'border-radius:16px',
-                'font-size:16px', 'font-weight:600', 'box-shadow:none',
-                'z-index:10000', 'display:flex', 'align-items:center', 'gap:12px',
-                'animation:voiceToastFadeIn 0.3s ease',
-                'pointer-events:none', 'width:320px', 'box-sizing:border-box',
-                'justify-content:center',
-            ].join(';');
-
+            toast.classList.remove('is-leaving');
+            toast.classList.remove('is-hidden');
             toast.innerHTML = '';
-            var img = document.createElement('img');
-            img.src = '/static/icons/ready_to_talk.png';
-            img.style.cssText = 'width:36px;height:36px;object-fit:contain;display:block;flex-shrink:0;';
-            img.alt = 'ready';
+
+            var badge = document.createElement('span');
+            badge.className = 'voice-status-badge';
+            badge.setAttribute('aria-hidden', 'true');
             var span = document.createElement('span');
-            span.style.cssText = 'display:flex;align-items:center;';
+            span.className = 'voice-status-label';
             span.textContent = message || translateText('app.readyToSpeak', '可以开始说话了！');
-            toast.appendChild(img);
+            toast.appendChild(badge);
             toast.appendChild(span);
 
-            setTimeout(function() {
-                toast.style.animation = 'voiceToastFadeIn 0.3s ease reverse';
-                setTimeout(function() { toast.style.display = 'none'; }, 300);
+            voiceReadyHideTimer = setTimeout(function() {
+                voiceReadyHideTimer = null;
+                toast.classList.add('is-leaving');
+                voiceReadyLeaveTimer = setTimeout(function() {
+                    voiceReadyLeaveTimer = null;
+                    toast.classList.add('is-hidden');
+                }, 300);
             }, 2000);
         }
 
         // ===== Prominent Notice =====
-        var pnAnimInjected = false;
         var pnQueue = [];
         var pnActive = false;
         var pnActiveKey = '';
@@ -691,29 +645,12 @@
             return visibleFields.some(Boolean) ? JSON.stringify(visibleFields) : '';
         }
 
-        function injectPnAnimations() {
-            if (pnAnimInjected) return;
-            pnAnimInjected = true;
-            var s = document.createElement('style');
-            s.textContent = [
-                '@keyframes pnOverlayIn { from{opacity:0} to{opacity:1} }',
-                '@keyframes pnBoxIn { from{opacity:0;transform:scale(0.85)} to{opacity:1;transform:scale(1)} }',
-                '@keyframes pnOverlayOut { from{opacity:1} to{opacity:0} }',
-                '.prominent-notice-body{scrollbar-width:thin;scrollbar-color:rgba(148,163,184,0.62) rgba(15,23,42,0.18);scrollbar-gutter:stable;overscroll-behavior:contain;}',
-                '.prominent-notice-body::-webkit-scrollbar{width:8px;}',
-                '.prominent-notice-body::-webkit-scrollbar-track{background:transparent;}',
-                '.prominent-notice-body::-webkit-scrollbar-thumb{background:rgba(148,163,184,0.42);border-radius:999px;border:2px solid transparent;background-clip:padding-box;}',
-                '.prominent-notice-body::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,0.62);border:2px solid transparent;background-clip:padding-box;}',
-            ].join('\n');
-            document.head.appendChild(s);
-        }
-
         function miniMarkdown(text) {
             var s = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             s = s.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
             s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
             s = s.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-            s = s.replace(/^[-\u2022]\s+(.+)$/gm, '<li style="margin-left:18px;list-style:disc;text-align:left;">$1</li>');
+            s = s.replace(/^[-\u2022]\s+(.+)$/gm, '<li>$1</li>');
             s = s.replace(/\n/g, '<br>');
             s = s.replace(/<\/li><br><li/g, '</li><li');
             return s;
@@ -732,12 +669,13 @@
         }
 
         function renderProminentNotice(notice, onDismiss) {
-            injectPnAnimations();
-
             var fallbackText = notice.message || notice.message_en || '';
             var displayText = notice.code
                 ? translateText(notice.code, fallbackText)
                 : fallbackText;
+            var titleText = (notice.title && String(notice.title).trim())
+                ? String(notice.title).trim()
+                : translateText('common.alert', '提示');
 
             // 通知主进程：取消鼠标穿透（需要点击确认按钮）
             prominentNoticeInteractive = true;
@@ -746,86 +684,64 @@
 
             var overlay = document.createElement('div');
             overlay.id = 'prominent-notice-overlay';
-            overlay.style.cssText = [
-                'position:fixed', 'inset:0',
-                'background:rgba(0,0,0,0.55)',
-                'z-index:2147483647',
-                'display:flex', 'align-items:center', 'justify-content:center',
-                'pointer-events:auto',
-                'animation:pnOverlayIn 0.25s ease',
-            ].join(';');
 
             var box = document.createElement('div');
+            box.className = 'prominent-notice-dialog';
             box.setAttribute('role', 'dialog');
             box.setAttribute('aria-modal', 'true');
+            box.setAttribute('aria-labelledby', 'prominent-notice-title');
             box.tabIndex = -1;
-            box.style.cssText = [
-                'position:relative',
-                'background:#1e293b', 'color:#f1f5f9',
-                'border:1px solid rgba(255,255,255,0.12)',
-                'border-radius:16px', 'padding:32px 28px 24px',
-                'width:370px', 'max-width:88vw',
-                'max-height:min(82vh, 720px)', 'box-sizing:border-box',
-                'box-shadow:0 12px 40px rgba(0,0,0,0.5)',
-                'text-align:center', 'pointer-events:auto',
-                'display:flex', 'flex-direction:column', 'align-items:center',
-                'animation:pnBoxIn 0.3s ease',
-            ].join(';');
 
-            var icon = document.createElement('img');
-            icon.src = '/static/icons/exclamation.png';
-            icon.alt = '';
-            icon.style.cssText = 'width:36px;height:36px;margin-bottom:14px;flex-shrink:0;';
+            var header = document.createElement('div');
+            header.className = 'prominent-notice-header';
+
+            var symbol = document.createElement('span');
+            symbol.className = 'prominent-notice-symbol';
+            symbol.setAttribute('aria-hidden', 'true');
+            symbol.innerHTML = '<svg class="prominent-notice-symbol__svg" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">'
+                + '<circle class="prominent-notice-symbol__ring" cx="12" cy="12" r="10"></circle>'
+                + '<path class="prominent-notice-symbol__stem" d="M12 7.25v6.2"></path>'
+                + '<circle class="prominent-notice-symbol__dot" cx="12" cy="16.7" r="1.15"></circle>'
+                + '</svg>';
+
+            var titleEl = document.createElement('h2');
+            titleEl.id = 'prominent-notice-title';
+            titleEl.className = 'prominent-notice-title';
+            titleEl.textContent = titleText;
+
+            header.appendChild(symbol);
+            header.appendChild(titleEl);
 
             var textDiv = document.createElement('div');
             textDiv.className = 'prominent-notice-body';
-            textDiv.style.cssText = [
-                'font-size:16px',
-                'font-weight:600',
-                'line-height:1.7',
-                'margin-bottom:22px',
-                'text-align:left',
-                'width:100%',
-                'min-height:0',
-                'flex:1 1 auto',
-                'max-height:min(54vh,420px)',
-                'overflow-y:auto',
-                'overflow-x:hidden',
-                'overflow-wrap:anywhere',
-                'padding-right:8px',
-                'scrollbar-gutter:stable',
-                'scrollbar-width:thin',
-                'scrollbar-color:rgba(148,163,184,0.62) rgba(15,23,42,0.18)',
-                'overscroll-behavior:contain',
-                'box-sizing:border-box',
-            ].join(';');
             textDiv.innerHTML = miniMarkdown(displayText);
+
+            var footer = document.createElement('div');
+            footer.className = 'prominent-notice-footer';
 
             var hasMore = pnQueue.length > 0;
             var btn = document.createElement('button');
-            btn.textContent = hasMore
+            btn.type = 'button';
+            btn.className = 'nk-btn nk-btn--primary prominent-notice-confirm-btn';
+            var btnLabel = document.createElement('span');
+            btnLabel.textContent = hasMore
                 ? translateText('common.next', '下一个')
                 : translateText('common.confirm', '确认');
-            btn.style.cssText = [
-                'background:#3b82f6', 'color:#fff', 'border:none',
-                'border-radius:10px', 'padding:10px 48px',
-                'font-size:15px', 'font-weight:600', 'cursor:pointer',
-                'pointer-events:auto', 'transition:background 0.15s',
-                'flex-shrink:0',
-            ].join(';');
+            btn.appendChild(btnLabel);
 
-            box.appendChild(icon);
+            footer.appendChild(btn);
+            box.appendChild(header);
             box.appendChild(textDiv);
-            box.appendChild(btn);
+            box.appendChild(footer);
             overlay.appendChild(box);
             document.body.appendChild(overlay);
-            btn.focus();
+            box.focus({ preventScroll: true });
 
             var dismissed = false;
             function dismiss() {
                 if (dismissed) return;
                 dismissed = true;
-                overlay.style.animation = 'pnOverlayOut 0.2s ease forwards';
+                overlay.classList.add('is-leaving');
                 setTimeout(function() {
                     overlay.remove();
                     prominentNoticeInteractive = false;
@@ -839,6 +755,12 @@
                 }, 200);
             }
             btn.addEventListener('click', dismiss);
+            box.addEventListener('keydown', function(e) {
+                if (e && e.key === 'Enter' && e.target !== btn) {
+                    if (typeof e.preventDefault === 'function') e.preventDefault();
+                    dismiss();
+                }
+            });
         }
 
         function showProminentNotice(notice) {

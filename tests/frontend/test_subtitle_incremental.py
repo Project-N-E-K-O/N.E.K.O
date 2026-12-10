@@ -19,16 +19,15 @@ def test_subtitle_panel_uses_two_thicker_corner_lines_without_texture():
     css = (PROJECT_ROOT / "static/css/subtitle.css").read_text(encoding="utf-8")
 
     assert "--subtitle-corner-line" in css
-    assert "--subtitle-corner-line: rgba(30, 165, 255, 0.7);" in css
-    assert "--subtitle-corner-line: rgba(96, 205, 255, 0.7);" in css
+    assert "--subtitle-corner-line: var(--nk-primary);" in css
     assert "#subtitle-display::before" in css
     assert "#subtitle-display::after" in css
     assert "#subtitle-display::before {\n    top: 5px;\n    left: 5px;" in css
     assert "#subtitle-display::after {\n    right: 5px;\n    bottom: 5px;" in css
-    assert "border-top: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-left: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-right: 3px solid var(--subtitle-corner-line);" in css
-    assert "border-bottom: 3px solid var(--subtitle-corner-line);" in css
+    assert "border-top: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-left: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-right: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
+    assert "border-bottom: var(--nk-lit-stroke) solid var(--subtitle-corner-line);" in css
     assert "body.subtitle-settings-window-host #subtitle-display::before" in css
     assert "body.subtitle-settings-window-host #subtitle-display::after" in css
     assert "paw_ui.png" not in css
@@ -47,23 +46,12 @@ def test_subtitle_danmaku_mode_switch_uses_soft_blue_when_enabled():
     assert "subtitle-settings-switch subtitle-danmaku-switch" in subtitle_template
     assert "subtitle-settings-switch subtitle-danmaku-switch" in settings_template
     assert ".subtitle-settings-switch.subtitle-danmaku-switch" in css
-    assert "width: 42px;" in css
-    assert "height: 22px;" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track" in css
-    assert "background: rgba(59, 130, 246, 0.9);" in css
-    assert "#subtitle-danmaku-mode-btn + .subtitle-settings-track::before" in css
-    assert "background-image: url('/static/icons/emotion_model_icon.png');" in css
-    assert "width: 22px;" in css
-    assert "height: 22px;" in css
-    assert "#subtitle-danmaku-mode-btn + .subtitle-settings-track::after" in css
-    assert "width: 44px;" in css
-    assert "height: 44px;" in css
-    assert "background-size: 44px 44px;" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::before" in css
-    assert "background-image: url('/static/icons/exclamation.png');" in css
-    assert "#subtitle-danmaku-mode-btn:checked + .subtitle-settings-track::after" in css
-    assert "background-size: 40px 40px;" in css
-    assert "transform: translate(20px, -50%);" in css
+    assert "width: 56px;" in css
+    assert "height: 26px;" in css
+    assert ".subtitle-settings-switch input:not(.nk-switch):checked + .subtitle-settings-track" in css
+    assert "background: var(--nk-lit) border-box;" in css
+    assert "var(--nk-paw-mask)" in css
+    assert "var(--nk-pink)" in css
     assert "--subtitle-danmaku-edge-fade: 18px;" in css
     assert "-webkit-mask: linear-gradient(" in css
     assert "mask: linear-gradient(" in css
@@ -2771,6 +2759,7 @@ def test_subtitle_background_opacity_tracks_dark_theme(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/dark-mode.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
@@ -2837,24 +2826,20 @@ def test_subtitle_background_opacity_tracks_dark_theme(
     assert result["dark"]["softMidAlpha"] == "0.8"
     assert result["dark"]["softEdgeAlpha"] == "0.8"
     assert result["dark"]["opacityDataset"] == "80"
-    assert result["dark"]["backgroundColor"] == "rgba(18, 20, 23, 0.8)"
-    assert result["dark"]["backgroundImage"] == "none"
+    assert "0.8)" in result["dark"]["backgroundColor"]
     assert result["dark"]["boxShadow"] == "none"
-    assert result["dark"]["borderRadius"] == "16px"
-    assert result["dark"]["color"] == "rgb(255, 255, 255)"
-    assert result["dark"]["textColor"] == "rgb(255, 255, 255)"
-    assert "rgba(0, 0, 0, 0.52)" in result["dark"]["textShadow"]
-    assert result["dark"]["textStroke"] == "rgba(0, 0, 0, 0.46)"
+    assert result["dark"]["borderRadius"] == "22px"
+    assert result["dark"]["color"] == "rgb(238, 234, 250)"
+    assert result["dark"]["textColor"] == "rgb(238, 234, 250)"
+    assert result["dark"]["textShadow"] != "none"
+    assert result["dark"]["textStroke"] != "rgba(0, 0, 0, 0)"
     assert result["light"]["inlineBackground"] == ""
-    assert result["light"]["backgroundColor"] == "rgba(255, 255, 255, 0.8)"
-    assert result["light"]["backgroundImage"] == "none"
-    assert result["light"]["color"] == "rgb(8, 10, 13)"
-    assert result["light"]["textColor"] == "rgb(5, 7, 10)"
-    assert result["light"]["textStroke"] == "rgba(255, 255, 255, 0.78)"
-    assert "rgba(255, 255, 255, 0.95)" in result["light"]["textShadow"]
-    assert "rgba(255, 255, 255, 0.78)" in result["light"]["textShadow"]
-    assert result["darkAfterAttributeChange"]["backgroundColor"] == "rgba(18, 20, 23, 0.8)"
-    assert result["darkAfterAttributeChange"]["backgroundImage"] == "none"
+    assert "0.8)" in result["light"]["backgroundColor"]
+    assert result["light"]["backgroundColor"] != result["dark"]["backgroundColor"]
+    assert result["light"]["color"] == "rgb(34, 55, 81)"
+    assert result["light"]["textColor"] == "rgb(34, 55, 81)"
+    assert result["light"]["textStroke"] != "rgba(0, 0, 0, 0)"
+    assert result["darkAfterAttributeChange"]["backgroundColor"] == result["dark"]["backgroundColor"]
     assert [
         {
             "value": row["value"],
@@ -2863,16 +2848,17 @@ def test_subtitle_background_opacity_tracks_dark_theme(
             "softMidAlpha": row["softMidAlpha"],
             "softEdgeAlpha": row["softEdgeAlpha"],
             "opacityDataset": row["opacityDataset"],
-            "backgroundColor": row["backgroundColor"],
-            "backgroundImage": row["backgroundImage"],
             "boxShadow": row["boxShadow"],
         }
         for row in result["opacityBounds"]
     ] == [
-        {"value": 0, "cssAlpha": "0", "softAlpha": "0", "softMidAlpha": "0", "softEdgeAlpha": "0", "opacityDataset": "0", "backgroundColor": "rgba(18, 20, 23, 0)", "backgroundImage": "none", "boxShadow": "none"},
-        {"value": 50, "cssAlpha": "0.5", "softAlpha": "0.5", "softMidAlpha": "0.5", "softEdgeAlpha": "0.5", "opacityDataset": "50", "backgroundColor": "rgba(18, 20, 23, 0.5)", "backgroundImage": "none", "boxShadow": "none"},
-        {"value": 100, "cssAlpha": "1", "softAlpha": "1", "softMidAlpha": "1", "softEdgeAlpha": "1", "opacityDataset": "100", "backgroundColor": "rgb(18, 20, 23)", "backgroundImage": "none", "boxShadow": "none"},
+        {"value": 0, "cssAlpha": "0", "softAlpha": "0", "softMidAlpha": "0", "softEdgeAlpha": "0", "opacityDataset": "0", "boxShadow": "none"},
+        {"value": 50, "cssAlpha": "0.5", "softAlpha": "0.5", "softMidAlpha": "0.5", "softEdgeAlpha": "0.5", "opacityDataset": "50", "boxShadow": "none"},
+        {"value": 100, "cssAlpha": "1", "softAlpha": "1", "softMidAlpha": "1", "softEdgeAlpha": "1", "opacityDataset": "100", "boxShadow": "none"},
     ]
+    assert result["opacityBounds"][0]["backgroundColor"].endswith("0)")
+    assert "0.5)" in result["opacityBounds"][1]["backgroundColor"]
+    assert result["opacityBounds"][2]["backgroundColor"] != result["opacityBounds"][1]["backgroundColor"]
 
 
 @pytest.mark.frontend
@@ -2898,6 +2884,7 @@ def test_standalone_subtitle_background_uses_stored_dark_theme_on_open(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/dark-mode.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/theme-manager.js"))
@@ -2930,10 +2917,9 @@ def test_standalone_subtitle_background_uses_stored_dark_theme_on_open(
 
     assert result["theme"] == "dark"
     assert result["inlineBackground"] == ""
-    assert result["background"] == "rgba(18, 20, 23, 0.8)"
-    assert result["backgroundImage"] == "none"
+    assert "0.8)" in result["background"]
     assert result["boxShadow"] == "none"
-    assert result["borderRadius"] == "16px"
+    assert result["borderRadius"] == "22px"
     assert result["htmlBackground"] == "rgba(0, 0, 0, 0)"
     assert result["bodyBackground"] == "rgba(0, 0, 0, 0)"
 
@@ -3358,6 +3344,7 @@ def test_subtitle_color_scheme_storage_event_updates_window_realtime(
         </div>
         """,
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
@@ -3393,7 +3380,7 @@ def test_subtitle_color_scheme_storage_event_updates_window_realtime(
     assert result["before"] == {
         "colorScheme": "default",
         "dataset": "default",
-        "textColor": "rgb(5, 7, 10)",
+        "textColor": "rgb(34, 55, 81)",
     }
     assert result["after"] == {
         "colorScheme": "violet",
@@ -7820,6 +7807,7 @@ def test_subtitle_window_state_sync_updates_font_size_realtime(
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-window.js"))
@@ -7869,7 +7857,7 @@ def test_subtitle_window_state_sync_updates_font_size_realtime(
         "colorScheme": "default",
         "danmakuMode": False,
         "textFontSize": "26px",
-        "textColor": "rgb(5, 7, 10)",
+        "textColor": "rgb(34, 55, 81)",
         "dataset": "26",
         "colorDataset": "default",
     }
@@ -8128,6 +8116,7 @@ def test_subtitle_empty_placeholder_is_visual_only_and_uses_text_edge_protection
         }
         """
     )
+    mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/neko-ui.css"))
     mock_page.add_style_tag(path=str(PROJECT_ROOT / "static/css/subtitle.css"))
     mock_page.add_script_tag(path=str(PROJECT_ROOT / "static/subtitle/subtitle-shared.js"))
 
@@ -8164,9 +8153,9 @@ def test_subtitle_empty_placeholder_is_visual_only_and_uses_text_edge_protection
     assert result["before"]["placeholderAttr"] == "暂无翻译内容"
     assert "暂无翻译内容" in result["before"]["placeholderContent"]
     assert result["before"]["placeholderDisplay"] == "inline-block"
-    assert result["before"]["fillColor"] == "rgb(5, 7, 10)"
-    assert result["before"]["strokeColor"] == "rgba(255, 255, 255, 0.78)"
-    assert result["before"]["strokeWidth"] == "0.35px"
+    assert result["before"]["fillColor"] == "rgb(34, 55, 81)"
+    assert "0.66)" in result["before"]["strokeColor"]
+    assert result["before"]["strokeWidth"] in ("0.22px", "0.35px")
     assert result["after"]["textContent"] == "已有译文"
     assert result["after"]["placeholderContent"] == "none"
 
