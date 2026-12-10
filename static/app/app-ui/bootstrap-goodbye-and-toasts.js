@@ -903,15 +903,10 @@ I.mod = window.appUi;
     }
 
     function _renderProminentNotice(notice, onDismiss) {
-        // 回退文本优先级：按用户 locale 选择语言
-        const _isChinese = (typeof _isUserRegionChina === 'function' && _isUserRegionChina())
-            || /^zh/i.test(navigator.language || '');
-        const localeFallback = _isChinese
-            ? (notice.message || notice.message_en || '')
-            : (notice.message_en || notice.message || '');
-        const displayText = (notice.code && typeof safeT === 'function')
-            ? safeT(notice.code, localeFallback)
-            : localeFallback;
+        const fallbackText = (notice && (notice.message || notice.message_en)) || '';
+        const displayText = (notice && notice.code && typeof safeT === 'function')
+            ? safeT(notice.code, fallbackText)
+            : fallbackText;
         const isChangelogNotice = notice && notice.kind === 'changelog';
 
         // Electron 桌面宠物模式下 body 为 pointer-events:none，
