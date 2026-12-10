@@ -224,10 +224,9 @@ class ProfileStore:
         conn.execute("PRAGMA synchronous=FULL")
         return conn
 
-    def queue_default_version(self, binding, version, *, first=False):
+    def queue_default_version(self, binding, version):
         with closing(self._connect()) as conn, conn:
-            operation = "IGNORE" if first else "REPLACE"
-            conn.execute(f"INSERT OR {operation} INTO pending_default_version VALUES (?, ?)", (binding, version))
+            conn.execute("INSERT OR REPLACE INTO pending_default_version VALUES (?, ?)", (binding, version))
 
     def pending_default_version(self, binding):
         with closing(self._connect()) as conn:
@@ -409,21 +408,20 @@ class DesktopProfileAdapter:
                 return export_profile(name, raw)
         raise ValueError("chat_sync_character_not_found")
 
-    async def seed_default_version(self, uid, binding_id, store):
-        """Carry a pre-binding local selection into its first authorized grant."""
+    async def saved_default_version(self, uid):
+        """Read only the explicit choice, even when the rest of the local card cannot be exported."""
         from utils.config_manager import get_reserved
         characters = await self.config.aload_characters()
         for raw in characters.get("猫娘", {}).values():
             if isinstance(raw, dict) and get_character_uid(raw) == uid:
                 version = get_reserved(raw, "default_prompt_version")
-                if version in ("v1", "v2"):
-                    await asyncio.to_thread(store.queue_default_version, binding_id, version, first=True)
-                break
+                return version if version in ("v1", "v2") else None
+        return None
 
-    async def sync_default_version(self, uid, binding_id, store, request, commit):
+    async def sync_default_version(self, uid, binding_id, store, request, commit, *, upload_only=False):
         """Update only the base selector. An active preset or call keeps its own prompt."""
         from utils.character_memory import character_config_mutation_lock
-        from utils.config_manager import get_reserved, set_reserved
+        from utils.config_manager import delete_reserved, get_reserved, set_reserved
 
         def find_card(characters):
             for name, raw in characters.get("猫娘", {}).items():
@@ -432,7 +430,13 @@ class DesktopProfileAdapter:
             return None
 
         path = f"/prototype/chat-sync/characters/{uid}/default-prompt-version"
-        pending = await asyncio.to_thread(store.pending_default_version, binding_id)
+        # A locally saved tap survives even if the optional SQLite enqueue failed. Polls need no card write lock.
+        raw = find_card(await self.config.aload_characters())
+        local = get_reserved(raw, "default_prompt_version") if raw and get_reserved(raw, "default_prompt_version_pending") else None
+        queued = await asyncio.to_thread(store.pending_default_version, binding_id)
+        pending = local if local in ("v1", "v2") else queued
+        if upload_only and not pending:
+            return  # Finishing a first upload for an inactive role never polls its cloud settings.
         try:
             reply = await request("PUT", path, _canonical({"defaultPromptVersion": pending})) if pending else await request("GET", path, None)
         except ValueError as error:
@@ -447,12 +451,19 @@ class DesktopProfileAdapter:
         if pending:
             if version != pending:
                 return
-            await commit(store.acknowledge_default_version, binding_id, pending)
+            if queued:
+                await commit(store.acknowledge_default_version, binding_id, queued)
+            if local == version:
+                async with character_config_mutation_lock:
+                    characters = await self.config.aload_characters()
+                    raw = find_card(characters)
+                    if raw and get_reserved(raw, "default_prompt_version") == version and delete_reserved(raw, "default_prompt_version_pending"):
+                        await commit(self.config.save_characters, characters)
         elif version is not None:
             async with character_config_mutation_lock:
                 characters = await self.config.aload_characters()
                 raw = find_card(characters)
-                if raw is not None and get_reserved(raw, "default_prompt_version", default=None) != version:
+                if raw is not None and not get_reserved(raw, "default_prompt_version_pending") and get_reserved(raw, "default_prompt_version") != version:
                     if await asyncio.to_thread(store.pending_default_version, binding_id) is None:
                         set_reserved(raw, "default_prompt_version", version)
                         await commit(self.config.save_characters, characters)
@@ -824,9 +835,9 @@ class DesktopProfileSync:
                     raise ValueError("chat_sync_session_changed")
                 _, request, commit = await self.runtime._bound_transport(uid, authenticated=authenticated, expected_binding=binding,
                     automatic_only=not manual and not initial_upload_only)
+                # An initial approved upload can carry its queued choice after the user switches roles.
+                await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit, upload_only=initial_upload_only)
                 if not initial_upload_only:
-                    # The selector works even when an unrelated card field cannot be exported.
-                    await self.adapter.sync_default_version(uid, binding["binding_id"], self.store, request, commit)
                     state = await self.local(uid)
                 path = f"/prototype/chat-sync/characters/{uid}/profile"
                 operation = await asyncio.to_thread(self.store.next_operation, state["domain"])

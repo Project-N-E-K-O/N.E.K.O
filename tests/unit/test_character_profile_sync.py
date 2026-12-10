@@ -778,6 +778,7 @@ async def test_inactive_initial_profile_publication_completes_without_polling_or
     """Initial explicit consent finishes its fixed publication after switching away."""
     from tests.unit.test_chat_sync_runtime import capture, select_runtime_current
 
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
     runtime, service, _ = await bound(tmp_path, config)
     try:
         local = await runtime.profiles.local(UID)
@@ -792,6 +793,7 @@ async def test_inactive_initial_profile_publication_completes_without_polling_or
         state = runtime.profiles.store.status(local["domain"])
         assert state["base_revision"] == state["head_revision"] == 1
         assert state["pending"] == 0
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
         assert [request.method for request in service.profile_requests] == ["PUT"]
         assert service.profile_requests[0].content == bytes(operation["body"])
         assert [json.loads(raw)["messageId"] for raw in runtime.ledger.visible_originals(DOMAIN)] == [record["messageId"]]
@@ -1958,5 +1960,46 @@ async def test_invalid_local_profile_keeps_subsequent_version_polls_eligible(tmp
         del config.data["猫娘"]["Synthetic"]["背景"]
         await runtime.profiles.step(UID, manual=True)
         assert service.profile_requests
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_first_grant_retries_the_saved_choice_after_queue_storage_interruption(tmp_path, config, monkeypatch):
+    import sqlite3
+    runtime, service, _ = setup_runtime(tmp_path, ProfileService())
+    runtime.profiles.adapter = DesktopProfileAdapter(config)
+    config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] = "v1"
+    try:
+        await runtime.configure("https://sync.test")
+        with monkeypatch.context() as faults:
+            def interrupted(*args, **kwargs):
+                raise sqlite3.OperationalError("synthetic queue interruption")
+            faults.setattr(runtime.profiles.store, "queue_default_version", interrupted)
+            with pytest.raises(sqlite3.OperationalError):
+                await runtime.enable(UID, "Synthetic")
+        await runtime.enable(UID, "Synthetic")
+        await runtime.profiles.step(UID, manual=True)
+        assert service.versions.get(f"/prototype/chat-sync/characters/{UID}/default-prompt-version") == "v1"
+        assert not any(r.method == "PUT" for r in service.profile_requests)
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_recovered_writer_sends_local_choice_before_a_stale_cloud_read(tmp_path, config):
+    runtime, service, _ = await bound(tmp_path, config)
+    path = f"/prototype/chat-sync/characters/{UID}/default-prompt-version"
+    try:
+        # The persona router saved the tap while the optional SQLite writer was quarantined.
+        config.data["猫娘"]["Synthetic"]["_reserved"].update(default_prompt_version="v1", default_prompt_version_pending=True)
+        service.versions[path] = "v2"
+        await runtime.profiles.step(UID, manual=True)
+        saved = config.data["猫娘"]["Synthetic"]["_reserved"]
+        assert saved["default_prompt_version"] == service.versions[path] == "v1"
+        assert "default_prompt_version_pending" not in saved
+        service.versions[path] = "v2"
+        await runtime.profiles.step(UID, manual=True)
+        assert config.data["猫娘"]["Synthetic"]["_reserved"]["default_prompt_version"] == "v2"
     finally:
         await runtime.close()

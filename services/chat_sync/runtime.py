@@ -1510,26 +1510,37 @@ class DesktopChatSyncRuntime:
             }), before_send=before_send)
             await self._same_session(fingerprint)
             expected = {"ownerId": owner, "characterSyncId": character_uid, "deviceId": settings["device_id"], "bindingId": receipt.get("bindingId")}
-            if receipt != expected:
+            if receipt != expected or not isinstance(receipt.get("bindingId"), str) or not _HEX_ID.fullmatch(receipt["bindingId"]):
                 raise ValueError("invalid_chat_sync_binding")
             if before_send is not None:
                 await before_send()
-            binding = await asyncio.to_thread(self._activate, prepared, receipt.get("bindingId"), fingerprint, writer_epoch)
-            # A chat-only host may expose busy state without a local character-card adapter.
-            seed = getattr(self.profiles.adapter, "seed_default_version", None)
-            if not prepared["binding_id"] and seed is not None:
-                await seed(character_uid, binding["binding_id"], self.profiles.store)
+            async def activate(version=None):
+                return await asyncio.to_thread(self._activate, prepared, receipt["bindingId"], fingerprint, writer_epoch, version)
+
+            read_version = getattr(self.profiles.adapter, "saved_default_version", None)
+            if not prepared["binding_id"] and read_version is not None:
+                # A tap either precedes this snapshot or observes the activated grant and queues normally.
+                from utils.character_memory import character_config_mutation_lock
+                async with character_config_mutation_lock:
+                    binding = await activate(await read_version(character_uid))
+            else:
+                binding = await activate()
             await self._recover_originals()
             self.wake_scheduler()
             return binding
 
-    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch) -> dict:
+    def _activate(self, prepared: dict, binding_id: str, fingerprint: str, writer_epoch, initial_version=None) -> dict:
         """Order consent changes with the same gate as local response commits."""
         with self.session_commit_guard(fingerprint), self._commit_lock, self.writer.locked():
             self.writer.check()
             if self._closing:
                 raise ValueError("chat_sync_closing")
             self.writer.require_epoch(writer_epoch)
+            if initial_version is not None:
+                # Keep both commits under the installation writer. A retry can replace the pre-activation choice.
+                if self.state.binding(prepared["character_uid"]) != prepared:
+                    raise ValueError("chat_sync_binding_changed")
+                self.profiles.store.queue_default_version(binding_id, initial_version)
             return self.state.activate(prepared, binding_id)
 
     async def pause(self, character_uid: str) -> None:

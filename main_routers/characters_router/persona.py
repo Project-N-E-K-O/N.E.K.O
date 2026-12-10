@@ -1126,9 +1126,10 @@ async def _update_character_persona_prompt_version_serialized(name: str, request
         # The next session resolves this template. Keep the live call and its history.
         from services.chat_sync.runtime import queue_default_prompt_version
         from utils.config_manager.reserved_schema import get_character_uid
-        if get_reserved(character_payload, "default_prompt_version") != raw_version:
-            set_reserved(character_payload, "default_prompt_version", raw_version)
-            await config_manager.asave_characters(characters)
+        # Persist delivery intent with the preference so an unavailable sync writer cannot lose the tap.
+        set_reserved(character_payload, "default_prompt_version", raw_version)
+        set_reserved(character_payload, "default_prompt_version_pending", True)
+        await config_manager.asave_characters(characters)
         # The selection is already durable even when sync storage is unavailable.
         try:
             await queue_default_prompt_version(config_manager, get_character_uid(character_payload), raw_version)

@@ -2779,6 +2779,7 @@ async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
                     name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
                 )
                 queue.assert_awaited_once()
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"]["default_prompt_version_pending"] is True
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
             assert init_calls == []
