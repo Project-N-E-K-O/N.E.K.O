@@ -137,13 +137,23 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
     const syncAppearance = () => {
       if (!doc?.body || disposed) return;
       const parentStyle = getComputedStyle(frame.parentElement || frame);
-      if (doc.documentElement && parentStyle.colorScheme) {
-        doc.documentElement.style.colorScheme = parentStyle.colorScheme;
+      if (doc.documentElement) {
+        if (parentStyle.colorScheme) {
+          doc.documentElement.style.colorScheme = parentStyle.colorScheme;
+        }
+        if (parentStyle.fontSize) {
+          doc.documentElement.style.setProperty('--neko-card-font-size', parentStyle.fontSize);
+        } else {
+          doc.documentElement.style.removeProperty('--neko-card-font-size');
+        }
+        if (parentStyle.lineHeight) {
+          doc.documentElement.style.setProperty('--neko-card-line-height', parentStyle.lineHeight);
+        } else {
+          doc.documentElement.style.removeProperty('--neko-card-line-height');
+        }
       }
       doc.body.style.color = parentStyle.color;
       doc.body.style.fontFamily = parentStyle.fontFamily;
-      if (parentStyle.fontSize) doc.body.style.fontSize = parentStyle.fontSize;
-      if (parentStyle.lineHeight) doc.body.style.lineHeight = parentStyle.lineHeight;
     };
     // i18n updates the parent lang before dispatching localechange on window.
     const syncLanguage = () => {
@@ -155,7 +165,7 @@ export default function HtmlCardBlock({ block }: { block: HtmlCard }) {
         doc.head.querySelector('[data-card-style]')?.remove();
         const style = doc.createElement('style');
         style.dataset.cardStyle = '';
-        style.textContent = 'body{margin:0;padding:12px;overflow-wrap:anywhere;background:transparent}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
+        style.textContent = 'body{margin:0;padding:12px;overflow-wrap:anywhere;background:transparent;font-size:var(--neko-card-font-size,inherit);line-height:var(--neko-card-line-height,inherit)}*{box-sizing:border-box}img{max-width:100%}button:disabled{opacity:.6}' + card.css;
         doc.head.appendChild(style);
         renderedCss = card.css;
       }

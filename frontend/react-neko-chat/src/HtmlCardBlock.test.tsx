@@ -285,15 +285,28 @@ describe('HTML card buttons', () => {
     }
   });
 
-  it('defaults iframe body background to transparent in stylesheet without blocking card.css overrides', async () => {
+  it('defaults iframe body background and typography in stylesheet without blocking card.css overrides', async () => {
     vi.stubGlobal('fetch', vi.fn());
-    const styled = { ...block, css: 'body { background: rgb(18, 18, 24); color: rgb(245, 245, 250); }' };
+    vi.stubGlobal('getComputedStyle', vi.fn(() => ({
+      color: 'rgb(30, 30, 30)',
+      fontFamily: 'sans-serif',
+      fontSize: '15px',
+      lineHeight: '24px',
+      colorScheme: 'light',
+    })));
+    const styled = { ...block, css: 'body { background: rgb(18, 18, 24); color: rgb(245, 245, 250); font-size: 20px; line-height: 2; }' };
     const { container } = render(<HtmlCardBlock block={styled} />);
     await buttonIn(container);
     const doc = container.querySelector('iframe')!.contentDocument!;
     const styleText = doc.head.querySelector('[data-card-style]')?.textContent || '';
     expect(styleText).toContain('background:transparent');
+    expect(styleText).toContain('font-size:var(--neko-card-font-size,inherit)');
+    expect(styleText).toContain('line-height:var(--neko-card-line-height,inherit)');
     expect(styleText.indexOf('background:transparent')).toBeLessThan(styleText.indexOf(styled.css));
+    expect(doc.documentElement.style.getPropertyValue('--neko-card-font-size')).toBe('15px');
+    expect(doc.documentElement.style.getPropertyValue('--neko-card-line-height')).toBe('24px');
     expect(doc.body.style.background).toBe('');
+    expect(doc.body.style.fontSize).toBe('');
+    expect(doc.body.style.lineHeight).toBe('');
   });
 });
