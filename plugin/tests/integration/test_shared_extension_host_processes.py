@@ -6,13 +6,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from plugin.core.shared_host import SharedHostManager, SharedPluginHost
 from plugin.server.application.monitoring.query_service import MetricsQueryService
-from plugin.server.infrastructure.tenant_policy import TenantPolicyStore
+from plugin.server.infrastructure.tenant_policy import BUILTIN_SHARED_POOL_ID, TenantPolicyStore
 from plugin.server.monitoring import metrics as metrics_module
 from plugin.server.monitoring.metrics import MetricsCollector
 
@@ -364,4 +365,94 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
                 await h.shutdown(timeout=5.0)
             except Exception:
                 pass
+        await manager.shutdown_all(timeout=5.0)
+
+
+@pytest.mark.asyncio
+async def test_slow_startup_tenant_does_not_block_roommate_load_or_false_demote(
+    tmp_path: Path,
+) -> None:
+    """Slow async startup in tenant A must not block tenant B in the same pool."""
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    store.update_pool(BUILTIN_SHARED_POOL_ID, watchdog_sensitivity="strict")
+    manager = SharedHostManager(policy_store=store)
+
+    slow_toml = _write_test_plugin(
+        tmp_path,
+        "slow_boot",
+        """
+import asyncio
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, plugin_entry
+
+class TestPlugin(NekoPluginBase):
+    @lifecycle(id="startup")
+    async def on_startup(self):
+        await asyncio.sleep(1.5)
+
+    @plugin_entry(id="ping", name="Ping", description="Ping")
+    async def ping(self):
+        return Ok({"who": "slow_boot"})
+""",
+    )
+    fast_toml = _write_test_plugin(
+        tmp_path,
+        "fast_roommate",
+        """
+from plugin.sdk.plugin import NekoPluginBase, Ok, plugin_entry
+
+class TestPlugin(NekoPluginBase):
+    @plugin_entry(id="ping", name="Ping", description="Ping")
+    async def ping(self):
+        return Ok({"who": "fast_roommate"})
+""",
+    )
+
+    host_slow = SharedPluginHost(
+        "slow_boot",
+        "plugins.slow_boot:TestPlugin",
+        slow_toml,
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        pool_manager=manager,
+        plugin_version="1.0.0",
+        install_channel="builtin",
+    )
+    host_fast = SharedPluginHost(
+        "fast_roommate",
+        "plugins.fast_roommate:TestPlugin",
+        fast_toml,
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        pool_manager=manager,
+        plugin_version="1.0.0",
+        install_channel="builtin",
+    )
+    try:
+        # Start slow_boot concurrently; wait a tiny moment so its async startup is in flight,
+        # then load fast_roommate and verify it becomes ready well before slow_boot finishes!
+        slow_task = asyncio.create_task(host_slow.start(startup_timeout=25.0))
+        await asyncio.sleep(0.25)
+
+        t0 = time.monotonic()
+        await host_fast.start(startup_timeout=25.0)
+        fast_elapsed = time.monotonic() - t0
+        assert fast_elapsed < 1.3 or not slow_task.done(), (
+            f"fast_roommate waited for slow_boot startup ({fast_elapsed:.2f}s)"
+        )
+        fast_raw = await host_fast.trigger("ping", {}, timeout=5.0)
+        fast_res = fast_raw.get("data", fast_raw) if isinstance(fast_raw, dict) else fast_raw
+        assert fast_res["who"] == "fast_roommate"
+
+        await slow_task
+        assert host_slow.process.pid == host_fast.process.pid
+        slow_raw = await host_slow.trigger("ping", {}, timeout=5.0)
+        slow_res = slow_raw.get("data", slow_raw) if isinstance(slow_raw, dict) else slow_raw
+        assert slow_res["who"] == "slow_boot"
+
+        # Cold-start startup must not trigger watchdog demotion.
+        assert store.get_active_demotion("slow_boot", "1.0.0") is None
+    finally:
+        await asyncio.gather(
+            host_slow.shutdown(timeout=5.0),
+            host_fast.shutdown(timeout=5.0),
+            return_exceptions=True,
+        )
         await manager.shutdown_all(timeout=5.0)

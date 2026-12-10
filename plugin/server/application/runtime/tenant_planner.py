@@ -303,25 +303,53 @@ def _resolve_install_provenance(
     plugin_id: str,
     config_path: Path,
 ) -> tuple[str, str | None]:
-    """Return ``(install_channel, package_sha256)`` using InstallSourceManager with safe fallback."""
+    """Return ``(install_channel, package_sha256)`` using InstallSourceManager with safe fallback.
+
+    Matches lock entries strictly by the plugin's resolved directory (the
+    ``(root_id, directory_name)`` primary key) rather than bare ``plugin_id``
+    so a manual override sharing an ID with a built-in plugin cannot inherit
+    the built-in trust channel.
+    """
     resolved_dir = config_path.expanduser().resolve(strict=False).parent
     try:
         from plugin.server.application.install_source import get_install_source_manager
 
         mgr = get_install_source_manager()
         if mgr is not None:
-            lock = mgr.get_snapshot()
-            for entry in lock.entries:
-                if entry.removed:
-                    continue
-                if entry.plugin_id == plugin_id:
-                    sha = ""
-                    detail = entry.source_detail
-                    if detail is not None:
-                        sha = str(getattr(detail, "package_sha256", "") or "")
-                    return str(entry.channel), (sha or None)
-    except Exception:
-        pass
+            matched_entry = None
+            entry_for_dir = getattr(mgr, "entry_for_directory", None)
+            if callable(entry_for_dir):
+                matched_entry = entry_for_dir(resolved_dir, include_removed=False, path_resolved=True)
+            else:
+                snap_fn = getattr(mgr, "snapshot", None)
+                if callable(snap_fn):
+                    lock = snap_fn()
+                    builtin_root_attr = getattr(mgr, "builtin_root", None)
+                    user_root_attr = getattr(mgr, "user_root", None)
+                    for entry in getattr(lock, "entries", ()):
+                        if getattr(entry, "removed", False):
+                            continue
+                        root_id = str(getattr(entry, "root_id", "") or "")
+                        dir_name = str(getattr(entry, "directory_name", "") or "")
+                        base_root = builtin_root_attr if root_id == "builtin" else user_root_attr
+                        if base_root is not None and dir_name:
+                            candidate_dir = (Path(base_root) / dir_name).expanduser().resolve(strict=False)
+                            if candidate_dir == resolved_dir:
+                                matched_entry = entry
+                                break
+            if matched_entry is not None:
+                sha = ""
+                detail = getattr(matched_entry, "source_detail", None)
+                if detail is not None:
+                    sha = str(getattr(detail, "package_sha256", "") or "")
+                return str(matched_entry.channel), (sha or None)
+    except Exception as exc:
+        logger.warning(
+            "Install-source lookup failed for '{}' at {}: {}",
+            plugin_id,
+            resolved_dir,
+            type(exc).__name__,
+        )
 
     try:
         from plugin.core.child_settings import get_builtin_plugin_config_root
@@ -329,8 +357,13 @@ def _resolve_install_provenance(
         builtin_root = get_builtin_plugin_config_root().resolve(strict=False)
         if resolved_dir == builtin_root or resolved_dir.is_relative_to(builtin_root):
             return "builtin", None
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(
+            "Built-in root check failed for '{}' at {}: {}",
+            plugin_id,
+            resolved_dir,
+            type(exc).__name__,
+        )
     return "manual", None
 
 

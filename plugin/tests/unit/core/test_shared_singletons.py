@@ -298,3 +298,42 @@ def test_multi_auditor_excludes_shared_executor_threads_from_tenant_zombies(tmp_
         stop_exec.set()
         multi.close()
         system_audit._installed = previous_installed
+
+
+def test_shared_plugin_host_fork_credential_scrub_and_proxy_compat(tmp_path: Path) -> None:
+    from plugin.core import host as host_mod
+    from plugin.core.shared_host import (
+        SharedHostManager,
+        SharedPluginHost,
+    )
+
+    cfg = tmp_path / "plugin.toml"
+    cfg.write_text('[plugin]\nid = "sec_demo"\nentry = "x:Y"\n', encoding="utf-8")
+    mgr = SharedHostManager()
+    sh = SharedPluginHost("sec_demo", "x:Y", cfg, pool_id="builtin_shared", pool_manager=mgr)
+    try:
+        assert sh in host_mod._PLUGIN_HOSTS
+        sh._model_gateway_token = "secret-gw-token"
+        sh._service_token = "secret-svc-token"
+        sh._model_gateway_options["token"] = "secret-gw-token"
+        sh._service_options["token"] = "secret-svc-token"
+
+        pool = mgr.get_or_create_pool("builtin_shared")
+        pool._tenants["sec_demo"] = sh
+
+        # Proxy exposes join/kill without AttributeError and reports crashed status as False.
+        sh.process.join(timeout=0.01)
+        sh._crashed_exitcode = -9
+        assert sh.comm_manager.process_status() is False
+        sh.process.kill()
+        assert sh._stopped is True
+
+        # Fork credential scrubber clears tokens and detaches global manager pools/tenants.
+        mgr.clear_inherited_references_after_fork()
+        assert sh._model_gateway_token == ""
+        assert sh._service_token == ""
+        assert sh._model_gateway_options == {}
+        assert sh._service_options == {}
+        assert mgr.get_pool("builtin_shared") is None
+    finally:
+        sh.transport.close()

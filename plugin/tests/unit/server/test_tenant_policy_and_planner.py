@@ -433,3 +433,116 @@ def test_1b_eligibility_catches_dynamic_native_import_empty_vendor_incomplete_sc
     assert elig_rep.technically_eligible is False
     assert "dynamic_blind_spot" in elig_rep.hard_blocked_reasons
     assert any(f.get("symbol") == "dynamic_import" for f in elig_rep.findings)
+
+
+def test_install_provenance_uses_real_snapshot_and_matches_directory_primary_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.install_source import manager as is_mgr_mod
+    from plugin.server.application import install_source as is_pkg
+    from plugin.server.application.install_source.models import (
+        LockEntry,
+        LockFile,
+        SourceDetailMarket,
+    )
+
+    builtin_root = tmp_path / "builtin_root"
+    user_root = tmp_path / "user_root"
+    builtin_toml = _make_plugin(builtin_root, "shared_id")
+    override_toml = _make_plugin(user_root, "shared_id")
+    market_toml = _make_plugin(user_root, "market_app")
+
+    now = "2026-12-10T00:00:00Z"
+    entries = (
+        LockEntry(
+            root_id="builtin",
+            directory_name="shared_id",
+            plugin_id="shared_id",
+            channel="builtin",
+            reason="builtin_root",
+            installed_at=now,
+            updated_at=now,
+            last_seen_at=now,
+        ),
+        LockEntry(
+            root_id="user",
+            directory_name="shared_id",
+            plugin_id="shared_id",
+            channel="manual",
+            reason="user_manual",
+            installed_at=now,
+            updated_at=now,
+            last_seen_at=now,
+        ),
+        LockEntry(
+            root_id="user",
+            directory_name="market_app",
+            plugin_id="market_app",
+            channel="market",
+            reason="market_install",
+            installed_at=now,
+            updated_at=now,
+            last_seen_at=now,
+            source_detail=SourceDetailMarket(
+                plugin_market_id="market_app",
+                version="1.0.0",
+                package_url="https://market.example/market_app-1.0.0.neko",
+                package_sha256="a" * 64,
+                payload_hash=None,
+                channel="stable",
+                published_at=now,
+            ),
+        ),
+    )
+
+    class _RealisticInstallSourceManager:
+        """Matches real InstallSourceManager's snapshot() + entry_for_directory() API (no get_snapshot)."""
+
+        def __init__(self) -> None:
+            self.builtin_root = builtin_root
+            self.user_root = user_root
+            self._lock_file = LockFile(schema_version=2, entries=entries, updated_at=now)
+
+        def snapshot(self) -> LockFile:
+            return self._lock_file
+
+        def entry_for_directory(
+            self,
+            directory_path: Path,
+            *,
+            include_removed: bool = False,
+            path_resolved: bool = False,
+        ) -> LockEntry | None:
+            target = directory_path if path_resolved else directory_path.resolve(strict=False)
+            for entry in self._lock_file.entries:
+                if not include_removed and entry.removed:
+                    continue
+                base = self.builtin_root if entry.root_id == "builtin" else self.user_root
+                if (base / entry.directory_name).resolve(strict=False) == target:
+                    return entry
+            return None
+
+    fake_mgr = _RealisticInstallSourceManager()
+    monkeypatch.setattr(is_pkg, "get_install_source_manager", lambda: fake_mgr)
+    monkeypatch.setattr(is_mgr_mod, "get_install_source_manager", lambda: fake_mgr, raising=False)
+
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    planner = TenantPlanner(policy_store=store)
+
+    # Market plugin discovered via real snapshot/entry_for_directory lands in market_shared.
+    market_decision = planner.resolve_placement("market_app", market_toml)
+    assert market_decision.eligibility.install_channel == "market"
+    assert market_decision.isolation_mode == "shared"
+    assert market_decision.pool_id == MARKET_SHARED_POOL_ID
+
+    # Manual user override sharing plugin_id with a builtin MUST NOT inherit builtin channel!
+    override_decision = planner.resolve_placement("shared_id", override_toml)
+    assert override_decision.eligibility.install_channel == "manual"
+    assert override_decision.isolation_mode == "dedicated"
+
+    # Real builtin directory still resolves to builtin_shared.
+    builtin_decision = planner.resolve_placement("shared_id", builtin_toml)
+    assert builtin_decision.eligibility.install_channel == "builtin"
+    assert builtin_decision.isolation_mode == "shared"
+    assert builtin_decision.pool_id == BUILTIN_SHARED_POOL_ID

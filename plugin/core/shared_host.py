@@ -15,6 +15,7 @@ import collections
 import copy
 import math
 import multiprocessing
+import os
 import sys
 import threading
 import time
@@ -31,6 +32,7 @@ from plugin.core.communication import PluginCommunicationResourceManager
 from plugin.core.model_gateway_access import model_gateway_access
 from utils import process_creation
 from plugin.core.host import (
+    _PLUGIN_HOSTS,
     _apply_live_config_state_on_target,
     _commit_applied_config_on_target_sync,
     _commit_persisted_config_revision_on_target_locked,
@@ -152,6 +154,13 @@ class _SharedProcessProxy:
         # unless this host is explicitly shutting down the pool; mark stopped.
         self._host._mark_locally_stopped()
 
+    def kill(self) -> None:
+        self._host._mark_locally_stopped()
+
+    def join(self, timeout: float | None = None) -> None:
+        del timeout
+        return None
+
 
 class SharedPluginHost:
     """Host proxy for one plugin running inside a ``SharedWorkerPool`` subprocess."""
@@ -206,9 +215,22 @@ class SharedPluginHost:
         self.comm_manager = PluginCommunicationResourceManager(
             plugin_id=plugin_id,
             transport=self.transport,
-            process_status=lambda: self._tenant_is_alive() if self._loaded or self._stopped else None,
+            process_status=lambda: (
+                self._tenant_is_alive()
+                if (self._loaded or self._stopped or self._crashed_exitcode is not None)
+                else None
+            ),
             on_process_exit=self._on_tenant_exit,
         )
+        _PLUGIN_HOSTS.add(self)  # type: ignore[arg-type]
+
+    def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
+        """Erase copied host secrets after fork in a child process."""
+        self._model_gateway_token = ""
+        self._service_token = ""
+        if not keep_launch_options:
+            self._model_gateway_options.clear()
+            self._service_options.clear()
 
     def _worker_pid(self) -> int | None:
         pool = self._pool
@@ -846,6 +868,7 @@ class SharedWorkerPool:
         self._crash_strikes: dict[str, int] = {}
         self._demotion_in_progress: set[str] = set()
         self._recycle_in_progress: bool = False
+        self._active_unloads: int = 0
 
         self._process: Any = None
         self._stop_event: Any = None
@@ -1502,9 +1525,10 @@ class SharedWorkerPool:
         *,
         timeout: float = _WORKER_START_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
+        deadline = time.monotonic() + max(1.0, float(timeout))
         async with self._get_lock():
-            deadline = time.monotonic() + max(1.0, float(timeout))
-            # Atomic capacity check & slot reservation inside the pool lock.
+            # Hold pool lock only for atomic capacity reservation and worker spawn;
+            # release it before the LOAD_PLUGIN round-trip so slow loads cannot block roommates.
             policy = await asyncio.to_thread(self._pool_policy)
             if host.plugin_id not in self._tenants and len(self._tenants) >= policy.max_plugins:
                 raise PoolCapacityFullError(host.plugin_id, self.pool_id, policy.max_plugins)
@@ -1517,20 +1541,32 @@ class SharedWorkerPool:
                     incoming_plugin_id=host.plugin_id,
                 )
                 host._worker_gen = self._worker_gen
-                remaining = max(1.0, deadline - time.monotonic())
-                result = await self._send_control_request("LOAD_PLUGIN", load_payload, timeout=remaining)
             except Exception:
                 host._worker_gen = None
                 self._tenants.pop(host.plugin_id, None)
-                if not self._tenants:
+                if not self._tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
                 raise
-            if not result.get("success", False):
+
+        remaining = max(0.25, deadline - time.monotonic())
+        try:
+            result = await self._send_control_request("LOAD_PLUGIN", load_payload, timeout=remaining)
+        except Exception:
+            async with self._get_lock():
                 host._worker_gen = None
-                self._tenants.pop(host.plugin_id, None)
-                if not self._tenants:
+                if self._tenants.get(host.plugin_id) is host:
+                    self._tenants.pop(host.plugin_id, None)
+                if not self._tenants and self._active_unloads == 0:
                     await self._stop_worker_locked(timeout=2.0)
-            return result
+            raise
+        if not result.get("success", False):
+            async with self._get_lock():
+                host._worker_gen = None
+                if self._tenants.get(host.plugin_id) is host:
+                    self._tenants.pop(host.plugin_id, None)
+                if not self._tenants and self._active_unloads == 0:
+                    await self._stop_worker_locked(timeout=2.0)
+        return result
 
     async def unload_tenant(
         self,
@@ -1554,10 +1590,18 @@ class SharedWorkerPool:
         result: dict[str, Any] | None = None
         remaining_roommates: list[SharedPluginHost] = []
 
+        # Detach slot under lock and track active unload so concurrent shutdowns run in parallel
+        # without stopping the shared worker while a roommate is still running UNLOAD_PLUGIN.
         async with self._get_lock():
-            self._tenants.pop(host.plugin_id, None)
+            if self._tenants.get(host.plugin_id) is host:
+                self._tenants.pop(host.plugin_id, None)
             host._worker_gen = None
-            if self.is_alive() and self._control_transport is not None:
+            should_send_unload = self.is_alive() and self._control_transport is not None
+            if should_send_unload:
+                self._active_unloads += 1
+
+        try:
+            if should_send_unload:
                 try:
                     result = await self._send_control_request(
                         "UNLOAD_PLUGIN",
@@ -1578,19 +1622,24 @@ class SharedWorkerPool:
                         self.pool_id,
                         exc,
                     )
-            if isinstance(result, Mapping):
-                data = result.get("data")
-                if isinstance(data, Mapping):
-                    lingering = data.get("lingering_threads")
-                    if isinstance(lingering, list) and lingering:
-                        lingering_count = len(lingering)
-                        profile = self._profile_for(host.plugin_id)
-                        profile.lingering_threads_last_unload = lingering_count
-                    raw_unclean = data.get("unclean_tasks_count")
-                    if isinstance(raw_unclean, int) and raw_unclean > 0:
-                        unclean_tasks_count = raw_unclean
-            if not self._tenants:
-                await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
+        finally:
+            async with self._get_lock():
+                if should_send_unload:
+                    self._active_unloads = max(0, self._active_unloads - 1)
+                if not self._tenants and self._active_unloads == 0:
+                    await self._stop_worker_locked(timeout=min(float(timeout), PROCESS_SHUTDOWN_TIMEOUT))
+
+        if isinstance(result, Mapping):
+            data = result.get("data")
+            if isinstance(data, Mapping):
+                lingering = data.get("lingering_threads")
+                if isinstance(lingering, list) and lingering:
+                    lingering_count = len(lingering)
+                    profile = self._profile_for(host.plugin_id)
+                    profile.lingering_threads_last_unload = lingering_count
+                raw_unclean = data.get("unclean_tasks_count")
+                if isinstance(raw_unclean, int) and raw_unclean > 0:
+                    unclean_tasks_count = raw_unclean
 
         unclean_unload = lingering_count > 0 or unclean_tasks_count > 0 or unload_timed_out
         if unclean_unload and await asyncio.to_thread(self._can_auto_demote, host.plugin_id):
@@ -1901,6 +1950,23 @@ class SharedHostManager:
                 return_exceptions=True,
             )
 
+    def clear_inherited_references_after_fork(self) -> None:
+        """Scrub all inherited shared pool/tenant references & secrets in a forked child."""
+        self._lock = threading.RLock()
+        pools = list(self._pools.values())
+        self._pools.clear()
+        self._migration_handler = None
+        for pool in pools:
+            for host in list(pool._tenants.values()):
+                try:
+                    host.clear_inherited_credentials(keep_launch_options=False)
+                except Exception:
+                    pass
+            pool._tenants.clear()
+            pool._control_transport = None
+            pool._process = None
+            pool._owner_loop = None
+
     def reset_for_tests(self) -> None:
         with self._lock:
             self._pools.clear()
@@ -1908,6 +1974,17 @@ class SharedHostManager:
 
 
 _GLOBAL_SHARED_HOST_MANAGER = SharedHostManager()
+
+
+def _scrub_shared_host_manager_on_fork() -> None:
+    try:
+        _GLOBAL_SHARED_HOST_MANAGER.clear_inherited_references_after_fork()
+    except Exception:
+        pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_scrub_shared_host_manager_on_fork)
 
 
 def get_shared_host_manager() -> SharedHostManager:
