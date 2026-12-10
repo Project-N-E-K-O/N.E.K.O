@@ -49,9 +49,15 @@ const routes: RouteRecordRaw[] = [
         path: 'plugins',
         name: 'PluginList',
         component: () => import('@/views/PluginList.vue'),
+        // Packaging was a drawer of the old list (`?tab=packages`): it is its own page now.
+        beforeEnter: (to) => {
+          if (to.query.tab !== 'packages') return true
+          const query = { ...to.query }
+          delete query.tab
+          return { path: '/packages', query }
+        },
         meta: {
           section: 'plugins',
-          fill: true,
           titleKey: 'nav.plugins',
           pluginConsent: true
         }

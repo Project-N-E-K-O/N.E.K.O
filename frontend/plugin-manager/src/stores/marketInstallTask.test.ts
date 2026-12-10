@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 
 import { fetchBridge } from '@/api/marketBridge'
 import * as i18nModule from '@/i18n'
-import { useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
+import { storedMarketTask, useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
 
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
@@ -34,6 +34,7 @@ async function tick(): Promise<void> {
 }
 
 beforeEach(() => {
+  sessionStorage.clear()
   setActivePinia(createPinia())
   // reset, not clear: an unconsumed ``mockResolvedValueOnce`` would otherwise
   // bleed into the next test's first poll.
@@ -956,5 +957,62 @@ describe('market install task store — cancel', () => {
     store.dismiss()
     await tick()
     await p
+  })
+})
+
+describe('market install task store — kept across a reload of the window', () => {
+  it('keeps the Market page’s running task until it ends, so the page can pick it up again', async () => {
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'running', stage: 'download', progress: 0.4 }) as never)
+    const store = useMarketInstallTaskStore()
+    const pending = store.track('t', context({ mode: 'install' }), 'panel')
+    await tick()
+    expect(storedMarketTask()).toEqual({ taskId: 't', context: context({ mode: 'install' }) })
+
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
+    await tick()
+    await expect(pending).resolves.toEqual({ ok: true })
+    expect(storedMarketTask()).toBeNull()
+  })
+
+  it('forgets a task that failed, was given up on or was dismissed', async () => {
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({ task_id: 't', status: 'failed', stage: 'download', error_code: 'x' }) as never)
+    const store = useMarketInstallTaskStore()
+    const failed = store.track('t', context(), 'panel')
+    await tick()
+    await failed
+    expect(storedMarketTask()).toBeNull()
+
+    store.dismiss()
+    vi.mocked(fetchBridge).mockResolvedValue({ ok: false, status: 404, json: async () => ({}) } as never)
+    const lost = store.track('u', context(), 'panel')
+    await tick()
+    expect(storedMarketTask()?.taskId).toBe('u')
+    for (let i = 0; i < 16; i++) await tick()
+    await expect(lost).resolves.toMatchObject({ errorKey: 'market.installTaskLost' })
+    expect(storedMarketTask()).toBeNull()
+
+    vi.mocked(fetchBridge).mockResolvedValue(task({ task_id: 'v', status: 'running', stage: 'download' }) as never)
+    void store.track('v', context(), 'panel')
+    await tick()
+    expect(storedMarketTask()?.taskId).toBe('v')
+    store.dismiss()
+    expect(storedMarketTask()).toBeNull()
+  })
+
+  it('keeps nothing for the update list’s tasks, which wait for a confirmation a resumed poll cannot give', async () => {
+    vi.mocked(fetchBridge).mockResolvedValue(task({ task_id: 't', status: 'running', stage: 'download' }) as never)
+    const store = useMarketInstallTaskStore()
+    void store.track('t', context(), 'float')
+    await tick()
+    expect(storedMarketTask()).toBeNull()
+  })
+
+  it('reads back nothing from a broken or foreign record', () => {
+    sessionStorage.setItem('neko_market_install_task', '{not json')
+    expect(storedMarketTask()).toBeNull()
+    sessionStorage.setItem('neko_market_install_task', JSON.stringify({ taskId: 't', context: { pluginId: 'p', name: 'P', mode: 'wipe' } }))
+    expect(storedMarketTask()).toBeNull()
+    sessionStorage.setItem('neko_market_install_task', JSON.stringify({ taskId: '', context: context() }))
+    expect(storedMarketTask()).toBeNull()
   })
 })

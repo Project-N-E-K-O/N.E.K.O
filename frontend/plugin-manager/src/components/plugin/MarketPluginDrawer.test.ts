@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick } from 'vue'
-import MarketPluginDetailDialog from './MarketPluginDetailDialog.vue'
+import MarketPluginDrawer from './MarketPluginDrawer.vue'
 import type { MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
 
 const apiMocks = vi.hoisted(() => ({
@@ -18,7 +18,7 @@ vi.mock('@/api/marketConversations', async (importOriginal) => ({
   readMarketComments,
 }))
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, te: () => false }),
 }))
 vi.mock('dompurify', () => ({ default: { sanitize: (value: string) => value } }))
 vi.mock('marked', () => ({ marked: { parse: (value: string) => value } }))
@@ -53,22 +53,16 @@ async function flush(): Promise<void> {
 async function mountDialog() {
   const container = document.createElement('div')
   document.body.appendChild(container)
-  const app = createApp(defineComponent(() => () => h(MarketPluginDetailDialog, {
+  const app = createApp(defineComponent(() => () => h(MarketPluginDrawer, {
     visible: true,
     plugin,
     channel: 'stable',
   })))
   const slotStub = defineComponent((_, { slots }) => () => h('div', slots.default?.()))
-  app.component('el-dialog', slotStub)
-  app.component('el-tab-pane', slotStub)
-  app.component('el-tabs', defineComponent({
-    emits: ['update:modelValue'],
-    setup(_, { emit, slots }) {
-      return () => h('div', [
-        h('button', { 'data-tab': 'comments', onClick: () => emit('update:modelValue', 'comments') }),
-        slots.default?.(),
-      ])
-    },
+  // The drawer's layer: its content is there while it is open.
+  app.component('el-drawer', defineComponent({
+    props: { modelValue: Boolean },
+    setup: (props, { slots }) => () => (props.modelValue ? h('div', { class: 'stub-drawer' }, slots.default?.()) : null),
   }))
   app.component('el-avatar', slotStub)
   app.component('el-button', slotStub)
@@ -88,7 +82,7 @@ async function mountDialog() {
   }
 }
 
-describe('MarketPluginDetailDialog comments', () => {
+describe('a market plugin’s drawer', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('loads comments only after the comments tab is opened', async () => {
@@ -105,4 +99,32 @@ describe('MarketPluginDetailDialog comments', () => {
     expect(readMarketComments).toHaveBeenCalledWith(15, expect.any(AbortSignal), undefined, undefined)
     dialog.unmount()
   })
+
+  it('shows one section at a time under four section tabs, starting with what it is', async () => {
+    apiMocks.fetchMarketPlugin.mockResolvedValue({ ...plugin, id: 15 })
+    apiMocks.fetchMarketPluginVersions.mockResolvedValue([
+      { id: 1, plugin_id: 15, version: '1.0.0', channel: 'stable', changelog: 'First', is_latest: true, yanked_at: null, yanked_reason: null, created_at: '2026-01-01T00:00:00Z' },
+    ])
+    apiMocks.fetchMarketPluginReadme.mockResolvedValue({ availability: 'available', content: 'Hello readme' })
+
+    const drawer = await mountDialog()
+    await flush()
+    const tabs = [...drawer.container.querySelectorAll('[role="tab"]')]
+    expect(tabs.map((tab) => tab.getAttribute('data-tab'))).toEqual(['readme', 'versions', 'comments', 'issues'])
+    expect(drawer.container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-tab')).toBe('readme')
+    expect(drawer.container.querySelectorAll('[data-section]')).toHaveLength(1)
+    expect(drawer.container.textContent).toContain('Hello readme')
+
+    ;(drawer.container.querySelector('[data-tab="versions"]') as HTMLButtonElement).click()
+    await flush()
+    // The section that leaves fades out in place while the new one comes in; then only one is left.
+    await vi.waitFor(() => expect(drawer.container.querySelectorAll('[data-section]')).toHaveLength(1))
+    expect(drawer.container.querySelector('[role="tabpanel"]')?.getAttribute('aria-labelledby')).toBe('market-plugin-tab-versions')
+    const panel = drawer.container.querySelector('[data-section]')!
+    expect(panel.getAttribute('data-section')).toBe('versions')
+    expect(panel.querySelectorAll('.market-plugin-detail__version')).toHaveLength(1)
+    expect(drawer.container.textContent).not.toContain('Hello readme')
+    drawer.unmount()
+  })
 })
+

@@ -18,8 +18,15 @@ vi.mock('@/stores/pluginUpdates', () => ({
 }))
 const userPref = reactive({ channel: 'stable' as 'stable' | 'beta' })
 vi.mock('@/stores/userPreference', () => ({ useUserPreferenceStore: () => userPref }))
+const installTask = vi.hoisted(() => ({
+  running: false, owner: null, done: false, reservation: null, task: null, context: null,
+  percent: 0, cancelling: false, overtime: false, stageLabelKey: 'market.installStage.pending',
+  track: vi.fn(async () => ({ ok: false, aborted: true })),
+  stored: vi.fn(() => null as unknown),
+}))
 vi.mock('@/stores/marketInstallTask', () => ({
-  useMarketInstallTaskStore: () => ({ running: false, owner: null, done: false }),
+  useMarketInstallTaskStore: () => installTask,
+  storedMarketTask: () => installTask.stored(),
 }))
 vi.mock('@/api/marketBridge', () => ({
   fetchBridge: vi.fn(),
@@ -40,7 +47,12 @@ vi.mock('@/composables/useGithubMirrorSource', () => ({
   useGithubMirrorSource: () => ({ ensureDownloadPreferences: vi.fn() }),
 }))
 vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, values?: { count?: unknown }) => (values && typeof values === 'object' && 'count' in values ? `${key}:${values.count}` : key),
+    te: () => false,
+  }),
+}))
 const workbench = vi.hoisted(() => ({ filterText: null as unknown as { value: string } }))
 vi.mock('@/composables/useMarketWorkbench', async () => {
   const { ref, computed } = await import('vue')
@@ -60,47 +72,25 @@ vi.mock('@/composables/useMarketWorkbench', async () => {
     },
   }
 })
-vi.mock('@/components/common/GridSection.vue', async () => {
+vi.mock('@/components/plugin/console/MarketTile.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: ['items', 'count'],
-      setup:
-        (props, { slots }) =>
-        () =>
-          h(
-            'div',
-            { 'data-testid': 'market-section', 'data-count': props.count },
-            props.items.map((item: unknown) => slots.item?.({ item }))
-          ),
-    }),
-  }
-})
-vi.mock('@/components/plugin/MarketPluginCard.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      props: ['installed', 'action'],
+      props: ['action'],
       setup: (props) => () =>
-        h('span', { 'data-testid': 'market-action' }, `${props.installed}:${props.action.kind}`),
+        h('span', { 'data-testid': 'market-action' }, `${props.action.installed}:${props.action.kind}`),
     }),
   }
 })
-vi.mock('@/components/common/EmptyState.vue', async () => {
+vi.mock('@/components/console/ConsoleEmpty.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: ['description'],
-      setup: (props) => () =>
-        h('div', { 'data-testid': 'market-empty', 'data-description': props.description }),
+      props: ['text'],
+      setup: (props) => () => h('div', { class: 'market-empty', 'data-description': props.text }),
     }),
   }
 })
-vi.mock('@/components/common/WorkbenchFilterBar.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchGroupFilter.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/common/WorkbenchLayoutSwitcher.vue', () => ({
-  default: { render: () => null },
-}))
 
 const installed = {
   plugin_id: 'demo',
@@ -144,10 +134,9 @@ function mount() {
     active,
     action: () => root.querySelector('[data-testid="market-action"]')?.textContent,
     cardCount: () => root.querySelectorAll('[data-testid="market-action"]').length,
-    sectionCount: () =>
-      root.querySelector('[data-testid="market-section"]')?.getAttribute('data-count'),
+    sectionCount: () => root.querySelector('[data-testid="market-count"]')?.textContent?.split(':')[1],
     emptyDescription: () =>
-      root.querySelector('[data-testid="market-empty"]')?.getAttribute('data-description'),
+      root.querySelector('.market-empty')?.getAttribute('data-description'),
   }
 }
 beforeEach(() => {
@@ -165,7 +154,7 @@ afterEach(() => {
   cleanup = () => {}
 })
 
-describe('market installed state across a retained drawer', () => {
+describe('market installed state across a page that is kept', () => {
   it('revalidates an invalidated installed projection when the populated drawer reopens', async () => {
     const ui = mount()
     await flush()
@@ -265,6 +254,23 @@ describe('market pagination', () => {
     userPref.channel = 'beta'
     await flush()
     expect(ui.cardCount()).toBe(0)
-    expect(ui.emptyDescription()).toBe('market.loadFailed')
+    expect(ui.emptyDescription()).toBe('market.empty.loadFailed')
   })
 })
+
+describe('an install that was running when the window was reloaded', () => {
+  it('is picked up again on its card once the market is read', async () => {
+    const context = { pluginId: '1', name: 'Demo', mode: 'install', channel: 'stable', fromVersion: null, toVersion: '2.0.0' }
+    installTask.stored.mockReturnValueOnce({ taskId: 'kept', context })
+    mount()
+    await flush()
+    expect(installTask.track).toHaveBeenCalledWith('kept', context, 'panel')
+  })
+
+  it('is left alone when nothing was kept', async () => {
+    mount()
+    await flush()
+    expect(installTask.track).not.toHaveBeenCalled()
+  })
+})
+

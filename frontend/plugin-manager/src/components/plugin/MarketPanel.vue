@@ -1,203 +1,68 @@
 <template>
-  <div
-    class="market-panel"
-    :class="{ 'market-panel--embedded': embedded }"
-    data-yui-guide-id="market-panel-root"
-  >
-    <div
-      v-if="embedded"
-      class="market-panel__heading"
-      data-yui-guide-id="market-panel-heading"
-    >
-      <div class="market-panel__heading-copy">
-        <div class="market-panel__heading-title">
-          <el-icon><ShoppingCart /></el-icon>
-          <span class="nk-capbox">{{ t('market.title') }}</span>
-        </div>
-        <span class="market-panel__heading-hint">{{ t('market.subtitle') }}</span>
+  <!-- Plugins · Market: the market's plugins, a page of cards at a time. The head above (search,
+       channel, account, the market in a browser) is MarketHeadActions; both read marketView. -->
+  <div class="market-panel" data-yui-guide-id="market-panel-root">
+    <ConsoleEmpty
+      v-if="!marketAvailable && !loading"
+      :text="w('market.empty.notConfigured')"
+      :hint="w('market.empty.notConfiguredHint')"
+      data-testid="market-not-configured"
+    />
+
+    <template v-else>
+      <div class="market-panel__toolrow" data-yui-guide-id="market-panel-toolbar">
+        <el-radio-group v-model="category" class="wb-segmented market-panel__categories" :aria-label="w('market.categories')" data-testid="market-categories">
+          <el-radio-button v-for="choice in categoryChoices" :key="choice.id" :value="choice.id" :data-category="choice.id">
+            {{ choice.label }}
+          </el-radio-button>
+        </el-radio-group>
+        <span class="market-panel__count" data-testid="market-count">{{ w('market.count', { count: totalCount }, totalCount) }}</span>
+        <el-select v-model="sortBy" class="market-panel__sort" :aria-label="w('market.sort')" data-testid="market-sort" @change="onSortChange">
+          <template #prefix><span class="market-panel__sort-lead">{{ w('market.sort') }}</span></template>
+          <el-option v-for="opt in sortOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+        </el-select>
       </div>
-      <div class="market-panel__heading-actions">
-        <!-- v2 (R7.2): channel 切换 popover —— 决定 Market 列表按 stable/beta 拉取。 -->
-        <el-popover
-          placement="bottom-end"
-          :width="240"
-          trigger="click"
-          popper-class="market-panel__channel-popover"
-        >
-          <template #reference>
-            <button
-              type="button"
-              class="market-panel__icon-btn nk-winbtn"
-              :title="t('settings.channel')"
-            >
-              <el-icon><Setting /></el-icon>
-            </button>
-          </template>
-          <div class="market-panel__channel-form">
-            <div class="market-panel__channel-label">
-              {{ t('settings.channel') }}
-            </div>
-            <el-radio-group v-model="userPref.channel" size="small">
-              <el-radio-button value="stable">
-                {{ t('settings.channelStable') }}
-              </el-radio-button>
-              <el-radio-button value="beta">
-                {{ t('settings.channelBeta') }}
-              </el-radio-button>
-            </el-radio-group>
-            <p class="market-panel__channel-hint">
-              {{ t('settings.channelHint') }}
-            </p>
-          </div>
-        </el-popover>
-        <button
-          v-if="marketBaseUrl"
-          type="button"
-          class="market-panel__icon-btn nk-winbtn"
-          :title="t('market.openInBrowser')"
-          @click="openMarketExternal"
-        >
-          <el-icon><Link /></el-icon>
-        </button>
-        <el-button text circle @click="$emit('close')">
-          <el-icon><Close /></el-icon>
-        </el-button>
-      </div>
-    </div>
 
-    <!-- 静默安装后把任务面板拉回来的入口：对话框是唯一的取消入口，
-         关掉它不该让取消能力随之消失。 -->
-    <div
-      v-if="showInstallResumeBar"
-      class="market-panel__install-resume"
-      role="status"
-      aria-live="polite"
-    >
-      <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
-      <span
-        class="market-panel__install-resume-text"
-        :title="installResumeText"
-      >
-        {{ installResumeText }}
-      </span>
-      <span class="market-panel__install-resume-percent">{{ installTask.percent }}%</span>
-      <el-button
-        size="small"
-        type="primary"
-        plain
-        @click="installTaskDialogVisible = true"
-      >
-        {{ t('market.viewInstallProgress') }}
-      </el-button>
-    </div>
+      <!-- An install whose card is not on this page: where it stands, and the way to its details. -->
+      <p v-if="showInstallResumeBar" class="market-panel__install-resume" role="status" aria-live="polite">
+        <span class="market-panel__install-resume-text" :title="installResumeText">{{ installResumeText }}</span>
+        <span class="market-panel__install-resume-percent">{{ installTask.percent }}%</span>
+        <button type="button" class="market-panel__link" @click="installTaskDialogVisible = true">{{ t('market.viewInstallProgress') }}</button>
+      </p>
 
-    <WorkbenchFilterBar
-      v-model:filter-text="filterText"
-      :rule-groups="filterRuleGroups"
-      :placeholder="t('market.searchPlaceholder')"
-      :rules-trigger-label="t('market.filterRules')"
-      :rules-title="t('market.filterRulesTitle')"
-      :rules-hint="t('market.filterRulesHint')"
-    >
-      <template #footer>
-        <WorkbenchGroupFilter
-          v-model:selected-ids="selectedGroupIds"
-          :choices="groupChoices"
-          :counts="groupCounts"
-          selection-mode="single"
-        />
-        <div class="market-panel__toolbar-right">
-          <el-select
-            v-model="sortBy"
-            size="small"
-            class="market-panel__sort"
-            @change="onSortChange"
-          >
-            <el-option
-              v-for="opt in sortOptions"
-              :key="opt.value"
-              :value="opt.value"
-              :label="opt.label"
-            />
-          </el-select>
-          <WorkbenchLayoutSwitcher
-            v-model:layout-mode="layoutMode"
-            :choices="layoutChoices"
-          />
-        </div>
-      </template>
-    </WorkbenchFilterBar>
-
-    <div class="market-panel__content">
-      <EmptyState
-        v-if="!marketAvailable && !loading"
-        :description="t('market.notConfigured')"
-      >
-        <template #description>
-          <p>{{ t('market.notConfigured') }}</p>
-          <p class="market-panel__empty-hint">{{ t('market.configHint') }}</p>
-        </template>
-      </EmptyState>
-
-      <LoadingSpinner
-        v-else-if="loading && plugins.length === 0"
-        :loading="true"
-        :text="t('common.loading')"
-      />
-
-      <EmptyState
-        v-else-if="lastLoadFailed && plugins.length === 0"
-        :description="t('market.loadFailed')"
-      >
-        <el-button type="primary" :plain="embedded" :loading="loading" @click="loadPlugins">
-          {{ t('market.retry') }}
-        </el-button>
-      </EmptyState>
-
-      <EmptyState
-        v-else-if="filteredItems.length === 0"
-        :description="t('market.noResults')"
-      />
-
+      <LoadingSpinner v-if="loading && plugins.length === 0" :loading="true" :text="t('common.loading')" />
+      <ConsoleEmpty v-else-if="lastLoadFailed && plugins.length === 0" :text="w('market.empty.loadFailed')" data-testid="market-load-failed">
+        <el-button :loading="loading" @click="loadPlugins">{{ w('market.empty.retry') }}</el-button>
+      </ConsoleEmpty>
+      <ConsoleEmpty v-else-if="filteredByCategory.length === 0" :text="w('market.empty.noResults')" data-testid="market-no-results" />
       <template v-else>
-        <GridSection
-          :title="activeGroupLabel"
-          :items="pagedItems"
-          :count="totalCount"
-          :layout-mode="layoutMode"
-          :multi-select-enabled="false"
-          :selected-ids="[]"
-          variant="default"
-          guide-prefix="market-panel"
-        >
-          <template #item="{ item }">
-            <MarketPluginCard
-              :plugin="item"
-              :awaiting-reply="awaitingReplyByPlugin.get(Number(item.rawId))"
-              :installed="isInstalled(item)"
-              :installing="installingId === item.id"
-              :local-version="getLocalInstalledVersion(item)"
-              :action="getMarketAction(item)"
-              :yanked="isYanked(item)"
-              :upgrading="upgradingId === item.id"
-              @click="handlePluginClick(item)"
-              @install="handleInstall(item)"
-              @upgrade="handleUpgrade(item)"
-            />
-          </template>
-        </GridSection>
-
-        <div v-if="totalPages > 1" class="market-panel__pagination">
-          <el-pagination
-            v-model:current-page="currentPage"
-            :page-size="pageSize"
-            :total="totalCount"
-            :small="embedded"
-            layout="prev, pager, next, total"
+        <div class="market-panel__grid" data-yui-guide-id="market-panel-grid">
+          <MarketTile
+            v-for="item in pagedItems"
+            :key="item.id"
+            :plugin="item"
+            :action="getMarketAction(item)"
+            :awaiting-reply="awaitingReplyByPlugin.get(Number(item.rawId)) || 0"
+            :installing="installingId === item.id"
+            :upgrading="upgradingId === item.id"
+            :yanked="isYanked(item)"
+            :progress="progressFor(item)"
+            @open="handlePluginClick(item)"
+            @install="handleInstall(item)"
+            @upgrade="handleUpgrade(item)"
+            @progress="installTaskDialogVisible = true"
+            @cancel="handleCancelInstall"
           />
         </div>
+        <ConsolePager
+          v-model:page="currentPage"
+          :pages="totalPages"
+          :label="w('market.pager.label')"
+          :prev-label="w('market.pager.prev')"
+          :next-label="w('market.pager.next')"
+        />
       </template>
-    </div>
+    </template>
 
     <el-dialog
       v-model="installTaskDialogVisible"
@@ -207,7 +72,7 @@
       align-center
       :lock-scroll="true"
       :close-on-click-modal="false"
-      :show-close="installTask.done"
+      :show-close="true"
       @closed="onInstallTaskDialogClosed"
     >
       <MarketInstallProgress />
@@ -237,7 +102,7 @@
       </template>
     </el-dialog>
 
-    <MarketPluginDetailDialog
+    <MarketPluginDrawer
       v-if="selectedPlugin"
       v-model:visible="detailDialogVisible"
       :plugin="selectedPlugin"
@@ -258,32 +123,25 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { ShoppingCart, Close, Link, Setting, Loading } from '@element-plus/icons-vue'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
-import MarketPluginCard from '@/components/plugin/MarketPluginCard.vue'
-import MarketPluginDetailDialog from '@/components/plugin/MarketPluginDetailDialog.vue'
+import MarketPluginDrawer from '@/components/plugin/MarketPluginDrawer.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
-import EmptyState from '@/components/common/EmptyState.vue'
-import WorkbenchFilterBar from '@/components/common/WorkbenchFilterBar.vue'
-import WorkbenchGroupFilter from '@/components/common/WorkbenchGroupFilter.vue'
-import WorkbenchLayoutSwitcher from '@/components/common/WorkbenchLayoutSwitcher.vue'
-import GridSection from '@/components/common/GridSection.vue'
+import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
+import ConsolePager from '@/components/console/ConsolePager.vue'
+import MarketTile, { type TileProgress } from '@/components/plugin/console/MarketTile.vue'
+import { marketView, resetMarketView } from '@/components/plugin/console/marketView'
+import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import {
   fetchMarketCatalog,
   fetchMarketPluginVersions,
-  getMarketUrl,
   isMarketAvailable,
   type MarketPlugin,
 } from '@/api/market'
 import { useMarketWorkbench, type MarketWorkbenchItem } from '@/composables/useMarketWorkbench'
-import type {
-  FilterRuleGroupDescriptor,
-  GroupChoiceDescriptor,
-  LayoutChoiceDescriptor,
-} from '@/composables/workbenchDescriptors'
 import { fetchBridge, ensureBridgeToken, MARKET_AUTH_CHANGED_EVENT, readErrorCode } from '@/api/marketBridge'
 import { fetchMarketFeedback } from '@/api/marketFeedback'
 import {
+  storedMarketTask,
   useMarketInstallTaskStore,
   type MarketInstallContext,
   type MarketInstallMode,
@@ -295,6 +153,7 @@ import { useUserPreferenceStore } from '@/stores/userPreference'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
 import { openExternalUrl } from '@/utils/openExternal'
+import { normalizeSearchPart } from '@/composables/useGridWorkbench'
 import {
   deriveMarketPluginAction,
   inferUnresolvedLocalConflict,
@@ -316,19 +175,16 @@ import {
 } from '@/utils/marketPluginIdentity'
 
 interface Props {
-  embedded?: boolean
   /** 外部触发的打开事件，用于切换可见时重新校验状态 */
   active?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  embedded: false,
   active: true,
 })
 
-defineEmits<{ close: [] }>()
-
-const { t } = useI18n()
+const { t, te } = useI18n()
+const { w } = usePluginConsoleWords()
 const pluginStore = usePluginStore()
 const marketInstalled = useMarketInstalledStore()
 const userPref = useUserPreferenceStore()
@@ -340,10 +196,10 @@ const loading = ref(false)
 // does not lock the user out of the panel.
 const marketAvailable = ref(false)
 const lastLoadFailed = ref(false)
-const marketBaseUrl = ref<string | null>(null)
 const plugins = ref<MarketPlugin[]>([])
 const currentPage = ref(1)
-const pageSize = props.embedded ? 8 : 12
+// Four rows of three on the stage.
+const pageSize = 12
 const installingId = ref<string | null>(null)
 const upgradingId = ref<string | number | null>(null)
 const { ensureDownloadPreferences } = useGithubMirrorSource()
@@ -394,7 +250,18 @@ const showInstallResumeBar = computed(() => (
   && installTask.owner === 'panel'
   && !installTaskDialogVisible.value
   && !!installTask.taskId
+  && !pagedItems.value.some((item) => item.id === installTask.context?.pluginId)
 ))
+
+/** The install under way, shown on the card it is for (the Market page's own task only). */
+function progressFor(item: MarketWorkbenchItem): TileProgress | null {
+  if (installTask.owner !== 'panel' || !installTask.running || installTask.context?.pluginId !== item.id) return null
+  return {
+    percent: installTask.percent,
+    stage: installTask.overtime ? t('market.installTakingLonger') : t(installTask.stageLabelKey),
+    cancellable: !installTask.task?.cancel_requested && !installTask.cancelling,
+  }
+}
 
 // A task the update popup started must never render inside this dialog.
 watch(() => installTask.owner, (ownerNow) => {
@@ -443,14 +310,10 @@ function marketInstallContext(
  *  pre-refactor dialog reported these as warnings, not errors. */
 const NOTICE_ONLY_OUTCOMES = new Set(['market.installTaskLost', 'market.pairRequired'])
 
-/** One toast per explicit user action; the panel itself shows the rest. */
-async function runInstallTask(
-  taskIdValue: string,
-  plugin: MarketWorkbenchItem,
-  mode: MarketInstallMode,
-): Promise<boolean> {
-  installTaskDialogVisible.value = true
-  const outcome = await installTask.track(taskIdValue, marketInstallContext(plugin, mode), 'panel')
+/** One toast per explicit user action; the card shows the progress, its "details" the rest. */
+async function runInstallTask(taskIdValue: string, context: MarketInstallContext): Promise<boolean> {
+  const { name, mode } = context
+  const outcome = await installTask.track(taskIdValue, context, 'panel')
   if (outcome.refused) {
     // Another surface won the race after the pre-check; the dialog would be
     // showing *their* task, so close it instead.
@@ -467,10 +330,10 @@ async function runInstallTask(
       t,
       ElMessage,
       {
-        plugin: plugin.name,
+        plugin: name,
         successMessage: mode === 'install'
-          ? t('market.installSuccess', { name: plugin.name })
-          : t('market.upgradeSuccess', { name: plugin.name }),
+          ? t('market.installSuccess', { name })
+          : t('market.upgradeSuccess', { name }),
       },
     )
     await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
@@ -576,31 +439,45 @@ function getMarketAction(plugin: MarketPlugin): MarketPluginAction {
 const {
   filterText,
   selectedGroupIds,
-  layoutMode,
-  groupCounts,
   filteredItems,
 } = useMarketWorkbench(plugins, { isInstalled })
+// The head's search is the workbench's query: names, tags, authors, pinyin, and the old `zone:` / `tag:` words still work.
+watch(() => marketView.query, (query) => { filterText.value = query }, { immediate: true })
 
-const activeGroupId = computed(() => selectedGroupIds.value[0] || 'all')
-const activeGroupLabel = computed(() =>
-  activeGroupId.value === 'recommended'
-    ? t('market.recommended')
-    : t('market.allPlugins'),
-)
-
-// ─── UI 描述符 ────────────────────────────────────────────────────
-const groupChoices = computed<GroupChoiceDescriptor[]>(() => [
-  { id: 'recommended', label: t('market.recommended') },
-  { id: 'all', label: t('market.allPlugins') },
+// ─── 分类：全部、推荐，再按市场的专区（zone）分；只列有插件的专区 ───────────
+const ZONE_ORDER = ['game', 'companion', 'function', 'entertainment', 'tool']
+const category = ref('all')
+const zones = computed(() => {
+  const found = new Set(plugins.value.map((plugin) => normalizeSearchPart(plugin.zone)).filter(Boolean))
+  return [...found].sort((a, b) => {
+    const ia = ZONE_ORDER.indexOf(a)
+    const ib = ZONE_ORDER.indexOf(b)
+    return (ia < 0 ? ZONE_ORDER.length : ia) - (ib < 0 ? ZONE_ORDER.length : ib) || a.localeCompare(b)
+  })
+})
+const zoneLabel = (zone: string) => {
+  const key = `market.zones.${zone}`
+  return te(key) ? t(key) : zone
+}
+const categoryChoices = computed(() => [
+  { id: 'all', label: w('installed.filter.all') },
+  ...(plugins.value.some((plugin) => plugin.is_recommended) ? [{ id: 'recommended', label: t('market.recommended') }] : []),
+  ...zones.value.map((zone) => ({ id: `zone:${zone}`, label: zoneLabel(zone) })),
 ])
+watch(category, (value) => {
+  selectedGroupIds.value = [value === 'recommended' ? 'recommended' : 'all']
+}, { immediate: true })
+// A category whose plugins went away (another channel) falls back to all.
+watch(categoryChoices, (choices) => {
+  if (!choices.some((choice) => choice.id === category.value)) category.value = 'all'
+})
+const filteredByCategory = computed(() => {
+  if (!category.value.startsWith('zone:')) return filteredItems.value
+  const zone = category.value.slice('zone:'.length)
+  return filteredItems.value.filter((plugin) => normalizeSearchPart(plugin.zone) === zone)
+})
 
-const layoutChoices = computed<LayoutChoiceDescriptor[]>(() => [
-  { value: 'list', label: t('plugins.layoutList') },
-  { value: 'single', label: t('plugins.layoutSingle') },
-  { value: 'double', label: t('plugins.layoutDouble') },
-  { value: 'compact', label: t('plugins.layoutCompact') },
-])
-
+// ─── 排序 ─────────────────────────────────────────────────────────
 const sortOptions = computed(() => [
   { value: 'created_at', label: t('market.sortNewest') },
   { value: 'download_count', label: t('market.sortMostDownloads') },
@@ -608,46 +485,11 @@ const sortOptions = computed(() => [
   { value: 'name', label: t('market.sortName') },
 ])
 
-const filterRuleGroups = computed<FilterRuleGroupDescriptor[]>(() => [
-  {
-    key: 'state',
-    title: t('market.filterGroups.state'),
-    rules: [
-      { token: 'is:recommended', label: t('market.filterLabels.recommended') },
-      { token: 'is:installed', label: t('market.filterLabels.installed') },
-      { token: 'is:uninstalled', label: t('market.filterLabels.uninstalled') },
-    ],
-  },
-  {
-    key: 'zone',
-    title: t('market.filterGroups.zone'),
-    rules: [
-      { token: 'zone:game', label: t('market.zones.game') },
-      { token: 'zone:companion', label: t('market.zones.companion') },
-      { token: 'zone:function', label: t('market.zones.function') },
-      { token: 'zone:entertainment', label: t('market.zones.entertainment') },
-      { token: 'zone:tool', label: t('market.zones.tool') },
-    ],
-  },
-  {
-    key: 'meta',
-    title: t('market.filterGroups.meta'),
-    rules: [
-      { token: 'tag:', label: t('market.filterLabels.tag') },
-      { token: 'author:', label: t('market.filterLabels.author') },
-      { token: 'name:', label: t('market.filterLabels.name') },
-      { token: 'v:>=', label: t('market.filterLabels.versionGte') },
-      { token: 'has:repo', label: t('market.filterLabels.hasRepo') },
-      { token: 'has:tags', label: t('market.filterLabels.hasTags') },
-    ],
-  },
-])
-
 // ─── 分页：先在完整目录上过滤，再对命中结果分页 ──────────────────
-const totalCount = computed(() => filteredItems.value.length)
+const totalCount = computed(() => filteredByCategory.value.length)
 const totalPages = computed(() => Math.ceil(totalCount.value / pageSize))
 const pagedItems = computed(() =>
-  filteredItems.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize),
+  filteredByCategory.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize),
 )
 
 let loadSeq = 0
@@ -792,7 +634,7 @@ async function runYankSweep(revision: number, channel: 'stable' | 'beta'): Promi
 // ─── 交互：分页、筛选、排序、分组切换 ────────────────────────────
 
 // 筛选和分组都在本地目录上计算，变化后回到第一页即可，无需重新请求。
-watch([filterText, activeGroupId], () => {
+watch([filterText, category], () => {
   currentPage.value = 1
 })
 
@@ -823,10 +665,6 @@ function onSortChange() {
 function handlePluginClick(plugin: MarketWorkbenchItem): void {
   selectedPlugin.value = plugin
   detailDialogVisible.value = true
-}
-
-function openMarketExternal() {
-  if (marketBaseUrl.value) openExternalUrl(marketBaseUrl.value)
 }
 
 // ─── 安装流程（与之前一致，换成新的 MarketPlugin id 类型） ───────
@@ -959,7 +797,7 @@ async function handleInstall(plugin: MarketWorkbenchItem) {
     if (res.ok) {
       const data = await res.json()
       if (data.task_id) {
-        await runInstallTask(data.task_id, plugin, 'install')
+        await runInstallTask(data.task_id, marketInstallContext(plugin, 'install'))
       } else {
         ElMessage.success(t('market.installSuccess', { name: plugin.name }))
         await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
@@ -1113,7 +951,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
     if (res.ok) {
       const data = await res.json()
       if (data.task_id) {
-        await runInstallTask(data.task_id, plugin, action.kind)
+        await runInstallTask(data.task_id, marketInstallContext(plugin, action.kind))
       } else {
         ElMessage.success(t('market.upgradeSuccess', { name: plugin.name }))
         await pluginStore.syncRegistryAndFetchSummaries().catch(() => undefined)
@@ -1152,14 +990,25 @@ function isYanked(plugin: MarketWorkbenchItem): boolean {
   return false
 }
 
+/**
+ * An install that was running when the window was reloaded: its progress is picked up again on its
+ * card (the task kept running on the server).
+ */
+async function resumeStoredTask(): Promise<void> {
+  if (installTask.running || installTask.reservation) return
+  const stored = storedMarketTask()
+  if (!stored) return
+  await runInstallTask(stored.taskId, stored.context)
+}
+
 async function initialize() {
   marketAvailable.value = await isMarketAvailable()
-  marketBaseUrl.value = await getMarketUrl()
   await ensureBridgeToken()
   if (marketAvailable.value) {
     void refreshFeedbackBadges()
     await loadPlugins()
     yankSweep().catch(() => {})
+    void resumeStoredTask()
   }
   if (pluginStore.pluginSummariesWithStatus.length === 0) {
     pluginStore.fetchPluginSummaries().catch(() => {})
@@ -1175,6 +1024,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   badgesMounted = false
+  resetMarketView()
   // 让在途 loadPlugins 的 mySeq 全部失效
   loadSeq++
   feedbackRequest?.abort()
@@ -1200,166 +1050,26 @@ watch(
 </script>
 
 <style scoped>
-.market-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-4);
-  width: 100%;
-  min-width: 0;
-}
-
-/* 高度与滚动由插件管理的抽屉统一给出（.plugin-workbench__rail-inner > *）。 */
-.market-panel--embedded {
-  padding: 18px 18px var(--nk-s-6);
-  background: var(--nk-card);
-  border-radius: var(--nk-r-card);
-  border: 1px solid var(--nk-card-edge);
-  box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
-}
-
-.market-panel__heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--nk-s-3);
-  padding-bottom: var(--nk-s-1);
-}
-
-.market-panel__heading-copy {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-1);
-  min-width: 0;
-}
-
-.market-panel__heading-title {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-2);
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-  color: var(--nk-ink);
-}
-
-.market-panel__heading-hint {
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
-
-.market-panel__heading-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--nk-s-1);
-  flex-shrink: 0;
-}
-
-.market-panel__icon-btn {
-  width: 30px;
-  height: 30px;
-}
-
-.market-panel__toolbar-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--nk-s-2);
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.market-panel__sort {
-  width: 140px;
-  max-width: 100%;
-}
-
-.market-panel__content {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-4);
-}
-
-.market-panel__pagination {
-  display: flex;
-  justify-content: center;
-  padding-top: var(--nk-s-2);
-}
-
-.market-panel__empty-hint {
-  font-size: var(--nk-fs-sm);
-  color: var(--nk-ink-2);
-  margin-top: var(--nk-s-2);
-}
-
-.market-panel__channel-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-2);
-}
-
-.market-panel__channel-label {
-  font-size: var(--nk-fs-sm);
-  font-weight: 500;
-  color: var(--nk-ink);
-}
-
-.market-panel__channel-hint {
-  margin: 0;
-  font-size: var(--nk-fs-xs);
-  line-height: 1.4;
-  color: var(--nk-ink-2);
-}
-
+.market-panel { display: flex; flex-direction: column; min-width: 0; }
+.market-panel__toolrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-4); margin-bottom: var(--nk-s-5); }
+.market-panel__count { margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+/* A quiet select, like the head's filters. */
+.market-panel__sort { width: 156px; flex: none; }
+.market-panel__sort :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
+.market-panel__sort :deep(.el-select__wrapper:hover),
+.market-panel__sort :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }
+.market-panel__sort-lead { color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap; }
+.market-panel__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--nk-s-5); }
+@media (min-width: 1180px) { .market-panel__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .market-panel__install-resume {
-  display: flex;
-  align-items: center;
-  /* 窄面板下让按钮换行而不是被挤出边界——它是静默安装后唯一的取消入口。 */
-  flex-wrap: wrap;
-  gap: var(--nk-s-2);
-  padding: var(--nk-s-2) var(--nk-s-3);
-  border: 1px solid var(--nk-card-edge);
-  border-left: 3px solid var(--nk-primary);
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-card);
-  box-shadow: var(--nk-card-shadow);
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink);
+  display: flex; align-items: center; gap: 10px; margin: 0 4px var(--nk-s-5);
+  color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track);
 }
-
-.market-panel__install-resume-text {
-  flex: 1 1 120px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.market-panel__install-resume-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.market-panel__install-resume-percent { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
+.market-panel__link {
+  padding: 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: inherit; font-weight: 500; letter-spacing: inherit;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;
 }
-
-.market-panel__install-resume-percent {
-  flex: none;
-  font-family: var(--nk-font-num);
-  color: var(--nk-ink-2);
-  font-variant-numeric: tabular-nums;
-}
-
-.market-install-progress {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nk-s-3);
-}
-
-.market-install-progress__message {
-  font-size: var(--nk-fs-sm);
-  color: var(--nk-ink);
-  line-height: 1.5;
-}
-
-.market-install-progress__meta {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  font-size: var(--nk-fs-xs);
-  color: var(--nk-ink-2);
-}
+.market-panel__link:hover { text-decoration-color: currentColor; }
 </style>

@@ -1,56 +1,53 @@
 <template>
-  <el-dialog
+  <!-- A market plugin, opened from its card: what it is, its versions, comments, feedback. One section
+       at a time under a row of section tabs; installing and updating sit in the foot. -->
+  <ConsoleDrawer
     :model-value="visible"
-    :title="t('market.pluginDetailTitle')"
-    width="min(760px, calc(100vw - 32px))"
-    top="16px"
-    class="market-plugin-detail-dialog"
-    append-to-body
-    destroy-on-close
+    :title="displayPlugin.name"
+    :close-label="w('market.drawer.close')"
+    drawer-class="market-plugin-drawer"
     @update:model-value="emit('update:visible', $event)"
   >
-    <div v-loading="loading" class="market-plugin-detail">
-      <template v-if="displayPlugin">
-        <header class="market-plugin-detail__hero">
-          <el-avatar :size="68" :src="displayPlugin.icon_url || displayPlugin.author.avatar || ''">
-            {{ displayPlugin.name.slice(0, 1) }}
-          </el-avatar>
-          <div class="market-plugin-detail__title">
-            <div class="market-plugin-detail__name-row">
-              <h2>{{ displayPlugin.name }}</h2>
-              <el-tag v-if="displayPlugin.is_recommended" size="small" type="warning" effect="plain">
-                {{ t('market.recommended') }}
-              </el-tag>
-              <el-tag v-if="effectiveAction.installed" size="small" type="success">
-                {{ effectiveAction.effectiveSource === 'builtin' ? t('market.usingBuiltin') : t('market.installed') }}
-              </el-tag>
-            </div>
-            <p>{{ displayPlugin.short_description || displayPlugin.description || t('market.noDescription') }}</p>
-            <div class="market-plugin-detail__meta">
-              <span><el-icon><User /></el-icon>{{ displayPlugin.author.name || t('market.unknownAuthor') }}</span>
-              <span class="nk-num"><el-icon><Download /></el-icon>{{ formatCount(displayPlugin.downloads) }}</span>
-              <span v-if="displayPlugin.rating_average !== undefined" class="nk-num"><el-icon><Star /></el-icon>{{ formatRating(displayPlugin.rating_average) }}</span>
-              <span v-if="actionablePlugin.version" class="nk-mono">v{{ actionablePlugin.version }}</span>
-            </div>
-          </div>
-        </header>
+    <template #sub>
+      <span class="market-plugin-detail__meta" data-testid="market-drawer-meta">
+        <span>{{ w('market.drawer.by', { author: displayPlugin.author.name || t('market.unknownAuthor') }) }}</span>
+        <template v-if="typeof displayPlugin.downloads === 'number'">
+          <span class="market-plugin-detail__sep" aria-hidden="true">·</span>
+          <span class="market-plugin-detail__num">{{ w('market.downloads', { count: formatCount(displayPlugin.downloads) }, displayPlugin.downloads) }}</span>
+        </template>
+        <template v-if="actionablePlugin.version">
+          <span class="market-plugin-detail__sep" aria-hidden="true">·</span>
+          <span class="market-plugin-detail__num">v{{ actionablePlugin.version }}</span>
+        </template>
+        <span v-if="effectiveAction.installed" class="market-plugin-detail__chip">
+          {{ effectiveAction.effectiveSource === 'builtin' ? t('market.usingBuiltin') : t('market.installed') }}
+        </span>
+      </span>
+      <span v-if="displayPlugin.short_description || displayPlugin.description" class="market-plugin-detail__lead">
+        {{ displayPlugin.short_description || displayPlugin.description }}
+      </span>
+      <span v-if="displayPlugin.tags.length || displayPlugin.zone" class="market-plugin-detail__tags">
+        <span v-if="displayPlugin.zone" class="market-plugin-detail__chip">{{ zoneLabel(displayPlugin.zone) }}</span>
+        <span v-for="tag in displayPlugin.tags" :key="tag" class="market-plugin-detail__chip market-plugin-detail__chip--quiet">{{ tag }}</span>
+      </span>
+    </template>
 
-        <div v-if="displayPlugin.tags.length || displayPlugin.zone" class="market-plugin-detail__tags">
-          <el-tag v-if="displayPlugin.zone" size="small" type="info">{{ displayPlugin.zone }}</el-tag>
-          <el-tag v-for="tag in displayPlugin.tags" :key="tag" size="small" effect="plain">{{ tag }}</el-tag>
-        </div>
+    <template #tabs>
+      <SectionTabs v-model="activeTab" :items="sectionTabs" :label="displayPlugin.name" id-prefix="market-plugin" />
+    </template>
 
-        <el-alert
-          v-if="loadFailed"
-          class="market-plugin-detail__load-error"
-          type="error"
-          :title="t('market.detailLoadFailed')"
-          :closable="false"
-          show-icon
-        />
-
-        <el-tabs v-model="activeTab" class="market-plugin-detail__tabs">
-          <el-tab-pane :label="t('market.detailReadme')" name="readme">
+    <div
+      id="market-plugin-panel"
+      class="market-plugin-detail"
+      role="tabpanel"
+      :aria-labelledby="`market-plugin-tab-${activeTab}`"
+      :aria-busy="loading"
+      data-testid="market-plugin-detail"
+    >
+      <p v-if="loadFailed" class="market-plugin-detail__load-error" role="alert">{{ t('market.detailLoadFailed') }}</p>
+      <MotionTransition preset="page">
+        <section :key="activeTab" class="market-plugin-detail__section" :data-section="activeTab">
+          <template v-if="activeTab === 'readme'">
             <!-- README 经过转义后再渲染有限 Markdown，远端内容不能注入 HTML。 -->
             <div
               v-if="readmeSource"
@@ -59,76 +56,74 @@
               @click="handleReadmeClick"
               @auxclick.middle="handleReadmeClick"
             />
-            <el-empty v-else :description="t('market.detailReadmeUnavailable')" :image-size="72" />
-          </el-tab-pane>
-          <el-tab-pane :label="t('market.detailVersions')" name="versions">
-            <div v-if="versions.length" class="market-plugin-detail__versions">
-              <article v-for="version in versions" :key="version.id" class="market-plugin-detail__version">
-                <div>
+            <p v-else class="market-plugin-detail__none">{{ loading ? t('common.loading') : t('market.detailReadmeUnavailable') }}</p>
+            <p class="market-plugin-detail__facts">
+              <span>{{ t('market.detailPublished') }}{{ formatDate(displayPlugin.created_at) }}</span>
+              <span>{{ t('market.detailUpdated') }}{{ formatDate(displayPlugin.updated_at) }}</span>
+              <span v-if="displayPlugin.rating_count">{{ t('market.detailRatings', { count: displayPlugin.rating_count }) }} · {{ formatRating(displayPlugin.rating_average ?? Number.NaN) }}</span>
+            </p>
+          </template>
+          <template v-else-if="activeTab === 'versions'">
+            <ol v-if="versions.length" class="market-plugin-detail__versions">
+              <li v-for="version in versions" :key="version.id" class="market-plugin-detail__version">
+                <div class="market-plugin-detail__version-head">
                   <strong>v{{ version.version }}</strong>
-                  <el-tag size="small" effect="plain">{{ version.channel }}</el-tag>
-                  <el-tag v-if="version.is_latest" size="small" type="success">{{ t('market.detailLatest') }}</el-tag>
+                  <span class="market-plugin-detail__chip market-plugin-detail__chip--quiet">{{ version.channel }}</span>
+                  <span v-if="version.is_latest" class="market-plugin-detail__chip">{{ t('market.detailLatest') }}</span>
+                  <time>{{ formatDate(version.created_at) }}</time>
                 </div>
-                <time>{{ formatDate(version.created_at) }}</time>
                 <p v-if="version.changelog">{{ version.changelog }}</p>
-              </article>
-            </div>
-            <el-empty v-else :description="t('common.noData')" :image-size="72" />
-          </el-tab-pane>
-          <el-tab-pane :label="t('market.detailComments')" name="comments">
-            <MarketPluginComments
-              v-if="visible && openedTabs.comments"
-              :key="plugin.rawId"
-              :plugin-id="plugin.rawId"
-              @feedback-changed="emit('feedback-changed')"
-            />
-          </el-tab-pane>
-          <el-tab-pane :label="t('marketFeedback.issuesTab')" name="issues">
-            <MarketPluginIssues
-              v-if="visible && openedTabs.issues"
-              :key="plugin.rawId"
-              :plugin-id="plugin.rawId"
-              @feedback-changed="emit('feedback-changed')"
-            />
-          </el-tab-pane>
-        </el-tabs>
-
-        <section class="market-plugin-detail__section market-plugin-detail__facts">
-          <span>{{ t('market.detailPublished') }}{{ formatDate(displayPlugin.created_at) }}</span>
-          <span>{{ t('market.detailUpdated') }}{{ formatDate(displayPlugin.updated_at) }}</span>
-          <span v-if="displayPlugin.rating_count">{{ t('market.detailRatings', { count: displayPlugin.rating_count }) }}</span>
+              </li>
+            </ol>
+            <p v-else class="market-plugin-detail__none">{{ loading ? t('common.loading') : t('common.noData') }}</p>
+          </template>
+          <MarketPluginComments
+            v-else-if="activeTab === 'comments'"
+            :key="`comments-${plugin.rawId}`"
+            :plugin-id="plugin.rawId"
+            @feedback-changed="emit('feedback-changed')"
+          />
+          <MarketPluginIssues
+            v-else
+            :key="`issues-${plugin.rawId}`"
+            :plugin-id="plugin.rawId"
+            @feedback-changed="emit('feedback-changed')"
+          />
         </section>
-      </template>
+      </MotionTransition>
     </div>
 
     <template #footer>
-      <el-button v-if="actionablePlugin.github_repo" @click="openRepository">
-        {{ t('market.detailSource') }}
+      <el-button v-if="actionablePlugin.github_repo" class="market-plugin-detail__source" @click="openRepository">
+        {{ w('market.drawer.source') }}
       </el-button>
-      <el-button text @click="emit('update:visible', false)">{{ t('common.close') }}</el-button>
       <el-button
         v-if="showUpgrade"
         type="primary"
         :loading="upgrading"
         :disabled="upgrading"
+        data-testid="market-drawer-action"
         @click="emit('upgrade', actionablePlugin)"
       >
         {{ upgrading ? t('market.upgrading') : t('market.upgradeTo', { version: actionablePlugin.version }) }}
       </el-button>
-      <el-button v-else-if="effectiveAction.kind === 'blocked'" type="primary" disabled>{{ t('market.autoUpgradeBlocked') }}</el-button>
-      <el-button v-else-if="effectiveAction.kind === 'builtin'" type="primary" disabled>{{ t('market.usingBuiltin') }}</el-button>
-      <el-button v-else-if="effectiveAction.kind === 'installed'" type="primary" disabled>{{ t('market.installed') }}</el-button>
-      <el-button v-else type="primary" :loading="installing" :disabled="installing || !actionablePlugin.has_release" @click="emit('install', actionablePlugin)">
+      <el-button v-else-if="effectiveAction.kind === 'blocked'" type="primary" disabled data-testid="market-drawer-action">{{ t('market.autoUpgradeBlocked') }}</el-button>
+      <el-button v-else-if="effectiveAction.kind === 'builtin'" type="primary" disabled data-testid="market-drawer-action">{{ t('market.usingBuiltin') }}</el-button>
+      <el-button v-else-if="effectiveAction.kind === 'installed'" type="primary" disabled data-testid="market-drawer-action">{{ t('market.installed') }}</el-button>
+      <el-button v-else type="primary" :loading="installing" :disabled="installing || !actionablePlugin.has_release" data-testid="market-drawer-action" @click="emit('install', actionablePlugin)">
         {{ actionablePlugin.has_release ? (installing ? t('market.installing') : t('market.install')) : t('market.noVersionAvailable') }}
       </el-button>
     </template>
-  </el-dialog>
+  </ConsoleDrawer>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Download, Star, User } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
+import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
+import SectionTabs, { type SectionTab } from '@/components/console/SectionTabs.vue'
+import MotionTransition from '@/motion/MotionTransition.vue'
+import { usePluginConsoleWords } from '@/components/plugin/console/words'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import {
@@ -171,12 +166,12 @@ const emit = defineEmits<{
   upgrade: [plugin: MarketWorkbenchItem]
   'feedback-changed': []
 }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
+const { w } = usePluginConsoleWords()
 const loading = ref(false)
 const loadFailed = ref(false)
 const detail = ref<MarketPlugin | null>(null)
 const versions = ref<MarketPluginVersion[]>([])
-const openedTabs = ref({ comments: false, issues: false })
 const repositoryReadme = ref<MarketPluginReadme | null>(null)
 const activeTab = ref('readme')
 let detailLoadSeq = 0
@@ -261,7 +256,6 @@ async function loadDetail() {
   loadFailed.value = false
   detail.value = null
   versions.value = []
-  openedTabs.value = { comments: false, issues: false }
   repositoryReadme.value = null
   activeTab.value = 'readme'
   try {
@@ -300,9 +294,18 @@ watch(
   { immediate: true },
 )
 
-watch(activeTab, (tab) => {
-  if (tab === 'comments' || tab === 'issues') openedTabs.value[tab] = true
-})
+// Comments and feedback are read when their section is first opened (each section mounts its own list).
+const sectionTabs = computed<SectionTab[]>(() => [
+  { id: 'readme', label: w('market.drawer.sections.readme') },
+  { id: 'versions', label: w('market.drawer.sections.versions'), count: versions.value.length || undefined },
+  { id: 'comments', label: w('market.drawer.sections.comments') },
+  { id: 'issues', label: w('market.drawer.sections.issues') },
+])
+
+function zoneLabel(zone: string): string {
+  const key = `market.zones.${zone.toLowerCase()}`
+  return te(key) ? t(key) : zone
+}
 
 function formatCount(value: number): string {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value || 0)
@@ -362,39 +365,23 @@ function rewriteReadmeUrls(html: string): string {
 
 <style scoped>
 .market-plugin-detail { min-height: 140px; }
-:global(.market-plugin-detail-dialog.el-dialog) {
-  display: flex;
-  flex-direction: column;
-  height: calc(100dvh - 32px);
-  max-height: calc(100dvh - 32px);
-  margin: 16px auto !important;
-  overflow: hidden;
+.market-plugin-detail__meta, .market-plugin-detail__tags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.market-plugin-detail__sep { color: var(--nk-ink-3); }
+.market-plugin-detail__num { font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.market-plugin-detail__lead { display: block; margin-top: var(--nk-s-3); color: var(--nk-ink); font: var(--nk-type-hint); font-size: var(--nk-fs-md); letter-spacing: var(--nk-type-hint-track); line-height: 1.65; }
+.market-plugin-detail__tags { margin-top: var(--nk-s-3); }
+.market-plugin-detail__chip {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft); color: var(--nk-primary-ink); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap;
 }
-:global(.market-plugin-detail-dialog .el-dialog__body) {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-}
-:global(.market-plugin-detail-dialog .el-dialog__footer) { flex: none; }
-.market-plugin-detail__hero { display: flex; align-items: flex-start; gap: var(--nk-s-4); }
-.market-plugin-detail__title { min-width: 0; flex: 1; }
-.market-plugin-detail__name-row, .market-plugin-detail__meta, .market-plugin-detail__tags { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2); }
-.market-plugin-detail__name-row h2 { margin: 0; font: var(--nk-type-page-title); letter-spacing: var(--nk-type-page-title-track); color: var(--nk-ink); word-break: break-word; }
-.market-plugin-detail__title > p { margin: 7px 0; color: var(--nk-ink-2); font-size: var(--nk-fs-sm); line-height: 1.55; }
-.market-plugin-detail__meta { font-size: var(--nk-fs-sm); color: var(--nk-ink-2); gap: var(--nk-s-3); }
-.market-plugin-detail__meta span { display: inline-flex; align-items: center; gap: var(--nk-s-1); }
-.market-plugin-detail__tags { margin-top: var(--nk-s-4); }
-.market-plugin-detail__tabs { margin-top: var(--nk-s-5); }
-.market-plugin-detail__load-error { margin-top: var(--nk-s-4); }
-.market-plugin-detail__section { margin-top: 18px; }
-.market-plugin-detail__description { margin: 0; white-space: pre-wrap; color: var(--nk-ink-2); line-height: 1.65; }
+.market-plugin-detail__chip--quiet { background: var(--nk-surface-sunken); color: var(--nk-ink-2); }
+.market-plugin-detail__load-error { margin: 0 0 var(--nk-s-4); color: var(--nk-danger); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.market-plugin-detail__none { margin: 0; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .market-plugin-detail__readme { overflow-wrap: anywhere; color: var(--nk-ink-2); line-height: 1.7; }
 .market-plugin-detail__readme :deep(h1), .market-plugin-detail__readme :deep(h2), .market-plugin-detail__readme :deep(h3) { margin: 22px 0 10px; color: var(--nk-ink); font-weight: 500; line-height: 1.3; }
-.market-plugin-detail__readme :deep(h1) { font-size: var(--nk-fs-2xl); }
-.market-plugin-detail__readme :deep(h2) { font-size: var(--nk-fs-xl); }
-.market-plugin-detail__readme :deep(h3) { font-size: var(--nk-fs-lg); }
+.market-plugin-detail__readme :deep(h1) { font-size: var(--nk-fs-xl); }
+.market-plugin-detail__readme :deep(h2) { font-size: var(--nk-fs-lg); }
+.market-plugin-detail__readme :deep(h3) { font-size: var(--nk-fs-md); }
 .market-plugin-detail__readme :deep(p), .market-plugin-detail__readme :deep(ul) { margin: 0 0 var(--nk-s-3); }
 .market-plugin-detail__readme :deep(ul) { padding-left: 22px; }
 .market-plugin-detail__readme :deep(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0 0 var(--nk-s-3); }
@@ -405,12 +392,14 @@ function rewriteReadmeUrls(html: string): string {
 .market-plugin-detail__readme :deep(pre) { overflow-x: auto; padding: var(--nk-s-3); border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); font-family: var(--nk-font-mono); letter-spacing: 0; }
 .market-plugin-detail__readme :deep(pre code) { padding: 0; background: transparent; }
 .market-plugin-detail__readme :deep(blockquote) { margin: 0 0 var(--nk-s-3); padding-left: var(--nk-s-3); border-left: 3px solid var(--nk-line-strong); color: var(--nk-ink-2); }
-.market-plugin-detail__versions { display: grid; gap: var(--nk-s-2); }
-.market-plugin-detail__version { padding: 10px var(--nk-s-3); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-ctl); background: var(--nk-surface-sunken); }
-.market-plugin-detail__version > div { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+/* Versions: one row each, divided by thin lines (no box per version). */
+.market-plugin-detail__versions { margin: 0; padding: 0; list-style: none; }
+.market-plugin-detail__version { padding: var(--nk-s-3) 0; }
+.market-plugin-detail__version + .market-plugin-detail__version { border-top: 1px solid var(--nk-line); }
+.market-plugin-detail__version-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .market-plugin-detail__version strong { font-family: var(--nk-font-mono); letter-spacing: 0; font-weight: 500; color: var(--nk-ink); }
-.market-plugin-detail__version time { display: block; margin-top: var(--nk-s-1); color: var(--nk-ink-2); font-size: var(--nk-fs-xs); }
-.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--nk-ink-2); line-height: 1.5; }
-.market-plugin-detail__facts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2) 18px; font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
-@media (max-width: 520px) { .market-plugin-detail__hero { gap: var(--nk-s-3); } .market-plugin-detail__hero :deep(.el-avatar) { width: 48px !important; height: 48px !important; } }
+.market-plugin-detail__version time { margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); }
+.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; }
+.market-plugin-detail__facts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2) 18px; margin: var(--nk-s-5) 0 0; padding-top: var(--nk-s-4); border-top: 1px solid var(--nk-line); color: var(--nk-ink-3); font: var(--nk-type-note); }
+.market-plugin-detail__source { margin-inline-end: auto; }
 </style>

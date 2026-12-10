@@ -87,6 +87,8 @@ export default {
     familiarsStatus: '它们替你办事，拿不准的会来问你',
     familiarsStatusOff: '喵能力关着，大家都在睡觉',
     pluginsStatus: '已安装 {count} 个，{running} 个运行中',
+    pluginsStatusFailed: '已安装 {count} 个，{running} 个运行中，{failed} 个出错停下了',
+    pluginsHaveUpdates: '有插件可以更新',
     knowledgeStatus: '她聊天时能翻的资料',
     settingsStatus: '使魔和插件怎么干活',
     developerStatus: '面向插件开发与问题诊断',
@@ -548,7 +550,7 @@ export default {
     updateAll: '全部更新',
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
-    manualRequired: '请到插件市场页更新此插件',
+    manualRequired: '请到「市场」页签更新此插件',
     bundleUpgradeUnavailable: '插件市场目前仅支持单插件包原地升级。',
     previewTitle: '升级预览',
     previewVersions: '版本 {from} → {to}',
@@ -567,7 +569,7 @@ export default {
     previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
     previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',
     previewConfirm: '确认升级',
-    previewUnavailable: '当前无法预览此升级，可到插件市场页查看。',
+    previewUnavailable: '当前无法预览此升级，可到「市场」页签查看。',
     previewExpired: '升级预览已过期，请重新发起更新。',
     previewConfirmFailed: '无法确认此次升级，请检查任务状态后重试。',
   },
@@ -1407,28 +1409,24 @@ export default {
         body: '这里可以看到 SDK 版本、插件数量和更新时间，用来确认当前插件服务是否正常。'
       },
       plugins: {
-        title: '插件列表入口',
-        body: '要启动、停止、配置插件，或者查看单个插件日志，就从左侧的插件管理进入。'
+        title: '插件',
+        body: '要启动、停止、配置插件，或者查看单个插件的日志，就从左侧的「插件」进入。'
       },
       pluginWorkbench: {
-        title: '插件管理工作台',
-        body: '这里集中展示插件和适配器，是日常管理插件的主要页面。'
+        title: '已安装的插件',
+        body: '每个插件一张卡片：开关决定用不用它，点卡片看详情。'
       },
       pluginFilters: {
         title: '筛选和搜索',
-        body: '可以按名称、状态、类型或高级规则筛选插件，插件很多时会特别好用。'
-      },
-      pluginLayout: {
-        title: '视图布局',
-        body: '这里可以切换列表、单排、双排和紧凑布局，按你的屏幕空间调整显示方式。'
+        body: '按名字搜索插件，旁边还能按状态筛选，插件很多时会特别好用。'
       },
       pluginContextMenu: {
-        title: '右键操作',
-        body: '对插件右键可以快速打开详情、配置、日志，也能执行启停、重载等常用操作。'
+        title: '更多操作',
+        body: '卡片上的「更多」（或在卡片上右键）可以打开详情、配置、日志，也能启停、重载。'
       },
       packageManager: {
-        title: '插件打包侧栏',
-        body: '插件打包会复用当前筛选和选择结果，用来构建、检查、校验或安装插件包。'
+        title: '打包',
+        body: '在这里选好插件，用来构建、检查、校验或安装插件包。'
       },
       packageOperations: {
         title: '插件打包操作区',

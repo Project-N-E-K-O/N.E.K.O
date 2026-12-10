@@ -681,13 +681,7 @@ function handleStartTutorial() {
       route: '/plugins',
       durationMs: 2200,
     },
-    {
-      targetId: 'plugin-list-layout-mode',
-      title: t('yuiTutorial.steps.pluginLayout.title'),
-      body: t('yuiTutorial.steps.pluginLayout.body'),
-      route: '/plugins',
-      durationMs: 2200,
-    },
+    // The list has no layouts to choose any more; a card's "more" menu took over its right-click menu.
     {
       targetId: 'plugin-list-context-menu',
       title: t('yuiTutorial.steps.pluginContextMenu.title'),
@@ -698,12 +692,12 @@ function handleStartTutorial() {
       allowMissing: true,
       durationMs: 2600,
     },
+    // Packaging is a page of its own now (the developer center's), no drawer of the list.
     {
       targetId: 'package-manager-root',
       title: t('yuiTutorial.steps.packageManager.title'),
       body: t('yuiTutorial.steps.packageManager.body'),
-      route: '/plugins',
-      action: 'open-package-panel',
+      route: '/packages',
       waitMs: 420,
       durationMs: 2600,
     },
@@ -711,7 +705,7 @@ function handleStartTutorial() {
       targetId: 'package-manager-operations',
       title: t('yuiTutorial.steps.packageOperations.title'),
       body: t('yuiTutorial.steps.packageOperations.body'),
-      route: '/plugins?tab=packages',
+      route: '/packages',
       durationMs: 2400,
     },
     {
