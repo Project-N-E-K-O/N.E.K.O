@@ -744,13 +744,86 @@ class SharedPluginHost(PluginHostBase):
         caller_loop = asyncio.get_running_loop()
         if owner_loop is caller_loop:
             return await asyncio.shield(task)
-        if not owner_loop.is_closed() and owner_loop.is_running():
-            async def _await_shielded() -> dict[str, Any] | None:
-                return await asyncio.shield(task)
 
-            cf_bridge = asyncio.run_coroutine_threadsafe(_await_shielded(), owner_loop)
-            return await self._await_unload_future(cf_bridge)
-        return None
+        def _read_done_task() -> dict[str, Any] | None:
+            if task.cancelled():
+                return None
+            exc = task.exception()
+            if exc is not None:
+                raise exc
+            return task.result()
+
+        if task.done():
+            return _read_done_task()
+
+        bridge: asyncio.Future[Any] = caller_loop.create_future()
+        detached = False
+
+        def _resolve_bridge(done_task: asyncio.Task[Any]) -> None:
+            if detached:
+                return
+            if done_task.cancelled():
+                cancelled = True
+                exc: BaseException | None = None
+                value: dict[str, Any] | None = None
+            else:
+                cancelled = False
+                exc = done_task.exception()
+                value = None if exc is not None else done_task.result()
+
+            def _finish() -> None:
+                if detached or bridge.done():
+                    return
+                if cancelled:
+                    bridge.set_result(None)
+                    return
+                if exc is not None:
+                    bridge.set_exception(exc)
+                    return
+                bridge.set_result(value)
+
+            if not caller_loop.is_closed():
+                try:
+                    caller_loop.call_soon_threadsafe(_finish)
+                except RuntimeError:
+                    pass
+
+        def _attach_on_owner() -> None:
+            if detached:
+                return
+            if task.done():
+                _resolve_bridge(task)
+            else:
+                task.add_done_callback(_resolve_bridge)
+
+        if not owner_loop.is_closed() and owner_loop.is_running():
+            try:
+                owner_loop.call_soon_threadsafe(_attach_on_owner)
+            except RuntimeError:
+                return _read_done_task() if task.done() else None
+            try:
+                while not bridge.done():
+                    try:
+                        return await asyncio.wait_for(asyncio.shield(bridge), timeout=0.05)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        if task.done():
+                            return _read_done_task()
+                        if owner_loop.is_closed() or not owner_loop.is_running():
+                            return _read_done_task() if task.done() else None
+                return await bridge
+            finally:
+                detached = True
+                if bridge.done() and not bridge.cancelled():
+                    bridge.exception()
+                if not owner_loop.is_closed() and owner_loop.is_running():
+                    try:
+                        owner_loop.call_soon_threadsafe(
+                            task.remove_done_callback,
+                            _resolve_bridge,
+                        )
+                    except RuntimeError:
+                        pass
+        return _read_done_task() if task.done() else None
 
     @staticmethod
     def _is_remote_unload_confirmed(unload_res: dict[str, Any] | None) -> bool:

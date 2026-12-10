@@ -3248,7 +3248,11 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
             t_up_b = asyncio.create_task(
                 pool_up.load_tenant(host_up_b, {"plugin_id": "up_b"}, timeout=2.0)
             )
-            await asyncio.sleep(0.03)
+            for _ in range(200):
+                if "up_b" in pool_up._pending_admissions or "up_b" in pool_up._tenants:
+                    break
+                await asyncio.sleep(0.01)
+            assert "up_b" in pool_up._pending_admissions or "up_b" in pool_up._tenants
             assert not t_up_b.done()  # B waits for A's unload cleanliness outcome!
             up_unload_release.set()
             await asyncio.wait_for(t_up_a, timeout=2.0)
@@ -3288,7 +3292,11 @@ async def test_round5_watcher_fence_deadlock_policy_version_control_budget_and_p
                 t_up_c = asyncio.create_task(
                     pool_up.load_tenant(host_up_c, {"plugin_id": "up_c"}, timeout=2.0)
                 )
-                await asyncio.sleep(0.03)
+                for _ in range(200):
+                    if "up_c" in pool_up._pending_admissions or "up_c" in pool_up._tenants:
+                        break
+                    await asyncio.sleep(0.01)
+                assert "up_c" in pool_up._pending_admissions or "up_c" in pool_up._tenants
                 up_clean_release.set()
                 await asyncio.wait_for(t_up_b_unld, timeout=2.0)
                 res_up_c = await asyncio.wait_for(t_up_c, timeout=2.0)
@@ -6210,22 +6218,19 @@ async def test_round12_review_6284777978_regressions(
     xloop_release = asyncio.Event()
     bridge_waiting = asyncio.Event()
     owner_loop = asyncio.get_running_loop()
-    orig_rcts = asyncio.run_coroutine_threadsafe
-
-    def _observed_rcts(coro: Any, loop_arg: asyncio.AbstractEventLoop) -> Any:
-        if loop_arg is owner_loop:
-            async def _signaling_bridge() -> Any:
-                bridge_waiting.set()
-                return await coro
-
-            return orig_rcts(_signaling_bridge(), loop_arg)
-        return orig_rcts(coro, loop_arg)
 
     async def _owner_exit_coro() -> dict:
         await xloop_release.wait()
         return {"success": True, "data": {"clean": True}}
 
     owner_task = asyncio.create_task(_owner_exit_coro())
+    orig_add_done_cb = owner_task.add_done_callback
+
+    def _observed_add_done_cb(cb: Any, *args: Any, **kwargs: Any) -> None:
+        assert asyncio.get_running_loop() is owner_loop
+        bridge_waiting.set()
+        orig_add_done_cb(cb, *args, **kwargs)
+
     host_xloop._unreported_exit_unload_task = owner_task
     xloop_res: list[Any] = []
     xloop_err: list[BaseException] = []
@@ -6242,7 +6247,7 @@ async def test_round12_review_6284777978_regressions(
     t_other = threading.Thread(target=_other_loop_thread, daemon=True)
     try:
         with monkeypatch.context() as mp:
-            mp.setattr(asyncio, "run_coroutine_threadsafe", _observed_rcts)
+            mp.setattr(owner_task, "add_done_callback", _observed_add_done_cb)
             t_other.start()
             await asyncio.wait_for(bridge_waiting.wait(), timeout=2.0)
             xloop_release.set()
@@ -8360,3 +8365,114 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         dead_roommate.transport.close()
         ctf_tr.close()
         await mgr.shutdown_pool("r14_crash_tr_fail_pool", timeout=1.0)
+
+    # 10g. (i) HostTransport constructed via __new__ without __init__ lazily materializes
+    #          _downlink_state_lock and supports send_command/close cleanly.
+    #      (ii) SharedPluginHost._await_unload_task() does not hang when owner_loop stops
+    #           right after call_soon_threadsafe (returning task.result() if done, else None).
+    from collections import deque as _deque
+
+    class _MinSock:
+        def __init__(self) -> None:
+            self.sent: list[bytes] = []
+
+        async def send(self, data: bytes, flags: int = 0) -> None:
+            self.sent.append(data)
+
+        def close(self, **kwargs: Any) -> None:
+            pass
+
+    class _MinCtx:
+        def term(self) -> None:
+            pass
+
+    bare_tr = HostTransport.__new__(HostTransport)
+    bare_tr._closed = False
+    bare_tr._dl_sock = _MinSock()
+    bare_tr._ul_sock = bare_tr._msg_sock = bare_tr._img_sock = _MinSock()
+    bare_tr._ctx = _MinCtx()
+    bare_tr._downlink_priority = _deque()
+    bare_tr._downlink_bulk = _deque()
+    bare_tr._downlink_bytes = bare_tr._downlink_items = 0
+    bare_tr._downlink_drain_task = None
+    bare_tr._downlink_owner_loop = None
+    try:
+        await bare_tr.send_command({"type": "STOP"})
+        assert len(bare_tr._dl_sock.sent) == 1
+        assert bare_tr._resources_closed is False
+    finally:
+        bare_tr.close()
+    assert bare_tr._resources_closed is True
+
+    class _StoppingForeignLoop:
+        def __init__(self) -> None:
+            self._running = True
+            self._closed = False
+            self.dropped_callbacks: list[Any] = []
+
+        def is_closed(self) -> bool:
+            return self._closed
+
+        def is_running(self) -> bool:
+            return self._running
+
+        def call_soon_threadsafe(self, cb: Any, *args: Any) -> None:
+            # Simulate owner_loop exiting run_until_complete right after enqueueing
+            # the callback, so the queued callback never executes.
+            self.dropped_callbacks.append((cb, args))
+            self._running = False
+
+    class _FakeForeignTask:
+        def __init__(self, loop: Any, *, done_after_attach: bool, value: Any = None) -> None:
+            self._loop = loop
+            self._done_after_attach = done_after_attach
+            self._value = value
+
+        def get_loop(self) -> Any:
+            return self._loop
+
+        def done(self) -> bool:
+            return self._done_after_attach and not self._loop.is_running()
+
+        def cancelled(self) -> bool:
+            return False
+
+        def exception(self) -> BaseException | None:
+            return None
+
+        def result(self) -> Any:
+            return self._value
+
+        def add_done_callback(self, cb: Any) -> None:
+            pass
+
+        def remove_done_callback(self, cb: Any) -> int:
+            return 0
+
+    host_await_race = SharedPluginHost(
+        "await_race_plug", "x:Y", cfg, pool_id="r14_pool_b", pool_manager=mgr
+    )
+    try:
+        done_loop = _StoppingForeignLoop()
+        done_task = _FakeForeignTask(
+            done_loop,
+            done_after_attach=True,
+            value={"success": True, "data": {"clean": True, "from": "stopped_owner"}},
+        )
+        got_done = await asyncio.wait_for(
+            host_await_race._await_unload_task(done_task),  # type: ignore[arg-type]
+            timeout=1.0,
+        )
+        assert got_done == {"success": True, "data": {"clean": True, "from": "stopped_owner"}}
+        assert len(done_loop.dropped_callbacks) == 1
+
+        pending_loop = _StoppingForeignLoop()
+        pending_task = _FakeForeignTask(pending_loop, done_after_attach=False)
+        got_pending = await asyncio.wait_for(
+            host_await_race._await_unload_task(pending_task),  # type: ignore[arg-type]
+            timeout=1.0,
+        )
+        assert got_pending is None
+        assert len(pending_loop.dropped_callbacks) == 1
+    finally:
+        host_await_race.transport.close()

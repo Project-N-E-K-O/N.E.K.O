@@ -365,6 +365,7 @@ _DOWNLINK_GLOBAL_ITEMS = 1024
 _DOWNLINK_TREE_NODES = 250_000
 _DOWNLINK_TREE_DEPTH = 32
 _downlink_credit_lock = threading.Lock()
+_downlink_state_init_lock = threading.Lock()
 _downlink_global_bytes = 0
 _downlink_global_items = 0
 
@@ -429,6 +430,16 @@ class HostTransport:
     All public send/recv methods are *coroutines* and must be called from the
     event loop.
     """
+
+    # Class-level defaults keep unit tests that build HostTransport via
+    # ``__new__`` (populating only the fields they exercise) compatible with
+    # lifecycle/state guards added in ``__init__``.
+    _closed: bool = False
+    _sockets_closed: bool = False
+    _pending_closing: bool = False
+    _pending_closed: bool = False
+    _downlink_state_lock: threading.Lock | None = None
+    _pending_close_future: concurrent.futures.Future[None] | None = None
 
     def __init__(self) -> None:
         _HOST_TRANSPORTS.add(self)
@@ -523,6 +534,16 @@ class HostTransport:
     def _resources_closed(self) -> bool:
         return self._sockets_closed and self._pending_closed
 
+    def _get_downlink_state_lock(self) -> threading.Lock:
+        lock = self._downlink_state_lock
+        if lock is None:
+            with _downlink_state_init_lock:
+                lock = self._downlink_state_lock
+                if lock is None:
+                    lock = threading.Lock()
+                    self._downlink_state_lock = lock
+        return lock
+
     def _release_downlink(self, item) -> None:
         global _downlink_global_bytes, _downlink_global_items
         if not item['bounded']:
@@ -586,7 +607,7 @@ class HostTransport:
                 if not old['future'].done():
                     old['future'].set_exception(DownlinkCapacityError("Observation evicted"))
         queue = self._downlink_bulk if bounded else self._downlink_priority
-        with self._downlink_state_lock:
+        with self._get_downlink_state_lock():
             if self._closed:
                 self._release_downlink(item)
                 raise RuntimeError("Downlink is closed")
@@ -699,7 +720,8 @@ class HostTransport:
     # ── lifecycle ────────────────────────────────────────────────
 
     def close(self) -> None:
-        with self._downlink_state_lock:
+        state_lock = self._get_downlink_state_lock()
+        with state_lock:
             self._closed = True
             if self._sockets_closed and self._pending_closed:
                 return
@@ -719,7 +741,7 @@ class HostTransport:
                 self._pending_close_future = concurrent.futures.Future()
 
         def close_pending() -> None:
-            with self._downlink_state_lock:
+            with state_lock:
                 if self._pending_closed or self._pending_closing:
                     return
                 self._pending_closing = True
@@ -745,7 +767,7 @@ class HostTransport:
                             pass
                 completed = True
             finally:
-                with self._downlink_state_lock:
+                with state_lock:
                     self._pending_closing = False
                     if completed:
                         self._pending_closed = True
@@ -772,7 +794,7 @@ class HostTransport:
         try:
             if not self._pending_closed:
                 if owner is not None and owner is not current and owner.is_running():
-                    with self._downlink_state_lock:
+                    with state_lock:
                         if not self._pending_closed:
                             if self._pending_close_future is None or self._pending_close_future.done():
                                 self._pending_close_future = concurrent.futures.Future()
@@ -789,20 +811,21 @@ class HostTransport:
             if not self._sockets_closed:
                 sockets_closed = True
                 for sock in (
-                    self._dl_sock,
-                    self._ul_sock,
-                    self._msg_sock,
-                    self._img_sock,
+                    getattr(self, "_dl_sock", None),
+                    getattr(self, "_ul_sock", None),
+                    getattr(self, "_msg_sock", None),
+                    getattr(self, "_img_sock", None),
                 ):
-                    if getattr(sock, "closed", False):
+                    if sock is None or getattr(sock, "closed", False):
                         continue
                     try:
                         sock.close(linger=0)
                     except Exception:
                         sockets_closed = False
-                if sockets_closed and not getattr(self._ctx, "closed", False):
+                ctx = getattr(self, "_ctx", None)
+                if sockets_closed and ctx is not None and not getattr(ctx, "closed", False):
                     try:
-                        self._ctx.term()
+                        ctx.term()
                     except Exception:
                         sockets_closed = False
                 if sockets_closed:
