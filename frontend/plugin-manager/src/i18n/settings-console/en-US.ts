@@ -25,6 +25,7 @@ const messages = {
   builtin: {
     keyboard: 'Let familiars use the mouse and keyboard',
     keyboardHint: 'They click and type for you; leave the mouse alone meanwhile',
+    imagesYes: 'yes',
     browser: 'Let familiars use a browser',
     browserHint: 'For looking things up and filling in pages',
     headless: 'Use a browser without a window',

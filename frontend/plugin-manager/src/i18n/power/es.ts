@@ -1358,9 +1358,9 @@ const messages: PowerMessages = {
       concurrent_drift: 'Este ajuste cambió mientras se esperaba tu confirmación, por lo que se canceló la solicitud para no sobrescribir cambios más recientes.',
     },
     uiLocations: {
-      permissions: 'Entorno de ejecución → Permisos',
-      usage_limit: 'Entorno de ejecución → Contexto y compactación → Límite de uso',
-      landing_settings: 'Entorno de ejecución → Permisos → Fusión',
+      permissions: 'Ajustes → Habituales → Permisos',
+      usage_limit: 'Ajustes → Habituales → Uso',
+      landing_settings: 'Ajustes → Avanzados → Proyectos de código',
       api_settings: 'Configuración de claves API',
       privacy: 'Ajustes principales → Modo de privacidad',
       visit: 'Ajustes principales → Visitas → Permitir visitas',

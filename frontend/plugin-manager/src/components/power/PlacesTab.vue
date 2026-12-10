@@ -53,7 +53,6 @@
       <p v-if="!overview.total_whole" class="say">{{ t('power.runtime.storage.partialScanNote') }}</p>
 
       <ConsoleFold :title="w('storage.auto')" :hint="w('storage.autoOn', { count: autoOn })" data-testid="storage-policy">
-        <p class="say">{{ t('power.runtime.storage.policy.subtitle') }}</p>
         <SettingRow compact :name="w('storage.autoWorkDirs')" :hint="w('storage.autoWorkDirsHint')" :more="t('power.runtime.storage.policy.workDirsHint')" :more-label="w('more')">
           <el-input-number
             v-model="policyDraft.work_dir_kept_days"
@@ -605,12 +604,12 @@ const PREVIEW_LIMIT = 8
 const LOW_DISK_BYTES = 5 * 1024 * 1024 * 1024
 
 const CATEGORY_COLORS: Record<string, string> = {
-  worktrees: 'var(--nk-warn)',
-  work_dirs: 'var(--nk-primary)',
-  transcripts: 'color-mix(in srgb, var(--nk-primary) 55%, var(--nk-pink))',
+  worktrees: 'var(--nk-primary)',
+  work_dirs: 'var(--nk-pink)',
+  transcripts: 'color-mix(in srgb, var(--nk-primary) 50%, var(--nk-ok))',
   space: 'var(--nk-ok)',
-  dsh: 'var(--nk-primary-ink)',
-  browser_profile: 'var(--nk-pink)',
+  dsh: 'var(--nk-ink)',
+  browser_profile: 'var(--nk-ink-2)',
   other: 'var(--nk-ink-3)',
 }
 

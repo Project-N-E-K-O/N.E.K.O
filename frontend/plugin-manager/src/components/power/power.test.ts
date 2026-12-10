@@ -244,6 +244,40 @@ describe('the permissions tab', () => {
     expect(row).toContain(words.runtime.permissions.notes.browser)
   })
 
+  it('shows the fourteen kinds in four groups, folded but the first, each group telling what it is set to', async () => {
+    const kinds = Object.keys(words.runtime.permissions.categories)
+    expect(kinds).toHaveLength(14)
+    api.getPermissions.mockResolvedValue({ ...permissions(), categories: kinds.map(category => ({
+      category, mode: category === 'headless_browser' ? 'deny' : 'auto', auto: 'first_ask',
+    })) })
+    const page = await mount(PermissionsTab)
+    const groups = [...page.querySelectorAll<HTMLElement>('[data-permission-group]')]
+    expect(groups.map(group => [group.dataset.permissionGroup, [...group.querySelectorAll<HTMLElement>('[data-category]')].map(row => row.dataset.category)])).toEqual([
+      ['files', ['workdir_files', 'outside_read', 'outside_write']],
+      ['computer', ['run_command', 'keyboard_mouse', 'browser', 'headless_browser']],
+      ['code', ['plugin_entry', 'other', 'plugin_run', 'github_pr']],
+      ['crew', ['open_session', 'open_beside', 'managed_delivery']],
+    ])
+    expect(groups.map(group => group.dataset.open)).toEqual(['true', 'false', 'false', 'false'])
+    const { auto, deny } = words.runtime.permissions.modes
+    expect(groups.map(group => group.querySelector('.fold__hint')?.textContent)).toEqual([
+      `3, all set to ${auto}`, `4: 3 ${auto}, 1 ${deny}`, `4, all set to ${auto}`, `3, all set to ${auto}`,
+    ])
+    // What is folded cannot be reached with the keys until it is opened.
+    expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(true)
+    await click(groups[1]!.querySelector('[data-fold-head]'))
+    expect(groups[1]!.querySelector('.fold__body')?.hasAttribute('inert')).toBe(false)
+  })
+
+  it('keeps a kind it does not know, in a group of its own at the end', async () => {
+    api.getPermissions.mockResolvedValue({ ...permissions(), categories: [
+      { category: 'something_new', mode: 'auto', auto: 'deny' }, { category: 'browser', mode: 'auto', auto: 'first_ask' },
+    ] })
+    const page = await mount(PermissionsTab)
+    expect([...page.querySelectorAll<HTMLElement>('[data-permission-group]')].map(group => group.dataset.permissionGroup)).toEqual(['computer', 'rest'])
+    expect(page.querySelector('[data-permission-group="rest"] [data-category="something_new"]')).toBeTruthy()
+  })
+
   it('reloads what is there when the setting was changed elsewhere meanwhile', async () => {
     api.getPermissions.mockResolvedValueOnce(permissions(3))
     const page = await mount(PermissionsTab)
@@ -681,6 +715,29 @@ describe('the built-in abilities tab', () => {
     await click(byTest('browser-headless')?.querySelector('input'))
     expect(api.setBrowser).toHaveBeenCalledWith({ headless: false })
     expect(byTest('browser-headless')).toBeNull()
+  })
+
+  it('shows the settings that go with a browser while one is on, and a window of theirs that is still open', async () => {
+    const flags = (browser_use_enabled: boolean, headless_browser_enabled: boolean) =>
+      ({ computer_use_enabled: false, browser_use_enabled, headless_browser_enabled })
+    const status = { open: false, connected: false, owned: false, attached: false, mode: null, pages: 0 }
+    const seen = () => ['browser-mode', 'browser-executable', 'browser-status-row'].map(id => Boolean(byTest(id)))
+    for (const [on, headless, pages, expected] of [
+      [true, false, 0, [true, true, true]],
+      // The browser without a window goes by the same choice of one; logging in and the window are the other's.
+      [false, true, 0, [false, true, false]],
+      [false, false, 0, [false, false, false]],
+      // Switched off with its window left open: it can still be closed.
+      [false, false, 2, [false, false, true]],
+    ] as const) {
+      api.getSwitches.mockResolvedValue(switches({ flags: flags(on, headless) }))
+      api.getBrowser.mockResolvedValue({ ...browser(), status: { ...status, open: pages > 0, connected: pages > 0, pages } })
+      await mount(BuiltinTab)
+      expect(seen(), `${on} ${headless} ${pages}`).toEqual(expected)
+      expect(Boolean(byTest('browser-close-btn'))).toBe(pages > 0)
+      expect(byTest('switch-headless-browser')).toBeTruthy()
+      cleanup?.()
+    }
   })
 
   it('switches the dedicated headless browser independently and shows its readiness reason', async () => {

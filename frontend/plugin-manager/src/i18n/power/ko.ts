@@ -1358,9 +1358,9 @@ const messages: PowerMessages = {
       concurrent_drift: '확인 대기 중 이 설정이 변경되어 최신 변경 사항을 덮어쓰지 않도록 요청을 중단했습니다.',
     },
     uiLocations: {
-      permissions: '사역마 런타임 → 권한',
-      usage_limit: '사역마 런타임 → 컨텍스트와 압축 → 사용량 한도',
-      landing_settings: '사역마 런타임 → 권한 → 병합',
+      permissions: '설정 → 기본 → 권한',
+      usage_limit: '설정 → 기본 → 사용량',
+      landing_settings: '설정 → 고급 → 코드 프로젝트',
       api_settings: 'API Key 설정',
       privacy: '메인 설정 → 프라이버시 모드',
       visit: '메인 설정 → 놀러 가기 → 놀러 가기 허용',

@@ -5082,9 +5082,9 @@
                     "concurrent_drift": "等待確認期間該設定已被其他地方修改，已中止覆蓋以避免衝突。"
                 },
                 "uiLocations": {
-                    "permissions": "使魔執行環境 → 權限",
-                    "usage_limit": "使魔執行環境 → 上下文與壓縮 → 用量上限",
-                    "landing_settings": "使魔執行環境 → 權限 → 合回",
+                    "permissions": "喵能力 → 設定 → 常用 → 權限",
+                    "usage_limit": "喵能力 → 設定 → 常用 → 用量",
+                    "landing_settings": "喵能力 → 設定 → 進階 → 程式專案",
                     "api_settings": "API密鑰",
                     "privacy": "隱私模式",
                     "visit": "串門 → 允許串門",

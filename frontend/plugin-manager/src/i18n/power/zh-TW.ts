@@ -1358,9 +1358,9 @@ const messages: PowerMessages = {
       concurrent_drift: '等待確認期間該設定已被修改，本次變更已中止以避免覆蓋較新的改動。',
     },
     uiLocations: {
-      permissions: '使魔執行環境 → 權限',
-      usage_limit: '使魔執行環境 → 上下文與壓縮 → 用量上限',
-      landing_settings: '使魔執行環境 → 權限 → 合回',
+      permissions: '設定 → 常用 → 權限',
+      usage_limit: '設定 → 常用 → 用量',
+      landing_settings: '設定 → 進階 → 程式專案',
       api_settings: 'API Key 設定',
       privacy: '主介面設定 → 隱私模式',
       visit: '主介面設定 → 串門 → 允許串門',

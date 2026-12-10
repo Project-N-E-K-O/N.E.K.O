@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-10-live2d-params-emotion-mgrs-merge",
         "2026-12-10-live2d-params-main-merge",
         "2026-12-10-stellar-emotion-mgrs-main-merge",
         "2026-12-10-live2d-params-all-groups",

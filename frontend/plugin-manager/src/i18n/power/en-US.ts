@@ -1365,9 +1365,9 @@ const messages = {
       concurrent_drift: 'This setting changed while waiting for confirmation, so the request was aborted to avoid overwriting newer edits.',
     },
     uiLocations: {
-      permissions: 'Familiar runtime → Permissions',
-      usage_limit: 'Familiar runtime → Context → Usage limit',
-      landing_settings: 'Familiar runtime → Permissions → Merging back',
+      permissions: 'Settings → Common → Permissions',
+      usage_limit: 'Settings → Common → Usage',
+      landing_settings: 'Settings → Advanced → Code projects',
       api_settings: 'API Key Settings',
       privacy: 'Privacy Mode (Main Settings)',
       visit: 'Visits → Allow Visits (Main Settings)',

@@ -1358,9 +1358,9 @@ const messages: PowerMessages = {
       concurrent_drift: '確認待ちの間に設定が変更されたため、新しい編集を上書きしないよう処理を中止しました。',
     },
     uiLocations: {
-      permissions: '使い魔ランタイム → 権限',
-      usage_limit: '使い魔ランタイム → コンテキストと圧縮 → 使用量上限',
-      landing_settings: '使い魔ランタイム → 権限 → マージ',
+      permissions: '設定 → よく使う設定 → 権限',
+      usage_limit: '設定 → よく使う設定 → 使用量',
+      landing_settings: '設定 → 詳細設定 → コードのプロジェクト',
       api_settings: 'API Key 設定',
       privacy: 'メイン設定 → プライバシーモード',
       visit: 'メイン設定 → お出かけ → お出かけを許可',

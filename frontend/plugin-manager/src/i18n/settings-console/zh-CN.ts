@@ -22,6 +22,7 @@ const messages: SettingsMessages = {
   builtin: {
     keyboard: '让使魔操作键鼠',
     keyboardHint: '会替你点按钮、打字，那时别碰鼠标',
+    imagesYes: '会',
     browser: '让使魔用浏览器',
     browserHint: '查东西、填网页时用',
     headless: '不弹窗口地用浏览器',

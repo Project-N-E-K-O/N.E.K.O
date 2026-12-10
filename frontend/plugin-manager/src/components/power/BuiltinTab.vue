@@ -196,7 +196,7 @@ function modeWord(mode: string): string {
 
 const imagesText = computed(() => {
   const images = switches.value?.model_images
-  if (!images || images.sees) return t('power.runtime.builtin.imagesYes')
+  if (!images || images.sees) return w('builtin.imagesYes')
   if (images.source !== 'refused') return t('power.runtime.builtin.imagesByHand')
   const until = images.lapses_at
     ? t('power.runtime.builtin.imagesUntil', { date: new Date(images.lapses_at * 1000).toLocaleDateString(locale.value) })

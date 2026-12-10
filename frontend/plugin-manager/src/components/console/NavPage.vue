@@ -3,7 +3,7 @@
        the page itself on the right. In a narrow window the list is one row over the page. -->
   <div ref="root" class="nav-page">
     <div class="nav-page__side">
-      <nav ref="bar" class="page-nav" :aria-label="label">
+      <nav ref="bar" class="page-nav" :class="{ 'page-nav--more': moreAside }" :aria-label="label" @scroll.passive="noteMore">
         <ul class="page-nav__list">
           <li v-for="item in items" :key="item.id" :hidden="gone.has(item.id)">
             <button
@@ -62,6 +62,8 @@ const bar = ref<HTMLElement | null>(null)
 const ink = ref<HTMLElement | null>(null)
 const body = ref<HTMLElement | null>(null)
 const current = ref<string | null>(null)
+/** The row over the page (a narrow window) goes on past its right end. */
+const moreAside = ref(false)
 /** Parts that are not in the page now. */
 const gone = reactive(new Set<string>())
 
@@ -146,7 +148,13 @@ function update() {
   void nextTick(placeInk)
 }
 
+function noteMore() {
+  const nav = bar.value
+  moreAside.value = !!nav && nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2
+}
+
 function placeInk() {
+  noteMore()
   const line = ink.value
   const nav = bar.value
   if (!line || !nav) return
@@ -216,7 +224,7 @@ defineExpose({ jumpTo, refresh: () => void nextTick(update) })
 <style scoped>
 .nav-page { --page-nav-w: 180px; --page-nav-gap: var(--nk-s-10); display: grid; grid-template-columns: var(--page-nav-w) minmax(0, 760px); gap: var(--page-nav-gap); align-items: start; }
 .nav-page__side { align-self: stretch; }
-.nav-page__body { min-width: 0; }
+.nav-page__body { min-width: 0; padding-bottom: var(--nk-s-8); }
 
 /* Words and one thin line: a step quieter than the sidebar (no icons, no lit pill). */
 .page-nav { position: sticky; top: var(--nk-s-6); max-height: calc(100vh - var(--header-height) - 2 * var(--nk-s-6)); overflow: hidden auto; scrollbar-width: none; }
@@ -248,7 +256,10 @@ defineExpose({ jumpTo, refresh: () => void nextTick(update) })
     top: 0; z-index: 2; margin: 0 0 var(--nk-s-4); padding: 0 var(--nk-s-3); overflow: auto hidden; max-height: none;
     background: var(--nk-surface-solid); border-radius: var(--nk-r-ctl); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow);
   }
-  .page-nav__list { display: flex; box-shadow: none; }
+  .page-nav { display: flex; }
+  .page-nav__list { display: flex; flex: none; box-shadow: none; }
+  /* The row goes on: its end fades out. */
+  .page-nav--more::after { content: ""; position: sticky; right: calc(-1 * var(--nk-s-3)); flex: none; width: 48px; margin-inline-start: -48px; background: linear-gradient(90deg, transparent, var(--nk-surface-solid)); pointer-events: none; }
   .page-nav__sub { display: none; }
   .page-nav__btn { padding: 14px; white-space: nowrap; border-radius: var(--nk-r-row); }
   .page-nav__ink { top: auto; bottom: 0; height: var(--nk-stroke); width: 0; }
