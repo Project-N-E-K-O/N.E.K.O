@@ -323,7 +323,10 @@ class CallbacksMixin:
                     else ""
                 )
                 bounded_also_new = (
-                    truncate_to_tokens(" ".join(also_new.split()), DISPATCH_TEXT_MAX_TOKENS)
+                    truncate_to_tokens(
+                        " ".join(line.strip() for line in also_new.splitlines() if line.strip()),
+                        DISPATCH_TEXT_MAX_TOKENS,
+                    )
                     if also_new
                     else ""
                 )

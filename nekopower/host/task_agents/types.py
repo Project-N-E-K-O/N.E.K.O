@@ -1175,7 +1175,7 @@ def format_permission_note(
         header_lines.append(f"[Small-model verdict: {split_reason}]")
     if also_new:
         header_lines.append(
-            f"[Separate new task already dispatched by host: {also_new} — "
+            f"[Separate request handled independently by host: {also_new} — "
             "do not execute it here; verify against the user's verbatim reply below and apply "
             "only any condition, limit, or direction meant for your waiting task.]"
         )

@@ -1320,13 +1320,13 @@ class LexicalDecisionModel:
         if does == "unsure" and len(picked) == 1:
             # Unsure, of one (on one row or on the two of one that ended): that
             # one, the user is asked of.
-            return which([picked[0][1].id])
+            return which([picked[0][1].id], also_new_deferred=under_way_also_new)
         if (does == "unsure" or does in ("answer", "add")) and len(picked) > 1:
             # It means one of these and cannot say which (an answer or an
             # addition is to one): which, the user is asked.
             return which(
                 [item.id for _place, item in picked],
-                also_new_deferred=does == "answer" and under_way_also_new,
+                also_new_deferred=(does in ("answer", "unsure")) and under_way_also_new,
             )
         if does in ("unsure", "stop") and reading.get("items") in (None, []):
             # Some of the work is meant, and none is named ("stop it" read with
@@ -1345,7 +1345,7 @@ class LexicalDecisionModel:
             candidates = [*everything, *(item_id for item_id in waiting if item_id not in everything)]
             if candidates:
                 # Which, the user is asked (of the one there is, as of one it named).
-                return which(candidates)
+                return which(candidates, also_new_deferred=under_way_also_new)
         # Whether the sentence itself says which item it means (names its
         # work, project, familiar, command, file or an option it picks).
         said_which = reading.get("named") is True
@@ -1665,7 +1665,9 @@ class LexicalDecisionModel:
             relation = "condition_for_waiting" if raw_has_note else "bare"
         if raw_also_new not in (None, "") and not isinstance(raw_also_new, str):
             return _ChoiceReading(also_new_deferred=True)
-        also_new_clean = " ".join(str(raw_also_new or "").split())
+        # Strip only per-line outer whitespace so internal double spaces (e.g.
+        # paths like "/tmp/Q1  report.csv") stay intact.
+        also_new_clean = " ".join(line.strip() for line in str(raw_also_new or "").splitlines() if line.strip())
         if also_new_clean:
             also_new_clean = truncate_to_tokens(also_new_clean, DISPATCH_TEXT_MAX_TOKENS)
         raw_split_reason = reading.get("split_reason")

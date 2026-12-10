@@ -3876,10 +3876,13 @@ async def test_permission_reply_with_independent_also_new_routes_to_direct_plugi
     assert await ask_task == "once"
     await host.brain.settle()
 
-    # Target 1 received small-model verdict + separately-dispatched notice + verbatim utterance.
+    # Target 1 received small-model verdict + independent-handling notice (without
+    # prematurely claiming Target 2 is already dispatched) + verbatim utterance.
     assert len(told) == 1
     assert told[0][0] == c1.id
     assert told[0][1].startswith(_PERMISSION_NOTE_PREFIX.rstrip("\n"))
+    assert "handled independently by host" in told[0][1]
+    assert "already dispatched" not in told[0][1]
     assert "approves once and separately asks for tomorrow's weather" in told[0][1]
     assert "查一下明天上海天气" in told[0][1]
     assert told[0][1].endswith(raw_utterance)
@@ -3961,6 +3964,14 @@ async def test_permission_reply_with_independent_also_new_routes_to_task_agent_a
     assert c2_pr_allowed == 0
     assert c2_id in mgr._also_new_context
 
+    # Simulate host restart (in-memory _also_new_context cleared): _opening recovers split context from ledger.
+    mgr._also_new_context.clear()
+    c2_row = await host.ledger.get(c2_id)
+    assert c2_row is not None
+    restarted_opening = await mgr._opening(c2_row, cleared=True)
+    assert "allows PR review approval with note and adds an independent note summary task" in restarted_opening
+    assert raw_utterance in restarted_opening
+
 
 async def test_permission_reply_also_new_big_model_can_overrule_false_split_and_deferred_cases_never_file(
     server, hosts, tmp_path, monkeypatch
@@ -3978,10 +3989,19 @@ async def test_permission_reply_also_new_big_model_can_overrule_false_split_and_
         run=run_backup,
     )
 
-    # 1. Big model select() sees ORIGINAL_USER_UTTERANCE and overrules false split with route="none".
+    # 1. Big model select() sees ORIGINAL_USER_UTTERANCE and overrules false split with route="none"
+    # (and any preference returned on that rejected split must NOT be persisted).
     q = {"kind": "permission", "category": "run_command", "detail": {"command": "rm -rf tmp"}, "options": ["once", "deny"], "id": "q1"}
     waiting = commission("c1", "clean temp files", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
-    decisions = FakeDecisionLLM(fine=[{"route": "none", "reason": "actually a precondition on the waiting approval"}])
+    decisions = FakeDecisionLLM(
+        fine=[
+            {
+                "route": "none",
+                "preference": "always back up before deleting",
+                "reason": "actually a precondition on the waiting approval",
+            }
+        ]
+    )
     decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
     decisions.choices = [
         {
@@ -4021,10 +4041,95 @@ async def test_permission_reply_also_new_big_model_can_overrule_false_split_and_
     await host.brain.settle()
     assert receipt.kind == "answered"
     assert receipt.also_receipt is not None and receipt.also_receipt.kind == "accepted"
-    # Overruled by big-model select() -> no plugin run executed, commission marked failed.
+    # Overruled by big-model select() -> no plugin run executed, commission marked failed,
+    # and preference on the rejected split was NOT persisted.
     assert server.runs() == []
     c2 = await host.ledger.get(receipt.also_receipt.commission_id)
     assert c2 is not None and c2.status == "failed"
+    assert await host.preferences.render("always back up before deleting") == ""
+
+    # 1b. Model-paraphrased PR keyword NOT in verbatim user words must NOT grant pr_auto_allowed;
+    # verbatim double-space path and verbatim PR keyword ARE preserved/honored.
+    decisions_pr_fake = FakeDecisionLLM(fine=[{"route": "task_agent"}])
+    decisions_pr_fake.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions_pr_fake.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "separate notes cleanup",
+            "also_new_task": "整理 GitHub 项目笔记 /tmp/Q1  report.csv",
+        }
+    ]
+    host.brain._decision = LexicalDecisionModel(decisions_pr_fake)
+
+    async def req_no_pr(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="同意，另外整理项目笔记 /tmp/Q1  report.csv",
+            user_text="同意，另外整理项目笔记 /tmp/Q1  report.csv",
+            raw_user_text="同意，另外整理项目笔记 /tmp/Q1  report.csv",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_no_pr)
+    r_fake_pr = await host.brain._first_round(
+        "同意，另外整理项目笔记 /tmp/Q1  report.csv",
+        "同意，另外整理项目笔记 /tmp/Q1  report.csv",
+        "Lan",
+        None,
+        "zh",
+        "dispatch",
+        raw_user_text="同意，另外整理项目笔记 /tmp/Q1  report.csv",
+    )
+    assert r_fake_pr.also_receipt is not None and r_fake_pr.also_receipt.commission_id is not None
+    c_fake_pr = await host.ledger.get(r_fake_pr.also_receipt.commission_id)
+    assert c_fake_pr is not None
+    assert c_fake_pr.pr_auto_allowed == 0
+    assert "/tmp/Q1  report.csv" in c_fake_pr.dispatch_text and "/tmp/Q1  report.csv" in c_fake_pr.user_text
+
+    # Verbatim user PR clause grants pr_auto_allowed=1.
+    decisions_pr_real = FakeDecisionLLM(fine=[{"route": "task_agent"}])
+    decisions_pr_real.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": True}]
+    decisions_pr_real.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "separate bugfix PR",
+            "also_new_task": "帮我修这个 bug 并开个 PR",
+        }
+    ]
+    host.brain._decision = LexicalDecisionModel(decisions_pr_real)
+
+    async def req_real_pr(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="同意，另外帮我修这个 bug 并开个 PR",
+            user_text="同意，另外帮我修这个 bug 并开个 PR",
+            raw_user_text="同意，另外帮我修这个 bug 并开个 PR",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_real_pr)
+    r_real_pr = await host.brain._first_round(
+        "同意，另外帮我修这个 bug 并开个 PR",
+        "同意，另外帮我修这个 bug 并开个 PR",
+        "Lan",
+        None,
+        "zh",
+        "dispatch",
+        raw_user_text="同意，另外帮我修这个 bug 并开个 PR",
+    )
+    assert r_real_pr.also_receipt is not None and r_real_pr.also_receipt.commission_id is not None
+    c_real_pr = await host.ledger.get(r_real_pr.also_receipt.commission_id)
+    assert c_real_pr is not None and c_real_pr.pr_auto_allowed == 1
+    await host.brain.settle()
+    monkeypatch.setattr(host.brain, "_request", req)
 
     # 2. Failed permission delivery -> Target 2 is NEVER filed and receipt sets also_new_not_dispatched=True.
     decisions2 = FakeDecisionLLM()

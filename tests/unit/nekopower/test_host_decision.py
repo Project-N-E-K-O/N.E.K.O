@@ -2635,13 +2635,47 @@ async def test_read_choice_relation_splits_independent_task_and_fails_closed_on_
     )
     assert (t_no_raw.choice, t_no_raw.also_new, t_no_raw.also_new_deferred) == (None, "", True)
 
-    # 7. Ambiguous multi-approval with read_under_way also_new=True propagates also_new_deferred=True.
+    # 7. Ambiguous multi-approval with read_under_way also_new=True propagates also_new_deferred=True
+    # across both "answer" and "unsure" (1 item, multiple items, and empty items).
     approvals = [_waiting(f"c{n}", f"build {n}", {**_BUILD, "id": f"q{n}"}) for n in (1, 2)]
     llm_ambig = _reading({"does": "answer", "items": [1], "named": True, "also_new": True})
     t_ambig, _, _ = await LexicalDecisionModel(llm_ambig).read_under_way(
         request("同意第一个，顺便查天气", user_text="同意第一个，顺便查天气", active=approvals, task_agent_available=True)
     )
     assert (t_ambig.kind, t_ambig.by_buttons, t_ambig.also_new_deferred) == ("ambiguous", True, True)
+
+    for unsure_reading in (
+        {"does": "unsure", "items": [1, 2], "also_new": True},
+        {"does": "unsure", "items": [1], "also_new": True},
+        {"does": "unsure", "items": [], "also_new": True},
+    ):
+        llm_unsure = _reading(unsure_reading)
+        t_unsure, _, _ = await LexicalDecisionModel(llm_unsure).read_under_way(
+            request("同意，另外查天气", user_text="同意，另外查天气", active=approvals, task_agent_available=True)
+        )
+        assert (t_unsure.kind, t_unsure.also_new, t_unsure.also_new_deferred) == ("ambiguous", "", True)
+
+    # 7b. Double spaces inside file paths in also_new_task are preserved verbatim.
+    llm_spaces = _reading({"does": "answer", "items": [1], "named": False, "also_new": True})
+    llm_spaces.choices = [
+        {
+            "answers": 1,
+            "relation": "independent_new_task",
+            "choice": "once",
+            "has_note": False,
+            "split_reason": "separate file inspection",
+            "also_new_task": "inspect /tmp/Q1  report.csv",
+        }
+    ]
+    t_spaces, _, _ = await LexicalDecisionModel(llm_spaces).read_under_way(
+        request(
+            "ok, also inspect /tmp/Q1  report.csv",
+            user_text="ok, also inspect /tmp/Q1  report.csv",
+            active=[build],
+            task_agent_available=True,
+        )
+    )
+    assert t_spaces.also_new == "inspect /tmp/Q1  report.csv"
 
     # 8. select() includes SPLIT_FROM_PERMISSION_REPLY when split_context is set, and omits it otherwise.
     llm_sel = FakeDecisionLLM(

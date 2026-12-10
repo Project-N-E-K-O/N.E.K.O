@@ -1077,7 +1077,10 @@ class TaskBrain:
         from config.nekopower_settings import DISPATCH_TEXT_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
-        also_dispatch_text = truncate_to_tokens(" ".join(str(also_text or "").split()), DISPATCH_TEXT_MAX_TOKENS)
+        # Preserve internal repeated spaces (e.g. paths like "/tmp/Q1  report.csv")
+        # while keeping dispatch/title text on a single line.
+        single_line = " ".join(line.strip() for line in str(also_text or "").splitlines() if line.strip())
+        also_dispatch_text = truncate_to_tokens(single_line, DISPATCH_TEXT_MAX_TOKENS)
         if not also_dispatch_text:
             return Receipt(kind="nothing_active")
         if not self._is_enabled():
@@ -1146,6 +1149,16 @@ class TaskBrain:
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
+        if split_context is not None:
+            # Auto-PR eligibility must come strictly from verbatim user words for this
+            # split clause: never from a small-model paraphrase and never from Target 1.
+            single_line_orig = " ".join(
+                line.strip() for line in split_context.original_user_text.splitlines() if line.strip()
+            )
+            pr_allowed = bool(text) and text in single_line_orig and has_github_pr_keyword(text)
+        else:
+            pr_allowed = has_github_pr_keyword(request.grounding_user_text)
+
         commission, created = await self._ledger.create(
             unless=lambda active: find_duplicate(
                 text, user_text, active,
@@ -1158,10 +1171,20 @@ class TaskBrain:
             source_message_ref=source_message_ref,
             conversation_id=conversation_id,
             lang=lang,
-            pr_auto_allowed=int(has_github_pr_keyword(request.grounding_user_text)),
+            pr_auto_allowed=int(pr_allowed),
         )
         if not created:
             return Receipt(kind="duplicate", commissions=[commission], model_calls=calls, unread=triage.unread)
+        if split_context is not None:
+            await self._ledger.append_event(
+                commission.id,
+                "also_new_split",
+                {
+                    "split_reason": split_context.split_reason,
+                    "original_user_text": split_context.original_user_text,
+                    "permission_choice": split_context.permission_choice,
+                },
+            )
         if self._task_agents is not None:
             # What was said just before it, as of now: by the time it is
             # chosen who does it, more may have been said, and what the
@@ -1336,10 +1359,15 @@ class TaskBrain:
                     **({"continues": commission.continues} if goes_on else {}),
                 },
             )
-            if selection.preference:
+            if selection.preference and (
+                request.split_context is None or selection.route in ("plugin", "task_agent")
+            ):
                 # Something she stated for good: it applies from now on. Its
                 # kind is read from its words; reporting and ask-first rules
                 # then reach every task, not only ones sharing words with it.
+                # For a split ``also_new`` task, persist preferences only after
+                # round-2 verification accepts the split (never on route="none"
+                # or duplicate rejections).
                 await self._preferences.state(
                     selection.preference,
                     kind=preference_kind(selection.preference),
