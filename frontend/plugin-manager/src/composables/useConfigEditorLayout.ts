@@ -2,7 +2,10 @@ import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, type Ref } from 
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 
 // Reserve room for a label, input and field actions. A separate return threshold
-// prevents scrollbar/wrapping changes from repeatedly switching layout modes.
+// keeps the two modes from flipping back and forth: switching changes what is measured
+// (the stacked section list may grow from 88px to 200px tall in page mode), and a window
+// resized around a single threshold would flicker. Scrollbars float over the content and
+// no longer change any width, so they are no longer a reason.
 export function needsPageScroll(available: number, current: boolean): boolean {
   return available < (current ? 200 : 160)
 }

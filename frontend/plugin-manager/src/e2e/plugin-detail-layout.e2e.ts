@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { chromium, devices, expect, test, type Page, type Route } from '@playwright/test'
 import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
 
 /**
@@ -558,4 +558,139 @@ test('[retry narrow] ru 短面板从错误页重试时重置滚动位置，阶�
     release()
     await Promise.all(heldHandlers)
   }
+})
+
+// ── 浮动滚动条：.app-main 在放不下和放得下之间来回切，版面不横移 ──────────────
+// 控制台的滚动条是样式库的浮动滚动条（static/neko-ui.js + neko-ui.css「浮动滚动条」，
+// 以 virtual:neko-floatbar.js 和核心样式切片送进来）。自带滚动条要占版面宽度，
+// .app-main 在放得下和放不下的内容之间切换时，里面的东西会横着挪；在
+// data-nk-scrollbar="float" 里自带的藏掉，换成指针下那个滚动区边上浮着的细滑块。
+//
+// 无头 Chromium 默认带 --hide-scrollbars：自带滚动条被藏、也不占宽度，下面什么都红不了。
+// 这一组自己起一个去掉这个开关的浏览器（launchOptions 是整个 worker 的，不能只给一组改）。
+// 插件详情页就是控制台自己的长短一对：入口点比一屏长、由 .app-main 滚；日志撑满窗口、在自己里面滚。
+test.describe('浮动滚动条', () => {
+  async function withNativeScrollbars(run: (page: Page) => Promise<void>) {
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+    const browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    })
+    try {
+      const context = await browser.newContext({ ...devices['Desktop Chrome'] })
+      await run(await context.newPage())
+    } finally {
+      await browser.close()
+    }
+  }
+
+  async function openFloatbarDetail(page: Page) {
+    // 只有构建好的页面能到 preview：别的请求一律拦掉，不会经它的代理打到本机可能在跑的后端。
+    // 先注册、优先级最低，下面 openDetail 里的桩照样生效。
+    await page.route('**/*', (route) => {
+      const url = new URL(route.request().url())
+      if (url.origin === PREVIEW_ORIGIN && url.pathname.startsWith('/ui/')) return route.continue()
+      return route.abort('blockedbyclient')
+    })
+    await page.routeWebSocket('**/*', () => {})
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openDetail(page, 768)
+  }
+
+  async function openFloatbarTab(page: Page, name: string) {
+    await page.locator(`#tab-${name}`).click()
+    await expect(page.locator(`#tab-${name}`)).toHaveAttribute('aria-selected', 'true')
+  }
+
+  function readShell(page: Page) {
+    return page.evaluate(async () => {
+      for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame)
+      const edges = (selector: string) => {
+        const rect = document.querySelector(selector)!.getBoundingClientRect()
+        return { left: rect.left, right: rect.right }
+      }
+      const main = document.querySelector<HTMLElement>('.app-main')!
+      return {
+        scope: document.documentElement.getAttribute('data-nk-scrollbar'),
+        overflows: main.scrollHeight > main.clientHeight + 1,
+        clientWidth: main.clientWidth,
+        gutter: main.offsetWidth - main.clientWidth,
+        landmarks: {
+          sidebar: edges('.app-sidebar'),
+          titlebar: edges('.window-titlebar .titlebar-controls'),
+          header: edges('[data-yui-guide-id="plugin-detail-header"]'),
+          back: edges('[data-yui-guide-id="plugin-detail-back"]'),
+          actions: edges('[data-yui-guide-id="plugin-detail-actions"]'),
+          tabs: edges('[data-yui-guide-id="plugin-detail-tabs"] > .el-tabs__header'),
+        },
+      }
+    })
+  }
+
+  // Arrive over the page header from the sidebar, so the pointer always enters a new element.
+  async function pointAtHeader(page: Page) {
+    const sidebar = (await page.locator('.app-sidebar').boundingBox())!
+    const header = (await page.locator('[data-yui-guide-id="plugin-detail-header"]').boundingBox())!
+    await page.mouse.move(sidebar.x + sidebar.width / 2, sidebar.y + sidebar.height / 2)
+    await page.mouse.move(header.x + header.width / 2, header.y + header.height / 2, { steps: 4 })
+  }
+
+  test('.app-main 开始或停止滚动时，控制台版面不横移', async () => withNativeScrollbars(async (page) => {
+    await openFloatbarDetail(page)
+
+    // This browser does draw native scrollbars that take width, or nothing here could fail.
+    const nativeWidth = await page.evaluate(() => {
+      const probe = document.createElement('div')
+      probe.setAttribute('data-nk-scrollbar', 'native')
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:100px;height:50px;overflow:scroll;visibility:hidden'
+      document.body.append(probe)
+      const width = probe.offsetWidth - probe.clientWidth
+      probe.remove()
+      return width
+    })
+    expect(nativeWidth, 'native scrollbars must take width in this browser').toBeGreaterThan(0)
+
+    await openFloatbarTab(page, 'entries')
+    const long = await readShell(page)
+    expect(long.overflows, 'the entry list must be longer than the window').toBe(true)
+    expect(long.scope).toBe('float')
+    expect(long.gutter).toBe(0)
+
+    await openFloatbarTab(page, 'logs')
+    const short = await readShell(page)
+    expect(short.overflows, 'the log tab must fit the window').toBe(false)
+    expect(short.scope).toBe('float')
+    expect(short.gutter).toBe(0)
+    expect(short.clientWidth).toBe(long.clientWidth)
+    expect(short.landmarks).toEqual(long.landmarks)
+
+    await openFloatbarTab(page, 'entries')
+    const again = await readShell(page)
+    expect(again.overflows).toBe(true)
+    expect(again.clientWidth).toBe(long.clientWidth)
+    expect(again.landmarks).toEqual(long.landmarks)
+
+    // The pointer in the overflowing main area: the thumb floats over its right edge.
+    const bar = page.locator('.nk-floatbar--y')
+    await expect(async () => {
+      await pointAtHeader(page)
+      await expect(bar).toHaveClass(/\bis-on\b/, { timeout: 1_000 })
+    }).toPass({ timeout: 10_000 })
+    await expect(bar).toBeVisible()
+    const mainBox = (await page.locator('.app-main').boundingBox())!
+    const barBox = (await bar.boundingBox())!
+    expect(Math.abs(barBox.x + barBox.width - (mainBox.x + mainBox.width))).toBeLessThanOrEqual(1)
+    expect(barBox.y).toBeGreaterThanOrEqual(mainBox.y)
+    expect(barBox.y + barBox.height).toBeLessThanOrEqual(mainBox.y + mainBox.height)
+    const thumb = (await bar.locator('.nk-floatbar__thumb').boundingBox())!
+    expect(thumb.height).toBeGreaterThan(0)
+    expect(thumb.height).toBeLessThan(barBox.height)
+    expect((await readShell(page)).landmarks).toEqual(long.landmarks)
+
+    // Everything fits again: no thumb over the main area.
+    await openFloatbarTab(page, 'logs')
+    await pointAtHeader(page)
+    await expect(page.locator('.nk-floatbar--y.is-on')).toHaveCount(0)
+  }))
 })

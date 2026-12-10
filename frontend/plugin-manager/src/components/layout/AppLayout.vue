@@ -364,9 +364,10 @@ onBeforeUnmount(() => {
 .app-sidebar--collapsed { width: var(--sidebar-collapsed-width); }
 .app-body { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .update-float-anchor { position: relative; z-index: 900; flex-shrink: 0; }
-/* Pages of all lengths come and go here: the scrollbar keeps its place, so nothing shifts sideways
-   when it appears or goes (the shared floating scrollbar replaces this once it is in the library). */
-.app-main { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+/* Pages of all lengths come and go here. Its scrollbar is the library's floating one (main.ts loads
+   virtual:neko-floatbar.js): it floats over the content padding and takes no width, so nothing
+   shifts sideways when a page starts or stops scrolling, and no gutter is kept for it. */
+.app-main { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
 .connection-banner { flex-shrink: 0; padding: var(--nk-s-2) var(--content-padding) 0; }
 .connection-banner__inner { padding: 9px 14px; border-radius: var(--nk-r-ctl); color: var(--nk-danger); font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); }
 

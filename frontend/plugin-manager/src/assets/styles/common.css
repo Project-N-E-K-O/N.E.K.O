@@ -1,7 +1,5 @@
-/** 公共样式原语（滚动条、.nk-card/.nk-accent-card/.nk-status）。 */
-* { scrollbar-width: thin; scrollbar-color: var(--nk-line-strong) transparent; }
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: var(--nk-line-strong); border-radius: 3px; }
+/** 公共样式原语（.nk-card/.nk-accent-card/.nk-status）。
+ * 滚动条不在这里写：是样式库的浮动滚动条（main.ts 导入 virtual:neko-floatbar.js，样子在 neko-ui.css「浮动滚动条」那一段），不占版面宽度。 */
 
 .card-header { display: flex; justify-content: space-between; align-items: center; gap: var(--nk-s-3); }
 .nk-card, .nk-accent-card { position: relative; border-radius: var(--nk-r-card); background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); color: var(--nk-ink); }
