@@ -1005,7 +1005,7 @@ def acknowledge_fact_votes(views, remote, repriced=None, base_document=None, ret
                 for row in remote['entries'] if row['kind'] != 'fact' and row['metadata'].get('signalFactIds')}
     retired_words = _retired_vote_wordings(remote, retained_document)
     retiring = {(r['kind'], r['subject'], r['id']): r['text'] for r in remote['entries']
-                if (r['kind'], r['subject'], r['id'], r['text']) in retired_words}
+                if (r['kind'], r['subject'], r['id'], r.get('text')) in retired_words} if retired_words else {}
     for target_key, target in _vote_targets(views):
         if target_key in retiring and target.get('text') != retiring[target_key]:
             continue
