@@ -246,18 +246,27 @@
         const saveBtn = document.getElementById('save-btn');
         const resetBtn = document.getElementById('reset-btn');
         const statusMessage = document.getElementById('status-message');
+        const emptyHint = document.querySelector('.emotion-empty-hint');
         const assetSummary = document.getElementById('live2d-asset-summary');
         const motionCountEl = document.getElementById('live2d-motion-count');
         const expressionCountEl = document.getElementById('live2d-expression-count');
 
         const emotions = ['happy', 'sad', 'angry', 'neutral', 'surprised', 'Idle'];
         let currentModelInfo = null;
+        let modelListState = 'loading';
+        let selectionLoadState = 'idle';
         let availableMotions = [];
         let availableExpressions = [];
         let currentSelectionId = 0;
         let isModelConfigReady = false;
         let loadedSelectionId = 0;
         let activeSelectionAbortController = null;
+        let _statusHideTimer = null;
+        let _statusMessageSource = null;
+
+        function resolveLocalizedMessage(spec) {
+            return typeof spec === 'function' ? spec() : (spec || '');
+        }
 
         // 下拉菜单位置计算辅助函数
         function computeDropdownPlacement(header, options, maxHeight = 250) {
@@ -364,14 +373,73 @@
             });
         }
 
+        function getModelPlaceholderText() {
+            if (modelListState === 'empty') {
+                return t('emotionManager.noModelsFound');
+            }
+            if (modelListState === 'error') {
+                return t('emotionManager.loadModelListFailed');
+            }
+            if (modelListState === 'ready') {
+                return t('emotionManager.pleaseSelectModel');
+            }
+            return t('common.loading');
+        }
+
+        function getEmptyHintText() {
+            if (modelListState === 'empty') {
+                return t('emotionManager.noModelsFound');
+            }
+            if (modelListState === 'error') {
+                return t('emotionManager.loadModelListFailed');
+            }
+            if (selectionLoadState === 'loading') {
+                return t('common.loading');
+            }
+            if (selectionLoadState === 'failed') {
+                return t('emotionManager.loadModelFilesFailed');
+            }
+            return t('emotionManager.pleaseSelectModel');
+        }
+
+        function syncEmptyHint() {
+            if (emptyHint) {
+                emptyHint.textContent = getEmptyHintText();
+            }
+        }
+
+        function refreshLocalizedLabels() {
+            const placeholder = getModelPlaceholderText();
+            const activeModelName = currentModelInfo ? currentModelInfo.name : modelSelect.value;
+            if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+                modelSelect.options[0].textContent = placeholder;
+            }
+            if (activeModelName) {
+                modelSingleselectText.textContent = activeModelName;
+            } else {
+                modelSingleselectText.textContent = placeholder;
+            }
+            syncEmptyHint();
+            document.querySelectorAll('.custom-multiselect').forEach(ms => {
+                updateMultiselectHeader(ms);
+            });
+            if (_statusMessageSource && statusMessage.style.display !== 'none') {
+                statusMessage.textContent = resolveLocalizedMessage(_statusMessageSource);
+            }
+        }
+
         // 显示状态消息
         function showStatus(message, type = 'info') {
-            statusMessage.textContent = message;
+            _statusMessageSource = message;
+            statusMessage.textContent = resolveLocalizedMessage(message);
             statusMessage.className = `status-message status-${type}`;
             statusMessage.style.display = 'block';
 
-            setTimeout(() => {
+            clearTimeout(_statusHideTimer);
+            _statusHideTimer = setTimeout(() => {
                 statusMessage.style.display = 'none';
+                _statusMessageSource = null;
+                _statusHideTimer = null;
             }, 3000);
         }
 
@@ -385,7 +453,9 @@
                 const models = await response.json();
 
                 if (Array.isArray(models) && models.length > 0) {
-                    modelSelect.innerHTML = `<option value="">${t('emotionManager.pleaseSelectModel')}</option>`;
+                    modelListState = 'ready';
+                    const placeholder = getModelPlaceholderText();
+                    modelSelect.innerHTML = `<option value="">${placeholder}</option>`;
                     modelSingleselectOptions.innerHTML = '';
 
                     models.forEach(model => {
@@ -415,16 +485,26 @@
                         modelSingleselectOptions.appendChild(item);
                     });
 
-                    modelSingleselectText.textContent = t('emotionManager.pleaseSelectModel');
+                    modelSingleselectText.textContent = placeholder;
+                    syncEmptyHint();
                 } else {
-                    modelSelect.innerHTML = `<option value="">${t('emotionManager.noModelsFound')}</option>`;
+                    modelListState = 'empty';
+                    const emptyText = getModelPlaceholderText();
+                    modelSelect.innerHTML = `<option value="">${emptyText}</option>`;
                     modelSingleselectOptions.innerHTML = '';
-                    modelSingleselectText.textContent = t('emotionManager.noModelsFound');
-                    showStatus(t('emotionManager.noModelsFound'), 'error');
+                    modelSingleselectText.textContent = emptyText;
+                    syncEmptyHint();
+                    showStatus(() => t('emotionManager.noModelsFound'), 'error');
                 }
             } catch (error) {
                 console.error('加载模型列表失败:', error);
-                showStatus(t('emotionManager.loadModelListFailed') + ': ' + error.message, 'error');
+                modelListState = 'error';
+                const errorText = getModelPlaceholderText();
+                modelSelect.innerHTML = `<option value="">${errorText}</option>`;
+                modelSingleselectOptions.innerHTML = '';
+                modelSingleselectText.textContent = errorText;
+                syncEmptyHint();
+                showStatus(() => t('emotionManager.loadModelListFailed') + ': ' + error.message, 'error');
             }
         }
 
@@ -460,6 +540,8 @@
             const signal = abortController ? abortController.signal : undefined;
 
             resetEmotionConfigForSelection();
+            selectionLoadState = 'loading';
+            syncEmptyHint();
             modelSelect.value = modelName;
             modelSingleselectText.textContent = modelName;
             modelSingleselect.classList.remove('active', 'open-up', 'open-down');
@@ -473,16 +555,31 @@
 
             (async () => {
                 const filesLoaded = await loadModelFiles(modelName, modelInfo, selectionId, signal);
-                if (!filesLoaded || selectionId !== currentSelectionId) {
+                if (selectionId !== currentSelectionId) {
+                    return;
+                }
+                if (!filesLoaded) {
+                    selectionLoadState = 'failed';
+                    syncEmptyHint();
                     return;
                 }
                 const mappingLoaded = await loadEmotionMapping(modelName, selectionId, signal);
-                if (!mappingLoaded || selectionId !== currentSelectionId) {
+                if (selectionId !== currentSelectionId) {
+                    return;
+                }
+                if (!mappingLoaded) {
+                    selectionLoadState = 'failed';
+                    syncEmptyHint();
                     return;
                 }
                 currentModelInfo = modelInfo;
                 loadedSelectionId = selectionId;
                 isModelConfigReady = true;
+                selectionLoadState = 'ready';
+                syncEmptyHint();
+                if (motionCountEl) motionCountEl.textContent = String(availableMotions.length);
+                if (expressionCountEl) expressionCountEl.textContent = String(availableExpressions.length);
+                if (assetSummary) assetSummary.hidden = false;
                 emotionConfig.style.display = 'block';
                 saveBtn.disabled = false;
                 resetBtn.disabled = false;
@@ -550,13 +647,11 @@
                 if (data.success) {
                     availableMotions = data.motion_files || [];
                     availableExpressions = data.expression_files || [];
-                    if (motionCountEl) motionCountEl.textContent = String(availableMotions.length);
-                    if (expressionCountEl) expressionCountEl.textContent = String(availableExpressions.length);
-                    if (assetSummary) assetSummary.hidden = false;
                     populateSelects();
                     return true;
                 } else {
-                    showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + (data.error || t('common.unknownError')), 'error');
+                    const detail = data.error;
+                    showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                     return false;
                 }
             } catch (error) {
@@ -570,7 +665,7 @@
                     return false;
                 }
                 
-                showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
+                showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
                 return false;
             }
         }
@@ -905,10 +1000,11 @@
                         }
                     });
 
-                    showStatus(t('emotionManager.configLoadSuccess'), 'success');
+                    showStatus(() => t('emotionManager.configLoadSuccess'), 'success');
                     return true;
                 }
-                showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + ((data && data.error) || t('common.unknownError')), 'error');
+                const detail = data && data.error;
+                showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                 return false;
             } catch (error) {
                 if (error && error.name === 'AbortError') {
@@ -916,7 +1012,7 @@
                 }
                 console.error('加载情感映射配置失败:', error);
                 if (selectionId === currentSelectionId) {
-                    showStatus(t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
+                    showStatus(() => t('emotionManager.loadModelFilesFailed') + ': ' + error.message, 'error');
                 }
                 return false;
             }
@@ -930,7 +1026,7 @@
                 || !isModelConfigReady
                 || loadedSelectionId !== currentSelectionId
                 || modelSelect.value !== currentModelInfo.name) {
-                showStatus(t('emotionManager.pleaseSelectModelFirst'), 'error');
+                showStatus(() => t('emotionManager.pleaseSelectModelFirst'), 'error');
                 return;
             }
 
@@ -998,16 +1094,17 @@
                 }
 
                 if (data.success) {
-                    showStatus(t('emotionManager.configSaveSuccess'), 'success');
+                    showStatus(() => t('emotionManager.configSaveSuccess'), 'success');
                 } else {
-                    showStatus(t('emotionManager.saveFailed') + ': ' + (data.error || t('common.unknownError')), 'error');
+                    const detail = data.error;
+                    showStatus(() => t('emotionManager.saveFailed') + ': ' + (detail || t('common.unknownError')), 'error');
                 }
             } catch (error) {
                 if (savingSelectionId !== currentSelectionId) {
                     return;
                 }
                 console.error('保存情感映射配置失败:', error);
-                showStatus(t('emotionManager.saveFailed') + ': ' + error.message, 'error');
+                showStatus(() => t('emotionManager.saveFailed') + ': ' + error.message, 'error');
             } finally {
                 if (typeof releaseModelSave === 'function') {
                     releaseModelSave();
@@ -1028,12 +1125,13 @@
                 updateMultiselectHeader(ms);
             });
 
-            showStatus(t('emotionManager.configReset'), 'info');
+            showStatus(() => t('emotionManager.configReset'), 'info');
         }
 
         // 事件监听
         saveBtn.addEventListener('click', saveEmotionMapping);
         resetBtn.addEventListener('click', resetConfig);
+        window.addEventListener('localechange', refreshLocalizedLabels);
 
         // 初始化
         (async () => {

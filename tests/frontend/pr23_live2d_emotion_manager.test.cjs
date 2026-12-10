@@ -610,3 +610,91 @@ test('F0063: per-model save queue serializes overlapping saves for the same mode
     const postEvents = trace.filter(ev => ev.startsWith('post'));
     assert.deepEqual(postEvents, ['post1:start', 'post1:end', 'post2:start', 'post2:end']);
 });
+
+test('PR4730: Live2D empty model list updates empty-hint card and survives localechange', async () => {
+    const { w, doc } = createEmotionManagerDom(async (url) => {
+        if (String(url) === '/api/live2d/models') {
+            return { ok: true, status: 200, json: async () => ([]) };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    await flushMicrotasks();
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'emotionManager.noModelsFound');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'emotionManager.noModelsFound');
+
+    // Simulate i18n updatePageTranslations clobbering [data-i18n] nodes before localechange fires.
+    w.t = (k) => `en:${k}`;
+    doc.querySelector('.emotion-empty-hint').textContent = 'en:emotionManager.pleaseSelectModel';
+    doc.querySelector('#model-singleselect .selected-text').textContent = 'en:common.loading';
+    w.dispatchEvent(new w.Event('localechange'));
+
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'en:emotionManager.noModelsFound');
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'en:emotionManager.noModelsFound');
+    assert.equal(doc.querySelector('#model-select option').textContent, 'en:emotionManager.noModelsFound');
+    assert.equal(doc.getElementById('status-message').textContent, 'en:emotionManager.noModelsFound');
+});
+
+test('PR4730: Live2D asset summary stays hidden on mapping load failure and selection survives localechange', async () => {
+    let failMapping = true;
+    const { w, doc } = createEmotionManagerDom(async (url) => {
+        const u = String(url);
+        if (u === '/api/live2d/models') {
+            return { ok: true, status: 200, json: async () => ([{ name: 'ModelA', source: 'user_mods' }]) };
+        }
+        if (u === '/api/live2d/model_files/ModelA') {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    success: true,
+                    motion_files: ['motions/happy.motion3.json'],
+                    expression_files: ['expressions/smile.exp3.json'],
+                }),
+            };
+        }
+        if (u === '/api/live2d/emotion_mapping/ModelA') {
+            if (failMapping) {
+                return { ok: false, status: 500, statusText: 'Server Error', json: async () => ({ success: false }) };
+            }
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    success: true,
+                    config: {
+                        motions: { happy: ['motions/happy.motion3.json'] },
+                        expressions: { happy: ['expressions/smile.exp3.json'] },
+                    },
+                }),
+            };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    await flushMicrotasks();
+    doc.querySelector('.singleselect-item').click();
+    await flushMicrotasks(30);
+    assert.equal(doc.getElementById('live2d-asset-summary').hidden, true);
+    assert.equal(doc.getElementById('emotion-config').style.display, 'none');
+    assert.equal(doc.querySelector('.emotion-empty-hint').textContent, 'emotionManager.loadModelFilesFailed');
+
+    failMapping = false;
+    doc.querySelector('.singleselect-item').click();
+    await flushMicrotasks(30);
+    assert.equal(doc.getElementById('live2d-asset-summary').hidden, false);
+    assert.equal(doc.getElementById('live2d-motion-count').textContent, '1');
+    assert.equal(doc.getElementById('live2d-expression-count').textContent, '1');
+
+    // Simulate localechange after i18n overwrites [data-i18n] nodes.
+    w.t = (k) => `en:${k}`;
+    doc.querySelector('#model-singleselect .selected-text').textContent = 'en:common.loading';
+    doc.querySelector('.emotion-motion-select[data-emotion="happy"] .selected-text').textContent = 'en:emotionManager.selectMotion';
+    w.dispatchEvent(new w.Event('localechange'));
+
+    assert.equal(doc.querySelector('#model-singleselect .selected-text').textContent, 'ModelA');
+    const tags = Array.from(doc.querySelectorAll('.emotion-motion-select[data-emotion="happy"] .selected-tag')).map(el => el.textContent);
+    assert.deepEqual(tags, ['happy']);
+    assert.equal(doc.querySelector('.emotion-motion-select[data-emotion="sad"] .selected-text').textContent, 'en:emotionManager.selectMotion');
+    assert.equal(doc.getElementById('status-message').textContent, 'en:emotionManager.configLoadSuccess');
+});

@@ -926,16 +926,30 @@
 }
 
 @media (max-width: 520px) {
-  .emotion-manager-page .container-header .neko-window-actions {
+  body.nk-standalone-page.emotion-manager-page .nk-page-header {
+    padding-inline: 14px;
+    gap: 8px;
+  }
+
+  body.nk-standalone-page.emotion-manager-page .container-header .neko-window-actions {
     width: auto;
+    flex: none;
     flex-wrap: nowrap;
   }
 
-  .emotion-manager-page .nk-page-header__title {
+  body.nk-standalone-page.emotion-manager-page .nk-page-header__title {
+    display: block;
     min-width: 0;
     flex: 1 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  body.nk-standalone-page.emotion-manager-page .nk-page-header__title::before {
+    display: inline-block;
+    vertical-align: -3px;
+    margin-inline-end: 8px;
   }
 
   .emotion-action-bar {
@@ -959,6 +973,26 @@
   .emotion-tip-bubble,
   .status-message {
     border: 1px solid CanvasText;
+  }
+
+  .multiselect-header::after {
+    content: "+";
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: ButtonText;
+    font: var(--nk-fw-title) var(--nk-fs-md)/1 var(--nk-font);
+  }
+
+  .multiselect-header:not(:has(.selected-tag))::after {
+    -webkit-mask: none;
+            mask: none;
+    background: transparent;
+  }
+
+  .multiselect-header:has(.selected-tag)::after {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
   }
 
   .singleselect-header:focus-visible,

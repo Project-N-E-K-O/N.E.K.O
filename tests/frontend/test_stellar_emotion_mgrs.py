@@ -308,7 +308,10 @@ def _mount_emotion_page(
     )
     page.route("**/*", route_handler)
     page.goto(f"http://neko.test{spec['path']}", wait_until="domcontentloaded")
-    page.wait_for_function("() => !window.i18next || window.i18next.isInitialized", timeout=10000)
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized)",
+        timeout=10000,
+    )
     page.wait_for_selector(f'.singleselect-item[data-value="{spec["first_model"]}"]', state="attached", timeout=10000)
 
     if select_first_model:
@@ -815,6 +818,44 @@ def test_emotion_mgrs_dropdown_direction_stacking_and_pawmark_interaction(
     posts = _mount_emotion_page(page, page_key, theme="light", viewport=(1280, 820))
 
     # 1. Model single-select opens downward (from negative Y to 0), sits below trigger, and stays hittable above cards.
+    page.evaluate(
+        """() => {
+            const parseTranslateY = (cs) => {
+                let y = 0;
+                if (cs.translate && cs.translate !== 'none') {
+                    const parts = cs.translate.trim().split(/\\s+/);
+                    if (parts.length >= 2) y += parseFloat(parts[1]) || 0;
+                }
+                if (cs.transform && cs.transform !== 'none') {
+                    const m = new DOMMatrix(cs.transform);
+                    y += m.m42 || 0;
+                }
+                return y;
+            };
+            const menu = document.querySelector('#model-singleselect .singleselect-options');
+            window.__dropAnimCapture = { animName: '', startY: null };
+            menu.addEventListener(
+                'animationstart',
+                (ev) => {
+                    if (!ev.animationName || !ev.animationName.includes('nk-dropdown-in')) return;
+                    const dropAnim = (menu.getAnimations ? menu.getAnimations() : []).find(
+                        (a) => a.animationName && a.animationName.includes('nk-dropdown-in')
+                    );
+                    let startY = null;
+                    if (dropAnim) {
+                        dropAnim.pause();
+                        dropAnim.currentTime = 0;
+                        startY = parseTranslateY(getComputedStyle(menu));
+                        dropAnim.play();
+                    } else {
+                        startY = parseTranslateY(getComputedStyle(menu));
+                    }
+                    window.__dropAnimCapture = { animName: ev.animationName, startY };
+                },
+                { once: true }
+            );
+        }"""
+    )
     page.locator("#model-singleselect .singleselect-header").click()
     model_menu = page.evaluate(
         """async () => {
@@ -832,20 +873,12 @@ def test_emotion_mgrs_dropdown_direction_stacking_and_pawmark_interaction(
             };
             const trigger = document.querySelector('#model-singleselect .singleselect-header');
             const menu = document.querySelector('#model-singleselect .singleselect-options');
-            const animName = getComputedStyle(menu).animationName;
-            const dropAnim = (menu.getAnimations ? menu.getAnimations() : []).find(
-                (a) => a.animationName && a.animationName.includes('nk-dropdown-in')
-            );
-            let startY = null;
-            if (dropAnim) {
-                dropAnim.pause();
-                dropAnim.currentTime = 0;
-                startY = parseTranslateY(getComputedStyle(menu));
-                dropAnim.play();
-            }
             const anims = menu.getAnimations ? menu.getAnimations({ subtree: true }) : [];
             await Promise.allSettled(anims.map((a) => a.finished));
             await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const capture = window.__dropAnimCapture || { animName: '', startY: null };
+            const animName = capture.animName || getComputedStyle(menu).animationName;
+            const startY = capture.startY;
             const endY = parseTranslateY(getComputedStyle(menu));
             const selected = menu.querySelector('.singleselect-item.selected');
             const items = menu.querySelectorAll('.singleselect-item');
@@ -980,19 +1013,24 @@ def test_vrm_failed_load_and_retained_bindings_follow_stellar_tokens(page: Page,
     assert audit_failed["fontIssues"] == []
     assert audit_failed["colorIssues"] == []
 
-    # 2. Retained unavailable bindings notice uses neutral surface + warn stripe, zero font/color issues.
-    _mount_emotion_page(
-        page,
-        "vrm",
-        theme=theme,
-        vrm_source_state="ready",
-        vrm_mapping_override={"success": True, "config": {"happy": ["happy", "legacy_missing_expr"]}},
-    )
-    assert page.locator("#unavailable-bindings").is_visible()
-    audit_retained = _audit_typography_and_theme(page, theme=theme)
-    assert audit_retained["maxWeight"] <= 500
-    assert audit_retained["fontIssues"] == []
-    assert audit_retained["colorIssues"] == []
+    # 2. Retained unavailable bindings notice uses an isolated browser context so init scripts never overlap.
+    retained_ctx = page.context.browser.new_context(viewport={"width": 1280, "height": 820})
+    try:
+        retained_page = retained_ctx.new_page()
+        _mount_emotion_page(
+            retained_page,
+            "vrm",
+            theme=theme,
+            vrm_source_state="ready",
+            vrm_mapping_override={"success": True, "config": {"happy": ["happy", "legacy_missing_expr"]}},
+        )
+        assert retained_page.locator("#unavailable-bindings").is_visible()
+        audit_retained = _audit_typography_and_theme(retained_page, theme=theme)
+        assert audit_retained["maxWeight"] <= 500
+        assert audit_retained["fontIssues"] == []
+        assert audit_retained["colorIssues"] == []
+    finally:
+        retained_ctx.close()
 
 
 @pytest.mark.frontend
@@ -1271,7 +1309,7 @@ def test_emotion_mgrs_all_8_locales_have_zero_overflow_in_narrow_workbench(
 
 @pytest.mark.frontend
 def test_mmd_preview_resets_previous_custom_morph_before_canceling_timer(page: Page) -> None:
-    """Rapidly previewing two unbound custom MMD morphs must reset the first morph to 0 before canceling its timer."""
+    """Rapidly previewing custom MMD morphs must reset the previous morph to 0 and cancel its earlier timer."""
     _mount_emotion_page(page, "mmd", theme="light", viewport=(760, 520), select_first_model=False, settle_ms=80)
 
     page.evaluate(
@@ -1305,14 +1343,30 @@ def test_mmd_preview_resets_previous_custom_morph_before_canceling_timer(page: P
             window.__testMorphWeights = weights;
             window.__testMorphCalls = morphCalls;
             const origSetTimeout = window.setTimeout.bind(window);
-            window.__previewCallbacks = [];
+            const origClearTimeout = window.clearTimeout.bind(window);
+            let now = 0;
+            let nextFakeId = 900000;
+            const scheduled = new Map();
             window.setTimeout = (fn, delay, ...args) => {
                 if (delay === 3000) {
-                    const id = origSetTimeout(() => {}, 60000);
-                    window.__previewCallbacks.push({ id, fn });
+                    const id = ++nextFakeId;
+                    scheduled.set(id, { at: now + delay, fn: () => fn(...args) });
                     return id;
                 }
                 return origSetTimeout(fn, delay, ...args);
+            };
+            window.clearTimeout = (id) => {
+                if (scheduled.delete(id)) return;
+                return origClearTimeout(id);
+            };
+            window.__advancePreviewClock = (ms) => {
+                now += ms;
+                for (const [id, entry] of [...scheduled.entries()].sort((a, b) => a[1].at - b[1].at)) {
+                    if (entry.at <= now) {
+                        scheduled.delete(id);
+                        entry.fn();
+                    }
+                }
             };
         }"""
     )
@@ -1321,18 +1375,33 @@ def test_mmd_preview_resets_previous_custom_morph_before_canceling_timer(page: P
     page.locator('.singleselect-item[data-value="花火 3.0"]').click()
     page.wait_for_selector('.preview-btn[data-morph="custom_alpha"]', timeout=10000)
 
+    # t=0: preview alpha -> alpha=1
     page.locator('.preview-btn[data-morph="custom_alpha"]').click()
     after_first = page.evaluate("() => ({ ...window.__testMorphWeights })")
     assert after_first["custom_alpha"] == 1.0
     assert after_first["custom_beta"] == 0
 
+    # t=1000: preview beta -> alpha immediately resets to 0, beta=1
+    page.evaluate("() => window.__advancePreviewClock(1000)")
     page.locator('.preview-btn[data-morph="custom_beta"]').click()
     after_second = page.evaluate("() => ({ ...window.__testMorphWeights })")
     assert after_second["custom_alpha"] == 0, after_second
     assert after_second["custom_beta"] == 1.0, after_second
 
-    # Fire the latest preview timer callback and verify custom_beta also resets to 0.
-    page.evaluate("() => { const last = window.__previewCallbacks.at(-1); if (last) last.fn(); }")
+    # t=2000: preview alpha again -> beta resets to 0, alpha=1 (new deadline at t=5000)
+    page.evaluate("() => window.__advancePreviewClock(1000)")
+    page.locator('.preview-btn[data-morph="custom_alpha"]').click()
+    after_third = page.evaluate("() => ({ ...window.__testMorphWeights })")
+    assert after_third["custom_alpha"] == 1.0, after_third
+    assert after_third["custom_beta"] == 0, after_third
+
+    # t=3000 (first alpha's old deadline): alpha must STILL be 1.0, proving old timer was canceled.
+    page.evaluate("() => window.__advancePreviewClock(1000)")
+    at_old_deadline = page.evaluate("() => ({ ...window.__testMorphWeights })")
+    assert at_old_deadline["custom_alpha"] == 1.0, at_old_deadline
+
+    # t=5000 (latest alpha's own deadline): alpha resets cleanly to 0.
+    page.evaluate("() => window.__advancePreviewClock(2000)")
     after_timeout = page.evaluate("() => ({ ...window.__testMorphWeights })")
     assert after_timeout["custom_alpha"] == 0, after_timeout
     assert after_timeout["custom_beta"] == 0, after_timeout
@@ -1383,10 +1452,14 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
                 const trigRect = trig.getBoundingClientRect();
                 const rect = bubble.getBoundingClientRect();
                 const saveRect = saveBtn.getBoundingClientRect();
+                const container = document.querySelector('.container');
+                const closeRect = document.querySelector('.close-btn').getBoundingClientRect();
                 const hit = document.elementFromPoint(saveRect.left + saveRect.width / 2, saveRect.top + saveRect.height / 2);
                 return {
                     viewportW: window.innerWidth,
                     scrollW: document.documentElement.scrollWidth,
+                    containerScrollW: container.scrollWidth,
+                    closeRight: closeRect.right,
                     trigLeft: trigRect.left,
                     trigTop: trigRect.top,
                     left: rect.left,
@@ -1403,6 +1476,8 @@ def test_vrm_and_mmd_help_bubble_stays_within_narrow_viewport(
         assert metrics["left"] >= 0, metrics
         assert metrics["right"] <= metrics["viewportW"] + 1, metrics
         assert metrics["scrollW"] <= metrics["viewportW"] + 1, metrics
+        assert metrics["containerScrollW"] <= metrics["viewportW"] + 1, metrics
+        assert metrics["closeRight"] <= metrics["viewportW"] + 1, metrics
         assert metrics["bubbleAboveSave"] is True, metrics
         assert metrics["saveHittable"] is True, metrics
 
@@ -1513,7 +1588,27 @@ def test_mmd_preview_does_not_mark_playing_without_active_preview_target(page: P
     assert state_no_opener == {"playing": False, "pressed": "false"}
     assert page.locator("#save-btn").is_enabled()
 
-    # Case 2: opener exists, but setMorphWeight returns false for an unavailable morph name.
+    # Case 2: opener exists with postMessage only (no mmdManager.expression) -> message is unconfirmed, must NOT mark playing.
+    page.evaluate(
+        """() => {
+            window.__postedPreview = [];
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    postMessage(payload) {
+                        window.__postedPreview.push(payload);
+                    },
+                },
+            });
+        }"""
+    )
+    btn.click()
+    state_postmsg_only = btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })")
+    assert state_postmsg_only == {"playing": False, "pressed": "false"}
+    assert page.locator("#save-btn").is_enabled()
+
+    # Case 3: opener exposes mmdManager.expression, but setMorphWeight returns false for an unavailable morph name.
     page.evaluate(
         """() => {
             Object.defineProperty(window, 'opener', {
@@ -1542,14 +1637,56 @@ def test_mmd_preview_does_not_mark_playing_without_active_preview_target(page: P
     state_started = valid_btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })")
     assert state_started == {"playing": True, "pressed": "true"}
 
+    # Case 4: model with only excluded morphs renders .preview-empty, which updates on localechange.
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
+    page.evaluate(
+        """() => {
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    mmdManager: {
+                        expression: {
+                            getMorphNames: () => ['blink', 'まばたき'],
+                            _clearEmotionMorphs() {},
+                            setMorphWeight: () => false,
+                        },
+                    },
+                },
+            });
+        }"""
+    )
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="星光歌姬"]').click()
+    page.wait_for_selector(".preview-empty", timeout=10000)
+    page.evaluate("async () => { await window.changeLanguage('en'); }")
+    page.wait_for_function(
+        "(expected) => document.querySelector('.preview-empty')?.textContent === expected",
+        arg=en_locale["mmdEmotionManager"]["noMorphsFound"],
+        timeout=10000,
+    )
+
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("page_key", ["vrm", "mmd"])
-def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key: str) -> None:
-    """Refreshing locale via window.changeLanguage when the model list is empty must keep localized noModelsFound."""
+@pytest.mark.parametrize("page_key", ["live2d", "vrm", "mmd"])
+def test_emotion_mgrs_empty_model_list_survives_localechange(page: Page, page_key: str) -> None:
+    """Refreshing locale via window.changeLanguage when the model list is empty must keep localized noModelsFound across all three managers."""
     spec = PAGE_SPECS[page_key]
-    i18n_section = "vrmEmotionManager" if page_key == "vrm" else "mmdEmotionManager"
-    empty_api = "/api/model/vrm/models" if page_key == "vrm" else "/api/model/mmd/models"
+    i18n_section = (
+        "emotionManager"
+        if page_key == "live2d"
+        else ("vrmEmotionManager" if page_key == "vrm" else "mmdEmotionManager")
+    )
+    empty_api = (
+        "/api/live2d/models"
+        if page_key == "live2d"
+        else ("/api/model/vrm/models" if page_key == "vrm" else "/api/model/mmd/models")
+    )
+    empty_payload = [] if page_key == "live2d" else {"success": True, "models": []}
     rendered_html = TEMPLATES.get_template(spec["template"]).render(static_asset_version="test")
 
     def route_handler(route) -> None:
@@ -1560,7 +1697,7 @@ def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=rendered_html)
             return
         if path == empty_api:
-            route.fulfill(status=200, content_type="application/json", body=json.dumps({"success": True, "models": []}))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(empty_payload))
             return
         if path.startswith("/static/"):
             file_path = ROOT / path.lstrip("/")
@@ -1593,7 +1730,10 @@ def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key
     forbidden_select = en_locale[i18n_section]["pleaseSelectModel"]
 
     page.wait_for_function(
-        "(expected) => document.querySelector('#model-singleselect .selected-text')?.textContent === expected",
+        """(expected) => (
+            document.querySelector('#model-singleselect .selected-text')?.textContent === expected
+            && document.querySelector('.emotion-empty-hint')?.textContent === expected
+        )""",
         arg=expected_zh_no_models,
         timeout=10000,
     )
@@ -1614,12 +1754,16 @@ def test_vrm_and_mmd_empty_model_list_survives_localechange(page: Page, page_key
             selectOpt: document.querySelector('#model-select option')?.textContent || '',
             singleselect: document.querySelector('#model-singleselect .selected-text')?.textContent || '',
             emptyHint: document.querySelector('.emotion-empty-hint')?.textContent || '',
+            statusDisplay: document.getElementById('status-message')?.style.display || '',
+            statusText: document.getElementById('status-message')?.textContent || '',
         })"""
     )
     assert texts["selectOpt"] == expected_no_models, texts
     assert texts["singleselect"] == expected_no_models, texts
     assert texts["emptyHint"] == expected_no_models, texts
     assert texts["singleselect"] != forbidden_select
+    if texts["statusDisplay"] != "none":
+        assert texts["statusText"] == expected_no_models, texts
 
 
 @pytest.mark.frontend
@@ -1708,5 +1852,352 @@ def test_emotion_mgrs_keyboard_space_on_checkbox_fires_feedback_once(page: Page,
     assert page.evaluate("() => window.__flashCalls") == 1
 
 
+@pytest.mark.frontend
+def test_mmd_default_and_bilingual_morph_labels_are_strictly_unique(page: Page) -> None:
+    """Default and bilingual MMD morph lists must render strictly unique labels across preview buttons, options, tags, and locale switches."""
+    posts = _mount_emotion_page(page, "mmd", theme="light", locale="zh-CN", viewport=(1280, 820), select_first_model=False, settle_ms=80)
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
+    # Remove opener so loadModelMorphs falls back to the built-in default morph list containing Japanese+English pairs.
+    page.evaluate("() => { Object.defineProperty(window, 'opener', { configurable: true, value: null }); }")
 
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="花火 3.0"]').click()
+    page.wait_for_selector('.preview-btn[data-morph="angry"]', timeout=10000)
+
+    def collect_labels() -> dict:
+        return page.evaluate(
+            """() => {
+                const preview = Array.from(document.querySelectorAll('.preview-btn')).map((btn) => ({
+                    raw: btn.dataset.morph,
+                    label: btn.textContent.trim(),
+                }));
+                const options = Array.from(
+                    document.querySelectorAll('.emotion-morph-select[data-emotion="angry"] .multiselect-item')
+                ).map((item) => ({
+                    raw: item.querySelector('input').value,
+                    label: item.querySelector('span').textContent.trim(),
+                }));
+                return { preview, options };
+            }"""
+        )
+
+    zh_data = collect_labels()
+    zh_preview_labels = [x["label"] for x in zh_data["preview"]]
+    zh_option_labels = [x["label"] for x in zh_data["options"]]
+    assert len(zh_preview_labels) == len(set(zh_preview_labels)), zh_data["preview"]
+    assert len(zh_option_labels) == len(set(zh_option_labels)), zh_data["options"]
+
+    by_raw = {x["raw"]: x["label"] for x in zh_data["options"]}
+    assert by_raw["怒り"] != by_raw["angry"]
+    assert "怒り" in by_raw["怒り"] and "angry" in by_raw["angry"]
+    assert by_raw["悲しい"] != by_raw["sad"]
+    assert by_raw["驚き"] != by_raw["surprised"]
+    assert by_raw["恐怖"] != by_raw["fear"]
+    assert by_raw["まばたき"] != by_raw["blink"]
+    # Non-colliding morphs stay concise without redundant raw suffix.
+    assert by_raw["笑い"] == "大笑"
+
+    # Select both Japanese and English angry morphs: tags stay distinct while POST sends exact raw names.
+    page.evaluate(
+        """() => {
+            const ms = document.querySelector('.emotion-morph-select[data-emotion="angry"]');
+            ms.querySelectorAll('input').forEach((cb) => {
+                const want = cb.value === '怒り' || cb.value === 'angry';
+                if (cb.checked !== want) cb.click();
+            });
+        }"""
+    )
+    angry_tags = page.locator('.emotion-morph-select[data-emotion="angry"] .selected-tag').all_inner_texts()
+    assert len(angry_tags) == 2 and len(set(angry_tags)) == 2, angry_tags
+    page.evaluate("() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }")
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+    assert set(posts[-1]["body"]["mapping"]["angry"]) == {"怒り", "angry"}
+
+    # Switching locale to en and ja preserves strict uniqueness and re-localizes labels.
+    for lang in ("en", "ja"):
+        page.evaluate("(lng) => window.changeLanguage(lng)", lang)
+        page.wait_for_function("(lng) => window.i18next.language === lng", arg=lang, timeout=10000)
+        loc_data = collect_labels()
+        p_labels = [x["label"] for x in loc_data["preview"]]
+        o_labels = [x["label"] for x in loc_data["options"]]
+        assert len(p_labels) == len(set(p_labels)), (lang, loc_data["preview"])
+        assert len(o_labels) == len(set(o_labels)), (lang, loc_data["options"])
+
+    # Real opener exposing neutral + katakana neutral also disambiguates cleanly.
+    page.evaluate(
+        """() => {
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    mmdManager: {
+                        expression: {
+                            getMorphNames: () => ['neutral', 'ニュートラル', '怒り', 'angry'],
+                            _clearEmotionMorphs() {},
+                            setMorphWeight: () => true,
+                        },
+                    },
+                },
+            });
+        }"""
+    )
+    page.evaluate("() => window.changeLanguage('zh-CN')")
+    page.wait_for_function("() => window.i18next.language === 'zh-CN'", timeout=10000)
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="星光歌姬"]').click()
+    page.wait_for_selector('.preview-btn[data-morph="ニュートラル"]', timeout=10000)
+    bilingual = collect_labels()["preview"]
+    bilingual_labels = [x["label"] for x in bilingual]
+    assert len(bilingual_labels) == len(set(bilingual_labels)), bilingual
+
+
+@pytest.mark.frontend
+def test_vrm_colliding_expression_labels_are_disambiguated(page: Page) -> None:
+    """VRM expression candidates that map to the same localized label must disambiguate symmetrically with MMD."""
+    posts = _mount_emotion_page(page, "vrm", theme="light", locale="zh-CN", viewport=(1280, 820), select_first_model=False, settle_ms=80)
+    page.evaluate(
+        """() => {
+            window.__vrmPreviewCalls = [];
+            const exprs = ['happy', 'Happy', 'sad'];
+            const src = {
+                request: (info) => ({ state: 'ready', modelUrl: info.url, loadToken: 9, expressions: exprs }),
+                isCurrent: (cap) => Boolean(cap && cap.loadToken === 9),
+                preview: (cap, name) => { window.__vrmPreviewCalls.push(name); return true; },
+            };
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: { closed: false, VRMEmotionSource: src },
+            });
+        }"""
+    )
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="星辉小猫"]').click()
+    page.wait_for_selector('.preview-btn[data-expression="Happy"]', timeout=10000)
+
+    preview = page.evaluate(
+        """() => Array.from(document.querySelectorAll('.preview-btn')).map((b) => ({
+            raw: b.dataset.expression,
+            label: b.textContent.trim(),
+        }))"""
+    )
+    labels = [x["label"] for x in preview]
+    assert len(labels) == len(set(labels)), preview
+    by_raw = {x["raw"]: x["label"] for x in preview}
+    assert by_raw["happy"] != by_raw["Happy"]
+    assert by_raw["sad"] == "悲伤"
+
+    page.locator('.preview-btn[data-expression="Happy"]').click()
+    assert page.evaluate("() => window.__vrmPreviewCalls") == ["Happy"]
+    page.evaluate("() => { const s = document.getElementById('status-message'); s.className = 'status-message'; s.style.display = 'none'; }")
+    page.locator("#save-btn").click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-success')", timeout=5000)
+    assert len(posts) == 1
+
+
+@pytest.mark.frontend
+def test_mmd_reset_waits_for_mapping_load_and_pagehide_resets_active_preview(page: Page) -> None:
+    """MMD reset button must stay disabled until mapping load completes, and pagehide must reset any active preview morph."""
+    _mount_emotion_page(page, "mmd", theme="light", viewport=(760, 520), select_first_model=False, settle_ms=80)
+    page.evaluate(
+        """() => {
+            const weights = { custom_alpha: 0, smile: 0 };
+            Object.defineProperty(window, 'opener', {
+                configurable: true,
+                value: {
+                    closed: false,
+                    mmdManager: {
+                        expression: {
+                            _clearEmotionMorphs() { weights.smile = 0; },
+                            setMorphWeight(name, val) { weights[name] = val; return true; },
+                            getMorphNames() { return ['smile', 'custom_alpha']; },
+                        },
+                    },
+                },
+            });
+            window.__testMorphWeights = weights;
+            const origFetch = window.fetch.bind(window);
+            window.__mappingDeferred = null;
+            window.__mappingMode = 'defer';
+            window.fetch = (url, init) => {
+                if (String(url).includes('/api/model/mmd/emotion_mapping')) {
+                    if (window.__mappingMode === 'fail') {
+                        return Promise.resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                    }
+                    return new Promise((resolve) => {
+                        window.__mappingDeferred = () => resolve({
+                            ok: true,
+                            status: 200,
+                            json: async () => ({ success: true, mapping: { happy: ['custom_alpha'] } }),
+                        });
+                    });
+                }
+                return origFetch(url, init);
+            };
+        }"""
+    )
+
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="花火 3.0"]').click()
+    page.wait_for_selector('.preview-btn[data-morph="custom_alpha"]', timeout=10000)
+
+    # While mapping request is still pending, BOTH save and reset buttons must stay disabled.
+    assert page.locator("#save-btn").is_disabled()
+    assert page.locator("#reset-btn").is_disabled()
+
+    # Resolve mapping load -> both save and reset unlock together.
+    page.evaluate("() => window.__mappingDeferred()")
+    page.wait_for_function("() => !document.getElementById('save-btn').disabled && !document.getElementById('reset-btn').disabled", timeout=5000)
+
+    # Failed mapping load keeps BOTH save and reset disabled.
+    page.evaluate("() => { window.__mappingMode = 'fail'; }")
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="星光歌姬"]').click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-error')", timeout=5000)
+    assert page.locator("#save-btn").is_disabled()
+    assert page.locator("#reset-btn").is_disabled()
+
+    # Start previewing custom_alpha and fire pagehide before the 3s timer expires -> morph resets to 0 immediately.
+    btn = page.locator('.preview-btn[data-morph="custom_alpha"]')
+    btn.click()
+    assert page.evaluate("() => window.__testMorphWeights.custom_alpha") == 1.0
+    assert btn.evaluate("el => el.classList.contains('playing')") is True
+
+    page.evaluate("() => window.dispatchEvent(new Event('pagehide'))")
+    assert page.evaluate("() => window.__testMorphWeights.custom_alpha") == 0
+    assert btn.evaluate("el => ({ playing: el.classList.contains('playing'), pressed: el.getAttribute('aria-pressed') })") == {
+        "playing": False,
+        "pressed": "false",
+    }
+
+
+@pytest.mark.frontend
+def test_live2d_asset_summary_waits_for_mapping_and_selection_survives_localechange(page: Page) -> None:
+    """Live2D asset summary must stay hidden when mapping fails, and selected model/tags/status must survive localechange."""
+    _mount_emotion_page(page, "live2d", theme="light", locale="zh-CN", viewport=(1280, 820), select_first_model=False, settle_ms=80)
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
+
+    # 1. When model_files succeeds but emotion_mapping fails, asset summary must remain hidden.
+    page.evaluate(
+        """() => {
+            window.__origFetch = window.fetch.bind(window);
+            window.fetch = (url, init) => {
+                if (String(url).includes('/api/live2d/emotion_mapping/')) {
+                    return Promise.resolve({
+                        ok: false,
+                        status: 500,
+                        statusText: 'Internal Server Error',
+                        json: async () => ({ success: false }),
+                    });
+                }
+                return window.__origFetch(url, init);
+            };
+        }"""
+    )
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="桃子猫"]').click()
+    page.wait_for_function("() => document.getElementById('status-message').classList.contains('status-error')", timeout=5000)
+    zh_locale = json.loads((ROOT / "static" / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+    assert page.evaluate("() => document.getElementById('live2d-asset-summary').hidden") is True
+    assert page.evaluate("() => getComputedStyle(document.getElementById('emotion-config')).display") == "none"
+    assert page.evaluate("() => document.querySelector('.emotion-empty-hint')?.textContent") == zh_locale["emotionManager"]["loadModelFilesFailed"]
+    assert page.locator("#save-btn").is_disabled()
+    assert page.locator("#reset-btn").is_disabled()
+
+    # 2. Restore fetch, select model normally, then switch language -> selected model, selected tags, empty headers, and status update cleanly.
+    page.evaluate("() => { window.fetch = window.__origFetch; }")
+    page.locator("#model-singleselect .singleselect-header").click()
+    page.locator('.singleselect-item[data-value="晴空少女"]').click()
+    page.wait_for_function("() => getComputedStyle(document.getElementById('emotion-config')).display !== 'none'", timeout=5000)
+    assert page.evaluate("() => document.getElementById('live2d-asset-summary').hidden") is False
+
+    page.evaluate("async () => { await window.changeLanguage('en'); }")
+    page.wait_for_function(
+        "(expected) => document.querySelector('.emotion-motion-select[data-emotion=\"neutral\"] .selected-text')?.textContent === expected",
+        arg=en_locale["emotionManager"]["selectMotion"],
+        timeout=10000,
+    )
+    after = page.evaluate(
+        """() => ({
+            modelLabel: document.querySelector('#model-singleselect .selected-text')?.textContent || '',
+            happyMotionTags: Array.from(
+                document.querySelectorAll('.emotion-motion-select[data-emotion="happy"] .selected-tag')
+            ).map((el) => el.textContent),
+            neutralMotionPlaceholder: document.querySelector('.emotion-motion-select[data-emotion="neutral"] .selected-text')?.textContent || '',
+            idleExprPlaceholder: document.querySelector('.emotion-expression-select[data-emotion="Idle"] .selected-text')?.textContent || '',
+            statusDisplay: document.getElementById('status-message')?.style.display || '',
+            statusText: document.getElementById('status-message')?.textContent || '',
+        })"""
+    )
+    assert after["modelLabel"] == "晴空少女", after
+    assert after["happyMotionTags"] == ["开心挥手", "欢呼跳跃"], after
+    assert after["neutralMotionPlaceholder"] == en_locale["emotionManager"]["selectMotion"], after
+    assert after["idleExprPlaceholder"] == en_locale["emotionManager"]["selectExpression"], after
+    if after["statusDisplay"] != "none":
+        assert after["statusText"] == en_locale["emotionManager"]["configLoadSuccess"], after
+
+
+@pytest.mark.frontend
+def test_vrm_localechange_updates_load_state_panel_and_status_message(page: Page) -> None:
+    """Switching locale on VRM emotion manager must re-translate both #emotion-load-state message and visible #status-message."""
+    en_locale = json.loads((ROOT / "static" / "locales" / "en.json").read_text(encoding="utf-8"))
+
+    # 1. Loading state panel updates its localized message on localechange.
+    _mount_emotion_page(page, "vrm", theme="light", locale="zh-CN", viewport=(1280, 820), vrm_source_state="loading", settle_ms=80)
+    page.wait_for_function(
+        "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+        timeout=10000,
+    )
+    page.evaluate("async () => { await window.changeLanguage('en'); }")
+    page.wait_for_function(
+        "(expected) => document.getElementById('emotion-load-message')?.textContent === expected",
+        arg=en_locale["vrmEmotionManager"]["waitingForModel"],
+        timeout=10000,
+    )
+
+    # 2. Ready state status bar updates its localized message on localechange (isolated browser context).
+    ready_ctx = page.context.browser.new_context(viewport={"width": 1280, "height": 820})
+    try:
+        ready_page = ready_ctx.new_page()
+        _mount_emotion_page(ready_page, "vrm", theme="light", locale="zh-CN", viewport=(1280, 820), vrm_source_state="ready", settle_ms=40)
+        ready_page.wait_for_function(
+            "() => Boolean(window.i18next && window.i18next.isInitialized && typeof window.changeLanguage === 'function')",
+            timeout=10000,
+        )
+        ready_page.evaluate("async () => { await window.changeLanguage('en'); }")
+        ready_page.wait_for_function(
+            "(expected) => document.getElementById('status-message')?.textContent === expected",
+            arg=en_locale["vrmEmotionManager"]["expressionsLoadedFromModel"],
+            timeout=10000,
+        )
+    finally:
+        ready_ctx.close()
+
+
+@pytest.mark.frontend
+def test_emotion_mgrs_forced_colors_preserves_multiselect_plus_glyph(page: Page) -> None:
+    """In forced-colors mode, selected multiselect headers must render a visible '+' glyph without relying on stripped CSS gradients."""
+    page.emulate_media(forced_colors="active")
+    _mount_emotion_page(page, "mmd", theme="light", viewport=(1280, 820), select_first_model=True, settle_ms=80)
+    after_styles = page.evaluate(
+        """() => {
+            const selectedHeader = document.querySelector('.multiselect-header:has(.selected-tag)');
+            const cs = getComputedStyle(selectedHeader, '::after');
+            return {
+                content: cs.content,
+                borderWidth: cs.borderTopWidth,
+                bgImage: cs.backgroundImage,
+            };
+        }"""
+    )
+    assert after_styles["content"] == '"+"', after_styles
+    assert after_styles["borderWidth"] == "1px", after_styles
+    assert after_styles["bgImage"] == "none", after_styles
 

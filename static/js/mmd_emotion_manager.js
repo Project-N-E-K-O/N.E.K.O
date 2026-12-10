@@ -25,10 +25,16 @@
     let currentModelInfo = null;
     let modelListState = 'loading';
     let availableMorphs = [];
+    let currentSavedMorphs = [];
     let currentSelectionId = 0;
     let _statusHideTimer = null;
+    let _statusMessageSource = null;
     let _previewTimer = null;
     let _activePreviewMorph = null;
+
+    function resolveLocalizedMessage(spec) {
+        return typeof spec === 'function' ? spec() : (spec || '');
+    }
 
     function resetActivePreviewMorph() {
         if (_previewTimer) {
@@ -140,7 +146,7 @@
         'blink': 'blink',
     };
 
-    function formatExpressionLabel(rawName) {
+    function translateExpressionLabel(rawName) {
         if (typeof rawName !== 'string' || !rawName) return '';
         const canonicalKey = MMD_EXPRESSION_LABEL_KEYS[rawName] || MMD_EXPRESSION_LABEL_KEYS[rawName.toLowerCase()];
         if (!canonicalKey) return rawName;
@@ -154,38 +160,106 @@
         return rawName;
     }
 
+    function buildExpressionLabelMap(rawNames) {
+        const uniqueNames = [...new Set((rawNames || []).filter(name => typeof name === 'string' && name))];
+        const baseGroups = new Map();
+        uniqueNames.forEach(raw => {
+            const base = translateExpressionLabel(raw);
+            if (!baseGroups.has(base)) baseGroups.set(base, []);
+            baseGroups.get(base).push(raw);
+        });
+        const labelMap = new Map();
+        baseGroups.forEach((group, base) => {
+            if (group.length === 1) {
+                labelMap.set(group[0], base);
+                return;
+            }
+            group.forEach(raw => {
+                labelMap.set(raw, raw === base ? base : `${base} (${raw})`);
+            });
+        });
+        // Safeguard: guarantee strictly unique labels even if a raw name matches a disambiguated string.
+        let hasCollision = true;
+        while (hasCollision) {
+            hasCollision = false;
+            const finalGroups = new Map();
+            labelMap.forEach((label, raw) => {
+                if (!finalGroups.has(label)) finalGroups.set(label, []);
+                finalGroups.get(label).push(raw);
+            });
+            finalGroups.forEach(group => {
+                if (group.length > 1) {
+                    group.forEach(raw => {
+                        if (labelMap.get(raw) !== raw) {
+                            labelMap.set(raw, raw);
+                            hasCollision = true;
+                        }
+                    });
+                }
+            });
+        }
+        return labelMap;
+    }
+
+    function getCurrentMorphLabelMap() {
+        return buildExpressionLabelMap([...availableMorphs, ...currentSavedMorphs]);
+    }
+
+    function formatExpressionLabel(rawName, labelMap = null) {
+        if (typeof rawName !== 'string' || !rawName) return '';
+        if (labelMap && labelMap.has(rawName)) {
+            return labelMap.get(rawName);
+        }
+        return translateExpressionLabel(rawName);
+    }
+
+    function refreshPreviewButtonLabels(labelMap = getCurrentMorphLabelMap()) {
+        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
+            const raw = btn.dataset.morph;
+            if (!raw) return;
+            const label = formatExpressionLabel(raw, labelMap);
+            btn.textContent = label;
+            if (label !== raw) btn.title = raw;
+            else btn.removeAttribute('title');
+        });
+        const emptyPreview = previewButtons.querySelector('.preview-empty');
+        if (emptyPreview) {
+            emptyPreview.textContent = t('mmdEmotionManager.noMorphsFound', '没有可用的表情');
+        }
+    }
+
     function getModelPlaceholderText() {
-        return modelListState === 'empty'
-            ? t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型')
-            : t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
+        if (modelListState === 'empty') {
+            return t('mmdEmotionManager.noModelsFound', '没有找到可用的 MMD 模型');
+        }
+        if (modelListState === 'error') {
+            return t('mmdEmotionManager.loadModelListFailed', '加载模型列表失败');
+        }
+        return t('mmdEmotionManager.pleaseSelectModel', '请选择模型');
     }
 
     function refreshLocalizedLabels() {
         const placeholder = getModelPlaceholderText();
+        if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+            modelSelect.options[0].textContent = placeholder;
+        }
         if (currentModelInfo) {
             modelSingleselectText.textContent = currentModelInfo.name;
         } else if (modelSelect.options.length > 0 && !modelSelect.value) {
-            modelSelect.options[0].textContent = placeholder;
             modelSingleselectText.textContent = placeholder;
         }
         if (emptyHint) {
             emptyHint.textContent = placeholder;
         }
-        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
-            const raw = btn.dataset.morph;
-            if (!raw) return;
-            const label = formatExpressionLabel(raw);
-            btn.textContent = label;
-            if (label !== raw) btn.title = raw;
-            else btn.removeAttribute('title');
-        });
+        const labelMap = getCurrentMorphLabelMap();
+        refreshPreviewButtonLabels(labelMap);
         document.querySelectorAll('.custom-multiselect').forEach(ms => {
             ms.querySelectorAll('.multiselect-item').forEach(item => {
                 const cb = item.querySelector('input[type="checkbox"]');
                 const span = item.querySelector('span');
                 if (!cb || !span) return;
                 const raw = cb.value;
-                const label = formatExpressionLabel(raw);
+                const label = formatExpressionLabel(raw, labelMap);
                 span.textContent = label;
                 cb.setAttribute('aria-label', label);
                 if (label !== raw) item.title = raw;
@@ -193,6 +267,9 @@
             });
             updateMultiselectHeader(ms);
         });
+        if (_statusMessageSource && statusMessage.style.display !== 'none') {
+            statusMessage.textContent = resolveLocalizedMessage(_statusMessageSource);
+        }
     }
 
     // 默认 moodMap（与 mmd-expression.js 保持一致）
@@ -208,13 +285,15 @@
 
     // 显示状态消息
     function showStatus(message, type = 'info') {
-        statusMessage.textContent = message;
+        _statusMessageSource = message;
+        statusMessage.textContent = resolveLocalizedMessage(message);
         statusMessage.className = `status-message status-${type}`;
         statusMessage.style.display = 'block';
 
         clearTimeout(_statusHideTimer);
         _statusHideTimer = setTimeout(() => {
             statusMessage.style.display = 'none';
+            _statusMessageSource = null;
             _statusHideTimer = null;
         }, 3000);
     }
@@ -270,11 +349,17 @@
                 modelSingleselectOptions.innerHTML = '';
                 modelSingleselectText.textContent = emptyText;
                 if (emptyHint) emptyHint.textContent = emptyText;
-                showStatus(emptyText, 'warning');
+                showStatus(() => getModelPlaceholderText(), 'warning');
             }
         } catch (error) {
             console.error('加载模型列表失败:', error);
-            showStatus(t('mmdEmotionManager.loadModelListFailed', '加载模型列表失败') + ': ' + error.message, 'error');
+            modelListState = 'error';
+            const errorText = getModelPlaceholderText();
+            modelSelect.innerHTML = `<option value="">${errorText}</option>`;
+            modelSingleselectOptions.innerHTML = '';
+            modelSingleselectText.textContent = errorText;
+            if (emptyHint) emptyHint.textContent = errorText;
+            showStatus(() => t('mmdEmotionManager.loadModelListFailed', '加载模型列表失败') + ': ' + error.message, 'error');
         }
     }
 
@@ -301,9 +386,11 @@
         loadModelMorphs(modelName, selectionId).then(async (success) => {
             if (success && selectionId === currentSelectionId) {
                 if (previewSection) previewSection.hidden = false;
-                resetBtn.disabled = false;
                 const loaded = await loadEmotionMapping(modelName, selectionId);
-                if (selectionId === currentSelectionId) saveBtn.disabled = !loaded;
+                if (selectionId === currentSelectionId) {
+                    saveBtn.disabled = !loaded;
+                    resetBtn.disabled = !loaded;
+                }
             }
         });
     }
@@ -396,10 +483,11 @@
 
         if (morphsFromParent && morphsFromParent.length > 0) {
             availableMorphs = morphsFromParent;
+            currentSavedMorphs = [];
             populateSelects();
             populatePreviewButtons();
             emotionConfig.style.display = 'block';
-            showStatus(t('mmdEmotionManager.morphsLoadedFromModel', '已从当前模型加载表情列表'), 'success');
+            showStatus(() => t('mmdEmotionManager.morphsLoadedFromModel', '已从当前模型加载表情列表'), 'success');
             return true;
         }
 
@@ -419,10 +507,11 @@
             'あ', 'い', 'う', 'え', 'お',
             'a', 'i', 'u', 'e', 'o'
         ];
+        currentSavedMorphs = [];
         populateSelects();
         populatePreviewButtons();
         emotionConfig.style.display = 'block';
-        showStatus(t('mmdEmotionManager.useDefaultMorphs', '使用默认表情列表（请先在主页面加载模型以获取精确列表）'), 'info');
+        showStatus(() => t('mmdEmotionManager.useDefaultMorphs', '使用默认表情列表（请先在主页面加载模型以获取精确列表）'), 'info');
         return true;
     }
 
@@ -443,9 +532,10 @@
             return;
         }
 
+        const labelMap = getCurrentMorphLabelMap();
         filteredMorphs.forEach(morphName => {
             const btn = document.createElement('button');
-            const label = formatExpressionLabel(morphName);
+            const label = formatExpressionLabel(morphName, labelMap);
             btn.type = 'button';
             btn.className = 'preview-btn nk-btn nk-btn--tonal nk-btn--sm';
             btn.textContent = label;
@@ -464,7 +554,7 @@
                 });
                 resetActivePreviewMorph();
 
-                // 发送 morph 预览到父窗口；仅在实际开始播放（setMorphWeight 返回 true）或向有效 opener 发送预览消息后标记为 playing
+                // 发送 morph 预览到父窗口；仅在实际开始播放（setMorphWeight 返回 true）后才标记为 playing / aria-pressed
                 let previewStarted = false;
                 if (window.opener && !window.opener.closed && window.opener.mmdManager && window.opener.mmdManager.expression) {
                     // 先清除所有情感 morph
@@ -475,11 +565,11 @@
                         previewStarted = true;
                     }
                 } else if (window.opener && !window.opener.closed && typeof window.opener.postMessage === 'function') {
+                    // postMessage 通道无播放确认回执，仅转发请求而不置播放态，避免误报成功
                     window.opener.postMessage({
                         type: 'mmd-preview-morph',
                         morph: morphName
                     }, window.location.origin);
-                    previewStarted = true;
                 }
 
                 if (!previewStarted) {
@@ -576,7 +666,9 @@
     function populateSelects(savedMorphs = []) {
         // 当前模型未在父窗口加载时，候选列表不完整；仍保留已保存名称，不能下次保存时丢失。
         // 每次重建，不向 availableMorphs 累加，避免跨模型/多次加载残留。
-        const candidates = [...new Set([...availableMorphs, ...savedMorphs])];
+        currentSavedMorphs = Array.isArray(savedMorphs) ? [...savedMorphs] : [];
+        const candidates = [...new Set([...availableMorphs, ...currentSavedMorphs])];
+        const labelMap = buildExpressionLabelMap(candidates);
         emotions.forEach(emotion => {
             const morphContainer = document.querySelector(`.emotion-morph-select[data-emotion="${emotion}"] .multiselect-options`);
 
@@ -586,7 +678,7 @@
 
                 candidates.forEach(morph => {
                     const item = document.createElement('div');
-                    const label = formatExpressionLabel(morph);
+                    const label = formatExpressionLabel(morph, labelMap);
                     item.className = 'multiselect-item';
                     item.setAttribute('role', 'option');
                     if (label !== morph) item.title = morph;
@@ -666,6 +758,7 @@
                         : typeof names === 'string' ? [names] : [];
                 });
                 populateSelects(savedMorphs);
+                refreshPreviewButtonLabels(getCurrentMorphLabelMap());
 
                 emotions.forEach(emotion => {
                     const morphMS = document.querySelector(`.emotion-morph-select[data-emotion="${emotion}"]`);
@@ -689,17 +782,19 @@
                     }
                 });
 
-                showStatus(t('mmdEmotionManager.configLoadSuccess', '配置加载成功'), 'success');
+                showStatus(() => t('mmdEmotionManager.configLoadSuccess', '配置加载成功'), 'success');
             } else {
+                currentSavedMorphs = [];
+                refreshPreviewButtonLabels(getCurrentMorphLabelMap());
                 applyDefaultConfig();
-                showStatus(t('mmdEmotionManager.configUseDefault', '使用默认配置'), 'info');
+                showStatus(() => t('mmdEmotionManager.configUseDefault', '使用默认配置'), 'info');
             }
             return true;
         } catch (error) {
             console.error('加载情感映射配置失败:', error);
             if (selectionId == null || selectionId === currentSelectionId) {
                 applyDefaultConfig();
-                showStatus(t('mmdEmotionManager.configLoadFailed', '配置加载失败'), 'error');
+                showStatus(() => t('mmdEmotionManager.configLoadFailed', '配置加载失败'), 'error');
             }
             return false;
         }
@@ -728,7 +823,7 @@
     async function saveEmotionMapping() {
         if (saveBtn.disabled) return;
         if (!currentModelInfo) {
-            showStatus(t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
+            showStatus(() => t('mmdEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
             return;
         }
 
@@ -759,14 +854,15 @@
 
             if (!response.ok) {
                 console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
-                showStatus(t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${response.status}`, 'error');
+                const status = response.status;
+                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
                 return;
             }
 
             const data = await response.json();
 
             if (data.success) {
-                showStatus(t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showStatus(() => t('mmdEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
 
                 // 主页面和模型预览窗口均可能持有模型；同源通知也适用于没有 opener 的 Electron 窗口。
                 // 通知只携带配置名，接收方从后端重读；存储项立即删除，不累积状态。
@@ -795,18 +891,19 @@
                     }
                 }
             } else {
-                showStatus(t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (data.error || t('common.unknownError', '未知错误')), 'error');
+                const detail = data.error;
+                showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
             }
         } catch (error) {
             console.error('保存情感映射配置失败:', error);
-            showStatus(t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+            showStatus(() => t('mmdEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
         }
     }
 
     // 重置配置
     function resetConfig() {
         applyDefaultConfig();
-        showStatus(t('mmdEmotionManager.configReset', '已重置为默认配置'), 'info');
+        showStatus(() => t('mmdEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 
     // 事件监听
@@ -822,6 +919,13 @@
         }
     });
 
+    window.addEventListener('pagehide', () => {
+        resetActivePreviewMorph();
+        document.querySelectorAll('.preview-btn.playing').forEach(b => {
+            b.classList.remove('playing');
+            b.setAttribute('aria-pressed', 'false');
+        });
+    });
     window.addEventListener('localechange', refreshLocalizedLabels);
 
     // 初始化

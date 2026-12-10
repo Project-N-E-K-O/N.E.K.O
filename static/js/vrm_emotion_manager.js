@@ -36,10 +36,22 @@
     let saveDeadline = null;
     let modelListController = null;
     let statusTimer = null;
+    let statusMessageSource = null;
+    let loadMessageSource = null;
     let previewTimer = null;
     let disposed = false;
     let retainedBindings = {};
     const LOAD_TIMEOUT_MS = 120000;
+
+    function resolveLocalizedMessage(spec) {
+        return typeof spec === 'function' ? spec() : (spec || '');
+    }
+
+    function createLocalizedError(formatMessage) {
+        const error = new Error(resolveLocalizedMessage(formatMessage));
+        error.formatMessage = formatMessage;
+        return error;
+    }
 
     function setState(state, message = '') {
         phase = state;
@@ -47,7 +59,8 @@
         loadStatePanel.dataset.state = state;
         loadStatePanel.hidden = ready || state === 'idle';
         loadStatePanel.className = `status-message status-${state === 'failed' ? 'error' : 'info'}`;
-        loadMessage.textContent = message;
+        loadMessageSource = message || null;
+        loadMessage.textContent = resolveLocalizedMessage(loadMessageSource);
         retryBtn.hidden = state !== 'failed';
         retryBtn.disabled = state === 'loading';
         emotionConfig.style.display = ready ? 'block' : 'none';
@@ -76,7 +89,7 @@
         if (disposed || phase !== 'ready' || !capability) return false;
         const source = getSource();
         if (!source || !source.isCurrent(capability)) {
-            setState('failed', t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
+            setState('failed', () => t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
             return false;
         }
         return true;
@@ -189,7 +202,7 @@
         content: 'content',
     };
 
-    function formatExpressionLabel(rawName) {
+    function translateExpressionLabel(rawName) {
         if (typeof rawName !== 'string' || !rawName) return '';
         const canonicalKey = VRM_EXPRESSION_LABEL_KEYS[rawName.toLowerCase()];
         if (!canonicalKey) return rawName;
@@ -203,10 +216,95 @@
         return rawName;
     }
 
-    function updateUnavailableBindingsNotice() {
+    function buildExpressionLabelMap(rawNames) {
+        const uniqueNames = [...new Set((rawNames || []).filter(name => typeof name === 'string' && name))];
+        const baseGroups = new Map();
+        uniqueNames.forEach(raw => {
+            const base = translateExpressionLabel(raw);
+            if (!baseGroups.has(base)) baseGroups.set(base, []);
+            baseGroups.get(base).push(raw);
+        });
+        const labelMap = new Map();
+        baseGroups.forEach((group, base) => {
+            if (group.length === 1) {
+                labelMap.set(group[0], base);
+                return;
+            }
+            group.forEach(raw => {
+                labelMap.set(raw, raw === base ? base : `${base} (${raw})`);
+            });
+        });
+        let hasCollision = true;
+        while (hasCollision) {
+            hasCollision = false;
+            const finalGroups = new Map();
+            labelMap.forEach((label, raw) => {
+                if (!finalGroups.has(label)) finalGroups.set(label, []);
+                finalGroups.get(label).push(raw);
+            });
+            finalGroups.forEach(group => {
+                if (group.length > 1) {
+                    group.forEach(raw => {
+                        if (labelMap.get(raw) !== raw) {
+                            labelMap.set(raw, raw);
+                            hasCollision = true;
+                        }
+                    });
+                }
+            });
+        }
+        return labelMap;
+    }
+
+    function getCurrentExpressionLabelMap() {
+        const retainedNames = Object.values(retainedBindings).flat();
+        return buildExpressionLabelMap([...availableExpressions, ...retainedNames]);
+    }
+
+    function formatExpressionLabel(rawName, labelMap = null) {
+        if (typeof rawName !== 'string' || !rawName) return '';
+        if (labelMap && labelMap.has(rawName)) {
+            return labelMap.get(rawName);
+        }
+        return translateExpressionLabel(rawName);
+    }
+
+    function refreshPreviewButtonLabels(labelMap = getCurrentExpressionLabelMap()) {
+        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
+            const raw = btn.dataset.expression;
+            if (!raw) return;
+            const label = formatExpressionLabel(raw, labelMap);
+            btn.textContent = label;
+            if (label !== raw) btn.title = raw;
+            else btn.removeAttribute('title');
+        });
+        const emptyPreview = previewButtons.querySelector('.preview-empty');
+        if (emptyPreview) {
+            emptyPreview.textContent = t('vrmEmotionManager.noExpressionsFound', '没有可用的表情');
+        }
+    }
+
+    function refreshMultiselectLabels(labelMap = getCurrentExpressionLabelMap()) {
+        document.querySelectorAll('.custom-multiselect').forEach(ms => {
+            ms.querySelectorAll('.multiselect-item').forEach(item => {
+                const cb = item.querySelector('input[type="checkbox"]');
+                const span = item.querySelector('span');
+                if (!cb || !span) return;
+                const raw = cb.value;
+                const label = formatExpressionLabel(raw, labelMap);
+                span.textContent = label;
+                cb.setAttribute('aria-label', label);
+                if (label !== raw) item.title = raw;
+                else item.removeAttribute('title');
+            });
+            updateMultiselectHeader(ms);
+        });
+    }
+
+    function updateUnavailableBindingsNotice(labelMap = getCurrentExpressionLabelMap()) {
         const retained = Object.entries(retainedBindings).map(([emotion, names]) => {
             const emotionLabel = t(`vrmEmotionManager.emotions.${emotion}`, emotion);
-            const exprLabels = names.map(formatExpressionLabel);
+            const exprLabels = names.map(name => formatExpressionLabel(name, labelMap));
             return `${emotionLabel}: ${exprLabels.join(', ')}`;
         });
         unavailableBindings.hidden = !retained.length;
@@ -216,45 +314,38 @@
     }
 
     function getModelPlaceholderText() {
-        return modelListState === 'empty'
-            ? t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型')
-            : t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
+        if (modelListState === 'empty') {
+            return t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型');
+        }
+        if (modelListState === 'error') {
+            return t('vrmEmotionManager.loadModelListFailed', '加载模型列表失败');
+        }
+        return t('vrmEmotionManager.pleaseSelectModel', '请选择模型');
     }
 
     function refreshLocalizedLabels() {
         const placeholder = getModelPlaceholderText();
+        if (modelSelect.options.length > 0 && modelSelect.options[0].value === '') {
+            modelSelect.options[0].textContent = placeholder;
+        }
         if (currentModelInfo) {
             modelSingleselectText.textContent = currentModelInfo.name;
         } else if (modelSelect.options.length > 0 && !modelSelect.value) {
-            modelSelect.options[0].textContent = placeholder;
             modelSingleselectText.textContent = placeholder;
         }
         if (emptyHint) {
             emptyHint.textContent = placeholder;
         }
-        previewButtons.querySelectorAll('.preview-btn').forEach(btn => {
-            const raw = btn.dataset.expression;
-            if (!raw) return;
-            const label = formatExpressionLabel(raw);
-            btn.textContent = label;
-            if (label !== raw) btn.title = raw;
-            else btn.removeAttribute('title');
-        });
-        document.querySelectorAll('.custom-multiselect').forEach(ms => {
-            ms.querySelectorAll('.multiselect-item').forEach(item => {
-                const cb = item.querySelector('input[type="checkbox"]');
-                const span = item.querySelector('span');
-                if (!cb || !span) return;
-                const raw = cb.value;
-                const label = formatExpressionLabel(raw);
-                span.textContent = label;
-                cb.setAttribute('aria-label', label);
-                if (label !== raw) item.title = raw;
-                else item.removeAttribute('title');
-            });
-            updateMultiselectHeader(ms);
-        });
-        updateUnavailableBindingsNotice();
+        const labelMap = getCurrentExpressionLabelMap();
+        refreshPreviewButtonLabels(labelMap);
+        refreshMultiselectLabels(labelMap);
+        updateUnavailableBindingsNotice(labelMap);
+        if (!loadStatePanel.hidden && loadMessageSource) {
+            loadMessage.textContent = resolveLocalizedMessage(loadMessageSource);
+        }
+        if (statusMessageSource && statusMessage.style.display !== 'none') {
+            statusMessage.textContent = resolveLocalizedMessage(statusMessageSource);
+        }
     }
 
     // Default mood map (fallback)
@@ -270,12 +361,14 @@
     // 显示状态消息
     function showStatus(message, type = 'info') {
         clearTimeout(statusTimer);
-        statusMessage.textContent = message;
+        statusMessageSource = message;
+        statusMessage.textContent = resolveLocalizedMessage(message);
         statusMessage.className = `status-message status-${type}`;
         statusMessage.style.display = 'block';
 
         statusTimer = setTimeout(() => {
             statusTimer = null;
+            statusMessageSource = null;
             statusMessage.style.display = 'none';
         }, 3000);
     }
@@ -339,12 +432,18 @@
                 modelSingleselectOptions.innerHTML = '';
                 modelSingleselectText.textContent = emptyText;
                 if (emptyHint) emptyHint.textContent = emptyText;
-                showStatus(t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型，请先上传模型'), 'warning');
+                showStatus(() => t('vrmEmotionManager.noModelsFound', '没有找到可用的VRM模型，请先上传模型'), 'warning');
             }
         } catch (error) {
             if (disposed || controller.signal.aborted) return;
             console.error('加载模型列表失败:', error);
-            showStatus(t('vrmEmotionManager.loadModelListFailed', '加载模型列表失败') + ': ' + error.message, 'error');
+            modelListState = 'error';
+            const errorText = getModelPlaceholderText();
+            modelSelect.innerHTML = `<option value="">${errorText}</option>`;
+            modelSingleselectOptions.innerHTML = '';
+            modelSingleselectText.textContent = errorText;
+            if (emptyHint) emptyHint.textContent = errorText;
+            showStatus(() => t('vrmEmotionManager.loadModelListFailed', '加载模型列表失败') + ': ' + error.message, 'error');
         } finally {
             if (modelListController === controller) modelListController = null;
         }
@@ -414,18 +513,19 @@
         previewButtons.replaceChildren();
         clearTimeout(statusTimer);
         statusTimer = null;
+        statusMessageSource = null;
         statusMessage.style.display = 'none';
-        setState('loading', t('vrmEmotionManager.waitingForModel', '正在加载所选模型，请稍候…'));
+        setState('loading', () => t('vrmEmotionManager.waitingForModel', '正在加载所选模型，请稍候…'));
         const controller = new AbortController();
         const signal = controller.signal;
-        const job = { controller, deadline: setTimeout(() => controller.abort(new Error(
+        const job = { controller, deadline: setTimeout(() => controller.abort(createLocalizedError(() =>
             t('vrmEmotionManager.loadTimeout', '加载超时，请重试；原配置未修改'))), LOAD_TIMEOUT_MS) };
         operation = job;
         try {
             let result;
             while (!signal.aborted) {
                 const source = getSource();
-                if (!source) throw new Error(t('vrmEmotionManager.sourceUnavailable', '请从模型管理窗口打开此页面，并保持该窗口开启'));
+                if (!source) throw createLocalizedError(() => t('vrmEmotionManager.sourceUnavailable', '请从模型管理窗口打开此页面，并保持该窗口开启'));
                 result = source.request(modelInfo, force);
                 force = false;
                 if (result.state !== 'loading') break;
@@ -433,16 +533,20 @@
             }
             if (signal.aborted) throw signal.reason;
             if (selectionId !== currentSelectionId || disposed) return false;
-            if (result.state === 'failed') throw new Error(result.error || t(
-                `vrmEmotionManager.${result.errorCode || 'modelLoadFailed'}`, result.errorCode === 'recoveryBlocked'
-                    ? '两次模型加载仍未结束，请等待完成或重新打开模型管理窗口后重试' : '所选模型未成功加载，请重试'));
+            if (result.state === 'failed') {
+                if (result.error) throw new Error(result.error);
+                const errorCode = result.errorCode || 'modelLoadFailed';
+                const fallbackMsg = result.errorCode === 'recoveryBlocked'
+                    ? '两次模型加载仍未结束，请等待完成或重新打开模型管理窗口后重试' : '所选模型未成功加载，请重试';
+                throw createLocalizedError(() => t(`vrmEmotionManager.${errorCode}`, fallbackMsg));
+            }
             if (result.state !== 'ready' || !Array.isArray(result.expressions)
                 || new URL(result.modelUrl, window.location.href).href !== new URL(modelInfo.url, window.location.href).href) {
-                throw new Error(t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
+                throw createLocalizedError(() => t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
             }
             const realExpressions = [...new Set(result.expressions.filter(name => typeof name === 'string' && name))];
             if (!realExpressions.length) {
-                setState('empty', t('vrmEmotionManager.noConfigurableExpressions', '模型已加载，但没有可配置的表情'));
+                setState('empty', () => t('vrmEmotionManager.noConfigurableExpressions', '模型已加载，但没有可配置的表情'));
                 return false;
             }
             capability = result;
@@ -452,14 +556,19 @@
             populatePreviewButtons();
             await loadEmotionMapping(modelName, selectionId, signal);
             if (signal.aborted || selectionId !== currentSelectionId || disposed) return false;
-            if (!getSource()?.isCurrent(capability)) throw new Error(t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
+            if (!getSource()?.isCurrent(capability)) throw createLocalizedError(() => t('vrmEmotionManager.sourceChanged', '预览模型已改变或不可用，请重试加载所选模型'));
             setState('ready');
-            showStatus(t('vrmEmotionManager.expressionsLoadedFromModel', '已从当前模型加载表情列表'), 'success');
+            showStatus(() => t('vrmEmotionManager.expressionsLoadedFromModel', '已从当前模型加载表情列表'), 'success');
             return true;
         } catch (error) {
             if (selectionId !== currentSelectionId || disposed || operation !== job) return false;
             capability = null;
-            setState('failed', error?.message || t('vrmEmotionManager.modelLoadFailed', '所选模型未成功加载，请重试'));
+            setState(
+                'failed',
+                typeof error?.formatMessage === 'function'
+                    ? error.formatMessage
+                    : (error?.message || (() => t('vrmEmotionManager.modelLoadFailed', '所选模型未成功加载，请重试')))
+            );
             return false;
         } finally {
             clearTimeout(job.deadline);
@@ -483,9 +592,10 @@
             return;
         }
 
+        const labelMap = getCurrentExpressionLabelMap();
         filteredExpressions.forEach(exprName => {
             const btn = document.createElement('button');
-            const label = formatExpressionLabel(exprName);
+            const label = formatExpressionLabel(exprName, labelMap);
             btn.type = 'button';
             btn.className = 'preview-btn nk-btn nk-btn--tonal nk-btn--sm';
             btn.textContent = label;
@@ -589,6 +699,7 @@
 
     // 填充下拉菜单
     function populateSelects() {
+        const labelMap = getCurrentExpressionLabelMap();
         emotions.forEach(emotion => {
             const expressionContainer = document.querySelector(`.emotion-expression-select[data-emotion="${emotion}"] .multiselect-options`);
 
@@ -598,7 +709,7 @@
 
                 availableExpressions.forEach(expression => {
                     const item = document.createElement('div');
-                    const label = formatExpressionLabel(expression);
+                    const label = formatExpressionLabel(expression, labelMap);
                     item.className = 'multiselect-item';
                     item.setAttribute('role', 'option');
                     if (label !== expression) item.title = expression;
@@ -662,10 +773,13 @@
     // 加载情感映射配置
     async function loadEmotionMapping(modelName, selectionId = currentSelectionId, signal = operation?.controller.signal) {
         const response = await fetch(`/api/model/vrm/emotion_mapping/${encodeURIComponent(modelName)}`, { signal });
-        if (!response.ok) throw new Error(t('vrmEmotionManager.configLoadFailed', '配置加载失败') + `: HTTP ${response.status}`);
+        if (!response.ok) {
+            const status = response.status;
+            throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败') + `: HTTP ${status}`);
+        }
         const data = await response.json();
         if (disposed || signal?.aborted || selectionId !== currentSelectionId) return;
-        if (!data.success) throw new Error(t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
+        if (!data.success) throw createLocalizedError(() => t('vrmEmotionManager.configLoadFailed', '配置加载失败'));
         retainedBindings = {};
         if (!data.config) {
             applyDefaultConfig();
@@ -684,7 +798,12 @@
             if (missing.length) retainedBindings[emotion] = missing;
             updateMultiselectHeader(expressionMS);
         });
-        updateUnavailableBindingsNotice();
+        const labelMap = getCurrentExpressionLabelMap();
+        if (Object.keys(retainedBindings).length > 0) {
+            refreshPreviewButtonLabels(labelMap);
+            refreshMultiselectLabels(labelMap);
+        }
+        updateUnavailableBindingsNotice(labelMap);
     }
 
     // 应用默认配置
@@ -709,7 +828,7 @@
     // 保存情感映射配置
     async function saveEmotionMapping() {
         if (!currentModelInfo) {
-            showStatus(t('vrmEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
+            showStatus(() => t('vrmEmotionManager.pleaseSelectModelFirst', '请先选择模型'), 'error');
             return;
         }
 
@@ -722,7 +841,7 @@
         const deadline = setTimeout(() => {
             controller.abort();
             if (!disposed && selectionId === currentSelectionId && saveController === controller) {
-                showStatus(t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试'), 'error');
+                showStatus(() => t('vrmEmotionManager.saveTimeout', '保存超时，结果未确认；请检查配置后再重试'), 'error');
             }
         }, LOAD_TIMEOUT_MS);
         saveDeadline = deadline;
@@ -756,7 +875,8 @@
             if (!response.ok) {
                 console.error(`保存情感映射配置失败: HTTP ${response.status}`, await response.text().catch(() => ''));
                 if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
-                showStatus(t('vrmEmotionManager.saveFailed', '保存失败') + `: HTTP ${response.status}`, 'error');
+                const status = response.status;
+                showStatus(() => t('vrmEmotionManager.saveFailed', '保存失败') + `: HTTP ${status}`, 'error');
                 return;
             }
 
@@ -764,14 +884,15 @@
             if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
 
             if (data.success) {
-                showStatus(t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
+                showStatus(() => t('vrmEmotionManager.configSaveSuccess', '配置保存成功！'), 'success');
             } else {
-                showStatus(t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + (data.error || t('common.unknownError', '未知错误')), 'error');
+                const detail = data.error;
+                showStatus(() => t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + (detail || t('common.unknownError', '未知错误')), 'error');
             }
         } catch (error) {
             if (disposed || controller.signal.aborted || selectionId !== currentSelectionId) return;
             console.error('保存情感映射配置失败:', error);
-            showStatus(t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
+            showStatus(() => t('vrmEmotionManager.saveFailed', '保存失败') + ': ' + error.message, 'error');
         } finally {
             clearTimeout(deadline);
             if (saveController === controller) {
@@ -785,11 +906,17 @@
     // 重置配置
     function resetConfig() {
         if (!canOperate()) return;
+        const hadRetained = Object.keys(retainedBindings).length > 0;
         retainedBindings = {};
         unavailableBindings.hidden = true;
         unavailableBindings.textContent = '';
+        if (hadRetained) {
+            const labelMap = getCurrentExpressionLabelMap();
+            refreshPreviewButtonLabels(labelMap);
+            refreshMultiselectLabels(labelMap);
+        }
         applyDefaultConfig();
-        showStatus(t('vrmEmotionManager.configReset', '已重置为默认配置'), 'info');
+        showStatus(() => t('vrmEmotionManager.configReset', '已重置为默认配置'), 'info');
     }
 
     // 事件监听
@@ -810,6 +937,8 @@
         modelListController = null;
         clearTimeout(statusTimer);
         statusTimer = null;
+        statusMessageSource = null;
+        loadMessageSource = null;
         capability = null;
         retainedBindings = {};
         availableExpressions = [];
