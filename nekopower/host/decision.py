@@ -1352,9 +1352,22 @@ class LexicalDecisionModel:
                         elsewhere |= _offered(other.question() or {})
                 # Use the dispatched answer text when present so an unrelated
                 # clause in the full user turn cannot mention another option
-                # and falsely disambiguate shared-option questions.
+                # and falsely disambiguate shared-option questions. Still allow
+                # an exact whole-utterance match against ``user_text`` when the
+                # main model paraphrased a bare unique option (e.g. "CSV" ->
+                # "Use comma-separated values").
+                import unicodedata
+
                 spoken = (request.dispatch_text if request.dispatch_text.strip() else request.user_text).casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}
+                raw_user = unicodedata.normalize("NFC", request.user_text.strip()).casefold()
+                if raw_user:
+                    if raw_user in offered:
+                        mentioned.add(raw_user)
+                    else:
+                        trimmed_user = raw_user.strip(" \t\r\n.,!?;:。，！？；：'\"“”‘’")
+                        if trimmed_user and trimmed_user in offered:
+                            mentioned.add(trimmed_user)
                 # (Requests for approval all offer the same answers: which of
                 # them, the rule for several of those below asks.)
                 shared = (

@@ -2463,6 +2463,14 @@ async def test_shared_option_disambiguation_uses_dispatch_text_over_unrelated_us
     )
     assert (triage_clear.kind, triage_clear.targets) == ("answer", ["c1"])
 
+    # Bare unique option in user_text still disambiguates even when dispatch_text paraphrases it.
+    for bare_user in ("CSV", "CSV."):
+        llm_paraphrased = _reading({"does": "answer", "items": [1], "named": True})
+        triage_paraphrased, _, _ = await LexicalDecisionModel(llm_paraphrased).read_under_way(
+            request("Use comma-separated values", user_text=bare_user, active=[q1, q2])
+        )
+        assert (triage_paraphrased.kind, triage_paraphrased.targets) == ("answer", ["c1"])
+
     # Empty dispatch_text falls back to user_text.
     llm_fallback = _reading({"does": "answer", "items": [1], "named": True})
     triage_fallback, _, _ = await LexicalDecisionModel(llm_fallback).read_under_way(
