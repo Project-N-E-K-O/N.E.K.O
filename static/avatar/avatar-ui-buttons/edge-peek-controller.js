@@ -10,6 +10,10 @@
         if (diagnostics.length > 80) diagnostics.shift();
     }
     const FADE_CLASS = 'is-cat1-edge-peek-locked-hover-fade';
+    const PASSTHROUGH_CLASS = 'is-cat1-edge-peek-passthrough';
+    function isStateLocked(state) {
+        return !!state && state.phase === 'peeking' && state.locked === true;
+    }
     function key(button) { return button || null; }
     function begin(info) {
         if (!info || !info.button) return null;
@@ -30,17 +34,36 @@
         state.container.classList.toggle('is-cat1-edge-peek-active', state.phase !== 'idle');
         state.container.classList.toggle('is-cat1-edge-peek-locked', state.locked === true);
         state.container.toggleAttribute('data-edge-peek-locked', state.locked === true);
-        if (state.locked === true && state.phase === 'peeking') {
+        const locked = isStateLocked(state);
+        if (locked) {
             if (state._previousContainerCursor === undefined) state._previousContainerCursor = state.container.style.cursor;
             state.container.style.cursor = 'default';
         } else if (state._previousContainerCursor !== undefined) {
             state.container.style.cursor = state._previousContainerCursor;
             state._previousContainerCursor = undefined;
         }
+        const passthrough = locked && state.container.getAttribute('data-neko-goodbye-idle-appearance') !== 'ball';
+        if (state.container.classList.contains(PASSTHROUGH_CLASS) !== passthrough) {
+            state.container.classList.toggle(PASSTHROUGH_CLASS, passthrough);
+            global.dispatchEvent(new global.CustomEvent('neko:edge-peek-passthrough-changed', {
+                detail: { active: passthrough }
+            }));
+        }
     }
     function setPhase(button, phase) { const s=states.get(key(button)); if (!s) return false; s.phase=phase; if (phase !== 'peeking') clearFade(s); sync(s); return true; }
     function applyLock(button, value) { const s=states.get(key(button)); if (!s) return false; s.locked=!!value; if (!s.locked) clearFade(s); sync(s); return true; }
-    function clearFade(s) { if (s.fadeTimer) { clearTimeout(s.fadeTimer); s.fadeTimer=0; } s.fadeActive=false; if (s.container) { const art=s.container.querySelector('.neko-idle-return-art'); if (art) art.classList.remove(FADE_CLASS); } }
+    function setFade(state, active) {
+        if (state.fadeActive === active) return;
+        state.fadeActive = active;
+        state.container.classList.toggle(FADE_CLASS, active);
+    }
+    function clearFade(state) {
+        if (state.fadeTimer) {
+            clearTimeout(state.fadeTimer);
+            state.fadeTimer = 0;
+        }
+        setFade(state, false);
+    }
     function clear(button) {
         const s = states.get(key(button));
         if (!s) return false;
@@ -73,7 +96,7 @@
         return null;
     }
     function isActive(button) { pruneDetached(); if (button) return !!find(button) && find(button).phase !== 'idle'; return active.size > 0; }
-    function isLocked(button) { const s=find(button); return !!s && s.phase === 'peeking' && s.locked === true; }
+    function isLocked(button) { return isStateLocked(find(button)); }
     function isAnyLocked() {
         pruneDetached();
         for (const button of active) {
@@ -114,7 +137,7 @@
     function getActiveMode(button) { const s=find(button); return s && s.phase !== 'idle' ? s.mode : null; }
     function getActiveEdge(button) { const s=find(button); return s && s.phase !== 'idle' ? s.edge : null; }
     function nearArt(state, event) {
-        if (!state || state.phase !== 'peeking' || !state.locked || !state.container) return false;
+        if (!event || !state || state.phase !== 'peeking' || !state.locked || !state.container) return false;
         const art = state.container.querySelector('.neko-idle-return-art');
         if (!art || !art.getBoundingClientRect) return false;
         const r = art.getBoundingClientRect(); const x = event.clientX; const y = event.clientY; const m = 24;
@@ -122,7 +145,12 @@
     }
     function scheduleFade(state) {
         if (global.lockedHoverFadeEnabled === false || state.fadeActive || state.fadeTimer || !state.container) return;
-        state.fadeTimer = setTimeout(function () { state.fadeTimer = 0; if (global.lockedHoverFadeEnabled === false || state.phase !== 'peeking' || !state.locked) return; const art=state.container && state.container.querySelector('.neko-idle-return-art'); if (art) { art.classList.add(FADE_CLASS); state.fadeActive=true; } }, 1000);
+        state.fadeTimer = setTimeout(function () {
+            state.fadeTimer = 0;
+            if (state.button.isConnected === false || state.container.isConnected === false ||
+                global.lockedHoverFadeEnabled === false || state.phase !== 'peeking' || !state.locked) return;
+            setFade(state, true);
+        }, 1000);
     }
     function onMouseMove(event) {
         pruneDetached();
@@ -142,29 +170,37 @@
         pruneDetached();
         active.forEach(button => clearFade(states.get(button)));
     }
-    // Last-resort capture guard: every renderer drag implementation ultimately
-    // starts from a pointer press on the return-ball surface. Keeping this at
-    // the controller level closes entry points that do not share one handler.
-    function onPointerDown(event) {
-        const target = event && event.target;
-        const button = target && target.closest ? target.closest('.neko-idle-return-btn') : null;
-        if (button && isLocked(button)) {
-            // Preserve the browser's synthesized click for a stationary touch.
-            // Stopping propagation is sufficient to keep drag handlers idle.
-            if (event.type !== 'touchstart' && event.pointerType !== 'touch') event.preventDefault();
-            event.stopImmediatePropagation();
+    function onPointerBoundary(event) {
+        pruneDetached();
+        for (const button of active) {
+            const state = states.get(button);
+            const desktop = global.__NEKO_DESKTOP_RUNTIME__;
+            // Relinquishing native input can itself trigger mouseleave or blur.
+            // Use the desktop cursor samples to detect actual movement afterward.
+            if (desktop && state.fadeActive && (desktop.canReadGlobalCursorScreenPoint ||
+                event.type === 'blur' || nearArt(state, event))) continue;
+            clearFade(state);
         }
     }
-    global.addEventListener('mousemove', onMouseMove);
-    global.addEventListener('blur', resetHoverFade);
-    global.addEventListener('mouseleave', resetHoverFade);
+    // Recheck the lock if a press started before locking or a click bypasses hit testing.
+    function blockLockedPointerInput(event) {
+        const container = event.target?.closest?.(`.${PASSTHROUGH_CLASS}`);
+        if (!container) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }
+    global.addEventListener('mousemove', onMouseMove, { capture: true, passive: true });
+    global.addEventListener('neko:edge-peek-cursor-move', (event) => onMouseMove(event.detail));
+    global.addEventListener('blur', onPointerBoundary);
+    global.addEventListener('mouseleave', onPointerBoundary);
     global.addEventListener('neko-locked-hover-fade-changed', onLockedHoverFadeChanged);
     if (global.document) {
-        global.document.addEventListener('mouseleave', resetHoverFade);
+        global.document.addEventListener('mouseleave', onPointerBoundary);
         global.document.addEventListener('visibilitychange', resetHoverFade);
-        global.document.addEventListener('pointerdown', onPointerDown, true);
-        global.document.addEventListener('mousedown', onPointerDown, true);
-        global.document.addEventListener('touchstart', onPointerDown, { capture: true, passive: false });
+        global.document.addEventListener('pointerdown', blockLockedPointerInput, true);
+        global.document.addEventListener('mousedown', blockLockedPointerInput, true);
+        global.document.addEventListener('touchstart', blockLockedPointerInput, { capture: true, passive: false });
+        global.document.addEventListener('click', blockLockedPointerInput, true);
     }
     global.NekoEdgePeekController = Object.freeze({ begin, setPhase, applyLock, isActive, isLocked, isAnyLocked, isModelInputLocked, shouldBlockReturnBallDrag, getActiveMode, getActiveEdge, getDiagnostics, record: trace, cancel, clear });
     global.addEventListener('neko-edge-peek-lock-changed', onLockChanged);

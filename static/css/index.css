@@ -4742,10 +4742,12 @@ body.chat-export-modal-open {
     }
 }
 
-/* Edge Peek lock fades only the visual art layer. */
+/* A locked edge peek gives up input immediately. Hover changes only the art opacity. */
 .is-cat1-edge-peek-locked .neko-idle-return-btn > .neko-idle-return-art,
 .neko-idle-return-btn.is-cat1-edge-peek-locked > .neko-idle-return-art { transition: opacity 160ms ease; }
-.neko-idle-return-btn > .neko-idle-return-art.is-cat1-edge-peek-locked-hover-fade { opacity: 0.12; }
+.is-cat1-edge-peek-locked-hover-fade .neko-idle-return-btn > .neko-idle-return-art { opacity: 0.12; }
+.is-cat1-edge-peek-passthrough,
+.is-cat1-edge-peek-passthrough * { pointer-events: none !important; }
 
 /* ---------- 串门（docs/design/visit-infrastructure.md §3.6.6 / OD-19） ---------- */
 

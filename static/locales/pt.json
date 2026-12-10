@@ -4537,7 +4537,8 @@
             "stealthEnabledNotice": "O modo oculto está ativo.",
             "stealthDisabledNotice": "O modo oculto está desativado. Yui continuará espiando pela borda.",
             "toggleFailed": "Não foi possível alternar Espiar pela borda. Tente novamente mais tarde.",
-            "firstPeekNotice": "Ela se escondeu na borda da tela. Arraste-a de volta para restaurá-la. Se não quiser isso, desative “Ativar espiar pela borda” em Configurações, no menu da bandeja."
+            "firstPeekNotice": "Ela se escondeu na borda da tela. Arraste-a de volta para restaurá-la. Se não quiser isso, desative “Ativar espiar pela borda” em Configurações, no menu da bandeja.",
+            "firstLockedCatPeekNotice": "A gata está bloqueada na borda e os cliques passam através dela. Para movê-la, desative “Bloquear e esmaecer ao passar o cursor” em Configurações."
         },
         "toggles": {
             "allowInterrupt": "Permitir interrupção",

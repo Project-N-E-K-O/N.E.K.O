@@ -243,6 +243,7 @@ def test_widget_mode_has_no_web_settings_control_or_dom_sync() -> None:
 LEGACY_FIRST_PEEK_KEY = "neko_widget_mode_first_peek_notice_seen"
 FIRST_PEEK_SESSION_KEY = "neko_widget_mode_first_peek_notice_shown"
 FIRST_PEEK_MESSAGE = "i18n:settings.widgetMode.firstPeekNotice"
+LOCKED_CAT_PEEK_MESSAGE = "i18n:settings.widgetMode.firstLockedCatPeekNotice"
 
 
 def _run_first_peek_notice_harness(
@@ -258,6 +259,7 @@ def _run_first_peek_notice_harness(
     reloaded_peeks: int = 1,
     reload_while_waiting_for_receipt: bool = False,
     bridge_throws: int = 0,
+    include_locked_cat: bool = False,
 ) -> dict:
     # toast_kind="dom": the page's own toast (bootstrap-goodbye-and-toasts.js),
     # marked and rendering into #status-toast-text.
@@ -284,6 +286,7 @@ def _run_first_peek_notice_harness(
         const reloadedPeeks = {json.dumps(reloaded_peeks)};
         const reloadWhileWaitingForReceipt = {json.dumps(reload_while_waiting_for_receipt)};
         let bridgeThrows = {json.dumps(bridge_throws)};
+        const includeLockedCat = {json.dumps(include_locked_cat)};
         let unhandledRejections = 0;
         process.on('unhandledRejection', () => {{ unhandledRejections += 1; }});
 
@@ -433,7 +436,11 @@ def _run_first_peek_notice_harness(
             dispatchPeek(detail);
             await settle();
           }};
-          return {{ notices, peek, dispatchPeek }};
+          const lockedCatPeek = async (active) => {{
+            win.dispatchEvent(new CustomEventLike('neko:edge-peek-passthrough-changed', {{ detail: {{ active }} }}));
+            await settle();
+          }};
+          return {{ notices, peek, dispatchPeek, lockedCatPeek }};
         }}
 
         const anchor = (visible = true) => ({{
@@ -474,17 +481,29 @@ def _run_first_peek_notice_harness(
         // Reloading the same pet window in the same launch keeps sessionStorage.
         const reloaded = load(localStorage, makeStorage(launch1Session));
         for (let i = 0; i < reloadedPeeks; i++) await reloaded.peek(anchor(false));
+        let afterCatReloadNotices = [];
+        if (includeLockedCat) {{
+          await reloaded.lockedCatPeek(false);
+          if (reloaded.notices.length !== 0) throw new Error('unlock displayed the cat notice');
+          await reloaded.lockedCatPeek(true);
+          await reloaded.lockedCatPeek(true);
+          const restored = load(localStorage, makeStorage(launch1Session));
+          await restored.lockedCatPeek(true);
+          afterCatReloadNotices = restored.notices;
+        }}
 
         // An app restart creates a new pet window with empty sessionStorage.
         const restarted = load(localStorage, makeStorage(new Map()));
         await restarted.peek(anchor());
         await restarted.peek(anchor());
+        if (includeLockedCat) await restarted.lockedCatPeek(true);
 
         console.log(JSON.stringify({{
           beforeAnchor,
           firstNotices: first.notices,
           reloadedNotices: reloaded.notices,
           restartedNotices: restarted.notices,
+          afterCatReloadNotices,
           sessionShown: launch1Session.get({json.dumps(FIRST_PEEK_SESSION_KEY)}) || null,
           sessionAttempts: launch1Session.get('neko_widget_mode_first_peek_notice_attempts') || null,
           legacyAfterLoad,
@@ -525,6 +544,16 @@ def test_first_edge_peek_notice_shows_once_per_launch() -> None:
     assert outcome["localKeys"] == []
 
 
+def test_locked_cat_peek_has_its_own_once_per_launch_notice() -> None:
+    cat_notice = {"message": LOCKED_CAT_PEEK_MESSAGE, "durationMs": 10000}
+    for toast_kind in ("dom", "bridge"):
+        outcome = _run_first_peek_notice_harness(include_locked_cat=True, toast_kind=toast_kind)
+        assert outcome["firstNotices"] == ONE_NOTICE
+        assert outcome["reloadedNotices"] == [cat_notice]
+        assert outcome["afterCatReloadNotices"] == []
+        assert outcome["restartedNotices"] == [*ONE_NOTICE, cat_notice]
+
+
 def test_legacy_seen_flag_no_longer_suppresses_first_edge_peek_notice() -> None:
     outcome = _run_first_peek_notice_harness(legacy_local_value="1")
 
@@ -542,8 +571,12 @@ def test_first_edge_peek_notice_is_localized_without_honorifics() -> None:
         )
         notice = payload["settings"]["widgetMode"]["firstPeekNotice"]
         assert notice.strip(), locale
+        cat_notice = payload["settings"]["widgetMode"]["firstLockedCatPeekNotice"]
+        lock_label = payload["avatarMenu"]["settings"]["avatar"]["edgePeekLock"]
+        assert lock_label in cat_notice, locale
         for honorific in ("主人", "Master", "ご主人", "주인", "Хозяин"):
             assert honorific not in notice, locale
+            assert honorific not in cat_notice, locale
 
 
 def test_first_edge_peek_notice_shows_once_per_page_without_storage() -> None:

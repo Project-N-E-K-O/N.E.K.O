@@ -3,6 +3,6 @@
     transition: opacity 160ms ease;
 }
 
-.neko-idle-return-btn > .neko-idle-return-art.is-cat1-edge-peek-locked-hover-fade {
+.is-cat1-edge-peek-locked-hover-fade .neko-idle-return-btn > .neko-idle-return-art {
     opacity: 0.12;
 }

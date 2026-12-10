@@ -7,14 +7,6 @@
     const API_STATE = '/api/widget-mode/state';
     const API_ENABLED = '/api/widget-mode/enabled';
     const API_STEALTH_ENABLED = '/api/widget-mode/stealth-enabled';
-    // Shown on the first edge peek of each pet window, so a model that just
-    // slid into the screen edge is not mistaken for a missing one, even by a
-    // user who missed the notice last time. Kept in sessionStorage, which is
-    // scoped to the pet window: it survives a reload of that window but starts
-    // empty in a new one. The desktop shell has a single pet window and only
-    // creates a new one on an app restart or when it rebuilds its windows, so
-    // in practice this is once per app launch.
-    const FIRST_PEEK_NOTICE_SESSION_KEY = 'neko_widget_mode_first_peek_notice_shown';
     // Earlier builds remembered the notice forever in localStorage; that flag
     // must no longer suppress it.
     const LEGACY_FIRST_PEEK_NOTICE_STORAGE_KEY = 'neko_widget_mode_first_peek_notice_seen';
@@ -31,9 +23,6 @@
     // launch, so a toast window that never confirms (or keeps dropping the
     // notice) cannot bring back a notice on every peek.
     const FIRST_PEEK_NOTICE_MAX_ATTEMPTS = 2;
-    // Kept next to the shown flag so a reload of the same pet window cannot
-    // reset the attempt budget; a new pet window (app restart) starts at zero.
-    const FIRST_PEEK_NOTICE_ATTEMPTS_SESSION_KEY = 'neko_widget_mode_first_peek_notice_attempts';
 
     const clientState = {
         enabled: false,
@@ -181,41 +170,39 @@
         }
     }
 
-    let firstPeekNoticeShown = false;
+    // sessionStorage keeps each notice once per Pet window across page reloads.
+    const modelPeekNotice = createFirstPeekNotice('first_peek');
+    const lockedCatPeekNotice = createFirstPeekNotice('first_locked_cat_peek');
 
     try { window.localStorage.removeItem(LEGACY_FIRST_PEEK_NOTICE_STORAGE_KEY); } catch (_) {}
 
-    function hasShownFirstPeekNoticeThisLaunch() {
+    function createFirstPeekNotice(kind) {
+        const storagePrefix = `neko_widget_mode_${kind}_notice`;
+        const notice = {
+            shownKey: `${storagePrefix}_shown`,
+            attemptsKey: `${storagePrefix}_attempts`,
+            shown: false,
+            pending: false,
+            attempts: 0
+        };
         try {
-            return window.sessionStorage.getItem(FIRST_PEEK_NOTICE_SESSION_KEY) === '1';
-        } catch (_) {
-            return false;
-        }
+            notice.shown = window.sessionStorage.getItem(notice.shownKey) === '1';
+            const count = parseInt(window.sessionStorage.getItem(notice.attemptsKey), 10);
+            if (Number.isFinite(count) && count > 0) notice.attempts = count;
+        } catch (_) {}
+        return notice;
     }
 
-    let firstPeekNoticePending = false;
-    // Falls back to this page's own count when sessionStorage is unavailable.
-    let firstPeekNoticeAttempts = readFirstPeekNoticeAttempts();
-
-    function readFirstPeekNoticeAttempts() {
+    function recordFirstPeekNoticeAttempt(notice) {
+        notice.attempts += 1;
         try {
-            const count = parseInt(window.sessionStorage.getItem(FIRST_PEEK_NOTICE_ATTEMPTS_SESSION_KEY), 10);
-            return Number.isFinite(count) && count > 0 ? count : 0;
-        } catch (_) {
-            return 0;
-        }
-    }
-
-    function recordFirstPeekNoticeAttempt() {
-        firstPeekNoticeAttempts += 1;
-        try {
-            window.sessionStorage.setItem(FIRST_PEEK_NOTICE_ATTEMPTS_SESSION_KEY, String(firstPeekNoticeAttempts));
+            window.sessionStorage.setItem(notice.attemptsKey, String(notice.attempts));
         } catch (_) {}
     }
 
-    function markFirstPeekNoticeShown() {
-        firstPeekNoticeShown = true;
-        try { window.sessionStorage.setItem(FIRST_PEEK_NOTICE_SESSION_KEY, '1'); } catch (_) {}
+    function markFirstPeekNoticeShown(notice) {
+        notice.shown = true;
+        try { window.sessionStorage.setItem(notice.shownKey, '1'); } catch (_) {}
     }
 
     // Only the page's own DOM toast renders into #status-toast-text. A
@@ -286,42 +273,35 @@
         }
     }
 
-    async function showFirstPeekNoticeViaBridge(message) {
-        firstPeekNoticePending = true;
+    async function showFirstPeekNoticeViaBridge(notice, message) {
+        notice.pending = true;
         // Counted before sending, so a reload mid-attempt still spends it.
-        recordFirstPeekNoticeAttempt();
+        recordFirstPeekNoticeAttempt(notice);
         try {
             let receipt = await showBridgeNoticeAndAwaitReceipt(message);
             // No receipt: the toast window lost or dropped it (for example the
             // first notice into a freshly rebuilt toast window). Resend once.
             if (receipt === false) receipt = await showBridgeNoticeAndAwaitReceipt(message);
-            if (receipt !== false || firstPeekNoticeAttempts >= FIRST_PEEK_NOTICE_MAX_ATTEMPTS) {
-                markFirstPeekNoticeShown();
+            if (receipt !== false || notice.attempts >= FIRST_PEEK_NOTICE_MAX_ATTEMPTS) {
+                markFirstPeekNoticeShown(notice);
             }
         } finally {
-            firstPeekNoticePending = false;
+            notice.pending = false;
         }
     }
 
-    function showFirstPeekNotice(event) {
-        const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
-        // Only a freshly created anchor is a real peek; visibility toggles of an
-        // existing anchor (stealth, interaction) are not.
-        if (!detail || detail.active !== true || detail.reason !== 'anchor-created') return;
-        if (firstPeekNoticeShown || firstPeekNoticePending || hasShownFirstPeekNoticeThisLaunch()) return;
+    function showFirstPeekNotice(notice, key, fallback) {
+        if (notice.shown || notice.pending) return;
         // The budget is checked again after each attempt, but a reload while an
         // attempt still waits for its receipt skips that check. The count
         // restored from sessionStorage enforces it here instead.
-        if (firstPeekNoticeAttempts >= FIRST_PEEK_NOTICE_MAX_ATTEMPTS) {
-            markFirstPeekNoticeShown();
+        if (notice.attempts >= FIRST_PEEK_NOTICE_MAX_ATTEMPTS) {
+            markFirstPeekNoticeShown(notice);
             return;
         }
-        const message = t(
-            'settings.widgetMode.firstPeekNotice',
-            '她躲到屏幕边上了，把她拖回来就能恢复。不需要的话，可以在托盘菜单的“设置”里关闭“启用贴边探身”。'
-        );
+        const message = t(key, fallback);
         if (isDesktopToastBridge()) {
-            void showFirstPeekNoticeViaBridge(message);
+            void showFirstPeekNoticeViaBridge(notice, message);
             return;
         }
         showNotice(message, FIRST_PEEK_NOTICE_DURATION_MS);
@@ -329,10 +309,25 @@
         // on screen; only count it as shown once it actually rendered, otherwise
         // the next peek tries again.
         if (!isStatusToastShowing(message)) return;
-        markFirstPeekNoticeShown();
+        markFirstPeekNoticeShown(notice);
     }
 
-    window.addEventListener('neko:live2d-peek-changed', showFirstPeekNotice);
+    window.addEventListener('neko:live2d-peek-changed', (event) => {
+        if (event.detail?.active !== true || event.detail.reason !== 'anchor-created') return;
+        showFirstPeekNotice(
+            modelPeekNotice,
+            'settings.widgetMode.firstPeekNotice',
+            '她躲到屏幕边上了，把她拖回来就能恢复。不需要的话，可以在托盘菜单的“设置”里关闭“启用贴边探身”。'
+        );
+    });
+    window.addEventListener('neko:edge-peek-passthrough-changed', (event) => {
+        if (event.detail?.active !== true) return;
+        showFirstPeekNotice(
+            lockedCatPeekNotice,
+            'settings.widgetMode.firstLockedCatPeekNotice',
+            '猫咪贴边时已锁定，鼠标点击会穿透。想拖动她，请在“设置”里关闭“锁定并悬停虚化”。'
+        );
+    });
 
     window.nekoWidgetMode = {
         refreshState: refreshState,

@@ -4537,7 +4537,8 @@
             "stealthEnabledNotice": "El modo oculto está activado.",
             "stealthDisabledNotice": "El modo oculto está desactivado. Yui seguirá asomándose por el borde.",
             "toggleFailed": "No se pudo cambiar Asomarse por el borde. Inténtalo de nuevo más tarde.",
-            "firstPeekNotice": "Se ha escondido en el borde de la pantalla. Arrástrala de vuelta para recuperarla. Si no quieres esto, desactiva «Activar asomarse por el borde» en Ajustes, desde el menú de la bandeja."
+            "firstPeekNotice": "Se ha escondido en el borde de la pantalla. Arrástrala de vuelta para recuperarla. Si no quieres esto, desactiva «Activar asomarse por el borde» en Ajustes, desde el menú de la bandeja.",
+            "firstLockedCatPeekNotice": "La gata está bloqueada en el borde y los clics pasan a través de ella. Para moverla, desactiva «Bloquear y atenuar al pasar el cursor» en Ajustes."
         },
         "toggles": {
             "allowInterrupt": "Permitir interrupción",

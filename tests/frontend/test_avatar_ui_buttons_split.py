@@ -646,6 +646,48 @@ def test_cat1_enter_is_available_to_keyboard_controls(page: Page):
     assert button.get_attribute("data-neko-cat1-visual-action") is None
 
 
+def test_locked_cat_passes_click_through_before_and_after_hover_fade(page: Page):
+    page.set_content("""
+        <button id="behind" style="position: fixed; inset: 100px auto auto 100px;
+            width: 100px; height: 100px; pointer-events: auto">Behind the cat</button>
+        <div id="cat" class="neko-idle-return-button-container"
+            style="position: fixed; left: 100px; top: 100px; z-index: 1; pointer-events: auto">
+            <div id="return" class="neko-idle-return-btn" style="pointer-events: auto">
+                <div class="neko-idle-return-art"></div>
+            </div>
+        </div>
+    """)
+    page.add_style_tag(path=str(PROJECT_ROOT / "static/css/index.css"))
+    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "edge-peek-controller.js"))
+    page.evaluate("""() => {
+        window.edgePeekLockEnabled = true;
+        window.clicks = [];
+        const container = document.getElementById('cat');
+        const button = document.getElementById('return');
+        button.addEventListener('click', () => clicks.push('return'));
+        document.getElementById('behind').addEventListener('click', () => clicks.push('behind'));
+        window.NekoEdgePeekController.begin({ button, container, phase: 'peeking' });
+    }""")
+
+    expect(page.locator(".neko-idle-return-art")).to_have_css("opacity", "1")
+    page.mouse.click(150, 150)
+    assert page.evaluate("window.clicks") == ["behind"]
+
+    expect(page.locator(".neko-idle-return-art")).to_have_css("opacity", "0.12")
+    page.mouse.click(150, 150)
+    assert page.evaluate("window.clicks") == ["behind", "behind"]
+
+    page.mouse.move(350, 350)
+    expect(page.locator(".neko-idle-return-art")).to_have_css("opacity", "1")
+    page.mouse.click(150, 150)
+    assert page.evaluate("window.clicks") == ["behind", "behind", "behind"]
+
+    page.evaluate("NekoEdgePeekController.applyLock(document.getElementById('return'), false)")
+    expect(page.locator("#return")).to_have_css("pointer-events", "auto")
+    page.mouse.click(150, 150)
+    assert page.evaluate("window.clicks") == ["behind", "behind", "behind", "return"]
+
+
 def test_cat1_mouse_hover_selects_three_animations_and_restores_after_their_cycle(page: Page):
     prefix, manager_name, backend_script = BACKENDS[0]
     host = "http://neko.test/"

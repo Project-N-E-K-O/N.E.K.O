@@ -4537,7 +4537,8 @@
             "stealthEnabledNotice": "隱身模式已開啟。",
             "stealthDisabledNotice": "隱身模式已關閉，Yui 將保持貼邊探身。",
             "toggleFailed": "貼邊探身切換失敗，請稍後重試。",
-            "firstPeekNotice": "她躲到螢幕邊上了，把她拖回來就能恢復。不需要的話，可以在系統匣選單的「設定」裡關閉「啟用貼邊探身」。"
+            "firstPeekNotice": "她躲到螢幕邊上了，把她拖回來就能恢復。不需要的話，可以在系統匣選單的「設定」裡關閉「啟用貼邊探身」。",
+            "firstLockedCatPeekNotice": "貓咪貼邊時已鎖定，滑鼠點擊會穿透。想拖動她，請在「設定」裡關閉「鎖定並懸停虛化」。"
         },
         "toggles": {
             "allowInterrupt": "允許打斷",

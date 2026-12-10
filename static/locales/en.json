@@ -4537,7 +4537,8 @@
             "stealthEnabledNotice": "Stealth Mode is on.",
             "stealthDisabledNotice": "Stealth Mode is off. Yui will remain peeking from the edge.",
             "toggleFailed": "Failed to switch Edge Peek. Please try again later.",
-            "firstPeekNotice": "She has tucked herself against the screen edge. Drag her back out to restore her. If you don’t want this, turn off “Enable Edge Peek” under Settings in the tray menu."
+            "firstPeekNotice": "She has tucked herself against the screen edge. Drag her back out to restore her. If you don’t want this, turn off “Enable Edge Peek” under Settings in the tray menu.",
+            "firstLockedCatPeekNotice": "The cat is locked at the edge and clicks pass through her. To move her, turn off “Lock and fade on hover” in Settings."
         },
         "toggles": {
             "allowInterrupt": "Allow Interrupt",
