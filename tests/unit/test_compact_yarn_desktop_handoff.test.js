@@ -1,0 +1,135 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+function loadClassicScript(relPath, sandbox) {
+    const code = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    vm.runInNewContext(code, sandbox, { filename: relPath });
+}
+
+test('syncCompactInteractionGeometry skips emitting while yarn fold or handoff is active', () => {
+    let activeFold = true;
+    const dispatched = [];
+    const windowObj = {
+        innerWidth: 800,
+        innerHeight: 600,
+        dispatchEvent(ev) { dispatched.push(ev); },
+        reactChatWindowHost: {},
+        __appReactChatWindowParts: {
+            isHomeCompactMinimizeBallRoute: () => true,
+            getElectronCompactLayoutOverride: () => null,
+            isCompactHomeMinimizeBallEnabled: () => true,
+            getCurrentChatSurfaceMode: () => 'compact',
+            getCurrentCompactChatState: () => 'capsule',
+            isElectronCompactExternalBallEnabled: () => false,
+            $: () => null,
+            compactInteractionGeometrySnapshot: '',
+        },
+    };
+    const sandbox = {
+        window: windowObj,
+        document: {
+            querySelector(sel) {
+                if (sel.includes('data-compact-yarn-rolling')) {
+                    return activeFold ? { tagName: 'DIV' } : null;
+                }
+                return null;
+            },
+            querySelectorAll: () => [],
+        },
+        CustomEvent: function CustomEvent(type, init) {
+            this.type = type;
+            this.detail = init && init.detail;
+        },
+        Number,
+        Math,
+        JSON,
+        Array,
+        Object,
+        Date,
+    };
+
+    loadClassicScript('static/app/app-react-chat-window/geometry-and-messages.js', sandbox);
+    const I = windowObj.__appReactChatWindowParts;
+
+    I.syncCompactInteractionGeometry();
+    assert.equal(dispatched.length, 0, 'geometry event must be suppressed during active yarn fold');
+
+    activeFold = false;
+    I.syncCompactInteractionGeometry();
+    assert.equal(dispatched.length, 1, 'geometry event resumes once yarn fold finishes');
+    assert.equal(dispatched[0].type, 'neko:compact-interaction-geometry-change');
+});
+
+test('handleCompactMinimizeRequest delegates to desktop seamless handoff when available and falls back otherwise', () => {
+    const modeCalls = [];
+    let handoffCommit = null;
+    let handoffReturn = true;
+    const windowObj = {
+        reactChatWindowHost: {},
+        __nekoDesktopCompactBallHandoff: {
+            requestCollapseHandoff(opts) {
+                handoffCommit = opts && opts.commit;
+                return handoffReturn;
+            },
+        },
+        __appReactChatWindowParts: {
+            isMinimizeTransitioning: false,
+            getCurrentChatSurfaceMode: () => 'compact',
+            rememberCompactMinimizeBallTargetAnchor: () => {},
+            isElectronChatWindow: () => true,
+            setChatSurfaceMode(mode, opts) {
+                modeCalls.push({ mode, opts });
+            },
+        },
+    };
+    const sandbox = {
+        window: windowObj,
+        document: {
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        },
+        CustomEvent: function CustomEvent(type, init) {
+            this.type = type;
+            this.detail = init && init.detail;
+        },
+        Number,
+        Math,
+        JSON,
+        Array,
+        Object,
+        Date,
+    };
+
+    loadClassicScript('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', sandbox);
+    const I = windowObj.__appReactChatWindowParts;
+
+    // 1. Desktop handoff accepted: does NOT synchronously unmount / switch to minimized before commit()
+    I.handleCompactMinimizeRequest();
+    assert.equal(modeCalls.length, 0);
+    assert.equal(typeof handoffCommit, 'function');
+
+    // 2. Host calls commit() after external ball reveals: passes desktopBallAlreadyTakenOver=true
+    handoffCommit({ fallbackToLegacy: false });
+    assert.equal(modeCalls.length, 1);
+    assert.equal(modeCalls[0].mode, 'minimized');
+    assert.equal(modeCalls[0].opts.desktopBallAlreadyTakenOver, true);
+
+    // 3. Fallback commit ({ fallbackToLegacy: true }) sets desktopBallAlreadyTakenOver=false
+    handoffCommit({ fallbackToLegacy: true });
+    assert.equal(modeCalls.length, 2);
+    assert.equal(modeCalls[1].opts.desktopBallAlreadyTakenOver, false);
+
+    // 4. When handoff returns false (e.g. Native Wayland self-ball), immediately falls back
+    handoffReturn = false;
+    I.handleCompactMinimizeRequest();
+    assert.equal(modeCalls.length, 3);
+    assert.equal(modeCalls[2].mode, 'minimized');
+    assert.equal(modeCalls[2].opts.desktopBallAlreadyTakenOver, undefined);
+});

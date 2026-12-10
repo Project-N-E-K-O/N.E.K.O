@@ -1438,6 +1438,23 @@
         if (I.isMinimizeTransitioning) return;
         if (I.getCurrentChatSurfaceMode() !== 'compact') return;
         I.rememberCompactMinimizeBallTargetAnchor();
+        var desktopHandoff = window.__nekoDesktopCompactBallHandoff;
+        if (I.isElectronChatWindow()
+            && desktopHandoff
+            && typeof desktopHandoff.requestCollapseHandoff === 'function') {
+            var handled = desktopHandoff.requestCollapseHandoff({
+                commit: function (options) {
+                    if (I.getCurrentChatSurfaceMode() !== 'compact') return;
+                    var takenOver = !(options && options.fallbackToLegacy === true);
+                    I.setChatSurfaceMode('minimized', {
+                        skipShellCollapseAnimation: true,
+                        fromCompactMinimizeButton: true,
+                        desktopBallAlreadyTakenOver: takenOver
+                    });
+                }
+            });
+            if (handled === true) return;
+        }
         I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, fromCompactMinimizeButton: true });
     }
 

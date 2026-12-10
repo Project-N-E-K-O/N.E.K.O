@@ -950,19 +950,63 @@ function CompactChatApp({
       },
       onContentHidden: (hidden) => setCompactCollapsing(hidden),
       onUnfoldPainted: () => onCompactUnfoldPaintedRef.current?.(),
+      onRollingChange: (phase) => {
+        if (typeof window === 'undefined') return;
+        window.dispatchEvent(new CustomEvent('neko:compact-yarn-fold-state', {
+          detail: { phase },
+        }));
+        if (phase === 'idle') {
+          window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+        }
+      },
     });
   }
   const compactYarnFold = compactYarnFoldRef.current;
+  const compactUnfoldHoldFallbackTimerRef = useRef<number | null>(null);
+  const clearCompactUnfoldHoldFallbackTimer = useCallback(() => {
+    if (compactUnfoldHoldFallbackTimerRef.current !== null) {
+      window.clearTimeout(compactUnfoldHoldFallbackTimerRef.current);
+      compactUnfoldHoldFallbackTimerRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     compactYarnFold.attach();
-    return () => compactYarnFold.dispose();
-  }, [compactYarnFold]);
+    return () => {
+      clearCompactUnfoldHoldFallbackTimer();
+      compactYarnFold.dispose();
+    };
+  }, [compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
   useEffect(() => {
     // 关窗时宿主只藏起聊天窗、不卸 React：收到一半的条不能留到下次打开
-    const onClosed = () => compactYarnFold.reset();
+    const onClosed = () => {
+      clearCompactUnfoldHoldFallbackTimer();
+      compactYarnFold.reset();
+    };
+    const onUnfoldResnap = () => compactYarnFold.resnapHeldUnfold();
+    const onUnfoldRelease = () => {
+      clearCompactUnfoldHoldFallbackTimer();
+      compactYarnFold.releaseHeldUnfold();
+    };
+    const onCollapseHandoffState = (event: Event) => {
+      const detail = (event as CustomEvent<{ pending?: boolean; reset?: boolean }>).detail;
+      if (detail?.reset === true) {
+        clearCompactUnfoldHoldFallbackTimer();
+        compactYarnFold.reset();
+        return;
+      }
+      compactYarnFold.setCollapseHandoffPending(detail?.pending === true);
+    };
     window.addEventListener('react-chat-window:closed', onClosed);
-    return () => window.removeEventListener('react-chat-window:closed', onClosed);
-  }, [compactYarnFold]);
+    window.addEventListener('neko:compact-yarn-unfold-resnap', onUnfoldResnap);
+    window.addEventListener('neko:compact-yarn-unfold-release', onUnfoldRelease);
+    window.addEventListener('neko:compact-yarn-collapse-handoff-state', onCollapseHandoffState);
+    return () => {
+      window.removeEventListener('react-chat-window:closed', onClosed);
+      window.removeEventListener('neko:compact-yarn-unfold-resnap', onUnfoldResnap);
+      window.removeEventListener('neko:compact-yarn-unfold-release', onUnfoldRelease);
+      window.removeEventListener('neko:compact-yarn-collapse-handoff-state', onCollapseHandoffState);
+    };
+  }, [compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
   const prevChatSurfaceModeRef = useRef(chatSurfaceMode);
   // 折叠时若历史区是开的，记下「恢复后应重新打开历史区」。配合 closeCompactExportHistory
   // ({persist:false})：折叠只播收回动画、不写偏好，恢复（minimized→compact）时据此重开。
@@ -1471,26 +1515,48 @@ function CompactChatApp({
   useLayoutEffect(() => {
     const prev = prevChatSurfaceModeRef.current;
     prevChatSurfaceModeRef.current = chatSurfaceMode;
+    const desktopHandoff = typeof window !== 'undefined'
+      ? (window as unknown as {
+          __nekoDesktopCompactBallHandoff?: { shouldHoldUnfold?: () => boolean };
+        }).__nekoDesktopCompactBallHandoff
+      : null;
+    const holdUnfold = chatSurfaceMode === 'compact' && prev === 'minimized'
+      && !!desktopHandoff?.shouldHoldUnfold?.();
     // 重新进入 compact（从 minimized 或 full）时消费历史区重开请求（折叠时 persist:false 记下的）。
     // 不限于 minimized→compact——经公开 setChatSurfaceMode 的 minimized→full→compact 间接恢复也要重开，
     // 否则历史区该开没开、而偏好其实仍是开（Codex P2）。ref 仅在「带历史区折叠」时置位，无请求不触发。
     // 注意用 prev!=='compact' 而非裸 mode==='compact'：折叠点击当帧 mode 仍是 compact，裸判会立即把刚
-    // 关掉的历史区又开回来。
+    // 关掉的历史区又开回来。桌面端 holdUnfold 交接期间留待放线到 openM（compactCollapsing 转 false）再打开，
+    // 避免隐藏窗口稳帧阶段历史区提前弹入。
     if (chatSurfaceMode === 'compact' && prev !== 'compact'
+      && !holdUnfold
       && compactHistoryReopenAfterRestoreRef.current) {
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
     if (chatSurfaceMode !== 'compact') {
+      clearCompactUnfoldHoldFallbackTimer();
       compactYarnFold.reset();
       return;
     }
     if (prev === 'minimized') {
-      compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);
+      clearCompactUnfoldHoldFallbackTimer();
+      if (holdUnfold) {
+        compactYarnFold.beginUnfold(
+          compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null,
+          { hold: true },
+        );
+        compactUnfoldHoldFallbackTimerRef.current = window.setTimeout(() => {
+          compactUnfoldHoldFallbackTimerRef.current = null;
+          compactYarnFold.releaseHeldUnfold();
+        }, 650);
+      } else {
+        compactYarnFold.beginUnfold(compactUnfoldFrom ? [compactUnfoldFrom.x, compactUnfoldFrom.y] : null);
+      }
     }
     // compactUnfoldFrom 只在模式变化的这一刻读：它跟着同一次渲染进来
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold]);
+  }, [chatSurfaceMode, openCompactExportHistory, compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
   // 往小球收到一半又点回来（条没收成小球）：折叠时临时关掉的历史区照旧开回来
   useEffect(() => {
     if (compactCollapsing || chatSurfaceMode !== 'compact' || !compactHistoryReopenAfterRestoreRef.current) return;
@@ -1508,13 +1574,14 @@ function CompactChatApp({
   useLayoutEffect(() => {
     if (compactMinimizeCancelSeq === prevCompactMinimizeCancelSeqRef.current) return;
     prevCompactMinimizeCancelSeqRef.current = compactMinimizeCancelSeq;
+    clearCompactUnfoldHoldFallbackTimer();
     compactYarnFold.reset();
     setCompactCollapsing(false);
     if (compactHistoryReopenAfterRestoreRef.current) {
       compactHistoryReopenAfterRestoreRef.current = false;
       openCompactExportHistory({ persist: false }); // restore 重开不持久化：manual-open OPEN_KEY 本就 true（幂等），教程临时展开不变成偏好
     }
-  }, [compactMinimizeCancelSeq, openCompactExportHistory, compactYarnFold]);
+  }, [compactMinimizeCancelSeq, openCompactExportHistory, compactYarnFold, clearCompactUnfoldHoldFallbackTimer]);
   const handleCompactHistoryVisibilityToggle = useCallback(() => {
     if (theaterActive) return;
     if (compactExportHistoryOpen) {
