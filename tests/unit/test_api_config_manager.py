@@ -1975,16 +1975,16 @@ class TestVllmOmniRawKeyPassthrough:
         assert cfg.get('ttsVoiceId') == '', \
             f"None 应兜底为空串，实际={cfg.get('ttsVoiceId')!r}"
         # Verify the actual downstream consumer does not raise AttributeError.
-        from main_logic.core import LLMSessionManager
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is False
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
+        assert is_vllm_omni_tts_enabled(cfg) is False
 
     @pytest.mark.unit
     def test_snapshot_drives_is_vllm_omni_tts_enabled(self, config_manager):
         """End-to-end: when core_config.json has ttsModelProvider=vllm_omni and
         enableCustomApi=True, the snapshot returned by get_core_config() must
-        make _is_vllm_omni_tts_enabled return True. This is the core contract
+        make is_vllm_omni_tts_enabled return True. This is the core contract
         from codex review #3403710558."""
-        from main_logic.core import LLMSessionManager
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
         _write_core_config(config_manager, {
             'coreApi': 'gemini',
             'assistApi': 'gemini',
@@ -1993,13 +1993,13 @@ class TestVllmOmniRawKeyPassthrough:
             'ttsVoiceId': 'Puck',
         })
         cfg = config_manager.get_core_config()
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is True, \
-            "snapshot 透传 ttsModelProvider 后，_is_vllm_omni_tts_enabled 应返回 True"
+        assert is_vllm_omni_tts_enabled(cfg) is True, \
+            "snapshot 透传 ttsModelProvider 后，is_vllm_omni_tts_enabled 应返回 True"
 
     @pytest.mark.unit
     def test_snapshot_disabled_when_custom_api_off(self, config_manager):
         """When enableCustomApi is off, ttsModelProvider=vllm_omni still stays disabled."""
-        from main_logic.core import LLMSessionManager
+        from main_logic.tts_client import is_vllm_omni_tts_enabled
         _write_core_config(config_manager, {
             'coreApi': 'gemini',
             'assistApi': 'gemini',
@@ -2008,7 +2008,7 @@ class TestVllmOmniRawKeyPassthrough:
             'ttsVoiceId': 'Puck',
         })
         cfg = config_manager.get_core_config()
-        assert LLMSessionManager._is_vllm_omni_tts_enabled(cfg) is False
+        assert is_vllm_omni_tts_enabled(cfg) is False
 
     @pytest.mark.unit
     def test_vllm_omni_selection_uses_strict_boolean_parsing(self):
