@@ -1155,16 +1155,16 @@ class MultiPluginSystemAuditor:
                         owner = self._match_code_owner(inner_call.__code__)
                 elif subclass_call is not None:
                     desc_get = inspect.getattr_static(type(subclass_call), "__get__", None)
-                    if isinstance(desc_get, (types.FunctionType, types.MethodType)):
-                        owner = self._match_code_owner(desc_get.__code__)
-                    if owner is None and isinstance(subclass_call, staticmethod):
+                    if desc_get is staticmethod.__get__ and isinstance(subclass_call, staticmethod):
                         inner_call = staticmethod.__func__.__get__(subclass_call, staticmethod)
                         if isinstance(inner_call, (types.FunctionType, types.MethodType)):
                             owner = self._match_code_owner(inner_call.__code__)
-                    elif owner is None and isinstance(subclass_call, classmethod):
+                    elif desc_get is classmethod.__get__ and isinstance(subclass_call, classmethod):
                         inner_call = classmethod.__func__.__get__(subclass_call, classmethod)
                         if isinstance(inner_call, (types.FunctionType, types.MethodType)):
                             owner = self._match_code_owner(inner_call.__code__)
+                    elif isinstance(desc_get, (types.FunctionType, types.MethodType)):
+                        owner = self._match_code_owner(desc_get.__code__)
                 if owner is not None:
                     return owner
                 if unwraps >= max_unwraps:

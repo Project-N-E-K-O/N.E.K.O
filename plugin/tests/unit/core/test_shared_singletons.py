@@ -6902,6 +6902,9 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         "def plain_plugin_fn():\n"
         "    return 1\n"
         "\n"
+        "def plugin_cls_fn(cls, *args, **kwargs):\n"
+        "    return 'plugin_cls'\n"
+        "\n"
         "class PartialSubclassOverride(functools.partial):\n"
         "    def __call__(self, *args, **kwargs):\n"
         "        return 'plugin_partial'\n"
@@ -6962,19 +6965,20 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
     class _HostPartialThrowingStaticPluginFunc(functools.partial):
         __call__ = _HostThrowingFuncStaticSub(plug_mod.plain_plugin_fn)
 
-    class _HostDelegatingStaticSub(staticmethod):
+    class _HostNonDelegatingStaticSub(staticmethod):
         def __get__(self, inst: Any, owner: Any = None) -> Any:
-            return super().__get__(inst, owner)
+            return lambda *a, **kw: "host_lib"
 
-    class _HostPartialDelegatingStaticPlugin(functools.partial):
-        __call__ = _HostDelegatingStaticSub(plug_mod.plain_plugin_fn)
+    class _HostPartialNonDelegatingStatic(functools.partial):
+        __call__ = _HostNonDelegatingStaticSub(plug_mod.plain_plugin_fn)
 
-    class _HostDelegatingClassSub(classmethod):
-        def __get__(self, inst: Any, owner: Any = None) -> Any:
-            return super().__get__(inst, owner)
+    class _HostThrowingFuncClassSub(classmethod):
+        @property
+        def __func__(self) -> Any:
+            raise RuntimeError("classmethod subclass __func__ getter must not be invoked")
 
-    class _HostPartialDelegatingClassPlugin(functools.partial):
-        __call__ = _HostDelegatingClassSub(plug_mod.plain_plugin_fn)
+    class _HostPartialClassSubPlugin(functools.partial):
+        __call__ = _HostThrowingFuncClassSub(plug_mod.plugin_cls_fn)
 
     @functools.wraps(plug_mod.plain_plugin_fn)
     def _host_wrapping_plugin() -> Any:
@@ -7026,16 +7030,16 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
             aud_call.match_plugin_callable(_HostPartialThrowingStaticPluginFunc(time.sleep, 0))
             == "plug_call_owner"
         )
-        # Review 6288367425 (4879300294): host staticmethod/classmethod subclass with custom __get__
-        # whose getter has no plugin owner falls through to built-in C slot for wrapped plugin fn.
-        assert (
-            aud_call.match_plugin_callable(_HostPartialDelegatingStaticPlugin(time.sleep, 0))
-            == "plug_call_owner"
-        )
-        assert (
-            aud_call.match_plugin_callable(_HostPartialDelegatingClassPlugin(time.sleep, 0))
-            == "plug_call_owner"
-        )
+        # Review 6288684884 (4879564169 + Nitpick): only unoverridden staticmethod/classmethod
+        # __get__ falls through to C-slot __func__; non-delegating host __get__ returning a host
+        # callable must NOT falsely blame the wrapped plugin function, and classmethod sample is
+        # actually invoked with cls to confirm execution matches attribution.
+        non_deleg_call = _HostPartialNonDelegatingStatic(time.sleep, 0)
+        assert non_deleg_call() == "host_lib"
+        assert aud_call.match_plugin_callable(non_deleg_call) is None
+        cls_sub_call = _HostPartialClassSubPlugin(time.sleep, 0)
+        assert cls_sub_call() == "plugin_cls"
+        assert aud_call.match_plugin_callable(cls_sub_call) == "plug_call_owner"
         # Review 6286830174 (4878018213): 8 layers of host @functools.wraps still check final target.
         assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 8)) == "plug_call_owner"
         assert aud_call.match_plugin_callable(_wrap_host_layers(plug_mod.plain_plugin_fn, 9)) is None
@@ -8218,3 +8222,69 @@ async def test_round14_reviews_6285563248_6285588979_regressions(
         owner_loop.close()
     finally:
         tr_cred.close()
+
+    # 10f. Review 6288684884 (4879564132): when a dead worker's roommates are detached in
+    #      _ensure_worker_started_locked() and closing the old _control_transport fails,
+    #      _finalize_worker_crash_handoff() is STILL scheduled before raising RuntimeError.
+    store.create_pool(pool_id="r14_crash_tr_fail_pool", max_plugins=4)
+    pool_ctf = mgr.get_or_create_pool("r14_crash_tr_fail_pool")
+    pool_ctf._owner_loop = asyncio.get_running_loop()
+
+    class _DeadWorkerProc:
+        exitcode = -9
+
+        def is_alive(self) -> bool:
+            return False
+
+    dead_roommate = SharedPluginHost(
+        "ctf_roommate_plug", "x:Y", cfg, pool_id="r14_crash_tr_fail_pool", pool_manager=mgr
+    )
+    dead_roommate._pool = pool_ctf
+    dead_roommate._loaded = True
+    dead_roommate._worker_gen = 1
+    pool_ctf._worker_gen = 1
+    pool_ctf._process = _DeadWorkerProc()
+    pool_ctf._tenants["ctf_roommate_plug"] = dead_roommate
+    ctf_tr = HostTransport()
+    pool_ctf._control_transport = ctf_tr
+    orig_ctf_dl_close = ctf_tr._dl_sock.close
+    ctf_dl_calls = 0
+
+    def _flaky_ctf_dl_close(linger: int | None = None) -> None:
+        nonlocal ctf_dl_calls
+        ctf_dl_calls += 1
+        if ctf_dl_calls == 1:
+            raise RuntimeError("transient dead-worker control socket close failure")
+        orig_ctf_dl_close(linger=linger)
+
+    handoff_called = asyncio.Event()
+    handoff_hosts: list[str] = []
+
+    async def _spy_handoff(affected: list[SharedPluginHost], exitcode: int | None) -> None:
+        handoff_hosts.extend(h.plugin_id for h in affected)
+        handoff_called.set()
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(ctf_tr._dl_sock, "close", _flaky_ctf_dl_close)
+            mp.setattr(pool_ctf, "_finalize_worker_crash_handoff", _spy_handoff)
+            async with pool_ctf._get_lock():
+                with pytest.raises(RuntimeError, match="failed to exit"):
+                    await pool_ctf._ensure_worker_started_locked(
+                        timeout=1.0,
+                        incoming_plugin_id="ctf_incoming_plug",
+                    )
+            assert ctf_dl_calls == 1
+            # Old control transport is retained for retry, and detached roommate still got handed off!
+            assert pool_ctf._control_transport is ctf_tr
+            assert "ctf_roommate_plug" not in pool_ctf._tenants
+            await asyncio.wait_for(handoff_called.wait(), timeout=2.0)
+            assert handoff_hosts == ["ctf_roommate_plug"]
+            # Subsequent pool shutdown closes the retained control transport cleanly.
+            assert await mgr.shutdown_pool("r14_crash_tr_fail_pool", timeout=1.0) is True
+            assert ctf_dl_calls == 2
+            assert pool_ctf._control_transport is None
+    finally:
+        dead_roommate.transport.close()
+        ctf_tr.close()
+        await mgr.shutdown_pool("r14_crash_tr_fail_pool", timeout=1.0)

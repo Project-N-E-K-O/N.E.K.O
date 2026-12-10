@@ -1791,17 +1791,19 @@ class SharedWorkerPool:
                 only_worker_gen=self._worker_gen,
             )
 
-        prev_exited = await self._cleanup_worker_resources_locked(join_timeout=1.0)
+        try:
+            prev_exited = await self._cleanup_worker_resources_locked(join_timeout=1.0)
+        finally:
+            if dead_tenants:
+                self._manager.spawn_recovery_task(
+                    self._finalize_worker_crash_handoff(dead_tenants, dead_exitcode),
+                    name=f"shared-crash-handoff:{self.pool_id}",
+                )
         if not prev_exited:
             raise RuntimeError(
                 f"Previous shared worker process for pool '{self.pool_id}' failed to exit"
             )
         self._tainted_worker_gen = None
-        if dead_tenants:
-            self._manager.spawn_recovery_task(
-                self._finalize_worker_crash_handoff(dead_tenants, dead_exitcode),
-                name=f"shared-crash-handoff:{self.pool_id}",
-            )
         self._stopping_worker = False
         self._starting_worker = True
 
