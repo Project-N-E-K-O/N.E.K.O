@@ -36,6 +36,8 @@ let confirmedDuringRead: Map<string, Pt | null> | null = null
 let forgetOnRead = false
 /** Whether what was left waiting in this browser (by an earlier page) was taken up. */
 let tookUpWaiting = false
+/** Records taken over but left in place (this page's own could not be written then), and the groups they held. */
+let leftOver: { read: Map<string, string | null>; keys: string[] } | null = null
 const WAITING_KEY = 'nk.colony.places.waiting'
 /** This page's own record of what waits to be taken: written by this page alone, so no other page's write is lost. */
 const ownRecord = () => `${WAITING_KEY}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
@@ -87,14 +89,18 @@ function takeUpWaiting(onError?: (failure: unknown) => void) {
   for (const [key, value] of Object.entries(left)) if (isPlaceKey(key) && value === null) changes[key] = null
   for (const key of Object.keys(changes)) if (pending.has(key)) delete changes[key]
   putPlaces(changes, onError)
-  // Their records go only once this page's own holds what was in them (or there was nothing to hold).
-  if (!Object.keys(changes).length || keepWaiting()) {
-    for (const key of records) {
-      try {
-        // Written again by its page meanwhile (a move made there since): left, to be taken over next time.
-        if (localStorage.getItem(key) === read.get(key)) localStorage.removeItem(key)
-      } catch { /* left: taken over again next time */ }
-    }
+  // Their records go once this page's own holds what was in them (or there was nothing to hold); where it could not
+  // be written, once the host took what was in them (or what was changed here since), or they would send it again.
+  if (!Object.keys(changes).length || keepWaiting()) takeOut(read)
+  else leftOver = { read, keys: Object.keys(changes) }
+}
+
+/** Take out records of other pages as they were read; one written again by its page since is left, for next time. */
+function takeOut(read: Map<string, string | null>) {
+  for (const [key, text] of read) {
+    try {
+      if (localStorage.getItem(key) === text) localStorage.removeItem(key)
+    } catch { /* left: taken over again next time */ }
   }
 }
 
@@ -159,6 +165,11 @@ export function flushPlaces(onError?: (failure: unknown) => void) {
         confirmedDuringRead?.set(key, value)
       }
       keepWaiting()
+      // What records left in place held is taken (none of it waits any more): they would only send it again.
+      if (leftOver && leftOver.keys.every(key => !pending.has(key))) {
+        takeOut(leftOver.read)
+        leftOver = null
+      }
       dirty.value = pending.size > 0
       if (res?.positions && typeof res.positions === 'object') known.value = overlay(placesOf(res.positions))
     } catch (failure) {
@@ -211,6 +222,7 @@ export function resetColonyPlaces() {
   confirmedDuringRead = null
   forgetOnRead = false
   tookUpWaiting = false
+  leftOver = null
   // A page loaded anew (tests): a record of its own.
   ownKey = ownRecord()
 }

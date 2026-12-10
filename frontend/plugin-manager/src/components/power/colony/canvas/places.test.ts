@@ -268,6 +268,32 @@ describe('the places of the groups, kept by the host', () => {
     expect(localStorage.getItem('nk.colony.places.waiting:a')).toBe(JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
   })
 
+  it('takes out a record left in place once the host took what was in it, so it is not sent again later', async () => {
+    localStorage.setItem('nk.colony.places.waiting:a', JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } }))
+    api.getColonyLayout.mockResolvedValue({ positions: {} })
+    api.saveColonyLayout.mockResolvedValue({ success: true })
+    const setItem = localStorage.setItem
+    Object.defineProperty(localStorage, 'setItem', { configurable: true, value: () => { throw new Error('quota') } })
+    try {
+      await loadPlaces()
+    } finally {
+      Object.defineProperty(localStorage, 'setItem', { configurable: true, value: setItem })
+    }
+    expect(localStorage.getItem('nk.colony.places.waiting:a')).not.toBeNull()
+    // The host takes it; then the user moves the loose ones on, and that is taken too.
+    await flushPlaces()
+    putPlaces({ 'colony.group:loose': { x: 20, y: 30 } })
+    await flushPlaces()
+    expect(localStorage.getItem('nk.colony.places.waiting:a')).toBeNull()
+    // A page loaded anew sends nothing of the old place.
+    resetColonyPlaces()
+    api.saveColonyLayout.mockClear()
+    await loadPlaces()
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(api.saveColonyLayout).not.toHaveBeenCalled()
+  })
+
   it('leaves a record its page wrote again while it was being taken over', async () => {
     const first = JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 } })
     const then = JSON.stringify({ 'colony.group:loose': { x: 1, y: 2 }, 'colony.group:channels': { x: 7, y: 7 } })
