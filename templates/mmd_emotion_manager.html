@@ -49,11 +49,11 @@
                         <label for="model-select" class="emotion-model-label" data-i18n="mmdEmotionManager.selectModel">选择 MMD 模型</label>
                         <div class="emotion-model-control">
                             <select id="model-select" style="display: none;">
-                                <option value="" data-i18n="mmdEmotionManager.pleaseSelectModel">请选择模型</option>
+                                <option value="" data-i18n="common.loading">加载中...</option>
                             </select>
                             <div class="custom-singleselect" id="model-singleselect">
                                 <div class="singleselect-header" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-singleselect-options">
-                                    <span class="selected-text" data-i18n="mmdEmotionManager.pleaseSelectModel">请选择模型</span>
+                                    <span class="selected-text" data-i18n="common.loading">加载中...</span>
                                 </div>
                                 <div class="singleselect-options" id="model-singleselect-options" role="listbox"></div>
                             </div>
@@ -73,7 +73,7 @@
                 <div id="status-message" class="status-message" role="status" aria-live="polite"></div>
 
                 <main class="emotion-main">
-                    <div class="emotion-empty-hint nk-card" data-i18n="mmdEmotionManager.pleaseSelectModel">请选择模型</div>
+                    <div class="emotion-empty-hint nk-card" data-i18n="common.loading">加载中...</div>
 
                     <div id="emotion-config" style="display: none;">
                         <div class="emotion-grid">

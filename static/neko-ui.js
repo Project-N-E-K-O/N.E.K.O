@@ -1388,14 +1388,24 @@
 
     // 页面自己写了 scrollbar-width: none 的滚动区（横着滚的页签条、靠渐隐提示还有内容的列表）：作者本来就不要滚动条，
     // 浮动滑块也不画，不然悬停会冒出一条、还会挡住边上那一截的点击。
-    // 样式库自己藏滚动条的那条规则也是 none，分不出来，所以读一遍页面上的样式表，把作者写的那些选择器记下来（样式表增减时重读）
+    // 样式库自己藏滚动条的那条规则也是 none，分不出来，所以读一遍页面上的样式表，把作者写的那些选择器记下来（样式表增减时重读）。
+    // @import 进来的也读（首页的 index.css 就是 @import 了 base.css 这些）：它们晚到时规则数会变，下一次量就重读
     const floatbarAuthor = { key: '', selector: '' };
+    function floatbarEachSheet(visit) {
+        const seen = new Set();
+        const go = (sheet) => {
+            if (!sheet || seen.has(sheet)) return;
+            seen.add(sheet);
+            let rules = null;
+            try { rules = sheet.cssRules; } catch (_) { visit(null); return; }   // 还在加载、跨源读不到的
+            visit(rules);
+            Array.prototype.forEach.call(rules, (rule) => { if (rule.styleSheet) go(rule.styleSheet); });
+        };
+        Array.prototype.forEach.call(document.styleSheets, go);
+    }
     function floatbarAuthorSelector() {
-        const sheets = document.styleSheets;
-        let key = String(sheets.length);
-        Array.prototype.forEach.call(sheets, (sheet) => {
-            try { key += `:${sheet.cssRules.length}`; } catch (_) { key += ':x'; }   // 还在加载、跨源读不到的
-        });
+        let key = '';
+        floatbarEachSheet((rules) => { key += rules ? `:${rules.length}` : ':x'; });
         if (key === floatbarAuthor.key) return floatbarAuthor.selector;
         const found = [];
         const walk = (rules) => {
@@ -1406,11 +1416,7 @@
                 try { document.documentElement.matches(rule.selectorText); found.push(rule.selectorText); } catch (_) { /* 带伪元素、认不出的选择器 */ }
             });
         };
-        Array.prototype.forEach.call(sheets, (sheet) => {
-            let rules = null;
-            try { rules = sheet.cssRules; } catch (_) { return; }
-            if (rules) walk(rules);
-        });
+        floatbarEachSheet((rules) => { if (rules) walk(rules); });
         floatbarAuthor.key = key;
         floatbarAuthor.selector = found.join(', ');
         return floatbarAuthor.selector;

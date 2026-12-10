@@ -9,10 +9,12 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import {
   extractNekoUiBlackgold,
   extractNekoUiCore,
+  extractNekoUiFloatbarScript,
   extractNekoUiPaw,
 } from './src/assets/styles/nekoUiExtract.mjs'
 
 const NEKO_UI_CSS_PATH = fileURLToPath(new URL('../../static/css/neko-ui.css', import.meta.url))
+const NEKO_UI_JS_PATH = fileURLToPath(new URL('../../static/neko-ui.js', import.meta.url))
 const NEKO_UI_ASSETS_DIR = fileURLToPath(new URL('../../static/assets/ui', import.meta.url))
 const VIRTUAL_NEKO_UI_ID = 'virtual:neko-ui-core.css'
 const RESOLVED_VIRTUAL_NEKO_UI_ID = `\0${VIRTUAL_NEKO_UI_ID}`
@@ -20,6 +22,11 @@ const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
 const RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID = `\0${VIRTUAL_NEKO_BLACKGOLD_ID}`
 const VIRTUAL_NEKO_PAW_ID = 'virtual:neko-ui-paw.css'
 const RESOLVED_VIRTUAL_NEKO_PAW_ID = `\0${VIRTUAL_NEKO_PAW_ID}`
+// 浮动滚动条的脚本：从 static/neko-ui.js 切出「浮动滚动条」那一节，和主程序跑同一份代码（样子在 virtual:neko-ui-core.css 里）
+const VIRTUAL_NEKO_FLOATBAR_ID = 'virtual:neko-floatbar.js'
+const RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID = `\0${VIRTUAL_NEKO_FLOATBAR_ID}`
+
+const sameFile = (a: string, b: string) => a.replace(/\\/g, '/') === b.replace(/\\/g, '/')
 
 function nekoUiCorePlugin(): Plugin {
   return {
@@ -28,9 +35,14 @@ function nekoUiCorePlugin(): Plugin {
       if (id === VIRTUAL_NEKO_UI_ID) return RESOLVED_VIRTUAL_NEKO_UI_ID
       if (id === VIRTUAL_NEKO_BLACKGOLD_ID) return RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID
       if (id === VIRTUAL_NEKO_PAW_ID) return RESOLVED_VIRTUAL_NEKO_PAW_ID
+      if (id === VIRTUAL_NEKO_FLOATBAR_ID) return RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID
       return null
     },
     load(id) {
+      if (id === RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID) {
+        this.addWatchFile(NEKO_UI_JS_PATH)
+        return extractNekoUiFloatbarScript(readFileSync(NEKO_UI_JS_PATH, 'utf8'))
+      }
       if (
         id !== RESOLVED_VIRTUAL_NEKO_UI_ID &&
         id !== RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID &&
@@ -49,12 +61,20 @@ function nekoUiCorePlugin(): Plugin {
       return extractNekoUiCore(source, { assetPrefix: '@neko-ui-assets' })
     },
     handleHotUpdate(ctx) {
-      if (ctx.file.replace(/\\/g, '/') !== NEKO_UI_CSS_PATH.replace(/\\/g, '/')) return
-      const invalidated = [
-        RESOLVED_VIRTUAL_NEKO_UI_ID,
-        RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID,
-        RESOLVED_VIRTUAL_NEKO_PAW_ID,
-      ]
+      let ids: string[]
+      if (sameFile(ctx.file, NEKO_UI_CSS_PATH)) {
+        ids = [
+          RESOLVED_VIRTUAL_NEKO_UI_ID,
+          RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID,
+          RESOLVED_VIRTUAL_NEKO_PAW_ID,
+        ]
+      } else if (sameFile(ctx.file, NEKO_UI_JS_PATH)) {
+        // Nothing accepts this update, so the page reloads instead of installing the listeners twice.
+        ids = [RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID]
+      } else {
+        return
+      }
+      const invalidated = ids
         .map((modId) => ctx.server.moduleGraph.getModuleById(modId))
         .filter((mod): mod is NonNullable<typeof mod> => Boolean(mod))
       for (const mod of invalidated) {

@@ -697,7 +697,6 @@ onMounted(() => void load())
     min-height: 0;
     max-height: 184px;
     overflow-y: auto;
-    scrollbar-width: thin;
     padding: var(--nk-s-2) var(--nk-s-3);
   }
 
