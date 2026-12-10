@@ -25,9 +25,9 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger

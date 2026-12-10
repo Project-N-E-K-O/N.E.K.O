@@ -67,12 +67,10 @@ from nekopower.host.decision import (
     DecisionRequest,
     Selection,
     Triage,
-    can_be_repeated,
     commission_text,
     find_duplicate,
     is_capability_question,
     looks_like_a_task,
-
     quote_data,
 )
 from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
@@ -795,8 +793,6 @@ class TaskBrain:
         raw_user_text: str = "",
 
     ) -> Receipt:
-        from config.nekopower_settings import DISPATCH_USER_TEXT_MAX_TOKENS
-
         if generation is None:
             generation = self._dispatch_generation
 

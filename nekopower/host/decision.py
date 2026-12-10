@@ -62,6 +62,7 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
@@ -1356,8 +1357,6 @@ class LexicalDecisionModel:
                 # an exact whole-utterance match against ``user_text`` when the
                 # main model paraphrased a bare unique option (e.g. "CSV" ->
                 # "Use comma-separated values").
-                import unicodedata
-
                 spoken = (request.dispatch_text if request.dispatch_text.strip() else request.user_text).casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}
                 raw_user = unicodedata.normalize("NFC", request.user_text.strip()).casefold()
