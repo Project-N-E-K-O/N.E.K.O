@@ -672,6 +672,39 @@ describe('the colony canvas', () => {
     expect(Math.abs(now.y - PLACE.y)).toBeLessThan(2)
   })
 
+  it('leaves a group the user put somewhere where it is, when places read late come in', async () => {
+    sized()
+    // The host as it is: it keeps what it is sent (merged) and answers with all it keeps. B is kept far to the right.
+    const kept: Record<string, unknown> = { 'colony.group:project:B': { x: 94, y: 50 } }
+    api.saveColonyLayout.mockImplementation(async (changes: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(changes)) { if (value === null) delete kept[key]; else kept[key] = value }
+      return { positions: { ...kept } }
+    })
+    let answer: (value: unknown) => void = () => {}
+    api.getColonyLayout.mockRejectedValueOnce(new Error('offline')).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const one = (key: string, id: string) => territory([member({ id, name: id, avatar: 'general', leader: false, look: 'idle' })], { key: `project:${key}`, name: key })
+    await mount(ColonyCanvas, canvas([one('A', 'a1'), one('B', 'b1')]).props)
+    await engineThere()
+    // A taken to the left edge.
+    for (let step = 0; step < 8; step += 1) {
+      cat('a1')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      await flush()
+    }
+    const mid = () => (colonyEngine()!.debug().middles as Record<string, { x: number; y: number }>)['project:A']!
+    const before = mid()
+    const s0 = colonyEngine()!.debug().s
+    // Read at last: with B far to the right, the colony as it stands then is wider than before.
+    window.dispatchEvent(new Event('online'))
+    answer({ positions: { ...kept } })
+    await flush()
+    expect((colonyEngine()!.debug().middles as Record<string, { x: number }>)['project:B']!.x / 800).toBeGreaterThan(0.85)
+    const after = mid()
+    // Drawn the same size as before, and A where the user left it.
+    expect(colonyEngine()!.debug().s).toBeCloseTo(s0, 3)
+    expect(Math.abs(after.x - before.x)).toBeLessThan(1)
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1)
+  })
+
   /** The host is read again (the network is back) while the Blog group is dragged by its pad; then it is put down or called off. */
   async function readWhileDragged(end: 'pointerup' | 'pointercancel', loosePlace = { x: 8, y: 8 }) {
     sized()

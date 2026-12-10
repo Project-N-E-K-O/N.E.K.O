@@ -387,7 +387,8 @@ function relayout() {
   const pinned = engine?.inHand()
   let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workedOut(groups, W, ask)
   // Places read late: where the host keeps them on the canvas as it is drawn now (its scale and height), laid out
-  // again; twice, as being put there may change how small the colony is drawn.
+  // again (twice, as giving way may move them). The scale stays: worked out anew, it would move the groups the user
+  // put somewhere on the canvas (and have them sent again); one that does not fit at it is kept inside by the edges.
   for (let pass = 0; pass < 2 && late.length && memory.manual; pass += 1) {
     for (const [key, at] of late) {
       const c = L.clusters.find(each => each.key === key)
@@ -395,9 +396,6 @@ function relayout() {
       const w = toWorld(L, fromPercent(at, L.W, L.H))
       memory.pos[key] = { x: w.x - c.cen.x, y: w.y - c.cen.y }
     }
-    // Where they now stand may not fit at the scale worked out before: worked out anew after the first pass; the
-    // second puts them at that scale, and the layout keeps it (as they were put).
-    if (pass === 0 && memory.manual) memory.manual.fit = undefined
     L = arrange({ groups, W, H: manualH(), ask, pinned }, memory)
   }
   const H = L.H
