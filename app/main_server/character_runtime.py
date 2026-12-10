@@ -2658,8 +2658,7 @@ async def _init_character_resources(
             try:
                 old_mgr = rs.session_manager
                 # A live call and its replacement connection share the base version captured at startup.
-                started = getattr(old_mgr, "lanlan_basic_config", {}).get(k, {})
-                if get_reserved(started, "default_prompt_version") == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
+                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(lanlan_basic_config[k], "default_prompt_version"):
                     old_mgr.lanlan_prompt = (
                         lanlan_prompt[k]
                         .replace("{LANLAN_NAME}", k)

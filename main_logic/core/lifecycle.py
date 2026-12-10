@@ -1565,7 +1565,9 @@ class LifecycleMixin:
         # Snapshot the selected role rules at session start, including any authored prompt.
         from utils.config_manager import get_reserved
         name = self.lanlan_name
-        if name in (prompts or {}) and get_reserved(self.lanlan_basic_config.get(name, {}), "default_prompt_version") in ("v1", "v2"):
+        # Prewarming refreshes lanlan_basic_config, but this choice belongs to the entire call.
+        self._session_prompt_version = get_reserved(self.lanlan_basic_config.get(name, {}), "default_prompt_version")
+        if name in (prompts or {}) and self._session_prompt_version in ("v1", "v2"):
             self.lanlan_prompt = prompts[name].replace("{LANLAN_NAME}", name).replace("{MASTER_NAME}", master)
         old_voice_id = self.voice_id
         self._apply_voice_id_for_route()
