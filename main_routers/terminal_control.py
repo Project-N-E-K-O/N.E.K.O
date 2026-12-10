@@ -1491,9 +1491,10 @@ async def _switch(roster: _Roster, new: Terminal, *, old: Terminal | None) -> bo
                     # ``new`` is one of the pages about to reload; binding it
                     # would undo the reload guard (see _request).
                     return False
-                if old is not None:
+                if roster.holder is not None:
                     # A visit (or game, theater) may have started since the
-                    # final check was sent: control stays with ``old``.
+                    # final check was sent: control stays with ``old``. Not
+                    # when ``old`` left during the wait: that is a takeover.
                     reason = _backend_busy_reason(roster)
                     if reason is not None:
                         _deny_all(roster, reason)

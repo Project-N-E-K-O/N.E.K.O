@@ -1039,6 +1039,43 @@ async def test_visit_starting_during_the_final_check_keeps_the_controller(monkey
 
 
 @pytest.mark.asyncio
+async def test_controller_leaving_during_the_switch_is_a_takeover_even_while_busy(monkeypatch) -> None:
+    # The final check went unanswered, so its timer runs the switch in a task
+    # of its own. The controller closes its page while the switch waits for
+    # its voice session: that is a takeover, the busy check is for a
+    # controller still there (its page holds the visit transport).
+    import utils.visit_route_state as visit_route_state
+
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_voice_end(*_args, **_kwargs):
+        waiting.set()
+        await release.wait()
+        return "ok"
+
+    monkeypatch.setattr(terminal_control, "_end_old_voice_session", slow_voice_end)
+    monkeypatch.setattr(terminal_control, "CHECK_REPLY_TIMEOUT_S", 0.05)
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await asyncio.wait_for(waiting.wait(), 3)
+    roster = terminal_control._rosters["Lan"]
+    monkeypatch.setattr(visit_route_state, "is_visit_route_active", lambda _name: True)
+    a.hang_up()
+    await asyncio.wait_for(a_task, 2)
+    release.set()
+    await _until(lambda: not roster.switching)
+
+    assert roster.holder is not None and roster.holder.websocket is b
+    assert manager.websocket is b
+    await _until(lambda: [f for f in b.control("role") if f["role"] == "controller"])
+    assert not b.control("denied")
+    await _close((b, b_task))
+
+
+@pytest.mark.asyncio
 async def test_theater_in_progress_denies_the_request(monkeypatch) -> None:
     import utils.theater_activity as theater_activity
 
